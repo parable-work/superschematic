@@ -9,10 +9,10 @@ import (
 // checkSQLNames holds @table and @column (D85) to the tables the
 // generators name through sqlutil: a DB table the ORMs keep, and a field
 // of one that is a column, a to-one relation's foreign key among them, and
-// a queue's table and its message's columns. A name the engine, a version
-// graph or a projection view gives itself takes no override, and two
-// tables, or two columns of one table, may not take one name, a column the
-// generator adds among them; checkQueues holds a queue's table and columns
+// a queue's table and its message's columns. A column of a version graph's
+// table, and a name a projection view gives itself, take no override, and
+// two tables, or two columns of one table, may not take one name, a column
+// or a table the generator adds among them; checkQueues holds a queue's table and columns
 // to the same. The join table a @manyToMany list is kept in, which sqlgen
 // names after the two tables it joins, is held to the same: it is no
 // declared table's and no other list's.
@@ -45,7 +45,57 @@ func checkSQLNames(schema *ir.Schema, r *Result) {
 			r.errorf(schema.Types[other].Owner, "%s: its table is %s, the history table of %s; give it another name with @table", other, table+"_history", owner)
 		}
 	}
+	checkGraphTableNames(schema, tables, r)
 	checkJoinTableNames(schema, bases, tables, r)
+}
+
+// graphTables are the suffixes of the tables a version graph's expansion
+// adds, appended to the graph's name, and whether each is @versioned, with
+// a history table beside it.
+var graphTables = []struct {
+	suffix    string
+	versioned bool
+}{{"Ref", true}, {"Commit", false}, {"Patch", false}, {"Release", true}, {"SnapshotEntry", false}}
+
+// checkGraphTableNames holds the tables @table names to the tables a
+// version graph's expansion adds after this pass: its ref, commit, patch,
+// release and snapshot entry tables, named after the graph, the history
+// tables of its ref and release, and the released table of each member
+// with released: true, named after the member's table
+// (sqlutil.ReleasedTableName). A declared table of one of those names
+// would be created twice. A type named after a generated type is refused
+// by checkVersionGraphs, so only a name @table gives is held here. tables
+// are the declared tables by name.
+func checkGraphTableNames(schema *ir.Schema, tables map[string]string, r *Result) {
+	renamed := func(table string) (string, bool) {
+		owner, taken := tables[table]
+		return owner, taken && schema.Types[owner].SQLName != ""
+	}
+	for _, name := range sortedTypeNames(schema.Types) {
+		td := schema.Types[name]
+		if td.VersionGraph != nil && td.Role == ir.RoleDBTable {
+			graph := td.VersionGraphName()
+			for _, generated := range graphTables {
+				table := codegen.ToSnakeCase(graph + generated.suffix)
+				names := []string{table}
+				if generated.versioned {
+					names = append(names, table+"_history")
+				}
+				for _, table := range names {
+					if owner, taken := renamed(table); taken {
+						r.errorf(schema.Types[owner].Owner, "%s: its table is %s, a table version graph %q adds; give it another name with @table", owner, table, graph)
+					}
+				}
+			}
+		}
+		if td.GraphMember == nil || !td.GraphMember.Released {
+			continue
+		}
+		released := sqlutil.ReleasedTableName(td)
+		if owner, taken := tables[released]; taken && (td.SQLName != "" || schema.Types[owner].SQLName != "") {
+			r.errorf(td.Owner, "%s: its released rows are kept in %s, the table of %s; give one of them another name with @table", td.Name, released, owner)
+		}
+	}
 }
 
 // checkJoinTableNames holds the join table of each @manyToMany list to the
@@ -82,17 +132,25 @@ func checkJoinTableNames(schema *ir.Schema, bases map[string]bool, tables map[st
 	}
 }
 
-// overrideRefusal is why td's names take no override, or "". A table the
+// overrideRefusal is why td's table takes no @table, or "". A table the
 // user model adds takes the names its User or UserRole trait gives it, which
-// the identity runtimes read through the identity descriptor (#661).
+// the identity runtimes read through the identity descriptor (#661). A
+// version graph's root and members take one: graphdesc writes the name
+// into the descriptor the version-graph runtimes read, and names a
+// member's history and released tables after it.
 func overrideRefusal(td *ir.TypeDef) string {
-	switch {
-	case td.VersionGraph != nil || td.GraphMember != nil:
-		return "a version graph's runtimes name its tables themselves (support follows)"
-	case td.Role == ir.RoleProjection:
+	if td.Role == ir.RoleProjection {
 		return "it is a projection view, which @projection names"
 	}
 	return ""
+}
+
+// columnOverrideRefusal is why td's fields take no @column, or "".
+func columnOverrideRefusal(td *ir.TypeDef) string {
+	if td.VersionGraph != nil || td.GraphMember != nil {
+		return "a version graph's runtimes name its columns themselves (support follows)"
+	}
+	return overrideRefusal(td)
 }
 
 func checkTableName(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, r *Result) {
@@ -122,8 +180,8 @@ func checkColumnName(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, bases m
 	case isQueryType(schema, td.Name):
 		// A query's row field reads the result column @column names
 		// (D86); checkQueries refuses one on a params field.
-	case overrideRefusal(td) != "":
-		r.errorf(td.Owner, "%s: @column names a column the ORMs keep, and %s: %s", owner, td.Name, overrideRefusal(td))
+	case columnOverrideRefusal(td) != "":
+		r.errorf(td.Owner, "%s: @column names a column the ORMs keep, and %s: %s", owner, td.Name, columnOverrideRefusal(td))
 	case !hasTable(td, bases) && !bases[td.Name]:
 		r.errorf(td.Owner, "%s: @column names a table's column, and %s is no table", owner, td.Name)
 	case sqlutil.IsTableRelation(schema, fd) && fd.TypeRef.IsArray:

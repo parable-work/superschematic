@@ -192,7 +192,7 @@ func Graphs(schema *ir.Schema) ([]Graph, error) {
 		g.Descriptor = Descriptor{
 			Version:       Version,
 			Graph:         g.FileName,
-			Root:          Root{Table: codegen.ToSnakeCase(root.Name), Key: keyColumn(schema, root)},
+			Root:          Root{Table: sqlutil.TableName(root), Key: keyColumn(schema, root)},
 			RefTable:      codegen.ToSnakeCase(name + "Ref"),
 			CommitTable:   codegen.ToSnakeCase(name + "Commit"),
 			PatchTable:    codegen.ToSnakeCase(name + "Patch"),
@@ -216,7 +216,9 @@ func Graphs(schema *ir.Schema) ([]Graph, error) {
 // sqlutil.ScalarSQLTypes.
 func describe(schema *ir.Schema, root, td *ir.TypeDef, sqlTypes map[string]string) (Member, Kind, error) {
 	member := Member{Type: td, Kind: codegen.ToSnakeCase(td.Name)}
-	table := codegen.ToSnakeCase(td.Name)
+	// The member's table is the one @table names (D85), else its name in
+	// snake case; its history and released tables are named after it.
+	table := sqlutil.TableName(td)
 	kind := Kind{
 		Kind:         member.Kind,
 		Table:        table,
@@ -229,7 +231,7 @@ func describe(schema *ir.Schema, root, td *ir.TypeDef, sqlTypes map[string]strin
 		Columns:      map[string]string{VersionColumn: ClassInteger},
 	}
 	if td.GraphMember.Released {
-		kind.ReleasedTable = table + "_released"
+		kind.ReleasedTable = sqlutil.ReleasedTableName(td)
 	}
 	columns := map[string]string{}
 	for _, fd := range td.Fields {

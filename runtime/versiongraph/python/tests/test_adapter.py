@@ -155,7 +155,7 @@ def test_write_released_replaces_upserts_and_deletes_a_roots_rows(scratch_schema
     def released() -> List[Any]:
         rows = connection.execute(
             'SELECT recipe_id::text, entity_key::text, heading, rank, parent_key::text, "sequence", commit_id::text '
-            "FROM part_released ORDER BY recipe_id, heading"
+            "FROM recipe_part_released ORDER BY recipe_id, heading"
         ).fetchall()
         return [
             (uuid_canonical(r[0]), uuid_canonical(r[1]), r[2], r[3], r[4] and uuid_canonical(r[4]), r[5], uuid_canonical(r[6]))
@@ -195,7 +195,7 @@ def test_write_released_replaces_upserts_and_deletes_a_roots_rows(scratch_schema
         ("1", "Rest", "Rest", "c", None, 2, second),
     ] + soup_rows
     # A row keeps the id the table gave it when a release writes it again.
-    ids = connection.execute("SELECT count(DISTINCT id), count(*) FROM part_released").fetchall()
+    ids = connection.execute("SELECT count(DISTINCT id), count(*) FROM recipe_part_released").fetchall()
     assert ids == [(4, 4)]
 
     # A replace writes the rows it is given over whatever the table holds

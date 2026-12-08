@@ -663,17 +663,17 @@ func TestVersionGraphFacadeArranges(t *testing.T) {
 	}
 	mix, knead, bake := *saved.Saved.Part[0].EntityKey, *saved.Saved.Part[1].EntityKey, *saved.Saved.Part[2].EntityKey
 	// A string order column sorts bytewise, as the core makes its keys
-	// (D137): the column and its copy in part_released are COLLATE "C",
+	// (D137): the column and its copy in recipe_part_released are COLLATE "C",
 	// so ORDER BY rank reads F, V, k whatever the database's locale,
 	// where en_US.UTF-8 would read F, k, V.
-	for _, table := range []string{"part", "part_released"} {
+	for _, table := range []string{"recipe_part", "recipe_part_released"} {
 		var collation string
 		if err := pool.QueryRow(ctx, "SELECT collation_name FROM information_schema.columns WHERE table_name = $1 AND column_name = 'rank'", table).Scan(&collation); err != nil || collation != "C" {
 			t.Fatalf("%s.rank has the collation %q, %v; want C", table, collation, err)
 		}
 	}
 	var byRank []string
-	rows, err := pool.Query(ctx, "SELECT heading FROM part WHERE ref_id = $1::uuid ORDER BY rank", draft.Id.ToUUID())
+	rows, err := pool.Query(ctx, "SELECT heading FROM recipe_part WHERE ref_id = $1::uuid ORDER BY rank", draft.Id.ToUUID())
 	if err != nil {
 		t.Fatalf("read the parts by rank: %v", err)
 	}
@@ -720,7 +720,7 @@ func TestVersionGraphFacadeArranges(t *testing.T) {
 	}
 
 	// Part keeps its released rows (D139): a release writes them into
-	// part_released, which the ORM reads as a table.
+	// recipe_part_released, which the ORM reads as a table.
 	if _, err := g.Commit(ctx, *draft.Id, arranged.Ref.Version, RecipeCommitOptions{Message: "parts"}); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
@@ -730,14 +730,14 @@ func TestVersionGraphFacadeArranges(t *testing.T) {
 	}
 	everyField := &PartReleasedFindOptions{Fields: (PartReleasedFields{}).All()}
 	if rows, _, err := db.PartReleased.FindMany(ctx, nil, everyField); err != nil || len(rows) != 0 {
-		t.Fatalf("before a release part_released holds %d rows, %v", len(rows), err)
+		t.Fatalf("before a release recipe_part_released holds %d rows, %v", len(rows), err)
 	}
 	if _, err := g.Release(ctx, *recipe.Id, *merged.Commit.Id, 0); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 	released, total, err := db.PartReleased.FindMany(ctx, nil, everyField)
 	if err != nil || total != 3 || len(released) != 3 {
-		t.Fatalf("part_released holds %d rows of %d, %v; want 3", len(released), total, err)
+		t.Fatalf("recipe_part_released holds %d rows of %d, %v; want 3", len(released), total, err)
 	}
 	got := map[string]string{}
 	for _, row := range released {
@@ -750,7 +750,7 @@ func TestVersionGraphFacadeArranges(t *testing.T) {
 		}
 	}
 	if want := map[string]string{"Bake": "7", "Mix": "F", "Knead": "V"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("part_released holds %v, want %v", got, want)
+		t.Fatalf("recipe_part_released holds %v, want %v", got, want)
 	}
 	// The repository reads a released row by its id too.
 	one, err := db.PartReleased.GetOne(ctx, *released[0].Id, nil)

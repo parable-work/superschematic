@@ -14,9 +14,9 @@ import (
 // releasedFixture is the fixture whose Part keeps its released rows (D139).
 const releasedFixture = "fixture-version-graph-db"
 
-// releasedLiveRoot is the live condition of part_released when the Recipe
+// releasedLiveRoot is the live condition of recipe_part_released when the Recipe
 // graph's root is soft-deletable: the row's root is a live row of recipe.
-const releasedLiveRoot = "EXISTS (SELECT 1 FROM recipe AS live_root WHERE live_root.id = part_released.recipe_id AND live_root.deleted_at IS NULL)"
+const releasedLiveRoot = "EXISTS (SELECT 1 FROM recipe AS live_root WHERE live_root.id = recipe_part_released.recipe_id AND live_root.deleted_at IS NULL)"
 
 // softDeletableRoot is fixture-version-graph-db with a deletedAt and a
 // deletedBy on its Recipe graph's root, as a project's root that is

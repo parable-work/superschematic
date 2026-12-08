@@ -152,7 +152,7 @@ func TestAReleasedTablesRepositoryOnlyReads(t *testing.T) {
 		"export type PartReleasedRepository = ReadRepository<PartReleasedRow, PartReleasedFilter, PartReleasedOrderField, PartReleasedSortField, T.IdentityUUID, PartReleasedPageKey, PartReleasedRelations>;",
 		"/** The repository of PartReleased, with reads alone: its rows are the released rows of Part, which the graph's release owns and rewrites (D139). */",
 		"/** The rows of PartReleased a read finds: each member set is one condition, all of them ANDed. */",
-		"/** The part_released table, as the runtime reads it. */",
+		"/** The recipe_part_released table, as the runtime reads it. */",
 		"export interface PartReleasedRow {",
 		"export interface PartReleasedRelations {",
 		"  readonly partReleased: PartReleasedRepository;",
@@ -166,7 +166,7 @@ func TestAReleasedTablesRepositoryOnlyReads(t *testing.T) {
 		"export interface PartUpdate {",
 		"export type PartUniqueKey = ",
 		"/** The rows of Part a read or a write finds: each member set is one condition, all of them ANDed. */",
-		"/** The part table, as the runtime reads and writes it. */",
+		"/** The recipe_part table, as the runtime reads and writes it. */",
 	} {
 		if !strings.Contains(orm, want) {
 			t.Errorf("orm.ts lacks %q", want)

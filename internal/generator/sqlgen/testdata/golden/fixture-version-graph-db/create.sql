@@ -48,7 +48,7 @@ CREATE TABLE note (
 
 COMMENT ON TABLE note IS 'A cook''s note, threaded under another note.';
 
-CREATE TABLE part (
+CREATE TABLE recipe_part (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   recipe_id UUID NOT NULL,
   parent_key UUID,
@@ -60,12 +60,14 @@ CREATE TABLE part (
   _version BIGINT DEFAULT 1 NOT NULL
 );
 
-COMMENT ON TABLE part IS 'A part of the recipe''s write-up, nested under another part. Its rank is
+COMMENT ON TABLE recipe_part IS 'A part of the recipe''s write-up, nested under another part. Its rank is
 a string order key, so Arrange places it among its siblings, and the
 parts a recipe has released are kept in a table of their own, with the
-index a reader of them uses.';
+index a reader of them uses. @table names its table recipe_part, so its
+history and released tables are recipe_part_history and
+recipe_part_released.';
 
-CREATE TABLE part_released (
+CREATE TABLE recipe_part_released (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   recipe_id UUID NOT NULL,
   entity_key UUID NOT NULL,
@@ -74,10 +76,10 @@ CREATE TABLE part_released (
   heading TEXT NOT NULL,
   commit_id UUID NOT NULL,
   "sequence" BIGINT NOT NULL,
-  CONSTRAINT ck_part_released_sequence CHECK ("sequence" >= -9007199254740991 AND "sequence" <= 9007199254740991)
+  CONSTRAINT ck_recipe_part_released_sequence CHECK ("sequence" >= -9007199254740991 AND "sequence" <= 9007199254740991)
 );
 
-COMMENT ON TABLE part_released IS 'The released rows of Part: what each root''s release of the Recipe version graph holds of it. A release rewrites them.';
+COMMENT ON TABLE recipe_part_released IS 'The released rows of Part: what each root''s release of the Recipe version graph holds of it. A release rewrites them.';
 
 CREATE TABLE recipe (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
@@ -314,7 +316,7 @@ CREATE INDEX idx_note_history_id_recorded ON note_history (id, recorded_at);
 
 COMMENT ON TABLE note_history IS 'Version history for note';
 
-CREATE TABLE part_history (
+CREATE TABLE recipe_part_history (
   history_id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   id UUID NOT NULL,
   _version BIGINT NOT NULL,
@@ -323,10 +325,10 @@ CREATE TABLE part_history (
   recorded_at TIMESTAMPTZ DEFAULT clock_timestamp() NOT NULL
 );
 
-CREATE UNIQUE INDEX uq_part_history_id_version ON part_history (id, _version);
-CREATE INDEX idx_part_history_id_recorded ON part_history (id, recorded_at);
+CREATE UNIQUE INDEX uq_recipe_part_history_id_version ON recipe_part_history (id, _version);
+CREATE INDEX idx_recipe_part_history_id_recorded ON recipe_part_history (id, recorded_at);
 
-COMMENT ON TABLE part_history IS 'Version history for part';
+COMMENT ON TABLE recipe_part_history IS 'Version history for recipe_part';
 
 CREATE TABLE recipe_ref_history (
   history_id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
@@ -440,26 +442,26 @@ ALTER TABLE note
   REFERENCES recipe_ref(id)
   ON DELETE RESTRICT;
 
-ALTER TABLE part
-  ADD CONSTRAINT fk_part_recipe_id
+ALTER TABLE recipe_part
+  ADD CONSTRAINT fk_recipe_part_recipe_id
   FOREIGN KEY (recipe_id)
   REFERENCES recipe(id)
   ON DELETE CASCADE;
 
-ALTER TABLE part
-  ADD CONSTRAINT fk_part_ref_id
+ALTER TABLE recipe_part
+  ADD CONSTRAINT fk_recipe_part_ref_id
   FOREIGN KEY (ref_id)
   REFERENCES recipe_ref(id)
   ON DELETE RESTRICT;
 
-ALTER TABLE part_released
-  ADD CONSTRAINT fk_part_released_recipe_id
+ALTER TABLE recipe_part_released
+  ADD CONSTRAINT fk_recipe_part_released_recipe_id
   FOREIGN KEY (recipe_id)
   REFERENCES recipe(id)
   ON DELETE CASCADE;
 
-ALTER TABLE part_released
-  ADD CONSTRAINT fk_part_released_commit_id
+ALTER TABLE recipe_part_released
+  ADD CONSTRAINT fk_recipe_part_released_commit_id
   FOREIGN KEY (commit_id)
   REFERENCES recipe_commit(id)
   ON DELETE CASCADE;
@@ -574,13 +576,13 @@ CREATE UNIQUE INDEX uq_ingredient_entity_ref ON ingredient USING BTREE (entity_k
 
 CREATE UNIQUE INDEX uq_note_entity_ref ON note USING BTREE (entity_key, ref_id);
 
-CREATE INDEX idx_part_parent_key_rank ON part USING BTREE (parent_key, rank);
+CREATE INDEX idx_recipe_part_parent_key_rank ON recipe_part USING BTREE (parent_key, rank);
 
-CREATE UNIQUE INDEX uq_part_entity_ref ON part USING BTREE (entity_key, ref_id);
+CREATE UNIQUE INDEX uq_recipe_part_entity_ref ON recipe_part USING BTREE (entity_key, ref_id);
 
-CREATE UNIQUE INDEX uq_part_released_root_entity ON part_released USING BTREE (recipe_id, entity_key);
+CREATE UNIQUE INDEX uq_recipe_part_released_root_entity ON recipe_part_released USING BTREE (recipe_id, entity_key);
 
-CREATE INDEX idx_part_released_parent_key_rank ON part_released USING BTREE (parent_key, rank);
+CREATE INDEX idx_recipe_part_released_parent_key_rank ON recipe_part_released USING BTREE (parent_key, rank);
 
 CREATE UNIQUE INDEX uq_recipe_commit_root_sequence ON recipe_commit USING BTREE (root_id, "sequence");
 
@@ -796,7 +798,7 @@ CREATE TRIGGER trg_note_capture_history_delete
   AFTER DELETE ON note
   FOR EACH ROW EXECUTE FUNCTION note_capture_history();
 
-CREATE OR REPLACE FUNCTION part_capture_history() RETURNS trigger AS $$
+CREATE OR REPLACE FUNCTION recipe_part_capture_history() RETURNS trigger AS $$
 BEGIN
   IF (TG_WHEN = 'BEFORE') THEN
     -- BEFORE UPDATE: the stored row takes the next version.
@@ -808,7 +810,7 @@ BEGIN
     -- the unique history index holds and the latest history row for a deleted key
     -- is the DELETE. The data payload is the pre-delete image at the tombstone's
     -- version.
-    INSERT INTO part_history (id, _version, operation, data)
+    INSERT INTO recipe_part_history (id, _version, operation, data)
     VALUES (
       OLD.id,
       OLD._version + 1,
@@ -821,23 +823,23 @@ BEGIN
   END IF;
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
-  INSERT INTO part_history (id, _version, operation, data)
+  INSERT INTO recipe_part_history (id, _version, operation, data)
   VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER trg_part_bump_version
-  BEFORE UPDATE ON part
-  FOR EACH ROW EXECUTE FUNCTION part_capture_history();
+CREATE TRIGGER trg_recipe_part_bump_version
+  BEFORE UPDATE ON recipe_part
+  FOR EACH ROW EXECUTE FUNCTION recipe_part_capture_history();
 
-CREATE TRIGGER trg_part_capture_history_write
-  AFTER INSERT OR UPDATE ON part
-  FOR EACH ROW EXECUTE FUNCTION part_capture_history();
+CREATE TRIGGER trg_recipe_part_capture_history_write
+  AFTER INSERT OR UPDATE ON recipe_part
+  FOR EACH ROW EXECUTE FUNCTION recipe_part_capture_history();
 
-CREATE TRIGGER trg_part_capture_history_delete
-  AFTER DELETE ON part
-  FOR EACH ROW EXECUTE FUNCTION part_capture_history();
+CREATE TRIGGER trg_recipe_part_capture_history_delete
+  AFTER DELETE ON recipe_part
+  FOR EACH ROW EXECUTE FUNCTION recipe_part_capture_history();
 
 CREATE OR REPLACE FUNCTION recipe_ref_capture_history() RETURNS trigger AS $$
 BEGIN

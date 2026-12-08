@@ -1,0 +1,431 @@
+{
+  "dialect": "postgres",
+  "from": "1b510a6457da00acde6df9c2933c99e73a52dfc89e5828049d21abf40e9adc3e",
+  "hash": "c32583929527d3dc0efd83fbf7e6c7acdb96abcb99e32c99603868761977c6b9",
+  "service": "fixture-version-graph-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/recipe_cover",
+          "reason": "Table cover is renamed to recipe_cover, following Cover's @table: servers built from the previous version still use the old name.",
+          "subject": "table/recipe_cover"
+        }
+      ],
+      "index": 1,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE cover RENAME TO recipe_cover"
+      ],
+      "subject": "table/recipe_cover",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/recipe_cover_history",
+          "reason": "Table cover_history is renamed to recipe_cover_history, following Cover's @table: servers built from the previous version still use the old name.",
+          "subject": "table/recipe_cover_history"
+        }
+      ],
+      "index": 2,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE cover_history RENAME TO recipe_cover_history"
+      ],
+      "subject": "table/recipe_cover_history",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/recipe_section",
+          "reason": "Table recipe_part is renamed to recipe_section, following Part's @table: servers built from the previous version still use the old name.",
+          "subject": "table/recipe_section"
+        }
+      ],
+      "index": 3,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_part RENAME TO recipe_section"
+      ],
+      "subject": "table/recipe_section",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/recipe_section_history",
+          "reason": "Table recipe_part_history is renamed to recipe_section_history, following Part's @table: servers built from the previous version still use the old name.",
+          "subject": "table/recipe_section_history"
+        }
+      ],
+      "index": 4,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_part_history RENAME TO recipe_section_history"
+      ],
+      "subject": "table/recipe_section_history",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/recipe_section_released",
+          "reason": "Table recipe_part_released is renamed to recipe_section_released, following PartReleased's @table: servers built from the previous version still use the old name.",
+          "subject": "table/recipe_section_released"
+        }
+      ],
+      "index": 5,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_part_released RENAME TO recipe_section_released"
+      ],
+      "subject": "table/recipe_section_released",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_cover RENAME CONSTRAINT fk_cover_recipe_id TO fk_recipe_cover_recipe_id"
+      ],
+      "subject": "table/recipe_cover/constraint/fk_recipe_cover_recipe_id",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_cover RENAME CONSTRAINT fk_cover_ref_id TO fk_recipe_cover_ref_id"
+      ],
+      "subject": "table/recipe_cover/constraint/fk_recipe_cover_ref_id",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_cover RENAME CONSTRAINT cover_pkey TO recipe_cover_pkey"
+      ],
+      "subject": "table/recipe_cover/constraint/recipe_cover_pkey",
+      "transactional": true
+    },
+    {
+      "index": 9,
+      "op": "renameIndex",
+      "phase": "expand",
+      "statements": [
+        "ALTER INDEX uq_cover_entity_ref RENAME TO uq_recipe_cover_entity_ref"
+      ],
+      "subject": "table/recipe_cover/index/uq_recipe_cover_entity_ref",
+      "transactional": true
+    },
+    {
+      "index": 10,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_cover_history RENAME CONSTRAINT cover_history_pkey TO recipe_cover_history_pkey"
+      ],
+      "subject": "table/recipe_cover_history/constraint/recipe_cover_history_pkey",
+      "transactional": true
+    },
+    {
+      "index": 11,
+      "op": "renameIndex",
+      "phase": "expand",
+      "statements": [
+        "ALTER INDEX idx_cover_history_id_recorded RENAME TO idx_recipe_cover_history_id_recorded"
+      ],
+      "subject": "table/recipe_cover_history/index/idx_recipe_cover_history_id_recorded",
+      "transactional": true
+    },
+    {
+      "index": 12,
+      "op": "renameIndex",
+      "phase": "expand",
+      "statements": [
+        "ALTER INDEX uq_cover_history_id_version RENAME TO uq_recipe_cover_history_id_version"
+      ],
+      "subject": "table/recipe_cover_history/index/uq_recipe_cover_history_id_version",
+      "transactional": true
+    },
+    {
+      "index": 13,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_section RENAME CONSTRAINT fk_recipe_part_recipe_id TO fk_recipe_section_recipe_id"
+      ],
+      "subject": "table/recipe_section/constraint/fk_recipe_section_recipe_id",
+      "transactional": true
+    },
+    {
+      "index": 14,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_section RENAME CONSTRAINT fk_recipe_part_ref_id TO fk_recipe_section_ref_id"
+      ],
+      "subject": "table/recipe_section/constraint/fk_recipe_section_ref_id",
+      "transactional": true
+    },
+    {
+      "index": 15,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_section RENAME CONSTRAINT recipe_part_pkey TO recipe_section_pkey"
+      ],
+      "subject": "table/recipe_section/constraint/recipe_section_pkey",
+      "transactional": true
+    },
+    {
+      "index": 16,
+      "op": "renameIndex",
+      "phase": "expand",
+      "statements": [
+        "ALTER INDEX idx_recipe_part_parent_key_rank RENAME TO idx_recipe_section_parent_key_rank"
+      ],
+      "subject": "table/recipe_section/index/idx_recipe_section_parent_key_rank",
+      "transactional": true
+    },
+    {
+      "index": 17,
+      "op": "renameIndex",
+      "phase": "expand",
+      "statements": [
+        "ALTER INDEX uq_recipe_part_entity_ref RENAME TO uq_recipe_section_entity_ref"
+      ],
+      "subject": "table/recipe_section/index/uq_recipe_section_entity_ref",
+      "transactional": true
+    },
+    {
+      "index": 18,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_section_history RENAME CONSTRAINT recipe_part_history_pkey TO recipe_section_history_pkey"
+      ],
+      "subject": "table/recipe_section_history/constraint/recipe_section_history_pkey",
+      "transactional": true
+    },
+    {
+      "index": 19,
+      "op": "renameIndex",
+      "phase": "expand",
+      "statements": [
+        "ALTER INDEX idx_recipe_part_history_id_recorded RENAME TO idx_recipe_section_history_id_recorded"
+      ],
+      "subject": "table/recipe_section_history/index/idx_recipe_section_history_id_recorded",
+      "transactional": true
+    },
+    {
+      "index": 20,
+      "op": "renameIndex",
+      "phase": "expand",
+      "statements": [
+        "ALTER INDEX uq_recipe_part_history_id_version RENAME TO uq_recipe_section_history_id_version"
+      ],
+      "subject": "table/recipe_section_history/index/uq_recipe_section_history_id_version",
+      "transactional": true
+    },
+    {
+      "index": 21,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_section_released RENAME CONSTRAINT ck_recipe_part_released_sequence TO ck_recipe_section_released_sequence"
+      ],
+      "subject": "table/recipe_section_released/constraint/ck_recipe_section_released_sequence",
+      "transactional": true
+    },
+    {
+      "index": 22,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_section_released RENAME CONSTRAINT fk_recipe_part_released_commit_id TO fk_recipe_section_released_commit_id"
+      ],
+      "subject": "table/recipe_section_released/constraint/fk_recipe_section_released_commit_id",
+      "transactional": true
+    },
+    {
+      "index": 23,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_section_released RENAME CONSTRAINT fk_recipe_part_released_recipe_id TO fk_recipe_section_released_recipe_id"
+      ],
+      "subject": "table/recipe_section_released/constraint/fk_recipe_section_released_recipe_id",
+      "transactional": true
+    },
+    {
+      "index": 24,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_section_released RENAME CONSTRAINT recipe_part_released_pkey TO recipe_section_released_pkey"
+      ],
+      "subject": "table/recipe_section_released/constraint/recipe_section_released_pkey",
+      "transactional": true
+    },
+    {
+      "index": 25,
+      "op": "renameIndex",
+      "phase": "expand",
+      "statements": [
+        "ALTER INDEX idx_recipe_part_released_parent_key_rank RENAME TO idx_recipe_section_released_parent_key_rank"
+      ],
+      "subject": "table/recipe_section_released/index/idx_recipe_section_released_parent_key_rank",
+      "transactional": true
+    },
+    {
+      "index": 26,
+      "op": "renameIndex",
+      "phase": "expand",
+      "statements": [
+        "ALTER INDEX uq_recipe_part_released_root_entity RENAME TO uq_recipe_section_released_root_entity"
+      ],
+      "subject": "table/recipe_section_released/index/uq_recipe_section_released_root_entity",
+      "transactional": true
+    },
+    {
+      "index": 27,
+      "op": "renameFunction",
+      "phase": "expand",
+      "statements": [
+        "ALTER FUNCTION cover_capture_history() RENAME TO recipe_cover_capture_history"
+      ],
+      "subject": "function/recipe_cover_capture_history",
+      "transactional": true
+    },
+    {
+      "index": 28,
+      "op": "renameFunction",
+      "phase": "expand",
+      "statements": [
+        "ALTER FUNCTION recipe_part_capture_history() RENAME TO recipe_section_capture_history"
+      ],
+      "subject": "function/recipe_section_capture_history",
+      "transactional": true
+    },
+    {
+      "index": 29,
+      "op": "renameTrigger",
+      "phase": "expand",
+      "statements": [
+        "ALTER TRIGGER trg_cover_bump_version ON recipe_cover RENAME TO trg_recipe_cover_bump_version"
+      ],
+      "subject": "trigger/recipe_cover/trg_recipe_cover_bump_version",
+      "transactional": true
+    },
+    {
+      "index": 30,
+      "op": "renameTrigger",
+      "phase": "expand",
+      "statements": [
+        "ALTER TRIGGER trg_cover_capture_history_delete ON recipe_cover RENAME TO trg_recipe_cover_capture_history_delete"
+      ],
+      "subject": "trigger/recipe_cover/trg_recipe_cover_capture_history_delete",
+      "transactional": true
+    },
+    {
+      "index": 31,
+      "op": "renameTrigger",
+      "phase": "expand",
+      "statements": [
+        "ALTER TRIGGER trg_cover_capture_history_write ON recipe_cover RENAME TO trg_recipe_cover_capture_history_write"
+      ],
+      "subject": "trigger/recipe_cover/trg_recipe_cover_capture_history_write",
+      "transactional": true
+    },
+    {
+      "index": 32,
+      "op": "renameTrigger",
+      "phase": "expand",
+      "statements": [
+        "ALTER TRIGGER trg_recipe_part_bump_version ON recipe_section RENAME TO trg_recipe_section_bump_version"
+      ],
+      "subject": "trigger/recipe_section/trg_recipe_section_bump_version",
+      "transactional": true
+    },
+    {
+      "index": 33,
+      "op": "renameTrigger",
+      "phase": "expand",
+      "statements": [
+        "ALTER TRIGGER trg_recipe_part_capture_history_delete ON recipe_section RENAME TO trg_recipe_section_capture_history_delete"
+      ],
+      "subject": "trigger/recipe_section/trg_recipe_section_capture_history_delete",
+      "transactional": true
+    },
+    {
+      "index": 34,
+      "op": "renameTrigger",
+      "phase": "expand",
+      "statements": [
+        "ALTER TRIGGER trg_recipe_part_capture_history_write ON recipe_section RENAME TO trg_recipe_section_capture_history_write"
+      ],
+      "subject": "trigger/recipe_section/trg_recipe_section_capture_history_write",
+      "transactional": true
+    },
+    {
+      "index": 35,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION recipe_cover_capture_history() RETURNS trigger AS $$\nBEGIN\n  IF (TG_WHEN = 'BEFORE') THEN\n    -- BEFORE UPDATE: the stored row takes the next version.\n    NEW._version := OLD._version + 1;\n    RETURN NEW;\n  END IF;\n  IF (TG_OP = 'DELETE') THEN\n    -- Tombstone at OLD._version + 1: keeps (key, _version) strictly monotonic so\n    -- the unique history index holds and the latest history row for a deleted key\n    -- is the DELETE. The data payload is the pre-delete image at the tombstone's\n    -- version.\n    INSERT INTO recipe_cover_history (id, _version, operation, data)\n    VALUES (\n      OLD.id,\n      OLD._version + 1,\n      'DELETE',\n      to_jsonb(OLD) || jsonb_build_object(\n        '_version', OLD._version + 1\n      )\n    );\n    RETURN OLD;\n  END IF;\n  -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON\n  -- CONFLICT DO UPDATE records the one UPDATE it made.\n  INSERT INTO recipe_cover_history (id, _version, operation, data)\n  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/recipe_cover_capture_history",
+      "transactional": true
+    },
+    {
+      "index": 36,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION recipe_section_capture_history() RETURNS trigger AS $$\nBEGIN\n  IF (TG_WHEN = 'BEFORE') THEN\n    -- BEFORE UPDATE: the stored row takes the next version.\n    NEW._version := OLD._version + 1;\n    RETURN NEW;\n  END IF;\n  IF (TG_OP = 'DELETE') THEN\n    -- Tombstone at OLD._version + 1: keeps (key, _version) strictly monotonic so\n    -- the unique history index holds and the latest history row for a deleted key\n    -- is the DELETE. The data payload is the pre-delete image at the tombstone's\n    -- version.\n    INSERT INTO recipe_section_history (id, _version, operation, data)\n    VALUES (\n      OLD.id,\n      OLD._version + 1,\n      'DELETE',\n      to_jsonb(OLD) || jsonb_build_object(\n        '_version', OLD._version + 1\n      )\n    );\n    RETURN OLD;\n  END IF;\n  -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON\n  -- CONFLICT DO UPDATE records the one UPDATE it made.\n  INSERT INTO recipe_section_history (id, _version, operation, data)\n  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/recipe_section_capture_history",
+      "transactional": true
+    },
+    {
+      "index": 37,
+      "op": "commentOnTable",
+      "phase": "expand",
+      "statements": [
+        "COMMENT ON TABLE recipe_cover_history IS 'Version history for recipe_cover'"
+      ],
+      "subject": "table/recipe_cover_history",
+      "transactional": true
+    },
+    {
+      "index": 38,
+      "op": "commentOnTable",
+      "phase": "expand",
+      "statements": [
+        "COMMENT ON TABLE recipe_section_history IS 'Version history for recipe_section'"
+      ],
+      "subject": "table/recipe_section_history",
+      "transactional": true
+    }
+  ],
+  "to": "0c379e1e575101ceeb1359ca387c5524e936aa952474818154a108a8c20907a2",
+  "toModel": null,
+  "version": 1
+}

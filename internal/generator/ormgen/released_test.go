@@ -71,7 +71,7 @@ func TestReleasedRepositoryOnlyReads(t *testing.T) {
 			t.Errorf("repository_part_released.go has %s, a write or what only a write uses", write)
 		}
 	}
-	for _, text := range []string{"INSERT INTO", "UPDATE part_released", "DELETE FROM", "pgconn", "partReleasedUniqueKeys", "partReleasedKeyOf", "PartReleasedUpdate", "PartReleasedUniqueKey"} {
+	for _, text := range []string{"INSERT INTO", "UPDATE recipe_part_released", "DELETE FROM", "pgconn", "partReleasedUniqueKeys", "partReleasedKeyOf", "PartReleasedUpdate", "PartReleasedUniqueKey"} {
 		if strings.Contains(released, text) {
 			t.Errorf("repository_part_released.go holds %q, which only a write uses", text)
 		}

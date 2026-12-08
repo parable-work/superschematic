@@ -7,7 +7,7 @@ import { HttpMethod, auth, paginated, rest, source, tableOperation } from "@supe
 // (#1031).
 import { PartReleased, RecipeRef } from "@schemas/fixture-version-graph-db";
 
-// A part of a recipe's released tree, as part_released holds it: the rows
+// A part of a recipe's released tree, as recipe_part_released holds it: the rows
 // the graph's release writes for Part.
 @source(PartReleased)
 export abstract class ReleasedPartView {

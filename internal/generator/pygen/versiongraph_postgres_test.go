@@ -314,7 +314,7 @@ def test_facade_arranges_a_kind_ordered_by_a_string_key(graph):
 
     def released():
         return sql.execute(
-            "SELECT heading, rank, sequence, commit_id::text FROM part_released WHERE recipe_id = %s::uuid ORDER BY rank",
+            "SELECT heading, rank, sequence, commit_id::text FROM recipe_part_released WHERE recipe_id = %s::uuid ORDER BY rank",
             [BREAD],
         ).fetchall()
 

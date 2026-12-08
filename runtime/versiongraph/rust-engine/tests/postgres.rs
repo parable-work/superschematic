@@ -501,7 +501,7 @@ async fn released_parts(sql: &tokio_postgres::Client) -> Vec<support::ReleasedPa
         |text: String| superschematic_versiongraph_engine::canonical::uuid(&text).expect("a UUID");
     sql.query(
         "SELECT recipe_id::text, entity_key::text, heading, rank, parent_key::text, commit_id::text, \"sequence\" \
-         FROM part_released",
+         FROM recipe_part_released",
         &[],
     )
     .await

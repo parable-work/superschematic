@@ -50,7 +50,7 @@ var PartReleasedSQL = struct {
 	Table   string
 	Columns string
 }{
-	Table:   `part_released`,
+	Table:   `recipe_part_released`,
 	Columns: `"id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence"`,
 }
 
@@ -63,12 +63,12 @@ var partReleasedSortColumns = map[PartReleasedSortField]struct {
 	sql, key string
 	nulls    bool
 }{
-	PartReleasedSortById:        {`part_released.id`, `page_key.id`, false},
-	PartReleasedSortByEntityKey: {`part_released.entity_key`, `page_key.entity_key`, false},
-	PartReleasedSortByParentKey: {`part_released.parent_key`, `page_key.parent_key`, true},
-	PartReleasedSortByRank:      {`part_released.rank`, `page_key.rank`, false},
-	PartReleasedSortByHeading:   {`part_released.heading`, `page_key.heading`, false},
-	PartReleasedSortBySequence:  {`part_released."sequence"`, `page_key."sequence"`, false},
+	PartReleasedSortById:        {`recipe_part_released.id`, `page_key.id`, false},
+	PartReleasedSortByEntityKey: {`recipe_part_released.entity_key`, `page_key.entity_key`, false},
+	PartReleasedSortByParentKey: {`recipe_part_released.parent_key`, `page_key.parent_key`, true},
+	PartReleasedSortByRank:      {`recipe_part_released.rank`, `page_key.rank`, false},
+	PartReleasedSortByHeading:   {`recipe_part_released.heading`, `page_key.heading`, false},
+	PartReleasedSortBySequence:  {`recipe_part_released."sequence"`, `page_key."sequence"`, false},
 }
 
 // resolvePartReleasedOrderBy resolves a single PartReleasedOrderBy term
@@ -369,11 +369,11 @@ func (r *PartReleasedRepository) GetOne(ctx context.Context, id types.IdentityUU
 		if err := validateFields(fieldStrings, PartReleasedAllowedFields); err != nil {
 			return nil, err
 		}
-		selectFields := buildSelectFieldsTyped(fieldStrings, "part_released")
-		query = fmt.Sprintf(`SELECT %s FROM part_released WHERE id = $1`, selectFields)
+		selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part_released")
+		query = fmt.Sprintf(`SELECT %s FROM recipe_part_released WHERE id = $1`, selectFields)
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence" FROM part_released WHERE id = $1`
+		query = `SELECT "id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence" FROM recipe_part_released WHERE id = $1`
 	}
 
 	// Execute query
@@ -589,7 +589,7 @@ func (r *PartReleasedRepository) getManyByIDs(ctx context.Context, uniqueIDs []t
 	}
 
 	// Build query with explicit column order
-	query := fmt.Sprintf(`SELECT "id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence" FROM part_released WHERE id IN (%s)`, strings.Join(placeholders, ", "))
+	query := fmt.Sprintf(`SELECT "id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence" FROM recipe_part_released WHERE id IN (%s)`, strings.Join(placeholders, ", "))
 
 	// Execute query
 	var rows pgx.Rows
@@ -704,7 +704,7 @@ func (r *PartReleasedRepository) FindOne(ctx context.Context, filter *PartReleas
 		if err := validateFields(fieldStrings, PartReleasedAllowedFields); err != nil {
 			return nil, err
 		}
-		selectFields = buildSelectFieldsTyped(fieldStrings, "part_released")
+		selectFields = buildSelectFieldsTyped(fieldStrings, "recipe_part_released")
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
 		selectFields = `"id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence"`
@@ -718,13 +718,13 @@ func (r *PartReleasedRepository) FindOne(ctx context.Context, filter *PartReleas
 	whereClause := filter.buildWhereClause(&args, 0)
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
-	orderJoins, orderByClause := buildPartReleasedOrderByPlan(opts.OrderBy, `part_released`)
+	orderJoins, orderByClause := buildPartReleasedOrderByPlan(opts.OrderBy, `recipe_part_released`)
 	if orderJoins != "" && !usePartialFields {
-		selectFields = `"part_released"."id", "part_released"."recipe_id", "part_released"."entity_key", "part_released"."parent_key", "part_released"."rank", "part_released"."heading", "part_released"."commit_id", "part_released"."sequence"`
+		selectFields = `"recipe_part_released"."id", "recipe_part_released"."recipe_id", "recipe_part_released"."entity_key", "recipe_part_released"."parent_key", "recipe_part_released"."rank", "recipe_part_released"."heading", "recipe_part_released"."commit_id", "recipe_part_released"."sequence"`
 	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM part_released%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_part_released%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -918,7 +918,7 @@ func (r *PartReleasedRepository) FindMany(ctx context.Context, filter *PartRelea
 	}
 
 	// Build SELECT clause
-	selectFields := buildSelectFieldsTyped(fieldStrings, "part_released")
+	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part_released")
 	if selectFields == "" {
 		return nil, 0, fmt.Errorf("no valid fields specified")
 	}
@@ -928,18 +928,18 @@ func (r *PartReleasedRepository) FindMany(ctx context.Context, filter *PartRelea
 	whereClause := filter.buildWhereClause(&args, 0)
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
-	orderJoins, orderByClause := buildPartReleasedOrderByPlan(opts.OrderBy, `part_released`)
+	orderJoins, orderByClause := buildPartReleasedOrderByPlan(opts.OrderBy, `recipe_part_released`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM part_released%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_part_released%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
 	if !opts.SkipCount {
-		countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM part_released%s`, whereClause)
+		countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM recipe_part_released%s`, whereClause)
 
 		var countRow pgx.Row
 		if r.tx != nil {
@@ -971,15 +971,15 @@ func (r *PartReleasedRepository) findRelated(ctx context.Context, filter *PartRe
 	if err := validateFields(fieldStrings, PartReleasedAllowedFields); err != nil {
 		return nil, err
 	}
-	selectFields := buildSelectFieldsTyped(fieldStrings, "part_released")
+	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part_released")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildPartReleasedOrderByPlan(opts.OrderBy, `part_released`)
+	orderJoins, orderByClause := buildPartReleasedOrderByPlan(opts.OrderBy, `recipe_part_released`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM part_released%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_part_released%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1001,18 +1001,18 @@ func (r *PartReleasedRepository) findRelatedPerParent(ctx context.Context, parti
 	if err := validateFields(fieldStrings, PartReleasedAllowedFields); err != nil {
 		return nil, err
 	}
-	selectFields := buildSelectFieldsTyped(fieldStrings, "part_released")
+	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part_released")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildPartReleasedOrderByPlan(opts.OrderBy, `part_released`)
+	orderJoins, orderByClause := buildPartReleasedOrderByPlan(opts.OrderBy, `recipe_part_released`)
 	if orderByClause == "" {
-		orderByClause = " ORDER BY " + `part_released.id` + " ASC"
+		orderByClause = " ORDER BY " + `recipe_part_released.id` + " ASC"
 	}
 	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
-	innerQuery := fmt.Sprintf(`SELECT %s FROM part_released%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	innerQuery := fmt.Sprintf(`SELECT %s FROM recipe_part_released%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
 	outerCols := make([]string, len(fieldStrings))
 	for i, col := range fieldStrings {
 		outerCols[i] = `_w."` + col + `"`
@@ -1304,7 +1304,7 @@ func (r *PartReleasedRepository) FindPage(ctx context.Context, filter *PartRelea
 	if err := validateFields(fieldStrings, PartReleasedAllowedFields); err != nil {
 		return nil, err
 	}
-	selectFields := buildSelectFieldsTyped(fieldStrings, "part_released")
+	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part_released")
 	// The filter's conditions, each qualified by the table, then the
 	// keyset's.
 	var args []interface{}
@@ -1325,7 +1325,7 @@ func (r *PartReleasedRepository) FindPage(ctx context.Context, filter *PartRelea
 		}
 		args = append(args, key)
 		placeholder := fmt.Sprintf("$%d", len(args))
-		afterKey := fmt.Sprintf(`part_released.id %s %s`, comparison, placeholder)
+		afterKey := fmt.Sprintf(`recipe_part_released.id %s %s`, comparison, placeholder)
 		if firstIsKey {
 			conditions = append(conditions, afterKey)
 		} else if len(terms) == 1 {
@@ -1340,12 +1340,12 @@ func (r *PartReleasedRepository) FindPage(ctx context.Context, filter *PartRelea
 				// The key's row gives the sort field's value: no deleted_at
 				// condition and no filter, so a row soft-deleted or changed
 				// since the page before still places this one.
-				after := fmt.Sprintf(`(%s, part_released.id) %s ((SELECT %s FROM part_released AS page_key WHERE page_key.id = %s), %s)`,
+				after := fmt.Sprintf(`(%s, recipe_part_released.id) %s ((SELECT %s FROM recipe_part_released AS page_key WHERE page_key.id = %s), %s)`,
 					terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
 				conditions = append(conditions, after)
 			}
 		} else {
-			conditions = append(conditions, pageMultiAfter(`part_released`, `page_key.id`, placeholder, keysetTerms))
+			conditions = append(conditions, pageMultiAfter(`recipe_part_released`, `page_key.id`, placeholder, keysetTerms))
 		}
 	}
 	var orderByClause string
@@ -1355,10 +1355,10 @@ func (r *PartReleasedRepository) FindPage(ctx context.Context, filter *PartRelea
 			orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", terms[0].sql, direction)
 		}
 		if !firstIsKey {
-			orderByClause += fmt.Sprintf(`, part_released.id %s`, direction)
+			orderByClause += fmt.Sprintf(`, recipe_part_released.id %s`, direction)
 		}
 	} else {
-		orderByClause = pageMultiOrder(terms, hasKey, `part_released.id`)
+		orderByClause = pageMultiOrder(terms, hasKey, `recipe_part_released.id`)
 	}
 	var query string
 	if useNullsUnion {
@@ -1366,13 +1366,13 @@ func (r *PartReleasedRepository) FindPage(ctx context.Context, filter *PartRelea
 		if len(conditions) > 0 {
 			baseAnd = " AND " + strings.Join(conditions, " AND ")
 		}
-		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM part_released AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, part_released.id AS _page_key FROM part_released WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, part_released.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, part_released.id AS _page_key FROM part_released WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, part_released.id AS _page_key FROM part_released WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS part_released`, terms[0].key, afterPlaceholder, pageKeyTenant, selectFields, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
+		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM recipe_part_released AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part_released.id AS _page_key FROM recipe_part_released WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, recipe_part_released.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part_released.id AS _page_key FROM recipe_part_released WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part_released.id AS _page_key FROM recipe_part_released WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS recipe_part_released`, terms[0].key, afterPlaceholder, pageKeyTenant, selectFields, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
 	} else {
 		whereClause := ""
 		if len(conditions) > 0 {
 			whereClause = " WHERE " + strings.Join(conditions, " AND ")
 		}
-		query = fmt.Sprintf(`SELECT %s FROM part_released%s%s LIMIT %d`, selectFields, whereClause, orderByClause, limit+1)
+		query = fmt.Sprintf(`SELECT %s FROM recipe_part_released%s%s LIMIT %d`, selectFields, whereClause, orderByClause, limit+1)
 	}
 
 	rows, err := r.findRows(ctx, "FindPage", query, args, fieldStrings, opts.Fields)
@@ -1398,7 +1398,7 @@ func (r *PartReleasedRepository) FindPage(ctx context.Context, filter *PartRelea
 // pageKeyExists is nil when the table holds a row whose primary key is key,
 // soft-deleted or not, and ErrPageKey when it holds none.
 func (r *PartReleasedRepository) pageKeyExists(ctx context.Context, key any) error {
-	query := `SELECT EXISTS (SELECT 1 FROM part_released WHERE part_released.id = $1)`
+	query := `SELECT EXISTS (SELECT 1 FROM recipe_part_released WHERE recipe_part_released.id = $1)`
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, key)

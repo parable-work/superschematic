@@ -25,9 +25,9 @@ func softDeletableRoot(t *testing.T, schema *ir.Schema) {
 	)
 }
 
-// releasedLiveRoot is the live condition of part_released when Recipe is
+// releasedLiveRoot is the live condition of recipe_part_released when Recipe is
 // soft-deletable: the row's root is a live row of recipe.
-const releasedLiveRoot = "EXISTS (SELECT 1 FROM recipe AS live_root WHERE live_root.id = part_released.recipe_id AND live_root.deleted_at IS NULL)"
+const releasedLiveRoot = "EXISTS (SELECT 1 FROM recipe AS live_root WHERE live_root.id = recipe_part_released.recipe_id AND live_root.deleted_at IS NULL)"
 
 // TestReleasedRowsOfASoftDeletedRootAreLeftOut: when the graph's root is
 // soft-deletable, the repository of a member's released rows reads them
@@ -200,7 +200,7 @@ func TestReleasedRowsOfASoftDeletedRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, heading := range headings {
-			if _, err := pool.Exec(ctx, "INSERT INTO part_released (recipe_id, entity_key, rank, heading, commit_id, \"sequence\") VALUES ($1, gen_random_uuid(), $2, $3, $4, 1)", root, string(rune('F'+i)), heading, commit); err != nil {
+			if _, err := pool.Exec(ctx, "INSERT INTO recipe_part_released (recipe_id, entity_key, rank, heading, commit_id, \"sequence\") VALUES ($1, gen_random_uuid(), $2, $3, $4, 1)", root, string(rune('F'+i)), heading, commit); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -232,8 +232,8 @@ func TestReleasedRowsOfASoftDeletedRoot(t *testing.T) {
 		t.Fatalf("soft-delete Bread: %v", err)
 	}
 	var kept int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM part_released WHERE recipe_id = $1", bread.Id.ToUUID().String()).Scan(&kept); err != nil || kept != 3 {
-		t.Fatalf("part_released holds %d of Bread's rows (%v): the soft delete clears none", kept, err)
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM recipe_part_released WHERE recipe_id = $1", bread.Id.ToUUID().String()).Scan(&kept); err != nil || kept != 3 {
+		t.Fatalf("recipe_part_released holds %d of Bread's rows (%v): the soft delete clears none", kept, err)
 	}
 	rows, total, err := parts.FindMany(ctx, nil, read)
 	if err != nil || total != 1 || headings(rows) != "[Boil]" {

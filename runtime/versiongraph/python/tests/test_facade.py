@@ -370,7 +370,7 @@ def test_the_facade_arranges_a_parents_children(scratch_schema: Callable[[str], 
     still = graph.arrange(draft.id, moved.ref.version, "part", mix, [stir, weigh, scrape])
     assert (still.saved.part, still.ref.version) == ([], moved.ref.version + 1)
     stored = connection.execute(
-        'SELECT heading, rank FROM part ORDER BY parent_key NULLS FIRST, rank COLLATE "C"'
+        'SELECT heading, rank FROM recipe_part ORDER BY parent_key NULLS FIRST, rank COLLATE "C"'
     ).fetchall()
     assert stored == [("Rest", "7"), ("Mix", "F"), ("Knead", "V"), ("Stir", "7"), ("Weigh", "F"), ("Scrape", "k")]
 

@@ -130,7 +130,9 @@ export function makeNote(overrides?: Partial<Note>): Note {
  * Part - A part of the recipe's write-up, nested under another part. Its rank is
  * a string order key, so Arrange places it among its siblings, and the
  * parts a recipe has released are kept in a table of their own, with the
- * index a reader of them uses.
+ * index a reader of them uses. @table names its table recipe_part, so its
+ * history and released tables are recipe_part_history and
+ * recipe_part_released.
  */
 export interface Part {
   id?: IdentityUUID | null;

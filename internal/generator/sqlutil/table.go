@@ -71,6 +71,16 @@ func TableNameOf(schema *ir.Schema, typeName string) string {
 	return codegen.ToSnakeCase(typeName)
 }
 
+// ReleasedTableName is the table of the released rows of member, a
+// version-graph member with released: true (D139): member's table and
+// _released, so a member @table names (D85) gets a released table named
+// after that name, as one named by default does. The loader gives the
+// <Member>Released type this name and graphdesc writes it into the
+// descriptor.
+func ReleasedTableName(member *ir.TypeDef) string {
+	return TableName(member) + "_released"
+}
+
 // QueueTableName is the table of the queue td declares (D53): the name
 // @table gives it (D85), else the class's name in snake case and
 // ir.QueueTableSuffix, order_placed_queue. sqlgen's DDL and every queue
