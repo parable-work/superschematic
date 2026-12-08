@@ -33,7 +33,9 @@ setInterval(() => dev.runDue(), 1000);
 - `serve` and `runDue` are the host loop over a `Store`, as the Rust
   handler's are. `Dev` is the host: a clock, a runner, a policy, the
   routes (`dev.http`), a typed `dev.request`, the event stream, and the
-  tools (`dev.tools`, `dev.callTool`, `dev.mcpTools`).
+  tools (`dev.tools`, `dev.callTool`, `dev.mcpTools`). `dev.mcpTools`
+  names the tools whose policy asks (`confirms`, D93), whose calls the
+  transport confirms with the `McpConfirmations` the host gives it.
 - A store's answer carries a column's JSON text into the module as it is,
   so a number wider than a double reaches the handler unrounded. A unit's
   values come back through `JSON.parse`; pass `codec` for a lossless one.

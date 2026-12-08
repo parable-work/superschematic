@@ -294,7 +294,12 @@ and stamps `createdBy` and `deletedBy` where a type declares them
 (#590). With the `server` feature, `superschematic_rules_runtime::server::router(runtime,
 options)` is an axum router over the same routes, with the event and
 signal stream as server-sent events and the MCP endpoint, whose tools
-are the caller's live types' beside `plan` and `publish`.
+are the caller's live types' beside `plan` and `publish`. A tool that
+asks runs only once the person confirms the call, as in
+[development mode](/superschematic/guides/development-mode/#confirming-a-tool-that-asks).
+The server's key is drawn when it starts and its claims kept in its
+process, so servers that share a database pass one key and a shared store
+with `Options::with_confirmations`.
 
 ## The tables
 

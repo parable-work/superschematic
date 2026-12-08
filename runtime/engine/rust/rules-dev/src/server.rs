@@ -19,6 +19,16 @@
 //! the host's signals as it opens, before its first read, and once it has
 //! caught up sends what it holds of them at each pull, each `event: signal`
 //! with no `id:` (D77's primitive 2).
+//!
+//! A tool whose invocation policy asks (D93; the handler marks it
+//! `"confirm": true`) runs only once the person confirms the call, as on a
+//! generated server: the transport answers `confirmation_required` with a
+//! token, or an eliciting 2026-07-28 client `input_required`, and runs the
+//! call when it comes back with a confirmation that redeems.
+//! [`Options::confirmations`] mints and redeems them, scoped to the
+//! namespace: by default under a key drawn at start and with its claims
+//! kept in process, so a token is good for ten minutes, once, on the
+//! process that minted it, and none survives a restart.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -31,7 +41,8 @@ use axum::Router;
 use bytes::Bytes;
 use serde_json::{Map, Value};
 use superschematic_http_runtime::mcp::{
-    self, CallOutcome, Options as McpOptions, ServerInfo, Tool, ToolError, ToolSet,
+    self, CallOutcome, Confirmations, Options as McpOptions, ServerInfo, Tool, ToolError, ToolSet,
+    MIN_CONFIRMATION_KEY_BYTES,
 };
 use superschematic_rules::Caller;
 use superschematic_rules_handler::events::{self, EventsQuery};
@@ -66,19 +77,47 @@ pub struct Options {
     pub heartbeat: Duration,
     /// The name and version the MCP endpoint reports.
     pub server_info: ServerInfo,
+    /// Mints and redeems the confirmations of the tools that ask (D93),
+    /// each request's scoped to its namespace. [`Options::new`] makes them
+    /// under a random key with the claims in process;
+    /// [`Options::with_confirmations`] gives others, under a key a host
+    /// keeps or on a clock a test sets.
+    pub confirmations: Confirmations,
 }
 
 impl Options {
     /// The options with a caller from `authenticate`, a read every 200
-    /// milliseconds and a heartbeat every 5 seconds, the engine's.
+    /// milliseconds and a heartbeat every 5 seconds, the engine's, and
+    /// confirmations under a key of [`MIN_CONFIRMATION_KEY_BYTES`] random
+    /// bytes.
     pub fn new(authenticate: Authenticate) -> Self {
         Options {
             authenticate,
             poll: Duration::from_millis(200),
             heartbeat: Duration::from_millis(5_000),
             server_info: ServerInfo::new("superschematic-dev", env!("CARGO_PKG_VERSION")),
+            confirmations: random_confirmations(),
         }
     }
+
+    /// The options with `confirmations` for the tools that ask.
+    #[must_use]
+    pub fn with_confirmations(mut self, confirmations: Confirmations) -> Self {
+        self.confirmations = confirmations;
+        self
+    }
+}
+
+/// Confirmations under a key of [`MIN_CONFIRMATION_KEY_BYTES`] random
+/// bytes, drawn now: a development server's own, good for the life of its
+/// process.
+pub fn random_confirmations() -> Confirmations {
+    use ring::rand::SecureRandom;
+    let mut key = [0u8; MIN_CONFIRMATION_KEY_BYTES];
+    ring::rand::SystemRandom::new()
+        .fill(&mut key)
+        .expect("the system's random source answers");
+    Confirmations::new(&key).expect("a key of the shortest length a confirmation takes")
 }
 
 /// Development's callers: the subject [`SUBJECT_HEADER`] names, with the
@@ -225,6 +264,11 @@ async fn serve<S: Store + Send + 'static>(
                     &request_id,
                 ));
             };
+            let confirmations = routes
+                .options
+                .confirmations
+                .clone()
+                .with_scope(namespace.clone());
             let tools = DevTools {
                 dev: Arc::clone(&routes.dev),
                 caller: caller.clone(),
@@ -232,7 +276,8 @@ async fn serve<S: Store + Send + 'static>(
                 request_id: request_id.clone(),
             };
             let options = McpOptions::new(routes.options.server_info.clone())
-                .with_caller(caller.subject.clone())
+                .with_caller(mcp::caller_of(Some(&caller.subject), None))
+                .with_confirmations(Arc::new(confirmations))
                 .with_request_id(request_id);
             let answer = mcp::serve(&request, &tools, &options).await;
             let (parts, body) = answer.into_parts();
@@ -368,20 +413,62 @@ fn failed(message: String) -> ToolError {
     ToolError::Failed(message.into())
 }
 
+fn tool_of(entry: &Value) -> Result<Tool, ToolError> {
+    serde_json::from_value::<Tool>(entry["tool"].clone())
+        .map_err(|error| failed(format!("a tool reads as no MCP tool: {error}")))
+}
+
+impl<S: Store + Send + 'static> DevTools<S> {
+    async fn entries(&self) -> Result<Vec<Value>, ToolError> {
+        let (caller, namespace) = (self.caller.clone(), self.namespace.clone());
+        blocking(&self.dev, move |dev| dev.tools_in(&namespace, &caller))
+            .await
+            .map_err(|refusal| failed(refusal.message))
+    }
+}
+
 #[async_trait]
 impl<S: Store + Send + 'static> ToolSet for DevTools<S> {
     async fn list(&self) -> Result<Vec<Tool>, ToolError> {
-        let (caller, namespace) = (self.caller.clone(), self.namespace.clone());
-        let tools = blocking(&self.dev, move |dev| dev.tools_in(&namespace, &caller))
-            .await
-            .map_err(|refusal| failed(refusal.message))?;
-        tools
-            .into_iter()
-            .map(|entry| {
-                serde_json::from_value::<Tool>(entry["tool"].clone())
-                    .map_err(|error| failed(format!("a tool reads as no MCP tool: {error}")))
-            })
-            .collect()
+        self.entries().await?.iter().map(tool_of).collect()
+    }
+
+    /// The tool the handler marks `"confirm": true`, its policy asking
+    /// (D93); `None` for any other, and for one the caller is not offered,
+    /// whose call refuses it.
+    async fn confirms(&self, name: &str) -> Result<Option<Tool>, ToolError> {
+        self.entries()
+            .await?
+            .iter()
+            .find(|entry| entry["tool"]["name"] == name && entry["confirm"] == true)
+            .map(tool_of)
+            .transpose()
+    }
+
+    /// A call of a tool that asks whose arguments make no request is
+    /// refused before anyone is asked, and mints and claims nothing (D98):
+    /// the refusal the call itself would answer.
+    async fn check(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<Option<CallOutcome>, ToolError> {
+        let entries = self.entries().await?;
+        let Some(entry) = entries.iter().find(|entry| entry["tool"]["name"] == name) else {
+            return Err(ToolError::unknown(format!(
+                "development mode has no tool \"{name}\""
+            )));
+        };
+        if entry["confirm"] != true {
+            return Ok(None);
+        }
+        Ok(
+            superschematic_rules_handler::tools::request_of(&entry["call"], arguments)
+                .err()
+                .map(|refusal| {
+                    CallOutcome::Problem(refusal_problem(&refusal, &self.request_id).json())
+                }),
+        )
     }
 
     async fn call(

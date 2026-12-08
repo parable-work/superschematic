@@ -18,7 +18,7 @@ jit = ["superschematic-rules-handler/jit"]
 postgres = ["dep:postgres", "dep:superschematic-engine-pg", "superschematic-rules-adapter/postgres"]
 # The routes over HTTP as an axum router (rules_runtime::server), with the
 # event stream and the MCP endpoint (including plan and publish tools).
-server = ["dep:axum", "dep:tokio", "dep:futures-util", "dep:bytes", "dep:http", "dep:async-trait", "dep:superschematic-http-runtime"]
+server = ["dep:axum", "dep:tokio", "dep:futures-util", "dep:bytes", "dep:http", "dep:async-trait", "dep:superschematic-http-runtime", "dep:ring"]
 
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
@@ -54,6 +54,9 @@ bytes = { version = "1.12.1", optional = true }
 http = { version = "1", optional = true }
 async-trait = { version = "0.1.89", optional = true }
 superschematic-http-runtime = { path = "../../../http/rust", optional = true }
+# The MCP endpoint's confirmation key when the host names none (D93): 32
+# random bytes at start. Already in the HTTP runtime's tree.
+ring = { version = "0.17.14", optional = true }
 
 [dev-dependencies]
 # Development mode, which answers a list from every row: the parity test

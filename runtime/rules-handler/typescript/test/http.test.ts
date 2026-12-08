@@ -5,8 +5,11 @@
 // and as a stream of server-sent events, the tools MCP lists and calls,
 // a prefix, a body over the limit and a request with no caller.
 import { expect, test } from 'bun:test';
-import { Dev, MemoryStore, devCallers, RefusalError, type Caller, type DevOptions, type McpToolSet } from '../dist/index.js';
-import { handler, sqlite } from './support.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Dev, loadHandlerSync, MemoryStore, SqliteStore, devCallers, RefusalError, type Caller, type DevOptions, type McpToolSet } from '../dist/index.js';
+import { openSqlite } from '../dist/sqlite.js';
+import { checkout, handler, sqlite } from './support.ts';
 
 const BASE = 'http://dev.test/namespaces/default';
 const JSON_TYPE = 'application/json';
@@ -278,6 +281,10 @@ test('the tools are made from the live types, called by their handles, and serve
   expect(annotationsOf(listed, 'note_list_messages')).toEqual(readOnly);
   expect(annotationsOf(listed, 'note_mark_read')).toEqual(write);
   expect(await served.tools!.call('task_get', { id: 't1' })).toMatchObject({ result: { id: 't1', status: 'doing' } });
+  // No core tool asks (D93): each runs as called, its policy auto.
+  expect(listed.every(tool => tool._meta?.invocationPolicy === 'auto')).toBe(true);
+  expect(await served.tools!.confirms('task_get')).toBeUndefined();
+  expect(await served.tools!.check('task_get', {})).toBeUndefined();
   expect(await served.tools!.call('task_get', { id: 't9' })).toMatchObject({ problem: { status: 404, code: 'not_found', requestId: 'm1' } });
   await expect(served.tools!.call('task_create', { data: { title: 'x' } })).rejects.toBeInstanceOf(RangeError);
   // Without a transport the endpoint is 404.
@@ -475,4 +482,28 @@ test('multi-namespace isolation holds across SqliteStore and MemoryStore with na
     expect(namesA).not.toContain('note_create');
     expect(namesB).toContain('note_create');
   }
+});
+
+test("a tool whose policy asks is the one the transport confirms, and a call that makes no request is refused unasked", async () => {
+  // A handler of its own, which runs acme.Rating, whose rate asks (acme's always).
+  const asking = loadHandlerSync();
+  const transcript = JSON.parse(readFileSync(join(checkout, 'runtime/engine/testdata/rules/acme-rating.transcript.json'), 'utf8')) as { declarations: object[] };
+  asking.declare(transcript.declarations);
+  const host = new Dev(asking, new SqliteStore(openSqlite(':memory:'), asking.layout()), { clock: () => 1_767_225_600_000 });
+  const me: Caller = { subject: 'alice', permissions: [] };
+  const product = { name: 'Product', fields: [{ name: 'title', typeRef: { name: 'string' } }], behaviors: [{ name: 'acme.Rating', config: { maxStars: 5 } }] };
+  expect(await host.request(me, { kind: 'define', document: product })).toMatchObject({ defined: true });
+  await host.request(me, { kind: 'publish', type: 'Product' });
+  const entries = host.tools(me);
+  const rate = entries.find(entry => entry.tool.name === 'product_rate')!;
+  expect(rate.confirm).toBe(true);
+  expect(rate.tool._meta).toEqual({ invocationPolicy: 'always' });
+  expect((rate.tool.inputSchema as { properties: Record<string, unknown> }).properties.confirmationToken).toMatchObject({ type: 'string' });
+  expect(entries.filter(entry => entry.confirm === true).map(entry => entry.tool.name)).toEqual(['product_rate']);
+  const tools = host.mcpTools(me, 'm2');
+  expect(await tools.confirms('product_rate')).toEqual(rate.tool);
+  expect(await tools.confirms('product_rating_summary')).toBeUndefined();
+  expect(await tools.confirms('product_fly')).toBeUndefined();
+  expect(await tools.check('product_rate', { id: 'p1', params: { stars: 4 } })).toBeUndefined();
+  expect(await tools.check('product_rate', { params: { stars: 4 } })).toMatchObject({ problem: { status: 400, requestId: 'm2' } });
 });

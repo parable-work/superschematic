@@ -52,6 +52,10 @@ pub struct DeclaredOperation {
     pub description: String,
     /// Its parameters' JSON Schema, as the file gives it.
     pub params: Value,
+    /// Its tool's MCP invocation policy, as the file gives it
+    /// (`"invocationPolicy"`: `ask`, or an extension's value such as acme's
+    /// `always`); empty for none, which is the policy's default (D93).
+    pub invocation: String,
 }
 
 /// A behavior's declaration, as much of it as the handler reads.
@@ -199,6 +203,7 @@ fn read(file: &Value) -> Result<Declared, String> {
                     .get("paramsSchema")
                     .cloned()
                     .unwrap_or(Value::Null),
+                invocation: text(operation.get("invocationPolicy")),
             })
         })
         .collect();

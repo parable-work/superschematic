@@ -16,6 +16,15 @@
 //!
 //! Each tool comes with its call (`{"kind", "type", "use", "operation"}`),
 //! which [`request_of`] turns into the request a call with arguments makes.
+//!
+//! Each tool's `_meta` carries its MCP invocation policy under the core's
+//! key, `invocationPolicy` (D81, D93): an operation's is what its
+//! behavior's declaration says, and every other tool's the default,
+//! `auto`, as a compiled API's table operations and behavior operations
+//! get it. A tool whose policy [`confirms`] is marked `"confirm": true`
+//! beside its call, and its input schema takes the optional
+//! [`CONFIRMATION_ARGUMENT`]: the host's MCP endpoint runs a call of it
+//! only once the person confirms the call, as a generated server's does.
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Action as CoreAction, Refusal};
@@ -26,6 +35,49 @@ use crate::handler::{done, take, Context, Handler, HandlerStep, Reads, Request};
 
 /// The JSON Schema dialect a tool's input schema names.
 const TOOL_SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
+
+/// The key a tool's `_meta` names its invocation policy by: the core's
+/// (apigen's `DefaultToolInvocationKey`, D81).
+pub const INVOCATION_KEY: &str = "invocationPolicy";
+
+/// The core policy's default: a client runs the tool when a model calls it.
+pub const INVOCATION_AUTO: &str = "auto";
+
+/// The core policy's value that confirms (D93): the endpoint runs a call
+/// only once the person confirms it.
+pub const INVOCATION_ASK: &str = "ask";
+
+/// The `tools/call` argument a confirmation token comes back in, from a
+/// client that does not elicit (D93): the HTTP runtimes'
+/// `CONFIRMATION_ARGUMENT`.
+pub const CONFIRMATION_ARGUMENT: &str = "confirmationToken";
+
+/// Whether an MCP endpoint runs a tool whose invocation policy is `value`
+/// only once the person confirms the call (D93). Development mode reads
+/// the core's policy, under which `ask` confirms and `auto` does not; it
+/// has no registry to read an extension's policy from, so a value the
+/// core's does not hold, such as acme's `always`, confirms as well. That
+/// is D93's rule for a policy that lists no `Confirm`: ask before more
+/// calls rather than fewer.
+pub fn confirms(value: &str) -> bool {
+    !value.is_empty() && value != INVOCATION_AUTO
+}
+
+/// The input schema of a tool that confirms, with the optional argument a
+/// confirmation token comes back in, described as the HTTP runtimes'
+/// `with_confirmation_argument` describes it.
+fn with_confirmation_argument(mut schema: Value) -> Value {
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.insert(
+            CONFIRMATION_ARGUMENT.to_owned(),
+            json!({
+                "type": "string",
+                "description": "The confirmation token a call of this tool answered with confirmation_required, sent once the person confirms the call; leave it out to ask for one.",
+            }),
+        );
+    }
+    schema
+}
 
 /// A name in snake case: `TaskList` is `task_list`, `addBlocker`
 /// `add_blocker`, each run of other characters one `_`.
@@ -138,16 +190,54 @@ fn tool(
     read_only: bool,
     call: Value,
 ) -> Value {
-    json!({
+    tool_asking(
+        name,
+        title,
+        description,
+        input_schema,
+        read_only,
+        INVOCATION_AUTO,
+        call,
+    )
+}
+
+/// A tool whose invocation policy is `invocation`; one that [`confirms`]
+/// is marked and takes the confirmation argument.
+fn tool_asking(
+    name: String,
+    title: String,
+    description: String,
+    input_schema: Value,
+    read_only: bool,
+    invocation: &str,
+    call: Value,
+) -> Value {
+    let invocation = if invocation.is_empty() {
+        INVOCATION_AUTO
+    } else {
+        invocation
+    };
+    let confirm = confirms(invocation);
+    let input_schema = if confirm {
+        with_confirmation_argument(input_schema)
+    } else {
+        input_schema
+    };
+    let mut entry = json!({
         "tool": {
             "name": name,
             "title": title,
             "description": description,
             "inputSchema": input_schema,
             "annotations": annotations(read_only, false, false),
+            "_meta": {INVOCATION_KEY: invocation},
         },
         "call": call,
-    })
+    });
+    if confirm {
+        entry["confirm"] = Value::Bool(true);
+    }
+    entry
 }
 
 impl Handler<'_> {
@@ -432,12 +522,13 @@ impl Handler<'_> {
                 } else {
                     operation.description.clone()
                 };
-                tools.push(tool(
+                tools.push(tool_asking(
                     handle,
                     format!("{name}: {}", operation.name),
                     description,
                     input(properties, required),
                     !operation.writes,
+                    &operation.invocation,
                     json!({
                         "kind": if operation.table { "tableOperation" } else { "operation" },
                         "type": name,
@@ -756,5 +847,85 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// acme.Rating's declaration (its `rate` asks under acme's policy,
+    /// `always`), with `rate`'s policy set to `invocation` when given.
+    fn rating(invocation: Option<&str>) -> Value {
+        let transcript: Value = serde_json::from_str(include_str!(
+            "../../../testdata/rules/acme-rating.transcript.json"
+        ))
+        .expect("the transcript is JSON");
+        let mut declared = transcript["declarations"][0].clone();
+        if let Some(invocation) = invocation {
+            declared["operations"][0]["invocationPolicy"] = Value::from(invocation);
+        }
+        declared
+    }
+
+    fn product_tools(declared: Value) -> BTreeMap<String, Value> {
+        let core = superschematic_rules_behaviors::core_declaring(std::slice::from_ref(&declared))
+            .expect("the core runs acme.Rating");
+        let declarations = Declarations::ported_with(&[declared]).expect("the files read");
+        let handler = Handler::new(&core, &declarations);
+        let mut store = MemoryStore::new();
+        let context = Context::new(Caller::new("alice", Vec::<String>::new()), 1_000, "r1", 1);
+        let product = json!({
+            "name": "Product",
+            "fields": [{"name": "title", "typeRef": {"name": "string"}}],
+            "behaviors": [{"name": "acme.Rating", "config": {"maxStars": 5}}]
+        });
+        for request in [
+            Request::Define { document: product },
+            Request::Publish {
+                type_name: "Product".into(),
+                discard: false,
+            },
+        ] {
+            serve(&handler, &mut store, &request, &context).expect("served");
+        }
+        let listed = serve(&handler, &mut store, &Request::Tools, &context).expect("tools");
+        listed
+            .as_array()
+            .expect("tool array")
+            .iter()
+            .map(|entry| {
+                (
+                    entry["tool"]["name"].as_str().expect("a name").to_owned(),
+                    entry.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tool_whose_policy_asks_is_marked_and_takes_the_confirmation_argument() {
+        assert!(confirms("ask") && confirms("always"));
+        assert!(!confirms("auto") && !confirms(""));
+        for (given, invocation) in [(Some("ask"), "ask"), (None, "always")] {
+            let tools = product_tools(rating(given));
+            let rate = &tools["product_rate"];
+            assert_eq!(rate["confirm"], true, "{rate}");
+            assert_eq!(rate["tool"]["_meta"]["invocationPolicy"], invocation);
+            assert_eq!(
+                rate["tool"]["inputSchema"]["properties"][CONFIRMATION_ARGUMENT]["type"], "string",
+                "{rate}"
+            );
+            assert_eq!(rate["tool"]["inputSchema"]["required"], json!(["id"]));
+        }
+        let tools = product_tools(rating(Some("auto")));
+        assert!(tools["product_rate"].get("confirm").is_none());
+        // Every other tool runs as called, its policy the default.
+        for (name, entry) in &tools {
+            assert!(entry.get("confirm").is_none(), "{name}");
+            assert_eq!(entry["tool"]["_meta"]["invocationPolicy"], "auto", "{name}");
+            assert!(
+                entry["tool"]["inputSchema"]["properties"]
+                    .get(CONFIRMATION_ARGUMENT)
+                    .is_none(),
+                "{name}"
+            );
+        }
+        assert!(tools.contains_key("product_delete") && tools.contains_key("publish_schema"));
     }
 }

@@ -21,7 +21,7 @@ postgres = ["dep:postgres", "dep:superschematic-engine-pg", "superschematic-rule
 # serves them. The handler's router is transport-free; this is its binding.
 # The binary's move subcommand publishes a store to runtime mode (D117)
 # through superschematic-rules-runtime.
-server = ["dep:axum", "dep:tokio", "dep:futures-util", "dep:bytes", "dep:http", "dep:async-trait", "dep:superschematic-http-runtime", "dep:superschematic-rules-runtime"]
+server = ["dep:axum", "dep:tokio", "dep:futures-util", "dep:bytes", "dep:http", "dep:async-trait", "dep:superschematic-http-runtime", "dep:ring", "dep:superschematic-rules-runtime"]
 
 [[bin]]
 name = "superschematic-dev"
@@ -57,6 +57,9 @@ async-trait = { version = "0.1.89", optional = true }
 # The MCP endpoint's transport (D81, D116): the stateless streamable HTTP
 # transport over a tool set, which the generated Rust servers serve with.
 superschematic-http-runtime = { path = "../../../http/rust", optional = true }
+# The MCP endpoint's confirmation key when the host names none (D93): 32
+# random bytes at start. Already in the HTTP runtime's tree.
+ring = { version = "0.17.14", optional = true }
 # Runtime mode, which superschematic-dev move publishes a development store
 # to, its rows replayed when asked (D117).
 superschematic-rules-runtime = { path = "../rules-runtime", optional = true }
