@@ -1166,7 +1166,9 @@ it held for each behavior:
 
 - An operation's `permissions`, written with `@checks`, are the config
   paths whose permissions it checks: `transitions[].permission` is each
-  transition's, `gates.*.permission` each gate's. The permission catalog
+  transition's, `gates.*.permission` each gate's. Paths joined by `|` are
+  a fallback, the first that holds a permission the one checked:
+  `managePermission|permission`. The permission catalog
   lists under an operation only the permissions a table's config holds at
   those paths. A declaration that states none for any operation lists
   every permission its config names under each of its operations.

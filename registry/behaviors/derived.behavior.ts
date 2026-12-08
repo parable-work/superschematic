@@ -221,6 +221,7 @@ export abstract class Derived<C extends DerivedConfig> {
    * inputs are all absent and one out of attempts. Needs the config's
    * permission.
    * @scope schema
+   * @checks permission
    */
   abstract staleDerivations(params: StaleDerivationsParams): StaleDerivationsResult;
 
@@ -236,6 +237,7 @@ export abstract class Derived<C extends DerivedConfig> {
    * permission.
    * @writes
    * @scope schema
+   * @checks permission
    */
   abstract settleDerivations(params: SettleDerivationsParams): SettleDerivationsResult;
 
@@ -243,6 +245,7 @@ export abstract class Derived<C extends DerivedConfig> {
    * Lists the derived fields out of attempts, oldest first, with each one's
    * last failure. Needs the config's permission.
    * @scope schema
+   * @checks permission
    */
   abstract failedDerivations(params: FailedDerivationsParams): FailedDerivationsResult;
 
@@ -254,6 +257,7 @@ export abstract class Derived<C extends DerivedConfig> {
    * states and one whose hash moved. Needs the config's permission;
    * settleDerivations calls it.
    * @writes
+   * @checks permission
    */
   abstract applyDerived(params: ApplyDerivedParams): ApplyDerivedResult;
 

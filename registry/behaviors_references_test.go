@@ -47,6 +47,22 @@ func TestOperationPermissions(t *testing.T) {
 	if got := OperationPermissions(BehaviorOperation{Name: "list"}, config); got != nil {
 		t.Errorf("an operation that states none checks %v", got)
 	}
+	// Alternatives joined by | are a fallback: the first that reaches a
+	// permission is the one checked.
+	fallback := BehaviorOperation{Name: "skip", Permissions: []string{"managePermission|permission"}}
+	for _, tc := range []struct {
+		config string
+		want   []string
+	}{
+		{`{"managePermission": "filings.manage", "permission": "filings.work"}`, []string{"filings.manage"}},
+		{`{"permission": "filings.work"}`, []string{"filings.work"}},
+		{`{"managePermission": "", "permission": "filings.work"}`, []string{"filings.work"}},
+		{`{}`, nil},
+	} {
+		if got := OperationPermissions(fallback, json.RawMessage(tc.config)); !slices.Equal(got, tc.want) {
+			t.Errorf("OperationPermissions(%s) = %v, want %v", tc.config, got, tc.want)
+		}
+	}
 }
 
 // The core's declarations that state which operation checks which
@@ -98,6 +114,41 @@ func TestCoreOperationsStateTheirPermissions(t *testing.T) {
 			},
 		},
 		{
+			behavior: "Derived",
+			want: map[string][]string{
+				"staleDerivations":  {"permission"},
+				"settleDerivations": {"permission"},
+				"failedDerivations": {"permission"},
+				"applyDerived":      {"permission"},
+			},
+		},
+		{
+			behavior: "Payments",
+			want: map[string][]string{
+				"recordPaymentEvent": {"record.permission"},
+				"refundPayment":      {"refunds.permission"},
+				"listPaymentActions": {"record.permission"},
+				"settleRefundFor":    {"record.permission"},
+			},
+		},
+		{
+			behavior: "Recurrence",
+			want: map[string][]string{
+				"setRecurrence":   {"managePermission|permission"},
+				"complete":        {"permission"},
+				"skip":            {"managePermission|permission"},
+				"moveOne":         {"managePermission|permission"},
+				"listOccurrences": {"permission"},
+			},
+		},
+		{
+			behavior: "Revisions",
+			want: map[string][]string{
+				"approve": {"review.permission"},
+				"reject":  {"review.permission"},
+			},
+		},
+		{
 			behavior: "Schedules",
 			want: map[string][]string{
 				"setSchedule":    {"permission"},
@@ -136,6 +187,8 @@ func TestBehaviorPathsAreHeldToTheConfigSchema(t *testing.T) {
 	}{
 		{"paths it has", `, "references": [{"path": "status", "kind": "workflow"}, {"path": "rules[].when.enters", "kind": "state"}], "operations": [{"name": "sign", "paramsSchema": {"type": "object", "additionalProperties": false}, "resultSchema": {}, "permissions": ["gates.*.permission"]}]`, ""},
 		{"a member it lacks", `, "references": [{"path": "phase", "kind": "workflow"}]`, "reference phase: the config schema has no member phase"},
+		{"a fallback it has", `, "operations": [{"name": "sign", "paramsSchema": {"type": "object", "additionalProperties": false}, "resultSchema": {}, "permissions": ["gates.*.permission|status"]}]`, ""},
+		{"a fallback with a member it lacks", `, "operations": [{"name": "sign", "paramsSchema": {"type": "object", "additionalProperties": false}, "resultSchema": {}, "permissions": ["status|phase"]}]`, "operation sign permissions status|phase: the config schema has no member phase"},
 		{"a kind the build does not read", `, "references": [{"path": "status", "kind": "table"}]`, `has kind "table"`},
 		{"a type on no field", `, "references": [{"path": "status", "kind": "state", "type": "Temporal.DateTime"}]`, "which only a field's does"},
 		{"a malformed segment", `, "operations": [{"name": "sign", "paramsSchema": {"type": "object", "additionalProperties": false}, "resultSchema": {}, "permissions": ["gates.**"]}]`, `segment "**"`},

@@ -1535,7 +1535,7 @@
   "paths": {
     "/api/order/payments/list-payment-actions": {
       "post": {
-        "description": "Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded.",
+        "description": "Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission.",
         "operationId": "OrderPaymentsPaymentsListPaymentActionsHandler",
         "requestBody": {
           "content": {
@@ -1652,7 +1652,7 @@
         ],
         "x-superschematic-docs": {
           "capability": "order.payments.list-payment-actions",
-          "description": "Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded.",
+          "description": "Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission.",
           "lifecycle": "active",
           "mappingStatus": "mapped",
           "replay": {
@@ -2779,7 +2779,7 @@
     },
     "/api/refund/payments/list-payment-actions": {
       "post": {
-        "description": "Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded.",
+        "description": "Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission.",
         "operationId": "RefundPaymentsPaymentsListPaymentActionsHandler",
         "requestBody": {
           "content": {
@@ -2896,7 +2896,7 @@
         ],
         "x-superschematic-docs": {
           "capability": "refund.payments.list-payment-actions",
-          "description": "Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded.",
+          "description": "Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission.",
           "lifecycle": "active",
           "mappingStatus": "mapped",
           "replay": {

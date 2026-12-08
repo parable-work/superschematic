@@ -200,3 +200,56 @@ func TestPerOperationPermissionsOnBudgetLeaseRetriesAndSchedules(t *testing.T) {
 		}
 	}
 }
+
+// Revisions' approve and reject check its review permission and the rest
+// of its operations none (D103's step 5).
+func TestPerOperationPermissionsOnRevisions(t *testing.T) {
+	reg := registry.New(naming.Default())
+	db := ir.NewSchema("ops-db", ir.SchemaKindDB)
+	db.Types["Policy"] = &ir.TypeDef{
+		Name: "Policy",
+		Role: ir.RoleDBTable,
+		Behaviors: []ir.BehaviorRef{{
+			Name:       "Revisions",
+			Implements: true,
+			Config:     json.RawMessage(`{"review":{"permission":"policies.review"}}`),
+		}},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "title", TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	if _, err := behaviorfields.Expand(db, reg); err != nil {
+		t.Fatal(err)
+	}
+	api := ir.NewSchema("ops-api", ir.SchemaKindAPI)
+	api.OperationSets = []*ir.OperationSet{{
+		Name:               "PolicyOps",
+		BehaviorOperations: &ir.BehaviorOperationsConfig{Type: "Policy"},
+	}}
+	if _, err := Expand(api, db, reg); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, op := range api.OperationSets[0].Operations {
+		if op.BehaviorOperation != nil {
+			got[op.Name] = op.BehaviorOperation.Permissions
+		}
+	}
+	want := map[string][]string{
+		"revisionsListRevisions": nil,
+		"revisionsGetRevision":   nil,
+		"revisionsPropose":       nil,
+		"revisionsApprove":       {"policies.review"},
+		"revisionsReject":        {"policies.review"},
+		"revisionsListProposals": nil,
+	}
+	for name, wantPerms := range want {
+		if _, ok := got[name]; !ok {
+			t.Errorf("no operation %s among %v", name, got)
+		}
+		if !slices.Equal(got[name], wantPerms) {
+			t.Errorf("%s permissions = %v, want %v", name, got[name], wantPerms)
+		}
+	}
+}

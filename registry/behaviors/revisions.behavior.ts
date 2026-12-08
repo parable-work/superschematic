@@ -242,6 +242,7 @@ export abstract class Revisions<C extends RevisionsConfig> {
    * review permission.
    * @writes
    * @returns The proposal, approved.
+   * @checks review.permission
    */
   abstract approve(params: ApproveParams): ApproveResult;
 
@@ -250,6 +251,7 @@ export abstract class Revisions<C extends RevisionsConfig> {
    * review permission.
    * @writes
    * @returns The proposal, rejected.
+   * @checks review.permission
    */
   abstract reject(params: RejectParams): RejectResult;
 
