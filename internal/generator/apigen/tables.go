@@ -1405,6 +1405,12 @@ func (b *tableBuilder) rowMemberOf(owner string, view *tableView, field *ir.Fiel
 				// A key the generator adds: a UUID the database generates.
 				return rowMember{expr: row + "." + name, held: goMember{pointer: true, nilable: true, valueType: b.alias + ".IdentityUUID", canonical: "scalar:IdentityUUID"}}, nil
 			}
+			if column.Name == sqlutil.VersionColumn {
+				// The row's version (#1054), which a view of a @versioned
+				// or @optimistic table may list: the Go handlers copy no
+				// version and fence no write on If-Match yet.
+				return rowMember{}, unserved("its view %s holds %s, the row's version, and the Go server neither copies a row's version into a view nor fences a write on If-Match yet; write the operation by hand, with the row's Version and the repository's UpdateOneIfVersion", view.def.Name, field.Name)
+			}
 			return rowMember{}, unservable(owner, view, field)
 		}
 		held, ok := goMemberOf(b.dbTypes, b.alias, column.Def)

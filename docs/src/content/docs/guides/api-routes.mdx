@@ -179,6 +179,10 @@ foreign key: `OrderLineView.productId` is the `product_id` of
 products' table, or of several views of it the one an operation lists,
 with no `RefersTo` written
 ([What a value refers to](/superschematic/reference/references-and-search/#what-a-value-refers-to)).
+A view of an `@optimistic` or a `@versioned` table may list `_version`, a
+`Generic.Int64`: the row's version, which the table keeps in a column no
+field of the class declares, and which a client sends back with its write
+([The version a client sends back](/superschematic/reference/versioned-tables/#the-version-a-client-sends-back)).
 A field with no column behind it is `@virtual`, and the implementation
 fills it in:
 
@@ -1593,7 +1597,8 @@ load, since nothing says what it compares.
 
 Nothing is served that a view does not list. A result view's field reads
 the row's column of the same name, a relation's key (`assigneeId`) the
-relation's foreign key, a field marked `@decrypted` the opened value of
+relation's foreign key, `_version` the row's version on an `@optimistic`
+or a `@versioned` table, a field marked `@decrypted` the opened value of
 its `Encrypted<T>` column, or a nested `@source` view matching a to-one
 or one-to-many relation of the table (loaded through `include` with
 cycle checks and recursive reveal/access-log propagation). A result view
@@ -1755,7 +1760,25 @@ On a table with `_version`, the TypeScript server fences updates and
 deletes when the request sends an expected version (such as via
 `If-Match`): the repository runs `updateOneIfVersion` or
 `deleteOneIfVersion`, returning 409 on a stale version and 404 when the
-row does not exist.
+row does not exist. A request that sends none is not fenced, and the last
+write wins.
+
+The version to send is the one the client read. A result view that lists
+`_version` carries it
+([The version a client sends back](/superschematic/reference/versioned-tables/#the-version-a-client-sends-back)),
+on a read, a list, a create and an update alike, and the TypeScript SDK
+sends it back as `If-Match` from `{ ifMatch: row._version }`, a member of a
+method's `RequestOptions` (#1054). `If-Match` takes the version as a
+number or as its entity tag, `3`, `"3"` or `W/"3"`; `*` and no header
+fence nothing, and anything else is a 400. An update's and a create's body
+may not name `_version`.
+
+The Go and Rust servers do not fence a table operation on `If-Match` yet.
+The Rust server's result views carry `_version` as the TypeScript
+server's do. The Go server leaves a table operation whose view lists
+`_version` to the implementation, as any operation it writes no handler
+for, and the build says so: the handler reads the row's `Version` and
+fences with the repository's `UpdateOneIfVersion`.
 
 A delete is the repository's: a soft delete of a table with `deletedAt`
 and `deletedBy`, stamped with the caller, and a hard delete of any other.

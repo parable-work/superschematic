@@ -61,4 +61,43 @@ describe("a method's last argument", () => {
     expect(requests[0].signal).toBe(controller.signal);
     expect(requests[0].headers.Authorization).toBeUndefined();
   });
+
+  // The version of the row a write expects (#1054): the _version a view
+  // carries, sent as If-Match.
+  test("ifMatch sends the version the caller read as If-Match", async () => {
+    const { sdk, requests } = sdkWith();
+    const controller = new AbortController();
+    await sdk.post.countPosts({ ids }, { ifMatch: 3, signal: controller.signal });
+    expect(requests[0].headers["If-Match"]).toBe('"3"');
+    expect(requests[0].signal).toBe(controller.signal);
+
+    for (const [ifMatch, sent] of [
+      [0, '"0"'],
+      ["7", '"7"'],
+      ['"7"', '"7"'],
+      ['W/"7"', 'W/"7"'],
+      ["*", "*"],
+      [" 12 ", '"12"'],
+    ]) {
+      const { sdk, requests } = sdkWith();
+      await sdk.post.countPosts({ ids }, { ifMatch });
+      expect(requests[0].headers["If-Match"]).toBe(sent);
+    }
+  });
+
+  test("a call that names no version sends no If-Match", async () => {
+    for (const last of [undefined, new AbortController().signal, {}, { ifMatch: undefined }, { forward: { bearerToken: "alice" } }]) {
+      const { sdk, requests } = sdkWith();
+      await sdk.post.countPosts({ ids }, last);
+      expect("If-Match" in requests[0].headers).toBe(false);
+    }
+  });
+
+  test("a value that is no version is refused before the request, never sent unfenced", async () => {
+    for (const ifMatch of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2, "", "  ", 'a"b', "3\r\nX-Injected: 1"]) {
+      const { sdk, requests } = sdkWith();
+      await expect(sdk.post.countPosts({ ids }, { ifMatch })).rejects.toThrow(/ifMatch/);
+      expect(requests).toHaveLength(0);
+    }
+  });
 });

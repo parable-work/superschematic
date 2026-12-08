@@ -409,11 +409,15 @@ as `X-Client-Version`
 A method of an `@idempotent` operation sends an `Idempotency-Key`, the
 call's `idempotencyKey` or a fresh UUID
 ([An idempotency key](/superschematic/guides/client-sdks/#an-idempotency-key)).
+A call that names `ifMatch`, the `_version` a view of an `@optimistic` or
+a `@versioned` table carried, sends it as `If-Match`, so the write is
+refused with a 409 when the row has moved on since it was read
+([The version a write expects](/superschematic/guides/client-sdks/#the-version-a-write-expects)).
 
 An operation without an input type takes its arguments in order after the
 path parameters, then its query parameters as one object, if it has any,
 and an `AbortSignal` or `RequestOptions` (`{ signal, forward,
-idempotencyKey }`). A plain
+idempotencyKey, ifMatch }`). A plain
 object in the first argument's place is instead all of its arguments by
 name, followed by the query parameters and the signal or options. They
 travel where the route reads them: on `GET` in the query string, and on

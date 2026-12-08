@@ -313,6 +313,19 @@ export interface RequestOptions {
   idempotencyKey?: string;
 
   /**
+   * The version of the row this call writes, as the caller read it: the
+   * `_version` a view of an `@optimistic` or `@versioned` table carries
+   * (#1054). The call sends it as `If-Match`, and a server that fences the
+   * write on the row's version, as the TypeScript server's table
+   * operations do, refuses it with a 409 when the row has moved on since,
+   * and writes it otherwise. A number is sent as the entity tag of that
+   * version, `"3"`; a string as it is when it is a tag already (`"3"`,
+   * `W/"3"`) or `*`, and quoted otherwise. Without it the write is not
+   * fenced: the last one wins.
+   */
+  ifMatch?: number | string;
+
+  /**
    * Forward this end user: the call sends `Authorization: Bearer` with its
    * token, or no Authorization when it has none, instead of the configured
    * auth, and does not refresh on a 401.

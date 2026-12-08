@@ -42,24 +42,63 @@ export interface EncryptedPayloadEnvelope {
 
 /**
  * Reads a method's last argument: an AbortSignal, which methods have always
- * taken, or RequestOptions with a signal and the end user to forward.
+ * taken, or RequestOptions with a signal, the end user to forward and the
+ * version of the row a write expects.
  */
 export function toRequestOptions(
   value: AbortSignal | RequestOptions | null | undefined,
   idempotent: boolean = false
 ): RequestOptions & { headers?: Record<string, string> } {
+  const options = value && !isAbortSignal(value) ? value : undefined;
+  const headers: Record<string, string> = {};
   // An @idempotent operation's call carries one key, made here, before
   // the client's own retries, so each of them sends the same one (D140).
-  const key = idempotent
-    ? { headers: { 'Idempotency-Key': (value && !isAbortSignal(value) ? value.idempotencyKey : undefined) ?? newIdempotencyKey() } }
-    : {};
+  if (idempotent) {
+    headers['Idempotency-Key'] = options?.idempotencyKey ?? newIdempotencyKey();
+  }
+  // The version the caller read of the row it writes (#1054).
+  const match = ifMatchHeader(options?.ifMatch);
+  if (match !== undefined) {
+    headers['If-Match'] = match;
+  }
+  const sent = Object.keys(headers).length > 0 ? { headers } : {};
   if (value === undefined || value === null) {
-    return { ...key };
+    return { ...sent };
   }
   if (isAbortSignal(value)) {
-    return { signal: value, ...key };
+    return { signal: value, ...sent };
   }
-  return { signal: value.signal, forward: value.forward, ...key };
+  return { signal: value.signal, forward: value.forward, ...sent };
+}
+
+/**
+ * The If-Match header of RequestOptions.ifMatch (#1054): a row's version, a
+ * whole number that is not negative, as its entity tag, `"3"`; a string as
+ * it is when it is a tag already (`"3"`, `W/"3"`) or `*`, and quoted
+ * otherwise. Absent sends none. A value that is no version is refused here,
+ * before the request, so a write meant to be fenced is never sent unfenced.
+ */
+export function ifMatchHeader(version: number | string | null | undefined): string | undefined {
+  if (version === undefined || version === null) {
+    return undefined;
+  }
+  if (typeof version === 'number') {
+    if (!Number.isSafeInteger(version) || version < 0) {
+      throw new TypeError(`ifMatch: a row's version is a whole number that is not negative, not ${version}`);
+    }
+    return `"${version}"`;
+  }
+  const tag = String(version).trim();
+  if (tag === '') {
+    throw new TypeError('ifMatch: an empty value names no version');
+  }
+  if (tag === '*' || /^(W\/)?"[^"\r\n]*"$/u.test(tag)) {
+    return tag;
+  }
+  if (/["\r\n]/u.test(tag)) {
+    throw new TypeError(`ifMatch: ${JSON.stringify(tag)} is no entity tag`);
+  }
+  return `"${tag}"`;
 }
 
 /**

@@ -191,3 +191,42 @@ is a field of the class, or one for each party that writes a row, each
 over its own columns, is `@fenced`
 ([Fences](/superschematic/guides/database-tables/#fences)), which the
 writer advances and a trigger checks.
+
+### The version a client sends back
+
+The class declares no `_version` field: the build adds the column. An
+API's view of an `@optimistic` or a `@versioned` table may still list it,
+and then reads the row's version, with no `@virtual` (#1054):
+
+```ts
+@source(Pantry)
+export abstract class PantryView {
+  id: Identity.UUID;
+  shelves: Generic.Int64;
+  _version: Generic.Int64;
+}
+```
+
+A client that read a row then holds the version to send back with its
+write, in `If-Match`, and the write is refused with a 409 when the row has
+moved on since. The TypeScript SDK sends it from a method's
+`RequestOptions`:
+
+```ts
+const pantry = await sdk.pantries.getPantry(id);
+try {
+  await sdk.pantries.updatePantry(id, { shelves: 4 }, { ifMatch: pantry._version });
+} catch (error) {
+  if (error instanceof ApiError && error.statusCode === 409) {
+    // Someone wrote the row first: read it again and decide.
+  }
+  throw error;
+}
+```
+
+A list's items and a subscription's results carry each row's version the
+same way. The loader holds the field to its table: the source keeps a
+version, and the field is one `Generic.Int64`. A body of a create or an
+update may not name it, since no write sets a version.
+[An update's members](/superschematic/guides/api-routes/#an-updates-members)
+says which server fences a table operation's write.

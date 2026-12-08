@@ -695,6 +695,45 @@ request is the API's 422 `idempotency_key_reused`, and a repeat while the
 first call is still running its 409 `idempotency_in_flight`, each the
 SDK's API error with that code.
 
+## The version a write expects
+
+A view of an `@optimistic` or a `@versioned` table may list `_version`,
+the row's version, which the database bumps on every update
+([The version a client sends back](/superschematic/reference/versioned-tables/#the-version-a-client-sends-back)).
+A client that read a row sends the version it read back with its write, so
+a write over a row someone else changed in between is refused, not lost
+(#1054). In the TypeScript SDK it is `ifMatch`, a member of a method's
+`RequestOptions`, which the call sends as `If-Match`:
+
+```ts
+const shelf = await sdk.shelves.getShelf(id);
+// ...the person edits the label...
+try {
+  const saved = await sdk.shelves.updateShelf(id, { label }, { ifMatch: shelf._version });
+  // saved._version is the next one, to send with the next write.
+} catch (error) {
+  if (error instanceof ApiError && error.statusCode === 409) {
+    // The shelf changed since it was read: read it again, and let the person decide.
+  } else {
+    throw error;
+  }
+}
+```
+
+A number is sent as that version's entity tag, `"3"`. A string is sent as
+it is when it is a tag already, `"3"` or `W/"3"`, or `*`, and quoted
+otherwise. A value that is no version, a negative or a fractional number
+or an empty string, is a `TypeError` before the request, so a write meant
+to be fenced is never sent unfenced. A call that names no `ifMatch` sends
+no header, and the last write wins.
+
+The server decides what the header does. The TypeScript server's table
+operations fence an update and a delete on it
+([An update's members](/superschematic/guides/api-routes/#an-updates-members));
+an operation written by hand reads `If-Match` from its request and fences
+through the repository's `updateOneIfVersion`. The Go, Python and Rust
+SDKs have no such option yet.
+
 ## Install them
 
 Until the packages are published, a service uses the generated packages

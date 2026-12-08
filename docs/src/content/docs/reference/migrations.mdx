@@ -432,6 +432,11 @@ service's tables. It reads the column behind each of the view's fields: a
 relation field reads its foreign-key column, and so does a relation's key,
 a field `<r>Id` that reads the key of the table's relation `r`
 ([What a value refers to](/superschematic/reference/references-and-search/#what-a-value-refers-to)).
+A view's `_version` reads the `_version` column of its `@optimistic` or
+`@versioned` table
+([The version a client sends back](/superschematic/reference/versioned-tables/#the-version-a-client-sends-back)),
+so a plan that takes the version off a table a live API still reads it
+from is `api-breaking`.
 A `@virtual` field reads none. A view of a type that is not a table, such
 as a base class, reads nothing.
 

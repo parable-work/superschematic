@@ -15,8 +15,10 @@ import (
 // (a relation field reads its foreign-key column; a @virtual field reads
 // nothing). A field <r>Id that the table type does not declare, where r is
 // one Relation, is the relation's key (D61, amended): it reads r's
-// foreign-key column too, as ir.RelationKey finds it in the IR. Reads are
-// sorted by table, column, then via.
+// foreign-key column too, as ir.RelationKey finds it in the IR. A field
+// _version that the table type does not declare reads the row version a
+// @versioned or @optimistic table keeps (#1054). Reads are sorted by
+// table, column, then via.
 //
 // A target is split as the loader's @source verification splits it: the
 // service is everything before the last dot. A view of a type that is not
@@ -58,6 +60,9 @@ func SourceReads(consumer *ir.Schema, database string, model *Model) ([]Read, er
 			if len(columns) == 0 {
 				columns = relationKeyColumns(table, typeName, field.Name)
 			}
+			if len(columns) == 0 && field.Name == rowVersionColumn {
+				columns = rowVersionColumns(table)
+			}
 			for _, column := range columns {
 				reads = append(reads, Read{
 					Reader: consumer.Name,
@@ -70,6 +75,22 @@ func SourceReads(consumer *ir.Schema, database string, model *Model) ([]Read, er
 	}
 	sortReads(reads)
 	return reads, nil
+}
+
+// rowVersionColumn is the column a @versioned or @optimistic table keeps
+// its row version in, and the field of a view that reads it (#1054).
+const rowVersionColumn = "_version"
+
+// rowVersionColumns lists the column a view's _version field reads: the
+// table's _version, a column the generator adds, which has no origin. A
+// table that keeps no version has none, and the field then reads nothing.
+func rowVersionColumns(table *Table) []*Column {
+	for _, column := range table.Columns {
+		if column.Name == rowVersionColumn && column.Origin == "" {
+			return []*Column{column}
+		}
+	}
+	return nil
 }
 
 // originColumns lists the table's columns whose origin is origin

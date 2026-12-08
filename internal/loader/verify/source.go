@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -30,6 +31,9 @@ import (
 //     A field marked @computed("<use>.<field>") is neither: it holds a
 //     value a behavior use of S computes at a read (#812), and
 //     checkComputed holds it to S's uses.
+//     A field named _version that is not @virtual is neither: it reads the
+//     row's version, which a @versioned or @optimistic S keeps in a column
+//     no field of S declares (#1054), and checkRowVersion holds it to S.
 //  4. Removal is silent: V omitting a field of S is the intended pattern.
 //     The exception is opt-in: omitting a field S marks @sourceMustProject
 //     draws a warning.
@@ -83,6 +87,13 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 			}
 			checkDecrypted(td, f, sf, onSource && !f.Virtual, r)
 			if !onSource {
+				if f.Name == sqlutil.VersionColumn && !f.Virtual {
+					// The row's version (#1054): a @versioned or
+					// @optimistic table keeps it in a column no field of
+					// the class declares, and a view may read it.
+					checkRowVersion(schema, in, td, src, f, r)
+					continue
+				}
 				if behaviorops.IsExpandedCreateBehaviorsField(f, behaviorops.CreateBehaviorsType(src.Name)) {
 					// Expanded create behavior parameters (#729): added by
 					// behaviorops.ExpandCreateBehaviors to create body views.
@@ -127,6 +138,31 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 
 		td.Source.Virtual = virtual
 		td.Source.OmittedFromSource = omitted
+	}
+}
+
+// rowVersionType is the type of a row's version, the BIGINT _version of a
+// @versioned or @optimistic table.
+const rowVersionType = "Generic.Int64"
+
+// checkRowVersion holds a view's _version field to the row version of its
+// source, src (#1054). A @versioned or @optimistic table keeps a version
+// the database bumps on every update, in a column no field of the class
+// declares, and its repositories fence a write on it. A view that lists
+// _version reads that column, so a client that read a row holds the version
+// to send back with its write (If-Match), and the write is refused when the
+// row has moved on. The source must keep a version, and the field holds one
+// Generic.Int64. A _version marked @virtual is a @virtual field like any
+// other, which the implementation fills.
+func checkRowVersion(schema *ir.Schema, in Input, view, src *ir.TypeDef, f *ir.FieldDef, r *Result) {
+	_, table := behaviorsOf(schema, in, view.Source.Target, src)
+	switch {
+	case table == nil || (!table.Versioned && !table.Optimistic):
+		r.errorf(view.Owner, "%s.%s reads a row's version, which a @versioned or @optimistic table keeps, and %s is neither; mark the table @optimistic, or leave the field out of the view",
+			view.Name, f.Name, view.Source.Target)
+	case f.TypeRef.Name != rowVersionType || f.TypeRef.IsArray || f.TypeRef.IsArrayOfArrays || f.TypeRef.IsMap:
+		r.errorf(view.Owner, "%s.%s holds %s; the version of a row of %s is one %s",
+			view.Name, f.Name, typeRefString(f.TypeRef), view.Source.Target, rowVersionType)
 	}
 }
 

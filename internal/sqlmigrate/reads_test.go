@@ -69,6 +69,24 @@ func readsConsumer() *ir.Schema {
 		Source: &ir.SourceRef{Target: "shop-db.Order"},
 		Fields: []*ir.FieldDef{{Name: "total"}, {Name: "customerId", Virtual: true}},
 	}
+	// A view's _version reads the row version its table keeps (#1054), a
+	// column the generator adds; a @virtual one reads nothing, and neither
+	// does one of a table that keeps no version.
+	schema.Types["OrderVersion"] = &ir.TypeDef{
+		Name:   "OrderVersion",
+		Source: &ir.SourceRef{Target: "shop-db.Order"},
+		Fields: []*ir.FieldDef{{Name: "_version"}},
+	}
+	schema.Types["OrderEtag"] = &ir.TypeDef{
+		Name:   "OrderEtag",
+		Source: &ir.SourceRef{Target: "shop-db.Order"},
+		Fields: []*ir.FieldDef{{Name: "_version", Virtual: true}},
+	}
+	schema.Types["CustomerVersion"] = &ir.TypeDef{
+		Name:   "CustomerVersion",
+		Source: &ir.SourceRef{Target: "shop-db.Customer"},
+		Fields: []*ir.FieldDef{{Name: "_version"}},
+	}
 	// Another database's Order, a type of shop-db that is not a table, and
 	// a local projection read nothing from shop-db.
 	schema.Types["LegacyOrder"] = &ir.TypeDef{
@@ -97,6 +115,7 @@ func TestSourceReads(t *testing.T) {
 	reads, err := SourceReads(readsConsumer(), "shop-db", readsModel())
 	require.NoError(t, err)
 	assert.Equal(t, []Read{
+		{Reader: "shop-api", Via: "OrderVersion._version", Table: "order", Column: "_version"},
 		{Reader: "shop-api", Via: "OrderView.customer", Table: "order", Column: "customer_id"},
 		{Reader: "shop-api", Via: "OrderView.customerId", Table: "order", Column: "customer_id"},
 		{Reader: "shop-api", Via: "OrderView.id", Table: "order", Column: "id"},
