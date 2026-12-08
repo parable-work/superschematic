@@ -11,7 +11,9 @@ import {
   type AttachmentDerivative,
   type Attachments,
   type AttachmentsBucket,
+  type PendingFile,
 } from './rowfeatures.js';
+import { currentTenant, isSystemBypass, restoreWorkerTenantContext, withSystemBypass, withTenant } from './tenancy.js';
 
 /*
 The file processor's wiring (D154, D159, #702): attachments' pending and
@@ -31,6 +33,11 @@ logged without the file's bytes or text.
 It runs within its caller's invocation: a job's or a worker's, or an
 operation's after a write. Each slot's provider runs as its own principal
 (D159), and the ORM it is given writes as its caller.
+
+With tenancy, a pass with a tenant active takes that tenant's files. A
+pass with none, as a job's is, reads every tenant's pending files under
+the system bypass and records each file's result inside that file's
+tenant (#1080).
 */
 
 /** What processFiles reads and writes. */
@@ -87,48 +94,57 @@ export async function processFiles(options: FileProcessingOptions, run: { readon
     }
     return out;
   };
-  for (const kind of ['extraction', 'preview'] as const) {
-    for (const file of await options.orm.attachments.pending(kind, { limit })) {
-      const at = { objectKey: file.objectKey, mediaType: file.mediaType, kind };
-      try {
-        const readers = await processors(file.mediaType);
-        if (readers.length === 0) throw new Unprocessable(`no files slot of the environment reads ${file.mediaType}`);
-        const bytes = await readObject(options.bucket, file.objectKey, maxBytes);
-        const input = { mediaType: file.mediaType, bytes };
-        if (kind === 'extraction') {
-          let text: string | undefined;
-          for (const processor of readers) {
-            const answer = await processor.extractText(input);
-            if (answer) {
-              text = answer.text;
-              break;
-            }
+  // With no tenant active, every tenant's files are read under the system
+  // bypass, and each file is processed, and its result recorded, inside its
+  // own tenant (#1080).
+  const everyTenant = currentTenant() === undefined && !isSystemBypass();
+  const pending = (kind: 'extraction' | 'preview'): Promise<PendingFile[]> =>
+    everyTenant ? withSystemBypass(() => options.orm.attachments.pending(kind, { limit })) : options.orm.attachments.pending(kind, { limit });
+  const within = <T>(file: PendingFile, fn: () => Promise<T>): Promise<T> =>
+    file.tenantId !== undefined ? withTenant(restoreWorkerTenantContext(file.tenantId), fn) : everyTenant ? withSystemBypass(fn) : fn();
+  const one = async (kind: 'extraction' | 'preview', file: PendingFile): Promise<void> => {
+    const at = { objectKey: file.objectKey, mediaType: file.mediaType, kind };
+    try {
+      const readers = await processors(file.mediaType);
+      if (readers.length === 0) throw new Unprocessable(`no files slot of the environment reads ${file.mediaType}`);
+      const bytes = await readObject(options.bucket, file.objectKey, maxBytes);
+      const input = { mediaType: file.mediaType, bytes };
+      if (kind === 'extraction') {
+        let text: string | undefined;
+        for (const processor of readers) {
+          const answer = await processor.extractText(input);
+          if (answer) {
+            text = answer.text;
+            break;
           }
-          if (text === undefined) throw new Unprocessable(`no file processor extracts the text of ${file.mediaType}`);
-          await options.orm.attachments.processed({ objectKey: file.objectKey, extraction: { state: 'done', text } });
-          extracted++;
-        } else {
-          let made: { mediaType: string; bytes: Uint8Array } | undefined;
-          for (const processor of readers) {
-            const answer = await processor.preview(input, options.preview ?? { maxWidth: 320, maxHeight: 160 });
-            if (answer) {
-              made = answer;
-              break;
-            }
-          }
-          if (made === undefined) throw new Unprocessable(`no file processor previews ${file.mediaType}`);
-          const object = previewObjectOf(file.objectKey);
-          await options.bucket.put(object, made.bytes, { contentType: made.mediaType });
-          await options.orm.attachments.processed({ objectKey: file.objectKey, preview: { state: 'done', object } });
-          previewed++;
         }
-      } catch (error) {
-        const reason = error instanceof Unprocessable ? error.message : error instanceof Error ? error.message : String(error);
-        log.warn('a file was not processed', { ...at, reason });
-        await options.orm.attachments.processed(kind === 'extraction' ? { objectKey: file.objectKey, extraction: { state: 'failed' } } : { objectKey: file.objectKey, preview: { state: 'failed' } });
-        failed++;
+        if (text === undefined) throw new Unprocessable(`no file processor extracts the text of ${file.mediaType}`);
+        await options.orm.attachments.processed({ objectKey: file.objectKey, extraction: { state: 'done', text } });
+        extracted++;
+      } else {
+        let made: { mediaType: string; bytes: Uint8Array } | undefined;
+        for (const processor of readers) {
+          const answer = await processor.preview(input, options.preview ?? { maxWidth: 320, maxHeight: 160 });
+          if (answer) {
+            made = answer;
+            break;
+          }
+        }
+        if (made === undefined) throw new Unprocessable(`no file processor previews ${file.mediaType}`);
+        const object = previewObjectOf(file.objectKey);
+        await options.bucket.put(object, made.bytes, { contentType: made.mediaType });
+        await options.orm.attachments.processed({ objectKey: file.objectKey, preview: { state: 'done', object } });
+        previewed++;
       }
+    } catch (error) {
+      const reason = error instanceof Unprocessable ? error.message : error instanceof Error ? error.message : String(error);
+      log.warn('a file was not processed', { ...at, reason });
+      await options.orm.attachments.processed(kind === 'extraction' ? { objectKey: file.objectKey, extraction: { state: 'failed' } } : { objectKey: file.objectKey, preview: { state: 'failed' } });
+      failed++;
     }
+  };
+  for (const kind of ['extraction', 'preview'] as const) {
+    for (const file of await pending(kind)) await within(file, () => one(kind, file));
   }
   return { extracted, previewed, failed };
 }

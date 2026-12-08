@@ -342,14 +342,28 @@ export interface Attachments {
   file(input: FileRef & { readonly to: RowRef; readonly move?: boolean; readonly role?: string }): Promise<Attachment>;
   /** A released message's work, which the released queue's worker calls: deletes the object, its preview, and its derivatives once no file names it. */
   release(message: { readonly objectKey: string; readonly derivativeKeys?: readonly string[] }, options: { readonly bucket: AttachmentsBucket }): Promise<{ readonly deleted: boolean }>;
-  /** The objects whose extraction or preview a processor has yet to make, each once, oldest first. */
-  pending(kind: 'extraction' | 'preview', options?: { readonly limit?: number }): Promise<{ objectKey: string; mediaType: string; contentHash: string }[]>;
-  /** Records what a file processor made of an object, on every file that names it; answers how many. */
+  /**
+   * The objects whose extraction or preview a processor has yet to make, each
+   * once, oldest first. Under the system bypass with no tenant active, a
+   * tenant-scoped table's files of every tenant are read, each object once per
+   * tenant, with tenantId naming the tenant (#1080).
+   */
+  pending(kind: 'extraction' | 'preview', options?: { readonly limit?: number }): Promise<PendingFile[]>;
+  /** Records what a file processor made of an object, on every file of the active tenant that names it; answers how many. */
   processed(input: {
     readonly objectKey: string;
     readonly extraction?: { readonly state: 'done' | 'failed'; readonly text?: string };
     readonly preview?: { readonly state: 'done' | 'failed'; readonly object?: string };
   }): Promise<number>;
+}
+
+/** An object whose extraction or preview a processor has yet to make. */
+export interface PendingFile {
+  readonly objectKey: string;
+  readonly mediaType: string;
+  readonly contentHash: string;
+  /** The tenant whose files name the object, when pending read every tenant's under the system bypass (#1080). */
+  readonly tenantId?: string;
 }
 
 /** A file, by the table of its row and its id. */
@@ -1628,15 +1642,29 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       const unions = Object.values(definition.holders).map(holder => {
         const holderTenant = tenantForRead(host, holder);
         const tenantCond = holderTenant ? (args.push(holderTenant.tenantId), ` AND ${tenantColQuoted(holder)} = $${args.length}`) : '';
-        return `SELECT "object_key", "media_type", "content_hash", "uploaded_at" FROM ${holder.table} WHERE ${column} = 'pending' AND "state" = 'ready'${tenantCond}`;
+        // Under the system bypass a tenant-scoped table's files of every
+        // tenant are read, each named with its tenant, so the pass records
+        // each file's result inside that tenant (#1080).
+        const tenant = holder.tenantScoped && !holderTenant ? `CAST(${tenantColQuoted(holder)} AS TEXT)` : 'CAST(NULL AS TEXT)';
+        return `SELECT "object_key", "media_type", "content_hash", "uploaded_at", ${tenant} AS "tenant" FROM ${holder.table} WHERE ${column} = 'pending' AND "state" = 'ready'${tenantCond}`;
       });
-      const rows = (
-        await host.query(
-          `SELECT "object_key", min("media_type") AS media_type, min("content_hash") AS content_hash FROM (${unions.join(' UNION ALL ')}) AS files GROUP BY "object_key" ORDER BY min("uploaded_at") LIMIT ${limit}`,
-          args
-        )
-      ).rows;
-      return rows.map(r => ({ objectKey: String(r.object_key), mediaType: String(r.media_type), contentHash: String(r.content_hash) }));
+      // A transaction, so the active tenant or the bypass reaches row-level
+      // security on Postgres.
+      const rows = await host.transaction(
+        async h =>
+          (
+            await h.query(
+              `SELECT "object_key", min("media_type") AS media_type, min("content_hash") AS content_hash, "tenant" FROM (${unions.join(' UNION ALL ')}) AS files GROUP BY "object_key", "tenant" ORDER BY min("uploaded_at") LIMIT ${limit}`,
+              args
+            )
+          ).rows
+      );
+      return rows.map(r => ({
+        objectKey: String(r.object_key),
+        mediaType: String(r.media_type),
+        contentHash: String(r.content_hash),
+        ...(r.tenant === null || r.tenant === undefined ? {} : { tenantId: String(r.tenant) }),
+      }));
     },
 
     async processed(input) {
@@ -1651,23 +1679,26 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         sets.push(`"preview" = $${baseValues.length - 1}`, `"preview_object" = $${baseValues.length}`);
       }
       if (sets.length === 0) return 0;
-      let n = 0;
       const woken = new Set<string>();
-      for (const holder of Object.values(definition.holders)) {
-        const holderTenant = tenantForRead(host, holder);
-        const values = [...baseValues];
-        let where = '"object_key" = $1';
-        if (holderTenant) {
-          values.push(holderTenant.tenantId);
-          where += ` AND ${tenantColQuoted(holder)} = $${values.length}`;
+      // A transaction, so the active tenant or the bypass reaches row-level
+      // security on Postgres.
+      const n = await host.transaction(async h => {
+        let touchedAll = 0;
+        for (const holder of Object.values(definition.holders)) {
+          const holderTenant = tenantForRead(h, holder);
+          const values = [...baseValues];
+          let where = '"object_key" = $1';
+          if (holderTenant) {
+            values.push(holderTenant.tenantId);
+            where += ` AND ${tenantColQuoted(holder)} = $${values.length}`;
+          }
+          const touched = (await h.query(`UPDATE ${holder.table} SET ${sets.join(', ')} WHERE ${where}`, values)).rowCount;
+          touchedAll += touched;
+          if (touched > 0 && holder.searchQueue) woken.add(holder.searchQueue);
         }
-        const touched = (await host.query(`UPDATE ${holder.table} SET ${sets.join(', ')} WHERE ${where}`, values)).rowCount;
-        n += touched;
-        if (touched > 0 && holder.searchQueue && !woken.has(holder.searchQueue)) {
-          woken.add(holder.searchQueue);
-          wakeAfterEnqueue(queueWakeKey(host.database, holder.searchQueue));
-        }
-      }
+        return touchedAll;
+      });
+      for (const queue of woken) wakeAfterEnqueue(queueWakeKey(host.database, queue));
       return n;
     },
   };
