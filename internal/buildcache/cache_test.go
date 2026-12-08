@@ -13,6 +13,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 func writeFile(t *testing.T, path string, contents string) {
@@ -363,6 +364,74 @@ func TestComputeInputHashesFollowNaming(t *testing.T) {
 	withCopy, err := ComputeInputHashes(services, repo, naming.Naming{Deps: naming.DepsConfig{Copy: "schemas/deps.json"}})
 	require.NoError(t, err)
 	assert.Equal(t, zero["svc"], withCopy["svc"], "[deps] copy is written after the build and must not change the key")
+}
+
+// TestTheKeyCoversTheNamingKeysItsKindReads: with the registry, a
+// service's key covers the keys of the naming file a build of its kind
+// reads (D203). An edit to a key its kind leaves out keeps the key; an
+// edit to one it reads moves it, as it moves the key of every kind that
+// reads it. A kind the registry cannot bound keys on the whole naming,
+// as a hasher with no registry does, and the files [cache] inputs names
+// enter every key whatever keys the kind reads.
+func TestTheKeyCoversTheNamingKeysItsKindReads(t *testing.T) {
+	repo := t.TempDir()
+	service := func(name string, kind ir.SchemaKind) buildplan.Service {
+		dir := filepath.Join(repo, "schemas", "services", name)
+		writeFile(t, filepath.Join(dir, "src", name+".schema.yaml"), "name: "+name+"\n")
+		return buildplan.Service{Name: name, Dir: dir, Config: &schemaconfig.SchemaConfig{Name: name, Kind: kind}}
+	}
+	services := []buildplan.Service{
+		service("shop-db", ir.SchemaKindDB),
+		service("shop-media", ir.SchemaKindBucket),
+		service("shop-api", ir.SchemaKindAPI),
+		service("shop-other", ir.SchemaKind("Other")),
+	}
+	reg := registry.New(naming.Default())
+	hash := func(names naming.Naming, reg *registry.Registry) map[string]string {
+		t.Helper()
+		return NewInputHasher(services, repo, names).WithRegistry(reg).HashAll(services)
+	}
+	base := hash(naming.Default(), reg)
+
+	edited := naming.Default()
+	edited.GoAPI.ValidationErrorCode = "invalid"
+	got := hash(edited, reg)
+	assert.Equal(t, base["shop-db"], got["shop-db"], "a DB's build reads no [go_api]")
+	assert.Equal(t, base["shop-media"], got["shop-media"], "a bucket's build reads no [go_api]")
+	assert.NotEqual(t, base["shop-api"], got["shop-api"], "an API's build reads [go_api]")
+	assert.NotEqual(t, base["shop-other"], got["shop-other"], "a kind the registry cannot bound reads every key")
+
+	edited = naming.Default()
+	edited.Cache.Root = filepath.Join(repo, "elsewhere")
+	got = hash(edited, reg)
+	for _, name := range []string{"shop-db", "shop-media", "shop-api"} {
+		assert.Equal(t, base[name], got[name], "where the cache sits is no key a build of %s reads", name)
+	}
+
+	edited = naming.Default()
+	edited.NpmScope = "@acme"
+	got = hash(edited, reg)
+	assert.NotEqual(t, base["shop-db"], got["shop-db"], "a DB's build reads npm_scope")
+	assert.NotEqual(t, base["shop-api"], got["shop-api"], "an API's build reads npm_scope")
+	assert.Equal(t, base["shop-media"], got["shop-media"], "a bucket's build reads no npm_scope")
+
+	edited = naming.Default()
+	edited.AuthProvider = "other"
+	got = hash(edited, reg)
+	assert.NotEqual(t, base["shop-media"], got["shop-media"], "every build reads auth_provider")
+
+	edited = naming.Default()
+	edited.GoAPI.ValidationErrorCode = "invalid"
+	none, moved := hash(naming.Default(), nil), hash(edited, nil)
+	assert.NotEqual(t, none["shop-db"], moved["shop-db"], "with no registry, every key enters every key")
+
+	writeFile(t, filepath.Join(repo, "permissions.yml"), "roles: []\n")
+	declared := naming.Default()
+	declared.Cache.Inputs = []string{"permissions.yml"}
+	before := hash(declared, reg)
+	writeFile(t, filepath.Join(repo, "permissions.yml"), "roles: [admin]\n")
+	after := hash(declared, reg)
+	assert.NotEqual(t, before["shop-media"], after["shop-media"], "a file [cache] inputs names enters every key")
 }
 
 // [cache] inputs are the only way a file outside the schema tree reaches the

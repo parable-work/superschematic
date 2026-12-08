@@ -184,7 +184,7 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 		errWriter = io.MultiWriter(cmd.ErrOrStderr(), profileTotals)
 	}
 
-	tasks, hasher, hashes, err := makeBuildAllTasks(services, repoRoot, cacheRoot, activeNaming)
+	tasks, hasher, hashes, err := makeBuildAllTasks(services, repoRoot, cacheRoot, activeNaming, reg)
 	if err != nil {
 		return err
 	}
@@ -489,12 +489,13 @@ func emitSchemaDeps(cmd *cobra.Command, outputRoot, copyPath string, services []
 	return nil
 }
 
-func makeBuildAllTasks(services []buildplan.Service, repoRoot string, cacheRoot string, names naming.Naming) ([]buildAllTask, *buildcache.InputHasher, map[string]string, error) {
+func makeBuildAllTasks(services []buildplan.Service, repoRoot string, cacheRoot string, names naming.Naming, reg *registry.Registry) ([]buildAllTask, *buildcache.InputHasher, map[string]string, error) {
 	// Every build writes a stamp, cached or not, so the input hashes are
 	// always computed. With a cache, a service that dist holds no build
 	// of hashes with the depfiles its entry kept, so a fresh checkout
-	// restores it.
-	hasher := buildcache.NewInputHasher(services, repoRoot, names).WithCache(cacheRoot)
+	// restores it. Each hash covers the keys of the naming file a build
+	// of its service's kind reads (D203).
+	hasher := buildcache.NewInputHasher(services, repoRoot, names).WithCache(cacheRoot).WithRegistry(reg)
 	hashes := hasher.HashAll(services)
 	tasks := make([]buildAllTask, 0, len(services))
 	for _, service := range services {

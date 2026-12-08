@@ -281,9 +281,20 @@ service:
 
 - every build reads `auth_provider`, `authoring_packages`, `behaviors`,
   `package_aliases`, every `[extension.<name>]` table and `[tasks]`;
-- a kind adds the keys its own code reads (`KindSpec.NamingKeys`). The
-  core's Tasks kind adds none. The other core kinds read too much of the
-  file to bound, so a schema input of any of them holds the whole file;
+- a kind adds the keys its own code reads (`KindSpec.NamingKeys`), and
+  what loading the services it reaches reads. Every core kind bounds
+  them:
+
+  | Kind | Keys it adds |
+  |------|--------------|
+  | Tasks, Bucket | none |
+  | Site | `http_runtime_npm_package`, `implementation_paths`, `npm_scope`, `[paths]`, `rules_npm_package`, `scalar_npm_package` and `versiongraph_npm_package` |
+  | DB, General, MemoryStore | every key but `[cache]`, `[deps]` and the keys only an API's own outputs read: `[go_api]`, `[rust_api]`, `model_input_schema_budget`, `tool_any_json_null`, `python_sdk_module_prefix` and `python_sdk_module_suffix` |
+  | API, Stack | every key but `[cache]` and `[deps]` |
+
+  A kind registered by an extension that declares no keys holds the
+  whole file. A key the naming file gains in a later release is read by
+  the kinds that read every key but some, until they say otherwise;
 - an extension whose code runs in a build of the kind, such as a task
   section with a `Verify`, adds the keys it says it reads
   ([`NamingKeys`](/superschematic/extending/write-an-extension/#the-extension-type)).
@@ -298,7 +309,13 @@ word `kind` anywhere else, holds the whole file. So does a naming file
 the binary refuses, which fails every build. An edit to a key no build
 of a Tasks service reads, such as `[paths]` or `go_module_root`, changes
 no schema input of a Tasks service, and so no key of the task that
-checks the task file.
+checks the task file. An edit to `[go_api]` changes the schema inputs of
+APIs and stacks, and of no DB, General, MemoryStore, Site, Bucket or
+Tasks service.
+
+The build cache keys a service on the same keys (`build-all`): an edit
+to a key a build of its kind leaves out keeps its entry, and the files
+`[cache] inputs` lists enter every key.
 
 It leaves out what a build writes and a tool keeps, wherever it sits
 under the root: the directories named `dist`, `node_modules`, `bin`,
@@ -1270,11 +1287,10 @@ Tasks service never runs it, so a build changes for no one else.
 
 ## What is not built
 
-- Keys of the naming file a build of a DB, API, General, Bucket,
-  MemoryStore, Site or Stack service reads. Their builds read most of
-  the file through code that no declaration yet bounds, so a schema
-  input of one holds the whole file, and the build cache keys every
-  service on the whole file.
+- Keys of the naming file below a top-level key or table. A kind that
+  reads one key of `[go]` holds the whole table, and the DB, General,
+  MemoryStore, API and Stack kinds read every key but a few, so an edit
+  to most keys still changes their schema inputs and build cache keys.
 - Exact-reference schema resolution. A `schema` input strips comments
   and skips Markdown when scanning for named services, but still matches
   whole-word service names in tracked text rather than resolving
