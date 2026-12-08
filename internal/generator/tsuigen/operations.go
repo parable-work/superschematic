@@ -74,6 +74,7 @@ func (g *generator) operations() error {
 			continue
 		}
 		g.pkg.Operations = append(g.pkg.Operations, op)
+		g.modeled[api.Operation] = modeled{op: op, ep: found.ep}
 	}
 	return nil
 }

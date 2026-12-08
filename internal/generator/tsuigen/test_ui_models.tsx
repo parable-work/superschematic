@@ -1,5 +1,5 @@
-// The form and record models of fixture-ui-api, and React's components
-// over them, run in bun: TestTheGoldenPackageTypeChecksAndRenders copies
+// The form and record models of fixture-ui-api, its resources, and React's
+// components over them, run in bun: TestTheGoldenPackageTypeChecksAndRenders copies
 // this file into the generated package as ui.test.tsx and runs it there,
 // beside the package's SDK and types package and React.
 import { describe, expect, test } from 'bun:test';
@@ -15,10 +15,29 @@ import {
   productListProductsChoices,
   profileUploadAvatarOperation,
   operations,
+  callerPermissions,
+  resources,
+  ticketCreateTicketOperation,
+  ticketDeleteTicketOperation,
+  ticketListTicketsOperation,
+  ticketResource,
+  ticketUpdateTicketOperation,
+  ticketWatchTicketOperation,
 } from './models';
 import {
+  allows,
   decimalToMinor,
   errorsOf,
+  itemState,
+  listValue,
+  needsForm,
+  newListState,
+  nextPage,
+  pageOf,
+  previousPage,
+  refine,
+  sortBy,
+  sortOf,
   mayTake,
   minorToDecimal,
   newOperationState,
@@ -31,7 +50,7 @@ import {
   writeText,
 } from './runtime';
 import type { FormState } from './runtime';
-import { Form, OperationForm, RecordTable, RecordView, UIProvider } from './react';
+import { Form, OperationForm, RecordTable, RecordView, ResourceCreate, ResourceDetail, ResourceEdit, ResourceList, UIProvider } from './react';
 
 /** A client of the SDK whose requests the fake answers, and the requests it heard. */
 function clientOf(answer: (url: URL, init: RequestInit) => { status: number; body: unknown }) {
@@ -203,7 +222,22 @@ describe('an operation’s form', () => {
     expect(mayTake(orderCancelOrderOperation, ['orders.write'])).toBe(false);
     expect(mayTake(orderCancelOrderOperation, ['orders.write', 'orders.cancel'])).toBe(true);
     expect(mayTake(profileUploadAvatarOperation, undefined)).toBe(true);
-    expect(Object.keys(operations).sort()).toEqual(['order.cancelOrder', 'order.placeOrder', 'product.getProduct', 'product.listProducts', 'profile.uploadAvatar']);
+    expect(Object.keys(operations).sort()).toEqual([
+      'account.capabilities',
+      'account.me',
+      'order.cancelOrder',
+      'order.placeOrder',
+      'product.getProduct',
+      'product.listProducts',
+      'profile.uploadAvatar',
+      'ticket.createTicket',
+      'ticket.deleteTicket',
+      'ticket.getTicket',
+      'ticket.listTickets',
+      'ticket.unwatchTicket',
+      'ticket.updateTicket',
+      'ticket.watchTicket',
+    ]);
   });
 });
 
@@ -301,5 +335,208 @@ describe("React's components", () => {
     expect(html).toContain('<th scope="col">Name</th><th scope="col">SKU</th><th scope="col">Price</th>');
     expect(html).toContain('£12.50');
     expect(renderToStaticMarkup(<RecordTable model={ProductRecord} rows={[]} />)).toContain('No product yet.');
+  });
+});
+
+const TICKET_A = '0b6d3f1e-6a3b-4bd5-8f53-61c6b8f4a0a1';
+const TICKET_B = '0b6d3f1e-6a3b-4bd5-8f53-61c6b8f4a0a2';
+const ticket = (id: string, title: string, priority: number, open = true) => ({ id, title, priority, open, watcherIds: [] });
+const tickets = { items: [ticket(TICKET_A, 'Printer jam', 2), ticket(TICKET_B, 'No coffee', 5, false)], next: 'c2' };
+const list = ticketResource.list!;
+
+describe('a resource over table operations', () => {
+  test('its list, detail, forms and actions are the table operations’', () => {
+    expect(resources.Ticket).toBe(ticketResource);
+    expect(ticketResource.noun).toBe('Ticket');
+    expect(ticketResource.key).toBe('id');
+    expect(list.operation).toBe(ticketListTicketsOperation);
+    expect(list.page).toEqual({ defaultLimit: 2, maxLimit: 10 });
+    expect(list.sort).toEqual({ param: 'sort', fields: ['title', 'priority'], default: 'title' });
+    expect(list.search).toBe('q');
+    expect(list.filter?.fields.map(field => [field.name, field.kind])).toEqual([
+      ['priority', 'int'],
+      ['open', 'bool'],
+      ['title', 'string'],
+    ]);
+    expect(ticketResource.create).toBe(ticketCreateTicketOperation);
+    expect(ticketResource.update).toBe(ticketUpdateTicketOperation);
+    expect(ticketResource.actions.map(action => [action.operation.operation, action.kind, action.scope])).toEqual([
+      ['ticket.deleteTicket', 'delete', 'item'],
+      ['ticket.watchTicket', 'add', 'item'],
+      ['ticket.unwatchTicket', 'remove', 'item'],
+    ]);
+    expect(ticketResource.permissions).toBe(callerPermissions);
+  });
+
+  test('a list sends its search, sort, filters and page through the SDK', async () => {
+    const { sdk, requests } = clientOf(() => ({ status: 200, body: tickets }));
+    let state = refine(newListState(), {
+      search: ' jam ',
+      filters: { priority: { operator: 'gte', value: '2' }, open: { operator: 'eq', value: 'true' }, title: { operator: 'in', value: 'Printer jam, No coffee' } },
+    });
+    state = sortBy(list, state, 'priority');
+    state = nextPage({ ...state, limit: 50 }, 'c2');
+    const read = listValue(list, state);
+    expect(read.errors).toEqual({});
+    expect(read.value.args).toEqual({ q: 'jam' });
+    const page = pageOf(await list.operation.submit(sdk, read.value));
+    expect(page).toEqual(tickets);
+    const url = requests[0]!.url;
+    expect(url.pathname).toBe('/api/tickets');
+    expect(url.searchParams.get('q')).toBe('jam');
+    expect(url.searchParams.get('sort')).toBe('priority');
+    expect(url.searchParams.get('limit')).toBe('10');
+    expect(url.searchParams.get('cursor')).toBe('c2');
+    expect(url.searchParams.get('filter[priority][gte]')).toBe('2');
+    expect(url.searchParams.get('filter[open]')).toBe('true');
+    expect(url.searchParams.get('filter[title][in]')).toBe('Printer jam,No coffee');
+  });
+
+  test('a filter its field cannot read is an error at its path, and a blank one is left out', () => {
+    const read = listValue(list, refine(newListState(), { filters: { priority: { operator: 'eq', value: 'high' }, title: { operator: 'contains', value: ' ' } } }));
+    expect(read.errors).toEqual({ 'filter.priority': [{ validator: 'type', message: 'must be a whole number' }] });
+    expect(read.value.query).toEqual({});
+  });
+
+  test('a sort turns on a second click, and pages go back the way they came', () => {
+    const first = newListState();
+    expect(sortOf(list, first)).toEqual({ field: 'title', descending: false });
+    expect(sortOf(list, sortBy(list, first, 'title'))).toEqual({ field: 'title', descending: true });
+    expect(sortOf(list, sortBy(list, sortBy(list, first, 'title'), 'title'))).toEqual({ field: 'title', descending: false });
+    const second = nextPage(first, 'c2');
+    const third = nextPage(second, 'c3');
+    expect(third.cursor).toBe('c3');
+    expect(previousPage(third)).toEqual(second);
+    expect(previousPage(second).cursor).toBeUndefined();
+    expect(refine(third, { search: 'x' }).cursor).toBeUndefined();
+    expect(pageOf([1, 2])).toEqual({ items: [1, 2], next: null });
+  });
+
+  test('an edit starts from the item, and sends its key in the path', async () => {
+    const { sdk, requests } = clientOf(() => ({ status: 200, body: ticket(TICKET_A, 'Printer fixed', 1) }));
+    const state = itemState(ticketUpdateTicketOperation, tickets.items[0]);
+    expect(state).toEqual({ id: TICKET_A, title: 'Printer jam', priority: '2', open: true });
+    const read = readOperation(ticketUpdateTicketOperation, { ...state, title: 'Printer fixed', priority: '1' });
+    expect(read.errors).toEqual({});
+    await ticketUpdateTicketOperation.submit(sdk, read.value);
+    expect(requests[0]?.method).toBe('PATCH');
+    expect(requests[0]?.url.pathname).toBe(`/api/tickets/${TICKET_A}`);
+    expect(requests[0]?.body).toEqual({ title: 'Printer fixed', priority: 1, open: true });
+  });
+
+  test('an action that takes no more than the key is a button, and the caller’s permissions decide who sees it', async () => {
+    expect(needsForm(ticketDeleteTicketOperation, ['id'])).toBe(false);
+    expect(needsForm(ticketWatchTicketOperation, [])).toBe(true);
+    expect(needsForm(ticketCreateTicketOperation, [])).toBe(true);
+    expect(allows({ status: 'unknown' }, ticketDeleteTicketOperation)).toBe(true);
+    expect(allows({ status: 'loading' }, ticketDeleteTicketOperation)).toBe(false);
+    expect(allows({ status: 'held', permissions: new Set(['tickets.read']) }, ticketDeleteTicketOperation)).toBe(false);
+    expect(allows({ status: 'held', permissions: new Set(['tickets.delete']) }, ticketDeleteTicketOperation)).toBe(true);
+
+    const { sdk, requests } = clientOf(() => ({
+      status: 200,
+      body: { user: { id: TICKET_A, login: 'ada@example.com', name: 'Ada' }, roles: [], permissions: ['tickets.read', 'tickets.delete'] },
+    }));
+    expect(await callerPermissions.load(sdk)).toEqual(['tickets.read', 'tickets.delete']);
+    expect(requests[0]?.url.pathname).toBe('/api/auth/me');
+  });
+});
+
+describe("React's resource views", () => {
+  const readers = ['tickets.read'];
+  const writers = ['tickets.read', 'tickets.write', 'tickets.delete'];
+
+  test('a list has its search, filters, sortable columns, rows, actions and pager', () => {
+    const html = renderToStaticMarkup(
+      <UIProvider permissions={writers}>
+        <ResourceList resource={ticketResource} initialPage={tickets} onCreate={() => undefined} onSelect={() => undefined} />
+      </UIProvider>
+    );
+    expect(html).toContain('aria-label="Search ticket"');
+    expect(html).toContain('<legend>Priority</legend>');
+    expect(html).toContain('<option value="gte">is at least</option>');
+    expect(html).toContain('<option value="contains">contains</option>');
+    expect(html).toContain('<option value="true">Yes</option>');
+    expect(html).toContain('aria-sort="ascending"><button type="button" class="sf-sort">Title</button>');
+    expect(html).toContain('<button type="button" class="sf-sort">Priority</button>');
+    expect(html).toContain('<button type="button" class="sf-select">Printer jam</button>');
+    expect(html).toContain('No coffee');
+    expect(html).toContain('New ticket');
+    expect(html).toContain('<th scope="col">Actions</th>');
+    expect(html).toContain('>Delete ticket</button>');
+    expect(html).toContain('>Watch ticket</button>');
+    expect(html).toContain('<button type="button" class="sf-previous" disabled="">Previous</button>');
+    expect(html).toContain('<button type="button" class="sf-next">Next</button>');
+  });
+
+  test('a list shows a caller only the actions they may take', () => {
+    const reader = renderToStaticMarkup(
+      <UIProvider permissions={readers}>
+        <ResourceList resource={ticketResource} initialPage={tickets} onCreate={() => undefined} />
+      </UIProvider>
+    );
+    expect(reader).not.toContain('New ticket');
+    expect(reader).not.toContain('Delete ticket');
+    expect(reader).toContain('Watch ticket');
+    const nobody = renderToStaticMarkup(
+      <UIProvider permissions={[]}>
+        <ResourceList resource={ticketResource} initialPage={{ items: [], next: null }} onCreate={() => undefined} />
+      </UIProvider>
+    );
+    expect(nobody).not.toContain('Actions');
+    expect(nobody).toContain('No ticket yet.');
+    expect(nobody).toContain('<button type="button" class="sf-next" disabled="">Next</button>');
+    // With no permissions given and a client to ask GET auth/me, nothing
+    // a permission guards shows while they load.
+    const { sdk } = clientOf(() => ({ status: 200, body: tickets }));
+    const loading = renderToStaticMarkup(<ResourceList resource={ticketResource} client={sdk} initialPage={tickets} onCreate={() => undefined} />);
+    expect(loading).not.toContain('New ticket');
+    expect(loading).not.toContain('Watch ticket');
+  });
+
+  test('a detail shows the item, an Edit button and its actions', () => {
+    const html = renderToStaticMarkup(
+      <UIProvider permissions={writers}>
+        <ResourceDetail resource={ticketResource} item={tickets.items[0]} onEdit={() => undefined} />
+      </UIProvider>
+    );
+    expect(html).toContain('<h2 class="sf-title">Printer jam</h2>');
+    expect(html).toContain('<dt>Priority</dt>');
+    expect(html).toContain('<button type="button" class="sf-edit">Edit</button>');
+    expect(html).toContain('>Delete ticket</button>');
+    const reader = renderToStaticMarkup(
+      <UIProvider permissions={readers}>
+        <ResourceDetail resource={ticketResource} item={tickets.items[0]} onEdit={() => undefined} />
+      </UIProvider>
+    );
+    expect(reader).not.toContain('Edit');
+  });
+
+  test('the create and edit forms', () => {
+    const { sdk } = clientOf(() => ({ status: 200, body: tickets.items[0] }));
+    const create = renderToStaticMarkup(
+      <UIProvider permissions={writers}>
+        <ResourceCreate resource={ticketResource} client={sdk} />
+      </UIProvider>
+    );
+    expect(create).toContain('Title');
+    expect(create).toContain('type="checkbox"');
+    expect(create).toContain('<button type="submit" class="sf-submit">Create ticket</button>');
+    const edit = renderToStaticMarkup(
+      <UIProvider permissions={writers}>
+        <ResourceEdit resource={ticketResource} client={sdk} item={tickets.items[0]} />
+      </UIProvider>
+    );
+    expect(edit).toContain('value="Printer jam"');
+    expect(edit).toContain('value="2"');
+    expect(edit).not.toContain('>Id<');
+    expect(edit).toContain('<button type="submit" class="sf-submit">Save</button>');
+    const reader = renderToStaticMarkup(
+      <UIProvider permissions={readers}>
+        <ResourceCreate resource={ticketResource} client={sdk} />
+        <ResourceEdit resource={ticketResource} client={sdk} item={tickets.items[0]} />
+      </UIProvider>
+    );
+    expect(reader).toBe('');
   });
 });

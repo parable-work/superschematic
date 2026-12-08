@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -22,7 +23,12 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files")
 
-const fixtureService = "fixture-ui-api"
+const (
+	fixtureService = "fixture-ui-api"
+	// fixtureDatabase is fixture-ui-api's database: its users and the
+	// table its @tableOperations serve.
+	fixtureDatabase = "fixture-ui-db"
+)
 
 var fixtureClock = codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 
@@ -30,6 +36,7 @@ var fixtureClock = codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC
 // models' build wrote, with the package Generate built.
 type fixture struct {
 	schema *ir.Schema
+	deps   map[string]*ir.Schema
 	api    *apigen.APIOutput
 	sdk    *sdkgen.SDKOutput
 	pkg    *Package
@@ -44,6 +51,11 @@ func loadFixture(t *testing.T, edits ...func(*ir.Schema)) fixture {
 	if err != nil {
 		t.Fatalf("load %s: %v", fixtureService, err)
 	}
+	db, err := loader.LoadService(filepath.Join("testdata", "services", fixtureDatabase))
+	if err != nil {
+		t.Fatalf("load %s: %v", fixtureDatabase, err)
+	}
+	deps := map[string]*ir.Schema{fixtureDatabase: db}
 	for _, edit := range edits {
 		edit(schema)
 	}
@@ -51,7 +63,7 @@ func loadFixture(t *testing.T, edits ...func(*ir.Schema)) fixture {
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
 	}
-	tsOutput, err := tsgen.Generate(schema, tsgen.Options{SchemaName: fixtureService, Clock: fixtureClock})
+	tsOutput, err := tsgen.Generate(schema, tsgen.Options{SchemaName: fixtureService, Clock: fixtureClock, Dependencies: deps})
 	if err != nil {
 		t.Fatalf("tsgen.Generate: %v", err)
 	}
@@ -59,8 +71,8 @@ func loadFixture(t *testing.T, edits ...func(*ir.Schema)) fixture {
 	if err != nil {
 		t.Fatalf("sdkgen.Generate: %v", err)
 	}
-	f := fixture{schema: schema, api: api, sdk: sdk}
-	f.pkg, err = Generate(Options{Schema: schema, API: api, SDK: sdk, Naming: naming.Default(), Note: func(note string) { f.notes = append(f.notes, note) }})
+	f := fixture{schema: schema, deps: deps, api: api, sdk: sdk}
+	f.pkg, err = Generate(Options{Schema: schema, Dependencies: deps, API: api, SDK: sdk, Naming: naming.Default(), Note: func(note string) { f.notes = append(f.notes, note) }})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
@@ -205,5 +217,107 @@ func TestACallTakesTheMethodsArguments(t *testing.T) {
 		if !strings.HasSuffix(calls[tool], "=> "+want) {
 			t.Errorf("%s: %s, want it to call %s", tool, calls[tool], want)
 		}
+	}
+}
+
+// operationNamed is the schema's operation named name, and its set.
+func operationNamed(t *testing.T, schema *ir.Schema, name string) (*ir.OperationSet, *ir.FieldDef) {
+	t.Helper()
+	for _, set := range schema.OperationSets {
+		for _, op := range set.Operations {
+			if op.Name == name {
+				return set, op
+			}
+		}
+	}
+	t.Fatalf("no operation %s", name)
+	return nil, nil
+}
+
+// TestAResourceIsItsTablesOperations: the fixture's ticket operations are
+// one resource, by the kinds the loader gave them: a list with its page,
+// sort, filters and search, a detail, a create, an edit, and a delete, an
+// add and a remove as actions on an item; GET auth/me is the source of
+// the caller's permissions.
+func TestAResourceIsItsTablesOperations(t *testing.T) {
+	f := loadFixture(t)
+	if f.pkg.Permissions != "accountMeOperation" {
+		t.Errorf("permissions %q, want accountMeOperation", f.pkg.Permissions)
+	}
+	if len(f.pkg.Resources) != 1 {
+		t.Fatalf("resources %d, want 1", len(f.pkg.Resources))
+	}
+	r := f.pkg.Resources[0]
+	if r.Const != "ticketResource" || r.Table != "Ticket" || r.Noun != "Ticket" || r.Key != "id" || len(r.Parents) != 0 {
+		t.Errorf("resource %+v", r)
+	}
+	if r.Read != "ticketGetTicketOperation" || r.Create != "ticketCreateTicketOperation" || r.Update != "ticketUpdateTicketOperation" {
+		t.Errorf("read %s, create %s, update %s", r.Read, r.Create, r.Update)
+	}
+	l := r.List
+	if l == nil || l.Operation != "ticketListTicketsOperation" || !l.Paged || l.DefaultLimit != 2 || l.MaxLimit != 10 ||
+		l.SortParam != "sort" || l.DefaultSort != "title" || l.FilterParam != "filter" || len(l.FilterFields) != 3 || l.Search != "q" {
+		t.Errorf("list %+v", l)
+	}
+	var actions []string
+	for _, a := range r.Actions {
+		actions = append(actions, a.Operation+" "+a.Kind+" "+a.Scope)
+	}
+	want := []string{
+		"ticketDeleteTicketOperation delete item",
+		"ticketWatchTicketOperation add item",
+		"ticketUnwatchTicketOperation remove item",
+	}
+	if strings.Join(actions, "|") != strings.Join(want, "|") {
+		t.Errorf("actions %q, want %q", actions, want)
+	}
+}
+
+// TestAResourcesOtherOperationsAreItsActionsOrNoted: a behavior operation
+// of the table that writes is an action, on an item or, for one of the
+// table as a whole, on the table; a second list is an operation model
+// alone, which a note says; and an API without GET auth/me has no source
+// of the caller's permissions.
+func TestAResourcesOtherOperationsAreItsActionsOrNoted(t *testing.T) {
+	f := loadFixture(t, func(schema *ir.Schema) {
+		set, list := operationNamed(t, schema, "listTickets")
+		second := *list
+		second.Name, second.RestPath, second.MCP = "listOpenTickets", "tickets/open", nil
+		id := &ir.ArgumentDef{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true}
+		closeTicket := &ir.FieldDef{
+			Name: "closeTicket", HTTPMethod: "POST", RestPath: "tickets/{id}/close", Required: true,
+			TypeRef: ir.TypeRef{Name: "TicketView"}, Permissions: []string{"tickets.write"}, Arguments: []*ir.ArgumentDef{id},
+			BehaviorOperation: &ir.BehaviorOperation{Type: "Ticket", Key: "id", Use: "status", Operation: "close", Writes: true},
+		}
+		archive := &ir.FieldDef{
+			Name: "archiveClosed", HTTPMethod: "POST", RestPath: "tickets/archive", Required: true,
+			TypeRef: ir.TypeRef{Name: "boolean"}, Permissions: []string{"tickets.write"},
+			BehaviorOperation: &ir.BehaviorOperation{Type: "Ticket", Key: "id", Use: "status", Operation: "archive", Writes: true, Table: true},
+		}
+		set.Operations = append(set.Operations, &second, closeTicket, archive)
+		var sets []*ir.OperationSet
+		for _, s := range schema.OperationSets {
+			if !s.IsIdentityRoutes() {
+				sets = append(sets, s)
+			}
+		}
+		schema.OperationSets = sets
+	})
+	if f.pkg.Permissions != "" {
+		t.Errorf("permissions %q without GET auth/me", f.pkg.Permissions)
+	}
+	r := f.pkg.Resources[0]
+	var actions []string
+	for _, a := range r.Actions {
+		actions = append(actions, a.Operation+" "+a.Kind+" "+a.Scope)
+	}
+	for _, want := range []string{"ticketStatusCloseOperation behavior item", "ticketStatusArchiveOperation behavior table"} {
+		if !slices.Contains(actions, want) {
+			t.Errorf("actions %q lack %q", actions, want)
+		}
+	}
+	note := "the resource Ticket's list is ticketListTicketsOperation: ticket.listOpenTickets is an operation model alone"
+	if !slices.Contains(f.notes, note) {
+		t.Errorf("notes %q lack %q", f.notes, note)
 	}
 }

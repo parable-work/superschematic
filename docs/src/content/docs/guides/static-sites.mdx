@@ -234,6 +234,65 @@ models some other way never loads it. The models import the types
 package's validators from its root, so a site that imports them loads
 superscalar with them, `lazyValidation` or not.
 
+### Resource views
+
+A table the API serves with
+[`@tableOperation`](/superschematic/guides/api-routes/#operations-the-build-serves) gets a
+resource model, `ticketResource`, in the same package, and `resources`
+lists them by table. Its operations take their places by the kind the
+build gave each:
+
+- a list is the resource's list, with its page size, the fields its
+  `SortBy` sorts by and its default order, the fields its `FilterBy`
+  filters by, each with its operators, and its `SearchQuery`;
+- a read is an item's detail, a create its new form, and an update (or an
+  upsert, without one) its edit form;
+- a delete, a merge, and an add or a remove of a member of a list are
+  actions on an item, and so is each operation of the table's
+  [`@behaviorOperations`](/superschematic/guides/api-routes/#a-tables-behavior-operations) that writes:
+  on an item, or on the table for one of the table as a whole.
+
+When a resource has two operations of one kind, the first takes the view
+and the build log says so of the other, which keeps its operation model.
+
+The `./react` entry renders a resource with five components:
+`ResourceList` (a search box, a filter per field with its operator, a
+table whose sortable columns sort it, each item's actions, and a pager),
+`ResourceDetail`, `ResourceCreate`, `ResourceEdit` and `ActionButton`.
+An action that needs no more than the item's key is a button, and a
+delete asks for a second click; any other opens its form. There is no
+router: a site puts each view on a page of its own and moves between them
+through `onSelect`, `onCreate`, `onEdit`, `onDone` and `onAction`. A
+nested resource's views take the parent's key, `teamId`, in `args`:
+
+```tsx
+import { ticketResource } from "@acme/shop-api-ui";
+import { ResourceDetail, ResourceList, UIProvider } from "@acme/shop-api-ui/react";
+
+const [selected, setSelected] = useState<unknown>();
+
+<UIProvider client={sdk}>
+  {selected === undefined ? (
+    <ResourceList resource={ticketResource} onSelect={setSelected} />
+  ) : (
+    <ResourceDetail resource={ticketResource} item={selected} />
+  )}
+</UIProvider>;
+```
+
+A view shows an action, the New button and the Edit button only to a
+caller who holds the permissions the operation's route requires. When the
+API serves [`@userSessions`](/superschematic/guides/users-and-sessions/),
+the package's `callerPermissions` asks `GET auth/me` for them, and each
+resource names it, so each view asks when it has a client. A site that
+holds the permissions already, or loads them once for every view, gives
+them to `UIProvider` as `permissions`, and no view asks. While they load, nothing a permission guards shows. An API
+without `GET auth/me` has no source: its views show every action, and the
+server refuses the ones the caller may not take, as it checks every call
+either way. `runtime.ts` holds the list's state without React
+(`newListState`, `listValue`, `sortBy`, `nextPage`, `readFilter`), for a
+site that renders a resource another way.
+
 ## Deploy it in a stack
 
 Name the site in `deploy`. It is exposed whether `expose` names it or
