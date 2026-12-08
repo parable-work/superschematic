@@ -11,7 +11,7 @@
     "drop": "DELETE FROM order_changed_queue\nWHERE state = 'dead' AND id = ANY($1::text[]::uuid[])\nRETURNING id::text",
     "dropAll": "DELETE FROM order_changed_queue\nWHERE state = 'dead'\nRETURNING id::text",
     "backfill": [
-      "WITH enqueued AS (\nINSERT INTO order_changed_queue (order_id, line_id, priority)\nSELECT DISTINCT ON (src.order_id) src.order_id, src.id, 'low'\nFROM order_line AS src\nWHERE src.product_id IS NOT NULL\nORDER BY src.order_id, src.id\nON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now()\nRETURNING 1\n)\nSELECT count(*) FROM enqueued"
+      "WITH enqueued AS (\nINSERT INTO order_changed_queue (order_id, line_id, priority)\nSELECT DISTINCT ON (src.order_id) src.order_id, src.id, 'low'\nFROM order_line AS src\nWHERE src.product_id IS NOT NULL\nORDER BY src.order_id, src.id\nON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now()\nRETURNING 1\n)\nSELECT count(*) FROM enqueued"
     ]
   }
 }
