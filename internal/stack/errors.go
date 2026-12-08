@@ -84,8 +84,9 @@ const (
 	CodeInvalidValues Code = "invalid-values"
 
 	// CodeInvalidSettings is a deployable's settings that fail its
-	// platform's schema, or an `env` literal that is not a string, a number
-	// or a boolean.
+	// platform's schema, an `env` literal that is not a string, a number
+	// or a boolean, or an identity config that relaxes the session routes'
+	// rate limits on a platform that takes none (#1039).
 	CodeInvalidSettings Code = "invalid-settings"
 
 	// CodeUnknownParameter is a reference to a parameter the environment

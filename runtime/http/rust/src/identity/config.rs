@@ -33,6 +33,9 @@ pub const PLAIN_COOKIE_NAME: &str = "session";
 /// The most memory a config may ask of every login: 4 GiB.
 pub(crate) const MAX_ARGON2_MEMORY_KIB: u32 = 1 << 22;
 
+/// The most requests a minute `rateLimits.perMinute` may raise a route to.
+pub const MAX_RATE_LIMIT_PER_MINUTE: i64 = 1_000_000;
+
 /// The config the identity runtime runs with, every member resolved: the
 /// defaults filled in and the cookie's name chosen. It serializes as the
 /// `want` of the `config` vectors. [`Config::parse`] reads one from the
@@ -58,6 +61,32 @@ pub struct Config {
     /// The deployment's part of the OAuth authorization server of an API
     /// with `@userSessions({ oauth })` (#695).
     pub oauth: OAuthConfig,
+    /// Whether the session routes' rate limits are raised or off (#1039),
+    /// for a local or a test environment.
+    pub rate_limits: RateLimitsConfig,
+}
+
+/// The config's `rateLimits` (#1039). The session routes (login, register,
+/// changePassword, the API key routes and the email confirmation routes)
+/// each allow a client a fixed number of requests a minute, which slows
+/// the guessing of a password and the registering of accounts in bulk. A
+/// deployed server runs with the default: enabled, and `per_minute` 0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitsConfig {
+    /// False turns the limits off.
+    pub enabled: bool,
+    /// Above 0, raises each limit to at least that many requests a minute.
+    pub per_minute: i64,
+}
+
+impl Default for RateLimitsConfig {
+    fn default() -> Self {
+        RateLimitsConfig {
+            enabled: true,
+            per_minute: 0,
+        }
+    }
 }
 
 /// The deployment's part of the OAuth authorization server (#695).
@@ -118,6 +147,7 @@ impl Default for Config {
                 argon2: Argon2Params::DEFAULT,
             },
             oauth: OAuthConfig::default(),
+            rate_limits: RateLimitsConfig::default(),
         }
     }
 }
@@ -191,6 +221,17 @@ impl Config {
                 problems.push(format!("oauth.publicBaseUrl: {err}"));
             }
         }
+        let per_minute = self.rate_limits.per_minute;
+        if !(0..=MAX_RATE_LIMIT_PER_MINUTE).contains(&per_minute) {
+            problems.push(format!(
+                "rateLimits.perMinute must be 0 to {MAX_RATE_LIMIT_PER_MINUTE}, not {per_minute}"
+            ));
+        } else if !self.rate_limits.enabled && per_minute > 0 {
+            problems.push(
+                "rateLimits.perMinute raises limits that rateLimits.enabled false turns off; set one of them"
+                    .to_owned(),
+            );
+        }
         if let Err(err) = self.password.argon2.check() {
             problems.push(format!("password.argon2.{err}"));
         }
@@ -231,6 +272,24 @@ impl Config {
     /// The cost new password hashes are written with.
     pub fn argon2_params(&self) -> Argon2Params {
         self.password.argon2
+    }
+
+    /// Whether the config raises the session routes' rate limits or turns
+    /// them off (#1039).
+    pub fn relaxes_rate_limits(&self) -> bool {
+        !self.rate_limits.enabled || self.rate_limits.per_minute > 0
+    }
+
+    /// The requests a minute a session route allows a client under the
+    /// config, where the route's own limit is `limit_per_minute`: 0, no
+    /// limit, when the config turns the limits off; the higher of the two
+    /// when it raises them; and the route's own otherwise. A route with no
+    /// limit keeps none.
+    pub fn rate_limit(&self, limit_per_minute: i64) -> i64 {
+        if limit_per_minute <= 0 || !self.rate_limits.enabled {
+            return 0;
+        }
+        limit_per_minute.max(self.rate_limits.per_minute)
     }
 }
 
@@ -279,7 +338,7 @@ impl CookieConfig {
 fn read(value: &Value) -> Result<Config, String> {
     let mut config = Config::default();
     let object = json::object(value, "the config")?;
-    let [ttl, idle, touch, key_ttl, cookie, origins, password, oauth] = take(
+    let [ttl, idle, touch, key_ttl, cookie, origins, password, oauth, limits] = take(
         object,
         "the config",
         [
@@ -291,8 +350,19 @@ fn read(value: &Value) -> Result<Config, String> {
             "trustedOrigins",
             "password",
             "oauth",
+            "rateLimits",
         ],
     )?;
+    if let Some(v) = limits {
+        let limits = json::object(v, "rateLimits")?;
+        let [enabled, per_minute] = take(limits, "rateLimits", ["enabled", "perMinute"])?;
+        if let Some(v) = enabled {
+            config.rate_limits.enabled = json::boolean(v, "rateLimits.enabled")?;
+        }
+        if let Some(v) = per_minute {
+            config.rate_limits.per_minute = json::int64(v, "rateLimits.perMinute")?;
+        }
+    }
     if let Some(v) = oauth {
         let oauth = json::object(v, "oauth")?;
         let [base] = take(oauth, "oauth", ["publicBaseUrl"])?;

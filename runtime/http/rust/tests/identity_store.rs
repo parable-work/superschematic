@@ -1787,3 +1787,36 @@ fn a_descriptor_with_login_rules() {
         assert!(Descriptor::parse(&text).is_err(), "{name} is read");
     }
 }
+
+/// A generated Rust router takes each route's limit from its operation
+/// table, so a Rust server whose config raises the session routes' rate
+/// limits or turns them off does not start, where one that ignored the
+/// member would run with limits its config says are off (#1039). The
+/// default config builds a service as before.
+#[test]
+fn a_service_refuses_relaxed_rate_limits() {
+    use std::sync::Arc;
+    use superschematic_http_runtime::identity::{Config, Service};
+
+    let service = |json: &str| {
+        let config = Config::parse(json.as_bytes()).expect("the config");
+        let store: Arc<dyn Store> = Arc::new(sqlite().store(&descriptor(|_| {})));
+        Service::new(store, config)
+    };
+    for json in [
+        r#"{"rateLimits": {"enabled": false}}"#,
+        r#"{"rateLimits": {"perMinute": 600}}"#,
+    ] {
+        match service(json) {
+            Err(err) => assert!(err.to_string().contains("rateLimits"), "{json}: {err}"),
+            Ok(_) => panic!("a service is built with {json}"),
+        }
+    }
+    for json in ["{}", r#"{"rateLimits": {"enabled": true, "perMinute": 0}}"#] {
+        assert!(service(json).is_ok(), "no service is built with {json}");
+    }
+    assert!(
+        Config::parse(br#"{"rateLimits": {"enabled": false, "perMinute": 600}}"#).is_err(),
+        "a config that turns off the limits it raises is read"
+    );
+}

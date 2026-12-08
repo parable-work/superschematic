@@ -35,6 +35,10 @@ const (
 // maxArgon2MemoryKiB bounds the memory a config may ask of every login: 4 GiB.
 const maxArgon2MemoryKiB = 1 << 22
 
+// MaxRateLimitPerMinute is the most requests a minute rateLimits.perMinute
+// may raise a route to.
+const MaxRateLimitPerMinute int64 = 1_000_000
+
 // Config is the identity runtime's configuration, the JSON the Go,
 // TypeScript and Rust runtimes read the same way. A member left out takes
 // its default; WithDefaults fills them in. ParseConfig is the strict
@@ -65,6 +69,23 @@ type Config struct {
 	// OAuth configures the OAuth authorization server of an API with
 	// @userSessions({ oauth }) (#695). A server without it ignores it.
 	OAuth OAuthConfig `json:"oauth"`
+	// RateLimits raises the session routes' rate limits or turns them off
+	// (#1039), for a local or a test environment.
+	RateLimits RateLimitsConfig `json:"rateLimits"`
+}
+
+// RateLimitsConfig is the config's rateLimits (#1039). The session routes
+// (login, register, changePassword, the API key routes and the email
+// confirmation routes) each allow a client a fixed number of requests a
+// minute, which slows the guessing of a password and the registering of
+// accounts in bulk. A deployed server runs with the default: enabled, and
+// perMinute 0.
+type RateLimitsConfig struct {
+	// Enabled false turns the limits off. Nil means true.
+	Enabled *bool `json:"enabled,omitempty"`
+	// PerMinute above 0 raises each limit to at least that many requests
+	// a minute. Nil means 0, the routes' own limits.
+	PerMinute *int64 `json:"perMinute,omitempty"`
 }
 
 // OAuthConfig is the deployment's part of the OAuth authorization server
@@ -195,6 +216,12 @@ func (c Config) Validate() error {
 		}
 	}
 
+	if n := c.rateLimitsPerMinute(); n < 0 || n > MaxRateLimitPerMinute {
+		add("rateLimits.perMinute must be 0 to %d, not %d", MaxRateLimitPerMinute, n)
+	} else if !c.rateLimitsEnabled() && n > 0 {
+		add("rateLimits.perMinute raises limits that rateLimits.enabled false turns off; set one of them")
+	}
+
 	a := c.argon2Params()
 	if a.Iterations < 1 {
 		add("password.argon2.iterations must be at least 1")
@@ -229,7 +256,41 @@ func (c Config) WithDefaults() Config {
 	out.TrustedOrigins = append([]string{}, c.TrustedOrigins...)
 	a := c.argon2Params()
 	out.Password.Argon2 = Argon2Config{MemoryKiB: &a.MemoryKiB, Iterations: &a.Iterations, Parallelism: &a.Parallelism}
+	enabled, perMinute := c.rateLimitsEnabled(), c.rateLimitsPerMinute()
+	out.RateLimits = RateLimitsConfig{Enabled: &enabled, PerMinute: &perMinute}
 	return out
+}
+
+func (c Config) rateLimitsEnabled() bool {
+	return c.RateLimits.Enabled == nil || *c.RateLimits.Enabled
+}
+
+func (c Config) rateLimitsPerMinute() int64 {
+	if c.RateLimits.PerMinute == nil {
+		return 0
+	}
+	return *c.RateLimits.PerMinute
+}
+
+// RelaxesRateLimits reports whether the config raises the session routes'
+// rate limits or turns them off (#1039).
+func (c Config) RelaxesRateLimits() bool {
+	return !c.rateLimitsEnabled() || c.rateLimitsPerMinute() > 0
+}
+
+// RateLimit is the requests a minute a session route allows a client under
+// the config, where the route's own limit is limitPerMinute: 0, no limit,
+// when the config turns the limits off; the higher of the two when it
+// raises them; and the route's own otherwise. A route with no limit keeps
+// none.
+func (c Config) RateLimit(limitPerMinute int64) int64 {
+	switch {
+	case limitPerMinute <= 0, !c.rateLimitsEnabled():
+		return 0
+	case c.rateLimitsPerMinute() > limitPerMinute:
+		return c.rateLimitsPerMinute()
+	}
+	return limitPerMinute
 }
 
 // SessionTTL is how long a session lasts after login.

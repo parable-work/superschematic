@@ -251,6 +251,12 @@ func New(store Store, cfg Config, opts ...Option) (*Service, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	// A generated Go router writes each route's limit into its code, so
+	// this server cannot run with other limits; it says so, where one that
+	// ignored the member would run with limits its config says are off.
+	if cfg.RelaxesRateLimits() {
+		return nil, errors.New("identity: config: rateLimits raises the session routes' rate limits or turns them off (#1039), which a TypeScript server does and a Go server does not yet; remove it from this server's identity config")
+	}
 	s := &Service{
 		store:   store,
 		cfg:     cfg.WithDefaults(),

@@ -25,6 +25,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -77,6 +81,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -108,6 +116,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -139,6 +151,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -171,6 +187,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -202,6 +222,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -233,6 +257,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -262,6 +290,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -291,6 +323,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -321,8 +357,207 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
+    },
+    {
+      "name": "rate limits off",
+      "input": {
+        "rateLimits": {
+          "enabled": false
+        }
+      },
+      "want": {
+        "sessionTtlSeconds": 1209600,
+        "idleTimeoutSeconds": 0,
+        "touchIntervalSeconds": 60,
+        "apiKeyMaxTtlSeconds": 31536000,
+        "cookie": {
+          "name": "__Host-session",
+          "domain": "",
+          "secure": true,
+          "sameSite": "Lax"
+        },
+        "trustedOrigins": [],
+        "password": {
+          "argon2": {
+            "memoryKiB": 19456,
+            "iterations": 2,
+            "parallelism": 1
+          }
+        },
+        "oauth": {
+          "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": false,
+          "perMinute": 0
+        }
+      }
+    },
+    {
+      "name": "rate limits raised",
+      "input": {
+        "rateLimits": {
+          "perMinute": 600
+        }
+      },
+      "want": {
+        "sessionTtlSeconds": 1209600,
+        "idleTimeoutSeconds": 0,
+        "touchIntervalSeconds": 60,
+        "apiKeyMaxTtlSeconds": 31536000,
+        "cookie": {
+          "name": "__Host-session",
+          "domain": "",
+          "secure": true,
+          "sameSite": "Lax"
+        },
+        "trustedOrigins": [],
+        "password": {
+          "argon2": {
+            "memoryKiB": 19456,
+            "iterations": 2,
+            "parallelism": 1
+          }
+        },
+        "oauth": {
+          "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 600
+        }
+      }
+    },
+    {
+      "name": "rate limits enabled and raised",
+      "input": {
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 1000000
+        }
+      },
+      "want": {
+        "sessionTtlSeconds": 1209600,
+        "idleTimeoutSeconds": 0,
+        "touchIntervalSeconds": 60,
+        "apiKeyMaxTtlSeconds": 31536000,
+        "cookie": {
+          "name": "__Host-session",
+          "domain": "",
+          "secure": true,
+          "sameSite": "Lax"
+        },
+        "trustedOrigins": [],
+        "password": {
+          "argon2": {
+            "memoryKiB": 19456,
+            "iterations": 2,
+            "parallelism": 1
+          }
+        },
+        "oauth": {
+          "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 1000000
+        }
+      }
+    },
+    {
+      "name": "null rate limits take their defaults",
+      "input": {
+        "rateLimits": {
+          "enabled": null,
+          "perMinute": null
+        }
+      },
+      "want": {
+        "sessionTtlSeconds": 1209600,
+        "idleTimeoutSeconds": 0,
+        "touchIntervalSeconds": 60,
+        "apiKeyMaxTtlSeconds": 31536000,
+        "cookie": {
+          "name": "__Host-session",
+          "domain": "",
+          "secure": true,
+          "sameSite": "Lax"
+        },
+        "trustedOrigins": [],
+        "password": {
+          "argon2": {
+            "memoryKiB": 19456,
+            "iterations": 2,
+            "parallelism": 1
+          }
+        },
+        "oauth": {
+          "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
+        }
+      }
+    },
+    {
+      "name": "rate limits off and raised is refused",
+      "input": {
+        "rateLimits": {
+          "enabled": false,
+          "perMinute": 600
+        }
+      },
+      "want": null
+    },
+    {
+      "name": "a negative perMinute is refused",
+      "input": {
+        "rateLimits": {
+          "perMinute": -1
+        }
+      },
+      "want": null
+    },
+    {
+      "name": "a perMinute above the most is refused",
+      "input": {
+        "rateLimits": {
+          "perMinute": 1000001
+        }
+      },
+      "want": null
+    },
+    {
+      "name": "an unknown rate limits member is refused",
+      "input": {
+        "rateLimits": {
+          "login": 100
+        }
+      },
+      "want": null
+    },
+    {
+      "name": "rate limits that are no object are refused",
+      "input": {
+        "rateLimits": "off"
+      },
+      "want": null
+    },
+    {
+      "name": "an enabled that is no boolean is refused",
+      "input": {
+        "rateLimits": {
+          "enabled": "false"
+        }
+      },
+      "want": null
     },
     {
       "name": "null trusted origins are none",
@@ -350,6 +585,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -385,6 +624,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -414,6 +657,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -443,6 +690,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -472,6 +723,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -502,6 +757,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -891,6 +1150,10 @@
         },
         "oauth": {
           "publicBaseUrl": "https://app.example.com/api/notes"
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -922,6 +1185,10 @@
         },
         "oauth": {
           "publicBaseUrl": "https://api.example.com"
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -953,6 +1220,10 @@
         },
         "oauth": {
           "publicBaseUrl": "https://app.example.com:8443/api/notes"
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -984,6 +1255,10 @@
         },
         "oauth": {
           "publicBaseUrl": "http://localhost:4000/api/notes"
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -1015,6 +1290,10 @@
         },
         "oauth": {
           "publicBaseUrl": "http://127.0.0.1:4000"
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -1046,6 +1325,10 @@
         },
         "oauth": {
           "publicBaseUrl": "http://[::1]:4000"
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -1075,6 +1358,10 @@
         },
         "oauth": {
           "publicBaseUrl": ""
+        },
+        "rateLimits": {
+          "enabled": true,
+          "perMinute": 0
         }
       }
     },
@@ -4358,6 +4645,99 @@
       },
       "login": "a",
       "want": null
+    }
+  ],
+  "rateLimits": [
+    {
+      "name": "the default keeps a route's limit",
+      "config": {},
+      "limit": 5,
+      "want": 5,
+      "relaxed": false
+    },
+    {
+      "name": "enabled true keeps a route's limit",
+      "config": {
+        "rateLimits": {
+          "enabled": true
+        }
+      },
+      "limit": 10,
+      "want": 10,
+      "relaxed": false
+    },
+    {
+      "name": "enabled false turns a route's limit off",
+      "config": {
+        "rateLimits": {
+          "enabled": false
+        }
+      },
+      "limit": 5,
+      "want": 0,
+      "relaxed": true
+    },
+    {
+      "name": "perMinute raises a lower limit",
+      "config": {
+        "rateLimits": {
+          "perMinute": 600
+        }
+      },
+      "limit": 5,
+      "want": 600,
+      "relaxed": true
+    },
+    {
+      "name": "perMinute leaves a higher limit",
+      "config": {
+        "rateLimits": {
+          "perMinute": 8
+        }
+      },
+      "limit": 10,
+      "want": 10,
+      "relaxed": true
+    },
+    {
+      "name": "perMinute equal to the limit",
+      "config": {
+        "rateLimits": {
+          "perMinute": 10
+        }
+      },
+      "limit": 10,
+      "want": 10,
+      "relaxed": true
+    },
+    {
+      "name": "perMinute 0 is the default",
+      "config": {
+        "rateLimits": {
+          "perMinute": 0
+        }
+      },
+      "limit": 5,
+      "want": 5,
+      "relaxed": false
+    },
+    {
+      "name": "a route with no limit keeps none under perMinute",
+      "config": {
+        "rateLimits": {
+          "perMinute": 600
+        }
+      },
+      "limit": 0,
+      "want": 0,
+      "relaxed": true
+    },
+    {
+      "name": "a route with no limit keeps none under the default",
+      "config": {},
+      "limit": 0,
+      "want": 0,
+      "relaxed": false
     }
   ]
 }

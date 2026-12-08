@@ -251,7 +251,12 @@ loaders `envgen` writes for Go, Rust and TypeScript, and the
   config (`PlatformSpec.IdentityConfig`), as the `local` platform's turns
   the session cookie's `Secure` off over plain HTTP; without either it is
   unbound, and the server runs with the runtime's defaults. Its binding
-  names the API in `identityOf`. A job has none (section 8.7);
+  names the API in `identityOf`. A job has none (section 8.7). The
+  config's `rateLimits` raises the session routes' rate limits or turns
+  them off, for a test suite (#1039): resolution refuses a literal that
+  does for a server on a platform that does not say an environment may
+  (`PlatformSpec.RelaxedIdentityRateLimits`), which the `local` server
+  and app platforms alone do;
 - a CORS field per served API that a site calls, `<API>_CORS`
   (`SHOP_API_CORS`), named by the core's rule over the API's own name as
   the callers field is. It lists the public origin of each site whose site
@@ -830,6 +835,11 @@ registers a `PlatformSpec`:
   object) a server on it runs each API over the user model with unless its
   environment sets the API's identity config field (section 3.4, D50); the
   `local` platform's turns the session cookie's `Secure` off;
+- `RelaxedIdentityRateLimits`, for a server or an app platform that runs
+  on the engineer's own machine: an environment may raise the session
+  routes' rate limits or turn them off through the identity config's
+  `rateLimits` (#1039). Resolution refuses such a config on a platform
+  that leaves it unset;
 - `NoIdentity`, for a server platform that runs no identity runtime, why
   not: resolution refuses a server of an API over the user model on it as
   unrealizable, giving the reason. With `IdentityDatabases` beside it, the

@@ -190,6 +190,41 @@ func TestAppIdentityConfig(t *testing.T) {
 	}
 }
 
+// TestLocalIdentityRateLimits: a local environment may raise the session
+// routes' rate limits or turn them off through an API's identity config
+// (#1039), for a suite that signs in and registers faster than a person:
+// the local server platform says so, where a deployed one refuses the
+// setting (internal/stack's TestIdentityRateLimitsStayOnADeployedPlatform).
+// Without the setting the platform's own config has no rateLimits, so the
+// limits are the routes' own.
+func TestLocalIdentityRateLimits(t *testing.T) {
+	services := stacktest.AcmeShop()
+	for i := range services {
+		if services[i].Name == stacktest.ShopAPI.Name {
+			services[i].Identity = true
+		}
+	}
+	const off = `{"cookie":{"secure":false},"rateLimits":{"enabled":false}}`
+	s := shop()
+	s.Environments[0].Settings = append(s.Environments[0].Settings, &ir.DeployableSettings{
+		Of: stacktest.Of(stacktest.ShopAPI), Env: map[string]ir.EnvValue{"SHOP_API_IDENTITY": {Value: off}},
+	})
+	identityOf := func(env *ir.ResolvedEnvironment) any {
+		for _, b := range env.Deployable("shop-api").Bindings {
+			if b.IdentityOf == "shop-api" {
+				return b.Value
+			}
+		}
+		return nil
+	}
+	if got := identityOf(resolve(t, assemble(t), s, services, "Dev")); got != off {
+		t.Errorf("shop-api's identity config = %v, want the environment's, with the limits off", got)
+	}
+	if got := identityOf(resolve(t, assemble(t), shop(), services, "Dev")); got != `{"cookie":{"secure":false}}` {
+		t.Errorf("shop-api's identity config = %v, want the platform's, which names no rateLimits", got)
+	}
+}
+
 // TestApplyRunsAnApp applies Dev with shop-orders' app: its wave builds
 // the app's crate with cargo in its module, starts the binary its
 // Cargo.toml names with its port in PORT and its API's database, and

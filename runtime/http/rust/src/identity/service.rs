@@ -889,6 +889,16 @@ impl Service {
     /// config's cost.
     pub fn new(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigError> {
         config.validate()?;
+        // A generated Rust router takes each route's limit from its
+        // operation table, so this server cannot run with other limits; it
+        // says so, where one that ignored the member would run with limits
+        // its config says are off.
+        if config.relaxes_rate_limits() {
+            return Err(ConfigError(
+                "rateLimits raises the session routes' rate limits or turns them off (#1039), which a TypeScript server does and a Rust server does not yet; remove it from this server's identity config"
+                    .to_owned(),
+            ));
+        }
         let params = config.argon2_params();
         let dummy = dummy_hash(params).map_err(|err| ConfigError(err.to_string()))?;
         Ok(Service {

@@ -20,6 +20,13 @@ import (
 // identity config (registry.PlatformSpec.IdentityConfig), as the local
 // platform turns the cookie's Secure off over plain HTTP; without either
 // the field is unbound and the server runs with the runtime's defaults.
+//
+// The config's rateLimits raises the session routes' rate limits or turns
+// them off (#1039). Resolution takes a config that does only for a server
+// on a platform that says an environment may
+// (registry.PlatformSpec.RelaxedIdentityRateLimits), the local platform,
+// so no deployed environment runs without the limits because a setting was
+// copied from a local one.
 
 // checkIdentityDatabases refuses a server or an app on a platform that
 // serves the user model over some database platforms alone
@@ -133,11 +140,50 @@ func (r *resolver) identityBindings(d *deployable, identity map[string]string) [
 			b = r.withOAuthPublicBaseURL(d, name, api, b)
 		}
 		if b != nil {
+			r.checkIdentityRateLimits(d, name, api, b)
 			b.IdentityOf = api
 			out = append(out, b)
 		}
 	}
 	return out
+}
+
+// checkIdentityRateLimits refuses an identity config of api on server or
+// app d that raises the session routes' rate limits or turns them off
+// (#1039), unless d's platform says an environment may. It reads a literal
+// alone: a parameter's value is the caller's of each deploy, which the
+// identity runtime reads as any config.
+func (r *resolver) checkIdentityRateLimits(d *deployable, fieldName, api string, b *ir.Binding) {
+	if d.platform.RelaxedIdentityRateLimits || b.Source != ir.BindingLiteral {
+		return
+	}
+	raw, ok := b.Value.(string)
+	if !ok {
+		return
+	}
+	var config struct {
+		RateLimits *struct {
+			Enabled   *bool  `json:"enabled"`
+			PerMinute *int64 `json:"perMinute"`
+		} `json:"rateLimits"`
+	}
+	// A config that is no JSON object, or whose rateLimits has another
+	// shape, is the identity runtime's to refuse when the server starts.
+	if err := json.Unmarshal([]byte(raw), &config); err != nil || config.RateLimits == nil {
+		return
+	}
+	limits := config.RateLimits
+	off := limits.Enabled != nil && !*limits.Enabled
+	raised := limits.PerMinute != nil && *limits.PerMinute > 0
+	if !off && !raised {
+		return
+	}
+	what := "raises the session routes' rate limits"
+	if off {
+		what = "turns the session routes' rate limits off"
+	}
+	r.fail(CodeInvalidSettings, "%s %s: %s, the identity config of %s, %s (rateLimits), which slow the guessing of a password and the registering of accounts in bulk, and environment %s places %s on platform %s, which is no local one: only a server that `stack dev` runs takes it; remove rateLimits from this environment's setting",
+		d.res.Kind, d.res.Name, fieldName, api, what, r.envName(), d.res.Name, d.platform.Name)
 }
 
 // withOAuthPublicBaseURL merges oauth.publicBaseUrl into an OAuth API's

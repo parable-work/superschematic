@@ -54,6 +54,19 @@ type parityFile struct {
 	Capabilities         capabilitiesTable  `json:"capabilities"`
 	LoginAddresses       []loginAddressCase `json:"loginAddresses"`
 	LoginRules           []loginRulesCase   `json:"loginRules"`
+	RateLimits           []rateLimitCase    `json:"rateLimits"`
+}
+
+// rateLimitCase (#1039): the requests a minute a session route whose own
+// limit is limit allows a client under config, the identity config's JSON:
+// want, where 0 is no limit, and relaxed, whether the config raises the
+// limits or turns them off.
+type rateLimitCase struct {
+	Name    string          `json:"name"`
+	Config  json.RawMessage `json:"config"`
+	Limit   int64           `json:"limit"`
+	Want    int64           `json:"want"`
+	Relaxed bool            `json:"relaxed"`
 }
 
 // loginRulesCase (#1035): what the descriptor's user.loginRules say of
@@ -102,6 +115,12 @@ type effectiveConfig struct {
 	OAuth struct {
 		PublicBaseURL string `json:"publicBaseUrl"`
 	} `json:"oauth"`
+	RateLimits rateLimitsFx `json:"rateLimits"`
+}
+
+type rateLimitsFx struct {
+	Enabled   bool  `json:"enabled"`
+	PerMinute int64 `json:"perMinute"`
 }
 
 type cookieFx struct {
@@ -123,6 +142,7 @@ func effective(c identity.Config) *effectiveConfig {
 	}
 	e.Password.Argon2 = c.Argon2Params()
 	e.OAuth.PublicBaseURL = c.OAuth.PublicBaseURL
+	e.RateLimits = rateLimitsFx{Enabled: *c.RateLimits.Enabled, PerMinute: *c.RateLimits.PerMinute}
 	return e
 }
 
@@ -428,6 +448,15 @@ func TestParityVectors(t *testing.T) {
 			check(t, c.Name, loginAddress(c.Login), c.Address)
 		}
 	})
+	t.Run("rateLimits", func(t *testing.T) {
+		for _, c := range unique(t, file.RateLimits, func(c rateLimitCase) string { return c.Name }) {
+			cfg, err := identity.ParseConfig(c.Config)
+			if err != nil {
+				t.Fatalf("%s: %v", c.Name, err)
+			}
+			check(t, c.Name, [2]any{cfg.RateLimit(c.Limit), cfg.RelaxesRateLimits()}, [2]any{c.Want, c.Relaxed})
+		}
+	})
 	t.Run("loginRules", func(t *testing.T) {
 		for _, c := range unique(t, file.LoginRules, func(c loginRulesCase) string { return c.Name }) {
 			check(t, c.Name, loginRules(c.Rules, c.Login), c.Want)
@@ -675,7 +704,31 @@ func parityCorpus(t *testing.T) parityFile {
 		Capabilities:         capabilitiesCorpus(),
 		LoginAddresses:       loginAddressCorpus(),
 		LoginRules:           loginRulesCorpus(),
+		RateLimits:           rateLimitCorpus(t),
 	}
+}
+
+func rateLimitCorpus(t *testing.T) []rateLimitCase {
+	t.Helper()
+	cases := []rateLimitCase{
+		{Name: "the default keeps a route's limit", Config: json.RawMessage(`{}`), Limit: 5},
+		{Name: "enabled true keeps a route's limit", Config: json.RawMessage(`{"rateLimits": {"enabled": true}}`), Limit: 10},
+		{Name: "enabled false turns a route's limit off", Config: json.RawMessage(`{"rateLimits": {"enabled": false}}`), Limit: 5},
+		{Name: "perMinute raises a lower limit", Config: json.RawMessage(`{"rateLimits": {"perMinute": 600}}`), Limit: 5},
+		{Name: "perMinute leaves a higher limit", Config: json.RawMessage(`{"rateLimits": {"perMinute": 8}}`), Limit: 10},
+		{Name: "perMinute equal to the limit", Config: json.RawMessage(`{"rateLimits": {"perMinute": 10}}`), Limit: 10},
+		{Name: "perMinute 0 is the default", Config: json.RawMessage(`{"rateLimits": {"perMinute": 0}}`), Limit: 5},
+		{Name: "a route with no limit keeps none under perMinute", Config: json.RawMessage(`{"rateLimits": {"perMinute": 600}}`), Limit: 0},
+		{Name: "a route with no limit keeps none under the default", Config: json.RawMessage(`{}`), Limit: 0},
+	}
+	for i := range cases {
+		cfg, err := identity.ParseConfig(cases[i].Config)
+		if err != nil {
+			t.Fatalf("%s: %v", cases[i].Name, err)
+		}
+		cases[i].Want, cases[i].Relaxed = cfg.RateLimit(cases[i].Limit), cfg.RelaxesRateLimits()
+	}
+	return cases
 }
 
 // loginRules is what the runtime says of login under rules: nil when it
@@ -774,6 +827,16 @@ func configCorpus(t *testing.T) []configCase {
 		{"touch interval 0 writes lastSeenAt on every request", `{"touchIntervalSeconds": 0}`, true},
 		{"idle timeout above the touch interval", `{"idleTimeoutSeconds": 61}`, true},
 		{"idle timeout 0 is off", `{"idleTimeoutSeconds": 0, "touchIntervalSeconds": 600}`, true},
+		{"rate limits off", `{"rateLimits": {"enabled": false}}`, true},
+		{"rate limits raised", `{"rateLimits": {"perMinute": 600}}`, true},
+		{"rate limits enabled and raised", `{"rateLimits": {"enabled": true, "perMinute": 1000000}}`, true},
+		{"null rate limits take their defaults", `{"rateLimits": {"enabled": null, "perMinute": null}}`, true},
+		{"rate limits off and raised is refused", `{"rateLimits": {"enabled": false, "perMinute": 600}}`, false},
+		{"a negative perMinute is refused", `{"rateLimits": {"perMinute": -1}}`, false},
+		{"a perMinute above the most is refused", `{"rateLimits": {"perMinute": 1000001}}`, false},
+		{"an unknown rate limits member is refused", `{"rateLimits": {"login": 100}}`, false},
+		{"rate limits that are no object are refused", `{"rateLimits": "off"}`, false},
+		{"an enabled that is no boolean is refused", `{"rateLimits": {"enabled": "false"}}`, false},
 		{"null trusted origins are none", `{"trustedOrigins": null}`, true},
 		{"the lowest argon2 cost", `{"password": {"argon2": {"memoryKiB": 8, "iterations": 1, "parallelism": 1}}}`, true},
 		{"an API key lifetime left out is 365 days, whatever a session's is", `{"sessionTtlSeconds": 3600}`, true},

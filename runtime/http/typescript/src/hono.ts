@@ -338,6 +338,14 @@ export type OperationHandler = ((ctx: RequestContext, request: DecodedRequest) =
 export type ManualRouteHandler<E extends Env = Env> = ((c: Context<E>, ctx: RequestContext) => Response | Promise<Response>) & {
   /** Optional dry-run pre-check invoked by checkRoute (D98, #675). */
   readonly check?: ManualRouteCheck<E>;
+  /**
+   * The requests a minute the route runs with, given the limit its spec
+   * and its mount name; 0 is none. A handler whose runtime has a setting of
+   * its own for the limit states it here, as an identity route's handler
+   * does from the identity config's rateLimits (#1039). A route with no
+   * limit is not asked.
+   */
+  readonly rateLimitPerMinute?: (limitPerMinute: number) => number;
 };
 
 /** `/api/orders/{id}` -> `/api/orders/:id`. */
@@ -1195,7 +1203,12 @@ export function mountManualOperation<E extends Env>(
   options: RouterRuntimeOptions = {},
   mount: MountOptions = {}
 ): void {
-  const { rateLimitPerMinute, timeoutSeconds } = directivesOf(spec, mount);
+  const directives = directivesOf(spec, mount);
+  const { timeoutSeconds } = directives;
+  // The handler's own setting of the limit, when it has one (#1039).
+  const limit =
+    directives.rateLimitPerMinute && handler?.rateLimitPerMinute ? handler.rateLimitPerMinute(directives.rateLimitPerMinute) : directives.rateLimitPerMinute;
+  const rateLimitPerMinute = limit && limit > 0 ? limit : undefined;
   requirePrincipalStore(spec, rateLimitPerMinute, options);
   requireIdempotencyStore(spec, options);
   const steps: RouteSteps = {

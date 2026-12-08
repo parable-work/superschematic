@@ -186,6 +186,17 @@ type PlatformSpec struct {
 	// sets it, and not beside IdentityConfig.
 	NoIdentity string
 
+	// RelaxedIdentityRateLimits says an environment may raise the session
+	// routes' rate limits, or turn them off, for a server on this
+	// platform, through the identity config's rateLimits (#1039). The
+	// limits slow the guessing of a password and the registering of
+	// accounts in bulk, so only a platform that runs on the engineer's own
+	// machine sets it, as the local platform does for a test suite that
+	// signs in and registers faster than a person: resolution refuses an
+	// identity config that relaxes them on any other platform. Only a
+	// server or an app platform sets it.
+	RelaxedIdentityRateLimits bool
+
 	// IdentityDatabases, beside NoIdentity, names the database platforms
 	// over which a server here does serve an API over the user model: one
 	// whose authDb the environment places on one of them resolves, and
@@ -964,6 +975,9 @@ func (r *Registry) RegisterPlatform(spec PlatformSpec) error {
 		if spec.IdentityConfig != "" {
 			return fmt.Errorf("registry: platform %q declares an identity config and says it runs no identity runtime", spec.Name)
 		}
+	}
+	if spec.RelaxedIdentityRateLimits && spec.Kind != ir.DeployableServer && spec.Kind != ir.DeployableApp {
+		return fmt.Errorf("registry: %s platform %q lets an environment relax the identity routes' rate limits; only a server or an app platform serves them", spec.Kind, spec.Name)
 	}
 	if len(spec.IdentityDatabases) > 0 && spec.NoIdentity == "" {
 		return fmt.Errorf("registry: platform %q names the databases it serves the user model over, and no NoIdentity for the rest", spec.Name)

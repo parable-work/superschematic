@@ -87,6 +87,7 @@ pub use config::{
     DEFAULT_API_KEY_MAX_TTL_SECONDS, DEFAULT_SAME_SITE, DEFAULT_SESSION_TTL_SECONDS,
     DEFAULT_TOUCH_INTERVAL_SECONDS, HOST_COOKIE_NAME, PLAIN_COOKIE_NAME, SECURE_COOKIE_NAME,
 };
+pub use config::{RateLimitsConfig, MAX_RATE_LIMIT_PER_MINUTE};
 pub use cross_origin::{check_cross_origin, request_host, CrossOriginRefusal};
 pub use descriptor::{
     ApiKeyColumns, ChannelIdentityColumns, CredentialColumns, Descriptor, DescriptorApiKey,

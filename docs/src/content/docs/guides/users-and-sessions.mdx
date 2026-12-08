@@ -210,6 +210,50 @@ The config, which the three runtimes read alike:
 | `cookie.sameSite` | `Lax` | |
 | `trustedOrigins` | none | the other origins a browser app is served from |
 | `password.argon2` | 19456 KiB, 2 passes, 1 lane | the hash's cost; a login rehashes a password whose cost differs |
+| `rateLimits.enabled` | true | false turns the session routes' rate limits off, in a local or a test environment alone ([below](#raise-the-rate-limits-for-a-test-suite)) |
+| `rateLimits.perMinute` | 0 (the routes' own) | raises each of those limits to at least this many requests a minute, in a local or a test environment alone |
+
+### Raise the rate limits for a test suite
+
+The session routes that take a password or make a credential each allow
+a client a fixed number of requests a minute, by its address: `login`,
+`changePassword`, the API key routes and the email confirmation routes
+10, and `register` 5. The limits slow the guessing of a password and the
+registering of accounts in bulk. They are the default, and a deployed
+server runs with them.
+
+An integration suite signs in and registers its own users faster than a
+person does. The identity config's `rateLimits` gives it room (#1039):
+
+```ts
+@environment({
+  target: "local",
+  settings: [{ of: ShopApi, env: { SHOP_API_IDENTITY: '{"cookie":{"secure":false},"rateLimits":{"enabled":false}}' } }],
+})
+export abstract class Dev {}
+```
+
+- `{"enabled": false}` turns the limits of those routes off. Anyone who
+  reaches the server may then try passwords and register accounts as
+  fast as it answers.
+- `{"perMinute": 600}` raises each to at least 600 a minute. A route
+  whose own limit is higher keeps it, so the member never lowers one.
+  Setting both is refused.
+- A setting of the field replaces the platform's config, so a local
+  environment that sets it states `cookie.secure` false again.
+- It changes those routes alone. An operation's own `@rateLimit`, the
+  OAuth endpoints' limits and the MCP endpoint's stay as they are.
+
+A deployed environment does not take it: resolution refuses an identity
+config whose `rateLimits` raises the limits or turns them off for a
+server on any platform but the `local` target's, naming the field and
+the environment, so no production stack loses its limits because a
+setting was copied from `Dev`. A server started outside a stack reads
+the same JSON from `<API>_IDENTITY`, which is how a test that runs the
+server itself sets it; keep it out of a deployed server's environment.
+A TypeScript server runs with the member. A Go or a Rust server, whose
+router holds each limit in its code, refuses to start with one that
+relaxes the limits, and says so.
 
 ## Sign in from an SDK
 

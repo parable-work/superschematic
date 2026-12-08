@@ -4,7 +4,8 @@ import { parseGoURL } from './url.js';
 The identity config, the JSON the Go, TypeScript and Rust identity runtimes
 read the same way (D50): the session's lifetime, idle timeout and touch
 interval, the longest an API key lives (D114), the session cookie, the
-origins a cookie request may come from, and the password hash's cost.
+origins a cookie request may come from, the password hash's cost, and
+whether the session routes' rate limits are raised or off (#1039).
 Every member is optional and null takes its default; parseIdentityConfig
 refuses unknown members at every level, a number that is not an integer,
 and anything the rules below refuse, and returns the config the runtime
@@ -32,6 +33,9 @@ export const PLAIN_COOKIE_NAME = 'session';
 
 /** The most memory a config may ask of every login: 4 GiB. */
 const MAX_ARGON2_MEMORY_KIB = 4 * 1024 * 1024;
+
+/** The most requests a minute rateLimits.perMinute may raise a route to. */
+export const MAX_RATE_LIMIT_PER_MINUTE = 1_000_000;
 
 /** The largest value Go reads into the cost's uint32 members. */
 const MAX_UINT32 = 0xffff_ffff;
@@ -72,6 +76,17 @@ export interface IdentityConfig {
    * origin; empty means the request's own.
    */
   readonly oauth: { readonly publicBaseUrl: string };
+  /**
+   * The session routes' rate limits (#1039): login, register,
+   * changePassword, the API key routes and the email confirmation routes,
+   * each of which a client may call a fixed number of times a minute. They
+   * slow the guessing of a password and the registering of accounts in
+   * bulk, so a deployed server runs with the default: enabled, and
+   * perMinute 0. enabled false turns them off; perMinute above 0 raises
+   * each to at least that many a minute. Either is for a local or a test
+   * environment, whose suite signs in and registers faster than a person.
+   */
+  readonly rateLimits: { readonly enabled: boolean; readonly perMinute: number };
 }
 
 /** The JSON a deployment writes: every member optional, null for its default. */
@@ -89,6 +104,7 @@ export interface IdentityConfigInput {
   trustedOrigins?: readonly (string | null)[] | null;
   password?: { argon2?: { memoryKiB?: number | null; iterations?: number | null; parallelism?: number | null } | null } | null;
   oauth?: { publicBaseUrl?: string | null } | null;
+  rateLimits?: { enabled?: boolean | null; perMinute?: number | null } | null;
 }
 
 /** A config the runtime refuses, with every reason. */
@@ -179,7 +195,7 @@ export function parseIdentityConfig(input: unknown): IdentityConfig {
     return value;
   };
 
-  checkMembers(root, '', ['sessionTtlSeconds', 'idleTimeoutSeconds', 'touchIntervalSeconds', 'apiKeyMaxTtlSeconds', 'cookie', 'trustedOrigins', 'password', 'oauth'], add);
+  checkMembers(root, '', ['sessionTtlSeconds', 'idleTimeoutSeconds', 'touchIntervalSeconds', 'apiKeyMaxTtlSeconds', 'cookie', 'trustedOrigins', 'password', 'oauth', 'rateLimits'], add);
   const ttl = integer(root, '', 'sessionTtlSeconds');
   const idle = integer(root, '', 'idleTimeoutSeconds');
   const touch = integer(root, '', 'touchIntervalSeconds');
@@ -222,6 +238,16 @@ export function parseIdentityConfig(input: unknown): IdentityConfig {
   const oauthInput = root?.oauth === null || root?.oauth === undefined ? undefined : objectOf(root.oauth, 'oauth', add);
   checkMembers(oauthInput, 'oauth.', ['publicBaseUrl'], add);
   const publicBaseUrl = text(oauthInput, 'oauth.', 'publicBaseUrl');
+
+  const limitsInput = root?.rateLimits === null || root?.rateLimits === undefined ? undefined : objectOf(root.rateLimits, 'rateLimits', add);
+  checkMembers(limitsInput, 'rateLimits.', ['enabled', 'perMinute'], add);
+  let limitsEnabled = true;
+  const enabledInput = limitsInput?.enabled;
+  if (enabledInput !== undefined && enabledInput !== null) {
+    if (typeof enabledInput !== 'boolean') add('rateLimits.enabled must be a boolean');
+    else limitsEnabled = enabledInput;
+  }
+  const perMinute = integer(limitsInput, 'rateLimits.', 'perMinute') ?? 0;
 
   // The rules, as Go's Config.Validate states them.
   if (ttl !== undefined && ttl <= 0) add(`sessionTtlSeconds must be positive, not ${ttl}`);
@@ -274,6 +300,12 @@ export function parseIdentityConfig(input: unknown): IdentityConfig {
     if (problem) add(`oauth.publicBaseUrl: ${problem}`);
   }
 
+  if (perMinute < 0 || perMinute > MAX_RATE_LIMIT_PER_MINUTE) {
+    add(`rateLimits.perMinute must be 0 to ${MAX_RATE_LIMIT_PER_MINUTE}, not ${perMinute}`);
+  } else if (!limitsEnabled && perMinute > 0) {
+    add('rateLimits.perMinute raises limits that rateLimits.enabled false turns off; set one of them');
+  }
+
   const argon2: Argon2Params = {
     memoryKiB: memoryKiB ?? DEFAULT_ARGON2_MEMORY_KIB,
     iterations: iterations ?? DEFAULT_ARGON2_ITERATIONS,
@@ -292,7 +324,25 @@ export function parseIdentityConfig(input: unknown): IdentityConfig {
     trustedOrigins,
     password: { argon2 },
     oauth: { publicBaseUrl },
+    rateLimits: { enabled: limitsEnabled, perMinute },
   };
+}
+
+/** Whether a config raises the session routes' rate limits or turns them off (#1039). */
+export function relaxesRateLimits(config: Pick<IdentityConfig, 'rateLimits'>): boolean {
+  return !config.rateLimits.enabled || config.rateLimits.perMinute > 0;
+}
+
+/**
+ * The requests a minute a session route allows a client under config,
+ * where the route's own limit is limitPerMinute: 0, no limit, when the
+ * config turns the limits off; the higher of the two when it raises them;
+ * and the route's own otherwise. A route with no limit keeps none.
+ */
+export function identityRateLimit(config: Pick<IdentityConfig, 'rateLimits'>, limitPerMinute: number): number {
+  if (!(limitPerMinute > 0)) return 0;
+  if (!config.rateLimits.enabled) return 0;
+  return Math.max(limitPerMinute, config.rateLimits.perMinute);
 }
 
 /**

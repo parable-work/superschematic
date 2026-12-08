@@ -45,6 +45,20 @@ struct ParityFile {
     capabilities: CapabilitiesTable,
     login_addresses: Vec<LoginAddressCase>,
     login_rules: Vec<LoginRulesCase>,
+    rate_limits: Vec<RateLimitCase>,
+}
+
+/// `rateLimits` (#1039): the requests a minute a session route whose own
+/// limit is `limit` allows a client under `config`, 0 for no limit, and
+/// whether the config raises the limits or turns them off.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RateLimitCase {
+    name: String,
+    config: Value,
+    limit: i64,
+    want: i64,
+    relaxed: bool,
 }
 
 /// `loginRules` (#1035): what the descriptor's `user.loginRules` say of
@@ -559,6 +573,21 @@ fn login_addresses() {
     unique("loginAddresses", cases.iter().map(|c| c.name.as_str()));
     for c in &cases {
         assert_eq!(login_address(&c.login), c.address, "{}", c.name);
+    }
+}
+
+#[test]
+fn rate_limits() {
+    let cases = vectors().rate_limits;
+    unique("rateLimits", cases.iter().map(|c| c.name.as_str()));
+    for c in &cases {
+        let config = config_of(&c.config).unwrap_or_else(|| panic!("{}: the config", c.name));
+        assert_eq!(
+            (config.rate_limit(c.limit), config.relaxes_rate_limits()),
+            (c.want, c.relaxed),
+            "{}",
+            c.name
+        );
     }
 }
 

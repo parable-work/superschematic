@@ -62,7 +62,8 @@ Otherwise `want` is the config the runtime runs with, every member present:
   "cookie": {"name": "__Host-session", "domain": "", "secure": true, "sameSite": "Lax"},
   "trustedOrigins": [],
   "password": {"argon2": {"memoryKiB": 19456, "iterations": 2, "parallelism": 1}},
-  "oauth": {"publicBaseUrl": ""}
+  "oauth": {"publicBaseUrl": ""},
+  "rateLimits": {"enabled": true, "perMinute": 0}
 }
 ```
 
@@ -94,6 +95,9 @@ The rules the cases pin:
   no user, path (a trailing `/` is a path), query or fragment.
 - `password.argon2`: `iterations` at least 1, `parallelism` 1 to 255,
   `memoryKiB` at least 8 times `parallelism` and at most 4194304 (4 GiB).
+- `rateLimits` (#1039): `enabled` is a boolean, `perMinute` an integer
+  from 0 to 1000000, and `enabled` false with `perMinute` above 0 is
+  refused, since one turns off what the other raises.
 
 ### passwordRule
 
@@ -284,6 +288,18 @@ A `serviceOnly` route is left out.
 a store writes for a user whose login is `login`, the login trimmed of
 white space and in lower case, or none when `address` is null: a login
 with no `@` has no identity.
+
+### rateLimits
+
+`{name, config, limit, want, relaxed}` (#1039). `config` is an identity
+config and `limit` a session route's own requests a minute, 0 for a route
+with none. `want` is the requests a minute the route allows a client
+under the config, 0 for no limit: 0 when `rateLimits.enabled` is false,
+the higher of `limit` and `rateLimits.perMinute` otherwise, and 0 for a
+route with no limit whatever the config says. `relaxed` is whether the
+config raises the limits or turns them off, which is what a stack's
+resolution refuses off the `local` platform and what the Go and Rust
+services refuse to start with.
 
 ### loginRules
 

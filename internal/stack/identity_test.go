@@ -63,6 +63,40 @@ func TestIdentityConfigFieldCollisions(t *testing.T) {
 	mustFail(t, errs, stack.CodeFieldCollision, "server shop-api: config field SHOP_API_IDENTITY_TTL of ShopApiConfig collides with SHOP_API_IDENTITY, the identity config field of shop-api")
 }
 
+// TestIdentityRateLimitsStayOnADeployedPlatform: an environment's identity
+// config that raises the session routes' rate limits or turns them off
+// (#1039) is refused for a server on a platform that does not say an
+// environment may (registry.PlatformSpec.RelaxedIdentityRateLimits), which
+// no deployed platform does. One that states the defaults resolves.
+func TestIdentityRateLimitsStayOnADeployedPlatform(t *testing.T) {
+	withConfig := func(config string) *ir.Stack {
+		s := stacktest.Shop()
+		s.Environments[0].Settings = append(s.Environments[0].Settings, &ir.DeployableSettings{
+			Of: stacktest.Of(stacktest.ShopAPI), Env: map[string]ir.EnvValue{"SHOP_API_IDENTITY": {Value: config}},
+		})
+		return s
+	}
+	for config, what := range map[string]string{
+		`{"rateLimits":{"enabled":false}}`:                                       "turns the session routes' rate limits off",
+		`{"rateLimits":{"perMinute":600}}`:                                       "raises the session routes' rate limits",
+		`{"cookie":{"secure":true},"rateLimits":{"enabled":true,"perMinute":1}}`: "raises the session routes' rate limits",
+	} {
+		_, errs := resolve(t, assemble(t), withConfig(config), identityShop(), "Staging")
+		mustFail(t, errs, stack.CodeInvalidSettings, "server shop-api: SHOP_API_IDENTITY, the identity config of shop-api, "+what+" (rateLimits)", "environment Staging places shop-api on platform", "remove rateLimits")
+	}
+	for _, config := range []string{
+		`{"rateLimits":{"enabled":true,"perMinute":0}}`,
+		`{"rateLimits":{}}`,
+		`{"rateLimits":null}`,
+		`{"trustedOrigins":["https://shop.example.com"]}`,
+	} {
+		env := mustResolve(t, assemble(t), withConfig(config), identityShop(), "Staging")
+		if b := identityOf(env, "shop-api", "shop-api"); b == nil || b.Value != config {
+			t.Errorf("binding = %+v, want SHOP_API_IDENTITY bound to %s", b, config)
+		}
+	}
+}
+
 // noIdentityTarget places servers on a platform that runs no identity
 // runtime, as cloudflare.workers runs none (D64).
 type noIdentityTarget struct{}

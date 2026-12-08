@@ -252,9 +252,13 @@ func Register(r *registry.Registry) error {
 			// cookie: the session cookie of an API over the user model
 			// (D50) is session, without Secure.
 			IdentityConfig: identityConfig,
-			NetworkModes:   []registry.NetworkMode{registry.NetworkModeLocal},
-			NameOf:         processName,
-			AddressOf:      processAddress,
+			// A suite that runs against the process signs in and registers
+			// faster than a person, so its environment may raise the
+			// session routes' rate limits or turn them off (#1039).
+			RelaxedIdentityRateLimits: true,
+			NetworkModes:              []registry.NetworkMode{registry.NetworkModeLocal},
+			NameOf:                    processName,
+			AddressOf:                 processAddress,
 			// A browser on this machine reaches an exposed server where
 			// another server does (D55).
 			PublicAddressOf: processAddress,
@@ -314,8 +318,12 @@ func Register(r *registry.Registry) error {
 			// The app serves its API's pages over plain HTTP, as the API's
 			// server does, so its session cookie goes without Secure.
 			IdentityConfig: identityConfig,
-			NetworkModes:   []registry.NetworkMode{registry.NetworkModeLocal},
-			NameOf:         processName,
+			// A suite that runs against the process signs in and registers
+			// faster than a person, so its environment may raise the
+			// session routes' rate limits or turn them off (#1039).
+			RelaxedIdentityRateLimits: true,
+			NetworkModes:              []registry.NetworkMode{registry.NetworkModeLocal},
+			NameOf:                    processName,
 			// An app the environment turns off runs no process, so it has
 			// no address.
 			AddressOf:       appAddress,

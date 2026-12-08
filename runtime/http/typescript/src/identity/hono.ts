@@ -7,7 +7,7 @@ import { clientIpOf } from '../ratelimit.js';
 import { readCapped } from '../read-capped.js';
 import { idKey } from '../uuid.js';
 import { identityAuthenticator, identityPrincipalOf } from './authenticator.js';
-import { hasNonIntegerLexeme } from './config.js';
+import { hasNonIntegerLexeme, identityRateLimit } from './config.js';
 import { corsAnswer, requestHost, type CorsAnswer } from './crossorigin.js';
 import { bodyRefusal, crossOrigin, identityNotFound, unauthenticated } from './errors.js';
 import type { ApproveOAuthRequestInput, DenyOAuthRequestInput, OAuthServer } from './oauth.js';
@@ -234,6 +234,12 @@ export const DEFAULT_USER_ADMINISTRATION_PATH = 'auth/admin';
 export type IdentityHandler<E extends Env = Env> = ((c: Context<E>, ctx?: RequestContext) => Promise<Response>) & {
   /** Dry-run pre-check validating request body/params/query without mutating state (D98, #675). */
   readonly check?: (c: Context<E>, ctx: RequestContext) => Promise<void> | void;
+  /**
+   * The requests a minute the route runs with under the service's config,
+   * given its own limit (#1039): identityRateLimit. mountManualOperation
+   * asks it of a route that has a limit.
+   */
+  readonly rateLimitPerMinute?: (limitPerMinute: number) => number;
 };
 
 /** The cap on an identity route's JSON body. */
@@ -369,6 +375,14 @@ function failure(error: unknown, requestId: string): Response {
  * leaves it out.
  */
 export function identityHandler<E extends Env = Env>(service: IdentityService, op: string): IdentityHandler<E> | undefined {
+  const handler = handlerOf<E>(service, op);
+  if (!handler) return undefined;
+  // The route's limit follows the config's rateLimits (#1039), whichever
+  // router mounts the handler.
+  return Object.assign(handler, { rateLimitPerMinute: (limitPerMinute: number) => identityRateLimit(service.config, limitPerMinute) });
+}
+
+function handlerOf<E extends Env = Env>(service: IdentityService, op: string): IdentityHandler<E> | undefined {
   type Work = (c: Context<E>, requestId: string, ctx: RequestContext | undefined) => Promise<Response>;
   const handle =
     (work: Work): IdentityHandler<E> =>
