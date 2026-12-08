@@ -5609,6 +5609,101 @@ and its thread's followers hear of it as of any message. Under
 `reopenOnReply`, an imported reply from before its thread was resolved
 leaves the thread resolved.
 
+#### A ref block to a graph member
+
+A ref block may name a member of a
+[version graph](/superschematic/reference/version-graphs/) (#1037). Each
+ref of a graph holds its own row of a member, so a member's row `id` names
+one ref's row of it. The block names the member by its entity key, which
+every ref's row of it shares:
+
+```ts
+// plans-db: Plan is a @versionGraph, Item a @graphMember of it
+await orm.doc.comments.post(id, { body: "Pack the tent.", blocks: [{ kind: "ref", schema: "Item", id: item.entityKey }] });
+```
+
+The key must name a live member. A member is live when a ref of its graph
+that is not discarded holds a row of it that is no tombstone
+(`deletedOnRef` false), and the root that row names is a live row. So:
+
+| The entity key's member | A ref block that names it |
+| --- | --- |
+| has a row on a change set or a primary line | is posted |
+| is deleted on one ref and stands on another | is posted |
+| has tombstones alone | is refused |
+| has rows on discarded refs alone | is refused |
+| is under a root that is deleted, or soft-deleted | is refused |
+| does not exist, or the key is a row's `id` | is refused |
+
+A member is its root's to read. The caller must be one a read of the
+root's table would answer the root to: its `@audience`, a party's or an
+agent run's grants and the tenant decide, as they do for
+`orm.plan.getOne`
+([Who may read a row](#who-may-read-a-row)). A job, a worker and
+`orm.asSystem()` read every root. The same refusal answers a key that
+names no live member and a member whose root the caller may not read:
+`ref_not_found`, in the words of a row that does not exist, so the answer
+never says which.
+
+`edit` holds a ref block new to the message to the same rule, and keeps a
+block the message held whatever became of its member. A member whose table
+composes behaviors of its own is named by its row's key, as any row of a
+table the layout holds, or by its entity key.
+
+The generated TypeScript repositories read a member, on Postgres and on
+SQLite. A Go server and a Rust server refuse a ref block that names one,
+`ref_not_found`, as they did. `orm.references` takes no graph member, so a
+conversation that names a member is not among any row's backlinks.
+
+Each caller has a read marker on the conversation and on each thread.
+`markRead` moves it, and `follow` follows a thread or stops (#713). A
+caller follows each thread it posts in or is mentioned in without asking.
+A reader's `unread`, how many of others' top-level messages stand past its
+marker, is its own, so no read of the row carries it: the use's `view`
+reads the row through the core as the caller and answers it.
+
+```ts
+await orm.ticket.comments.markRead(id, { upTo: posted.id }); // { readUpTo: 1, unread: 0 }
+await orm.ticket.comments.follow(id, { thread: posted.id, on: false });
+const { unread } = await orm.ticket.comments.view(id);
+```
+
+In Go the use's `View(ctx, id)` answers the fields as their JSON
+(`map[string]json.RawMessage`), and in Rust `view(&key)` as `orm::Values`.
+A view, as a read, needs a caller who may read the row.
+
+With `events: true` in its config, a table's Comments emits `mentioned`
+and `replied` about the row, naming the subjects who should hear of each
+message, which the notifier raises into its inbox: the in-app inbox is the
+notifier's
+([a table's conversation in the inbox](/superschematic/guides/notifications/#a-tables-conversation-in-the-inbox)).
+The table then keeps an event queue, which a `@behaviorWorker` runs.
+
+A message records the subject its author acted for (`for`, the caller's
+`actingFor`) and the channel kind the call came over (`via`, the caller's
+`channel`, D157): a reply by text that the notifier runs as its sender
+records `sms`, as does an agent's message for a party who wrote in, when
+its caller names the channel. A call over the API names none.
+
+```ts
+const agent = orm.withBehaviorCaller({ subject: runId, kind: "agent", actingFor: partyId, channel: "sms" });
+await agent.ticket.comments.post(id, { body: "Running late, there by 4." }); // { author: runId, for: partyId, via: "sms", ... }
+```
+
+The messages' `blocks` have a GIN index on Postgres, which a row's
+backlinks read by JSONB containment
+([References and files on any row](#references-and-files-on-any-row)).
+
+The core also runs a reply streamed as it is written (`begin`,
+`appendDraft`, `finish`, `interrupt`), which
+[development mode](/superschematic/guides/development-mode/) serves and a
+table's generated API leaves out. Claiming and settling deliveries, search
+across a namespace and `moveAnchor` wait for the core. The build leaves
+these operations out of the table's and refuses their config members,
+such as `composeTimeoutMs` and `anchorPermission`. Comments can be added
+to a table with rows, whose conversations start empty, and cannot be
+removed from one. A table whose behaviors keep sub-tables has no upserts.
+
 ### Fields a model fills, and who set each
 
 A table implements `Derived` for own fields a model outside the core

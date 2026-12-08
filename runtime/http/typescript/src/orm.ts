@@ -2653,6 +2653,17 @@ class TableRepository implements PlainRepository<Values> {
   /** Throws NotFoundError unless the row whose key is id is one the caller sees, or with write may write (D156). */
   private async requireReach(id: unknown, write: boolean, includeDeleted = false): Promise<void> {
     if (!this.held) return;
+    if (!(await this.reachesRow(id, write, includeDeleted))) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+  }
+
+  /**
+   * Whether the row whose key is id is a live row the caller sees, or with
+   * write may write (D156), and on a @tenantScoped table one of its
+   * tenant's: the read requireReach holds a row to, asked of any table.
+   * The behaviors' host asks it of a version graph's root for a member a
+   * ref block names (#1037).
+   */
+  private async reachesRow(id: unknown, write: boolean, includeDeleted = false): Promise<boolean> {
     const tenant = this.resolveTenantForReadOrModify();
     const key = this.keyColumn();
     const args: unknown[] = [this.encode(id, key, 'key')];
@@ -2663,7 +2674,7 @@ class TableRepository implements PlainRepository<Values> {
     }
     const s = this.def.statements;
     const { rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), includeDeleted), ''), args);
-    if (rows.length === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    return rows.length > 0;
   }
 
   /** Throws AccessRefusedError when a party or an agent run created a row its grants do not reach (D156). */
@@ -6179,12 +6190,20 @@ class TableRepository implements PlainRepository<Values> {
    * The host the behaviors' core runs on: this repository's transaction,
    * with the ORM's types; on SQLite and D1 the rules module's SQLite store
    * over the pool's database (D103, D182), whose batch is a savepoint of a
-   * transaction open on a file and D1's one atomic unit.
+   * transaction open on a file and D1's one atomic unit. A version graph's
+   * member a ref block names is read as its root is (#1037): the host's
+   * reaches asks the root's repository, on this runner and as this
+   * repository's caller, whether its reads reach the root (D156), and
+   * answers no for a root the ORM has no repository of.
    */
   private rulesHost(): RulesHost {
     if (!this.rules || !this.orm.rules) {
       throw new Error(`orm: ${this.def.name} composes behaviors (D103), and the ORM was opened with no core for them; createOrm passes @superschematic/rules's (withRulesCore)`);
     }
+    const reaches = async (type: string, key: string): Promise<boolean> => {
+      const root = Object.values(this.peers).find(repository => repository.def.name === type);
+      return root !== undefined && root.reachesRow(key, false);
+    };
     if (this.orm.dialect === 'sqlite') {
       const sqlite = this.runner.sqlite;
       if (sqlite === undefined) throw new Error(`orm: ${this.def.name} composes behaviors (D103), and the repositories on SQLite run over no SqlDatabase; open them with sqliteOrm`);
@@ -6192,13 +6211,14 @@ class TableRepository implements PlainRepository<Values> {
       // deadline due before the next one, its events and its writes wake
       // it as on Postgres (D151, #702); a process with no waker, a server
       // over a SQLite file, sends nothing.
-      return { core: this.rules, layout: this.orm.rules, store: sqliteRulesStore(sqlite.db) };
+      return { core: this.rules, layout: this.orm.rules, store: sqliteRulesStore(sqlite.db), reaches };
     }
     const queryable = this.runner.queryable;
     return {
       core: this.rules,
       layout: this.orm.rules,
       store: postgresRulesStore({ query: config => queryable.query(this.runner.types === undefined ? config : { ...config, types: this.runner.types }) }),
+      reaches,
     };
   }
 

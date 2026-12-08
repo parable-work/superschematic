@@ -49,6 +49,14 @@ A row read holds a table's audit fields (the layout's audit, createdBy,
 D104) among its own fields, which a Workflow transition's by may name; no
 change set writes one.
 
+A row read of a version graph's member (the layout's members, #1037) is
+answered by entity key (readMember): a row with no fields when a ref that
+is not discarded holds a row of the entity that is no tombstone, under a
+live root which the host's caller reads (RulesHost.reaches), and none
+otherwise. So a Comments ref block names a member by the key every ref's
+row of it shares, and one that names nothing live, or a member of a root
+the caller may not read, is refused as a row that is not there.
+
 A command may carry the caller's preconditions (D16, D104), each use's
 entry by its use id ({ Lease: { token: 3 } }), which the core checks
 before it reads the row and hands that use's guard; the adapter passes
@@ -757,6 +765,43 @@ export interface RulesLayout {
   readonly declarations?: readonly object[];
   /** Where the adapter answers the core's permissions read (D200): the database's identity tables; absent for a layout that names none, whose reads answer no subject. */
   readonly permissions?: RulesPermissions;
+  /** The members of the database's version graphs, by type name, which a row read answers by entity key (#1037, readMember); absent for a database with no graph, or whose tables compose no Comments. */
+  readonly members?: Readonly<Record<string, RulesMember>>;
+}
+
+/**
+ * Where a version graph's member type lives (#1037), each table and column
+ * unquoted, as behaviorlayout.Member writes them: what the adapter reads to
+ * tell whether an entity key names a live member, and the root whose
+ * readers may name it.
+ */
+export interface RulesMember {
+  /** The member type's name, as a ref block's schema names it. */
+  readonly type: string;
+  /** The member's table. */
+  readonly table: string;
+  /** The entity key, which every ref's row of the entity shares: its column, and its type, by which the adapter converts the core's key. */
+  readonly key: RulesColumn;
+  /** The column of the ref a row overrides the entity on. */
+  readonly ref: string;
+  /** The column that is true on a row that deletes the entity on its ref. */
+  readonly tombstone: string;
+  /** The column of the graph's root a row names. */
+  readonly root: string;
+  /** The root's type, which RulesHost.reaches is asked of. */
+  readonly rootType: string;
+  /** The root's table. */
+  readonly rootTable: string;
+  /** The root's key. */
+  readonly rootKey: RulesColumn;
+  /** The condition a live root meets, its deletedAt column NULL; absent for a root without deletedAt. */
+  readonly rootLive?: RulesLive;
+  /** The graph's ref table. */
+  readonly refTable: string;
+  /** Its key column. */
+  readonly refKey: string;
+  /** The column a discarded ref has set. */
+  readonly refDiscarded: string;
 }
 
 /**
@@ -993,6 +1038,16 @@ export interface RulesHost {
   readonly onReceipt?: (receipt: CoreDecisionReceipt) => Promise<void>;
   /** Persist a refused decision receipt in an independent audit transaction (#925). */
   readonly onRefusalReceipt?: (receipt: CoreDecisionReceipt) => Promise<void>;
+  /**
+   * Whether the caller the host's reads keep to reads the row of type whose
+   * key, in its wire form, is key (#1037): what the adapter asks of a
+   * version graph's root once an entity key named a live member of it
+   * (readMember), so the member is read as its root is. The generated
+   * repositories answer as the root's repository's reads do (D156). Absent
+   * for a host with no caller to keep to, which reads every row: the
+   * adapter run directly.
+   */
+  readonly reaches?: (type: string, key: string) => Promise<boolean>;
 }
 
 /** What an applied command came to. */
@@ -1514,6 +1569,49 @@ export async function readRow(host: RulesHost, type: string, key: string): Promi
 }
 
 /**
+ * Reads whether key, an entity key, names a live member of a version graph
+ * that the host's caller may read (#1037), as the core reads a row: a row
+ * with no fields, at version 0, when it does, and null when it does not,
+ * or type is no member of the layout's.
+ *
+ * A member is live when a ref of the graph that is not discarded holds a
+ * row of the entity that is no tombstone, and the root that row names is a
+ * live row: one statement, the same on both dialects, which reads each such
+ * root's key. An entity deleted on one ref and standing on another is
+ * live; one whose only rows are tombstones, or on discarded refs, or under
+ * a root that is gone or soft-deleted, is not, and neither is a key of
+ * another shape, a member's row id among them.
+ *
+ * The member is its root's to read: with host.reaches, the caller must
+ * read one of those roots, as the root's own reads would have it. A host
+ * with none reads every row, so the member's being live is all that is
+ * asked. Either way the answer is a row or none, and never says why.
+ */
+export async function readMember(host: RulesHost, type: string, key: string): Promise<CoreRow | null> {
+  const member = host.layout.members?.[type];
+  if (member === undefined) return null;
+  const uuid = UUID_TYPES.has(member.key.type);
+  // A key that is no value of the entity key's type names nothing.
+  if (uuid && uuidValue(key) === undefined) return null;
+  const rootKey = quote(member.rootKey.column);
+  const text =
+    `SELECT DISTINCT r.${rootKey} AS root FROM ${quote(member.table)} AS m` +
+    ` JOIN ${quote(member.refTable)} AS f ON f.${quote(member.refKey)} = m.${quote(member.ref)} AND f.${quote(member.refDiscarded)} IS NULL` +
+    ` JOIN ${quote(member.rootTable)} AS r ON r.${rootKey} = m.${quote(member.root)}${member.rootLive ? ` AND r.${quote(member.rootLive.column)} IS NULL` : ''}` +
+    ` WHERE m.${quote(member.key.column)} = ${placeholder(host.store.dialect, 1)} AND NOT m.${quote(member.tombstone)} ORDER BY 1`;
+  const rows = await host.store.query(text, [uuid ? uuidToDb(key) : key]);
+  for (const row of rows) {
+    if (host.reaches === undefined) return MEMBER_ROW;
+    const root = UUID_TYPES.has(member.rootKey.type) ? uuidFromDb(String(row.root)) : String(row.root);
+    if (await host.reaches(member.rootType, root)) return MEMBER_ROW;
+  }
+  return null;
+}
+
+/** The row a live member reads as (readMember): no field of its own, since a ref's row of it is one of several, and no version. */
+const MEMBER_ROW: CoreRow = { own: {}, owned: {}, version: 0 };
+
+/**
  * The select list of a row read: each own column, each audit column and
  * each owned column, in that order, under an alias of its place, so no two
  * columns' names meet in the row and none needs its case kept, and the
@@ -1660,10 +1758,11 @@ interface RawSubRow {
   readonly fields: readonly unknown[];
 }
 
-/** Raw sub-table rows captured alongside an answer, for fenced checks on beside-writing behaviors. */
+/** What is captured alongside an answer for the fenced checks: raw sub-table rows, on beside-writing behaviors; or that a row read was answered by a version graph's member (#1037), which no check holds. */
 type RawSubRowsCapture =
   | { readonly kind: 'subRows'; readonly rows: readonly RawSubRow[] }
-  | { readonly kind: 'page'; readonly tables: ReadonlyMap<string, readonly RawSubRow[]> };
+  | { readonly kind: 'page'; readonly tables: ReadonlyMap<string, readonly RawSubRow[]> }
+  | { readonly kind: 'member' };
 
 function rawSubRowKey(rowKey: string, useId: string, table: string): string {
   return `${rowKey}\u0000${useId}\u0000${table}`;
@@ -1910,7 +2009,7 @@ async function settle(
     }
     if ('read' in step) {
       for (const request of step.read) {
-        const { answer, capture } = await answerOf(host, request);
+        const { answer, capture } = await answerOf(host, request, spec.name, commandKey);
         if (
           expectedVersion !== undefined &&
           request.kind === 'row' &&
@@ -2016,11 +2115,25 @@ function imageOf(table: RulesTable, dialect: RulesDialect, image: unknown, what:
   return { own, owned };
 }
 
-/** The answer to one of the core's reads, through the store; a kind of read the adapter does not take refuses the command as internal. */
-async function answerOf(host: RulesHost, request: CoreReadRequest): Promise<{ readonly answer: CoreAnswer; readonly capture?: RawSubRowsCapture }> {
+/**
+ * The answer to one of the core's reads, through the store, for a command
+ * on the row of ownType whose key is ownKey; a kind of read the adapter
+ * does not take refuses the command as internal.
+ *
+ * A row read of a type that is a version graph's member (the layout's
+ * members, #1037) is answered by entity key too (readMember): for a type
+ * the layout holds as a table as well, when no row has the key. The
+ * command's own row is read by its key alone, so a command never runs on
+ * an entity key.
+ */
+async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: string, ownKey?: string | null): Promise<{ readonly answer: CoreAnswer; readonly capture?: RawSubRowsCapture }> {
   switch (request.kind) {
-    case 'row':
-      return { answer: { row: host.layout.types[request.type] === undefined ? null : await readRow(host, request.type, request.key) } };
+    case 'row': {
+      const row = host.layout.types[request.type] === undefined ? null : await readRow(host, request.type, request.key);
+      if (row !== null || host.layout.members?.[request.type] === undefined || (request.type === ownType && request.key === ownKey)) return { answer: { row } };
+      const member = await readMember(host, request.type, request.key);
+      return member === null ? { answer: { row } } : { answer: { row: member }, capture: { kind: 'member' } };
+    }
     case 'hasRows': {
       const table = host.layout.types[request.type];
       if (table === undefined) return { answer: { hasRows: false } };
@@ -2028,7 +2141,9 @@ async function answerOf(host: RulesHost, request: CoreReadRequest): Promise<{ re
       return { answer: { hasRows: rows.length > 0 } };
     }
     case 'spec':
-      return { answer: { spec: host.layout.types[request.type]?.spec ?? null } };
+      // A version graph's member that composes no behavior is a type of
+      // the database's all the same, with no use (#1037).
+      return { answer: { spec: host.layout.types[request.type]?.spec ?? (host.layout.members?.[request.type] === undefined ? null : { name: request.type, uses: [] }) } };
     case 'subRows': {
       const { rows, raw } = await readSubRowsWithRaw(host, request.type, request.key, request.useId, request.table);
       return { answer: { subRows: rows }, capture: { kind: 'subRows', rows: raw } };
@@ -2281,6 +2396,10 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
   for (const entry of reads) {
     const { request, answer, held } = entry;
     if ((held ?? 0) === 0 || request.kind === 'spec' || request.kind === 'composing' || request.kind === 'permissions') continue;
+    // A row read a version graph's member answered (#1037) names no row of
+    // the type's table, and is held by no check: whether the member is
+    // live is read once, as on a store that holds its locks.
+    if (captures?.get(entry)?.kind === 'member') continue;
     const table = host.layout.types[request.type];
     if (table === undefined) continue;
     if (request.kind === 'row' && 'row' in answer) {

@@ -72,6 +72,12 @@
 // createdBy that a Workflow transition's by names names it in audit, which
 // a row read holds among its own fields and its spec's fields list after
 // them (testdata/fixture-workflow-principals-db.layout.json).
+//
+// Beside types, a schema with a version graph and a table that composes
+// Comments has members ([Member], #1037): each graph member by its type's
+// name, with its table, its entity key, ref, tombstone and root columns,
+// the root's type, table and key and the graph's ref table, so an adapter
+// answers a ref block that names a member by its entity key.
 package behaviorlayout
 
 import (
@@ -171,6 +177,13 @@ type Layout struct {
 	// (D200): the schema's identity tables; absent for a schema with none,
 	// or whose tables compose no Approvals.
 	Permissions *Permissions `json:"permissions,omitempty"`
+	// Members are the members of the schema's version graphs, by type name,
+	// which a Comments ref block may name by entity key (#1037): apart from
+	// Types, since a member's entity key is no row's key and its type
+	// composes no behavior of its own account. A member whose table
+	// composes behaviors is in both. Absent for a schema with no version
+	// graph, or whose tables compose no Comments.
+	Members map[string]*Member `json:"members,omitempty"`
 }
 
 // Table is the layout of one table that composes behaviors: where the core's
@@ -722,6 +735,9 @@ func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	}
 	layout.Declarations = declarations
 	if layout.Permissions, err = permissionsOf(schema); err != nil {
+		return nil, err
+	}
+	if layout.Members, err = membersOf(schema, tables); err != nil {
 		return nil, err
 	}
 	// A table a use reads beside its own row's (registry.BehaviorReads:

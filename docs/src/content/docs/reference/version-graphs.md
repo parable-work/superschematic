@@ -400,6 +400,12 @@ The generated `createdBy`, `updatedBy` and `deletedBy` fields take the
 scalar of the schema's first such audit field in type name order, else the
 root key's.
 
+A member's `entityKey` names it outside the graph, since each ref holds
+its own row of it. A `Comments` ref block names a member by it, while the
+member is live and its root is one the caller may read
+([A ref block to a graph member](/superschematic/guides/database-tables/#a-ref-block-to-a-graph-member)).
+A reference (`@references`) takes no member.
+
 ### Name a generated table in an API schema
 
 No schema file declares these tables, so the build of a TypeScript DB

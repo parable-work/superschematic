@@ -30,6 +30,11 @@ const (
 // Layout is a database's layout document, as internal/generator/behaviorlayout
 // writes it and a generated ORM embeds it: each table that composes
 // behaviors, by its type's name.
+//
+// A document may also name a version graph's members (its members member,
+// #1037), which this adapter does not read: it answers no row read by an
+// entity key, so a Comments ref block that names a member is refused as
+// one that names no row. ParseLayout passes over them.
 type Layout struct {
 	// Database is the DB service name prefixed onto queue wake keys
 	// ("<database>/<queue>", D145); empty in layouts written before it existed.
