@@ -208,12 +208,12 @@ async fn the_graph_operations_send_and_answer_their_types() {
 
     let branched = sdk
         .recipe
-        .branch(recipe, types::RecipeGraphBranchInput { from: None, name: "draft".to_string() }, None)
+        .branch(recipe, types::RecipeGraphBranchInput { base: None, from: None, name: "draft".to_string() }, None)
         .await
         .unwrap();
     let (method, path, body) = requests.recv().unwrap();
     assert_eq!((method.as_str(), path), ("POST", format!("/api/recipes/{}/refs", recipe)));
-    // An unset from is left out of the body.
+    // An unset from and an unset base are left out of the body.
     assert_eq!(body, json!({"name": "draft"}));
     assert_eq!(branched.id, draft);
     assert_eq!(branched.version, 1);
