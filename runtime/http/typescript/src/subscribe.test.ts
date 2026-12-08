@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
+import pg from 'pg';
 import type { Principal } from './auth.js';
 import { currentCaller } from './caller.js';
 import { mountOperation, type RouterRuntimeOptions } from './hono.js';
+import { MultiplexSubscriptionSession, type MultiplexSocket } from './multiplex.js';
 import type { OperationSpec } from './operation.js';
 import { createPostgresSubscriptionListener, type PostgresListenClient } from './postgres.js';
 import { extractSqliteDmlTables, openSqlite } from './sqlite.js';
@@ -19,8 +21,17 @@ import {
   hashResult,
   matchesWatch,
   parseSubscriptionNotice,
+  subscriptionWatchParams,
   type OperationSubscribable,
 } from './subscribe.js';
+import { base62UUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
+
+const postgresUrl = process.env.SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL ?? '';
+
+/** A UUID as Postgres writes it (`<column>::text`), and as a response writes it, in base62. */
+function uuidForms(hyphenated: string): { readonly db: string; readonly wire: string } {
+  return { db: hyphenated, wire: base62UUID(uuidValue(hyphenated)!) };
+}
 
 interface ParsedSseEvent {
   readonly id?: string;
@@ -210,6 +221,248 @@ describe('subscribe helpers', () => {
     // Admin with overridePermission bypasses caller filters (but still respects team_id & key).
     expect(matchesWatch({ table: 'order', key: 'o-1', by: { team_id: 't-1', customer_id: 'u-2', assignee_id: 'u-3' } }, watch, pathParams, admin)).toBe(true);
     expect(matchesWatch({ table: 'order', key: 'o-1', by: { team_id: 't-2', customer_id: 'u-2', assignee_id: 'u-3' } }, watch, pathParams, admin)).toBe(false);
+  });
+});
+
+describe('a watch on a UUID (#1078)', () => {
+  const order = uuidForms('0b6d4e9a-5f3c-4c2e-9a1b-7d8e9f0a1b2c');
+  const team = uuidForms('6a1f2e3d-4c5b-4a69-8877-665544332211');
+  const customer = uuidForms('f0e1d2c3-b4a5-4968-8776-655443322110');
+  const specParams = [
+    { name: 'teamId', kind: 'uuid', required: true },
+    { name: 'id', kind: 'uuid', required: true },
+  ] as const;
+
+  test('subscriptionWatchParams holds a UUID parameter hyphenated and every other as sent', () => {
+    expect(subscriptionWatchParams(specParams, { teamId: team.wire, id: order.db })).toEqual({ teamId: team.db, id: order.db });
+    expect(subscriptionWatchParams([{ name: 'id', kind: 'string', required: true }], { id: order.wire })).toEqual({ id: order.wire });
+    // A value that is no UUID stays as sent: decode refuses the request before it streams.
+    expect(subscriptionWatchParams(specParams, { teamId: 'not-a-uuid', id: order.wire })).toEqual({ teamId: 'not-a-uuid', id: order.db });
+    expect(subscriptionWatchParams(undefined, { id: order.wire })).toEqual({ id: order.wire });
+  });
+
+  test('a notice holding the key and a by column hyphenated wakes the read named in base62', () => {
+    const watch = { table: 'Order', sqlTable: 'order', key: 'id', by: [{ column: 'team_id', param: 'teamId' }] };
+    const params = subscriptionWatchParams(specParams, { teamId: team.wire, id: order.wire });
+    const notice = { table: 'order', key: order.db, by: { team_id: team.db } };
+    // The path parameters as the client sent them match no notice.
+    expect(matchesWatch(notice, watch, { teamId: team.wire, id: order.wire }, null)).toBe(false);
+    expect(matchesWatch(notice, watch, params, null)).toBe(true);
+    expect(matchesWatch({ ...notice, key: customer.db }, watch, params, null)).toBe(false);
+    expect(matchesWatch({ ...notice, by: { team_id: customer.db } }, watch, params, null)).toBe(false);
+  });
+
+  test("a caller filter on a UUID column matches the caller's base62 subject", () => {
+    const watch = { table: 'Order', sqlTable: 'order', by: [{ column: 'customer_id' }] };
+    const caller: Principal = { subject: customer.wire, permissions: ['orders.read'] };
+    const other: Principal = { subject: team.wire, permissions: ['orders.read'] };
+    expect(matchesWatch({ table: 'order', key: order.db, by: { customer_id: customer.db } }, watch, {}, caller)).toBe(true);
+    expect(matchesWatch({ table: 'order', key: order.db, by: { customer_id: customer.db } }, watch, {}, other)).toBe(false);
+    expect(matchesWatch({ table: 'order', key: order.db, by: { customer_id: null } }, watch, {}, caller)).toBe(false);
+    // A text column compares as text: a subject that is no UUID still matches itself only.
+    const named: Principal = { subject: 'u-1', permissions: [] };
+    expect(matchesWatch({ table: 'order', key: 'o-1', by: { customer_id: 'u-1' } }, watch, {}, named)).toBe(true);
+    expect(matchesWatch({ table: 'order', key: 'o-1', by: { customer_id: 'u-2' } }, watch, {}, named)).toBe(false);
+  });
+
+  test('a stream opened with the base62 id is woken by the notice the trigger sends', async () => {
+    const hub = createSubscriptionHub();
+    let state = { id: order.wire, teamId: team.wire, status: 'draft' };
+    const app = new Hono();
+    mountOperation(
+      app,
+      makeSpec(
+        {
+          watches: [{ table: 'Order', sqlTable: 'order', key: 'id', by: [{ column: 'team_id', param: 'teamId' }] }],
+          maxStreamsPerCaller: 4,
+          minIntervalMs: 0,
+          maxLifetimeSeconds: 60,
+        },
+        { pathParams: specParams }
+      ),
+      async () => ({ ...state }),
+      { subscriptions: hub, authenticate: async () => ({ subject: customer.wire, permissions: ['orders.read'] }) }
+    );
+    const ac = new AbortController();
+    const res = await app.fetch(
+      new Request(`http://localhost/api/teams/${team.wire}/orders/${order.wire}`, {
+        headers: { accept: 'text/event-stream' },
+        signal: ac.signal,
+      })
+    );
+    expect(res.status).toBe(200);
+    const sse = new SseReader(res);
+    expect(JSON.parse((await sse.next())!.data)).toEqual(state);
+
+    state = { ...state, status: 'paid' };
+    hub.notify({ table: 'order', key: order.db, by: { team_id: team.db } });
+    const second = await sse.next();
+    expect(second?.event).toBe('data');
+    expect(JSON.parse(second!.data)).toEqual(state);
+
+    ac.abort();
+    await sse.close();
+  });
+
+  test('a subscription on the multiplexed socket named by the base62 id is woken too', async () => {
+    const hub = createSubscriptionHub();
+    const spec = makeSpec(
+      {
+        watches: [{ table: 'Order', sqlTable: 'order', key: 'id', by: [{ column: 'team_id', param: 'teamId' }] }],
+        maxStreamsPerCaller: 4,
+        minIntervalMs: 0,
+        maxLifetimeSeconds: 60,
+      },
+      { pathParams: specParams }
+    );
+    const frames: { type: string; data?: unknown }[] = [];
+    const socket: MultiplexSocket = {
+      send(data: string) {
+        frames.push(JSON.parse(data));
+        return true;
+      },
+      close() {},
+    };
+    let status = 'draft';
+    const headers = new Headers();
+    const session = new MultiplexSubscriptionSession({
+      socket,
+      hub,
+      operations: { 'orders.getOrder': { spec, subscribable: spec.subscribable!, run: async () => ({ id: order.wire, status }) } },
+      baseContext: {
+        requestId: 'req-ws',
+        operation: spec,
+        method: 'GET',
+        path: '/api/subscriptions',
+        pathParams: {},
+        query: new URLSearchParams(),
+        headers,
+        raw: new Request('http://localhost/api/subscriptions', { headers }),
+        principal: { subject: customer.wire, permissions: ['orders.read'] },
+        serviceCaller: null,
+        signal: new AbortController().signal,
+      },
+    });
+    await session.handleMessage(JSON.stringify(['SUB', 's1', 'orders.getOrder', { teamId: team.wire, id: order.wire }]));
+    expect(frames.map(f => f.type)).toEqual(['snapshot', 'eose']);
+
+    status = 'paid';
+    hub.notify({ table: 'order', key: order.db, by: { team_id: team.db } });
+    for (let i = 0; i < 50 && frames.length < 3; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    expect(frames.map(f => f.type)).toEqual(['snapshot', 'eose', 'snapshot']);
+    expect(frames[2]!.data).toEqual({ id: order.wire, status: 'paid' });
+
+    await session.handleMessage(JSON.stringify(['UNSUB', 's1']));
+    hub.close();
+  });
+});
+
+// A table whose trigger notifies as a generated one does (sqlgen's
+// notifyPayload: the key and each by column as ::text), LISTEN through the
+// runtime's listener, and reads named by the ids a response writes (#1078).
+describe.skipIf(!postgresUrl)('a UUID-keyed @subscribable read over Postgres (#1078)', () => {
+  test('a write wakes the snapshot read named by its base62 id and the delta read named by its base62 parent', async () => {
+    const table = `ticket_1078_${process.pid}`;
+    const pool = new pg.Pool({ connectionString: postgresUrl, max: 2 });
+    const hub = createSubscriptionHub();
+    const listener = createPostgresSubscriptionListener({ url: postgresUrl }, hub, {
+      createClient: async () => new pg.Client({ connectionString: postgresUrl }),
+    });
+    const aborts: AbortController[] = [];
+    try {
+      await pool.query(`DROP TABLE IF EXISTS ${table}`);
+      await pool.query(
+        `CREATE TABLE ${table} (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), queue_id uuid NOT NULL, title text NOT NULL, updated_at timestamptz NOT NULL DEFAULT clock_timestamp())`
+      );
+      const payload = (row: string) =>
+        `json_build_object('table', '${table}', 'key', ${row}.id::text, 'by', json_build_object('queue_id', ${row}.queue_id::text))::text`;
+      await pool.query(`CREATE OR REPLACE FUNCTION ${table}_notify() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    PERFORM pg_notify('${SUBSCRIPTION_NOTIFY_CHANNEL}', ${payload('OLD')});
+  ELSE
+    PERFORM pg_notify('${SUBSCRIPTION_NOTIFY_CHANNEL}', ${payload('NEW')});
+  END IF;
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql`);
+      await pool.query(`CREATE TRIGGER ${table}_notify AFTER INSERT OR UPDATE OR DELETE ON ${table} FOR EACH ROW EXECUTE FUNCTION ${table}_notify()`);
+      await listener.start();
+
+      const queueId = '6a1f2e3d-4c5b-4a69-8877-665544332211';
+      const created = await pool.query(`INSERT INTO ${table} (queue_id, title) VALUES ($1, 'first') RETURNING id`, [queueId]);
+      // The ids as a response writes them, which is what a client sends back.
+      const ticket = uuidFromDb(created.rows[0].id);
+      const queue = uuidFromDb(queueId);
+      const view = (row: { id: string; queue_id: string; title: string; updated_at: Date }) => ({
+        id: uuidFromDb(row.id),
+        queueId: uuidFromDb(row.queue_id),
+        title: row.title,
+        updatedAt: row.updated_at.toISOString(),
+      });
+      const limits = { maxStreamsPerCaller: 8, minIntervalMs: 0, maxLifetimeSeconds: 60 };
+      const options: RouterRuntimeOptions = {
+        subscriptions: hub,
+        authenticate: async () => ({ subject: 'user-1', permissions: ['orders.read'] }),
+      };
+      const app = new Hono();
+      mountOperation(
+        app,
+        makeSpec(
+          { watches: [{ table: 'Ticket', sqlTable: table, key: 'id' }], ...limits },
+          { name: 'getTicket', path: '/api/tickets/{id}', pathParams: [{ name: 'id', kind: 'uuid', required: true }] }
+        ),
+        async ctx => view((await pool.query(`SELECT * FROM ${table} WHERE id = $1`, [uuidToDb(ctx.pathParams.id)])).rows[0]),
+        options
+      );
+      mountOperation(
+        app,
+        makeSpec(
+          {
+            watches: [{ table: 'Ticket', sqlTable: table, by: [{ column: 'queue_id', param: 'queueId' }] }],
+            mode: 'delta',
+            cursorField: 'updatedAt',
+            ...limits,
+          },
+          {
+            name: 'listQueueTickets',
+            path: '/api/queues/{queueId}/tickets',
+            pathParams: [{ name: 'queueId', kind: 'uuid', required: true }],
+          }
+        ),
+        async ctx =>
+          (await pool.query(`SELECT * FROM ${table} WHERE queue_id = $1 ORDER BY updated_at`, [uuidToDb(ctx.pathParams.queueId)])).rows.map(view),
+        options
+      );
+      const open = async (path: string) => {
+        const ac = new AbortController();
+        aborts.push(ac);
+        const res = await app.fetch(new Request(`http://localhost${path}`, { headers: { accept: 'text/event-stream' }, signal: ac.signal }));
+        expect(res.status).toBe(200);
+        return new SseReader(res);
+      };
+
+      const one = await open(`/api/tickets/${ticket}`);
+      expect(JSON.parse((await one.next())!.data)).toMatchObject({ id: ticket, title: 'first' });
+      const list = await open(`/api/queues/${queue}/tickets`);
+      expect((await list.next())?.event).toBe('item');
+      expect((await list.next())?.event).toBe('eose');
+
+      await pool.query(`UPDATE ${table} SET title = 'second', updated_at = clock_timestamp() WHERE id = $1`, [uuidToDb(ticket)]);
+      const changed = await one.next();
+      expect(changed?.event).toBe('data');
+      expect(JSON.parse(changed!.data)).toMatchObject({ id: ticket, title: 'second' });
+      const item = await list.next();
+      expect(item?.event).toBe('item');
+      expect(JSON.parse(item!.data).data).toMatchObject({ id: ticket, queueId: queue, title: 'second' });
+    } finally {
+      for (const ac of aborts) ac.abort();
+      await listener.close();
+      await pool.query(`DROP TABLE IF EXISTS ${table}`);
+      await pool.query(`DROP FUNCTION IF EXISTS ${table}_notify()`);
+      await pool.end();
+      hub.close();
+    }
   });
 });
 

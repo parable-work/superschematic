@@ -685,6 +685,7 @@ export {
   parseLastEventIdSeq,
   parseSubscriptionNotice,
   serveSubscription,
+  subscriptionWatchParams,
   toSubscriptionErrorEvent,
 } from './subscribe.js';
 export type {
