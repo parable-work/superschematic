@@ -1,0 +1,924 @@
+# Rendered by superschematic from the resource graph of environment Preview of
+# stack Background. Do not edit: change the stack and render it again.
+
+name: background
+runtime: yaml
+description: Environment Preview of stack Background
+config:
+  pr:
+    type: string
+resources:
+  # phase infrastructure; owners catalog-api
+  catalog-api-account:
+    name: catalog-api.account
+    type: kubernetes:core/v1:ServiceAccount
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: catalog-api-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: catalog-api-pr${pr}
+        namespace: background-staging
+    options:
+      version: 4.35.1
+  # phase rollout; owners catalog-api
+  catalog-api-deployment:
+    name: catalog-api.deployment
+    type: kubernetes:apps/v1:Deployment
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: catalog-api-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: catalog-api-pr${pr}
+        namespace: background-staging
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app.kubernetes.io/name: catalog-api-pr${pr}
+        template:
+          metadata:
+            labels:
+              app.kubernetes.io/managed-by: superschematic
+              app.kubernetes.io/name: catalog-api-pr${pr}
+              app.kubernetes.io/part-of: background
+          spec:
+            automountServiceAccountToken: true
+            containers:
+              - env:
+                  - name: PORT
+                    value: "8080"
+                  - name: CATALOG_API_CALLERS_ISSUERS
+                    value: "1"
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_ALGORITHMS
+                    value: RS256,ES256
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_AUDIENCE
+                    value: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS
+                    value: "5"
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_DEPLOYABLE
+                    value: orders-api
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_SERVES
+                    value: orders-api
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_SUBJECT
+                    value: system:serviceaccount:background-staging:orders-api-pr${pr}
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_1_DEPLOYABLE
+                    value: orders-api-fulfil-orders
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_1_SERVES
+                    value: orders-api
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_1_SUBJECT
+                    value: system:serviceaccount:background-staging:orders-api-fulfil-orders-pr${pr}
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_2_DEPLOYABLE
+                    value: orders-api-reindex
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_2_SERVES
+                    value: orders-api
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_2_SUBJECT
+                    value: system:serviceaccount:background-staging:orders-api-reindex-pr${pr}
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_3_DEPLOYABLE
+                    value: orders-api-ship-orders
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_3_SERVES
+                    value: orders-api
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_3_SUBJECT
+                    value: system:serviceaccount:background-staging:orders-api-ship-orders-pr${pr}
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_4_DEPLOYABLE
+                    value: orders-api-triage-orders
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_4_SERVES
+                    value: orders-api
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_CALLERS_4_SUBJECT
+                    value: system:serviceaccount:background-staging:orders-api-triage-orders-pr${pr}
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_ISSUER
+                    value: https://kubernetes.default.svc.cluster.local
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_JWKS_BEARER_TOKEN_FILE
+                    value: /var/run/secrets/kubernetes.io/serviceaccount/token
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_JWKS_CA_FILE
+                    value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_JWKS_URL
+                    value: https://kubernetes.default.svc/openid/v1/jwks
+                  - name: CATALOG_API_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS
+                    value: "600"
+                image: ghcr.io/acme/background/catalog-api
+                livenessProbe:
+                  failureThreshold: 3
+                  httpGet:
+                    path: /healthz
+                    port: http
+                  periodSeconds: 15
+                  timeoutSeconds: 4
+                name: server
+                ports:
+                  - containerPort: 8080
+                    name: http
+                    protocol: TCP
+                readinessProbe:
+                  failureThreshold: 2
+                  httpGet:
+                    path: /readyz
+                    port: http
+                  periodSeconds: 5
+                  timeoutSeconds: 4
+                resources:
+                  limits:
+                    memory: 512Mi
+                  requests:
+                    cpu: 500m
+                    memory: 512Mi
+                startupProbe:
+                  failureThreshold: 24
+                  httpGet:
+                    path: /readyz
+                    port: http
+                  periodSeconds: 5
+                  timeoutSeconds: 4
+            serviceAccountName: ${catalog-api-account.metadata.name}
+    options:
+      dependsOn:
+        - ${catalog-api-account}
+      version: 4.35.1
+  # phase infrastructure; owners catalog-api
+  catalog-api-ingress:
+    name: catalog-api.ingress
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: catalog-api-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: catalog-api-pr${pr}-ingress
+        namespace: background-staging
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: catalog-api-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase rollout; owners catalog-api
+  catalog-api-service:
+    name: catalog-api.service
+    type: kubernetes:core/v1:Service
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: catalog-api-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: catalog-api-pr${pr}
+        namespace: background-staging
+      spec:
+        ports:
+          - name: http
+            port: 80
+            protocol: TCP
+            targetPort: http
+        selector:
+          app.kubernetes.io/name: catalog-api-pr${pr}
+        type: ClusterIP
+    options:
+      version: 4.35.1
+  # phase infrastructure; owners orders-api-fulfil-orders
+  orders-api-fulfil-orders-account:
+    name: orders-api-fulfil-orders.account
+    type: kubernetes:core/v1:ServiceAccount
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-fulfil-orders-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-fulfil-orders-pr${pr}
+        namespace: background-staging
+    options:
+      version: 4.35.1
+  # phase infrastructure; owners http:orders-api-fulfil-orders->catalog-api
+  orders-api-fulfil-orders-calls-catalog-api:
+    name: orders-api-fulfil-orders.calls.catalog-api
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/part-of: background
+        name: orders-api-fulfil-orders-pr${pr}-calls-catalog-api-pr${pr}
+        namespace: background-staging
+      spec:
+        ingress:
+          - from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: orders-api-fulfil-orders-pr${pr}
+            ports:
+              - port: 8080
+                protocol: TCP
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: catalog-api-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase rollout; owners orders-api-fulfil-orders
+  orders-api-fulfil-orders-deployment:
+    name: orders-api-fulfil-orders.deployment
+    type: kubernetes:apps/v1:Deployment
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-fulfil-orders-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-fulfil-orders-pr${pr}
+        namespace: background-staging
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app.kubernetes.io/name: orders-api-fulfil-orders-pr${pr}
+        template:
+          metadata:
+            labels:
+              app.kubernetes.io/managed-by: superschematic
+              app.kubernetes.io/name: orders-api-fulfil-orders-pr${pr}
+              app.kubernetes.io/part-of: background
+          spec:
+            containers:
+              - env:
+                  - name: CATALOG_API_SERVICE_CREDENTIAL_SOURCE
+                    value: token-file
+                  - name: CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE
+                    value: /var/run/secrets/superschematic.dev/calls/catalog-api/token
+                  - name: CATALOG_API_SERVICE_URL
+                    value: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                  - name: LOG_LEVEL
+                    value: info
+                  - name: ORDERS_DB_DATABASE_URL
+                    value: postgres://orders-db.test:5432/orders_db
+                  - name: STRIPE_KEY
+                    valueFrom:
+                      secretKeyRef:
+                        key: value
+                        name: background-payments-secrets-stripe-key
+                  - name: WORKER_CONCURRENCY
+                    value: "4"
+                image: ghcr.io/acme/background/orders-api-fulfil-orders
+                name: worker
+                resources:
+                  limits:
+                    memory: 512Mi
+                  requests:
+                    cpu: 500m
+                    memory: 512Mi
+                volumeMounts:
+                  - mountPath: /var/run/secrets/superschematic.dev/calls/catalog-api
+                    name: calls-catalog-api
+                    readOnly: true
+            serviceAccountName: ${orders-api-fulfil-orders-account.metadata.name}
+            terminationGracePeriodSeconds: 18
+            volumes:
+              - name: calls-catalog-api
+                projected:
+                  sources:
+                    - serviceAccountToken:
+                        audience: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                        expirationSeconds: 600
+                        path: token
+    options:
+      dependsOn:
+        - ${orders-api-fulfil-orders-account}
+      version: 4.35.1
+  # phase infrastructure; owners orders-api-fulfil-orders
+  orders-api-fulfil-orders-ingress:
+    name: orders-api-fulfil-orders.ingress
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-fulfil-orders-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-fulfil-orders-pr${pr}-ingress
+        namespace: background-staging
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: orders-api-fulfil-orders-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase infrastructure; owners orders-api-reindex
+  orders-api-reindex-account:
+    name: orders-api-reindex.account
+    type: kubernetes:core/v1:ServiceAccount
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-reindex-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-reindex-pr${pr}
+        namespace: background-staging
+    options:
+      version: 4.35.1
+  # phase infrastructure; owners http:orders-api-reindex->catalog-api
+  orders-api-reindex-calls-catalog-api:
+    name: orders-api-reindex.calls.catalog-api
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/part-of: background
+        name: orders-api-reindex-pr${pr}-calls-catalog-api-pr${pr}
+        namespace: background-staging
+      spec:
+        ingress:
+          - from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: orders-api-reindex-pr${pr}
+            ports:
+              - port: 8080
+                protocol: TCP
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: catalog-api-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase rollout; owners orders-api-reindex
+  orders-api-reindex-cronjob:
+    name: orders-api-reindex.cronjob
+    type: kubernetes:batch/v1:CronJob
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-reindex-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-reindex-pr${pr}
+        namespace: background-staging
+      spec:
+        concurrencyPolicy: Allow
+        jobTemplate:
+          metadata:
+            labels:
+              app.kubernetes.io/managed-by: superschematic
+              app.kubernetes.io/name: orders-api-reindex-pr${pr}
+              app.kubernetes.io/part-of: background
+          spec:
+            backoffLimit: 0
+            template:
+              metadata:
+                labels:
+                  app.kubernetes.io/managed-by: superschematic
+                  app.kubernetes.io/name: orders-api-reindex-pr${pr}
+                  app.kubernetes.io/part-of: background
+              spec:
+                activeDeadlineSeconds: 600
+                containers:
+                  - env:
+                      - name: CATALOG_API_SERVICE_CREDENTIAL_SOURCE
+                        value: token-file
+                      - name: CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE
+                        value: /var/run/secrets/superschematic.dev/calls/catalog-api/token
+                      - name: CATALOG_API_SERVICE_URL
+                        value: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                      - name: LOG_LEVEL
+                        value: info
+                      - name: ORDERS_DB_DATABASE_URL
+                        value: postgres://orders-db.test:5432/orders_db
+                      - name: STRIPE_KEY
+                        valueFrom:
+                          secretKeyRef:
+                            key: value
+                            name: background-payments-secrets-stripe-key
+                    image: ghcr.io/acme/background/orders-api-reindex
+                    name: job
+                    resources:
+                      limits:
+                        memory: 512Mi
+                      requests:
+                        cpu: 500m
+                        memory: 512Mi
+                    volumeMounts:
+                      - mountPath: /var/run/secrets/superschematic.dev/calls/catalog-api
+                        name: calls-catalog-api
+                        readOnly: true
+                restartPolicy: Never
+                serviceAccountName: ${orders-api-reindex-account.metadata.name}
+                volumes:
+                  - name: calls-catalog-api
+                    projected:
+                      sources:
+                        - serviceAccountToken:
+                            audience: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                            expirationSeconds: 600
+                            path: token
+        schedule: 0 0 31 2 *
+        suspend: true
+        timeZone: UTC
+    options:
+      dependsOn:
+        - ${orders-api-reindex-account}
+      version: 4.35.1
+  # phase infrastructure; owners orders-api-reindex
+  orders-api-reindex-ingress:
+    name: orders-api-reindex.ingress
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-reindex-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-reindex-pr${pr}-ingress
+        namespace: background-staging
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: orders-api-reindex-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase infrastructure; owners orders-api-ship-orders
+  orders-api-ship-orders-account:
+    name: orders-api-ship-orders.account
+    type: kubernetes:core/v1:ServiceAccount
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-ship-orders-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-ship-orders-pr${pr}
+        namespace: background-staging
+    options:
+      version: 4.35.1
+  # phase infrastructure; owners http:orders-api-ship-orders->catalog-api
+  orders-api-ship-orders-calls-catalog-api:
+    name: orders-api-ship-orders.calls.catalog-api
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/part-of: background
+        name: orders-api-ship-orders-pr${pr}-calls-catalog-api-pr${pr}
+        namespace: background-staging
+      spec:
+        ingress:
+          - from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: orders-api-ship-orders-pr${pr}
+            ports:
+              - port: 8080
+                protocol: TCP
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: catalog-api-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase rollout; owners orders-api-ship-orders
+  orders-api-ship-orders-cronjob:
+    name: orders-api-ship-orders.cronjob
+    type: kubernetes:batch/v1:CronJob
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-ship-orders-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-ship-orders-pr${pr}
+        namespace: background-staging
+      spec:
+        concurrencyPolicy: Allow
+        jobTemplate:
+          metadata:
+            labels:
+              app.kubernetes.io/managed-by: superschematic
+              app.kubernetes.io/name: orders-api-ship-orders-pr${pr}
+              app.kubernetes.io/part-of: background
+          spec:
+            backoffLimit: 1
+            template:
+              metadata:
+                labels:
+                  app.kubernetes.io/managed-by: superschematic
+                  app.kubernetes.io/name: orders-api-ship-orders-pr${pr}
+                  app.kubernetes.io/part-of: background
+              spec:
+                activeDeadlineSeconds: 300
+                containers:
+                  - env:
+                      - name: CATALOG_API_SERVICE_CREDENTIAL_SOURCE
+                        value: token-file
+                      - name: CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE
+                        value: /var/run/secrets/superschematic.dev/calls/catalog-api/token
+                      - name: CATALOG_API_SERVICE_URL
+                        value: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                      - name: LOG_LEVEL
+                        value: info
+                      - name: ORDERS_DB_DATABASE_URL
+                        value: postgres://orders-db.test:5432/orders_db
+                      - name: STRIPE_KEY
+                        valueFrom:
+                          secretKeyRef:
+                            key: value
+                            name: background-payments-secrets-stripe-key
+                    image: ghcr.io/acme/background/orders-api-ship-orders
+                    name: job
+                    resources:
+                      limits:
+                        memory: 512Mi
+                      requests:
+                        cpu: 500m
+                        memory: 512Mi
+                    volumeMounts:
+                      - mountPath: /var/run/secrets/superschematic.dev/calls/catalog-api
+                        name: calls-catalog-api
+                        readOnly: true
+                restartPolicy: Never
+                serviceAccountName: ${orders-api-ship-orders-account.metadata.name}
+                volumes:
+                  - name: calls-catalog-api
+                    projected:
+                      sources:
+                        - serviceAccountToken:
+                            audience: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                            expirationSeconds: 600
+                            path: token
+        schedule: 0 0 31 2 *
+        suspend: true
+        timeZone: America/New_York
+    options:
+      dependsOn:
+        - ${orders-api-ship-orders-account}
+      version: 4.35.1
+  # phase infrastructure; owners orders-api-ship-orders
+  orders-api-ship-orders-ingress:
+    name: orders-api-ship-orders.ingress
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-ship-orders-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-ship-orders-pr${pr}-ingress
+        namespace: background-staging
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: orders-api-ship-orders-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase infrastructure; owners orders-api-triage-orders
+  orders-api-triage-orders-account:
+    name: orders-api-triage-orders.account
+    type: kubernetes:core/v1:ServiceAccount
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-triage-orders-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-triage-orders-pr${pr}
+        namespace: background-staging
+    options:
+      version: 4.35.1
+  # phase infrastructure; owners http:orders-api-triage-orders->catalog-api
+  orders-api-triage-orders-calls-catalog-api:
+    name: orders-api-triage-orders.calls.catalog-api
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/part-of: background
+        name: orders-api-triage-orders-pr${pr}-calls-catalog-api-pr${pr}
+        namespace: background-staging
+      spec:
+        ingress:
+          - from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: orders-api-triage-orders-pr${pr}
+            ports:
+              - port: 8080
+                protocol: TCP
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: catalog-api-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase rollout; owners orders-api-triage-orders
+  orders-api-triage-orders-deployment:
+    name: orders-api-triage-orders.deployment
+    type: kubernetes:apps/v1:Deployment
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-triage-orders-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-triage-orders-pr${pr}
+        namespace: background-staging
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app.kubernetes.io/name: orders-api-triage-orders-pr${pr}
+        template:
+          metadata:
+            labels:
+              app.kubernetes.io/managed-by: superschematic
+              app.kubernetes.io/name: orders-api-triage-orders-pr${pr}
+              app.kubernetes.io/part-of: background
+          spec:
+            containers:
+              - env:
+                  - name: CATALOG_API_SERVICE_CREDENTIAL_SOURCE
+                    value: token-file
+                  - name: CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE
+                    value: /var/run/secrets/superschematic.dev/calls/catalog-api/token
+                  - name: CATALOG_API_SERVICE_URL
+                    value: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                  - name: LOG_LEVEL
+                    value: info
+                  - name: ORDERS_DB_DATABASE_URL
+                    value: postgres://orders-db.test:5432/orders_db
+                  - name: STRIPE_KEY
+                    valueFrom:
+                      secretKeyRef:
+                        key: value
+                        name: background-payments-secrets-stripe-key
+                  - name: WORKER_CONCURRENCY
+                    value: "3"
+                image: ghcr.io/acme/background/orders-api-triage-orders
+                name: deriver
+                resources:
+                  limits:
+                    memory: 512Mi
+                  requests:
+                    cpu: 500m
+                    memory: 512Mi
+                volumeMounts:
+                  - mountPath: /var/run/secrets/superschematic.dev/calls/catalog-api
+                    name: calls-catalog-api
+                    readOnly: true
+            serviceAccountName: ${orders-api-triage-orders-account.metadata.name}
+            volumes:
+              - name: calls-catalog-api
+                projected:
+                  sources:
+                    - serviceAccountToken:
+                        audience: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                        expirationSeconds: 600
+                        path: token
+    options:
+      dependsOn:
+        - ${orders-api-triage-orders-account}
+      version: 4.35.1
+  # phase infrastructure; owners orders-api-triage-orders
+  orders-api-triage-orders-ingress:
+    name: orders-api-triage-orders.ingress
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-triage-orders-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-triage-orders-pr${pr}-ingress
+        namespace: background-staging
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: orders-api-triage-orders-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase infrastructure; owners orders-api
+  orders-api-account:
+    name: orders-api.account
+    type: kubernetes:core/v1:ServiceAccount
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-pr${pr}
+        namespace: background-staging
+    options:
+      version: 4.35.1
+  # phase infrastructure; owners http:orders-api->catalog-api
+  orders-api-calls-catalog-api:
+    name: orders-api.calls.catalog-api
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/part-of: background
+        name: orders-api-pr${pr}-calls-catalog-api-pr${pr}
+        namespace: background-staging
+      spec:
+        ingress:
+          - from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: orders-api-pr${pr}
+            ports:
+              - port: 8080
+                protocol: TCP
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: catalog-api-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase rollout; owners orders-api
+  orders-api-deployment:
+    name: orders-api.deployment
+    type: kubernetes:apps/v1:Deployment
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-pr${pr}
+        namespace: background-staging
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app.kubernetes.io/name: orders-api-pr${pr}
+        template:
+          metadata:
+            labels:
+              app.kubernetes.io/managed-by: superschematic
+              app.kubernetes.io/name: orders-api-pr${pr}
+              app.kubernetes.io/part-of: background
+          spec:
+            containers:
+              - env:
+                  - name: PORT
+                    value: "8080"
+                  - name: CATALOG_API_SERVICE_CREDENTIAL_SOURCE
+                    value: token-file
+                  - name: CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE
+                    value: /var/run/secrets/superschematic.dev/calls/catalog-api/token
+                  - name: CATALOG_API_SERVICE_URL
+                    value: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                  - name: LOG_LEVEL
+                    value: info
+                  - name: ORDERS_DB_DATABASE_URL
+                    value: postgres://orders-db.test:5432/orders_db
+                  - name: STRIPE_KEY
+                    valueFrom:
+                      secretKeyRef:
+                        key: value
+                        name: background-payments-secrets-stripe-key
+                image: ghcr.io/acme/background/orders-api
+                livenessProbe:
+                  failureThreshold: 3
+                  httpGet:
+                    path: /healthz
+                    port: http
+                  periodSeconds: 15
+                  timeoutSeconds: 4
+                name: server
+                ports:
+                  - containerPort: 8080
+                    name: http
+                    protocol: TCP
+                readinessProbe:
+                  failureThreshold: 2
+                  httpGet:
+                    path: /readyz
+                    port: http
+                  periodSeconds: 5
+                  timeoutSeconds: 4
+                resources:
+                  limits:
+                    memory: 512Mi
+                  requests:
+                    cpu: 500m
+                    memory: 512Mi
+                startupProbe:
+                  failureThreshold: 24
+                  httpGet:
+                    path: /readyz
+                    port: http
+                  periodSeconds: 5
+                  timeoutSeconds: 4
+                volumeMounts:
+                  - mountPath: /var/run/secrets/superschematic.dev/calls/catalog-api
+                    name: calls-catalog-api
+                    readOnly: true
+            serviceAccountName: ${orders-api-account.metadata.name}
+            volumes:
+              - name: calls-catalog-api
+                projected:
+                  sources:
+                    - serviceAccountToken:
+                        audience: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+                        expirationSeconds: 600
+                        path: token
+    options:
+      dependsOn:
+        - ${orders-api-account}
+      version: 4.35.1
+  # phase infrastructure; owners orders-api
+  orders-api-ingress:
+    name: orders-api.ingress
+    type: kubernetes:networking.k8s.io/v1:NetworkPolicy
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-pr${pr}-ingress
+        namespace: background-staging
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: orders-api-pr${pr}
+        policyTypes:
+          - Ingress
+    options:
+      version: 4.35.1
+  # phase rollout; owners orders-api
+  orders-api-service:
+    name: orders-api.service
+    type: kubernetes:core/v1:Service
+    properties:
+      metadata:
+        labels:
+          app.kubernetes.io/managed-by: superschematic
+          app.kubernetes.io/name: orders-api-pr${pr}
+          app.kubernetes.io/part-of: background
+        name: orders-api-pr${pr}
+        namespace: background-staging
+      spec:
+        ports:
+          - name: http
+            port: 80
+            protocol: TCP
+            targetPort: http
+        selector:
+          app.kubernetes.io/name: orders-api-pr${pr}
+        type: ClusterIP
+    options:
+      version: 4.35.1
+outputs:
+  catalog-api.account.id: ${catalog-api-account.id}
+  catalog-api.account.metadata.name: ${catalog-api-account.metadata.name}
+  catalog-api.deployment.id: ${catalog-api-deployment.id}
+  catalog-api.ingress.id: ${catalog-api-ingress.id}
+  catalog-api.service.id: ${catalog-api-service.id}
+  orders-api-fulfil-orders.account.id: ${orders-api-fulfil-orders-account.id}
+  orders-api-fulfil-orders.account.metadata.name: ${orders-api-fulfil-orders-account.metadata.name}
+  orders-api-fulfil-orders.calls.catalog-api.id: ${orders-api-fulfil-orders-calls-catalog-api.id}
+  orders-api-fulfil-orders.deployment.id: ${orders-api-fulfil-orders-deployment.id}
+  orders-api-fulfil-orders.ingress.id: ${orders-api-fulfil-orders-ingress.id}
+  orders-api-reindex.account.id: ${orders-api-reindex-account.id}
+  orders-api-reindex.account.metadata.name: ${orders-api-reindex-account.metadata.name}
+  orders-api-reindex.calls.catalog-api.id: ${orders-api-reindex-calls-catalog-api.id}
+  orders-api-reindex.cronjob.id: ${orders-api-reindex-cronjob.id}
+  orders-api-reindex.ingress.id: ${orders-api-reindex-ingress.id}
+  orders-api-ship-orders.account.id: ${orders-api-ship-orders-account.id}
+  orders-api-ship-orders.account.metadata.name: ${orders-api-ship-orders-account.metadata.name}
+  orders-api-ship-orders.calls.catalog-api.id: ${orders-api-ship-orders-calls-catalog-api.id}
+  orders-api-ship-orders.cronjob.id: ${orders-api-ship-orders-cronjob.id}
+  orders-api-ship-orders.ingress.id: ${orders-api-ship-orders-ingress.id}
+  orders-api-triage-orders.account.id: ${orders-api-triage-orders-account.id}
+  orders-api-triage-orders.account.metadata.name: ${orders-api-triage-orders-account.metadata.name}
+  orders-api-triage-orders.calls.catalog-api.id: ${orders-api-triage-orders-calls-catalog-api.id}
+  orders-api-triage-orders.deployment.id: ${orders-api-triage-orders-deployment.id}
+  orders-api-triage-orders.ingress.id: ${orders-api-triage-orders-ingress.id}
+  orders-api.account.id: ${orders-api-account.id}
+  orders-api.account.metadata.name: ${orders-api-account.metadata.name}
+  orders-api.calls.catalog-api.id: ${orders-api-calls-catalog-api.id}
+  orders-api.deployment.id: ${orders-api-deployment.id}
+  orders-api.ingress.id: ${orders-api-ingress.id}
+  orders-api.service.id: ${orders-api-service.id}

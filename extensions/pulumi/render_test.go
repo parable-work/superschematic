@@ -108,6 +108,11 @@ func TestRenderGoldens(t *testing.T) {
 		// (kubernetes.ProviderVersion, which this module does not import).
 		{name: "kubernetes-mesh-preview", env: func(t *testing.T) *ir.ResolvedEnvironment { return kubernetesGolden(t, "Mesh", "Preview") },
 			versions: map[string]string{"kubernetes": "4.35.1"}},
+		// Its jobs, workers and derivers: a CronJob per job, scheduled or
+		// suspended, and a Deployment with no Service per worker and
+		// deriver, each calling a server over its projected token.
+		{name: "kubernetes-background-preview", env: func(t *testing.T) *ir.ResolvedEnvironment { return kubernetesGolden(t, "Background", "Preview") },
+			versions: map[string]string{"kubernetes": "4.35.1"}},
 		{name: "demo-shared", env: func(*testing.T) *ir.ResolvedEnvironment { return sharedEnvironment() },
 			versions: map[string]string{"random": randomVersion}},
 		{name: "demo-preview", env: func(*testing.T) *ir.ResolvedEnvironment { return previewEnvironment(8, true) },

@@ -1,0 +1,3017 @@
+{
+  "token": "kubernetes:batch/v1:CronJob",
+  "inputProperties": {
+    "apiVersion": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/types/kubernetes:meta/v1:ObjectMeta"
+    },
+    "spec": {
+      "$ref": "#/types/kubernetes:batch/v1:CronJobSpec"
+    }
+  },
+  "requiredInputs": [
+    "spec"
+  ],
+  "types": {
+    "kubernetes:batch/v1:CronJobSpec": {
+      "type": "object",
+      "properties": {
+        "concurrencyPolicy": {
+          "type": "string"
+        },
+        "failedJobsHistoryLimit": {
+          "type": "integer"
+        },
+        "jobTemplate": {
+          "$ref": "#/types/kubernetes:batch/v1:JobTemplateSpec"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "startingDeadlineSeconds": {
+          "type": "integer"
+        },
+        "successfulJobsHistoryLimit": {
+          "type": "integer"
+        },
+        "suspend": {
+          "type": "boolean"
+        },
+        "timeZone": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobTemplate",
+        "schedule"
+      ]
+    },
+    "kubernetes:batch/v1:JobSchedulingConfiguration": {
+      "type": "object",
+      "properties": {
+        "disruptionMode": {
+          "$ref": "#/types/kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupDisruptionMode"
+        },
+        "resourceClaims": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupResourceClaim"
+          }
+        },
+        "schedulingConstraints": {
+          "$ref": "#/types/kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupSchedulingConstraints"
+        },
+        "schedulingPolicy": {
+          "$ref": "#/types/kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupSchedulingPolicy"
+        }
+      }
+    },
+    "kubernetes:batch/v1:JobSpec": {
+      "type": "object",
+      "properties": {
+        "activeDeadlineSeconds": {
+          "type": "integer"
+        },
+        "backoffLimit": {
+          "type": "integer"
+        },
+        "backoffLimitPerIndex": {
+          "type": "integer"
+        },
+        "completionMode": {
+          "type": "string"
+        },
+        "completions": {
+          "type": "integer"
+        },
+        "managedBy": {
+          "type": "string"
+        },
+        "manualSelector": {
+          "type": "boolean"
+        },
+        "maxFailedIndexes": {
+          "type": "integer"
+        },
+        "parallelism": {
+          "type": "integer"
+        },
+        "podFailurePolicy": {
+          "$ref": "#/types/kubernetes:batch/v1:PodFailurePolicy"
+        },
+        "podReplacementPolicy": {
+          "type": "string"
+        },
+        "scheduling": {
+          "$ref": "#/types/kubernetes:batch/v1:JobSchedulingConfiguration"
+        },
+        "selector": {
+          "$ref": "#/types/kubernetes:meta/v1:LabelSelector"
+        },
+        "successPolicy": {
+          "$ref": "#/types/kubernetes:batch/v1:SuccessPolicy"
+        },
+        "suspend": {
+          "type": "boolean"
+        },
+        "template": {
+          "$ref": "#/types/kubernetes:core/v1:PodTemplateSpec"
+        },
+        "ttlSecondsAfterFinished": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "template"
+      ]
+    },
+    "kubernetes:batch/v1:JobTemplateSpec": {
+      "type": "object",
+      "properties": {
+        "metadata": {
+          "$ref": "#/types/kubernetes:meta/v1:ObjectMeta"
+        },
+        "spec": {
+          "$ref": "#/types/kubernetes:batch/v1:JobSpec"
+        }
+      }
+    },
+    "kubernetes:batch/v1:PodFailurePolicy": {
+      "type": "object",
+      "properties": {
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:batch/v1:PodFailurePolicyRule"
+          }
+        }
+      },
+      "required": [
+        "rules"
+      ]
+    },
+    "kubernetes:batch/v1:PodFailurePolicyOnExitCodesRequirement": {
+      "type": "object",
+      "properties": {
+        "containerName": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      },
+      "required": [
+        "operator",
+        "values"
+      ]
+    },
+    "kubernetes:batch/v1:PodFailurePolicyOnPodConditionsPattern": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "kubernetes:batch/v1:PodFailurePolicyRule": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "onExitCodes": {
+          "$ref": "#/types/kubernetes:batch/v1:PodFailurePolicyOnExitCodesRequirement"
+        },
+        "onPodConditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:batch/v1:PodFailurePolicyOnPodConditionsPattern"
+          }
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "kubernetes:batch/v1:SuccessPolicy": {
+      "type": "object",
+      "properties": {
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:batch/v1:SuccessPolicyRule"
+          }
+        }
+      },
+      "required": [
+        "rules"
+      ]
+    },
+    "kubernetes:batch/v1:SuccessPolicyRule": {
+      "type": "object",
+      "properties": {
+        "succeededCount": {
+          "type": "integer"
+        },
+        "succeededIndexes": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:AWSElasticBlockStoreVolumeSource": {
+      "type": "object",
+      "properties": {
+        "fsType": {
+          "type": "string"
+        },
+        "partition": {
+          "type": "integer"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "volumeID": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "volumeID"
+      ]
+    },
+    "kubernetes:core/v1:Affinity": {
+      "type": "object",
+      "properties": {
+        "nodeAffinity": {
+          "$ref": "#/types/kubernetes:core/v1:NodeAffinity"
+        },
+        "podAffinity": {
+          "$ref": "#/types/kubernetes:core/v1:PodAffinity"
+        },
+        "podAntiAffinity": {
+          "$ref": "#/types/kubernetes:core/v1:PodAntiAffinity"
+        }
+      }
+    },
+    "kubernetes:core/v1:AppArmorProfile": {
+      "type": "object",
+      "properties": {
+        "localhostProfile": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "kubernetes:core/v1:AzureDiskVolumeSource": {
+      "type": "object",
+      "properties": {
+        "cachingMode": {
+          "type": "string"
+        },
+        "diskName": {
+          "type": "string"
+        },
+        "diskURI": {
+          "type": "string"
+        },
+        "fsType": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "diskName",
+        "diskURI"
+      ]
+    },
+    "kubernetes:core/v1:AzureFileVolumeSource": {
+      "type": "object",
+      "properties": {
+        "readOnly": {
+          "type": "boolean"
+        },
+        "secretName": {
+          "type": "string"
+        },
+        "shareName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "secretName",
+        "shareName"
+      ]
+    },
+    "kubernetes:core/v1:CSIVolumeSource": {
+      "type": "object",
+      "properties": {
+        "driver": {
+          "type": "string"
+        },
+        "fsType": {
+          "type": "string"
+        },
+        "nodePublishSecretRef": {
+          "$ref": "#/types/kubernetes:core/v1:LocalObjectReference"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "volumeAttributes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "driver"
+      ]
+    },
+    "kubernetes:core/v1:Capabilities": {
+      "type": "object",
+      "properties": {
+        "add": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "drop": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:CephFSVolumeSource": {
+      "type": "object",
+      "properties": {
+        "monitors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "path": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "secretFile": {
+          "type": "string"
+        },
+        "secretRef": {
+          "$ref": "#/types/kubernetes:core/v1:LocalObjectReference"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "monitors"
+      ]
+    },
+    "kubernetes:core/v1:CinderVolumeSource": {
+      "type": "object",
+      "properties": {
+        "fsType": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "secretRef": {
+          "$ref": "#/types/kubernetes:core/v1:LocalObjectReference"
+        },
+        "volumeID": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "volumeID"
+      ]
+    },
+    "kubernetes:core/v1:ClaimSource": {
+      "type": "object",
+      "properties": {
+        "resourceClaimName": {
+          "type": "string"
+        },
+        "resourceClaimTemplateName": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:ClusterTrustBundleProjection": {
+      "type": "object",
+      "properties": {
+        "labelSelector": {
+          "$ref": "#/types/kubernetes:meta/v1:LabelSelector"
+        },
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "signerName": {
+          "type": "string"
+        },
+        "user": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "kubernetes:core/v1:ConfigMapEnvSource": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      }
+    },
+    "kubernetes:core/v1:ConfigMapKeySelector": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key"
+      ]
+    },
+    "kubernetes:core/v1:ConfigMapProjection": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:KeyToPath"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      }
+    },
+    "kubernetes:core/v1:ConfigMapVolumeSource": {
+      "type": "object",
+      "properties": {
+        "defaultMode": {
+          "type": "integer"
+        },
+        "defaultUser": {
+          "type": "integer"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:KeyToPath"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      }
+    },
+    "kubernetes:core/v1:Container": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:EnvVar"
+          }
+        },
+        "envFrom": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:EnvFromSource"
+          }
+        },
+        "image": {
+          "type": "string"
+        },
+        "imagePullPolicy": {
+          "type": "string"
+        },
+        "lifecycle": {
+          "$ref": "#/types/kubernetes:core/v1:Lifecycle"
+        },
+        "livenessProbe": {
+          "$ref": "#/types/kubernetes:core/v1:Probe"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:ContainerPort"
+          }
+        },
+        "readinessProbe": {
+          "$ref": "#/types/kubernetes:core/v1:Probe"
+        },
+        "resizePolicy": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:ContainerResizePolicy"
+          }
+        },
+        "resources": {
+          "$ref": "#/types/kubernetes:core/v1:ResourceRequirements"
+        },
+        "restartPolicy": {
+          "type": "string"
+        },
+        "restartPolicyRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:ContainerRestartRule"
+          }
+        },
+        "securityContext": {
+          "$ref": "#/types/kubernetes:core/v1:SecurityContext"
+        },
+        "startupProbe": {
+          "$ref": "#/types/kubernetes:core/v1:Probe"
+        },
+        "stdin": {
+          "type": "boolean"
+        },
+        "stdinOnce": {
+          "type": "boolean"
+        },
+        "terminationMessagePath": {
+          "type": "string"
+        },
+        "terminationMessagePolicy": {
+          "type": "string"
+        },
+        "tty": {
+          "type": "boolean"
+        },
+        "volumeDevices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:VolumeDevice"
+          }
+        },
+        "volumeMounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:VolumeMount"
+          }
+        },
+        "workingDir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:ContainerPort": {
+      "type": "object",
+      "properties": {
+        "containerPort": {
+          "type": "integer"
+        },
+        "hostIP": {
+          "type": "string"
+        },
+        "hostPort": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "protocol": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "containerPort"
+      ]
+    },
+    "kubernetes:core/v1:ContainerResizePolicy": {
+      "type": "object",
+      "properties": {
+        "resourceName": {
+          "type": "string"
+        },
+        "restartPolicy": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "resourceName",
+        "restartPolicy"
+      ]
+    },
+    "kubernetes:core/v1:ContainerRestartRule": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "exitCodes": {
+          "$ref": "#/types/kubernetes:core/v1:ContainerRestartRuleOnExitCodes"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "kubernetes:core/v1:ContainerRestartRuleOnExitCodes": {
+      "type": "object",
+      "properties": {
+        "operator": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      },
+      "required": [
+        "operator"
+      ]
+    },
+    "kubernetes:core/v1:DownwardAPIProjection": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:DownwardAPIVolumeFile"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:DownwardAPIVolumeFile": {
+      "type": "object",
+      "properties": {
+        "fieldRef": {
+          "$ref": "#/types/kubernetes:core/v1:ObjectFieldSelector"
+        },
+        "mode": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "resourceFieldRef": {
+          "$ref": "#/types/kubernetes:core/v1:ResourceFieldSelector"
+        },
+        "user": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "kubernetes:core/v1:DownwardAPIVolumeSource": {
+      "type": "object",
+      "properties": {
+        "defaultMode": {
+          "type": "integer"
+        },
+        "defaultUser": {
+          "type": "integer"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:DownwardAPIVolumeFile"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:EmptyDirVolumeSource": {
+      "type": "object",
+      "properties": {
+        "medium": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "integer"
+        },
+        "sizeLimit": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:EnvFromSource": {
+      "type": "object",
+      "properties": {
+        "configMapRef": {
+          "$ref": "#/types/kubernetes:core/v1:ConfigMapEnvSource"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "secretRef": {
+          "$ref": "#/types/kubernetes:core/v1:SecretEnvSource"
+        }
+      }
+    },
+    "kubernetes:core/v1:EnvVar": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "valueFrom": {
+          "$ref": "#/types/kubernetes:core/v1:EnvVarSource"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:EnvVarSource": {
+      "type": "object",
+      "properties": {
+        "configMapKeyRef": {
+          "$ref": "#/types/kubernetes:core/v1:ConfigMapKeySelector"
+        },
+        "fieldRef": {
+          "$ref": "#/types/kubernetes:core/v1:ObjectFieldSelector"
+        },
+        "fileKeyRef": {
+          "$ref": "#/types/kubernetes:core/v1:FileKeySelector"
+        },
+        "resourceFieldRef": {
+          "$ref": "#/types/kubernetes:core/v1:ResourceFieldSelector"
+        },
+        "secretKeyRef": {
+          "$ref": "#/types/kubernetes:core/v1:SecretKeySelector"
+        }
+      }
+    },
+    "kubernetes:core/v1:EphemeralContainer": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:EnvVar"
+          }
+        },
+        "envFrom": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:EnvFromSource"
+          }
+        },
+        "image": {
+          "type": "string"
+        },
+        "imagePullPolicy": {
+          "type": "string"
+        },
+        "lifecycle": {
+          "$ref": "#/types/kubernetes:core/v1:Lifecycle"
+        },
+        "livenessProbe": {
+          "$ref": "#/types/kubernetes:core/v1:Probe"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:ContainerPort"
+          }
+        },
+        "readinessProbe": {
+          "$ref": "#/types/kubernetes:core/v1:Probe"
+        },
+        "resizePolicy": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:ContainerResizePolicy"
+          }
+        },
+        "resources": {
+          "$ref": "#/types/kubernetes:core/v1:ResourceRequirements"
+        },
+        "restartPolicy": {
+          "type": "string"
+        },
+        "restartPolicyRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:ContainerRestartRule"
+          }
+        },
+        "securityContext": {
+          "$ref": "#/types/kubernetes:core/v1:SecurityContext"
+        },
+        "startupProbe": {
+          "$ref": "#/types/kubernetes:core/v1:Probe"
+        },
+        "stdin": {
+          "type": "boolean"
+        },
+        "stdinOnce": {
+          "type": "boolean"
+        },
+        "targetContainerName": {
+          "type": "string"
+        },
+        "terminationMessagePath": {
+          "type": "string"
+        },
+        "terminationMessagePolicy": {
+          "type": "string"
+        },
+        "tty": {
+          "type": "boolean"
+        },
+        "volumeDevices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:VolumeDevice"
+          }
+        },
+        "volumeMounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:VolumeMount"
+          }
+        },
+        "workingDir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:EphemeralVolumeSource": {
+      "type": "object",
+      "properties": {
+        "readOnly": {
+          "type": "boolean"
+        },
+        "volumeClaimTemplate": {
+          "$ref": "#/types/kubernetes:core/v1:PersistentVolumeClaimTemplate"
+        }
+      }
+    },
+    "kubernetes:core/v1:EvictionResponder": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "priority"
+      ]
+    },
+    "kubernetes:core/v1:ExecAction": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:FCVolumeSource": {
+      "type": "object",
+      "properties": {
+        "fsType": {
+          "type": "string"
+        },
+        "lun": {
+          "type": "integer"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "targetWWNs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "wwids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:FileKeySelector": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "volumeName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "path",
+        "volumeName"
+      ]
+    },
+    "kubernetes:core/v1:FlexVolumeSource": {
+      "type": "object",
+      "properties": {
+        "driver": {
+          "type": "string"
+        },
+        "fsType": {
+          "type": "string"
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "secretRef": {
+          "$ref": "#/types/kubernetes:core/v1:LocalObjectReference"
+        }
+      },
+      "required": [
+        "driver"
+      ]
+    },
+    "kubernetes:core/v1:FlockerVolumeSource": {
+      "type": "object",
+      "properties": {
+        "datasetName": {
+          "type": "string"
+        },
+        "datasetUUID": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:GCEPersistentDiskVolumeSource": {
+      "type": "object",
+      "properties": {
+        "fsType": {
+          "type": "string"
+        },
+        "partition": {
+          "type": "integer"
+        },
+        "pdName": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pdName"
+      ]
+    },
+    "kubernetes:core/v1:GRPCAction": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "port"
+      ]
+    },
+    "kubernetes:core/v1:GitRepoVolumeSource": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository"
+      ]
+    },
+    "kubernetes:core/v1:GlusterfsVolumeSource": {
+      "type": "object",
+      "properties": {
+        "endpoints": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "endpoints",
+        "path"
+      ]
+    },
+    "kubernetes:core/v1:HTTPGetAction": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "httpHeaders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:HTTPHeader"
+          }
+        },
+        "path": {
+          "type": "string"
+        },
+        "port": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "scheme": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "port"
+      ]
+    },
+    "kubernetes:core/v1:HTTPHeader": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ]
+    },
+    "kubernetes:core/v1:HostAlias": {
+      "type": "object",
+      "properties": {
+        "hostnames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ip": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ip"
+      ]
+    },
+    "kubernetes:core/v1:HostPathVolumeSource": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "kubernetes:core/v1:ISCSIVolumeSource": {
+      "type": "object",
+      "properties": {
+        "chapAuthDiscovery": {
+          "type": "boolean"
+        },
+        "chapAuthSession": {
+          "type": "boolean"
+        },
+        "fsType": {
+          "type": "string"
+        },
+        "initiatorName": {
+          "type": "string"
+        },
+        "iqn": {
+          "type": "string"
+        },
+        "iscsiInterface": {
+          "type": "string"
+        },
+        "lun": {
+          "type": "integer"
+        },
+        "portals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "secretRef": {
+          "$ref": "#/types/kubernetes:core/v1:LocalObjectReference"
+        },
+        "targetPortal": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "iqn",
+        "lun",
+        "targetPortal"
+      ]
+    },
+    "kubernetes:core/v1:ImageVolumeSource": {
+      "type": "object",
+      "properties": {
+        "pullPolicy": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:KeyToPath": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "user": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "path"
+      ]
+    },
+    "kubernetes:core/v1:Lifecycle": {
+      "type": "object",
+      "properties": {
+        "postStart": {
+          "$ref": "#/types/kubernetes:core/v1:LifecycleHandler"
+        },
+        "preStop": {
+          "$ref": "#/types/kubernetes:core/v1:LifecycleHandler"
+        },
+        "stopSignal": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:LifecycleHandler": {
+      "type": "object",
+      "properties": {
+        "exec": {
+          "$ref": "#/types/kubernetes:core/v1:ExecAction"
+        },
+        "httpGet": {
+          "$ref": "#/types/kubernetes:core/v1:HTTPGetAction"
+        },
+        "sleep": {
+          "$ref": "#/types/kubernetes:core/v1:SleepAction"
+        },
+        "tcpSocket": {
+          "$ref": "#/types/kubernetes:core/v1:TCPSocketAction"
+        }
+      }
+    },
+    "kubernetes:core/v1:LocalObjectReference": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:NFSVolumeSource": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "server": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "server"
+      ]
+    },
+    "kubernetes:core/v1:NodeAffinity": {
+      "type": "object",
+      "properties": {
+        "preferredDuringSchedulingIgnoredDuringExecution": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:PreferredSchedulingTerm"
+          }
+        },
+        "requiredDuringSchedulingIgnoredDuringExecution": {
+          "$ref": "#/types/kubernetes:core/v1:NodeSelector"
+        }
+      }
+    },
+    "kubernetes:core/v1:NodeSelector": {
+      "type": "object",
+      "properties": {
+        "nodeSelectorTerms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:NodeSelectorTerm"
+          }
+        }
+      },
+      "required": [
+        "nodeSelectorTerms"
+      ]
+    },
+    "kubernetes:core/v1:NodeSelectorRequirement": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "operator"
+      ]
+    },
+    "kubernetes:core/v1:NodeSelectorTerm": {
+      "type": "object",
+      "properties": {
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:NodeSelectorRequirement"
+          }
+        },
+        "matchFields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:NodeSelectorRequirement"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:ObjectFieldSelector": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "fieldPath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fieldPath"
+      ]
+    },
+    "kubernetes:core/v1:PersistentVolumeClaimSpec": {
+      "type": "object",
+      "properties": {
+        "accessModes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dataSource": {
+          "$ref": "#/types/kubernetes:core/v1:TypedLocalObjectReference"
+        },
+        "dataSourceRef": {
+          "$ref": "#/types/kubernetes:core/v1:TypedObjectReference"
+        },
+        "resources": {
+          "$ref": "#/types/kubernetes:core/v1:VolumeResourceRequirements"
+        },
+        "selector": {
+          "$ref": "#/types/kubernetes:meta/v1:LabelSelector"
+        },
+        "storageClassName": {
+          "type": "string"
+        },
+        "volumeAttributesClassName": {
+          "type": "string"
+        },
+        "volumeMode": {
+          "type": "string"
+        },
+        "volumeName": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:PersistentVolumeClaimTemplate": {
+      "type": "object",
+      "properties": {
+        "metadata": {
+          "$ref": "#/types/kubernetes:meta/v1:ObjectMeta"
+        },
+        "spec": {
+          "$ref": "#/types/kubernetes:core/v1:PersistentVolumeClaimSpec"
+        }
+      },
+      "required": [
+        "spec"
+      ]
+    },
+    "kubernetes:core/v1:PersistentVolumeClaimVolumeSource": {
+      "type": "object",
+      "properties": {
+        "claimName": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "claimName"
+      ]
+    },
+    "kubernetes:core/v1:PhotonPersistentDiskVolumeSource": {
+      "type": "object",
+      "properties": {
+        "fsType": {
+          "type": "string"
+        },
+        "pdID": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pdID"
+      ]
+    },
+    "kubernetes:core/v1:PodAffinity": {
+      "type": "object",
+      "properties": {
+        "preferredDuringSchedulingIgnoredDuringExecution": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:WeightedPodAffinityTerm"
+          }
+        },
+        "requiredDuringSchedulingIgnoredDuringExecution": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:PodAffinityTerm"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:PodAffinityTerm": {
+      "type": "object",
+      "properties": {
+        "labelSelector": {
+          "$ref": "#/types/kubernetes:meta/v1:LabelSelector"
+        },
+        "matchLabelKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mismatchLabelKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "namespaceSelector": {
+          "$ref": "#/types/kubernetes:meta/v1:LabelSelector"
+        },
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "topologyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "topologyKey"
+      ]
+    },
+    "kubernetes:core/v1:PodAntiAffinity": {
+      "type": "object",
+      "properties": {
+        "preferredDuringSchedulingIgnoredDuringExecution": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:WeightedPodAffinityTerm"
+          }
+        },
+        "requiredDuringSchedulingIgnoredDuringExecution": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:PodAffinityTerm"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:PodCertificateProjection": {
+      "type": "object",
+      "properties": {
+        "certificateChainPath": {
+          "type": "string"
+        },
+        "credentialBundlePath": {
+          "type": "string"
+        },
+        "keyPath": {
+          "type": "string"
+        },
+        "keyType": {
+          "type": "string"
+        },
+        "maxExpirationSeconds": {
+          "type": "integer"
+        },
+        "signerName": {
+          "type": "string"
+        },
+        "user": {
+          "type": "integer"
+        },
+        "userAnnotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "keyType",
+        "signerName"
+      ]
+    },
+    "kubernetes:core/v1:PodDNSConfig": {
+      "type": "object",
+      "properties": {
+        "nameservers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:PodDNSConfigOption"
+          }
+        },
+        "searches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:PodDNSConfigOption": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:PodOS": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:PodReadinessGate": {
+      "type": "object",
+      "properties": {
+        "conditionType": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "conditionType"
+      ]
+    },
+    "kubernetes:core/v1:PodResourceClaim": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "resourceClaimName": {
+          "type": "string"
+        },
+        "resourceClaimTemplateName": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/types/kubernetes:core/v1:ClaimSource"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:PodSchedulingGate": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:PodSchedulingGroup": {
+      "type": "object",
+      "properties": {
+        "podGroupName": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:PodSecurityContext": {
+      "type": "object",
+      "properties": {
+        "appArmorProfile": {
+          "$ref": "#/types/kubernetes:core/v1:AppArmorProfile"
+        },
+        "fsGroup": {
+          "type": "integer"
+        },
+        "fsGroupChangePolicy": {
+          "type": "string"
+        },
+        "runAsGroup": {
+          "type": "integer"
+        },
+        "runAsNonRoot": {
+          "type": "boolean"
+        },
+        "runAsUser": {
+          "type": "integer"
+        },
+        "seLinuxChangePolicy": {
+          "type": "string"
+        },
+        "seLinuxOptions": {
+          "$ref": "#/types/kubernetes:core/v1:SELinuxOptions"
+        },
+        "seccompProfile": {
+          "$ref": "#/types/kubernetes:core/v1:SeccompProfile"
+        },
+        "supplementalGroups": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "supplementalGroupsPolicy": {
+          "type": "string"
+        },
+        "sysctls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:Sysctl"
+          }
+        },
+        "windowsOptions": {
+          "$ref": "#/types/kubernetes:core/v1:WindowsSecurityContextOptions"
+        }
+      }
+    },
+    "kubernetes:core/v1:PodSpec": {
+      "type": "object",
+      "properties": {
+        "activeDeadlineSeconds": {
+          "type": "integer"
+        },
+        "affinity": {
+          "$ref": "#/types/kubernetes:core/v1:Affinity"
+        },
+        "automountServiceAccountToken": {
+          "type": "boolean"
+        },
+        "containers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:Container"
+          }
+        },
+        "dnsConfig": {
+          "$ref": "#/types/kubernetes:core/v1:PodDNSConfig"
+        },
+        "dnsPolicy": {
+          "type": "string"
+        },
+        "enableServiceLinks": {
+          "type": "boolean"
+        },
+        "ephemeralContainers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:EphemeralContainer"
+          }
+        },
+        "evictionResponders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:EvictionResponder"
+          }
+        },
+        "hostAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:HostAlias"
+          }
+        },
+        "hostIPC": {
+          "type": "boolean"
+        },
+        "hostNetwork": {
+          "type": "boolean"
+        },
+        "hostPID": {
+          "type": "boolean"
+        },
+        "hostUsers": {
+          "type": "boolean"
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "hostnameOverride": {
+          "type": "string"
+        },
+        "imagePullSecrets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:LocalObjectReference"
+          }
+        },
+        "initContainers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:Container"
+          }
+        },
+        "nodeName": {
+          "type": "string"
+        },
+        "nodeSelector": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "os": {
+          "$ref": "#/types/kubernetes:core/v1:PodOS"
+        },
+        "overhead": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "preemptionPolicy": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "readinessGates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:PodReadinessGate"
+          }
+        },
+        "resourceClaims": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:PodResourceClaim"
+          }
+        },
+        "resources": {
+          "$ref": "#/types/kubernetes:core/v1:ResourceRequirements"
+        },
+        "restartPolicy": {
+          "type": "string"
+        },
+        "runtimeClassName": {
+          "type": "string"
+        },
+        "schedulerName": {
+          "type": "string"
+        },
+        "schedulingGates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:PodSchedulingGate"
+          }
+        },
+        "schedulingGroup": {
+          "$ref": "#/types/kubernetes:core/v1:PodSchedulingGroup"
+        },
+        "securityContext": {
+          "$ref": "#/types/kubernetes:core/v1:PodSecurityContext"
+        },
+        "serviceAccount": {
+          "type": "string"
+        },
+        "serviceAccountName": {
+          "type": "string"
+        },
+        "setHostnameAsFQDN": {
+          "type": "boolean"
+        },
+        "shareProcessNamespace": {
+          "type": "boolean"
+        },
+        "subdomain": {
+          "type": "string"
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer"
+        },
+        "tolerations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:Toleration"
+          }
+        },
+        "topologySpreadConstraints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:TopologySpreadConstraint"
+          }
+        },
+        "volumes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:Volume"
+          }
+        },
+        "workloadRef": {
+          "$ref": "#/types/kubernetes:core/v1:WorkloadReference"
+        }
+      },
+      "required": [
+        "containers"
+      ]
+    },
+    "kubernetes:core/v1:PodTemplateSpec": {
+      "type": "object",
+      "properties": {
+        "metadata": {
+          "$ref": "#/types/kubernetes:meta/v1:ObjectMeta"
+        },
+        "spec": {
+          "$ref": "#/types/kubernetes:core/v1:PodSpec"
+        }
+      }
+    },
+    "kubernetes:core/v1:PortworxVolumeSource": {
+      "type": "object",
+      "properties": {
+        "fsType": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "volumeID": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "volumeID"
+      ]
+    },
+    "kubernetes:core/v1:PreferredSchedulingTerm": {
+      "type": "object",
+      "properties": {
+        "preference": {
+          "$ref": "#/types/kubernetes:core/v1:NodeSelectorTerm"
+        },
+        "weight": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "preference",
+        "weight"
+      ]
+    },
+    "kubernetes:core/v1:Probe": {
+      "type": "object",
+      "properties": {
+        "exec": {
+          "$ref": "#/types/kubernetes:core/v1:ExecAction"
+        },
+        "failureThreshold": {
+          "type": "integer"
+        },
+        "grpc": {
+          "$ref": "#/types/kubernetes:core/v1:GRPCAction"
+        },
+        "httpGet": {
+          "$ref": "#/types/kubernetes:core/v1:HTTPGetAction"
+        },
+        "initialDelaySeconds": {
+          "type": "integer"
+        },
+        "periodSeconds": {
+          "type": "integer"
+        },
+        "successThreshold": {
+          "type": "integer"
+        },
+        "tcpSocket": {
+          "$ref": "#/types/kubernetes:core/v1:TCPSocketAction"
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer"
+        },
+        "timeoutSeconds": {
+          "type": "integer"
+        }
+      }
+    },
+    "kubernetes:core/v1:ProjectedVolumeSource": {
+      "type": "object",
+      "properties": {
+        "defaultMode": {
+          "type": "integer"
+        },
+        "defaultUser": {
+          "type": "integer"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:VolumeProjection"
+          }
+        }
+      },
+      "required": [
+        "sources"
+      ]
+    },
+    "kubernetes:core/v1:QuobyteVolumeSource": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "registry": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        },
+        "volume": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registry",
+        "volume"
+      ]
+    },
+    "kubernetes:core/v1:RBDVolumeSource": {
+      "type": "object",
+      "properties": {
+        "fsType": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "keyring": {
+          "type": "string"
+        },
+        "monitors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pool": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "secretRef": {
+          "$ref": "#/types/kubernetes:core/v1:LocalObjectReference"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "image",
+        "monitors"
+      ]
+    },
+    "kubernetes:core/v1:ResourceClaim": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "request": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:ResourceFieldSelector": {
+      "type": "object",
+      "properties": {
+        "containerName": {
+          "type": "string"
+        },
+        "divisor": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "resource"
+      ]
+    },
+    "kubernetes:core/v1:ResourceRequirements": {
+      "type": "object",
+      "properties": {
+        "claims": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:ResourceClaim"
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "requests": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:SELinuxOptions": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:ScaleIOVolumeSource": {
+      "type": "object",
+      "properties": {
+        "fsType": {
+          "type": "string"
+        },
+        "gateway": {
+          "type": "string"
+        },
+        "protectionDomain": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "secretRef": {
+          "$ref": "#/types/kubernetes:core/v1:LocalObjectReference"
+        },
+        "sslEnabled": {
+          "type": "boolean"
+        },
+        "storageMode": {
+          "type": "string"
+        },
+        "storagePool": {
+          "type": "string"
+        },
+        "system": {
+          "type": "string"
+        },
+        "volumeName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "gateway",
+        "secretRef",
+        "system"
+      ]
+    },
+    "kubernetes:core/v1:SeccompProfile": {
+      "type": "object",
+      "properties": {
+        "localhostProfile": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "kubernetes:core/v1:SecretEnvSource": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      }
+    },
+    "kubernetes:core/v1:SecretKeySelector": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key"
+      ]
+    },
+    "kubernetes:core/v1:SecretProjection": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:KeyToPath"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      }
+    },
+    "kubernetes:core/v1:SecretVolumeSource": {
+      "type": "object",
+      "properties": {
+        "defaultMode": {
+          "type": "integer"
+        },
+        "defaultUser": {
+          "type": "integer"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:KeyToPath"
+          }
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "secretName": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:SecurityContext": {
+      "type": "object",
+      "properties": {
+        "allowPrivilegeEscalation": {
+          "type": "boolean"
+        },
+        "appArmorProfile": {
+          "$ref": "#/types/kubernetes:core/v1:AppArmorProfile"
+        },
+        "capabilities": {
+          "$ref": "#/types/kubernetes:core/v1:Capabilities"
+        },
+        "privileged": {
+          "type": "boolean"
+        },
+        "procMount": {
+          "type": "string"
+        },
+        "readOnlyRootFilesystem": {
+          "type": "boolean"
+        },
+        "runAsGroup": {
+          "type": "integer"
+        },
+        "runAsNonRoot": {
+          "type": "boolean"
+        },
+        "runAsUser": {
+          "type": "integer"
+        },
+        "seLinuxOptions": {
+          "$ref": "#/types/kubernetes:core/v1:SELinuxOptions"
+        },
+        "seccompProfile": {
+          "$ref": "#/types/kubernetes:core/v1:SeccompProfile"
+        },
+        "windowsOptions": {
+          "$ref": "#/types/kubernetes:core/v1:WindowsSecurityContextOptions"
+        }
+      }
+    },
+    "kubernetes:core/v1:ServiceAccountTokenProjection": {
+      "type": "object",
+      "properties": {
+        "audience": {
+          "type": "string"
+        },
+        "expirationSeconds": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "user": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "kubernetes:core/v1:SleepAction": {
+      "type": "object",
+      "properties": {
+        "seconds": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seconds"
+      ]
+    },
+    "kubernetes:core/v1:StorageOSVolumeSource": {
+      "type": "object",
+      "properties": {
+        "fsType": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "secretRef": {
+          "$ref": "#/types/kubernetes:core/v1:LocalObjectReference"
+        },
+        "volumeName": {
+          "type": "string"
+        },
+        "volumeNamespace": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:Sysctl": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ]
+    },
+    "kubernetes:core/v1:TCPSocketAction": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "port"
+      ]
+    },
+    "kubernetes:core/v1:Toleration": {
+      "type": "object",
+      "properties": {
+        "effect": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "tolerationSeconds": {
+          "type": "integer"
+        },
+        "value": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:TopologySpreadConstraint": {
+      "type": "object",
+      "properties": {
+        "labelSelector": {
+          "$ref": "#/types/kubernetes:meta/v1:LabelSelector"
+        },
+        "matchLabelKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "maxSkew": {
+          "type": "integer"
+        },
+        "minDomains": {
+          "type": "integer"
+        },
+        "nodeAffinityPolicy": {
+          "type": "string"
+        },
+        "nodeTaintsPolicy": {
+          "type": "string"
+        },
+        "topologyKey": {
+          "type": "string"
+        },
+        "whenUnsatisfiable": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "maxSkew",
+        "topologyKey",
+        "whenUnsatisfiable"
+      ]
+    },
+    "kubernetes:core/v1:TypedLocalObjectReference": {
+      "type": "object",
+      "properties": {
+        "apiGroup": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:TypedObjectReference": {
+      "type": "object",
+      "properties": {
+        "apiGroup": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:Volume": {
+      "type": "object",
+      "properties": {
+        "awsElasticBlockStore": {
+          "$ref": "#/types/kubernetes:core/v1:AWSElasticBlockStoreVolumeSource"
+        },
+        "azureDisk": {
+          "$ref": "#/types/kubernetes:core/v1:AzureDiskVolumeSource"
+        },
+        "azureFile": {
+          "$ref": "#/types/kubernetes:core/v1:AzureFileVolumeSource"
+        },
+        "cephfs": {
+          "$ref": "#/types/kubernetes:core/v1:CephFSVolumeSource"
+        },
+        "cinder": {
+          "$ref": "#/types/kubernetes:core/v1:CinderVolumeSource"
+        },
+        "configMap": {
+          "$ref": "#/types/kubernetes:core/v1:ConfigMapVolumeSource"
+        },
+        "csi": {
+          "$ref": "#/types/kubernetes:core/v1:CSIVolumeSource"
+        },
+        "downwardAPI": {
+          "$ref": "#/types/kubernetes:core/v1:DownwardAPIVolumeSource"
+        },
+        "emptyDir": {
+          "$ref": "#/types/kubernetes:core/v1:EmptyDirVolumeSource"
+        },
+        "ephemeral": {
+          "$ref": "#/types/kubernetes:core/v1:EphemeralVolumeSource"
+        },
+        "fc": {
+          "$ref": "#/types/kubernetes:core/v1:FCVolumeSource"
+        },
+        "flexVolume": {
+          "$ref": "#/types/kubernetes:core/v1:FlexVolumeSource"
+        },
+        "flocker": {
+          "$ref": "#/types/kubernetes:core/v1:FlockerVolumeSource"
+        },
+        "gcePersistentDisk": {
+          "$ref": "#/types/kubernetes:core/v1:GCEPersistentDiskVolumeSource"
+        },
+        "gitRepo": {
+          "$ref": "#/types/kubernetes:core/v1:GitRepoVolumeSource"
+        },
+        "glusterfs": {
+          "$ref": "#/types/kubernetes:core/v1:GlusterfsVolumeSource"
+        },
+        "hostPath": {
+          "$ref": "#/types/kubernetes:core/v1:HostPathVolumeSource"
+        },
+        "image": {
+          "$ref": "#/types/kubernetes:core/v1:ImageVolumeSource"
+        },
+        "iscsi": {
+          "$ref": "#/types/kubernetes:core/v1:ISCSIVolumeSource"
+        },
+        "name": {
+          "type": "string"
+        },
+        "nfs": {
+          "$ref": "#/types/kubernetes:core/v1:NFSVolumeSource"
+        },
+        "persistentVolumeClaim": {
+          "$ref": "#/types/kubernetes:core/v1:PersistentVolumeClaimVolumeSource"
+        },
+        "photonPersistentDisk": {
+          "$ref": "#/types/kubernetes:core/v1:PhotonPersistentDiskVolumeSource"
+        },
+        "portworxVolume": {
+          "$ref": "#/types/kubernetes:core/v1:PortworxVolumeSource"
+        },
+        "projected": {
+          "$ref": "#/types/kubernetes:core/v1:ProjectedVolumeSource"
+        },
+        "quobyte": {
+          "$ref": "#/types/kubernetes:core/v1:QuobyteVolumeSource"
+        },
+        "rbd": {
+          "$ref": "#/types/kubernetes:core/v1:RBDVolumeSource"
+        },
+        "scaleIO": {
+          "$ref": "#/types/kubernetes:core/v1:ScaleIOVolumeSource"
+        },
+        "secret": {
+          "$ref": "#/types/kubernetes:core/v1:SecretVolumeSource"
+        },
+        "storageos": {
+          "$ref": "#/types/kubernetes:core/v1:StorageOSVolumeSource"
+        },
+        "vsphereVolume": {
+          "$ref": "#/types/kubernetes:core/v1:VsphereVirtualDiskVolumeSource"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:VolumeDevice": {
+      "type": "object",
+      "properties": {
+        "devicePath": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "devicePath",
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:VolumeMount": {
+      "type": "object",
+      "properties": {
+        "bindMountOptions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mountPath": {
+          "type": "string"
+        },
+        "mountPropagation": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "recursiveReadOnly": {
+          "type": "string"
+        },
+        "subPath": {
+          "type": "string"
+        },
+        "subPathExpr": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mountPath",
+        "name"
+      ]
+    },
+    "kubernetes:core/v1:VolumeProjection": {
+      "type": "object",
+      "properties": {
+        "clusterTrustBundle": {
+          "$ref": "#/types/kubernetes:core/v1:ClusterTrustBundleProjection"
+        },
+        "configMap": {
+          "$ref": "#/types/kubernetes:core/v1:ConfigMapProjection"
+        },
+        "downwardAPI": {
+          "$ref": "#/types/kubernetes:core/v1:DownwardAPIProjection"
+        },
+        "podCertificate": {
+          "$ref": "#/types/kubernetes:core/v1:PodCertificateProjection"
+        },
+        "secret": {
+          "$ref": "#/types/kubernetes:core/v1:SecretProjection"
+        },
+        "serviceAccountToken": {
+          "$ref": "#/types/kubernetes:core/v1:ServiceAccountTokenProjection"
+        }
+      }
+    },
+    "kubernetes:core/v1:VolumeResourceRequirements": {
+      "type": "object",
+      "properties": {
+        "limits": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "requests": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kubernetes:core/v1:VsphereVirtualDiskVolumeSource": {
+      "type": "object",
+      "properties": {
+        "fsType": {
+          "type": "string"
+        },
+        "storagePolicyID": {
+          "type": "string"
+        },
+        "storagePolicyName": {
+          "type": "string"
+        },
+        "volumePath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "volumePath"
+      ]
+    },
+    "kubernetes:core/v1:WeightedPodAffinityTerm": {
+      "type": "object",
+      "properties": {
+        "podAffinityTerm": {
+          "$ref": "#/types/kubernetes:core/v1:PodAffinityTerm"
+        },
+        "weight": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "podAffinityTerm",
+        "weight"
+      ]
+    },
+    "kubernetes:core/v1:WindowsSecurityContextOptions": {
+      "type": "object",
+      "properties": {
+        "gmsaCredentialSpec": {
+          "type": "string"
+        },
+        "gmsaCredentialSpecName": {
+          "type": "string"
+        },
+        "hostProcess": {
+          "type": "boolean"
+        },
+        "runAsUserName": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:core/v1:WorkloadReference": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "podGroup": {
+          "type": "string"
+        },
+        "podGroupReplicaKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "podGroup"
+      ]
+    },
+    "kubernetes:meta/v1:LabelSelector": {
+      "type": "object",
+      "properties": {
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:LabelSelectorRequirement"
+          }
+        },
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kubernetes:meta/v1:LabelSelectorRequirement": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "operator"
+      ]
+    },
+    "kubernetes:meta/v1:ManagedFieldsEntry": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "fieldsType": {
+          "type": "string"
+        },
+        "fieldsV1": {
+          "type": "object",
+          "$ref": "pulumi.json#/Json"
+        },
+        "manager": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "subresource": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:meta/v1:ObjectMeta": {
+      "type": "object",
+      "properties": {
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "clusterName": {
+          "type": "string"
+        },
+        "creationTimestamp": {
+          "type": "string"
+        },
+        "deletionGracePeriodSeconds": {
+          "type": "integer"
+        },
+        "deletionTimestamp": {
+          "type": "string"
+        },
+        "finalizers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "generateName": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "managedFields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:ManagedFieldsEntry"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "ownerReferences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:OwnerReference"
+          }
+        },
+        "resourceVersion": {
+          "type": "string"
+        },
+        "selfLink": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:meta/v1:OwnerReference": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "blockOwnerDeletion": {
+          "type": "boolean"
+        },
+        "controller": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "name",
+        "uid"
+      ]
+    },
+    "kubernetes:scheduling.k8s.io/v1alpha3:TopologyConstraint": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ]
+    },
+    "kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupAllDisruptionMode": {
+      "type": "object"
+    },
+    "kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupBasicSchedulingPolicy": {
+      "type": "object"
+    },
+    "kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupDisruptionMode": {
+      "type": "object",
+      "properties": {
+        "all": {
+          "$ref": "#/types/kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupAllDisruptionMode"
+        },
+        "single": {
+          "$ref": "#/types/kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupSingleDisruptionMode"
+        }
+      }
+    },
+    "kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupGangSchedulingPolicy": {
+      "type": "object",
+      "properties": {
+        "minCount": {
+          "type": "integer"
+        }
+      }
+    },
+    "kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupResourceClaim": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "resourceClaimName": {
+          "type": "string"
+        },
+        "resourceClaimTemplateName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupSchedulingConstraints": {
+      "type": "object",
+      "properties": {
+        "topology": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:scheduling.k8s.io/v1alpha3:TopologyConstraint"
+          }
+        }
+      }
+    },
+    "kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupSchedulingPolicy": {
+      "type": "object",
+      "properties": {
+        "basic": {
+          "$ref": "#/types/kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupBasicSchedulingPolicy"
+        },
+        "gang": {
+          "$ref": "#/types/kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupGangSchedulingPolicy"
+        }
+      }
+    },
+    "kubernetes:scheduling.k8s.io/v1alpha3:WorkloadPodGroupSingleDisruptionMode": {
+      "type": "object"
+    }
+  }
+}

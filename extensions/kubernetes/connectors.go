@@ -7,8 +7,9 @@ import (
 	"github.com/parable-work/superschematic/registry"
 )
 
-// connectHTTP realizes an http edge from a server to a server it calls
-// (sections 9.2 and 21.3), at two layers:
+// connectHTTP realizes an http edge to a server from a server, a job, a
+// worker or a deriver that calls it (sections 9.2 and 21.3), at two
+// layers:
 //
 //   - admission: a NetworkPolicy that admits the caller's pods to the
 //     callee's on its container port, beside the callee's own, which

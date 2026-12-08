@@ -97,3 +97,19 @@ func dnsLabel(s string) bool {
 	}
 	return true
 }
+
+// literalLength is the length of a name's literal parts: all of a string,
+// and of an ir.Concat its strings, without the values of its parameters.
+func literalLength(name any) int {
+	switch name := name.(type) {
+	case string:
+		return len(name)
+	case ir.Concat:
+		n := 0
+		for _, part := range name {
+			n += literalLength(part)
+		}
+		return n
+	}
+	return 0
+}
