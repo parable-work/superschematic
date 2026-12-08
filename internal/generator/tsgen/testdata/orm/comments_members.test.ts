@@ -180,7 +180,11 @@ async function namesARow(orm: FixtureCommentMembersDbOrm): Promise<void> {
   expect(await refused(() => post(orm, key, [ref('Doc', nowhere)]))).toEqual(veto('post', key, 0, 'Doc', nowhere, alice));
 }
 
-/** A member the layout holds as a table too: its row's key names it, as before, and so does its entity key. */
+/**
+ * A member the layout holds as a table too: its row's key names it, as
+ * before, and so does its entity key. By its entity key it is its root's to
+ * read, and by its row's key its own table's, as getOne of it is.
+ */
 async function namesAMemberTable(orm: FixtureCommentMembersDbOrm, as: (user: string) => FixtureCommentMembersDbOrm): Promise<void> {
   const p = await plan(orm, 'Launch');
   const stage = (await orm.stage.createOne({ planId: p.id, refId: p.draft, name: 'Pack' } as never)) as any;
@@ -191,6 +195,11 @@ async function namesAMemberTable(orm: FixtureCommentMembersDbOrm, as: (user: str
   expect(await refused(() => post(orm, key, [ref('Stage', nowhere)]))).toEqual(veto('post', key, 0, 'Stage', nowhere, alice));
   // By its entity key it is the root's to read.
   expect(await refused(() => post(as(bob), key, [ref('Stage', stage.entityKey)]))).toEqual(veto('post', key, 0, 'Stage', stage.entityKey, bob));
+  // By its row's key it is its own table's to read, as any row of a table
+  // the layout holds: a stage has no audience of its own, so bob, who may
+  // not read the plan, reads the stage's row, and names it by that key.
+  expect(((await as(bob).stage.getOne(stage.id as never)) as any).name).toBe('Pack');
+  expect((await post(as(bob), key, [ref('Stage', stage.id)])).blocks).toEqual([ref('Stage', stage.id)]);
 }
 
 const shared: { readonly name: string; readonly run: (orm: FixtureCommentMembersDbOrm, as: (user: string) => FixtureCommentMembersDbOrm) => Promise<void> }[] = [
