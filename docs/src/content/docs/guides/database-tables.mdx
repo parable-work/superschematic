@@ -4379,9 +4379,10 @@ NULL before the first observation; the build adds `observed_observed_at`,
 `observed_drift` and `observed_reconciled_at`, the repositories read them
 as `observedObservedAt` and the rest, and the deadline `stale` on
 `sandbox_deadline_queue`. A TypeScript repository's row types `observed`
-by the Workflow's states, or null, as it types the status; a Go and a
-Rust row type the status by its states and `observed` as a string, or
-none. `observe`'s input and result, in the API and the SDKs, type it by
+by the Workflow's states, or null, as it types the status. A Go row types
+it as `*types.SandboxObservedState`, nil before the first observation, and
+a Rust row as `Option<SandboxObservedState>`; their filters take the same
+type, as a Workflow field's do. `observe`'s input and result, in the API and the SDKs, type it by
 the Workflow's states (`SandboxObservedState`). No create or update sets
 them: its operation
 `observed.observe({ state, at })` and its deadline do.
@@ -4924,7 +4925,11 @@ field, a list or a field encrypted at rest. It adds the columns
 `pool_availability` (`open`, `near` or `out`; a row that predates the
 use, which holds none, reads as open), `pool_out_until`,
 `pool_out_reason` and `pool_checked_at`, which the repositories read as
-`poolAvailability` and the rest and no input writes; the deadline queue
+`poolAvailability` and the rest and no input writes. A row types
+`poolAvailability` by its three values, or null: a union of their
+literals in TypeScript, `*types.AccountPoolAvailability` in Go and
+`Option<AccountPoolAvailability>` in Rust, which its filter takes too.
+The build adds the deadline queue
 `account_deadline_queue`, where an out member arms its `recheck`; and the
 event queue `account_event_queue`, where each recheck's event waits for
 your handler. It keeps no sub-table and hears no write, so it adds no

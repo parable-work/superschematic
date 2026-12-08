@@ -29,7 +29,7 @@ type {{.Name}} struct {
 }
 {{end}}
 {{- end}}
-{{- range .WorkflowStateEnums}}
+{{- range .StateEnums}}
 {{goComment "" .Doc}}
 type {{.Name}} string
 

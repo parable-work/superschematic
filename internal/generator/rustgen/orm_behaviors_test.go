@@ -86,6 +86,24 @@ func TestRepositoriesTypeEachBehaviorOperation(t *testing.T) {
 	runBehaviorRepositories(t, "fixture-pool-db", "pool_rules", poolRulesTest)
 }
 
+//go:embed testdata/orm/seats_rules.rs
+var seatsRulesTest string
+
+// TestRepositoriesTypeAReconcilesObservedState runs fixture-seats-db's
+// Sandbox, whose observed field is a Reconcile of its status Workflow
+// (D104), on both dialects: the row's observed is the Reconcile's state,
+// SandboxObservedState, None before the first observation, as the status
+// beside it is its Workflow's; an observation's state is the row's
+// observed after it, and the filter of observed takes its states, as
+// TypeScript's repositories type observed as the states' literals (tsgen's
+// seatsCheck).
+//
+// It needs cargo, which it skips without, and runs outside -short. Without
+// the database the Postgres half is skipped, and the test says so.
+func TestRepositoriesTypeAReconcilesObservedState(t *testing.T) {
+	runBehaviorRepositories(t, "fixture-seats-db", "seats_rules", seatsRulesTest)
+}
+
 //go:embed testdata/orm/aliased_rules.rs
 var aliasedRulesTest string
 

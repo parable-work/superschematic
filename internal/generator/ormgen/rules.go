@@ -748,6 +748,12 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 			}
 		}
 	}
+	// The owned fields a behavior narrows to a named enum are typed as the
+	// types package's enum of it (D104), as typegen types them.
+	stateEnums, err := behaviortypes.FieldEnums(schema, reg)
+	if err != nil {
+		return nil, fmt.Errorf("ormgen: %w", err)
+	}
 	for i := range repositories {
 		repo := &repositories[i]
 		table := layout.Types[repo.TypeName]
@@ -755,7 +761,7 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 			continue
 		}
 		repo.Preconditions = preconditions
-		if err := attachTableRules(schema, repo, table, reg, names); err != nil {
+		if err := attachTableRules(schema, repo, table, reg, names, stateEnums[repo.TypeName]); err != nil {
 			return nil, err
 		}
 	}
@@ -799,7 +805,7 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 // its uses, its owned fields, its own columns as the core reads them, and
 // its deadline queue. names holds the names the package declares, which
 // each name a use adds joins.
-func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout.Table, reg *registry.Registry, names map[string]string) error {
+func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout.Table, reg *registry.Registry, names map[string]string, stateEnums map[string]behaviortypes.Enum) error {
 	td := schema.Types[repo.TypeName]
 	repo.HasBehaviors = true
 	if table.Deadlines != nil {
@@ -892,6 +898,14 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 				DateTime: dateTime,
 				Pointer:  fd.MemberGoType() != fd.ValueGoType(),
 			})
+			// A field the behavior narrows to a named enum (a Workflow's
+			// state, a Reconcile's observed state, a Pool member's
+			// availability) is the types package's enum on the row and
+			// on <Type>Filter, which query.go aliases rather than
+			// re-declaring it in repository_<table>.go (D104).
+			if enum, ok := stateEnums[fd.Name]; ok {
+				narrowStateField(repo, fd.Name, enum)
+			}
 		}
 
 		// A use with no operations and no view (Reactions) puts no member
@@ -1037,33 +1051,11 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 			}
 			names[name] = fmt.Sprintf("the behavior %s on %s.%s", use.Behavior, repo.TypeName, member)
 		}
-		// Narrow field-anchored Workflow columns on <Type>Filter and alias the
-		// state enum from types.<Enum> in query.go rather than re-declaring a
-		// distinct type in repository_<table>.go (D104).
-		if use.Anchor != "" && use.Behavior == "Workflow" {
-			stateName := base + "State"
-			var kept []GoEnum
-			for _, e := range ru.Enums {
-				if e.Name == stateName {
-					repo.StateEnums = append(repo.StateEnums, e)
-					for i := range repo.Fields {
-						if repo.Fields[i].Name == use.Anchor {
-							repo.Fields[i].StateEnum = e.Name
-							repo.Fields[i].GoType = "types." + e.Name
-						}
-					}
-					for i := range repo.OrderedMembers {
-						if !repo.OrderedMembers[i].IsRelationship && repo.OrderedMembers[i].Field != nil && repo.OrderedMembers[i].Field.Name == use.Anchor {
-							repo.OrderedMembers[i].Field.StateEnum = e.Name
-							repo.OrderedMembers[i].Field.GoType = "types." + e.Name
-						}
-					}
-					continue
-				}
-				kept = append(kept, e)
-			}
-			ru.Enums = kept
-		}
+		// An enum query.go aliases from the types package is not declared
+		// again with the use's operations.
+		ru.Enums = slices.DeleteFunc(ru.Enums, func(e GoEnum) bool {
+			return slices.ContainsFunc(repo.StateEnums, func(state GoEnum) bool { return state.Name == e.Name })
+		})
 		repo.Uses = append(repo.Uses, ru)
 	}
 	return nil
@@ -1524,4 +1516,30 @@ func attachChanges(repositories []Repository, queues []Queue) error {
 		repo.Change = message
 	}
 	return nil
+}
+
+// narrowStateField types repo's field name as the types package's enum,
+// which query.go aliases with its values' constants (D104).
+func narrowStateField(repo *Repository, name string, enum behaviortypes.Enum) {
+	for i := range repo.Fields {
+		if repo.Fields[i].Name == name {
+			repo.Fields[i].StateEnum = enum.Name
+			repo.Fields[i].GoType = "types." + enum.Name
+		}
+	}
+	for i := range repo.OrderedMembers {
+		if !repo.OrderedMembers[i].IsRelationship && repo.OrderedMembers[i].Field != nil && repo.OrderedMembers[i].Field.Name == name {
+			repo.OrderedMembers[i].Field.StateEnum = enum.Name
+			repo.OrderedMembers[i].Field.GoType = "types." + enum.Name
+		}
+	}
+	repo.NeedsSQLNull = slices.ContainsFunc(repo.Fields, Field.scansSQLNullString)
+	if slices.ContainsFunc(repo.StateEnums, func(e GoEnum) bool { return e.Name == enum.Name }) {
+		return
+	}
+	state := GoEnum{Name: enum.Name, Doc: enum.Doc}
+	for _, member := range enum.Members {
+		state.Members = append(state.Members, GoEnumMember{Const: enum.Name + member.Name, Value: member.Value})
+	}
+	repo.StateEnums = append(repo.StateEnums, state)
 }

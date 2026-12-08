@@ -688,6 +688,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		return nil, err
 	}
 	operations := map[string]behaviortypes.TableOperations{}
+	var fieldEnums map[string]map[string]behaviortypes.Enum
 	if layout != nil {
 		all, err := behaviortypes.Operations(schema, opts.Registry)
 		if err != nil {
@@ -695,6 +696,9 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		}
 		for _, table := range all {
 			operations[table.Type] = table
+		}
+		if fieldEnums, err = behaviortypes.FieldEnums(schema, opts.Registry); err != nil {
+			return nil, fmt.Errorf("rustgen: the states of %s's behaviors' fields: %w", schema.Name, err)
 		}
 	}
 	types := map[string]*TypeInfo{}
@@ -807,7 +811,11 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			})
 		}
 		var behaviors *ormBehaviors
-		workflowStates := map[string]string{}
+		// The owned fields a behavior narrows to a named enum (a Workflow's
+		// state, a Reconcile's observed state, a Pool member's
+		// availability) are that enum on the row and its filter (D104), as
+		// TypeScript's repositories type them as its literals.
+		stateFields := map[string]string{}
 		if layout != nil && layout.Types[t.Type] != nil {
 			l := layout.Types[t.Type]
 			behaviors = &ormBehaviors{Owned: []string{}, NoUpsert: l.Deadlines != nil}
@@ -852,12 +860,9 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				typed.Uses = ormUses(typed, ops)
 				info.OperationStructs = append(info.OperationStructs, ops.Structs...)
 				info.OperationEnums = append(info.OperationEnums, ops.Enums...)
-				for _, use := range ops.Uses {
-					if use.Anchored && use.Behavior == "Workflow" {
-						enumName := use.Base + "State"
-						if slices.ContainsFunc(ops.Enums, func(e behaviortypes.Enum) bool { return e.Name == enumName }) {
-							workflowStates[use.ID] = enumName
-						}
+				for field, enum := range fieldEnums[t.Type] {
+					if slices.ContainsFunc(ops.Enums, func(e behaviortypes.Enum) bool { return e.Name == enum.Name }) {
+						stateFields[field] = enum.Name
 					}
 				}
 			}
@@ -881,8 +886,8 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			if err != nil {
 				return nil, fmt.Errorf("rustgen: table %s: %w", t.Type, err)
 			}
-			if c.Def != nil && c.Def.Behavior != nil && c.Def.Behavior.Value && c.Def.Behavior.Behavior == "Workflow" {
-				if stateEnum := workflowStates[c.Def.Behavior.Use]; stateEnum != "" {
+			if c.Def != nil && c.Def.Owned() && !c.IsArray() {
+				if stateEnum := stateFields[c.Field]; stateEnum != "" {
 					member.Type = stateEnum
 				}
 			}

@@ -46,6 +46,16 @@ type StringFilter struct {
 	IsNull *bool
 }
 
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -726,6 +736,16 @@ type AccountPage struct {
 // Filters and Update Structs
 // ========================================
 
+// AccountPoolAvailability is a Pool member's availability on Account.
+type AccountPoolAvailability = types.AccountPoolAvailability
+
+// The values of AccountPoolAvailability.
+const (
+	AccountPoolAvailabilityOpen = types.AccountPoolAvailabilityOpen
+	AccountPoolAvailabilityNear = types.AccountPoolAvailabilityNear
+	AccountPoolAvailabilityOut  = types.AccountPoolAvailabilityOut
+)
+
 // AccountFilter provides filtering for Account queries
 type AccountFilter struct {
 	Id               *UUIDFilter
@@ -734,7 +754,7 @@ type AccountFilter struct {
 	Vendor           *StringFilter
 	Kind             *StringFilter
 	Rank             *Int64Filter
-	PoolAvailability *StringFilter
+	PoolAvailability *StateFilter[AccountPoolAvailability]
 	PoolOutUntil     *DateTimeFilter
 	PoolOutReason    *StringFilter
 	PoolCheckedAt    *DateTimeFilter
@@ -933,10 +953,14 @@ func (f *AccountFilter) conditions(args *[]interface{}, paramOffset int) []strin
 		conditions = appendFilterNull(conditions, f.Rank.IsNull, `account.rank IS NULL`, `account.rank IS NOT NULL`)
 	}
 	if f.PoolAvailability != nil {
-		conditions = appendFilterValue(conditions, args, &paramNum, `account.pool_availability = $%d`, f.PoolAvailability.Eq)
-		conditions = appendFilterValue(conditions, args, &paramNum, `account.pool_availability IS DISTINCT FROM $%d`, f.PoolAvailability.Ne)
-		conditions = appendFilterIn(conditions, args, &paramNum, `account.pool_availability IN (%s)`, f.PoolAvailability.In)
-		conditions = appendFilterIn(conditions, args, &paramNum, `(account.pool_availability IN (%s)) IS NOT TRUE`, f.PoolAvailability.NotIn)
+		if f.PoolAvailability.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `account.pool_availability = $%d`, string(*f.PoolAvailability.Eq))
+		}
+		if f.PoolAvailability.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `account.pool_availability IS DISTINCT FROM $%d`, string(*f.PoolAvailability.Ne))
+		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `account.pool_availability IN (%s)`, f.PoolAvailability.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `(account.pool_availability IN (%s)) IS NOT TRUE`, f.PoolAvailability.NotIn)
 		if f.PoolAvailability.ILike != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `account.pool_availability ILIKE $%d`, "%"+*f.PoolAvailability.ILike+"%")
 		}

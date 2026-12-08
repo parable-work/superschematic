@@ -458,9 +458,11 @@ type ModuleOutput struct {
 	// (D58), written as behaviors.go. Nil when no type composes one.
 	Behaviors []behaviortypes.Type
 
-	// WorkflowStateEnums are the state enums of field-anchored Workflow
-	// columns on DB tables (D104), written to behaviors.go when non-empty.
-	WorkflowStateEnums []behaviortypes.Enum
+	// StateEnums are the enums of the owned fields of DB tables that their
+	// behaviors narrow to states (D104): a field-anchored Workflow's, a
+	// Reconcile's observed state, a Pool member's availability. behaviors.go
+	// writes them when there are any.
+	StateEnums []behaviortypes.Enum
 
 	// StateMachines are the schema's @stateMachine declarations (D118),
 	// each with the terminal states and the moves its helpers in
@@ -633,17 +635,26 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	if output.Behaviors, err = behaviortypes.Build(schema, opts.Registry); err != nil {
 		return nil, err
 	}
-	if workflowFields := buildWorkflowStateEnums(schema, output); len(workflowFields) > 0 {
-		for i := range output.Types {
-			fields := workflowFields[output.Types[i].Name]
-			if len(fields) == 0 {
+	stateFields, err := buildStateEnums(schema, opts.Registry, output)
+	if err != nil {
+		return nil, err
+	}
+	for i := range output.Types {
+		fields := stateFields[output.Types[i].Name]
+		if len(fields) == 0 {
+			continue
+		}
+		for j := range output.Types[i].Fields {
+			enumName := fields[output.Types[i].Fields[j].Name]
+			if enumName == "" {
 				continue
 			}
-			for j := range output.Types[i].Fields {
-				if enumName := fields[output.Types[i].Fields[j].Name]; enumName != "" {
-					output.Types[i].Fields[j].GoType = enumName
-				}
+			// An optional field is a pointer to its enum, as an optional
+			// field of any enum is, which the ORM scans it as.
+			if !output.Types[i].Fields[j].Required || strings.HasPrefix(output.Types[i].Fields[j].GoType, "*") {
+				enumName = "*" + enumName
 			}
+			output.Types[i].Fields[j].GoType = enumName
 		}
 	}
 	if err := annotateVariantFields(output.Types, schema, opts.Dependencies); err != nil {
