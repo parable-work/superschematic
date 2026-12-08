@@ -965,6 +965,57 @@ directory the template matches as a member, as it has the TypeScript
 implementations, so the site imports the SDKs of the APIs it calls with
 `workspace:*`. A stack's provisioner and deploy build the site there.
 
+### `implementation_paths.typescript_packages`
+
+Default: unset
+
+Further directories of the project's own TypeScript packages: a one-off
+job, a tool, a script that reads the database through the generated
+repositories. Each entry is a path from the repository root in which `*`
+stands for any run of characters in one directory's name:
+
+```toml
+[implementation_paths]
+typescript_packages = ["jobs/*", "tools/ledger-import"]
+```
+
+The output root's Bun workspace has every directory an entry matches as a
+member, after the implementations, the sites and the apps. A package
+there depends on a generated package, or on an implementation, with
+`workspace:*`:
+
+```json
+{
+  "name": "@acme/ledger-import",
+  "private": true,
+  "dependencies": {
+    "@acme/shop-db-types": "workspace:*",
+    "@acme/shop-api-sdk": "workspace:*"
+  }
+}
+```
+
+`bun install` in `schemas/dist` then links the generated package into the
+package's `node_modules`, so the package reads what the last build wrote
+without another install, where a `file:` dependency would hold a copy of
+the build before. As for an implementation, add a dependency to the
+package's `package.json` and install in `schemas/dist`: an install or a
+`bun add` inside the package does not find the workspace's root, which
+is not above it.
+
+The packages are members of the default output root's workspace alone,
+`schemas/dist`, as the implementations and the sites are. A build of
+some services leaves a package out of the workspace while a generated
+package it depends on is not on disk, as it leaves out an implementation
+([TypeScript](/superschematic/install/typescript/)). A server's image,
+and the copies another output root builds against, hold the packages a
+server, job or worker imports, and none of these: keep what an
+implementation imports in the implementation's own package.
+
+An entry is refused when it is absolute, leaves the repository root
+(`../`), starts with `!`, holds `**`, `?`, `[`, `]`, `{` or `}`, or is
+listed twice.
+
 ## `[sql]`
 
 What the DDL of a DB service adds to a column beyond its type, and the

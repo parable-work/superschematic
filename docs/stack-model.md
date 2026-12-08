@@ -2567,7 +2567,14 @@ as they are, with no build step (D51). The pieces mirror Go's:
   project's own: its members are `types/typescript/*`, `sdk/typescript/*`,
   `api/*` and `server/*/*`, and the implementations through a `../`
   pattern from the implementation template, which Bun 1.4 accepts, and
-  the sites through their own. The project's own packages, the
+  the sites through their own. The naming file's `[implementation_paths]
+  typescript_packages` lists further directories of the project's
+  packages, a one-off job or a tool, which the root takes in the same way
+  (#1045): such a package depends on a generated package with
+  `workspace:*`, and the install links it, where a `file:` dependency
+  from outside the workspace is a copy of the build before. No server,
+  job or worker depends on one, so no image and no mirror holds one. The
+  project's own packages, the
   implementations and the sites, are members of the default output root's
   workspace alone, `<schemas-root>/dist`, where every command writes
   without `--out`: an install links each member's `node_modules` into the

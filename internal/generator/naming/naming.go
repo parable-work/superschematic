@@ -605,6 +605,26 @@ type ImplementationPathsConfig struct {
 	// implementation is, and the build writes the site's typed browser
 	// config into it.
 	Site string `toml:"site"`
+
+	// TypeScriptPackages lists further directories of the project's own
+	// TypeScript packages (#1045), each a path from the repository root
+	// in which `*` stands for any run of characters in one directory's
+	// name: "jobs/*", "tools/ledger-import". A
+	// package.json there is a member of the default output root's Bun
+	// workspace, beside the implementations, the sites and the apps, so a
+	// one-off job or a tool depends on the generated packages with
+	// workspace:*, which an install links and does not copy. Unset by
+	// default. No server, job or worker package depends on one of them,
+	// so none goes into an image or into another output root's mirrors.
+	TypeScriptPackages []string `toml:"typescript_packages"`
+}
+
+// TypeScriptPackageGlobs are the [implementation_paths] typescript_packages
+// patterns, slash-separated and relative to the repository root: the Bun
+// workspace's patterns for the project's TypeScript packages that are no
+// implementation, site or app (#1045).
+func (n Naming) TypeScriptPackageGlobs() []string {
+	return append([]string(nil), n.ImplementationPaths.TypeScriptPackages...)
 }
 
 // ServicePathPlaceholder is what an implementation path template replaces
@@ -774,6 +794,27 @@ func (c ImplementationPathsConfig) check() error {
 		if !strings.Contains(t.template, ServicePathPlaceholder) {
 			return fmt.Errorf("implementation_paths.%s %q does not contain %s: each API service has a package of its own", t.key, t.template, ServicePathPlaceholder)
 		}
+	}
+	seen := map[string]bool{}
+	for i, pattern := range c.TypeScriptPackages {
+		key := fmt.Sprintf("implementation_paths.typescript_packages[%d] %q", i, pattern)
+		switch {
+		case pattern == "":
+			return fmt.Errorf("%s is empty: name a directory of packages, such as \"jobs/*\"", key)
+		case isAbsPath(pattern):
+			return fmt.Errorf("%s is an absolute path: it is relative to the parent of the schemas root", key)
+		case strings.HasPrefix(pattern, "!"):
+			return fmt.Errorf("%s leaves packages out: list the directories to take in, and leave a package out by not matching it", key)
+		case strings.Contains(pattern, `\`) || path.Clean(pattern) != pattern || pattern == "." || pattern == ".." || strings.HasPrefix(pattern, "../"):
+			return fmt.Errorf("%s is not a path under the parent of the schemas root, written with / and no ./ or ../", key)
+		case strings.Contains(pattern, "**"):
+			return fmt.Errorf("%s holds **: a * stays within one directory's name, so write one for each level, as in \"tools/*/*\"", key)
+		case strings.ContainsAny(pattern, "?[]{}"):
+			return fmt.Errorf("%s holds one of ? [ ] { }: a pattern is directory names and *, which stands for any run of characters in one name", key)
+		case seen[pattern]:
+			return fmt.Errorf("%s is listed twice", key)
+		}
+		seen[pattern] = true
 	}
 	return nil
 }

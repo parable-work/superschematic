@@ -31,6 +31,14 @@ import (
 // package under it); an install in an implementation does not find the
 // root.
 //
+// The naming file's [implementation_paths] typescript_packages lists
+// further directories of the project's packages (#1045), a one-off job or
+// a tool, which the root takes in after the implementations, the sites and
+// the apps, so such a package depends on a generated package with
+// workspace:* and an install links it, where a file: dependency from
+// outside the workspace is a copy of the build before. No server, job or
+// worker package depends on one, so no image and no mirror holds one.
+//
 // The project's own packages, the implementations and the sites, are
 // members of one output root's workspace alone: the default one,
 // `<schemas-root>/dist`, where every command writes without --out. An
@@ -317,6 +325,14 @@ func (w WorkspaceRoot) Manifest() (string, error) {
 				}
 			}
 		}
+		// The project's other TypeScript packages, at the directories the
+		// naming file lists (#1045): a job or a tool that depends on the
+		// generated packages with workspace:*.
+		for _, glob := range n.TypeScriptPackageGlobs() {
+			if member := path.Join(rel, glob); !slices.Contains(manifest.Workspaces, member) {
+				manifest.Workspaces = append(manifest.Workspaces, member)
+			}
+		}
 		leftOut, err := w.leftOut(rel, n)
 		if err != nil {
 			return "", fmt.Errorf("workspace root: %w", err)
@@ -567,11 +583,12 @@ func (w WorkspaceRoot) providerMembers(workspaces []string) ([]string, error) {
 	return out, nil
 }
 
-// leftOut returns the implementations and sites the root leaves out, as
-// members relative to the output root (rel is the repository root's):
-// each package the implementations' or the sites' pattern takes in that
-// depends with workspace: on a package that is neither a generated
-// package on disk nor another member, sorted.
+// leftOut returns the implementations, sites and other packages of the
+// project the root leaves out, as members relative to the output root (rel
+// is the repository root's): each package the implementations', the
+// sites', the apps' or a typescript_packages pattern takes in that depends
+// with workspace: on a package that is neither a generated package on disk
+// nor another member, sorted.
 func (w WorkspaceRoot) leftOut(rel string, n naming.Naming) ([]string, error) {
 	present := map[string]bool{}
 	for _, pattern := range w.generatedPatterns() {
@@ -602,7 +619,7 @@ func (w WorkspaceRoot) leftOut(rel string, n naming.Naming) ([]string, error) {
 		}
 	}
 	var candidates []workspacePackage
-	for _, glob := range []string{n.TypeScriptImplementationGlob(), n.SiteImplementationGlob(), n.TypeScriptAppGlob()} {
+	for _, glob := range append([]string{n.TypeScriptImplementationGlob(), n.SiteImplementationGlob(), n.TypeScriptAppGlob()}, n.TypeScriptPackageGlobs()...) {
 		if glob == "" {
 			continue
 		}

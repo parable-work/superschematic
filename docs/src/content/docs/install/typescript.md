@@ -149,7 +149,12 @@ its own.
 package (`types/typescript/*`, `sdk/typescript/*`, `api/*` and the
 stacks' servers, `server/*/*`) and the TypeScript implementations, at the
 naming file's `[implementation_paths]` `typescript` template under the
-parent of the schemas root. A types package whose schema declares a
+parent of the schemas root. A package of your own in another directory,
+a one-off job or a tool, joins the workspace when the naming file lists
+its directory in
+[`implementation_paths.typescript_packages`](/superschematic/reference/naming/#implementation_pathstypescript_packages),
+and then depends on a generated package with `workspace:*`, which the
+install links. A types package whose schema declares a
 [version graph](/superschematic/reference/version-graphs/) depends on
 `@superschematic/versiongraph`, with a `file:` path when
 [`paths.versiongraph_typescript`](/superschematic/reference/naming/#pathsversiongraph_typescript)

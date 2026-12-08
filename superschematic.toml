@@ -188,6 +188,16 @@ memory_store = "{SERVICE}_MEMORY_STORE"
 # implementation, per language, relative to the repository root, and where a
 # server's generated entrypoint imports it from. {service} is the service's
 # name.
+#
+# typescript_packages lists further directories of the project's own
+# TypeScript packages, each a path from the repository root in which * is
+# any run of characters in one directory's name. A package.json there is a
+# member of the Bun workspace at <schemas-root>/dist, beside the TypeScript
+# implementations, the sites and the apps, so a one-off job or a tool
+# depends on the generated packages with workspace:*, which an install
+# links and does not copy. Unset by default:
+#
+#   typescript_packages = ["jobs/*", "tools/ledger-import"]
 [implementation_paths]
 go = "go/{service}"
 
