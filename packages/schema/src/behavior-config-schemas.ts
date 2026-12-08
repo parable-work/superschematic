@@ -260,6 +260,8 @@ export type CommentsConfigSchema = {
   readonly editWindowMs?: number;
   /** On a table, whether a message that comes to stand, and an edit that adds a mention, emits mentioned and replied about the row, which the API's behavior worker hands to the project's handler and the notifier raises into its inbox (#713); none when absent. An engine type refuses it. */
   readonly events?: boolean;
+  /** The permission that lets a caller give a message the time it was posted at (post's postedAt) and a thread the time it was resolved at (resolve's resolvedAt), as an import of a conversation from another system does. Absent, nobody may: a post or a resolve that gives a time is refused. */
+  readonly importPermission?: string;
   /** How many times a delivery is claimed before a failure, or a claim that lapses, drops it; 5 when absent. */
   readonly maxAttempts?: number;
   /** The longest body a post, an edit or a finish may give, and the longest draft appendDraft builds, in code points; 40000 when absent. */
@@ -270,6 +272,8 @@ export type CommentsConfigSchema = {
   readonly moderatePermission?: string;
   /** The permission a caller needs to pin and unpin. Absent, any caller the policy lets write may. */
   readonly pinPermission?: string;
+  /** Whether a reply that comes to stand in a resolved thread reopens it, whoever replies: a post, a finish, or an interrupt that keeps what was written. A thread whose top-level message is deleted stays resolved. Absent or false, a reply leaves the thread resolved. */
+  readonly reopenOnReply?: boolean;
   /** The permission that lets a caller resolve and reopen another's thread. Absent, only a thread's author does. */
   readonly resolvePermission?: string;
   /** How long after its first failure a delivery is due again, in milliseconds, doubled after each later failure up to an hour; 30000 when absent. */

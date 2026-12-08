@@ -57,6 +57,12 @@ type ReviewCommentsPostParams struct {
 	// person's, an agent's or a group's (role:<name>), as the client resolved
 	// them from what was typed.
 	Mentions []string `json:"mentions,omitempty"`
+	// PostedAt is the time the message was posted at, in epoch milliseconds,
+	// which becomes its createdAt and its postedAt in place of the call's time:
+	// an import's. Only a caller holding the config's importPermission gives it.
+	// Not after the call's time, and for a reply not before its thread's
+	// top-level message's postedAt.
+	PostedAt *int64 `json:"postedAt,omitempty"`
 	// Quotes is the id of the message of the thread the reply quotes, the
 	// top-level one or a reply; needs thread.
 	Quotes *int64 `json:"quotes,omitempty"`
@@ -221,6 +227,11 @@ type ReviewCommentsUnpinParams struct {
 
 // ReviewCommentsResolveParams are the parameters of comments's resolve.
 type ReviewCommentsResolveParams struct {
+	// ResolvedAt is the time the thread was resolved at, in epoch milliseconds,
+	// in place of the call's time: an import's. Only a caller holding the
+	// config's importPermission gives it. Not after the call's time, and not
+	// before the top-level message's postedAt.
+	ResolvedAt *int64 `json:"resolvedAt,omitempty"`
 	// Thread is the id of the thread's top-level message.
 	Thread int64 `json:"thread"`
 }
@@ -406,7 +417,11 @@ type ReviewCommentsOperations interface {
 	// allows, and an attachment's uri scheme, media type and size ones the
 	// config's attachments allow. A caller acting for someone records that
 	// subject as the message's for. A retry with the clientId of a message the
-	// caller posted or began returns that message and posts nothing.
+	// caller posted or began returns that message and posts nothing. With the
+	// config's reopenOnReply, a reply reopens its resolved thread. A caller
+	// holding the config's importPermission may give postedAt, the time the
+	// message was posted at, as an import does; a post that gives it without the
+	// permission is refused and posts nothing.
 	Post(ctx context.Context, id types.IdentityUUID, params ReviewCommentsPostParams) (*ReviewCommentsCommentMessage, error)
 	// Edit replaces a posted or interrupted message's body, blocks or mentions,
 	// keeping what it held before for listEdits; an edit by its author posts an
@@ -442,10 +457,15 @@ type ReviewCommentsOperations interface {
 	Unpin(ctx context.Context, id types.IdentityUUID, params ReviewCommentsUnpinParams) (*ReviewCommentsCommentMessage, error)
 	// Resolve resolves the thread of a posted or interrupted top-level message:
 	// its author may, or a caller holding resolvePermission. Replies may still
-	// be posted in it.
+	// be posted in it, and leave it resolved unless the config sets
+	// reopenOnReply. A caller holding the config's importPermission may give
+	// resolvedAt, the time the thread was resolved at, as an import does; a
+	// resolve that gives it without the permission is refused and resolves
+	// nothing.
 	Resolve(ctx context.Context, id types.IdentityUUID, params ReviewCommentsResolveParams) (*ReviewCommentsCommentMessage, error)
 	// Reopen reopens a resolved thread: its top-level message's author may, or a
-	// caller holding resolvePermission.
+	// caller holding resolvePermission. With the config's reopenOnReply, a reply
+	// that comes to stand in the thread reopens it too, whoever replies.
 	Reopen(ctx context.Context, id types.IdentityUUID, params ReviewCommentsReopenParams) (*ReviewCommentsCommentMessage, error)
 	// MarkRead moves the caller's read marker past the messages it has read: on
 	// the conversation's top-level messages, or with thread on that thread's

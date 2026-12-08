@@ -22,6 +22,16 @@ export abstract class Review implements Comments<Review, { blocks: ["ref", "code
 const plain: CommentsOn = {};
 const permissions: CommentsOn = { pinPermission: "reviews.pin", resolvePermission: "reviews.resolve" };
 
+// A reply reopens its resolved thread (#1048), and a holder of
+// reviews.import gives a post and a resolve their times (#1044).
+const reopening: CommentsOn = { reopenOnReply: true, importPermission: "reviews.import" };
+export abstract class Imported implements Comments<Imported, { reopenOnReply: true; importPermission: "reviews.import" }> {
+  id: string;
+  title: string;
+}
+// @ts-expect-error reopenOnReply is a boolean
+const reopeningByName: CommentsOn = { reopenOnReply: "always" };
+
 // An attachment block, a file of the row's Attachments (D154).
 const attachments: CommentsOn = { blocks: ["attachment"], attachments: { maxBytes: 1048576, schemes: ["attachment"] } };
 

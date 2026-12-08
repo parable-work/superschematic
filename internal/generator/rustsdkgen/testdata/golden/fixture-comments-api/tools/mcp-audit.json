@@ -260,7 +260,7 @@
       "path": "/api/ticket/{id}/comments/post",
       "handle": "ticket_comments_post",
       "title": "Ticket comments: post",
-      "description": "Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.",
+      "description": "Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.",
       "icon": null,
       "hidden": false,
       "hiddenReason": "",
@@ -272,7 +272,7 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "inputSchemaDigest": "sha256:07f6351d80f3f06b1726ecd2d59f2769e3992d5dea0978a854b1316f5774c010",
+      "inputSchemaDigest": "sha256:410671352000347ca2aac6a3e75244148549c46255e8ee1cd50852c5e2fce4f9",
       "bindingStatus": "ready"
     },
     {
@@ -329,7 +329,7 @@
       "path": "/api/ticket/{id}/comments/reopen",
       "handle": "ticket_comments_reopen",
       "title": "Ticket comments: reopen",
-      "description": "Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.",
+      "description": "Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.",
       "icon": null,
       "hidden": false,
       "hiddenReason": "",
@@ -352,7 +352,7 @@
       "path": "/api/ticket/{id}/comments/resolve",
       "handle": "ticket_comments_resolve",
       "title": "Ticket comments: resolve",
-      "description": "Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.",
+      "description": "Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.",
       "icon": null,
       "hidden": false,
       "hiddenReason": "",
@@ -364,7 +364,7 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "inputSchemaDigest": "sha256:92dd86f72bff1812f43a8838f4301537478162bd88e9d853adc81c6d7b4ca11b",
+      "inputSchemaDigest": "sha256:70c26113bb7e7da1744e05fd953aad4030b425fc81f278bbe7731d206688f07a",
       "bindingStatus": "ready"
     },
     {

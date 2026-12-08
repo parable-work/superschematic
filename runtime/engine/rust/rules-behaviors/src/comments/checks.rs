@@ -77,6 +77,69 @@ pub(super) fn moderates(view: &View<'_, CommentsConfig>) -> Hook<bool> {
     holds(view, view.config().moderate_permission.as_deref())
 }
 
+/// The time a post or a resolve gives (#1044, batch 6's "The import's
+/// rule"), held to the rule's first three checks in their order, before the
+/// operation reads the conversation: the config names `importPermission`,
+/// or `not_configured`; the caller holds it, or `forbidden`; and the time
+/// is not after the command's, or `invalid_argument` at `path`.
+pub(super) fn check_given_time(
+    view: &View<'_, CommentsConfig>,
+    operation: &str,
+    path: &str,
+    at: i64,
+) -> Hook<()> {
+    let Some(permission) = view.config().import_permission.as_deref() else {
+        return Err(veto(
+            view,
+            "not_configured",
+            format!(
+                "Comments on {} names no importPermission, so nobody gives a {operation} its time",
+                view.type_name()
+            ),
+            json!({ "permission": "importPermission" }),
+        ));
+    };
+    if !view.can(permission)? {
+        return Err(forbidden(view, operation, permission));
+    }
+    let now = view.now();
+    if at > now {
+        return Err(invalid(
+            view,
+            operation,
+            path,
+            format!("must not be after now ({now})"),
+        ));
+    }
+    Ok(())
+}
+
+/// The rule's fourth check, once the thread is read: the time a reply's
+/// post or a thread's resolve gives is not before the thread's top-level
+/// message's postedAt (its createdAt for one deleted while composing, which
+/// never stood), or `invalid_argument` at `path`.
+pub(super) fn check_time_in_thread(
+    view: &View<'_, CommentsConfig>,
+    operation: &str,
+    path: &str,
+    at: i64,
+    top: &Message,
+) -> Hook<()> {
+    let posted_at = top.posted_at.unwrap_or(top.created_at);
+    if at < posted_at {
+        return Err(invalid(
+            view,
+            operation,
+            path,
+            format!(
+                "must not be before thread {}, posted at {posted_at}",
+                top.id
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The row a message is about, as the engine named its instance: its type
 /// and its key.
 pub(super) fn row<C>(view: &View<'_, C>) -> String {

@@ -333,7 +333,7 @@ impl TicketCommentsCommentsOperations {
             .request_json("POST", &path, &query_params, body, options)
             .await
     }
-    /// Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.
+    /// Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.
     ///
     /// Requires authentication.
     ///
@@ -396,7 +396,7 @@ impl TicketCommentsCommentsOperations {
             .request_json("POST", &path, &query_params, body, options)
             .await
     }
-    /// Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.
+    /// Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.
     ///
     /// Requires authentication.
     ///
@@ -417,7 +417,7 @@ impl TicketCommentsCommentsOperations {
             .request_json("POST", &path, &query_params, body, options)
             .await
     }
-    /// Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.
+    /// Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.
     ///
     /// Requires authentication.
     ///

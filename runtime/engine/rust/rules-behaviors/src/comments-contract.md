@@ -1,4 +1,4 @@
-# Comments v2, batches 1 to 5: the contract
+# Comments v2, batches 1 to 6: the contract
 
 This note was written for the engine's Comments (D58), which went with the
 engine (D103, #587); it moved here with the core's Comments (`comments/`),
@@ -22,8 +22,10 @@ says so, and the amended rule holds. Batch 3, read state, follows, the
 inbox and deliveries over namespace operations (D77 primitive 3), is
 "Batch 3" after it, and amends both the same way. Batches 4 and 5,
 acting-for, search, code blocks and attachments (D77 primitive 4 and step
-5), are "Batch 4 and 5" after that, amending the three before. What they
-leave out is listed at the end.
+5), are "Batch 4 and 5" after that, amending the three before. Batch 6, a
+reply that reopens its thread and the times an import gives, is "Batch 6"
+after those: the core's own, built after the engine went, amending the
+five before. What they leave out is listed at the end.
 
 ## Terms
 
@@ -179,7 +181,7 @@ Three kinds, as the other behaviors refuse:
 | `not_resolved` | `{ thread }` |
 | `block_not_allowed` | `{ block, kind, allowed }`: the block's index in `blocks`, its kind, the config's kinds |
 | `ref_not_found` | `{ block, schema, id }` |
-| `not_configured` | `{ permission: "moderatePermission" }` |
+| `not_configured` | `{ permission: "moderatePermission" }` (batch 6: or `"importPermission"`) |
 
 Each operation checks in the order its table lists and stops at the first
 refusal; for blocks, the first offending block by index. The engine's own
@@ -216,7 +218,8 @@ record.
 | 11 | `ref_not_found` | a ref block's instance (see Blocks) |
 
 Posting into the thread of a deleted top-level message is allowed, and so
-is posting into a resolved thread, which stays resolved.
+is posting into a resolved thread, which stays resolved (batch 6: unless
+the config sets `reopenOnReply`).
 
 Writes: `message` = the conversation's `last_message + 1`, which becomes
 `last_message`; the row with `thread`, `quotes`, `author` = subject,
@@ -2385,9 +2388,229 @@ TypeScript suite should hold, on both databases:
   operation is a `BehaviorError`; with no readable schema it matches
   nothing; Search's matches are unchanged.
 
+## Batch 6: a reply that reopens its thread, and the times an import gives
+
+Batch 6 is two rules the engine never had (#1048, #1044). The core's
+Comments (`comments/`) built them after the engine went, so this section
+speaks of the core alone: the sub-table `messages` and its members, a
+command and its time. Each rule amends batches 1 to 5 where it says so,
+and the amended rule holds. A config that sets neither member is batches
+1 to 5, call for call: a `post` and a `resolve` that give no time, and a
+reply under a config without `reopenOnReply`, write what they wrote
+before.
+
+### Terms
+
+- A *given time* is the `postedAt` a `post` gives or the `resolvedAt` a
+  `resolve` gives: an integer of epoch milliseconds, at least 0
+  (`paramsSchema`), as the record's `createdAt`, `postedAt` and
+  `resolved.at` are.
+- "*Imports*": the config names `importPermission` and
+  `cx.can(importPermission)` is true, as "moderates" reads
+  `moderatePermission`. A caller acting for a subject asks for its own
+  permissions (batch 4), and a service standing in for an end user holds
+  none.
+- `now` is the command's time, `cx.now()`.
+- A thread's *posted time* is its top-level message's `postedAt`; for a
+  top-level message deleted while composing, which has none, its
+  `createdAt`.
+
+### Config
+
+| Member | Type | When absent | Meaning |
+|--------|------|-------------|---------|
+| `reopenOnReply` | boolean | false | whether a reply that comes to stand in a resolved thread reopens it ("A reply reopens its thread") |
+| `importPermission` | string, `minLength` 1 | nobody gives a time | the permission that lets a caller give `post` its `postedAt` and `resolve` its `resolvedAt`, as an import of a conversation from another system does ("The import's rule") |
+
+`CommentsConfig` gains `reopen_on_reply: bool` and `import_permission:
+Option<String>`. A config change applies to the next call: setting
+`reopenOnReply` reopens no thread a reply already stands in, and naming
+or dropping `importPermission` moves no time already written.
+
+### A reply reopens its thread
+
+With `reopenOnReply: true`, when a reply R comes to stand ("Batch 3",
+"Terms": at its `post`, at its `finish`, and at its `interrupt` to
+`interrupted`, the idle deadline's included), after its own writes, its
+stand and "Deliveries", in the same command:
+
+1. T is the top-level message of R's thread.
+2. Nothing more happens unless T is resolved (`resolvedBy` and
+   `resolvedAt` set), T is not deleted, and R's `postedAt` is at or after
+   T's `resolvedAt`.
+3. Otherwise T's `resolvedBy`, `resolvedFor` and `resolvedAt` are set to
+   null: `reopen`'s write, and nothing else of T.
+
+The setting is what lets it, whoever R's author is: step 3 asks no
+permission and compares no author, so a replier who is neither T's author
+nor a holder of `resolvePermission`, and whose own `reopen` is
+`not_author`, reopens the thread by replying. A caller acting for a
+subject reopens it as any caller does.
+
+| Does not reopen | Why |
+|-----------------|-----|
+| a top-level `post`, `finish` or `interrupt` | it is in no thread but its own |
+| `begin`, `appendDraft` | the message does not stand yet |
+| `interrupt` to `deleted` (a draft with no text) | nothing came to stand |
+| `edit`, an author's edit that moves an interrupted reply to `posted` included | the reply stood already |
+| `react`, `unreact`, `pin`, `unpin`, `markRead`, `follow`, `deleteMessage`, `purge` | none makes a message stand |
+| a retry of a `post` or a `begin` (its `clientId`) | it writes nothing |
+| a reply in the thread of a deleted top-level message | `reopen` refuses a deleted thread (`deleted`), and nothing could resolve it again; `threads` does not count it either way |
+| a reply whose `postedAt` is before T's `resolvedAt` | the reply was there when the thread was resolved. Only an imported reply's is ("The import's rule"): a reply at the clock's time is never before a resolve the clock made |
+
+The command's result is R's record, a reply's, which has no `resolved`.
+`threads` is computed at the read, so the read after shows T open:
+`resolved - 1`, `open + 1`. A client that follows results derives it: a
+reply that comes to stand in a thread it holds as resolved, at or after
+its `resolved.at`, leaves the thread open; it reads T with `getMessage`
+when it needs T's record exactly.
+
+### The import's rule
+
+A write names its own time only when its caller imports. A config that
+names no `importPermission` lets nobody, and a call that gives a time
+without the permission is refused and writes nothing: it is never written
+at the clock's time instead. The rule is the same for `post`'s `postedAt`
+and `resolve`'s `resolvedAt`, four checks in this order, each a refusal
+that writes nothing:
+
+| # | Refusal | When |
+|---|---------|------|
+| I1 | `not_configured` `{ permission: "importPermission" }` | the config names no `importPermission`; reason `"Comments on <type> names no importPermission, so nobody gives a <operation> its time"` |
+| I2 | `forbidden` | the caller does not import; message `"<subject> may not <operation> on <type> <key>: it needs permission <importPermission>"`, `forbidden`'s words ("Refusals") |
+| I3 | `invalid_argument` `/postedAt` (`/resolvedAt`) `must not be after now (<now>)` | the given time is greater than `now` |
+| I4 | `invalid_argument` `/postedAt` (`/resolvedAt`) `must not be before thread <thread>, posted at <its posted time>` | a reply's `postedAt`, or a thread's `resolvedAt`, is less than the thread's posted time. A top-level `post` has no thread, and no I4 |
+
+I1 to I3 read nothing of the conversation and come first in both
+operations, before the retry and before any message is looked for. So a
+caller who does not import learns nothing it did not know: a `thread`
+that names no message, a time after the clock's and a `clientId` it
+posted with before all answer `not_configured` or `forbidden`, the same
+for each. I4 needs the thread, so it comes once the thread's own checks
+have passed; by then the caller imports, and it may read the thread.
+
+The other operations take no time: `begin`, `finish`, `interrupt`,
+`edit`, `reopen` and the rest keep `additionalProperties: false` without
+the member, so `reopen({ thread, resolvedAt })` is `invalid_argument` at
+`""`, `must NOT have additional properties: resolvedAt`, whoever calls.
+
+#### `post({ ..., postedAt? })`, amended
+
+| # | Refusal | When |
+|---|---------|------|
+| 1 | I1 `not_configured` | `postedAt` is given |
+| 2 | I2 `forbidden` | `postedAt` is given |
+| 3 | I3 `invalid_argument` `/postedAt` | `postedAt` is given |
+| 4 | (retry) | batch 1's 1. A caller who imports and retries with its `clientId` gets its message as it is now, whatever `postedAt` the retry gives, and writes nothing. A caller who does not import and gives `postedAt` met 2: it gets no message, its own included |
+| 5 to 7 | `invalid_argument` `/body`, `/quotes`, `/blocks/<i>/...` | batch 5's 2 to 4 |
+| 8 to 14 | `no_message`, `not_a_thread`, `composing`, `no_message`, `not_in_thread`, `deleted`, `composing` | batch 2's 5 to 11 |
+| 15 | I4 `invalid_argument` `/postedAt` | `postedAt` and `thread` are given |
+| 16 to 18 | `block_not_allowed`, `attachment_not_allowed`, `ref_not_found` | batch 5's 12 to 14 |
+
+A `post` that gives no `postedAt` skips 1 to 3 and 15: its order is batch
+5's.
+
+Writes, with a `postedAt` that passed: the message's `createdAt` and
+`postedAt` are the given time in place of `now`. Everything else is a
+post's: its `author` is the caller, its `for` and `via` the caller's, its
+id the conversation's next, its stand the next, and its deliveries, its
+follows and markers, its events and, under `reopenOnReply`, its thread's
+reopening are as "Deliveries", "Who follows" and "A reply reopens its
+thread" say. What those write of the call itself keeps the command's
+time: a delivery's `dueAt` and `createdAt`, a follow's `updatedAt`, a
+marker's `readAt`. So an imported message records its deliveries due
+now, and with the config's `events` emits `mentioned` and `replied`, to
+each subject it mentions and each follower of its thread, as a message
+posted now does: batch 6 has no post that stands and tells nobody. An
+importer that wants no mention heard gives no `mentions`.
+
+A refused `post` takes no id and no stand: the conversation's
+`lastMessage` and `lastStand` stay, with every other row, so the next
+message takes the id the refused one would have. That is every refusal's
+way, the core applying none of a refused command's writes.
+
+Ids and stands are given in call order, whatever the times: an importer
+posts a conversation's messages in the order they were posted, a thread's
+top-level message before its replies (I4 holds it to that much), and the
+listing, which is by id, then reads in time order. Nothing holds a
+top-level message's `postedAt` to the messages before it.
+
+#### `resolve({ thread, resolvedAt? })`, amended
+
+| # | Refusal | When |
+|---|---------|------|
+| 1 | I1 `not_configured` | `resolvedAt` is given |
+| 2 | I2 `forbidden` | `resolvedAt` is given |
+| 3 | I3 `invalid_argument` `/resolvedAt` | `resolvedAt` is given |
+| 4 to 9 | `no_message`, `not_a_thread`, `deleted`, `composing`, `not_author`, `already_resolved` | batch 1's 1 to 5 as batch 2 amends them |
+| 10 | I4 `invalid_argument` `/resolvedAt` | `resolvedAt` is given |
+
+A `resolve` that gives no `resolvedAt` skips 1 to 3 and 10. Importing
+resolves nobody else's thread: 8, `not_author`, reads the thread's author
+and `resolvePermission` as before, so an importer resolves a thread it
+posted, or holds `resolvePermission` too.
+
+Writes, with a `resolvedAt` that passed: `resolvedAt` is the given time
+in place of `now`; `resolvedBy` is the caller's subject and `resolvedFor`
+its for, as for any resolve. `reopen` is unchanged.
+
+#### What a given time moves
+
+- `lastMessageAt` is the greatest `postedAt` of a standing message, and
+  `lastReplyAt` the greatest of a thread's standing replies, whatever the
+  order of the calls: a message imported from before the latest leaves
+  both.
+- `editWindowMs` counts from `postedAt` (batch 2), so the window of a
+  message imported from longer ago than the window has passed already:
+  its author's `edit` is `edit_window_passed`, and a caller who moderates
+  edits it.
+- `already_resolved`'s `at` and the record's `resolved.at` are the given
+  time.
+- Markers, `unread` and `readUpTo` count stands, which a given time does
+  not move.
+- "A reply reopens its thread", step 2, compares the reply's `postedAt`
+  with the thread's `resolvedAt`, either of which may be a given time: a
+  reply imported from before the thread was resolved leaves it resolved,
+  and one from the time it was resolved at, or after, reopens it.
+
+### Refusals
+
+No veto code is new. `not_configured` also covers a `post` that gives
+`postedAt` and a `resolve` that gives `resolvedAt` under a config with no
+`importPermission`, with details `{ permission: "importPermission" }`.
+
+### Batch 6's tests
+
+What `tests/comments_import.rs` holds, on the core over a source in
+memory:
+
+- `reopenOnReply` absent or false: a reply leaves a resolved thread
+  resolved. True: a reply by a caller whose own `reopen` is `not_author`
+  reopens it, with `reopen`'s write; a top-level post, a reaction and an
+  edit do not; a streamed reply reopens it at its `finish`, at its
+  `interrupt` to `interrupted` and at its idle deadline's, never at
+  `begin`, `appendDraft` or an `interrupt` to `deleted`; a deleted thread
+  stays resolved.
+- `post` with `postedAt`, by a caller who imports: `createdAt` and
+  `postedAt` are the time, the delivery it makes is the command's;
+  `lastMessageAt`, `lastReplyAt` and the edit window read it. I1 to I4 in
+  order, each leaving every row and both high-water marks as they were;
+  a name near the permission's, another permission of the config and a
+  service standing in do not import; a retry by `clientId` of a caller
+  who does not import is `forbidden`, and an importer's returns its
+  message and writes nothing.
+- `resolve` with `resolvedAt`: the same four, `not_author` between I3 and
+  I4, and the time written.
+- A `post` and a `resolve` that give no time write the command's,
+  whatever the config; `reopen`, `begin` and `finish` refuse the member.
+- An imported reply from before its thread's `resolvedAt` does not reopen
+  it; one from that time, and one that gives none, do.
+- The config's two members and the two parameters are the declaration
+  file's, and another type is refused in the schema's words.
+
 ## Left for later batches
 
-Not declared and not built in batches 1 to 5:
+Not declared and not built in batches 1 to 6:
 
 - Following a whole conversation (an instance's assignee hears of each
   top-level message); a mention of a group in its members' inboxes,

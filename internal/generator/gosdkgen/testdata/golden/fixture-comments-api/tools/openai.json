@@ -147,7 +147,7 @@
     },
     {
       "name": "ticket-comments.comments.post",
-      "description": "Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.",
+      "description": "Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -157,6 +157,7 @@
           "clientId": {"description":"The caller's key for the message, so a retry returns the message it posted.","maxLength":128,"minLength":1,"type":["string","null"]},
           "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
           "mentions": {"description":"The subjects the message names for someone to hear of it: a person's, an agent's or a group's (role:\u003cname\u003e), as the client resolved them from what was typed.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+          "postedAt": {"description":"The time the message was posted at, in epoch milliseconds, which becomes its createdAt and its postedAt in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and for a reply not before its thread's top-level message's postedAt.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
           "quotes": {"description":"The id of the message of the thread the reply quotes, the top-level one or a reply; needs thread.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
           "thread": {"description":"The id of the top-level message to reply in; a top-level message when absent.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"}
         },
@@ -192,7 +193,7 @@
     },
     {
       "name": "ticket-comments.comments.reopen",
-      "description": "Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.",
+      "description": "Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -205,12 +206,13 @@
     },
     {
       "name": "ticket-comments.comments.resolve",
-      "description": "Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.",
+      "description": "Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "resolvedAt": {"description":"The time the thread was resolved at, in epoch milliseconds, in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and not before the top-level message's postedAt.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
           "thread": {"description":"The id of the thread's top-level message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
         },
         "required": ["id", "thread"]

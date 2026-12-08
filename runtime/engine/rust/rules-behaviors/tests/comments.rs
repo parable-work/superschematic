@@ -149,11 +149,13 @@ fn the_config_is_the_declaration_files_schema_and_a_member_that_waits_is_refused
             "deliveryRetentionMs",
             "editWindowMs",
             "events",
+            "importPermission",
             "maxAttempts",
             "maxBodyLength",
             "maxDrafts",
             "moderatePermission",
             "pinPermission",
+            "reopenOnReply",
             "resolvePermission",
             "retryBackoffMs"
         ]
@@ -309,7 +311,9 @@ fn the_parameters_are_the_declaration_files_schemas() {
     for (name, members, required) in [
         (
             "post",
-            vec!["blocks", "body", "clientId", "mentions", "quotes", "thread"],
+            vec![
+                "blocks", "body", "clientId", "mentions", "postedAt", "quotes", "thread",
+            ],
             vec!["body"],
         ),
         (
@@ -327,7 +331,7 @@ fn the_parameters_are_the_declaration_files_schemas() {
         ),
         ("pin", vec!["message"], vec!["message"]),
         ("unpin", vec!["message"], vec!["message"]),
-        ("resolve", vec!["thread"], vec!["thread"]),
+        ("resolve", vec!["resolvedAt", "thread"], vec!["thread"]),
         ("reopen", vec!["thread"], vec!["thread"]),
         (
             "listMessages",

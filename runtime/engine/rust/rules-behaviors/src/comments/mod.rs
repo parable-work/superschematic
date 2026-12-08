@@ -1,6 +1,6 @@
 //! Comments, a conversation on each row (D16, rebuilt by D77), ported from
 //! the engine's `comments/` with its rules and words
-//! (`../comments-contract.md`, batch 1 as batches 2 to 5 amend
+//! (`../comments-contract.md`, batch 1 as batches 2 to 6 amend
 //! it): messages, each top-level or a reply in the thread of a top-level
 //! one, one level deep, which their authors edit and delete, others react
 //! to and pin, and whose threads are resolved and reopened; a moderator
@@ -51,6 +51,16 @@
 //! caller's `acting_for`) and the channel kind the call came over (`via`,
 //! the caller's `channel`, D157 and #606): a reply by text that a host runs
 //! as its sender, or an agent's message for a party who wrote in.
+//!
+//! A reply that comes to stand in a resolved thread leaves it resolved,
+//! unless the config sets `reopenOnReply` (#1048): then it reopens the
+//! thread in the same command, whoever replies, as `reopen` does. A `post`
+//! may give the time its message was posted at (`postedAt`) and a `resolve`
+//! the time its thread was resolved at (`resolvedAt`), as an import of a
+//! conversation from another system does (#1044): only for a caller who
+//! holds the config's `importPermission`, and a config that names none lets
+//! nobody. A call that gives a time without it is refused and writes
+//! nothing (`../comments-contract.md`, "Batch 6").
 //!
 //! A message may carry `attachment` blocks too (D154): a file the
 //! deployment keeps, named by a URI whose scheme, media type and size the
@@ -226,6 +236,12 @@ pub struct CommentsConfig {
     pub pin_permission: Option<String>,
     /// Resolve and reopen another's thread; only its author when `None`.
     pub resolve_permission: Option<String>,
+    /// Give a post's `postedAt` and a resolve's `resolvedAt`, as an import
+    /// does (#1044); nobody when `None`.
+    pub import_permission: Option<String>,
+    /// Whether a reply that comes to stand in a resolved thread reopens it
+    /// (#1048).
+    pub reopen_on_reply: bool,
     /// How long a composing message's author may append nothing before its
     /// idle deadline interrupts it.
     pub compose_timeout_ms: i64,
@@ -247,6 +263,8 @@ impl Default for CommentsConfig {
             moderate_permission: None,
             pin_permission: None,
             resolve_permission: None,
+            import_permission: None,
+            reopen_on_reply: false,
             compose_timeout_ms: DEFAULT_COMPOSE_TIMEOUT_MS,
             max_drafts: DEFAULT_MAX_DRAFTS,
             attachments: AttachmentsConfig::default(),
@@ -303,6 +321,8 @@ impl CommentsConfig {
             moderate_permission: text("moderatePermission"),
             pin_permission: text("pinPermission"),
             resolve_permission: text("resolvePermission"),
+            import_permission: text("importPermission"),
+            reopen_on_reply: raw.get("reopenOnReply").and_then(Value::as_bool) == Some(true),
             compose_timeout_ms: raw
                 .get("composeTimeoutMs")
                 .and_then(checks::whole)

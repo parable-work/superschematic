@@ -21,7 +21,7 @@ const ACTION_STATES: [&str; 3] = ["running", "succeeded", "failed"];
 /// The URI schemes an attachment never takes.
 const REFUSED_SCHEMES: [&str; 6] = ["javascript", "vbscript", "data", "file", "blob", "about"];
 
-const CONFIG_KEYS: [&str; 15] = [
+const CONFIG_KEYS: [&str; 17] = [
     "anchorPermission",
     "attachments",
     "blocks",
@@ -30,11 +30,13 @@ const CONFIG_KEYS: [&str; 15] = [
     "deliveryRetentionMs",
     "editWindowMs",
     "events",
+    "importPermission",
     "maxAttempts",
     "maxBodyLength",
     "maxDrafts",
     "moderatePermission",
     "pinPermission",
+    "reopenOnReply",
     "resolvePermission",
     "retryBackoffMs",
 ];
@@ -66,6 +68,7 @@ pub(super) fn config_issues(raw: &Value) -> Issues {
     for key in [
         "anchorPermission",
         "deliverPermission",
+        "importPermission",
         "moderatePermission",
         "pinPermission",
         "resolvePermission",
@@ -119,8 +122,10 @@ pub(super) fn config_issues(raw: &Value) -> Issues {
     if let Some(attachments) = config.get("attachments") {
         attachments_issues(attachments, &mut issues);
     }
-    if let Some(events) = config.get("events") {
-        schema::boolean_issues(&schema::member("", "events"), events, &mut issues);
+    for key in ["events", "reopenOnReply"] {
+        if let Some(value) = config.get(key) {
+            schema::boolean_issues(&schema::member("", key), value, &mut issues);
+        }
     }
     issues
 }
@@ -226,13 +231,16 @@ pub(super) fn params_issues(operation: &str, params: &Value) -> Issues {
     };
     let (keys, required): (&[&str], &[&str]) = match operation {
         "post" => (
-            &["blocks", "body", "clientId", "mentions", "quotes", "thread"],
+            &[
+                "blocks", "body", "clientId", "mentions", "postedAt", "quotes", "thread",
+            ],
             &["body"],
         ),
         "edit" => (&["blocks", "body", "mentions", "message"], &["message"]),
         "deleteMessage" | "purge" | "pin" | "unpin" | "getMessage" => (&["message"], &["message"]),
         "react" | "unreact" => (&["emoji", "message"], &["message", "emoji"]),
-        "resolve" | "reopen" => (&["thread"], &["thread"]),
+        "resolve" => (&["resolvedAt", "thread"], &["thread"]),
+        "reopen" => (&["thread"], &["thread"]),
         "listMessages" => (&["after", "around", "before", "limit", "thread"], &[]),
         "listEdits" => (&["cursor", "limit", "message"], &["message"]),
         "listReactions" => (
@@ -263,6 +271,12 @@ pub(super) fn params_issues(operation: &str, params: &Value) -> Issues {
     ] {
         if let Some(value) = given.get(member) {
             schema::integer_issues(&format!("/{member}"), value, Some(1), None, &mut issues);
+        }
+    }
+    // The time a post or a resolve gives (#1044), in epoch milliseconds.
+    for member in ["postedAt", "resolvedAt"] {
+        if let Some(value) = given.get(member) {
+            schema::integer_issues(&format!("/{member}"), value, Some(0), None, &mut issues);
         }
     }
     if given.get("on").is_some_and(|on| !on.is_boolean()) {
@@ -827,6 +841,72 @@ mod tests {
         assert_eq!(
             found(params_issues("post", &json!({"body": "x", "thread": 0}))),
             ["/thread: must be >= 1"]
+        );
+    }
+
+    #[test]
+    fn a_time_is_a_posts_and_a_resolves_alone_and_a_whole_number_from_zero() {
+        assert!(params_issues("post", &json!({"body": "x", "postedAt": 0})).is_empty());
+        assert!(params_issues("resolve", &json!({"thread": 1, "resolvedAt": 7})).is_empty());
+        assert_eq!(
+            found(params_issues(
+                "post",
+                &json!({"body": "x", "postedAt": "2026-01-01", "resolvedAt": 7})
+            )),
+            [
+                ": must NOT have additional properties: resolvedAt",
+                "/postedAt: must be integer",
+            ]
+        );
+        assert_eq!(
+            found(params_issues(
+                "resolve",
+                &json!({"thread": 1, "resolvedAt": -1, "postedAt": 7})
+            )),
+            [
+                ": must NOT have additional properties: postedAt",
+                "/resolvedAt: must be >= 0",
+            ]
+        );
+        assert_eq!(
+            found(params_issues(
+                "post",
+                &json!({"body": "x", "postedAt": 1.5})
+            )),
+            ["/postedAt: must be integer"]
+        );
+        for (operation, params) in [
+            ("reopen", json!({"thread": 1, "resolvedAt": 7})),
+            ("begin", json!({"postedAt": 7})),
+            ("finish", json!({"message": 1, "postedAt": 7})),
+            ("edit", json!({"message": 1, "body": "x", "postedAt": 7})),
+        ] {
+            let listed = found(params_issues(operation, &params));
+            assert_eq!(listed.len(), 1, "{operation}: {listed:?}");
+            assert!(
+                listed[0].starts_with(": must NOT have additional properties: "),
+                "{operation}: {listed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_configs_import_permission_and_reopen_on_reply_meet_its_schema() {
+        assert!(
+            config_issues(&json!({"importPermission": "import", "reopenOnReply": true})).is_empty()
+        );
+        assert_eq!(
+            found(config_issues(
+                &json!({"importPermission": "", "reopenOnReply": "yes"})
+            )),
+            [
+                "/importPermission: must NOT have fewer than 1 characters",
+                "/reopenOnReply: must be boolean",
+            ]
+        );
+        assert_eq!(
+            found(config_issues(&json!({"importPermission": true}))),
+            ["/importPermission: must be string"]
         );
     }
 }

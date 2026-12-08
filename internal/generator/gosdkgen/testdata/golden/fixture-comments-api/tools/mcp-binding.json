@@ -483,6 +483,12 @@
           "target": "input.mentions"
         },
         {
+          "toolParameter": "postedAt",
+          "required": false,
+          "kind": "input",
+          "target": "input.postedAt"
+        },
+        {
           "toolParameter": "quotes",
           "required": false,
           "kind": "input",
@@ -506,7 +512,7 @@
           "position": 1,
           "kind": "input",
           "target": "input",
-          "sources": ["blocks", "body", "clientId", "mentions", "quotes", "thread"]
+          "sources": ["blocks", "body", "clientId", "mentions", "postedAt", "quotes", "thread"]
         }
       ]
     },
@@ -635,6 +641,12 @@
           "target": "path.id"
         },
         {
+          "toolParameter": "resolvedAt",
+          "required": false,
+          "kind": "input",
+          "target": "input.resolvedAt"
+        },
+        {
           "toolParameter": "thread",
           "required": true,
           "kind": "input",
@@ -652,7 +664,7 @@
           "position": 1,
           "kind": "input",
           "target": "input",
-          "sources": ["thread"]
+          "sources": ["resolvedAt", "thread"]
         }
       ]
     },

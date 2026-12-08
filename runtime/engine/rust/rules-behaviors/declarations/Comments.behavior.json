@@ -92,6 +92,11 @@
         "description": "On a table, whether a message that comes to stand, and an edit that adds a mention, emits mentioned and replied about the row, which the API's behavior worker hands to the project's handler and the notifier raises into its inbox (#713); none when absent. An engine type refuses it.",
         "type": "boolean"
       },
+      "importPermission": {
+        "description": "The permission that lets a caller give a message the time it was posted at (post's postedAt) and a thread the time it was resolved at (resolve's resolvedAt), as an import of a conversation from another system does. Absent, nobody may: a post or a resolve that gives a time is refused.",
+        "minLength": 1,
+        "type": "string"
+      },
       "maxAttempts": {
         "description": "How many times a delivery is claimed before a failure, or a claim that lapses, drops it; 5 when absent.",
         "maximum": 20,
@@ -119,6 +124,10 @@
         "description": "The permission a caller needs to pin and unpin. Absent, any caller the policy lets write may.",
         "minLength": 1,
         "type": "string"
+      },
+      "reopenOnReply": {
+        "description": "Whether a reply that comes to stand in a resolved thread reopens it, whoever replies: a post, a finish, or an interrupt that keeps what was written. A thread whose top-level message is deleted stays resolved. Absent or false, a reply leaves the thread resolved.",
+        "type": "boolean"
       },
       "resolvePermission": {
         "description": "The permission that lets a caller resolve and reopen another's thread. Absent, only a thread's author does.",
@@ -560,7 +569,7 @@
   "operations": [
     {
       "name": "post",
-      "description": "Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.",
+      "description": "Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
@@ -765,6 +774,11 @@
             "maxItems": 50,
             "type": "array",
             "uniqueItems": true
+          },
+          "postedAt": {
+            "description": "The time the message was posted at, in epoch milliseconds, which becomes its createdAt and its postedAt in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and for a reply not before its thread's top-level message's postedAt.",
+            "minimum": 0,
+            "type": "integer"
           },
           "quotes": {
             "description": "The id of the message of the thread the reply quotes, the top-level one or a reply; needs thread.",
@@ -1196,7 +1210,7 @@
     },
     {
       "name": "finish",
-      "description": "Posts the caller's composing message: its body is body, or the draft when body is absent, checked as a post's body is, and its blocks and mentions are as a post gives them. Its author only. The message keeps its id, its place and the createdAt its begin gave it, and is counted from now.",
+      "description": "Posts the caller's composing message: its body is body, or the draft when body is absent, checked as a post's body is, and its blocks and mentions are as a post gives them. Its author only. The message keeps its id, its place and the createdAt its begin gave it, and is counted from now. With the config's reopenOnReply, a reply reopens its resolved thread.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1577,7 +1591,7 @@
     },
     {
       "name": "interrupt",
-      "description": "Stops a composing message: it becomes interrupted, its draft its body, or deleted when its draft holds no text. Its author may at any time, and so may a caller holding moderatePermission; any caller the policy lets write may once the author has appended nothing for the config's composeTimeoutMs, which is how the engine's runner interrupts a message whose author has stopped, on its schedule. An interrupted message is counted from now.",
+      "description": "Stops a composing message: it becomes interrupted, its draft its body, or deleted when its draft holds no text. Its author may at any time, and so may a caller holding moderatePermission; any caller the policy lets write may once the author has appended nothing for the config's composeTimeoutMs, which is how the engine's runner interrupts a message whose author has stopped, on its schedule. An interrupted message is counted from now, and with the config's reopenOnReply an interrupted reply reopens its resolved thread.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3126,10 +3140,15 @@
     },
     {
       "name": "resolve",
-      "description": "Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.",
+      "description": "Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
+          "resolvedAt": {
+            "description": "The time the thread was resolved at, in epoch milliseconds, in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and not before the top-level message's postedAt.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "thread": {
             "description": "The id of the thread's top-level message.",
             "minimum": 1,
@@ -3311,7 +3330,7 @@
     },
     {
       "name": "reopen",
-      "description": "Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.",
+      "description": "Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
@@ -5454,7 +5473,7 @@
     },
     {
       "code": "not_configured",
-      "description": "purge on a type whose config names no moderatePermission; or claimDeliveries or settleDeliveries in a namespace none of whose schemas the caller may read names a deliverPermission. details: permission, \"moderatePermission\" or \"deliverPermission\"."
+      "description": "purge on a type whose config names no moderatePermission; a post that gives postedAt, or a resolve that gives resolvedAt, on a type whose config names no importPermission; or claimDeliveries or settleDeliveries in a namespace none of whose schemas the caller may read names a deliverPermission. details: permission, \"moderatePermission\", \"importPermission\" or \"deliverPermission\"."
     },
     {
       "code": "unknown_delivery",

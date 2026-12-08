@@ -617,7 +617,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsPostInput,
           // each optional member that is null left out (D104).
-          behaviorParams(request.input, ['blocks', 'clientId', 'mentions', 'quotes', 'thread']) as never,
+          behaviorParams(request.input, ['blocks', 'clientId', 'mentions', 'postedAt', 'quotes', 'thread']) as never,
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
@@ -708,8 +708,9 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       behaviorOperation(() =>
         options.orm.ticket.comments.resolve(
           request.path['id'] as IdentityUUID,
-          // The repository's parameters: the wire values of TicketCommentsResolveInput.
-          request.input as never,
+          // The repository's parameters: the wire values of TicketCommentsResolveInput,
+          // each optional member that is null left out (D104).
+          behaviorParams(request.input, ['resolvedAt']) as never,
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,

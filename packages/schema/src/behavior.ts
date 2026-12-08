@@ -129,6 +129,10 @@ export interface CommentsConfig {
   readonly pinPermission?: string;
   /** The permission that lets a caller resolve and reopen another's thread. Absent, only a thread's author does. */
   readonly resolvePermission?: string;
+  /** Whether a reply that comes to stand in a resolved thread reopens it, whoever replies. Absent or false, a reply leaves the thread resolved. */
+  readonly reopenOnReply?: boolean;
+  /** The permission that lets a caller give a message the time it was posted at (post's postedAt) and a thread the time it was resolved at (resolve's resolvedAt), as an import of a conversation from another system does. Absent, nobody may. */
+  readonly importPermission?: string;
   /** The permission that lets a caller move the anchor of a code block on another's message with moveAnchor. Absent, only the message's author and a caller holding moderatePermission may. */
   readonly anchorPermission?: string;
   /** The permission a notifier or an agent dispatcher needs to claim and settle the deliveries of this type's messages. Absent, nobody claims them, and they serve only the inbox. */

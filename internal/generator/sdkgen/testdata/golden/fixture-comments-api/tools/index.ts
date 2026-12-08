@@ -96,6 +96,7 @@ export interface TicketCommentsCommentsPostParams {
   clientId?: string;
   id: string;
   mentions?: string[];
+  postedAt?: TicketCommentsPostInput['postedAt'];
   quotes?: TicketCommentsPostInput['quotes'];
   thread?: TicketCommentsPostInput['thread'];
 }
@@ -118,6 +119,7 @@ export interface TicketCommentsCommentsReopenParams {
 
 export interface TicketCommentsCommentsResolveParams {
   id: string;
+  resolvedAt?: TicketCommentsResolveInput['resolvedAt'];
   thread: TicketCommentsResolveInput['thread'];
 }
 
@@ -760,7 +762,7 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       hidden: false,
       name: `Ticket comments: post`,
       handle: 'ticket_comments_post',
-      description: `Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.`,
+      description: `Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.`,
       invocationPolicy: 'auto',
       _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
     },
@@ -771,13 +773,13 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.`,
+    description: `Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.`,
     namespace: 'ticket-comments',
     methodName: 'comments.post',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:07f6351d80f3f06b1726ecd2d59f2769e3992d5dea0978a854b1316f5774c010',
+    inputSchemaDigest: 'sha256:410671352000347ca2aac6a3e75244148549c46255e8ee1cd50852c5e2fce4f9',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -787,6 +789,7 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
         clientId: {"description":"The caller's key for the message, so a retry returns the message it posted.","maxLength":128,"minLength":1,"type":["string","null"]},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
         mentions: {"description":"The subjects the message names for someone to hear of it: a person's, an agent's or a group's (role:\u003cname\u003e), as the client resolved them from what was typed.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+        postedAt: {"description":"The time the message was posted at, in epoch milliseconds, which becomes its createdAt and its postedAt in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and for a reply not before its thread's top-level message's postedAt.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         quotes: {"description":"The id of the message of the thread the reply quotes, the top-level one or a reply; needs thread.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         thread: {"description":"The id of the top-level message to reply in; a top-level message when absent.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
       },
@@ -886,7 +889,7 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       hidden: false,
       name: `Ticket comments: reopen`,
       handle: 'ticket_comments_reopen',
-      description: `Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.`,
+      description: `Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.`,
       invocationPolicy: 'auto',
       _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
     },
@@ -897,7 +900,7 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.`,
+    description: `Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.`,
     namespace: 'ticket-comments',
     methodName: 'comments.reopen',
     requiresAuth: true,
@@ -926,7 +929,7 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       hidden: false,
       name: `Ticket comments: resolve`,
       handle: 'ticket_comments_resolve',
-      description: `Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.`,
+      description: `Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.`,
       invocationPolicy: 'auto',
       _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
     },
@@ -937,18 +940,19 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.`,
+    description: `Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.`,
     namespace: 'ticket-comments',
     methodName: 'comments.resolve',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:92dd86f72bff1812f43a8838f4301537478162bd88e9d853adc81c6d7b4ca11b',
+    inputSchemaDigest: 'sha256:70c26113bb7e7da1744e05fd953aad4030b425fc81f278bbe7731d206688f07a',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        resolvedAt: {"description":"The time the thread was resolved at, in epoch milliseconds, in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and not before the top-level message's postedAt.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         thread: {"description":"The id of the thread's top-level message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id', 'thread']
@@ -1236,7 +1240,7 @@ export const openAIFunctions: OpenAIFunction[] = [
   },
   {
     name: 'ticket-comments.comments.post',
-    description: `Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.`,
+    description: `Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.`,
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1246,6 +1250,7 @@ export const openAIFunctions: OpenAIFunction[] = [
         clientId: {"description":"The caller's key for the message, so a retry returns the message it posted.","maxLength":128,"minLength":1,"type":["string","null"]},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
         mentions: {"description":"The subjects the message names for someone to hear of it: a person's, an agent's or a group's (role:\u003cname\u003e), as the client resolved them from what was typed.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+        postedAt: {"description":"The time the message was posted at, in epoch milliseconds, which becomes its createdAt and its postedAt in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and for a reply not before its thread's top-level message's postedAt.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         quotes: {"description":"The id of the message of the thread the reply quotes, the top-level one or a reply; needs thread.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         thread: {"description":"The id of the top-level message to reply in; a top-level message when absent.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
       },
@@ -1281,7 +1286,7 @@ export const openAIFunctions: OpenAIFunction[] = [
   },
   {
     name: 'ticket-comments.comments.reopen',
-    description: `Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.`,
+    description: `Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.`,
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1294,12 +1299,13 @@ export const openAIFunctions: OpenAIFunction[] = [
   },
   {
     name: 'ticket-comments.comments.resolve',
-    description: `Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.`,
+    description: `Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        resolvedAt: {"description":"The time the thread was resolved at, in epoch milliseconds, in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and not before the top-level message's postedAt.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         thread: {"description":"The id of the thread's top-level message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id', 'thread']
@@ -1498,7 +1504,7 @@ export const anthropicTools: AnthropicTool[] = [
   },
   {
     name: 'ticket-comments.comments.post',
-    description: `Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.`,
+    description: `Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
@@ -1508,6 +1514,7 @@ export const anthropicTools: AnthropicTool[] = [
         clientId: {"description":"The caller's key for the message, so a retry returns the message it posted.","maxLength":128,"minLength":1,"type":["string","null"]},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
         mentions: {"description":"The subjects the message names for someone to hear of it: a person's, an agent's or a group's (role:\u003cname\u003e), as the client resolved them from what was typed.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+        postedAt: {"description":"The time the message was posted at, in epoch milliseconds, which becomes its createdAt and its postedAt in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and for a reply not before its thread's top-level message's postedAt.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         quotes: {"description":"The id of the message of the thread the reply quotes, the top-level one or a reply; needs thread.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         thread: {"description":"The id of the top-level message to reply in; a top-level message when absent.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
       },
@@ -1543,7 +1550,7 @@ export const anthropicTools: AnthropicTool[] = [
   },
   {
     name: 'ticket-comments.comments.reopen',
-    description: `Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.`,
+    description: `Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
@@ -1556,12 +1563,13 @@ export const anthropicTools: AnthropicTool[] = [
   },
   {
     name: 'ticket-comments.comments.resolve',
-    description: `Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.`,
+    description: `Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        resolvedAt: {"description":"The time the thread was resolved at, in epoch milliseconds, in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and not before the top-level message's postedAt.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         thread: {"description":"The id of the thread's top-level message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id', 'thread']
@@ -1676,7 +1684,7 @@ export async function invokeTool<T extends ToolName>(
     case TICKET_COMMENTS_COMMENTS_PIN:
       return sdk.ticketComments.comments.pin((params as TicketCommentsCommentsPinParams).id, { message: (params as TicketCommentsCommentsPinParams).message });
     case TICKET_COMMENTS_COMMENTS_POST:
-      return sdk.ticketComments.comments.post((params as TicketCommentsCommentsPostParams).id, { blocks: (params as TicketCommentsCommentsPostParams).blocks, body: (params as TicketCommentsCommentsPostParams).body, clientId: (params as TicketCommentsCommentsPostParams).clientId, mentions: (params as TicketCommentsCommentsPostParams).mentions, quotes: (params as TicketCommentsCommentsPostParams).quotes, thread: (params as TicketCommentsCommentsPostParams).thread });
+      return sdk.ticketComments.comments.post((params as TicketCommentsCommentsPostParams).id, { blocks: (params as TicketCommentsCommentsPostParams).blocks, body: (params as TicketCommentsCommentsPostParams).body, clientId: (params as TicketCommentsCommentsPostParams).clientId, mentions: (params as TicketCommentsCommentsPostParams).mentions, postedAt: (params as TicketCommentsCommentsPostParams).postedAt, quotes: (params as TicketCommentsCommentsPostParams).quotes, thread: (params as TicketCommentsCommentsPostParams).thread });
     case TICKET_COMMENTS_COMMENTS_PURGE:
       return sdk.ticketComments.comments.purge((params as TicketCommentsCommentsPurgeParams).id, { message: (params as TicketCommentsCommentsPurgeParams).message });
     case TICKET_COMMENTS_COMMENTS_REACT:
@@ -1684,7 +1692,7 @@ export async function invokeTool<T extends ToolName>(
     case TICKET_COMMENTS_COMMENTS_REOPEN:
       return sdk.ticketComments.comments.reopen((params as TicketCommentsCommentsReopenParams).id, { thread: (params as TicketCommentsCommentsReopenParams).thread });
     case TICKET_COMMENTS_COMMENTS_RESOLVE:
-      return sdk.ticketComments.comments.resolve((params as TicketCommentsCommentsResolveParams).id, { thread: (params as TicketCommentsCommentsResolveParams).thread });
+      return sdk.ticketComments.comments.resolve((params as TicketCommentsCommentsResolveParams).id, { resolvedAt: (params as TicketCommentsCommentsResolveParams).resolvedAt, thread: (params as TicketCommentsCommentsResolveParams).thread });
     case TICKET_COMMENTS_COMMENTS_UNPIN:
       return sdk.ticketComments.comments.unpin((params as TicketCommentsCommentsUnpinParams).id, { message: (params as TicketCommentsCommentsUnpinParams).message });
     case TICKET_COMMENTS_COMMENTS_UNREACT:

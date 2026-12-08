@@ -203,6 +203,17 @@ func TestCommentsConfigsAreHeldToTheCore(t *testing.T) {
 	if err := load(t, map[string]any{"events": true}); err != nil {
 		t.Errorf("a config of events: %v", err)
 	}
+	// A reply that reopens its resolved thread (#1048), and the permission
+	// that lets a post and a resolve give their times (#1044).
+	if err := load(t, map[string]any{"reopenOnReply": true, "importPermission": "tickets.import"}); err != nil {
+		t.Errorf("a config of reopenOnReply and importPermission: %v", err)
+	}
+	for member, value := range map[string]any{"reopenOnReply": "always", "importPermission": ""} {
+		err := load(t, map[string]any{member: value})
+		if err == nil || !strings.Contains(err.Error(), "behavior Comments config: ") || !strings.Contains(err.Error(), "at '/"+member+"'") {
+			t.Errorf("LoadService with %s %v = %v, want the configSchema's refusal of the member", member, value, err)
+		}
+	}
 	// An attachment block, and the config's attachments, a table takes
 	// since D154.
 	if err := load(t, map[string]any{"blocks": []any{"ref", "attachment"}, "attachments": map[string]any{"maxBytes": 1000, "schemes": []any{"attachment"}}}); err != nil {

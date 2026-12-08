@@ -25,7 +25,7 @@ use super::messages::{
     COMPOSING, DELETED, INTERRUPTED, POSTED,
 };
 use super::params::has_text;
-use super::writes::{after, check_reply, listed, retried};
+use super::writes::{after, check_reply, listed, reopen_on_reply, retried};
 use super::{CommentsConfig, DRAFTS, MESSAGES};
 
 pub(super) const BEGIN: &str = "begin";
@@ -221,8 +221,9 @@ pub(super) fn append_draft(cx: C<'_, '_>, params: &Value) -> Hook<Value> {
 
 /// Moves a composing message out of composing: to `state` with `body`, its
 /// draft's chunks and its idle deadline gone. A message that comes to stand
-/// takes `postedAt = now` and the conversation's next stand, and makes its
-/// deliveries and follows.
+/// takes `postedAt = now` and the conversation's next stand, makes its
+/// deliveries and follows, and, a reply under the config's `reopenOnReply`,
+/// reopens its resolved thread (batch 6).
 fn stand(
     cx: C<'_, '_>,
     message: &Message,
@@ -268,6 +269,7 @@ fn stand(
             ..message.clone()
         };
         follows::came_to_stand(cx, &stood, stand)?;
+        reopen_on_reply(cx, &stood)?;
     }
     Ok(())
 }

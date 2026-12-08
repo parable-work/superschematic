@@ -783,7 +783,7 @@ export interface CommentsAttachmentsOn {
   readonly schemes?: readonly string[];
 }
 
-/** Comments' config on a table (D77, D103's step 4): the longest body, how long an author may edit, the block kinds a message may hold, what an attachment block may describe, the permissions that moderate, pin and resolve, and whether it emits events for the notifier (#713). Every member is optional. Streamed replies, claiming deliveries and code anchors wait for the core, so their members are not a table's. */
+/** Comments' config on a table (D77, D103's step 4): the longest body, how long an author may edit, the block kinds a message may hold, what an attachment block may describe, the permissions that moderate, pin, resolve and import, whether a reply reopens its resolved thread, and whether it emits events for the notifier (#713). Every member is optional. Streamed replies, claiming deliveries and code anchors wait for the core, so their members are not a table's. */
 export interface CommentsOn {
   /** The longest body a post or an edit gives, in code points: 1 to 40000, 40000 when absent. */
   readonly maxBodyLength?: number;
@@ -799,6 +799,10 @@ export interface CommentsOn {
   readonly pinPermission?: string;
   /** The permission that lets a caller resolve and reopen another's thread. Absent, only a thread's author does. */
   readonly resolvePermission?: string;
+  /** Whether a reply that comes to stand in a resolved thread reopens it, whoever replies (#1048). Absent or false, a reply leaves the thread resolved. */
+  readonly reopenOnReply?: boolean;
+  /** The permission that lets a caller give a message the time it was posted at (post's postedAt) and a thread the time it was resolved at (resolve's resolvedAt), as an import of a conversation from another system does (#1044). Absent, nobody may. */
+  readonly importPermission?: string;
   /** Whether a message that comes to stand, and an edit that adds a mention, emits mentioned and replied about the row (#713), which the API's @behaviorWorker hands to its Workers and the notifier raises into its inbox; none when absent. */
   readonly events?: boolean;
 }

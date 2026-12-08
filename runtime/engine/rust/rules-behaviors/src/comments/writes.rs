@@ -3,18 +3,19 @@
 //! resolve and reopen (`comments-contract.md`, "Operations", as batches 2
 //! to 5 amend them: a composing message refused, an interrupted one edited
 //! as a posted one, the drafts, deliveries and follows a delete and a purge
-//! drop). Each checks in the order the contract's table lists and stops at
-//! the first refusal, writes only Comments' sub-tables and its
-//! conversation's shared row, and returns the record after, as the
+//! drop, and batch 6: the time a post and a resolve may give, and the reply
+//! that reopens its thread). Each checks in the order the contract's table
+//! lists and stops at the first refusal, writes only Comments' sub-tables
+//! and its conversation's shared row, and returns the record after, as the
 //! engine's event carried it.
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Cx, Hook};
 
 use super::checks::{
-    check_block_shapes, check_blocks, check_body, composing, deleted, for_of, forbidden, holds,
-    invalid, moderates, not_a_thread, not_author, object, present, veto, via_of, whole, MAX_EDITS,
-    MAX_EMOJI,
+    check_block_shapes, check_blocks, check_body, check_given_time, check_time_in_thread,
+    composing, deleted, for_of, forbidden, holds, invalid, moderates, not_a_thread, not_author,
+    object, present, veto, via_of, whole, MAX_EDITS, MAX_EMOJI,
 };
 use super::drafts::{clear_idle, remove_drafts};
 use super::follows;
@@ -107,6 +108,44 @@ pub(super) fn check_reply(
     Ok(())
 }
 
+/// The members a top-level message's row holds of its thread's resolve, as
+/// `reopen` leaves them: none.
+fn unresolved() -> Map<String, Value> {
+    let mut values = Map::new();
+    values.insert("resolvedBy".into(), Value::Null);
+    values.insert("resolvedFor".into(), Value::Null);
+    values.insert("resolvedAt".into(), Value::Null);
+    values
+}
+
+/// What a reply that has come to stand does to its resolved thread when the
+/// config sets `reopenOnReply` (#1048, batch 6): it reopens it as `reopen`
+/// does, whoever its author is, in the same command. A thread whose
+/// top-level message is deleted stays as it is, as `reopen` refuses it; so
+/// does one resolved after the reply's `postedAt`, which an imported reply
+/// may be: the reply was there when the thread was resolved.
+pub(super) fn reopen_on_reply(cx: C<'_, '_>, reply: &Message) -> Hook<()> {
+    if !cx.config().reopen_on_reply {
+        return Ok(());
+    }
+    let Some(thread) = reply.thread else {
+        return Ok(());
+    };
+    let messages = messages_of(cx)?;
+    let Some(top) = messages.iter().find(|message| message.id == thread) else {
+        return Ok(());
+    };
+    if top.deleted() || !top.resolved() {
+        return Ok(());
+    }
+    if let (Some(posted_at), Some(resolved_at)) = (reply.posted_at, top.resolved_at) {
+        if posted_at < resolved_at {
+            return Ok(());
+        }
+    }
+    cx.update_row(MESSAGES, &message_key(thread), unresolved())
+}
+
 pub(super) fn post(cx: C<'_, '_>, params: &Value) -> Hook<Value> {
     let subject = cx.caller().subject.clone();
     let body = params
@@ -118,9 +157,16 @@ pub(super) fn post(cx: C<'_, '_>, params: &Value) -> Hook<Value> {
     let thread = params.get("thread").and_then(whole);
     let quotes = params.get("quotes").and_then(whole);
     let client_id = params.get("clientId").and_then(Value::as_str);
+    let posted_at = params.get("postedAt").and_then(whole);
+    // The import's rule, before the retry and before the conversation is
+    // read: a post that gives its time without the permission learns and
+    // writes nothing, a retry's message included.
+    if let Some(at) = posted_at {
+        check_given_time(cx, POST, "/postedAt", at)?;
+    }
     let messages = messages_of(cx)?;
-    // 1: a retry of a post (or a begin) returns its message as it is now,
-    // and writes nothing.
+    // A retry of a post (or a begin) returns its message as it is now, and
+    // writes nothing.
     if let Some(record) = retried(cx, client_id)? {
         return Ok(record);
     }
@@ -130,13 +176,20 @@ pub(super) fn post(cx: C<'_, '_>, params: &Value) -> Hook<Value> {
     }
     check_block_shapes(cx, POST, blocks)?;
     check_reply(cx, &messages, thread, quotes)?;
+    // A reply's given time against its thread, which check_reply found.
+    if let (Some(at), Some(thread)) = (posted_at, thread) {
+        let top = present(cx, &messages, thread)?;
+        check_time_in_thread(cx, POST, "/postedAt", at, &top)?;
+    }
     check_blocks(cx, blocks, None)?;
 
     let mut conversation = Conversation::of(cx)?;
     conversation.last_message += 1;
     conversation.last_stand += 1;
     let id = conversation.last_message;
-    let now = cx.now();
+    // The time the post gives, which the import's rule let through, or the
+    // command's.
+    let at = posted_at.unwrap_or_else(|| cx.now());
     let mut values = Map::new();
     if let Some(thread) = thread {
         values.insert("thread".into(), Value::from(thread));
@@ -155,8 +208,8 @@ pub(super) fn post(cx: C<'_, '_>, params: &Value) -> Hook<Value> {
     values.insert("body".into(), Value::from(body));
     values.insert("blocks".into(), listed(blocks));
     values.insert("mentions".into(), listed(mentions));
-    values.insert("createdAt".into(), Value::from(now));
-    values.insert("postedAt".into(), Value::from(now));
+    values.insert("createdAt".into(), Value::from(at));
+    values.insert("postedAt".into(), Value::from(at));
     values.insert("stand".into(), Value::from(conversation.last_stand));
     values.insert("edits".into(), Value::from(0));
     values.insert("pinned".into(), Value::from(false));
@@ -171,6 +224,7 @@ pub(super) fn post(cx: C<'_, '_>, params: &Value) -> Hook<Value> {
         .find(|message| message.id == id)
         .ok_or_else(|| cx.defect("a post's message is not in the run"))?;
     follows::came_to_stand(cx, &posted, stand)?;
+    reopen_on_reply(cx, &posted)?;
     after(cx, id)
 }
 
@@ -501,9 +555,17 @@ pub(super) fn pin(cx: C<'_, '_>, params: &Value, pinned: bool) -> Hook<Value> {
 
 /// resolve and reopen: the thread present, top-level and not deleted, the
 /// caller its author or one who resolves, and the thread not resolved
-/// (resolve) or resolved (reopen).
+/// (resolve) or resolved (reopen). A resolve that gives its time is held to
+/// the import's rule first, and its time to the thread's last.
 pub(super) fn resolve(cx: C<'_, '_>, params: &Value, resolved: bool) -> Hook<Value> {
     let id = params.get("thread").and_then(whole).unwrap_or_default();
+    let resolved_at = params
+        .get("resolvedAt")
+        .and_then(whole)
+        .filter(|_| resolved);
+    if let Some(at) = resolved_at {
+        check_given_time(cx, RESOLVE, "/resolvedAt", at)?;
+    }
     let messages = messages_of(cx)?;
     let top = present(cx, &messages, id)?;
     if !top.top_level() {
@@ -537,8 +599,11 @@ pub(super) fn resolve(cx: C<'_, '_>, params: &Value, resolved: bool) -> Hook<Val
         }
         _ => {}
     }
-    let mut values = Map::new();
-    if resolved {
+    if let Some(at) = resolved_at {
+        check_time_in_thread(cx, RESOLVE, "/resolvedAt", at, &top)?;
+    }
+    let values = if resolved {
+        let mut values = Map::new();
         values.insert(
             "resolvedBy".into(),
             Value::from(cx.caller().subject.as_str()),
@@ -547,12 +612,14 @@ pub(super) fn resolve(cx: C<'_, '_>, params: &Value, resolved: bool) -> Hook<Val
             "resolvedFor".into(),
             for_of(cx).map_or(Value::Null, Value::from),
         );
-        values.insert("resolvedAt".into(), Value::from(cx.now()));
+        values.insert(
+            "resolvedAt".into(),
+            Value::from(resolved_at.unwrap_or_else(|| cx.now())),
+        );
+        values
     } else {
-        values.insert("resolvedBy".into(), Value::Null);
-        values.insert("resolvedFor".into(), Value::Null);
-        values.insert("resolvedAt".into(), Value::Null);
-    }
+        unresolved()
+    };
     cx.update_row(MESSAGES, &message_key(id), values)?;
     Conversation::of(cx)?.save(cx)?;
     after(cx, id)

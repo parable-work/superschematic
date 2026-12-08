@@ -37,11 +37,11 @@ func NewTicketCommentsNamespace(
 // - ListReactions: Lists who reacted to a message with an emoji, in the order they reacted, one page at a time. Requires authentication.
 // - MarkRead: Moves the caller's read marker past the messages it has read: on the conversation's top-level messages, or with thread on that thread's replies. upTo is the greatest message id the caller has shown; every posted or interrupted message of the listing with an id up to it is read, and a streamed reply that comes to stand later is not. The marker never moves back. Only the caller reads it back, so it appends no event, and a caller who may read the instance may call it. Requires authentication.
 // - Pin: Pins a posted or interrupted message, top-level or a reply. Needs pinPermission when the config names one. Requires authentication.
-// - Post: Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. Requires authentication.
+// - Post: Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing. Requires authentication.
 // - Purge: Removes a message, its edits and its reactions from the conversation, and for a top-level message its whole thread; needs moderatePermission. A purged message's id is not reused, and the copies earlier events hold stay until retention prunes them. Requires authentication.
 // - React: Adds the caller's reaction to a posted or interrupted message. A message holds at most 20 distinct emoji. Requires authentication.
-// - Reopen: Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. Requires authentication.
-// - Resolve: Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it. Requires authentication.
+// - Reopen: Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies. Requires authentication.
+// - Resolve: Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing. Requires authentication.
 // - Unpin: Unpins a pinned message. Needs pinPermission when the config names one. Requires authentication.
 // - Unreact: Removes the caller's reaction from a posted or interrupted message. Requires authentication.
 // - View: Reads the caller's per-reader comments view on Ticket. Requires authentication.
@@ -369,7 +369,7 @@ func (n *TicketCommentsCommentsOperations) Pin(
 	return out, nil
 }
 
-// Post Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.
+// Post Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.
 // Requires authentication.
 func (n *TicketCommentsCommentsOperations) Post(
 	ctx context.Context,
@@ -465,7 +465,7 @@ func (n *TicketCommentsCommentsOperations) React(
 	return out, nil
 }
 
-// Reopen Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.
+// Reopen Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.
 // Requires authentication.
 func (n *TicketCommentsCommentsOperations) Reopen(
 	ctx context.Context,
@@ -497,7 +497,7 @@ func (n *TicketCommentsCommentsOperations) Reopen(
 	return out, nil
 }
 
-// Resolve Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.
+// Resolve Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.
 // Requires authentication.
 func (n *TicketCommentsCommentsOperations) Resolve(
 	ctx context.Context,

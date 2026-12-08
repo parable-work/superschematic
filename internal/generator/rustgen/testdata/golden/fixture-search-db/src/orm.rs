@@ -7492,6 +7492,8 @@ pub struct UnitCommentsPostParams {
     pub client_id: Option<String>,
     /// The subjects the message names for someone to hear of it: a person's, an agent's or a group's (role:<name>), as the client resolved them from what was typed.
     pub mentions: Option<Vec<String>>,
+    /// The time the message was posted at, in epoch milliseconds, which becomes its createdAt and its postedAt in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and for a reply not before its thread's top-level message's postedAt.
+    pub posted_at: Option<i64>,
     /// The id of the message of the thread the reply quotes, the top-level one or a reply; needs thread.
     pub quotes: Option<i64>,
     /// The id of the top-level message to reply in; a top-level message when absent.
@@ -7514,6 +7516,9 @@ impl Serialize for UnitCommentsPostParams {
         if self.mentions.is_some() {
             len += 1;
         }
+        if self.posted_at.is_some() {
+            len += 1;
+        }
         if self.quotes.is_some() {
             len += 1;
         }
@@ -7531,6 +7536,9 @@ impl Serialize for UnitCommentsPostParams {
         if let Some(ref value) = self.mentions {
             state.serialize_field("mentions", value)?;
         }
+        if let Some(ref value) = self.posted_at {
+            state.serialize_field("postedAt", value)?;
+        }
         if let Some(ref value) = self.quotes {
             state.serialize_field("quotes", value)?;
         }
@@ -7546,7 +7554,7 @@ impl<'de> Deserialize<'de> for UnitCommentsPostParams {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["blocks", "body", "clientId", "mentions", "quotes", "thread"];
+        const FIELDS: &[&str] = &["blocks", "body", "clientId", "mentions", "postedAt", "quotes", "thread"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -7556,6 +7564,7 @@ impl<'de> Deserialize<'de> for UnitCommentsPostParams {
             F3,
             F4,
             F5,
+            F6,
             Ignore,
         }
 
@@ -7576,8 +7585,9 @@ impl<'de> Deserialize<'de> for UnitCommentsPostParams {
                     "body" => Ok(Field::F1),
                     "clientId" => Ok(Field::F2),
                     "mentions" => Ok(Field::F3),
-                    "quotes" => Ok(Field::F4),
-                    "thread" => Ok(Field::F5),
+                    "postedAt" => Ok(Field::F4),
+                    "quotes" => Ok(Field::F5),
+                    "thread" => Ok(Field::F6),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -7611,6 +7621,7 @@ impl<'de> Deserialize<'de> for UnitCommentsPostParams {
                 let mut f_3: Option<Option<Vec<String>>> = None;
                 let mut f_4: Option<Option<i64>> = None;
                 let mut f_5: Option<Option<i64>> = None;
+                let mut f_6: Option<Option<i64>> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -7639,15 +7650,21 @@ impl<'de> Deserialize<'de> for UnitCommentsPostParams {
                         }
                         Field::F4 => {
                             if f_4.is_some() {
-                                return Err(serde::de::Error::duplicate_field("quotes"));
+                                return Err(serde::de::Error::duplicate_field("postedAt"));
                             }
                             f_4 = Some(map.next_value()?);
                         }
                         Field::F5 => {
                             if f_5.is_some() {
-                                return Err(serde::de::Error::duplicate_field("thread"));
+                                return Err(serde::de::Error::duplicate_field("quotes"));
                             }
                             f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("thread"));
+                            }
+                            f_6 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -7660,13 +7677,15 @@ impl<'de> Deserialize<'de> for UnitCommentsPostParams {
                 let f_3 = f_3.unwrap_or_default();
                 let f_4 = f_4.unwrap_or_default();
                 let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_default();
                 Ok(UnitCommentsPostParams {
                     blocks: f_0,
                     body: f_1,
                     client_id: f_2,
                     mentions: f_3,
-                    quotes: f_4,
-                    thread: f_5,
+                    posted_at: f_4,
+                    quotes: f_5,
+                    thread: f_6,
                 })
             }
         }
@@ -9237,6 +9256,8 @@ impl<'de> Deserialize<'de> for UnitCommentsUnpinParams {
 /// UnitCommentsResolveParams types the parameters of Unit's's resolve.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnitCommentsResolveParams {
+    /// The time the thread was resolved at, in epoch milliseconds, in place of the call's time: an import's. Only a caller holding the config's importPermission gives it. Not after the call's time, and not before the top-level message's postedAt.
+    pub resolved_at: Option<i64>,
     /// The id of the thread's top-level message.
     pub thread: i64,
 }
@@ -9247,7 +9268,14 @@ impl Serialize for UnitCommentsResolveParams {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("UnitCommentsResolveParams", 1)?;
+        let mut len = 1_usize;
+        if self.resolved_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("UnitCommentsResolveParams", len)?;
+        if let Some(ref value) = self.resolved_at {
+            state.serialize_field("resolvedAt", value)?;
+        }
         state.serialize_field("thread", &self.thread)?;
         state.end()
     }
@@ -9258,11 +9286,12 @@ impl<'de> Deserialize<'de> for UnitCommentsResolveParams {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["thread"];
+        const FIELDS: &[&str] = &["resolvedAt", "thread"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
             F0,
+            F1,
             Ignore,
         }
 
@@ -9279,7 +9308,8 @@ impl<'de> Deserialize<'de> for UnitCommentsResolveParams {
                 E: serde::de::Error,
             {
                 match value {
-                    "thread" => Ok(Field::F0),
+                    "resolvedAt" => Ok(Field::F0),
+                    "thread" => Ok(Field::F1),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -9307,23 +9337,32 @@ impl<'de> Deserialize<'de> for UnitCommentsResolveParams {
             where
                 A: serde::de::MapAccess<'de>,
             {
-                let mut f_0: Option<i64> = None;
+                let mut f_0: Option<Option<i64>> = None;
+                let mut f_1: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
                             if f_0.is_some() {
-                                return Err(serde::de::Error::duplicate_field("thread"));
+                                return Err(serde::de::Error::duplicate_field("resolvedAt"));
                             }
                             f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("thread"));
+                            }
+                            f_1 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
                 }
-                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("thread"))?;
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("thread"))?;
                 Ok(UnitCommentsResolveParams {
-                    thread: f_0,
+                    resolved_at: f_0,
+                    thread: f_1,
                 })
             }
         }
@@ -15223,7 +15262,7 @@ pub mod postgres {
     pub struct UnitCommentsOperations<'a, C>(UnitRepository<'a, C>);
 
     impl<C: GenericClient + Sync> UnitCommentsOperations<'_, C> {
-        /// Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.
+        /// Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.
         pub async fn post(
             &self,
             key: &IdentityUUID,
@@ -15319,7 +15358,7 @@ pub mod postgres {
                 .await
         }
 
-        /// Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.
+        /// Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.
         pub async fn resolve(
             &self,
             key: &IdentityUUID,
@@ -15331,7 +15370,7 @@ pub mod postgres {
                 .await
         }
 
-        /// Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.
+        /// Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.
         pub async fn reopen(
             &self,
             key: &IdentityUUID,
@@ -19467,7 +19506,7 @@ pub mod sqlite {
     pub struct UnitCommentsOperations<'a>(UnitRepository<'a>);
 
     impl UnitCommentsOperations<'_> {
-        /// Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.
+        /// Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing.
         pub fn post(
             &self,
             key: &IdentityUUID,
@@ -19547,7 +19586,7 @@ pub mod sqlite {
             self.0.operation("comments", "unpin", key, params, options)
         }
 
-        /// Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.
+        /// Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing.
         pub fn resolve(
             &self,
             key: &IdentityUUID,
@@ -19557,7 +19596,7 @@ pub mod sqlite {
             self.0.operation("comments", "resolve", key, params, options)
         }
 
-        /// Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.
+        /// Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies.
         pub fn reopen(
             &self,
             key: &IdentityUUID,
