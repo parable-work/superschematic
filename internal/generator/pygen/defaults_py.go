@@ -50,6 +50,15 @@ func pythonFieldDefaultExpr(field codegen.FieldInfo, enumLookup codegen.EnumLook
 		return "[]", true
 	case codegen.DefaultLiteralEmptyMap:
 		return "{}", true
+	case codegen.DefaultLiteralJSON:
+		// The value the text parses to, as a Python literal: a list or a
+		// dict is safe as a Field default, as the empty ones are.
+		compact, ok := codegen.JSONDefault(raw)
+		if !ok {
+			return "", false
+		}
+		literal, err := pythonJSONLiteral(compact)
+		return literal, err == nil
 	}
 	return "", false
 }

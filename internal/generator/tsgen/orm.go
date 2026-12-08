@@ -1141,7 +1141,12 @@ func ormColumn(c sqlutil.ColumnModel, info *TypeInfo, known map[string]bool, uui
 	default:
 		column.Type = qualifyTypes(fieldType(info, c.Field), known)
 		if f := fieldInfo(info, c.Field); f != nil && f.HasDefault && f.DefaultLiteral != "" {
-			literal, _, _ := strings.Cut(f.DefaultLiteral, " as ")
+			// The literal without its cast, which follows the value: a
+			// JSON default may hold " as " itself.
+			literal := f.DefaultLiteral
+			if i := strings.LastIndex(literal, " as "); i >= 0 && !json.Valid([]byte(literal)) {
+				literal = literal[:i]
+			}
 			if json.Valid([]byte(literal)) {
 				column.Default = literal
 			}

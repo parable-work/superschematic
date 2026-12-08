@@ -151,6 +151,16 @@ func defaultValue(schema *ir.Schema, externalEnums map[string]*ir.EnumDef, ref i
 		return value, true, nil
 	}
 	if scalar, isScalar := schema.Scalars[ref.Name]; isScalar {
+		// A scalar that holds any JSON value takes the value its text
+		// parses to (#1055): the catalog gives it the string primitive,
+		// but text that is no JSON is no value of it, and null is a
+		// missing one.
+		if scalar.IsAnyJSON() {
+			if _, ok := codegen.JSONDefault(text); !ok {
+				return nil, false, fmt.Errorf("default must be the JSON of a value that is not null, such as [] or {\"a\": 1} or \"text\" in its quotes")
+			}
+			return nil, false, nil
+		}
 		value, ok := literalValue(scalar.LanguagePrimitive, text)
 		return value, ok, nil
 	}

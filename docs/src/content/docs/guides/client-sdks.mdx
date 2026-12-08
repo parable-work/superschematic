@@ -331,6 +331,17 @@ call, which keeps them out of a browser page's first load
 schema before sending too, and fails with one `SDKError::Config` message
 that names each path.
 
+A field of an input type that declares a default
+([`Default<T, V>`](/superschematic/guides/modeling-types/#defaults)) is one
+a caller may leave out: the server fills it in. A TypeScript method takes
+its input with each such field optional, `createNote({ title })` where
+`tags` is `Default<string[], "[]">`, checks the input with its defaults
+filled in, and sends it as the caller wrote it. The check fills the
+defaults of every value the input holds too, as the server does, though
+the method's type makes optional only the input's own fields: a nested
+object's type is the types package's, in which a field with a default is
+always there.
+
 ## Path parameters
 
 Every SDK percent-encodes a path parameter's value once, as one path

@@ -73,7 +73,8 @@ func scalarColumn(field *ir.FieldDef, columnType string) bool {
 //   - an optional field: its column defaults to NULL, which the ORMs write
 //     for a value left unset, and the Go ORM leaves an optional zero out of
 //     an insert;
-//   - a key, a list, a map, a JSON value or an Encrypted<T> field;
+//   - a key, a list, a map, a JSON value of a declared type or an
+//     Encrypted<T> field;
 //   - a column whose type is not text, a boolean or a number, such as a
 //     UUID, a time or a duration, whose stored form is not the form V is
 //     written in.
@@ -82,9 +83,21 @@ func scalarColumn(field *ir.FieldDef, columnType string) bool {
 // a date, time or timestamp (codegen.DefaultNow, D88) is the time of the
 // insert, NowDefault. A relation with onDelete "SET DEFAULT" carries its
 // Default even when nullable, and a relation targeting a UUID key accepts
-// a canonical hyphenated UUID literal.
-func ColumnDefault(field *ir.FieldDef, columnType string) (string, bool) {
+// a canonical hyphenated UUID literal. anyJSON says the field's type is a
+// scalar that holds any JSON value (ir.ScalarDef.IsAnyJSON): a single
+// required one's V is JSON text, and its JSONB column's DEFAULT the value
+// it parses to, '[]'::jsonb (#1055).
+func ColumnDefault(field *ir.FieldDef, columnType string, anyJSON bool) (string, bool) {
 	isSetDefaultRel := field.Relation != nil && field.Relation.OnDelete == "SET DEFAULT"
+	if anyJSON && field.Default != nil && field.Required && !field.Key && !field.EncryptedAtRest &&
+		!field.TypeRef.IsArray && !field.TypeRef.IsMap {
+		if cast := jsonCast(columnType); cast != "" {
+			if value, ok := codegen.JSONDefault(*field.Default); ok {
+				return QuoteLiteral(value) + cast, true
+			}
+		}
+		return "", false
+	}
 	if field.Default == nil || (!field.Required && !isSetDefaultRel) || field.Key || !scalarColumn(field, columnType) {
 		return "", false
 	}
@@ -115,6 +128,21 @@ func ColumnDefault(field *ir.FieldDef, columnType string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// jsonCast is the cast that makes a string literal a value of a JSON
+// column of type columnType, or "" for a column that is none.
+func jsonCast(columnType string) string {
+	if strings.HasSuffix(strings.TrimSpace(columnType), "[]") {
+		return ""
+	}
+	switch sqlTypeBase(columnType) {
+	case "JSONB":
+		return "::jsonb"
+	case "JSON":
+		return "::json"
+	}
+	return ""
 }
 
 // numberLiteral is a number as SQL and JSON both write it.

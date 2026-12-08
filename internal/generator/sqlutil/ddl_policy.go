@@ -36,8 +36,8 @@ func DDLPolicyOf(n naming.Naming) DDLPolicy {
 
 // ColumnDefault is ColumnDefault under the policy: with NoColumnDefaults,
 // only Default<T, "now"> is a DEFAULT.
-func (p DDLPolicy) ColumnDefault(field *ir.FieldDef, columnType string) (string, bool) {
-	def, ok := ColumnDefault(field, columnType)
+func (p DDLPolicy) ColumnDefault(field *ir.FieldDef, columnType string, anyJSON bool) (string, bool) {
+	def, ok := ColumnDefault(field, columnType, anyJSON)
 	if ok && p.NoColumnDefaults && !codegen.IsDefaultNow(field.TypeRef.Name, field.Default) {
 		return "", false
 	}

@@ -1,0 +1,21 @@
+{
+  "dialect": "postgres",
+  "from": "9a983a5956631302856cef9d1af8e8b177e8d75fa2db79a8e15dd367143bb8c9",
+  "hash": "b361795b4d13cb9dc5c1c7b3f25d08c0ce096162fefb0ed9b6b3d0c244c09bf7",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "setDefault",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ALTER COLUMN attributes SET DEFAULT '{\"tags\":[]}'::jsonb"
+      ],
+      "subject": "table/product/column/attributes",
+      "transactional": true
+    }
+  ],
+  "to": "a6e43e59849a14d63cab89389c11f630d4696a74dfe5eb0085c1a66786eef97b",
+  "toModel": null,
+  "version": 1
+}

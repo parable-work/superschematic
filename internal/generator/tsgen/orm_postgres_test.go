@@ -173,6 +173,12 @@ var repositoryCases = []repositoryCase{
 		"the bump follows an update's assignments and its stamp, once for each fence, and a table with no fence is written as before",
 		"updateOne with expectedFences compares and advances the counter, telling conflict from not-found (D119)",
 	}},
+	// fixture-list-defaults-db's Generic.JSON fields declared Default<T, V>
+	// (#1055): the default is the value V's text parses to, not the text.
+	{fixture: "fixture-list-defaults-db", files: []string{"json_defaults.test.ts"}, tests: []string{
+		"a create that leaves a Generic.JSON field with a default unset writes the value the default's text parses to",
+		"a create that sets a Generic.JSON field with a default writes its value",
+	}},
 }
 
 // TestRepositoriesOnPostgres generates each repositoryCase's TypeScript

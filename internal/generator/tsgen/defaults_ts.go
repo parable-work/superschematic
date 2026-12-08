@@ -44,6 +44,9 @@ func formatTSDefaultLiteral(raw string, kind codegen.DefaultLiteralKind, field F
 		return "[]", true
 	case codegen.DefaultLiteralEmptyMap:
 		return "{}", true
+	case codegen.DefaultLiteralJSON:
+		// The value itself: JSON is a TypeScript expression.
+		return codegen.JSONDefault(raw)
 	}
 	return "", false
 }

@@ -293,7 +293,7 @@ export class {{.ClassName}} {
     {{join_params_filtered .PathParams $.Namespace.IsScopedNS $.Namespace.ScopeParamName}},
     {{- end}}
     {{- if .HasInput}}
-    input: Omit<{{type_ref .InputType}}, {{file_upload_field_union .FileUploadFields}}>,
+    input: Omit<{{.InputTSType}}, {{file_upload_field_union .FileUploadFields}}>,
     {{- end}}
     files: { {{- range $i, $field := .FileUploadFields}}{{if $i}} {{end}}{{$field.TSName}}{{if not $field.Required}}?{{end}}: File;{{end}} },
     {{- if has_query_params .QueryParams}}
@@ -478,7 +478,7 @@ export class {{.ClassName}} {
     {{- end}}
     {{- end}}
     {{- if .HasInput}}
-    input: {{type_ref .InputType}},
+    input: {{.InputTSType}},
     {{- else if .ScalarArgs}}
     {{- range .ScalarArgs}}
     {{joinCamelCase .Name}}{{if not .Required}}?{{end}}: any,
@@ -529,8 +529,14 @@ export class {{.ClassName}} {
       throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
     }
     {{- end}}
+    {{- if .InputDefaulter}}
+    // Validate input before sending request, as the server reads it: with
+    // the schema's default in each field it leaves out
+    const validationErrors: ValidationResult = {{.InputValidator}}({{.InputDefaulter}}(input) as {{type_ref .InputType}});
+    {{- else}}
     // Validate input before sending request
     const validationErrors: ValidationResult = {{.InputValidator}}(input);
+    {{- end}}
     if (validationErrors !== true) {
       throw new ValidationError(validationErrors);
     }
@@ -1091,7 +1097,7 @@ export class {{.ClassName}} {
     {{- end}}
     {{- end}}
     {{- if .HasInput}}
-    input: {{type_ref .InputType}},
+    input: {{.InputTSType}},
     {{- else if .ScalarArgs}}
     {{- range .ScalarArgs}}
     {{joinCamelCase .Name}}{{if not .Required}}?{{end}}: any,

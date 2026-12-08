@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/rustutil"
 )
 
 // rustDefaultFnName builds the snake_case free-function name used by serde
@@ -94,6 +95,14 @@ func rustInnerLiteral(raw string, kind codegen.DefaultLiteralKind, field FieldIn
 			return "BTreeMap::new()", true
 		}
 		return "", false
+	case codegen.DefaultLiteralJSON:
+		// The value the text parses to: JSON's escapes are not Rust's, so
+		// the text is parsed, not written into a json! literal.
+		compact, ok := codegen.JSONDefault(raw)
+		if !ok || rustValueType(field) != "serde_json::Value" {
+			return "", false
+		}
+		return "serde_json::from_str::<serde_json::Value>(" + rustutil.Quote(compact) + ").expect(\"the schema's default is JSON\")", true
 	}
 	return "", false
 }

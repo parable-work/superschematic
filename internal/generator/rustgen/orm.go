@@ -1350,10 +1350,10 @@ func writtenDefault(c sqlutil.ColumnModel, policy sqlutil.DDLPolicy) (json.RawMe
 	if c.Def == nil || c.Default == nil || c.DefaultsToNow() {
 		return nil, false
 	}
-	if _, core := sqlutil.ColumnDefault(c.Def, c.Type); !core {
+	if _, core := sqlutil.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON); !core {
 		return nil, false
 	}
-	if _, carried := policy.ColumnDefault(c.Def, c.Type); carried {
+	if _, carried := policy.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON); carried {
 		return nil, false
 	}
 	if sqlutil.IsTextType(c.Type) {

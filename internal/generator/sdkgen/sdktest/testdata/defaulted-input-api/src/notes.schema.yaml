@@ -1,0 +1,87 @@
+# Input types whose required fields declare a default, Default<T, V>: the
+# server fills each in a request that leaves it out, so an SDK's caller may
+# leave it out too (#1055). NewNote declares a list, a boolean, text and a
+# Generic.JSON value with a default beside a field with none, and holds a
+# NoteStyle, which declares one of its own; Restyle declares none and holds
+# a NoteStyle. The SDK tests load it through
+# sdktest.LoadDefaultedInputService.
+name: defaulted-input-api
+kind: API
+scalars:
+  Generic.JSON:
+    name: Generic.JSON
+    languagePrimitive: string
+types:
+  # How a note is drawn.
+  NoteStyle:
+    name: NoteStyle
+    role: APIInput
+    fields:
+      - name: size
+        typeRef: { name: number }
+        required: true
+      # Plain unless said.
+      - name: color
+        typeRef: { name: string }
+        required: true
+        default: plain
+  # A note as its create takes it.
+  NewNote:
+    name: NewNote
+    role: APIInput
+    fields:
+      - name: title
+        typeRef: { name: string }
+        required: true
+      # No tags unless said.
+      - name: tags
+        typeRef: { name: string, isArray: true }
+        required: true
+        default: "[]"
+      - name: pinned
+        typeRef: { name: boolean }
+        required: true
+        default: "false"
+      - name: stage
+        typeRef: { name: string }
+        required: true
+        default: draft
+      # Any JSON the caller keeps with the note: an empty list unless said.
+      - name: extras
+        typeRef: { name: Generic.JSON }
+        required: true
+        default: "[]"
+      - name: style
+        typeRef: { name: NoteStyle }
+        required: true
+  # A note's new style.
+  Restyle:
+    name: Restyle
+    role: APIInput
+    fields:
+      - name: style
+        typeRef: { name: NoteStyle }
+        required: true
+operationSets:
+  - name: NoteMutations
+    operations:
+      # Create a note; returns whether it was created.
+      - name: createNote
+        typeRef: { name: boolean }
+        required: true
+        httpMethod: POST
+        restPath: "notes"
+        arguments:
+          - name: note
+            typeRef: { name: NewNote }
+            required: true
+      # Restyle a note; returns whether it changed.
+      - name: restyle
+        typeRef: { name: boolean }
+        required: true
+        httpMethod: POST
+        restPath: "notes/style"
+        arguments:
+          - name: change
+            typeRef: { name: Restyle }
+            required: true

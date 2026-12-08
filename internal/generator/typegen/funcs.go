@@ -153,6 +153,16 @@ func requiredAnyJSONField(field FieldInfo) bool {
 	return requiredSingleValue(field)
 }
 
+// jsonDefaultField reports whether field is a single value of a scalar that
+// holds any JSON value and declares a default (#1055). Its Go value is the
+// value's JSON, a byte slice: it is unset when empty, where == compares no
+// slice, and a decoded null, which the scalar keeps as the token, is left
+// out as a null of every other defaulted field is.
+func jsonDefaultField(field FieldInfo) bool {
+	return field.HasDefault && field.IsScalar && field.ScalarInfo != nil && field.ScalarInfo.Traits.IsAnyJSON &&
+		!field.IsArray && !field.IsMap && !field.UsesWrapper && !strings.HasPrefix(field.GoType, "*")
+}
+
 // requiredStructuredJSONField reports whether field is a required single
 // value of a scalar that holds a JSON array (its json_schema type mapping is
 // "array") and whose Go type Validate cannot call: a JSON-like array scalar
@@ -440,6 +450,7 @@ func templateFuncs() template.FuncMap {
 		"isEnumType":                  isEnumType,
 		"isValidatableScalarField":    isValidatableScalarField,
 		"requiredAnyJSONField":        requiredAnyJSONField,
+		"jsonDefaultField":            jsonDefaultField,
 		"requiredStructuredJSONField": requiredStructuredJSONField,
 		"uncheckedJSONObjectField":    uncheckedJSONObjectField,
 		"isRequiredStringField":       isRequiredStringField,

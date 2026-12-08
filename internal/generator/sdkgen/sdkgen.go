@@ -162,6 +162,14 @@ type EndpointInfo struct {
 	Page           *apigen.PageInfo   // @paginated (D60); nil when the endpoint does not page
 	PageType       string             // the namespace's name for the SDK's Page; set with Page
 
+	// InputDefaults are the input type's required fields the schema gives
+	// a default, which the method's input may leave out (InputTSType), and
+	// InputFillsDefaults says whether the input holds any default, one of
+	// its own or of a value it holds, which the method fills in before it
+	// checks the input (InputDefaulter, #1055).
+	InputDefaults      []string
+	InputFillsDefaults bool
+
 	// File upload configuration
 	HasFileUpload    bool              // True if any input field is a file-type scalar
 	FileUploadFields []FileUploadField // File upload field metadata for multipart handling
@@ -718,6 +726,8 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		OutputIsArrayOfArrays: ep.OutputIsArrayOfArrays,
 		OutputIsMap:           ep.OutputIsMap,
 		OutputNullable:        ep.OutputNullable,
+		InputDefaults:         ep.InputDefaults,
+		InputFillsDefaults:    ep.InputFillsDefaults,
 	}
 }
 
@@ -743,6 +753,36 @@ func (e EndpointInfo) InputValidator() string {
 		return ""
 	}
 	return "validate" + normalizeTSTypeIdentifier(e.InputType)
+}
+
+// InputDefaulter is the types package's apply<Input>Defaults, which the
+// method fills its input's defaults with before it checks it, as the
+// server does before it checks the request (#1055): a field the schema
+// gives a default is none the caller must send. "" for a method that
+// checks no input, and for an input that holds no default.
+func (e EndpointInfo) InputDefaulter() string {
+	if e.InputValidator() == "" || !e.InputFillsDefaults {
+		return ""
+	}
+	return "apply" + normalizeTSTypeIdentifier(e.InputType) + "Defaults"
+}
+
+// InputTSType is the type of the method's input: the input type of the
+// types package, with each required field the schema gives a default
+// optional, since the server fills it in a request that leaves it out
+// (#1055). The types package's own type is the value with its defaults
+// filled in, where such a field is always there.
+func (e EndpointInfo) InputTSType() string {
+	name := normalizeTSTypeIdentifier(e.InputType)
+	if len(e.InputDefaults) == 0 {
+		return name
+	}
+	keys := make([]string, len(e.InputDefaults))
+	for i, field := range e.InputDefaults {
+		keys[i] = tsutil.Quote(field)
+	}
+	union := strings.Join(keys, " | ")
+	return "Omit<" + name + ", " + union + "> & Partial<Pick<" + name + ", " + union + ">>"
 }
 
 // DecodeInPlaceHelper is the client.ts function the method decodes its
@@ -802,7 +842,7 @@ func (e EndpointInfo) ValidatesQuery() bool {
 // every one a method calls.
 func (e EndpointInfo) typesValues() []string {
 	var values []string
-	for _, value := range []string{e.InputValidator(), e.OutputParser()} {
+	for _, value := range []string{e.InputValidator(), e.InputDefaulter(), e.OutputParser()} {
 		if value != "" {
 			values = append(values, value)
 		}
@@ -1225,6 +1265,7 @@ func customTemplateFuncs() template.FuncMap {
 func isSDKValueImport(name string) bool {
 	return strings.HasPrefix(name, "parse") ||
 		strings.HasPrefix(name, "validate") ||
+		(strings.HasPrefix(name, "apply") && strings.HasSuffix(name, "Defaults")) ||
 		name == "newValidationErrors" ||
 		name == "addNestedErrors" ||
 		name == "setFieldErrors"

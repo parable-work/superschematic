@@ -537,6 +537,12 @@ plan drops the others' in `contract`, with no hazard (on SQLite, with the
 table's rebuild, `copy-table`), and an insert that leaves out such a
 column then fails `NOT NULL` rather than record the time it ran.
 
+A required `Generic.JSON` field's `Default<T, V>` is its column's
+`DEFAULT` since #1055, the value `V`'s text parses to. A database built
+before it has the column without one, so the next plan sets it in
+`expand`, `SET DEFAULT '[]'::jsonb`, with no hazard (on SQLite, with the
+table's rebuild, `copy-table`). No row changes.
+
 ## Seeded roles
 
 The roles a `UserRole` table's

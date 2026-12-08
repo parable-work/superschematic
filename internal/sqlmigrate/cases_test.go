@@ -223,6 +223,21 @@ func addProductRate(s *ir.Schema, precision, scale *int) {
 	addField(s, "Product", &ir.FieldDef{Name: "rate", TypeRef: ir.TypeRef{Name: ir.DecimalScalarName}, ValueRules: ir.ValueRules{ValidatePrecision: precision, ValidateScale: scale}})
 }
 
+// addProductAttributes gives Product a required Generic.JSON, a scalar
+// that holds any JSON value, with the default def, or none when def is
+// empty (#1055).
+func addProductAttributes(def string) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		s.Scalars["Generic.JSON"] = &ir.ScalarDef{Name: "Generic.JSON", LanguagePrimitive: ir.LanguageString,
+			TypeMappings: map[string]string{"sql": "JSONB", "json_schema": ir.JSONSchemaAnyType}}
+		field := &ir.FieldDef{Name: "attributes", TypeRef: ir.TypeRef{Name: "Generic.JSON"}, Required: true}
+		if def != "" {
+			field.Default = &def
+		}
+		addField(s, "Product", field)
+	}
+}
+
 func typeNamed(s *ir.Schema, name string) *ir.TypeDef {
 	td := s.Types[name]
 	if td == nil {
@@ -540,6 +555,10 @@ var planCases = []planCase{
 		zero := "0"
 		fieldNamed(s, "Order", "total").Default = &zero
 	}},
+	// A column of any JSON value gains its Default<T, V>, the value V's
+	// text parses to (#1055): a database built before the DDL carried it
+	// has the column without one.
+	{name: "add-json-default", before: addProductAttributes(""), after: addProductAttributes(`{ "tags": [] }`)},
 	// A deployment built before D83 held the enum as text with no check.
 	{name: "add-enum-check",
 		before: func(s *ir.Schema) { addOrderStatus(s, stringRef) },

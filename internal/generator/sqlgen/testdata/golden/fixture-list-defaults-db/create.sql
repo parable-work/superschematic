@@ -20,13 +20,17 @@ CREATE TABLE tasting (
   restocked_at TIMESTAMPTZ[] DEFAULT '{}' NOT NULL,
   flights JSONB NOT NULL,
   opened_at JSONB NOT NULL,
-  bottled_at JSONB NOT NULL
+  bottled_at JSONB NOT NULL,
+  notes JSONB DEFAULT '[]'::jsonb NOT NULL,
+  scoring JSONB DEFAULT '{"scale":[1,2.5],"blind":true,"by":null,"rule":"one as two"}'::jsonb NOT NULL
 );
 
 COMMENT ON TABLE tasting IS 'A tasting whose required columns hold temporal values. A required
 temporal scalar declared Default<T, "now"> defaults to the current date
 or time; a required list of one defaults to an empty array; a list of
-lists, a map or a JSON field holding one has no default.';
+lists, a map or a JSON field holding one has no default. A required
+Generic.JSON declared Default<T, V> defaults to the value V''s text
+parses to.';
 
 -- Add foreign key constraints
 

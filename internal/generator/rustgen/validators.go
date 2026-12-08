@@ -926,6 +926,8 @@ func defaultJSON(f codegen.FieldInfo, enumLookup codegen.EnumLookup, enumSets ..
 		return "[]", true
 	case codegen.DefaultLiteralEmptyMap:
 		return "{}", true
+	case codegen.DefaultLiteralJSON:
+		return codegen.JSONDefault(raw)
 	}
 	return "", false
 }

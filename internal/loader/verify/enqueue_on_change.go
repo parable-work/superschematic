@@ -409,7 +409,7 @@ func hasColumnDefault(schema *ir.Schema, f *ir.FieldDef, scalarTypes map[string]
 		return true
 	}
 	columnType := sqlutil.ColumnType(schema, f, scalarTypes)
-	if _, ok := policy.ColumnDefault(f, columnType); ok {
+	if _, ok := policy.ColumnDefault(f, columnType, schema.Scalars[f.TypeRef.Name].IsAnyJSON()); ok {
 		return true
 	}
 	if f.JsonField || f.TypeRef.IsMap || f.TypeRef.IsArrayOfArrays {

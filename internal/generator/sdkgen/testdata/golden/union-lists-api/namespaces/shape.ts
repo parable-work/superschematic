@@ -15,6 +15,8 @@ import type {
 } from '@schemas/union-lists-api-types';
 import {
   addNestedErrors,
+  applyCheckoutDefaults,
+  applyProbeDefaults,
   newValidationErrors,
   parseDrawingFromJSON,
   parseMarkerFromJSON,
@@ -94,8 +96,9 @@ export class ShapeNamespace {
     if (input === null || input === undefined) {
       throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
     }
-    // Validate input before sending request
-    const validationErrors: ValidationResult = validateCheckout(input);
+    // Validate input before sending request, as the server reads it: with
+    // the schema's default in each field it leaves out
+    const validationErrors: ValidationResult = validateCheckout(applyCheckoutDefaults(input) as Checkout);
     if (validationErrors !== true) {
       throw new ValidationError(validationErrors);
     }
@@ -214,8 +217,9 @@ export class ShapeNamespace {
     if (input === null || input === undefined) {
       throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
     }
-    // Validate input before sending request
-    const validationErrors: ValidationResult = validateProbe(input);
+    // Validate input before sending request, as the server reads it: with
+    // the schema's default in each field it leaves out
+    const validationErrors: ValidationResult = validateProbe(applyProbeDefaults(input) as Probe);
     if (validationErrors !== true) {
       throw new ValidationError(validationErrors);
     }

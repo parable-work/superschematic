@@ -69,9 +69,21 @@
           "name": "bottled_at",
           "origin": "Tasting.bottledAt",
           "type": "JSONB"
+        },
+        {
+          "default": "'[]'::jsonb",
+          "name": "notes",
+          "origin": "Tasting.notes",
+          "type": "JSONB"
+        },
+        {
+          "default": "'{\"scale\":[1,2.5],\"blind\":true,\"by\":null,\"rule\":\"one as two\"}'::jsonb",
+          "name": "scoring",
+          "origin": "Tasting.scoring",
+          "type": "JSONB"
         }
       ],
-      "comment": "A tasting whose required columns hold temporal values. A required\ntemporal scalar declared Default\u003cT, \"now\"\u003e defaults to the current date\nor time; a required list of one defaults to an empty array; a list of\nlists, a map or a JSON field holding one has no default.",
+      "comment": "A tasting whose required columns hold temporal values. A required\ntemporal scalar declared Default\u003cT, \"now\"\u003e defaults to the current date\nor time; a required list of one defaults to an empty array; a list of\nlists, a map or a JSON field holding one has no default. A required\nGeneric.JSON declared Default\u003cT, V\u003e defaults to the value V's text\nparses to.",
       "kind": "entity",
       "name": "tasting",
       "origin": "Tasting",

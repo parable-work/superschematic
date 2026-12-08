@@ -276,7 +276,7 @@ func checkRelationSetDefault(schema *ir.Schema, in Input, r *Result) {
 				continue
 			}
 			colType := relationColumnSQLType(schema, f, scalarTypes)
-			if _, ok := policy.ColumnDefault(f, colType); !ok {
+			if _, ok := policy.ColumnDefault(f, colType, false); !ok {
 				if policy.NoColumnDefaults {
 					r.errorf(td.Owner, `%s.%s relation onDelete "SET DEFAULT" on a required relation needs a column DEFAULT, but sql.column_defaults is off`, td.Name, f.Name)
 				} else {

@@ -177,8 +177,8 @@ operation's argument or result. In a data form the field is
 `Default<T, V>` fills in a value when a payload leaves the field out. The
 Go, TypeScript, Python and Rust decoders all apply it. On a required field
 of a DB table it is the column's `DEFAULT` too, when `V` is text, a number,
-a boolean or an enum member, so a row written outside the generated code
-takes it as well ([Columns](/superschematic/guides/database-tables/#columns)).
+a boolean, an enum member or a `Generic.JSON` value, so a row written
+outside the generated code takes it as well ([Columns](/superschematic/guides/database-tables/#columns)).
 The build checks `V` as a validator checks a value: its type, its scalar's
 lengths, pattern and range, and the field's own `Validate<T, C>` rules. A
 default that breaks them fails the build. A new order starts `Placed`:
@@ -200,6 +200,15 @@ that leaves the key out then reads as an empty list or an empty map in
 all four languages, in the type's decoder and in the validating parse. A
 map without the default is read as before: Go leaves it nil, and
 TypeScript, Python and Rust refuse a payload without it.
+
+A `Generic.JSON` field's `V` is the JSON of its default, and the default
+is the value that text parses to, in all four languages:
+`Default<Generic.JSON, '[]'>` is an empty list, `'{"retries": 3}'` an
+object and `'"draft"'`, in its quotes, the string `draft`. Text that is
+no JSON fails the build, and so does `null`, which is a missing value
+there. On a required field of a DB table the value is the column's
+`DEFAULT` too, `'[]'::jsonb`
+([Columns](/superschematic/guides/database-tables/#columns)).
 
 `Default<T, "now">` on a required `Temporal.DateTime`, `Temporal.Date` or
 `Temporal.Time` field of a DB table is the time of the insert, which the

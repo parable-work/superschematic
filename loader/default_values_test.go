@@ -187,6 +187,34 @@ func TestLoadServiceChecksFieldDefaults(t *testing.T) {
 			field:     `{"name": "tags", "typeRef": {"name": "string", "isArray": true}, "default": "abc"}`,
 			wantError: "Widget.tags: default must be a JSON array",
 		},
+		// A scalar that holds any JSON value takes the value its default's
+		// text parses to (#1055).
+		{
+			name:  "JSON default that is a list",
+			field: `{"name": "meta", "typeRef": {"name": "Generic.JSON"}, "required": true, "default": "[]"}`,
+		},
+		{
+			name:  "JSON default that is an object",
+			field: `{"name": "meta", "typeRef": {"name": "Generic.JSON"}, "required": true, "default": "{\"a\": [1, true, \"x\"]}"}`,
+		},
+		{
+			name:  "JSON default that is a string, in its quotes",
+			field: `{"name": "meta", "typeRef": {"name": "Generic.JSON"}, "required": true, "default": "\"draft\""}`,
+		},
+		{
+			name:      "JSON default that is text and no JSON",
+			field:     `{"name": "meta", "typeRef": {"name": "Generic.JSON"}, "required": true, "default": "draft"}`,
+			wantError: "Widget.meta: default must be the JSON of a value that is not null",
+		},
+		{
+			name:      "JSON default that is null",
+			field:     `{"name": "meta", "typeRef": {"name": "Generic.JSON"}, "default": "null"}`,
+			wantError: "Widget.meta: default must be the JSON of a value that is not null",
+		},
+		{
+			name:  "empty list default of a list of JSON values",
+			field: `{"name": "meta", "typeRef": {"name": "Generic.JSON", "isArray": true}, "required": true, "default": "[]"}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -194,6 +222,7 @@ func TestLoadServiceChecksFieldDefaults(t *testing.T) {
 				"schema.config.json": minimalConfig,
 				"src/widget.fixture.schema.json": `{
 					"scalars": {
+						"Generic.JSON": {"name": "Generic.JSON", "languagePrimitive": "string"},
 						"Acme.Code": {"name": "Acme.Code", "languagePrimitive": "string", "minLength": 3, "maxLength": 4, "pattern": "^[a-z\u00e9]+$"},
 						"Acme.Rank": {"name": "Acme.Rank", "languagePrimitive": "number", "primitive": "Int", "minimum": 1, "maximum": 5}
 					},

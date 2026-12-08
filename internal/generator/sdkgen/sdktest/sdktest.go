@@ -105,6 +105,27 @@ func LoadOptionalJSONService() (*ir.Schema, error) {
 	return loader.LoadService(filepath.Join(filepath.Dir(file), "testdata", OptionalJSONService))
 }
 
+// DefaultedInputService is the name of the schema LoadDefaultedInputService
+// loads.
+const DefaultedInputService = "defaulted-input-api"
+
+// LoadDefaultedInputService loads defaulted-input-api from this package's
+// testdata: note.createNote, whose input type, NewNote, has required
+// fields that declare a default (a list, a boolean, text and a
+// Generic.JSON value) beside one that declares none, and holds a
+// NoteStyle with a default of its own; and note.restyle, whose input
+// type declares none and holds a NoteStyle. The server fills a default in
+// a request that leaves its field out, so an SDK's caller may leave it out
+// (#1055). It is local to the SDK generator tests, so no other generator's
+// goldens read it.
+func LoadDefaultedInputService() (*ir.Schema, error) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return nil, fmt.Errorf("locate package sdktest")
+	}
+	return loader.LoadService(filepath.Join(filepath.Dir(file), "testdata", DefaultedInputService))
+}
+
 // ResponseDatesService and ResponseDatesLibrary are the names of the
 // schemas LoadResponseDatesService loads.
 const (

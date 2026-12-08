@@ -77,6 +77,20 @@
           "name": "bottled_at",
           "origin": "Tasting.bottledAt",
           "type": "TEXT"
+        },
+        {
+          "default": "'[]'",
+          "holds": "json",
+          "name": "notes",
+          "origin": "Tasting.notes",
+          "type": "TEXT"
+        },
+        {
+          "default": "'{\"scale\":[1,2.5],\"blind\":true,\"by\":null,\"rule\":\"one as two\"}'",
+          "holds": "json",
+          "name": "scoring",
+          "origin": "Tasting.scoring",
+          "type": "TEXT"
         }
       ],
       "kind": "entity",

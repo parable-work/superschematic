@@ -61,6 +61,14 @@ func formatGoDefaultLiteral(raw string, kind codegen.DefaultLiteralKind, field F
 			return field.GoType + "{}", true
 		}
 		return "", false
+	case codegen.DefaultLiteralJSON:
+		// The scalar's Go value is the value's JSON, compact as its
+		// decoder keeps it.
+		compact, ok := codegen.JSONDefault(raw)
+		if !ok {
+			return "", false
+		}
+		return fmt.Sprintf("%s(%s)", field.GoType, strconv.Quote(compact)), true
 	}
 	return "", false
 }

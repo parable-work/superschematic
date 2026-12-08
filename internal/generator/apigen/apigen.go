@@ -181,6 +181,14 @@ type EndpointInfo struct {
 	HasInput     bool
 	// InputRequired reports whether the input argument is non-null.
 	InputRequired bool
+	// InputDefaults are the input type's required fields a decoder fills
+	// from the schema's default when a request leaves them out, in field
+	// order, and InputFillsDefaults says whether a decoder fills any
+	// default in the input, a field's of its own or of a value it holds
+	// (#1055): an SDK lets a caller leave the first out, and checks the
+	// input as the server reads it, with its defaults filled in.
+	InputDefaults      []string
+	InputFillsDefaults bool
 	// InputAllowsUnknownFields reports whether every server decodes the
 	// input accepting a top-level key its type does not declare and
 	// dropping it (D87): its type is @allowUnknownFields, or the operation
@@ -1608,8 +1616,11 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 
 	var inputTypeFields []Param
 	var fileUploadFields []FileUploadField
+	var inputDefaults []string
+	inputFillsDefaults := false
 	if inputType != "" {
 		inputTypeFields = types.inputTypeFields(inputType)
+		inputDefaults, inputFillsDefaults = types.inputDefaults(inputType)
 		fileUploadFields, err = types.extractFileUploadFields(inputType)
 		if err != nil {
 			return nil, fmt.Errorf("apigen: operation %s.%s: %w", namespace, op.Name, err)
@@ -1671,6 +1682,8 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		InputTypeFields:              inputTypeFields,
 		HasInput:                     hasInput,
 		InputRequired:                inputRequired,
+		InputDefaults:                inputDefaults,
+		InputFillsDefaults:           inputFillsDefaults,
 		InputAllowsUnknownFields:     inputAllowsUnknownFields,
 		InputShape:                   inputShape,
 		InputClosed:                  inputClosed,

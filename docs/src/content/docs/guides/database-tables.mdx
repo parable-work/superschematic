@@ -94,10 +94,15 @@ held to them:
 
 - A required field's `Default<T, V>` is the column's `DEFAULT` when `V` is
   text, a number, a boolean or an enum member: `status TEXT DEFAULT
-  'placed' NOT NULL`. An optional field's column defaults to `NULL`, which
-  the ORMs write for an unset value; a UUID, a time or a JSON value keeps
-  its default in the decoders alone, since `V` is written in the wire
-  form.
+  'placed' NOT NULL`. A `Generic.JSON` field's `V` is JSON text, and its
+  column's `DEFAULT` the value that text parses to:
+  `Default<Generic.JSON, '[]'>` is `notes JSONB DEFAULT '[]'::jsonb NOT
+  NULL`, and the JSON text `'[]'` on SQLite. A TypeScript create that
+  leaves such a field unset writes the same value; a Go create writes the
+  row's own, which `New<Type>()` starts at the default. An optional
+  field's column defaults to `NULL`, which the ORMs write for an unset
+  value; a UUID, a time, a map or a value of a `@jsonField` type keeps its
+  default in the decoders alone, since `V` is written in the wire form.
 - A required date, time or timestamp has no default, so an import or a
   script that leaves out a posting date fails `NOT NULL` rather than
   record today. Its column takes the time of the insert only when it is an

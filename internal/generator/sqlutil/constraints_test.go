@@ -55,13 +55,40 @@ func TestColumnDefault(t *testing.T) {
 		{"not a boolean", field("yes", true), "BOOLEAN", ""},
 		{"not an integer", field("1.5", true), "BIGINT", ""},
 	} {
-		got, ok := ColumnDefault(tc.field, tc.column)
+		got, ok := ColumnDefault(tc.field, tc.column, false)
 		if got != tc.want || ok != (tc.want != "") {
 			t.Errorf("%s: ColumnDefault = %q, %v; want %q", tc.name, got, ok, tc.want)
 		}
 	}
-	if _, ok := ColumnDefault(&ir.FieldDef{Name: "f", Required: true}, "TEXT"); ok {
+	if _, ok := ColumnDefault(&ir.FieldDef{Name: "f", Required: true}, "TEXT", false); ok {
 		t.Error("a field with no default has none")
+	}
+
+	// A scalar that holds any JSON value (#1055): V is JSON text, and the
+	// DEFAULT the value it parses to.
+	encrypted := func(f *ir.FieldDef) { f.EncryptedAtRest = true }
+	for _, tc := range []struct {
+		name   string
+		field  *ir.FieldDef
+		column string
+		want   string
+	}{
+		{"empty list", field("[]", true), "JSONB", "'[]'::jsonb"},
+		{"object, compact", field(`{ "a": [1, "it's"] }`, true), "JSONB", `'{"a":[1,"it''s"]}'::jsonb`},
+		{"a JSON string", field(`"draft"`, true), "JSONB", `'"draft"'::jsonb`},
+		{"json column", field("{}", true), "JSON", "'{}'::json"},
+		{"text that is not JSON", field("draft", true), "JSONB", ""},
+		{"null", field("null", true), "JSONB", ""},
+		{"optional", field("[]", false), "JSONB", ""},
+		{"key", field("[]", true, key), "JSONB", ""},
+		{"list of JSON values", field("[]", true, list), "JSONB[]", ""},
+		{"encrypted", field("[]", true, encrypted), "TEXT", ""},
+		{"a column that holds no JSON", field("[]", true), "TEXT", ""},
+	} {
+		got, ok := ColumnDefault(tc.field, tc.column, true)
+		if got != tc.want || ok != (tc.want != "") {
+			t.Errorf("any JSON, %s: ColumnDefault = %q, %v; want %q", tc.name, got, ok, tc.want)
+		}
 	}
 }
 

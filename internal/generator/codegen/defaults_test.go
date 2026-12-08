@@ -36,3 +36,48 @@ func TestClassifyDefaultEmptyMap(t *testing.T) {
 		}
 	}
 }
+
+// TestClassifyDefaultJSON: on a single value of a scalar that holds any
+// JSON value, text that is JSON is that value (#1055), compact as
+// JSONDefault writes it; text that is no JSON, and null, have no literal,
+// and a list or a map of the scalar keeps the list's and the map's rule.
+func TestClassifyDefaultJSON(t *testing.T) {
+	anyJSON := &ScalarInfo{Name: "Generic.JSON", Primitive: "string", Traits: ScalarTraits{IsAnyJSON: true}}
+	text := &ScalarInfo{Name: "Generic.Text", Primitive: "string"}
+	field := func(value string, scalar *ScalarInfo) FieldInfo {
+		return FieldInfo{Type: scalar.Name, IsScalar: true, ScalarInfo: scalar, Required: true, Default: &value}
+	}
+	list, mapped := field("[]", anyJSON), field("{}", anyJSON)
+	list.IsArray, mapped.IsMap = true, true
+	for _, tc := range []struct {
+		name  string
+		field FieldInfo
+		want  DefaultLiteralKind
+	}{
+		{"a list", field("[]", anyJSON), DefaultLiteralJSON},
+		{"an object", field(`{ "a": [1, true, null] }`, anyJSON), DefaultLiteralJSON},
+		{"a string in its quotes", field(`"draft"`, anyJSON), DefaultLiteralJSON},
+		{"a number", field("3", anyJSON), DefaultLiteralJSON},
+		{"text that is no JSON", field("draft", anyJSON), DefaultLiteralUnknown},
+		{"two values", field("[] []", anyJSON), DefaultLiteralUnknown},
+		{"null", field(" null ", anyJSON), DefaultLiteralUnknown},
+		{"a list of JSON values", list, DefaultLiteralEmptyArray},
+		{"a map of JSON values", mapped, DefaultLiteralEmptyMap},
+		{"a scalar that holds text", field("[]", text), DefaultLiteralString},
+	} {
+		if got := ClassifyDefault(tc.field, nil); got != tc.want {
+			t.Errorf("ClassifyDefault(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	for raw, want := range map[string]string{
+		"{ \"a\": [1, 2.50, \"x y\"],\n \"b\": {} }": `{"a":[1,2.50,"x y"],"b":{}}`,
+		" [] ":  "[]",
+		"null":  "",
+		"draft": "",
+		"":      "",
+	} {
+		if got, ok := JSONDefault(raw); got != want || ok != (want != "") {
+			t.Errorf("JSONDefault(%q) = %q, %v; want %q", raw, got, ok, want)
+		}
+	}
+}

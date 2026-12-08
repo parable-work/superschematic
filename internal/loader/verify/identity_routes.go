@@ -406,7 +406,7 @@ func checkUserCreatable(db *ir.Schema, user *ir.TypeDef, creators, authDB string
 // sqlgen gives it, from its Default<T, V> (DDLPolicy.ColumnDefault) or,
 // for an audit timestamp, its type (DDLPolicy.ImpliedNowDefault).
 func needsValueOnCreate(db *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, scalarTypes map[string]string, policy sqlutil.DDLPolicy) bool {
-	if _, ok := policy.ColumnDefault(fd, sqlutil.ColumnType(db, fd, scalarTypes)); ok {
+	if _, ok := policy.ColumnDefault(fd, sqlutil.ColumnType(db, fd, scalarTypes), db.Scalars[fd.TypeRef.Name].IsAnyJSON()); ok {
 		return false
 	}
 	switch {
