@@ -342,7 +342,7 @@ set whose members each expire (`@key({ use: "set", ttlSeconds, maxMembers
   jittered `SIGTERM` drain closes, and singleflight auth coalescing. All four
   SDKs generate cursor-resuming `subscribe*` iterators with full-jitter
   backoff and a `SubscriptionClient` when `multiplexWebSocket` is configured;
-  a delta list's iterator yields one row per `item` frame
+  a delta list's or page's iterator yields one row per `item` frame
   (docs: `guides/subscriptions/`). A React UI over such a route uses the
   TypeScript SDK's live client and hooks (`./live`, `./react`), not a
   store of your own: a write hook's `optimistic` change shows before the

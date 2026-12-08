@@ -331,9 +331,9 @@ value and its id, `<value>|<id>`; a number is written padded with zeros to
 20 characters, so cursors order as text. A row's id is its `id`, `key` or
 `_id` member.
 
-The TypeScript server ends a stream whose caller reads too slowly with
-`closed("slow_consumer")` rather than holding frames without bound; the
-Go server writes each frame as it runs and waits on the caller. On
+The TypeScript and Go servers end a stream whose caller reads too slowly
+with `closed("slow_consumer")` rather than holding frames without bound:
+a stream holds at most 256 frames or 1 MiB its caller has not read. On
 `SIGTERM` the server sends `closed("server_draining")` to each stream,
 spread over `drainJitterMs`, so the callers do not all reconnect at once.
 
@@ -350,10 +350,15 @@ WebSocket at that path, outside `/api`. A client sends:
 
 The server sends the frames above as JSON objects with a `type` member,
 and `pong`. Each subscription runs its route through the server's router,
-under the route's checks. A credential that no longer passes closes every
-subscription on the socket. After a `reset`, the server sends the rows
-again on the same subscription; a second `SUB` with the same `subId`
-replaces it.
+under the route's checks. Its caller is the one the socket's credentials
+name, which the route's authenticator checks when the `SUB` opens and
+before each run, so the stream cap and the watches narrowed by the caller
+are that caller's. A `SUB` the route refuses with `401` or `403` gets its
+`closed`, and every subscription on the socket closes with it, since they
+share the credentials. So does a run whose credential no longer passes,
+or whose credential now names another caller. After a `reset`, the server
+sends the rows again on the same subscription; a second `SUB` with the
+same `subId` replaces it.
 
 The generated OpenAPI document declares `text/event-stream` beside
 `application/json` on the `200` answer, an optional `Last-Event-ID`
@@ -372,9 +377,9 @@ value. A `403` ends it.
 
 In snapshot mode the method yields each result. In delta mode it yields
 the data of each `item`: a single row for a read of one row, and one row
-at a time for a list. The Go, Python and Rust SDKs read a page's rows the
-same way, and type the method by the row. `gone`, `eose`, `reset` and `closed` reach
-callbacks.
+at a time for a list or a page. The Go, Python and Rust SDKs type the
+method by the row; the TypeScript SDK types it by the operation's result.
+`gone`, `eose`, `reset` and `closed` reach callbacks.
 
 | SDK | Method | Yields |
 | --- | --- | --- |
@@ -411,7 +416,9 @@ for order, err := range sdk.OrdersNamespace.SubscribeListOrders(ctx, &sdk.Subscr
 With `multiplexWebSocket` set, each SDK also has `subscriptions()`
 (`Subscriptions()` in Go), a client that holds one socket for many
 subscriptions, each with its own cursor. Its events are the frames above,
-the row data undecoded.
+the row data undecoded. The TypeScript and Go clients keep every frame
+for a subscription that reads them slowly, and its ending error after
+them; the server bounds what it holds for a slow socket.
 
 ```ts
 const client = sdk.subscriptions();
