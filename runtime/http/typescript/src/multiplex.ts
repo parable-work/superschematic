@@ -17,6 +17,7 @@ import {
   isDeltaCursorExpired,
   matchesWatch,
   rerunIntervalMsOf,
+  subscriptionWatchParams,
   toSubscriptionErrorEvent,
   type DeltaItemRecord,
   type OperationSubscribable,
@@ -112,6 +113,8 @@ interface ActiveSub {
   readonly subject: string | undefined;
   readonly params: Readonly<Record<string, unknown>>;
   readonly pathParams: Readonly<Record<string, string>>;
+  /** pathParams as the watches compare them with a notice, a UUID hyphenated (#1078). */
+  readonly watchParams: Readonly<Record<string, string>>;
   phase: SubscriptionPhase;
   closed: boolean;
   running: boolean;
@@ -543,6 +546,7 @@ export class MultiplexSubscriptionSession {
       subject: subCtx.principal?.subject,
       params,
       pathParams,
+      watchParams: subscriptionWatchParams(entry.spec.pathParams, pathParams),
       phase: 'buffering',
       closed: false,
       running: false,
@@ -576,7 +580,7 @@ export class MultiplexSubscriptionSession {
       if (notice !== undefined) {
         let matched = false;
         for (const watch of entry.subscribable.watches) {
-          if (matchesWatch(notice, watch, sub.pathParams, sub.ctx.principal, this.#permissionMatcher)) {
+          if (matchesWatch(notice, watch, sub.watchParams, sub.ctx.principal, this.#permissionMatcher)) {
             matched = true;
             break;
           }

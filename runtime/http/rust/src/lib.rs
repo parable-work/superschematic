@@ -154,10 +154,11 @@ mod token_source;
 // Multipart file uploads (D81): extraction, per-field constraints, and JSON
 // field parsing with upload fields set aside.
 pub mod upload;
+// A UUID's two forms: what the identity store and queues convert with, and
+// what a subscription's watch compares a notice with (#1078).
+mod uuid62;
 // The wake a queue client sends after an enqueue (D145), with the
 // `postgres` feature.
-#[cfg(any(feature = "identity", feature = "postgres", feature = "sqlite"))]
-mod uuid62;
 #[cfg(feature = "postgres")]
 pub mod wake;
 // A webhook verifier over a JWT carrying the body's SHA-256 (D81).

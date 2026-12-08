@@ -4,6 +4,7 @@ import { OperationResult } from './envelope.js';
 import type { MemoryStore, Ref } from './memorystore.js';
 import type { OperationSpec, RequestContext } from './operation.js';
 import { ErrorCode, HttpProblem } from './problem.js';
+import { isHyphenatedUUID, uuidToDb, uuidValue } from './uuid.js';
 
 /*
 Workers-safe Server-Sent Events (SSE) and registry subscription engine for
@@ -583,7 +584,47 @@ export function parseSubscriptionNotice(payload: string): SubscriptionNotice | u
   };
 }
 
-/** Reports whether a database change notice can affect a subscription watch. */
+/**
+ * The path parameters a subscription's watches compare with a notice
+ * (#1078): each one as the request named it, except a UUID parameter
+ * (`kind: 'uuid'`), which is its hyphenated text. The trigger's notice
+ * holds a key or `by` column as `<column>::text`, so a UUID column's value
+ * is hyphenated, while a client names a row by the id a response wrote,
+ * in base62. ctx.pathParams keeps the raw value the operation runs with.
+ */
+export function subscriptionWatchParams(
+  specParams: OperationSpec['pathParams'] | undefined,
+  pathParams: Readonly<Record<string, string>>
+): Readonly<Record<string, string>> {
+  let out: Record<string, string> | undefined;
+  for (const param of specParams ?? []) {
+    if (param.kind !== 'uuid') continue;
+    const value = pathParams[param.name];
+    if (value === undefined || uuidValue(value.trim()) === undefined) continue;
+    out ??= { ...pathParams };
+    out[param.name] = uuidToDb(value.trim());
+  }
+  return out ?? pathParams;
+}
+
+/**
+ * Whether a notice's `by` value is the caller's subject: the same text, or,
+ * for a UUID column, whose notice value is hyphenated, the same UUID as the
+ * subject, which a UUID subject holds in base62 (#1078).
+ */
+function isCallerValue(value: string | null | undefined, subject: string): boolean {
+  if (value === null || value === undefined) return false;
+  if (value === subject) return true;
+  if (!isHyphenatedUUID(value)) return false;
+  const id = uuidValue(subject);
+  return id !== undefined && id === uuidValue(value);
+}
+
+/**
+ * Reports whether a database change notice can affect a subscription watch.
+ * pathParams are the ones subscriptionWatchParams returns, a UUID
+ * parameter in its hyphenated form, as the notice holds it.
+ */
 export function matchesWatch(
   notice: SubscriptionNotice,
   watch: SubscriptionWatchSpec,
@@ -639,7 +680,7 @@ export function matchesWatch(
         allPresent = false;
         break;
       }
-      if (notice.by[filter.column] === principal.subject) {
+      if (isCallerValue(notice.by[filter.column], principal.subject)) {
         return true;
       }
     }
@@ -1317,6 +1358,8 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
     }
   };
 
+  // A notice holds a UUID key or column hyphenated; the request, as the client wrote it (#1078).
+  const watchParams = subscriptionWatchParams(spec.pathParams, ctx.pathParams);
   const watchTableNames = Array.from(
     new Set(subscribable.watches.flatMap(w => (w.sqlTable === w.table ? [w.sqlTable] : [w.sqlTable, w.table])))
   );
@@ -1339,7 +1382,7 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
           if (notice !== undefined) {
             let matched = false;
             for (const watch of subscribable.watches) {
-              if (matchesWatch(notice, watch, ctx.pathParams, ctx.principal, permissionMatcher)) {
+              if (matchesWatch(notice, watch, watchParams, ctx.principal, permissionMatcher)) {
                 matched = true;
                 break;
               }

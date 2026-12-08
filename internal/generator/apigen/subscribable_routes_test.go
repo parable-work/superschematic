@@ -197,7 +197,10 @@ func readFrame(t *testing.T, r *bufio.Reader) sseFrame {
 }
 
 func TestGeneratedSubscribableRouteEndToEnd(t *testing.T) {
+	// The trigger's notice holds the key hyphenated (<column>::text); a
+	// client names the row by the id a response wrote, base62 (#1078).
 	const tenantID = "11111111-1111-4111-8111-111111111111"
+	const tenantWireID = "WCfTognyye34UJm92NqYz"
 	impl := &stubTenant{name: "Acme Alpha"}
 	hub := subscribe.NewHub()
 	defer hub.Close()
@@ -256,7 +259,7 @@ func TestGeneratedSubscribableRouteEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/tenants/"+tenantID+"?includeArchived=false", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/tenants/"+tenantWireID+"?includeArchived=false", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
