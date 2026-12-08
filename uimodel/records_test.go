@@ -1,6 +1,7 @@
 package uimodel
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -245,6 +246,8 @@ func TestAReferenceIsResolvedByTheCoresRule(t *testing.T) {
 	}
 	if _, err := FieldReference(schema, nil, line, line.Fields[1]); err == nil {
 		t.Error("a reference to no type the schema declares is the core's error")
+	} else if refErr, ok := errors.AsType[*ReferenceError](err); !ok || refErr.Ref.Type != "Nothing" || refErr.Error() != refErr.Err.Error() {
+		t.Errorf("the error names the reference, and says the core's reason alone: %#v", err)
 	}
 	argRef, err := ArgumentReference(schema, nil, list.Arguments[1])
 	if err != nil || argRef == nil || argRef.Options != list {

@@ -637,60 +637,51 @@ func (f *argForm) render(picks map[string]pickRender) {
 	f.Choosable, f.UsesForm, f.Body = r.choosable, r.used["form"], r.String()
 }
 
-// argField builds the field of one argument. Its control and attributes
-// are those an input type's field of the same type and rules gets
-// (schemaSet.control); a list of an enum is a group of checkboxes, any
-// other list of values an input per value; a path argument is a hidden
-// input; and a value no control holds (a map, a list of lists, an object,
-// a list of booleans, a union, any JSON value) is its JSON text. A
-// boolean is a checkbox, as an input's is, but in a filter, whose
-// boolean is a select of true and false (booleanSelect).
+// argField builds the field of one argument: the shared UI model's
+// (uimodel's ArgumentField), whose control and attributes are those an
+// input type's field of the same type and rules gets; a list of an enum
+// is a group of checkboxes, any other list of values an input per value;
+// and a value no control holds (a map, a list of lists, an object, a list
+// of booleans, a union, any JSON value) is its JSON text. On top of the
+// model, a path argument is a hidden input, and a filter's boolean is a
+// select of true and false (booleanSelect), where an input's is a
+// checkbox. An argument's default is kept as declared, which the parse
+// reads for a blank field as the router reads an absent parameter.
 func (s schemaSet) argField(arg *ir.ArgumentDef, param generator.RustParam, location string, filter bool) *argField {
-	ref := arg.TypeRef
-	optional := strings.HasPrefix(param.RustType, "Option<")
+	// The model requires an argument the operation requires; the crate
+	// requires one its Args struct holds outside an Option.
+	held := *arg
+	held.Required = !strings.HasPrefix(param.RustType, "Option<")
+	mf := uimodel.NewForms(s.ui(), nil).ArgumentField(&held)
 	f := &formField{
-		Name:     param.Field,
-		JSONName: arg.Name,
-		Label:    uimodel.Humanize(arg.Name),
-		Hint:     uimodel.FirstLine(arg.Description),
-		Required: !optional && arg.Default == nil && !ref.IsArray,
+		Name:      param.Field,
+		JSONName:  arg.Name,
+		Label:     mf.Label,
+		Hint:      mf.Hint,
+		Kind:      string(mf.Kind),
+		Required:  mf.Required,
+		Control:   string(mf.Control),
+		Read:      string(mf.Read),
+		Attrs:     attrsOf(mf.Rules),
+		Options:   mf.Options,
+		enum:      mf.Enum,
+		Choosable: mf.Choosable,
+	}
+	if mf.Kind == uimodel.KindValueRows {
+		f.Kind = kindRepeated
 	}
 	af := &argField{
 		formField: f,
 		Local:     "arg_" + strings.TrimPrefix(param.Field, "r#"),
-		Split:     ref.IsArray && location == "query",
+		// A query list's values are split on commas, unless the list is
+		// its JSON text.
+		Split:  arg.TypeRef.IsArray && location == "query" && mf.Read != uimodel.ReadJSONText,
+		Search: mf.Control == uimodel.ControlSearch,
 	}
 	if arg.Default != nil {
 		af.Default, af.HasDefault = *arg.Default, true
 	}
-	// A list's control is its element's: no list rule has an attribute,
-	// and an element is never required.
-	field := &ir.FieldDef{
-		Name:       arg.Name,
-		TypeRef:    ir.TypeRef{Name: ref.Name},
-		Required:   f.Required,
-		ValueRules: arg.Element(),
-	}
-	enum := s.enum(ref.Name)
-	switch {
-	case ref.IsMap || ref.IsArrayOfArrays || s.objectType(ref.Name) != nil:
-		af.jsonText()
-	case enum != nil:
-		f.Options, f.enum = uimodel.EnumOptions(enum), enum
-		f.Kind, f.Control, f.Read = kindValue, "select", "text"
-		if ref.IsArray {
-			f.Kind = kindGroup
-		}
-	case !s.control(f, field):
-		af.jsonText()
-	case ref.IsArray && f.Control == "checkbox":
-		af.jsonText()
-	case ref.IsArray:
-		f.Kind = kindRepeated
-	default:
-		f.Kind = kindValue
-	}
-	boolean := f.Control == "checkbox"
+	boolean := mf.Control == uimodel.ControlCheckbox
 	if boolean && af.HasDefault {
 		af.Default = strconv.FormatBool(strings.EqualFold(strings.TrimSpace(af.Default), "true"))
 	}
@@ -701,13 +692,19 @@ func (s schemaSet) argField(arg *ir.ArgumentDef, param generator.RustParam, loca
 			// A path's boolean is true or false, as the page fills it.
 			f.Read = "yes_no"
 		}
+		if af.Search {
+			// A path argument is never the search text; this keeps its
+			// label too.
+			af.Search, f.Label = false, uimodel.Humanize(arg.Name)
+		}
 	case boolean && filter:
 		af.booleanSelect()
-	case arg.Search && f.Kind == kindValue && f.Read == "text":
-		// The search text is a search box labeled Search, with its rules'
-		// attributes, which no choices make a select (D62).
+	case arg.Search && !af.Search && f.Kind == kindValue && f.Read == string(uimodel.ReadText):
+		// The model leaves an enum's search argument a select; Topcoat
+		// makes it a search box, as it makes text, which no choices make
+		// a select (D62).
 		af.Search = true
-		f.Control, f.Label, f.Choosable = "search", "Search", false
+		f.Control, f.Label, f.Choosable = string(uimodel.ControlSearch), "Search", false
 	}
 	return af
 }
@@ -722,14 +719,6 @@ func (af *argField) booleanSelect() {
 	f := af.formField
 	f.Control, f.Read = "select", "yes_no"
 	f.Options = []formOption{{Value: "true", Label: "Yes"}, {Value: "false", Label: "No"}}
-}
-
-// jsonText makes the argument a textarea of its JSON text.
-func (af *argField) jsonText() {
-	f := af.formField
-	f.Kind, f.Control, f.Read, f.Attrs, f.Options, f.Choosable = kindValue, "textarea", "json_text", "", nil, false
-	f.Label += " (JSON)"
-	af.Split = false
 }
 
 // ReadExpr is the parse's read of the field as its argument's JSON: a

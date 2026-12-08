@@ -1,6 +1,7 @@
 package topcoat
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -637,7 +638,8 @@ func referencesOf(c *crate, schemas schemaSet, inProcess []declared, trails []tr
 			}
 			for _, arg := range op.Arguments {
 				if arg.Name == a.JSONName && arg.References != nil {
-					if source := b.source(fmt.Sprintf("%s.%s(%s)", f.Namespace, f.Operation, arg.Name), arg.References); source != nil {
+					ref, err := uimodel.ArgumentReference(b.schemas[0], b.dependencies, arg)
+					if source := b.source(fmt.Sprintf("%s.%s(%s)", f.Namespace, f.Operation, arg.Name), ref, err); source != nil {
 						site := refSite{Path: arg.Name, Keys: []string{arg.Name}, Source: source, Root: "form"}
 						site.Steps = []siteStep{{Field: a.Name, Key: arg.Name}}
 						site.Pick = source.Picks() && a.Kind == kindValue
@@ -691,28 +693,28 @@ func referencesOf(c *crate, schemas schemaSet, inProcess []declared, trails []tr
 
 // trail is the source that names a step of the console's trail (D44,
 // amended): the one target, by one value, that each operation's argument
-// at the step refers to, resolved by the core's rule. When they disagree
-// it is nil, and the build log names each; when its options operation has
-// no in-process call, nil with that reason.
+// at the step refers to, resolved by the core's rule (uimodel's
+// ArgumentReference). When they disagree it is nil, and the build log
+// names each; when its options operation has no in-process call, nil with
+// that reason.
 func (b *refBuilder) trail(step trailStep) *refSource {
 	var first *trailHolder
-	var target *ir.TypeDef
-	value := ""
+	var firstRef *uimodel.Reference
 	agree := true
 	var said []string
 	for i := range step.holders {
 		h := &step.holders[i]
-		resolved, err := ir.ResolveReference(b.schemas[0], b.dependencies, h.arg.References)
-		if err != nil {
+		ref, err := uimodel.ArgumentReference(b.schemas[0], b.dependencies, h.arg)
+		if err != nil || ref == nil {
 			continue
 		}
 		verb := "to"
 		if first == nil {
-			first, target, value, verb = h, resolved.Target, resolved.Value.Name, "refers to"
-		} else if resolved.Target != target || resolved.Value.Name != value {
+			first, firstRef, verb = h, ref, "refers to"
+		} else if ref.Target != firstRef.Target || ref.Value.Name != firstRef.Value.Name {
 			agree = false
 		}
-		said = append(said, fmt.Sprintf("%s %s %s by %s", h.name(), verb, targetName(resolved), resolved.Value.Name))
+		said = append(said, fmt.Sprintf("%s %s %s by %s", h.name(), verb, targetName(ref), ref.Value.Name))
 	}
 	switch {
 	case first == nil:
@@ -721,12 +723,12 @@ func (b *refBuilder) trail(step trailStep) *refSource {
 		b.log("  - topcoat: the trail names %s by its id: %s, and %s\n", first.item, strings.Join(said[:len(said)-1], ", "), said[len(said)-1])
 		return nil
 	}
-	return b.source(first.name(), first.arg.References)
+	return b.source(first.name(), firstRef, nil)
 }
 
 // targetName is a reference's target as the build log names it: by its
 // name, after its service's when a dependency declares it (D66).
-func targetName(resolved ir.ResolvedReference) string {
+func targetName(resolved *uimodel.Reference) string {
 	if resolved.TargetService != "" {
 		return resolved.TargetService + "." + resolved.TargetName
 	}
@@ -737,6 +739,9 @@ func targetName(resolved ir.ResolvedReference) string {
 type refBuilder struct {
 	schemas      schemaSet
 	dependencies map[string]*ir.Schema
+	// records are the model's records of the types whose references a
+	// record shows, which say how each value shows.
+	records *uimodel.Records
 	// calls are the in-process calls by their operation; noCall the reason
 	// of each operation without one.
 	calls  map[*ir.FieldDef]declared
@@ -787,11 +792,11 @@ func (b *refBuilder) structSites(st *formStruct, root string, prefix []siteStep,
 			if field == nil || !f.Choosable {
 				continue
 			}
-			ref := b.fieldReference(typeDef, field)
-			if ref == nil {
+			ref, err := uimodel.FieldReference(b.schemas[0], b.dependencies, typeDef, field)
+			if ref == nil && err == nil {
 				continue
 			}
-			if source := b.source(st.TypeName+"."+field.Name, ref); source != nil {
+			if source := b.source(st.TypeName+"."+field.Name, ref, err); source != nil {
 				sites = append(sites, refSite{Path: strings.Join(keys, "."), Keys: keys, Source: source, Root: root, Steps: steps, Pick: source.Picks()})
 			}
 		case kindObject, kindObjectRows:
@@ -834,47 +839,55 @@ func (b *refBuilder) recordSites(typeName string, prefix []string, open map[stri
 			delete(open, ref.Name)
 			continue
 		}
-		held := b.fieldReference(typeDef, field)
-		if held == nil || !b.labelled(ref.Name) {
+		held, err := uimodel.FieldReference(b.schemas[0], b.dependencies, typeDef, field)
+		if held == nil && err == nil || !b.labelled(typeDef, field) {
 			continue
 		}
-		if source := b.source(typeName+"."+field.Name, held); source != nil {
+		if source := b.source(typeName+"."+field.Name, held, err); source != nil {
 			sites = append(sites, refSite{Path: strings.Join(keys, "."), Keys: keys, Source: source})
 		}
 	}
 	return sites
 }
 
-// fieldReference is the reference a field of holder holds (D61, amended):
-// its RefersTo, or, without one, the reference a relation's key derives
-// from holder's @source, so a key that reads a relation's foreign key is
-// offered and labeled as a written one is. Nil when it refers to nothing.
-func (b *refBuilder) fieldReference(holder *ir.TypeDef, field *ir.FieldDef) *ir.ReferenceDef {
-	ref, _ := ir.FieldReference(b.schemas[0], b.dependencies, holder, field)
-	return ref
-}
-
-// labelled reports whether a display component shows a value of the named
-// type as text or a number, which its choices label: not an enum, a date
-// or a time, a boolean or JSON.
-func (b *refBuilder) labelled(name string) bool {
-	if b.schemas.enum(name) != nil || timeFunc(b.schemas.scalar(name)) != "" {
-		return false
+// labelled reports whether a display component shows a value of field,
+// of holder, or each of its list's, as text or a number, an amount
+// included, which its choices label: not an enum, a date or a time, a
+// boolean or JSON (the model's record's Shape).
+func (b *refBuilder) labelled(holder *ir.TypeDef, field *ir.FieldDef) bool {
+	if b.records == nil {
+		b.records = uimodel.NewRecords(b.schemas.ui())
 	}
-	switch b.schemas.leafOf(name) {
-	case stringLeaf, integerLeaf, numberLeaf:
-		return true
+	for _, f := range b.records.RecordOf(holder).Fields {
+		if f.Def != field {
+			continue
+		}
+		shape := f.Shape
+		for shape.Kind == uimodel.ShapeList {
+			shape = *shape.Elem
+		}
+		switch shape.Kind {
+		case uimodel.ShapeText, uimodel.ShapeNumber, uimodel.ShapeMoney:
+			return true
+		}
 	}
 	return false
 }
 
-// source is the source of a reference holder holds, resolved by the core's
-// rule (ir.ResolveReference), or nil, with the reason in the build log,
-// when its options operation has no in-process call.
-func (b *refBuilder) source(holder string, ref *ir.ReferenceDef) *refSource {
-	resolved, err := ir.ResolveReference(b.schemas[0], b.dependencies, ref)
+// source is the source of the reference holder holds, resolved by the
+// core's rule (uimodel's FieldReference and ArgumentReference), or nil,
+// with the reason in the build log, when it does not resolve, err, or its
+// options operation has no in-process call. A field's RefersTo, or the
+// reference a relation's key derives from its type's @source (D61,
+// amended), are both a reference, so a key that reads a relation's
+// foreign key is offered and labeled as a written one is.
+func (b *refBuilder) source(holder string, resolved *uimodel.Reference, err error) *refSource {
 	if err != nil {
-		b.log("  - topcoat: %s refers to %s, which the extension ignores: %v\n", holder, ref.Type, err)
+		target := ""
+		if refErr, ok := errors.AsType[*uimodel.ReferenceError](err); ok {
+			target = refErr.Ref.Type
+		}
+		b.log("  - topcoat: %s refers to %s, which the extension ignores: %v\n", holder, target, err)
 		return nil
 	}
 	options := resolved.OptionsSet.Name + "." + resolved.Options.Name
@@ -932,7 +945,7 @@ func (b *refBuilder) source(holder string, ref *ir.ReferenceDef) *refSource {
 
 // pluralOf names a reference's target's items in a sentence: the
 // target's @display plural, else its name in words.
-func (b *refBuilder) pluralOf(resolved ir.ResolvedReference) string {
+func (b *refBuilder) pluralOf(resolved *uimodel.Reference) string {
 	if display := resolved.Target.Display; display != nil && display.Plural != "" {
 		return display.Plural
 	}

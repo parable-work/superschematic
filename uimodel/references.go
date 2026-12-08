@@ -19,11 +19,23 @@ type Reference struct {
 // operation (D61, amended), which only a client of that API calls.
 func (r *Reference) Remote() bool { return r.OptionsService != "" }
 
+// ReferenceError is why a reference does not resolve: the core's reason
+// (ir.ResolveReference), which Error says alone, and the reference, which
+// a build log may name.
+type ReferenceError struct {
+	Ref *ir.ReferenceDef
+	Err error
+}
+
+func (e *ReferenceError) Error() string { return e.Err.Error() }
+
+func (e *ReferenceError) Unwrap() error { return e.Err }
+
 // FieldReference is the reference field of holder holds, in the API
 // schema and its dependencies: its RefersTo, or the one a relation's key
 // derives from holder's @source (ir.FieldReference). It is nil, with no
-// error, when the field refers to nothing, and nil with the core's reason
-// when the reference does not resolve.
+// error, when the field refers to nothing, and nil with the core's reason,
+// a *ReferenceError, when the reference does not resolve.
 func FieldReference(schema *ir.Schema, dependencies map[string]*ir.Schema, holder *ir.TypeDef, field *ir.FieldDef) (*Reference, error) {
 	ref, _ := ir.FieldReference(schema, dependencies, holder, field)
 	return resolve(schema, dependencies, ref)
@@ -44,7 +56,7 @@ func resolve(schema *ir.Schema, dependencies map[string]*ir.Schema, ref *ir.Refe
 	}
 	resolved, err := ir.ResolveReference(schema, dependencies, ref)
 	if err != nil {
-		return nil, err
+		return nil, &ReferenceError{Ref: ref, Err: err}
 	}
 	return &Reference{ResolvedReference: resolved, Noun: Noun(resolved.Target)}, nil
 }
