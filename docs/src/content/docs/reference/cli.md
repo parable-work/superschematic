@@ -186,7 +186,9 @@ implementation's manifest (`package.json`, `Cargo.toml`, a Go module's
 warning on that manifest (#866). It writes nothing
 under the output root. Like a build it writes each service's sentinel,
 `src/service.generated.ts`, the handle other services' configs import,
-when it is missing or stale.
+when it is missing or stale, and beside it the declarations of the tables
+a DB schema's version graphs generate, `src/tables.generated.ts`
+([Name a generated table in an API schema](/superschematic/reference/version-graphs/#name-a-generated-table-in-an-api-schema)).
 
 Given a service directory, it checks that service and every service it
 depends on (`dependencies`, `authDb`, `calls`, `buckets` and

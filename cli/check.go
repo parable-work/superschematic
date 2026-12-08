@@ -57,7 +57,8 @@ and the @envVars secret each API on it holds) and behaviors a generator
 does not render, with the file, line, column and severity of each. It writes
 nothing under the output root. Like a build, it writes each service's
 sentinel (src/service.generated.ts), the handle other services' configs
-import.
+import, and the declarations of the tables a DB schema's version graphs
+generate (src/tables.generated.ts).
 
 Given a service directory, it checks that service and every service it
 depends on; given a services root, or a schemas root holding services/,
@@ -655,6 +656,11 @@ func (l *checkLoad) check(service buildplan.Service) {
 			if err != nil {
 				findings = append(findings, checkDiagnostic{File: filepath.Join(service.Dir, "src", sentinel.GeneratedFile), Severity: string(verify.SeverityError), Message: "writing the service sentinel: " + err.Error()})
 			} else if changed {
+				c.rewrote = append(c.rewrote, service.Name)
+			}
+			if changed, err := emitGeneratedTables(service.Dir, schema, c.reg); err != nil {
+				findings = append(findings, checkDiagnostic{File: filepath.Join(service.Dir, filepath.FromSlash(sentinel.TablesFile)), Severity: string(verify.SeverityError), Message: err.Error()})
+			} else if changed && !slices.Contains(c.rewrote, service.Name) {
 				c.rewrote = append(c.rewrote, service.Name)
 			}
 		}

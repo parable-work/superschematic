@@ -400,6 +400,52 @@ The generated `createdBy`, `updatedBy` and `deletedBy` fields take the
 scalar of the schema's first such audit field in type name order, else the
 root key's.
 
+### Name a generated table in an API schema
+
+No schema file declares these tables, so the build of a TypeScript DB
+schema declares them in its package: `src/tables.generated.ts`, beside the
+service's sentinel, which `src/index.ts` re-exports. It holds a class for
+each generated table, with the fields above and their types, each
+released member's `<Member>Released` among them, and the two enums. `build`
+and `check` write it, rewrite it when a member or a graph changes, and
+remove it when the schema declares no graph. Commit it with the schema's
+files. The loader does not read it: the `@versionGraph` and `@graphMember`
+declarations make the tables.
+
+An API schema imports a generated table from the database's package and
+names it in `@source`, as it names a table a schema file declares:
+
+```ts
+import { PartReleased, RecipeRef } from "@schemas/recipes-db";
+
+// A part of a recipe's released tree.
+@source(PartReleased)
+export abstract class ReleasedPartView {
+  id: Identity.UUID;
+  recipeId: Identity.UUID;
+  entityKey: Identity.UUID;
+  heading: string;
+  sequence: Generic.Int64;
+}
+
+export class ReleasedParts {
+  @auth
+  @rest(HttpMethod.GET, "released-parts")
+  @paginated()
+  @tableOperation()
+  listReleasedParts(): ReleasedPartView[] {
+    throw new Error("schema declaration only");
+  }
+}
+```
+
+The view is checked against the table's fields, and a `@tableOperation`
+reads and lists its rows through the database's repositories. One that
+would write a generated table is refused: the graph's operations write
+them, a ref's version fences every write through it, and a commit and its
+patches are written once. A schema in a data form names the table in its
+`imports` block, as it names any table of another service.
+
 ## The core
 
 The core is one Rust crate, `runtime/versiongraph/rust`, with no IO, clock

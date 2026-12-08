@@ -14,6 +14,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/profile"
 	"github.com/parable-work/superschematic/internal/sentinel"
+	"github.com/parable-work/superschematic/internal/writer"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -139,12 +140,36 @@ func buildService(opts buildServiceOptions) (*buildServiceResult, error) {
 		} else {
 			_, _ = fmt.Fprintln(opts.Log, "  - sentinel up to date")
 		}
+		tablesChanged, err := emitGeneratedTables(opts.ServicePath, schema, opts.Registry)
+		if err != nil {
+			return err
+		}
+		if tablesChanged {
+			_, _ = fmt.Fprintf(opts.Log, "  + generated tables written (%s)\n", sentinel.TablesFile)
+		}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 
 	return generateService(opts, schema, cfg)
+}
+
+// emitGeneratedTables writes the declarations of the tables a DB schema's
+// version graphs generate beside the service's sentinel
+// (sentinel.TablesFile), so a TypeScript schema can name one in @source
+// (#1031), and removes the file when the schema generates none. It reports
+// whether anything on disk changed.
+func emitGeneratedTables(servicePath string, schema *ir.Schema, reg *registry.Registry) (bool, error) {
+	content, err := writer.GeneratedTables(schema, reg)
+	if err != nil {
+		return false, fmt.Errorf("declaring the generated tables: %w", err)
+	}
+	changed, err := sentinel.EmitTables(servicePath, content)
+	if err != nil {
+		return false, fmt.Errorf("writing %s: %w", sentinel.TablesFile, err)
+	}
+	return changed, nil
 }
 
 // hasServiceSentinel reports whether the service at servicePath has a

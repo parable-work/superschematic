@@ -429,6 +429,13 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		r.errorf("", "%s: its result %s is @source(%s), the released rows of %s, which the graph's release writes; a @tableOperation reads and lists them, and a %s would be overwritten", owner, result.view.Name, result.source.Name, result.source.ReleasedOf, kind)
 		return
 	}
+	if result.source.Origin == ir.OriginVersionGraph && writes {
+		// The graph's engine owns the rows of the tables it generates: a
+		// ref's version fences every write through it, and a commit and
+		// its patches are written once (#1031).
+		r.errorf("", "%s: its result %s is @source(%s), a table a version graph generates, which the graph's operations write; a @tableOperation reads and lists its rows, and a %s would write past the graph", owner, result.view.Name, result.source.Name, kind)
+		return
+	}
 	if result.source.IsAppendOnlyAudit() && (kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert || kind == ir.TableOperationDelete || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove || kind == ir.TableOperationMerge) {
 		r.errorf("", "%s: its result %s is @source(%s), an append-only audit table (#925); @tableOperation %s is refused because audit chain rows cannot be updated or deleted", owner, result.view.Name, result.source.Name, kind)
 		return

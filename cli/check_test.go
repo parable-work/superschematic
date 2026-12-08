@@ -864,3 +864,26 @@ func TestCheckReportsScaffoldWarningsWithoutFailingOrWriting(t *testing.T) {
 		}
 	})
 }
+
+// TestCheckWritesTheTablesAVersionGraphGenerates: like a build, a check of
+// a DB service whose schema declares a version graph writes the
+// declarations of the graph's generated tables beside its sentinel
+// (src/tables.generated.ts, #1031), as the fixture commits them, and the
+// API whose views name them in @source checks in the same run.
+func TestCheckWritesTheTablesAVersionGraphGenerates(t *testing.T) {
+	servicesRoot := prepareTSServicesRoot(t, "fixture-version-graph-db", "fixture-graph-tables-api")
+	tables := filepath.Join(servicesRoot, "fixture-version-graph-db", "src", "tables.generated.ts")
+	committed, err := os.ReadFile(tables)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(tables))
+
+	out, err := runCheckCommand(t, servicesRoot)
+	require.NoError(t, err, out)
+	assert.Regexp(t, `^Checked 2 schema services in \d+ms: ok\n$`, out)
+	written, err := os.ReadFile(tables)
+	require.NoError(t, err, "the check wrote no tables.generated.ts")
+	assert.Equal(t, string(committed), string(written))
+	index, err := os.ReadFile(filepath.Join(servicesRoot, "fixture-version-graph-db", "src", "index.ts"))
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(index), `export * from "./tables.generated";`))
+}
