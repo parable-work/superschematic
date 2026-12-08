@@ -2,6 +2,7 @@ package registry
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -41,10 +42,8 @@ func TestNamingKeysBoundsWhatABuildOfAKindReads(t *testing.T) {
 	keys, ok := reg.NamingKeys("Tasks")
 	require.True(t, ok)
 	require.Equal(t, EveryBuildNamingKeys, keys)
-	for _, kind := range []string{"API", "DB", "General", "Stack", "Catalog"} {
-		_, ok := reg.NamingKeys(kind)
-		require.False(t, ok, kind)
-	}
+	_, ok = reg.NamingKeys("Catalog")
+	require.False(t, ok, "a kind the registry does not hold may read any key")
 
 	// A generator on DB and a resolver run in no build of a Tasks
 	// service, whatever their extension says.
@@ -96,4 +95,54 @@ func TestNamingKeysBoundsWhatABuildOfAKindReads(t *testing.T) {
 		require.True(t, ok, name)
 		require.Equal(t, EveryBuildNamingKeys, keys, name)
 	}
+}
+
+// TestTheCoreKindsBoundTheirNamingKeys: every core kind bounds what a
+// build of it reads of the naming file. Bucket reads what every build
+// reads; Site the keys its package and the Bun workspace's root name;
+// DB, General and MemoryStore every key but build-all's and an API's
+// own; API and Stack every key but build-all's. A key the naming file
+// gains later is read by the kinds that read every key but some.
+func TestTheCoreKindsBoundTheirNamingKeys(t *testing.T) {
+	reg := New(naming.Default())
+	all := NamingFileKeys()
+	require.Contains(t, all, "go_module_root")
+	require.Contains(t, all, "tasks")
+	but := func(excluded ...string) []string {
+		return slices.DeleteFunc(slices.Clone(all), func(key string) bool { return slices.Contains(excluded, key) })
+	}
+	union := func(keys ...string) []string {
+		out := slices.Concat(EveryBuildNamingKeys, keys)
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	for kind, want := range map[string][]string{
+		"Bucket":      EveryBuildNamingKeys,
+		"Site":        union("http_runtime_npm_package", "implementation_paths", "npm_scope", "paths", "rules_npm_package", "scalar_npm_package", "versiongraph_npm_package"),
+		"DB":          but("cache", "deps", "go_api", "model_input_schema_budget", "python_sdk_module_prefix", "python_sdk_module_suffix", "rust_api", "tool_any_json_null"),
+		"General":     but("cache", "deps", "go_api", "model_input_schema_budget", "python_sdk_module_prefix", "python_sdk_module_suffix", "rust_api", "tool_any_json_null"),
+		"MemoryStore": but("cache", "deps", "go_api", "model_input_schema_budget", "python_sdk_module_prefix", "python_sdk_module_suffix", "rust_api", "tool_any_json_null"),
+		"API":         but("cache", "deps"),
+		"Stack":       but("cache", "deps"),
+		"Tasks":       EveryBuildNamingKeys,
+	} {
+		keys, ok := reg.NamingKeys(kind)
+		require.True(t, ok, kind)
+		require.Equal(t, want, keys, kind)
+	}
+}
+
+// TestNamingWithKeysResetsTheOtherKeys: the naming the build cache
+// digests for a kind keeps the keys the kind reads and resets the rest,
+// tables whole.
+func TestNamingWithKeysResetsTheOtherKeys(t *testing.T) {
+	n := naming.Default()
+	n.Cache.Root = "/tmp/cache"
+	n.GoAPI.ValidationErrorCode = "invalid"
+	got := NamingWithKeys(n, []string{"go_module_root", "go_api"})
+	require.Equal(t, n.GoModuleRoot, got.GoModuleRoot)
+	require.Equal(t, "invalid", got.GoAPI.ValidationErrorCode)
+	require.Empty(t, got.NpmScope)
+	require.Equal(t, naming.CacheConfig{}, got.Cache)
+	require.Equal(t, "/tmp/cache", n.Cache.Root, "n is left as it was")
 }

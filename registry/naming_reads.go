@@ -1,9 +1,12 @@
 package registry
 
 import (
+	"reflect"
 	"slices"
 	"sort"
+	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -38,6 +41,70 @@ type NamingReader interface {
 // value the naming file refuses fails every build, which a reader of the
 // file covers by holding the whole file when the file does not parse.
 var EveryBuildNamingKeys = []string{"auth_provider", "authoring_packages", "behaviors", "extension", "package_aliases", "tasks"}
+
+// buildAllNamingKeys are the keys of the naming file build-all reads
+// around the builds and no build of a service reads: [cache], where its
+// entries sit and the files every entry's key hashes by their bytes, and
+// [deps], where it copies the dependency graph once every service has
+// built. A schema input holds the files [cache] inputs names whatever
+// keys it holds.
+var buildAllNamingKeys = []string{"cache", "deps"}
+
+// apiNamingKeys are the keys of the naming file only an API's own
+// outputs read: its Go and Rust routers ([go_api], [rust_api]), its
+// tools' documents (model_input_schema_budget, tool_any_json_null) and
+// its Python SDK's module (python_sdk_module_prefix and _suffix). A build
+// of a service of another kind runs none of that code, nor do the
+// services it loads unless they are APIs.
+var apiNamingKeys = []string{"go_api", "model_input_schema_budget", "python_sdk_module_prefix", "python_sdk_module_suffix", "rust_api", "tool_any_json_null"}
+
+// NamingFileKeys returns every top-level key and table of the naming file,
+// sorted: the toml name of each field of naming.Naming.
+func NamingFileKeys() []string {
+	typ := reflect.TypeFor[naming.Naming]()
+	var keys []string
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		key, _, _ := strings.Cut(field.Tag.Get("toml"), ",")
+		if !field.IsExported() || key == "" || key == "-" {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// namingKeysBut returns every key of the naming file but excluded, for a
+// kind whose builds read the file widely: a key the file gains later is
+// read until its kind says otherwise.
+func namingKeysBut(excluded ...string) []string {
+	var keys []string
+	for _, key := range NamingFileKeys() {
+		if !slices.Contains(excluded, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// NamingWithKeys returns n with every top-level key of the naming file
+// that keys does not hold reset to its zero value, so a digest of it
+// covers those keys alone (the build cache's key, D203). A table is reset
+// whole; a key keys holds keeps its value.
+func NamingWithKeys(n naming.Naming, keys []string) naming.Naming {
+	value := reflect.ValueOf(&n).Elem()
+	typ := value.Type()
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		key, _, _ := strings.Cut(field.Tag.Get("toml"), ",")
+		if !field.IsExported() || key == "" || key == "-" || slices.Contains(keys, key) {
+			continue
+		}
+		value.Field(i).SetZero()
+	}
+	return n
+}
 
 // NamingKeys returns the keys of the naming file a build of a service of
 // kind reads, sorted, and whether the registry can bound them. It cannot

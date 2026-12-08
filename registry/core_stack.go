@@ -43,6 +43,12 @@ func stackKind() KindSpec {
 		NoSentinel:              true,
 		ImportsSiblingSentinels: true,
 		Verify:                  verifyStack,
+		// Its servers build over every service it deploys, which reads
+		// every key a build reads. What else its build reads, the checkout
+		// it resolves its environments for and the other stacks its CI
+		// builds, is no key of the naming file, and the build cache keys
+		// a stack on both.
+		NamingKeys: namingKeysBut(buildAllNamingKeys...),
 	}
 }
 

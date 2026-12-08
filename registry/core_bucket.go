@@ -22,6 +22,9 @@ func bucketKind() KindSpec {
 			pkgStack: true,
 		},
 		Verify: verifyBucket,
+		// A build of a bucket runs no generator and loads no other
+		// service, and its schema declares nothing a key could name.
+		NamingKeys: []string{},
 	}
 }
 

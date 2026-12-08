@@ -46,6 +46,10 @@ func memoryStoreKind() KindSpec {
 		},
 		Pipeline: []string{memoryStoreGenerator},
 		Verify:   verifyMemoryStore,
+		// Its definitions import the types of the services its payloads
+		// come from, by the names each language's keys give them, and
+		// none of it is an API's own code.
+		NamingKeys: namingKeysBut(slices.Concat(buildAllNamingKeys, apiNamingKeys)...),
 	}
 }
 
