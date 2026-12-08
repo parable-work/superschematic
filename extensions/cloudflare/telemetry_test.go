@@ -3,6 +3,7 @@ package cloudflare_test
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -276,6 +277,24 @@ func TestTelemetryInAContainer(t *testing.T) {
 	}
 	if len(env.Secrets) != 1 || env.Secrets[0].ID != "Telemetry.OTLP_HEADERS" || !slices.Equal(env.Secrets[0].Readers, []string{"shop-pricing"}) {
 		t.Errorf("the environment's secrets are %+v", env.Secrets)
+	}
+
+	// service.version is the image, by its repository as a part of its own,
+	// not the bundle's digest, which the deploy pins for a Worker alone, so
+	// the deploy pins it to the image's digest as it does CONTAINER_IMAGE.
+	repo := cloudflare.ContainerImageRepo(accountID, "container-stack", "shop-pricing")
+	attributes := siteBinding(version, "OTEL_RESOURCE_ATTRIBUTES")
+	if got, want := jsonOf(t, attributes["text"]), `{"$concat":["deployment.environment.name=Staging,cloud.provider=cloudflare,cloud.platform=cloudflare_workers,cloud.account.id=`+accountID+`,service.version=","`+repo+`"]}`; got != want {
+		t.Errorf("the container's resource attributes are\n%s, want\n%s", got, want)
+	}
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	pinned, err := stack.PinImages(env, map[string]string{"shop-pricing": repo + "@" + digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinnedVersion := node(t, pinned, "shop-pricing.version")
+	if got, want := jsonOf(t, siteBinding(pinnedVersion, "OTEL_RESOURCE_ATTRIBUTES")["text"]), `{"$concat":["deployment.environment.name=Staging,cloud.provider=cloudflare,cloud.platform=cloudflare_workers,cloud.account.id=`+accountID+`,service.version=","`+repo+"@"+digest+`"]}`; got != want {
+		t.Errorf("the pinned container's resource attributes are\n%s, want\n%s", got, want)
 	}
 }
 

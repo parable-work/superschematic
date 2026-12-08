@@ -2471,7 +2471,8 @@ export abstract class Staging {}
 Each server and job then gets `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_SERVICE_NAME`, its name, `OTEL_RESOURCE_ATTRIBUTES` with the
 environment, `cloud.provider=cloudflare`, the account and the bundle's
-digest as `service.version`, and the sampler, as plain text bindings.
+digest as `service.version`, and the sampler, as plain text bindings. A
+Cloudflare Container's `service.version` is its image by digest.
 `fetch.ts` makes each request a server span and each call a client span
 that carries `traceparent`, and sends the spans a request ended after its
 response, through `waitUntil`: an isolate runs no I/O between requests.

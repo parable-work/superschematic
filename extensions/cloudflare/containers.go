@@ -320,8 +320,9 @@ func containerVersion(ctx registry.PlatformContext, v accountValues, mode string
 		return nil, err
 	}
 	// The trace export's bindings, when it exports, reach the container's
-	// process as its config's do, a headers secret among them (#644).
-	telemetry, err := telemetryBindings(env, v, d)
+	// process as its config's do, a headers secret among them, and name
+	// the image as service.version, which the deploy pins (#644).
+	telemetry, err := telemetryBindings(env, v, d, ContainerImageRepo(v.accountID, env.Stack, d.Name))
 	if err != nil {
 		return nil, err
 	}
