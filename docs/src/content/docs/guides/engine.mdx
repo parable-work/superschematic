@@ -297,6 +297,11 @@ namespace. The handler makes its tools from the namespace's live types:
 one per operation the behaviors declare, such as `note_transition` and
 `note_propose`, and `list_schemas`, `describe_schema`, `define_schema` and
 `publish_schema`. A caller lists only the tools the policy lets them call.
+An operation whose behavior's declaration says `invocationPolicy: "ask"`
+runs only once the person confirms the call, as on a generated server.
+None of the core's behaviors asks; for one that does, give `serveMcp` the
+`confirmations` that sign them
+([Confirming a tool that asks](/superschematic/guides/development-mode/#confirming-a-tool-that-asks)).
 The example's test speaks JSON-RPC to it, as an MCP client does:
 
 <Snippet example="engine-notes" file="test/notes.dev.test.ts" symbol="mcp" />

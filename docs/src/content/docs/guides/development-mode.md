@@ -371,6 +371,10 @@ setInterval(() => dev.runDue(), 1000);
   needs a transport: pass `mcp` with a `serve`
   that answers a request over the caller's tools, such as `serveMcp` of
   `@superschematic/http-runtime/mcp`. Without one, the endpoint is `404`.
+  The tool set names the tools that ask (`confirms`, an entry's
+  `confirm: true`), and the transport confirms their calls with the
+  `McpConfirmations` the host gives `serveMcp`, scoped to the namespace.
+  Without them a call of such a tool is refused and runs nothing.
 
 The store keeps the tables `superschematic-rules-dev` keeps, so a file
 either host wrote, the other opens. `@superschematic/rules-handler/sqlite`
@@ -516,6 +520,43 @@ The engine has no tool that publishes. Development mode has one, since
 publishing is what it is for. A tool the access policy refuses the caller
 is not listed. A call that is refused answers a tool error whose
 structured content is the problem.
+
+### Confirming a tool that asks
+
+Each tool's `_meta` carries its invocation policy, `invocationPolicy`
+(D93). An operation's tool takes it from its behavior's declaration, and
+every other tool is `"auto"`, as a compiled API's table and behavior
+operations are unless its `@mcp` says otherwise. A tool whose policy is
+`"ask"` runs only once the person confirms the call, the same way a
+generated server's endpoint runs it
+([Confirming a tool that asks](/superschematic/reference/mcp-tools/#confirming-a-tool-that-asks)):
+
+- a 2026-07-28 client that elicits forms gets `input_required`, and its
+  retry with `accept` runs the call;
+- any other client gets a tool error, `428 confirmation_required`, whose
+  `details` hold `summary`, `confirmationToken` and `expiresAt`, and the
+  same call with `confirmationToken` added runs;
+- `tools/list` lists the optional `confirmationToken` argument for each
+  such tool;
+- a confirmation binds the namespace, the tool, the caller and the exact
+  arguments, expires after ten minutes and redeems once. One that does
+  not redeem asks again and says why: `invalid`, `expired`, `mismatch` or
+  `used`;
+- a call whose arguments make no request is refused at once, and no one
+  is asked.
+
+Development mode has no registry, so it reads the core's policy. A value
+the core's policy does not know, such as an extension's `"always"`, asks
+too: it asks before more calls rather than fewer. None of the core's
+behaviors declares an operation that asks, so with them alone no tool
+asks. `define_schema` and `publish_schema` are `"auto"`.
+
+`superschematic-dev` signs its confirmations with a key of 32 random
+bytes it draws when it starts, and keeps their claims in its process. A
+token is good on the process that gave it, and none survives a restart.
+An embedding host passes its own `Confirmations` with
+`Options::with_confirmations`. Runtime mode's server confirms the same
+way.
 
 ## A table's answers
 

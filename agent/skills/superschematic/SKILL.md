@@ -571,7 +571,10 @@ set whose members each expire (`@key({ use: "set", ttlSeconds, maxMembers
   valid 1-128 character ASCII namespace isolated per tenant), per-namespace
   event streams at `/namespaces/{namespace}/events` and MCP at
   `/namespaces/{namespace}/mcp`,
-  whose tools include `define_schema` and `publish_schema`. A request's
+  whose tools include `define_schema` and `publish_schema`, and which
+  confirms a call of an operation whose declaration asks as a generated
+  endpoint does (D93: `confirmation_required` and a `confirmationToken`
+  to call again with once the person confirms). A request's
   caller is the `X-Superschematic-Subject` header, or `--as`, and
   `--policy` takes the engine's access policy (`"permission"` or
   `{"rules": [...]}`). In a TypeScript server written by hand, mount it
