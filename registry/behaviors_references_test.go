@@ -102,7 +102,7 @@ func TestCoreOperationsStateTheirPermissions(t *testing.T) {
 				"acquire":       {"acquirePermission"},
 				"release":       {"overridePermission"},
 				"expire":        {"overridePermission"},
-				"direct":        {"directPermission", "overridePermission"},
+				"direct":        {"directPermission|overridePermission"},
 				"expireHolder":  {"overridePermission"},
 				"resetExpiries": {"overridePermission"},
 			},

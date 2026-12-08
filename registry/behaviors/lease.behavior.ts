@@ -432,7 +432,7 @@ export abstract class Lease<C extends LeaseConfig> {
    * refused when the config names neither; another behavior of the type sends
    * one with call(), as the principal it runs for, without either.
    * @writes
-   * @checks directPermission overridePermission
+   * @checks directPermission|overridePermission
    */
   abstract direct(params: DirectParams): DirectResult;
 

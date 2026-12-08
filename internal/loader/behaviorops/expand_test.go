@@ -182,7 +182,7 @@ func TestPerOperationPermissionsOnBudgetLeaseRetriesAndSchedules(t *testing.T) {
 		"leaseHeartbeat":          nil,
 		"leaseRelease":            {"jobs.override"},
 		"leaseExpire":             {"jobs.override"},
-		"leaseDirect":             {"jobs.direct", "jobs.override"},
+		"leaseDirect":             {"jobs.direct"},
 		"leaseAcknowledge":        nil,
 		"leaseExpireHolder":       {"jobs.override"},
 		"leaseResetExpiries":      {"jobs.override"},
