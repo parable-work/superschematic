@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,22 +14,113 @@ import (
 
 var identitySQLIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-var identityAllowedFields = map[string][]string{
+// identityNamedTable is a table the user model adds, as an override of its
+// names reads it (#661): the fields it may rename, and those of them that
+// are to-one relations, whose column is the field's name with _id.
+type identityNamedTable struct {
+	fields    []string
+	relations []string
+}
+
+// identityNamedTables are the tables the User and UserRole traits add, by
+// name, each with the fields the expansion gives it.
+var identityNamedTables = map[string]identityNamedTable{
 	ir.IdentitySessionTable: {
-		"id", ir.IdentitySessionUserField, ir.IdentitySessionTokenHashField,
-		ir.IdentitySessionCreatedAtField, ir.IdentitySessionExpiresAtField,
-		ir.IdentitySessionLastSeenAtField, ir.IdentitySessionRevokedAtField,
+		fields: []string{
+			"id", ir.IdentitySessionUserField, ir.IdentitySessionTokenHashField,
+			ir.IdentitySessionCreatedAtField, ir.IdentitySessionExpiresAtField,
+			ir.IdentitySessionLastSeenAtField, ir.IdentitySessionRevokedAtField,
+		},
+		relations: []string{ir.IdentitySessionUserField},
 	},
 	ir.IdentityCredentialTable: {
-		"id", ir.IdentityCredentialUserField, ir.IdentityCredentialPasswordHashField,
-		ir.IdentityCredentialPasswordChangedAtField, ir.IdentityCredentialDisabledAtField,
-		ir.IdentityCredentialPendingAtField,
+		fields: []string{
+			"id", ir.IdentityCredentialUserField, ir.IdentityCredentialPasswordHashField,
+			ir.IdentityCredentialPasswordChangedAtField, ir.IdentityCredentialDisabledAtField,
+			ir.IdentityCredentialPendingAtField,
+		},
+		relations: []string{ir.IdentityCredentialUserField},
+	},
+	ir.IdentityAPIKeyTable: {
+		fields: []string{
+			"id", ir.IdentityAPIKeyUserField, ir.IdentityAPIKeyNameField, ir.IdentityAPIKeyTokenHashField,
+			ir.IdentityAPIKeyTokenHintField, ir.IdentityAPIKeyPermissionsField, ir.IdentityAPIKeyAllowedOriginsField,
+			ir.IdentityAPIKeyAllowedAddressesField, ir.IdentityAPIKeyCreatedAtField, ir.IdentityAPIKeyExpiresAtField,
+			ir.IdentityAPIKeyLastUsedAtField, ir.IdentityAPIKeyRevokedAtField,
+		},
+		relations: []string{ir.IdentityAPIKeyUserField},
+	},
+	ir.IdentityOAuthClientTable: {
+		fields: []string{
+			"id", ir.IdentityOAuthClientIDField, ir.IdentityOAuthClientKindField, ir.IdentityOAuthClientNameField,
+			ir.IdentityOAuthClientURIField, ir.IdentityOAuthClientRedirectURIsField, ir.IdentityOAuthClientCreatedAtField,
+			ir.IdentityOAuthClientRefreshedAtField, ir.IdentityOAuthClientFreshUntilField, ir.IdentityOAuthClientLastUsedAtField,
+		},
+	},
+	ir.IdentityOAuthGrantTable: {
+		fields: []string{
+			"id", ir.IdentityOAuthGrantUserField, ir.IdentityOAuthGrantClientField, ir.IdentityOAuthGrantPermissionsField,
+			ir.IdentityOAuthGrantResourceField, ir.IdentityOAuthGrantCreatedAtField, ir.IdentityOAuthGrantExpiresAtField,
+			ir.IdentityOAuthGrantLastUsedAtField, ir.IdentityOAuthGrantRevokedAtField,
+		},
+		relations: []string{ir.IdentityOAuthGrantUserField, ir.IdentityOAuthGrantClientField},
+	},
+	ir.IdentityOAuthCodeTable: {
+		fields: []string{
+			"id", ir.IdentityOAuthCodeClientField, ir.IdentityOAuthCodeUserField, ir.IdentityOAuthCodeGrantField,
+			ir.IdentityOAuthCodeRedirectURIField, ir.IdentityOAuthCodeChallengeField, ir.IdentityOAuthCodeStateField,
+			ir.IdentityOAuthCodeScopeField, ir.IdentityOAuthCodeResourceField, ir.IdentityOAuthCodeNonceField,
+			ir.IdentityOAuthCodeCodeHashField, ir.IdentityOAuthCodeCreatedAtField, ir.IdentityOAuthCodeExpiresAtField,
+			ir.IdentityOAuthCodeUsedAtField,
+		},
+		relations: []string{ir.IdentityOAuthCodeClientField, ir.IdentityOAuthCodeUserField, ir.IdentityOAuthCodeGrantField},
+	},
+	ir.IdentityOAuthTokenTable: {
+		fields: []string{
+			"id", ir.IdentityOAuthTokenGrantField, ir.IdentityOAuthTokenKindField, ir.IdentityOAuthTokenTokenHashField,
+			ir.IdentityOAuthTokenCreatedAtField, ir.IdentityOAuthTokenExpiresAtField, ir.IdentityOAuthTokenUsedAtField,
+			ir.IdentityOAuthTokenRevokedAtField,
+		},
+		relations: []string{ir.IdentityOAuthTokenGrantField},
 	},
 	ir.IdentityRoleGrantTable: {
-		"id", ir.IdentityRoleGrantUserField, ir.IdentityRoleGrantRoleField,
-		ir.IdentityRoleGrantGrantedAtField,
+		fields: []string{
+			"id", ir.IdentityRoleGrantUserField, ir.IdentityRoleGrantRoleField,
+			ir.IdentityRoleGrantGrantedAtField,
+		},
+		relations: []string{ir.IdentityRoleGrantUserField, ir.IdentityRoleGrantRoleField},
+	},
+	ir.IdentityRoleProposalTable: {
+		fields: []string{
+			"id", ir.IdentityRoleProposalKindField, ir.IdentityRoleProposalStatusField, ir.IdentityRoleProposalRoleField,
+			ir.IdentityRoleProposalUserField, ir.IdentityRoleProposalRoleNameField, ir.IdentityRoleProposalPermissionsField,
+			ir.IdentityRoleProposalProposedByField, ir.IdentityRoleProposalProposedAtField, ir.IdentityRoleProposalDecidedByField,
+			ir.IdentityRoleProposalDecidedAtField,
+		},
+		relations: []string{
+			ir.IdentityRoleProposalRoleField, ir.IdentityRoleProposalUserField,
+			ir.IdentityRoleProposalProposedByField, ir.IdentityRoleProposalDecidedByField,
+		},
 	},
 }
+
+// The options of the User and UserRole traits that name an added table's
+// table and columns (#661), in the order a message lists them.
+var (
+	userTableNamingOptions = []struct{ option, table string }{
+		{"session", ir.IdentitySessionTable},
+		{"credential", ir.IdentityCredentialTable},
+		{"apiKey", ir.IdentityAPIKeyTable},
+		{"oauthClient", ir.IdentityOAuthClientTable},
+		{"oauthGrant", ir.IdentityOAuthGrantTable},
+		{"oauthCode", ir.IdentityOAuthCodeTable},
+		{"oauthToken", ir.IdentityOAuthTokenTable},
+	}
+	userRoleTableNamingOptions = []struct{ option, table string }{
+		{"grant", ir.IdentityRoleGrantTable},
+		{"proposal", ir.IdentityRoleProposalTable},
+	}
+)
 
 func checkIdentityTableNaming(td *ir.TypeDef, trait, option, targetTable string, naming *ir.IdentityTableNaming, r *Result) {
 	if naming == nil {
@@ -37,11 +129,11 @@ func checkIdentityTableNaming(td *ir.TypeDef, trait, option, targetTable string,
 	if naming.Table != "" && !identitySQLIdent.MatchString(naming.Table) {
 		r.errorf(td.Owner, "%s: the %s trait's %s.table %q is not a SQL identifier", td.Name, trait, option, naming.Table)
 	}
-	allowed := identityAllowedFields[targetTable]
+	table := identityNamedTables[targetTable]
 	seen := map[string]string{}
-	for _, field := range allowed {
+	for _, field := range table.fields {
 		col := sqlutil.ColumnNameOf(field)
-		if field == ir.IdentitySessionUserField || field == ir.IdentityCredentialUserField || field == ir.IdentityRoleGrantUserField || field == ir.IdentityRoleGrantRoleField {
+		if slices.Contains(table.relations, field) {
 			col += "_id"
 		}
 		if override, ok := naming.Columns[field]; ok {
@@ -57,8 +149,8 @@ func checkIdentityTableNaming(td *ir.TypeDef, trait, option, targetTable string,
 			seen[col] = field
 		}
 	}
-	for field := range naming.Columns {
-		if !slices.Contains(allowed, field) {
+	for _, field := range slices.Sorted(maps.Keys(naming.Columns)) {
+		if !slices.Contains(table.fields, field) {
 			r.errorf(td.Owner, "%s: the %s trait's %s.columns names unknown field %q of %s", td.Name, trait, option, field, targetTable)
 		}
 	}
@@ -151,11 +243,8 @@ func checkUserTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 		checkLoginField(schema, td, login, r)
 	}
 
-	if cfg.Session != nil {
-		checkIdentityTableNaming(td, "User", "session", ir.IdentitySessionTable, cfg.Session, r)
-	}
-	if cfg.Credential != nil {
-		checkIdentityTableNaming(td, "User", "credential", ir.IdentityCredentialTable, cfg.Credential, r)
+	for _, o := range userTableNamingOptions {
+		checkIdentityTableNaming(td, "User", o.option, o.table, cfg.TableNaming(o.table), r)
 	}
 	if cfg.Name != "" {
 		switch name := fieldNamed(td, cfg.Name); {
@@ -221,8 +310,12 @@ func checkUserRoleTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 			r.errorf(td.Owner, "%s: the UserRole trait's review.permission %q is not dotted segments of letters, digits, _ and -, such as identity.roles.review", td.Name, perm)
 		}
 	}
-	if td.UserRole != nil && td.UserRole.Grant != nil {
-		checkIdentityTableNaming(td, "UserRole", "grant", ir.IdentityRoleGrantTable, td.UserRole.Grant, r)
+	for _, o := range userRoleTableNamingOptions {
+		checkIdentityTableNaming(td, "UserRole", o.option, o.table, td.UserRole.TableNaming(o.table), r)
+	}
+	// UserRoleProposal is added only beside review.
+	if td.UserRole != nil && td.UserRole.Proposal != nil && td.UserRole.Review == nil {
+		r.errorf(td.Owner, "%s: the UserRole trait's proposal names the table of %s, which only review adds; set review, or drop proposal", td.Name, ir.IdentityRoleProposalTable)
 	}
 }
 
@@ -240,27 +333,23 @@ func checkIdentityKey(td *ir.TypeDef, trait string, r *Result) {
 	}
 }
 
-// checkIdentityNames refuses a definition or a table that takes a name of a
-// table the expansion adds beside user, the schema's User table, and an
-// authored index whose identifier equals one it adds.
+// identitySQLTableName is the SQL name of table, one the expansion adds
+// beside user: the name the User or UserRole trait gives it (#661), or the
+// table's name in snake case.
 func identitySQLTableName(schema *ir.Schema, user *ir.TypeDef, table string) string {
-	switch table {
-	case ir.IdentitySessionTable:
-		if user.User != nil && user.User.Session != nil && user.User.Session.Table != "" {
-			return user.User.Session.Table
-		}
-	case ir.IdentityCredentialTable:
-		if user.User != nil && user.User.Credential != nil && user.User.Credential.Table != "" {
-			return user.User.Credential.Table
-		}
-	case ir.IdentityRoleGrantTable:
-		if role := schema.UserRoleTable(); role != nil && role.UserRole != nil && role.UserRole.Grant != nil && role.UserRole.Grant.Table != "" {
-			return role.UserRole.Grant.Table
-		}
+	naming := user.User.TableNaming(table)
+	if role := schema.UserRoleTable(); naming == nil && role != nil {
+		naming = role.UserRole.TableNaming(table)
+	}
+	if naming != nil && naming.Table != "" {
+		return naming.Table
 	}
 	return codegen.ToSnakeCase(table)
 }
 
+// checkIdentityNames refuses a definition or a table that takes a name of a
+// table the expansion adds beside user, the schema's User table, and an
+// authored index whose identifier equals one it adds.
 func checkIdentityNames(schema *ir.Schema, user *ir.TypeDef, r *Result) {
 	for _, table := range identity.Tables {
 		if definedName(schema, table) {
@@ -282,7 +371,7 @@ func checkIdentityNames(schema *ir.Schema, user *ir.TypeDef, r *Result) {
 	}
 	authored := authoredIndexNames(schema)
 	for _, gen := range generated {
-		id, err := sqlutil.IndexName(codegen.ToSnakeCase(gen.Type), gen.Index.Keys, gen.Index.Name, gen.Index.Unique)
+		id, err := sqlutil.IndexName(identitySQLTableName(schema, user, gen.Type), gen.Index.Keys, gen.Index.Name, gen.Index.Unique)
 		if td := schema.Types[gen.Type]; td != nil {
 			id, err = sqlutil.IndexNameIn(td, gen.Index.Keys, gen.Index.Name, gen.Index.Unique)
 		}

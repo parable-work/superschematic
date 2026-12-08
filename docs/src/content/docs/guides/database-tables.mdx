@@ -210,11 +210,24 @@ The fields keep their names in the row types, the filters and the API.
 
 Two tables, or two columns of a table, a column the generator adds among
 them (including a `@blindIndex` `<col>_bidx` column), may not take one
-name, and the load says which. The expanded user-model tables `Session`,
-`UserCredential` and `UserRoleGrant` can override their SQL table and
-column names via `session`, `credential` on `User<{ ... }>` and `grant`
-on `UserRole<{ ... }>` (`{ table?: string; columns?: Record<string, string> }`);
-the identity descriptor, DDL, migrations and Go, TypeScript and Rust
+name, and the load says which. The tables the user model adds take
+their SQL table and column names from options of its traits, each
+`{ table?: string; columns?: Record<string, string> }` keyed by field
+name: `session`, `credential`, `apiKey`, `oauthClient`, `oauthGrant`,
+`oauthCode` and `oauthToken` on `User<{ ... }>` name `Session`,
+`UserCredential`, `UserApiKey` and the four OAuth tables, and `grant` and
+`proposal` on `UserRole<{ ... }>` name `UserRoleGrant` and
+`UserRoleProposal`, which only `review` adds:
+
+```ts
+export abstract class Account implements User<{
+  login: "email";
+  apiKey: { table: "auth_api_keys"; columns: { user: "account_id" } };
+  oauthToken: { table: "auth_oauth_tokens" };
+}> { ... }
+```
+
+The identity descriptor, DDL, migrations and Go, TypeScript and Rust
 identity stores all follow those names. A table a version graph or a
 projection view names itself takes no override, and neither does a list
 relation, whose foreign key is a column of the other table. Adding,

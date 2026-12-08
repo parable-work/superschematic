@@ -719,11 +719,17 @@ func (e *emitter) identityTraits(def *ir.TypeDef) []string {
 		if user.Name != "" {
 			members = append(members, "name: "+quote(user.Name))
 		}
-		if s := identityTableNamingLiteral(user.Session); s != "" {
-			members = append(members, "session: "+s)
-		}
-		if c := identityTableNamingLiteral(user.Credential); c != "" {
-			members = append(members, "credential: "+c)
+		for _, o := range []struct {
+			key    string
+			naming *ir.IdentityTableNaming
+		}{
+			{"session", user.Session}, {"credential", user.Credential}, {"apiKey", user.APIKey},
+			{"oauthClient", user.OAuthClient}, {"oauthGrant", user.OAuthGrant},
+			{"oauthCode", user.OAuthCode}, {"oauthToken", user.OAuthToken},
+		} {
+			if lit := identityTableNamingLiteral(o.naming); lit != "" {
+				members = append(members, o.key+": "+lit)
+			}
 		}
 		out = append(out, fmt.Sprintf("%s<{ %s }>", e.useCoreTrait("User"), strings.Join(members, "; ")))
 	}
@@ -734,6 +740,9 @@ func (e *emitter) identityTraits(def *ir.TypeDef) []string {
 		}
 		if g := identityTableNamingLiteral(role.Grant); g != "" {
 			members = append(members, "grant: "+g)
+		}
+		if p := identityTableNamingLiteral(role.Proposal); p != "" {
+			members = append(members, "proposal: "+p)
 		}
 		if len(members) > 0 {
 			out = append(out, fmt.Sprintf("%s<{ %s }>", e.useCoreTrait("UserRole"), strings.Join(members, "; ")))

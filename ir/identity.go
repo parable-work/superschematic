@@ -25,8 +25,10 @@ import (
 const OriginIdentity = "identity"
 
 // IdentityTableNaming holds optional SQL table and column name overrides for
-// an identity table added by the user model (Session, UserCredential,
-// UserRoleGrant) (#661). Keys in Columns are schema field names.
+// a table the user model adds (#661): Session, UserCredential, UserApiKey
+// and the OAuth tables on the User trait, UserRoleGrant and
+// UserRoleProposal on the UserRole trait. Keys in Columns are schema field
+// names.
 type IdentityTableNaming struct {
 	Table   string            `json:"table,omitempty" yaml:"table,omitempty"`
 	Columns map[string]string `json:"columns,omitempty" yaml:"columns,omitempty"`
@@ -50,6 +52,41 @@ type UserTrait struct {
 
 	// Credential overrides the SQL table and column names of the added UserCredential table (#661).
 	Credential *IdentityTableNaming `json:"credential,omitempty" yaml:"credential,omitempty"`
+
+	// APIKey overrides the SQL table and column names of the added UserApiKey table (#661).
+	APIKey *IdentityTableNaming `json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
+
+	// OAuthClient, OAuthGrant, OAuthCode and OAuthToken override the SQL
+	// table and column names of the added OAuth tables (#661).
+	OAuthClient *IdentityTableNaming `json:"oauthClient,omitempty" yaml:"oauthClient,omitempty"`
+	OAuthGrant  *IdentityTableNaming `json:"oauthGrant,omitempty" yaml:"oauthGrant,omitempty"`
+	OAuthCode   *IdentityTableNaming `json:"oauthCode,omitempty" yaml:"oauthCode,omitempty"`
+	OAuthToken  *IdentityTableNaming `json:"oauthToken,omitempty" yaml:"oauthToken,omitempty"`
+}
+
+// TableNaming returns the override the trait holds for table, one of the
+// tables the User trait adds, or nil (#661).
+func (t *UserTrait) TableNaming(table string) *IdentityTableNaming {
+	if t == nil {
+		return nil
+	}
+	switch table {
+	case IdentitySessionTable:
+		return t.Session
+	case IdentityCredentialTable:
+		return t.Credential
+	case IdentityAPIKeyTable:
+		return t.APIKey
+	case IdentityOAuthClientTable:
+		return t.OAuthClient
+	case IdentityOAuthGrantTable:
+		return t.OAuthGrant
+	case IdentityOAuthCodeTable:
+		return t.OAuthCode
+	case IdentityOAuthTokenTable:
+		return t.OAuthToken
+	}
+	return nil
 }
 
 // NameField returns the field a principal's display name comes from: Name,
@@ -72,11 +109,27 @@ type RoleReviewConfig struct {
 // a @unique text field named IdentityRoleNameField and a list-of-strings
 // field named IdentityRolePermissionsField. Review, when set, turns
 // reviewed role edits on (#625) and adds UserRoleProposal beside
-// UserRoleGrant. Grant overrides the SQL table and column names of the added
-// UserRoleGrant table (#661).
+// UserRoleGrant. Grant and Proposal override the SQL table and column names
+// of the added UserRoleGrant and UserRoleProposal tables (#661).
 type UserRoleTrait struct {
-	Review *RoleReviewConfig    `json:"review,omitempty" yaml:"review,omitempty"`
-	Grant  *IdentityTableNaming `json:"grant,omitempty" yaml:"grant,omitempty"`
+	Review   *RoleReviewConfig    `json:"review,omitempty" yaml:"review,omitempty"`
+	Grant    *IdentityTableNaming `json:"grant,omitempty" yaml:"grant,omitempty"`
+	Proposal *IdentityTableNaming `json:"proposal,omitempty" yaml:"proposal,omitempty"`
+}
+
+// TableNaming returns the override the trait holds for table, one of the
+// tables the UserRole trait adds, or nil (#661).
+func (t *UserRoleTrait) TableNaming(table string) *IdentityTableNaming {
+	if t == nil {
+		return nil
+	}
+	switch table {
+	case IdentityRoleGrantTable:
+		return t.Grant
+	case IdentityRoleProposalTable:
+		return t.Proposal
+	}
+	return nil
 }
 
 // The fields a UserRole table declares.

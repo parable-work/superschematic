@@ -1440,3 +1440,251 @@ async fn custom_table_and_column_overrides_on_expanded_identity_tables() {
     store.revoke_role(&alice.id, &role.id).await.unwrap();
     assert!(store.user_roles(&alice.id).await.unwrap().is_empty());
 }
+
+/// The API key, OAuth and role proposal tables under the names the User
+/// trait's `apiKey`, `oauthClient`, `oauthGrant`, `oauthCode` and
+/// `oauthToken` options and the UserRole trait's `proposal` give them
+/// (#661): the store reads and writes them by the descriptor's names. The
+/// fixture's names are renamed away, so a statement that still uses one
+/// fails. SQLite rewrites the references to a renamed table only with
+/// foreign keys on.
+#[tokio::test]
+async fn renamed_api_key_oauth_and_role_proposal_tables() {
+    use superschematic_http_runtime::identity::{
+        NewOAuthRequest, NewOAuthToken, NewRoleProposal, OAuthApproval, OAuthClientKind,
+        OAuthClientRow, OAuthTokenKind, ROLE_PROPOSAL_KIND_GRANT_ROLE,
+    };
+
+    let ddl = format!(
+        r#"PRAGMA foreign_keys = ON;
+{}
+CREATE TABLE "user_role_proposal" (
+  "id" TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6)))),
+  "kind" TEXT NOT NULL,
+  "status" TEXT NOT NULL,
+  "role_id" TEXT NOT NULL REFERENCES "role" ("id") ON DELETE CASCADE,
+  "user_id" TEXT REFERENCES "user" ("id") ON DELETE CASCADE,
+  "role_name" TEXT,
+  "permissions" TEXT,
+  "proposed_by_id" TEXT NOT NULL REFERENCES "user" ("id") ON DELETE CASCADE,
+  "proposed_at" TEXT NOT NULL,
+  "decided_by_id" TEXT REFERENCES "user" ("id") ON DELETE SET NULL,
+  "decided_at" TEXT
+);
+ALTER TABLE "user_api_key" RENAME TO "auth_api_keys";
+ALTER TABLE "auth_api_keys" RENAME COLUMN "user_id" TO "account_id";
+ALTER TABLE "auth_api_keys" RENAME COLUMN "token_hash" TO "key_hash";
+ALTER TABLE "oauth_client" RENAME TO "auth_oauth_clients";
+ALTER TABLE "auth_oauth_clients" RENAME COLUMN "client_id" TO "client_key";
+ALTER TABLE "oauth_grant" RENAME TO "auth_oauth_grants";
+ALTER TABLE "auth_oauth_grants" RENAME COLUMN "client_id" TO "client_ref";
+ALTER TABLE "auth_oauth_grants" RENAME COLUMN "revoked_at" TO "withdrawn_at";
+ALTER TABLE "oauth_code" RENAME TO "auth_oauth_codes";
+ALTER TABLE "auth_oauth_codes" RENAME COLUMN "code_hash" TO "code_digest";
+ALTER TABLE "oauth_token" RENAME TO "auth_oauth_tokens";
+ALTER TABLE "auth_oauth_tokens" RENAME COLUMN "grant_id" TO "grant_ref";
+ALTER TABLE "user_role_proposal" RENAME TO "auth_role_proposals";
+ALTER TABLE "auth_role_proposals" RENAME COLUMN "proposed_by_id" TO "proposer_id";
+"#,
+        fixture("sqlite/create.sql")
+    );
+    let renamed = descriptor(|d| {
+        d["apiKey"]["table"] = Value::from("auth_api_keys");
+        d["apiKey"]["columns"]["user"] = Value::from("account_id");
+        d["apiKey"]["columns"]["tokenHash"] = Value::from("key_hash");
+        d["oauth"]["client"]["table"] = Value::from("auth_oauth_clients");
+        d["oauth"]["client"]["columns"]["clientId"] = Value::from("client_key");
+        d["oauth"]["grant"]["table"] = Value::from("auth_oauth_grants");
+        d["oauth"]["grant"]["columns"]["client"] = Value::from("client_ref");
+        d["oauth"]["grant"]["columns"]["revokedAt"] = Value::from("withdrawn_at");
+        d["oauth"]["code"]["table"] = Value::from("auth_oauth_codes");
+        d["oauth"]["code"]["columns"]["codeHash"] = Value::from("code_digest");
+        d["oauth"]["token"]["table"] = Value::from("auth_oauth_tokens");
+        d["oauth"]["token"]["columns"]["grant"] = Value::from("grant_ref");
+        d["roleProposal"] = serde_json::json!({
+            "table": "auth_role_proposals",
+            "columns": {
+                "id": "id", "kind": "kind", "status": "status", "role": "role_id",
+                "user": "user_id", "roleName": "role_name", "permissions": "permissions",
+                "proposedBy": "proposer_id", "proposedAt": "proposed_at",
+                "decidedBy": "decided_by_id", "decidedAt": "decided_at"
+            }
+        });
+    });
+    let db = sqlite_with(&ddl);
+    let store = db.store(&renamed);
+    let minute = Duration::from_secs(60);
+    let hour = Duration::from_secs(3600);
+    let alice = create_user(&store, "alice@example.com", "Alice").await;
+    let bob = create_user(&store, "bob@example.com", "Bob").await;
+
+    // API keys.
+    let key = store
+        .create_api_key(NewApiKey {
+            user_id: alice.id.clone(),
+            name: "ci".to_owned(),
+            token_hash: hash_of(1),
+            token_hint: Some("abcd".to_owned()),
+            permissions: Some(strings(&["notes.read"])),
+            allowed_origins: None,
+            allowed_addresses: None,
+            created_at: at(Duration::ZERO),
+            expires_at: at(hour),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.find_api_key(&hash_of(1)).await.unwrap().user.id,
+        alice.id
+    );
+    store
+        .touch_api_key(&key.id, at(minute), at(Duration::ZERO))
+        .await
+        .unwrap();
+    let keys = store.list_api_keys(&alice.id).await.unwrap();
+    assert_eq!(
+        keys.iter().map(|k| k.id.clone()).collect::<Vec<_>>(),
+        vec![key.id.clone()]
+    );
+    store
+        .rotate_api_key(
+            &alice.id,
+            &key.id,
+            &hash_of(2),
+            Some("efgh"),
+            at(2 * minute),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.find_api_key(&hash_of(2)).await.unwrap().api_key.id,
+        key.id
+    );
+
+    // The OAuth flow: a client, a request, its approval into a grant and a
+    // code, the code's redemption, and the grant's tokens.
+    let oauth = store
+        .oauth()
+        .expect("the descriptor names the OAuth tables");
+    let client = oauth
+        .register_client(&OAuthClientRow {
+            client_id: "dcr_test_client".to_owned(),
+            kind: OAuthClientKind::Registered,
+            name: "Claude".to_owned(),
+            uri: None,
+            redirect_uris: strings(&["https://claude.ai/callback"]),
+            at: at(Duration::ZERO),
+            fresh_until: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        oauth.find_client("dcr_test_client").await.unwrap().id,
+        client.id
+    );
+    let request = oauth
+        .create_request(&NewOAuthRequest {
+            client_id: client.id.clone(),
+            redirect_uri: "https://claude.ai/callback".to_owned(),
+            code_challenge: "challenge".to_owned(),
+            state: None,
+            scope: None,
+            resource: "https://app.example.com/api/mcp".to_owned(),
+            nonce: "nonce".to_owned(),
+            created_at: at(Duration::ZERO),
+            expires_at: at(10 * minute),
+        })
+        .await
+        .unwrap();
+    let grant = oauth
+        .approve_request(
+            &request.id,
+            &OAuthApproval {
+                user_id: alice.id.clone(),
+                permissions: None,
+                created_at: at(minute),
+                grant_expires_at: at(hour),
+                code_hash: hash_of(3),
+                code_expires_at: at(2 * minute),
+            },
+            at(minute),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oauth.find_code(&hash_of(3)).await.unwrap().id, request.id);
+    assert!(
+        !oauth
+            .redeem_code(&hash_of(3), at(minute))
+            .await
+            .unwrap()
+            .replay
+    );
+    oauth
+        .create_tokens(
+            &grant.id,
+            &[NewOAuthToken {
+                kind: OAuthTokenKind::Access,
+                token_hash: hash_of(4),
+                created_at: at(minute),
+                expires_at: at(hour),
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        oauth.find_token(&hash_of(4)).await.unwrap().grant.id,
+        grant.id
+    );
+    oauth
+        .touch_grant(&grant.id, at(2 * minute), at(minute))
+        .await
+        .unwrap();
+    let grants = oauth.list_grants(&alice.id, at(2 * minute)).await.unwrap();
+    assert_eq!(grants.len(), 1);
+
+    // Role proposals.
+    let role = store
+        .create_role("editor", &strings(&["notes.read"]))
+        .await
+        .unwrap();
+    let proposal = store
+        .create_role_proposal(NewRoleProposal {
+            kind: ROLE_PROPOSAL_KIND_GRANT_ROLE.to_owned(),
+            role_id: role.id.clone(),
+            user_id: Some(alice.id.clone()),
+            role_name: None,
+            permissions: None,
+            proposed_by: alice.id.clone(),
+            proposed_at: at(minute),
+        })
+        .await
+        .unwrap();
+    let pending = store.list_role_proposals(Some("pending")).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].proposed_by, alice.id);
+    let approved = store
+        .approve_role_proposal(&proposal.id, &bob.id, at(2 * minute))
+        .await
+        .unwrap();
+    assert_eq!(approved.status, "approved");
+    assert_eq!(store.user_roles(&alice.id).await.unwrap().len(), 1);
+
+    // Disabling the user revokes the key and the grant.
+    store
+        .set_disabled(&alice.id, true, at(5 * minute))
+        .await
+        .unwrap();
+    assert!(store
+        .find_api_key(&hash_of(2))
+        .await
+        .unwrap()
+        .api_key
+        .revoked_at
+        .is_some());
+    assert!(oauth
+        .get_grant(&grant.id)
+        .await
+        .unwrap()
+        .revoked_at
+        .is_some());
+}

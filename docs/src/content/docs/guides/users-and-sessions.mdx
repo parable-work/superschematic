@@ -74,6 +74,12 @@ export abstract class Role extends Auditable implements UserRole { ... }
 A declaration without `of` enqueues on the role table's own writes, a
 role's rename or a change of its permissions.
 
+Each of these tables takes a table name and column names of your own
+from an option of the trait that adds it: `session`, `credential`,
+`apiKey`, `oauthClient`, `oauthGrant`, `oauthCode` and `oauthToken` on
+`User`, `grant` and `proposal` on `UserRole`
+([Table and column names](/superschematic/guides/database-tables/#table-and-column-names)).
+
 It also writes the identity descriptor, `identity/<schema>.json` beside the
 Go types and a constant in the Go, TypeScript and Rust types
 (`IdentityDescriptor`, `identityDescriptor`, `IDENTITY_DESCRIPTOR`). The

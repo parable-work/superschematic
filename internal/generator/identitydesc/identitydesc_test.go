@@ -712,3 +712,89 @@ func TestIdentityExpandedTableNamingOverrides(t *testing.T) {
 		}
 	}
 }
+
+// TestIdentityAPIKeyOAuthAndProposalNamingOverrides: the descriptor and the
+// DDL take the names the User trait's apiKey and OAuth options and the
+// UserRole trait's proposal give the tables the expansion adds (#661).
+func TestIdentityAPIKeyOAuthAndProposalNamingOverrides(t *testing.T) {
+	schema := ir.NewSchema("custom-auth-db", ir.SchemaKindDB)
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+	schema.Scalars["Contact.Email"] = &ir.ScalarDef{Name: "Contact.Email", LanguagePrimitive: ir.LanguageString, CaseInsensitive: true, TypeMappings: map[string]string{"sql": "CITEXT"}}
+	schema.Types["Account"] = &ir.TypeDef{
+		Name: "Account",
+		Role: ir.RoleDBTable,
+		User: &ir.UserTrait{
+			Login:       "email",
+			APIKey:      &ir.IdentityTableNaming{Table: "auth_api_keys", Columns: map[string]string{"user": "account_id", "tokenHash": "key_hash"}},
+			OAuthClient: &ir.IdentityTableNaming{Table: "auth_oauth_clients", Columns: map[string]string{"clientId": "client_key"}},
+			OAuthGrant:  &ir.IdentityTableNaming{Table: "auth_oauth_grants", Columns: map[string]string{"client": "client_ref"}},
+			OAuthCode:   &ir.IdentityTableNaming{Table: "auth_oauth_codes", Columns: map[string]string{"codeHash": "code_digest"}},
+			OAuthToken:  &ir.IdentityTableNaming{Table: "auth_oauth_tokens", Columns: map[string]string{"grant": "grant_ref"}},
+		},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Required: true, Unique: true},
+		},
+	}
+	schema.Types["Role"] = &ir.TypeDef{
+		Name: "Role",
+		Role: ir.RoleDBTable,
+		UserRole: &ir.UserRoleTrait{
+			Review:   &ir.RoleReviewConfig{Permission: "identity.roles.review"},
+			Proposal: &ir.IdentityTableNaming{Table: "auth_role_proposals", Columns: map[string]string{"proposedBy": "proposer_id"}},
+		},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Unique: true},
+			{Name: "permissions", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
+		},
+	}
+	identity.Expand(schema)
+
+	d := describe(t, schema)
+	if d.APIKey == nil || d.APIKey.Table != "auth_api_keys" || d.APIKey.Columns.User != "account_id" || d.APIKey.Columns.TokenHash != "key_hash" {
+		t.Fatalf("APIKey descriptor = %+v", d.APIKey)
+	}
+	if d.OAuth == nil {
+		t.Fatal("OAuth descriptor is nil")
+	}
+	if c := d.OAuth.Client; c.Table != "auth_oauth_clients" || c.Columns.ClientID != "client_key" {
+		t.Errorf("OAuth client descriptor = %+v", c)
+	}
+	if g := d.OAuth.Grant; g.Table != "auth_oauth_grants" || g.Columns.Client != "client_ref" || g.Columns.User != "user_id" {
+		t.Errorf("OAuth grant descriptor = %+v", g)
+	}
+	if c := d.OAuth.Code; c.Table != "auth_oauth_codes" || c.Columns.CodeHash != "code_digest" {
+		t.Errorf("OAuth code descriptor = %+v", c)
+	}
+	if tok := d.OAuth.Token; tok.Table != "auth_oauth_tokens" || tok.Columns.Grant != "grant_ref" {
+		t.Errorf("OAuth token descriptor = %+v", tok)
+	}
+	if p := d.RoleProposal; p == nil || p.Table != "auth_role_proposals" || p.Columns.ProposedBy != "proposer_id" || p.Columns.DecidedBy != "decided_by_id" {
+		t.Fatalf("RoleProposal descriptor = %+v", d.RoleProposal)
+	}
+
+	ddl, err := sqlgen.Generate(schema, sqlgen.Options{SchemaName: "custom-auth-db"})
+	if err != nil {
+		t.Fatalf("sqlgen: %v", err)
+	}
+	dir := t.TempDir()
+	if err := sqlgen.WriteDDL(ddl, dir); err != nil {
+		t.Fatalf("WriteDDL: %v", err)
+	}
+	createBytes, err := os.ReadFile(filepath.Join(dir, "create.sql"))
+	if err != nil {
+		t.Fatalf("read create.sql: %v", err)
+	}
+	createSQL := string(createBytes)
+	for _, want := range []string{
+		"auth_api_keys", "key_hash", "auth_oauth_clients", "client_key",
+		"auth_oauth_grants", "client_ref", "auth_oauth_codes", "code_digest",
+		"auth_oauth_tokens", "grant_ref", "auth_role_proposals", "proposer_id",
+	} {
+		if !strings.Contains(createSQL, want) {
+			t.Errorf("DDL missing %s:\n%s", want, createSQL)
+			break
+		}
+	}
+}

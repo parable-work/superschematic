@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/graphdesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -428,7 +427,7 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 	}
 	apiKey := columnsOf(schema, keyTable)
 	d.APIKey = &APIKey{
-		Table: codegen.ToSnakeCase(keyTable.Name),
+		Table: sqlutil.TableName(keyTable),
 		Columns: APIKeyColumns{
 			ID:               apiKey.column(apiKey.key()),
 			User:             apiKey.relation(ir.IdentityAPIKeyUserField, userTable),
@@ -505,7 +504,7 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 		}
 		proposal := columnsOf(schema, proposalTable)
 		d.RoleProposal = &RoleProposal{
-			Table: codegen.ToSnakeCase(proposalTable.Name),
+			Table: sqlutil.TableName(proposalTable),
 			Columns: RoleProposalColumns{
 				ID:          proposal.column(proposal.key()),
 				Kind:        proposal.column(proposal.field(ir.IdentityRoleProposalKindField)),
@@ -548,7 +547,7 @@ func describeOAuth(schema *ir.Schema, userTable *ir.TypeDef) (*OAuth, error) {
 	token := columnsOf(schema, tables[ir.IdentityOAuthTokenTable])
 	d := &OAuth{
 		Client: OAuthClient{
-			Table: codegen.ToSnakeCase(clientTable.Name),
+			Table: sqlutil.TableName(clientTable),
 			Columns: OAuthClientColumns{
 				ID:           client.column(client.key()),
 				ClientID:     client.column(client.field(ir.IdentityOAuthClientIDField)),
@@ -563,7 +562,7 @@ func describeOAuth(schema *ir.Schema, userTable *ir.TypeDef) (*OAuth, error) {
 			},
 		},
 		Grant: OAuthGrant{
-			Table: codegen.ToSnakeCase(grantTable.Name),
+			Table: sqlutil.TableName(grantTable),
 			Columns: OAuthGrantColumns{
 				ID:          grant.column(grant.key()),
 				User:        grant.relation(ir.IdentityOAuthGrantUserField, userTable),
@@ -577,7 +576,7 @@ func describeOAuth(schema *ir.Schema, userTable *ir.TypeDef) (*OAuth, error) {
 			},
 		},
 		Code: OAuthCode{
-			Table: codegen.ToSnakeCase(tables[ir.IdentityOAuthCodeTable].Name),
+			Table: sqlutil.TableName(tables[ir.IdentityOAuthCodeTable]),
 			Columns: OAuthCodeColumns{
 				ID:            code.column(code.key()),
 				Client:        code.relation(ir.IdentityOAuthCodeClientField, clientTable),
@@ -596,7 +595,7 @@ func describeOAuth(schema *ir.Schema, userTable *ir.TypeDef) (*OAuth, error) {
 			},
 		},
 		Token: OAuthToken{
-			Table: codegen.ToSnakeCase(tables[ir.IdentityOAuthTokenTable].Name),
+			Table: sqlutil.TableName(tables[ir.IdentityOAuthTokenTable]),
 			Columns: OAuthTokenColumns{
 				ID:        token.column(token.key()),
 				Grant:     token.relation(ir.IdentityOAuthTokenGrantField, grantTable),

@@ -1478,6 +1478,7 @@ export interface UserAdministrationConfig {
 
 export interface UserRoleTrait {
   grant?: IdentityTableNaming;
+  proposal?: IdentityTableNaming;
   review?: RoleReviewConfig;
 }
 
@@ -1494,9 +1495,14 @@ export interface UserSessionsConfig {
 }
 
 export interface UserTrait {
+  apiKey?: IdentityTableNaming;
   credential?: IdentityTableNaming;
   login: string;
   name?: string;
+  oauthClient?: IdentityTableNaming;
+  oauthCode?: IdentityTableNaming;
+  oauthGrant?: IdentityTableNaming;
+  oauthToken?: IdentityTableNaming;
   session?: IdentityTableNaming;
 }
 

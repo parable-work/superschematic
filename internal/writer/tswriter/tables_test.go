@@ -270,3 +270,51 @@ func TestTablesLowersExtensionBehaviorWithValueField(t *testing.T) {
 		t.Fatalf("expected conflict error for own score field, got: %v", err)
 	}
 }
+
+// TestWritesIdentityTableNamingOptions: the User trait's apiKey and OAuth
+// options and the UserRole trait's proposal are written back into the
+// trait's config (#661).
+func TestWritesIdentityTableNamingOptions(t *testing.T) {
+	id := &ir.FieldDef{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Key: true, Required: true}
+	doc := &schemafile.Document{
+		Name: "auth-db",
+		Kind: ir.SchemaKindDB,
+		Types: map[string]*ir.TypeDef{
+			"Account": {
+				Name: "Account",
+				Role: ir.RoleDBTable,
+				User: &ir.UserTrait{
+					Login:      "email",
+					APIKey:     &ir.IdentityTableNaming{Table: "auth_api_keys", Columns: map[string]string{"user": "account_id"}},
+					OAuthToken: &ir.IdentityTableNaming{Table: "auth_oauth_tokens"},
+				},
+				Fields: []*ir.FieldDef{id, {Name: "email", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Unique: true}},
+			},
+			"Role": {
+				Name: "Role",
+				Role: ir.RoleDBTable,
+				UserRole: &ir.UserRoleTrait{
+					Review:   &ir.RoleReviewConfig{Permission: "roles.review"},
+					Proposal: &ir.IdentityTableNaming{Table: "auth_role_proposals"},
+				},
+				Fields: []*ir.FieldDef{
+					id,
+					{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+					{Name: "permissions", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
+				},
+			},
+		},
+	}
+	out, err := WriteContext(doc, nil)
+	if err != nil {
+		t.Fatalf("WriteContext: %v", err)
+	}
+	for _, want := range []string{
+		`User<{ login: "email"; apiKey: { table: "auth_api_keys"; columns: { user: "account_id" } }; oauthToken: { table: "auth_oauth_tokens" } }>`,
+		`UserRole<{ review: { permission: "roles.review" }; proposal: { table: "auth_role_proposals" } }>`,
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("output missing %s:\n%s", want, out)
+		}
+	}
+}

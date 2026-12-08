@@ -199,9 +199,6 @@ func (m *model) addSession() {
 		},
 		Indexes: []ir.IndexDef{sessionUserIndex()},
 	}
-	if m.user.User != nil {
-		applyTableNaming(td, m.user.User.Session)
-	}
 	m.addType(td)
 }
 
@@ -227,9 +224,6 @@ func (m *model) addCredential() {
 			dateTime(ir.IdentityCredentialDisabledAtField, false, "When the user was disabled; a disabled user cannot sign in."),
 			dateTime(ir.IdentityCredentialPendingAtField, false, "When the user registered to wait for an administrator's approval; a pending user cannot sign in (D81)."),
 		},
-	}
-	if m.user.User != nil {
-		applyTableNaming(td, m.user.User.Credential)
 	}
 	m.addType(td)
 }
@@ -444,6 +438,7 @@ func (m *model) addRoleProposal(role *ir.TypeDef) {
 	if m.schema.TenantMembersTable() != nil || m.schema.TenantTable() != nil {
 		td.TenantScoped = true
 	}
+	applyTableNaming(td, role.UserRole.TableNaming(td.Name))
 	m.addType(td)
 }
 
@@ -473,9 +468,7 @@ func RoleGrantType(user, role *ir.TypeDef) *ir.TypeDef {
 		copied.Of = ""
 		td.EnqueueOnChange = append(td.EnqueueOnChange, &copied)
 	}
-	if role.UserRole != nil {
-		applyTableNaming(td, role.UserRole.Grant)
-	}
+	applyTableNaming(td, role.UserRole.TableNaming(td.Name))
 	return td
 }
 
@@ -499,9 +492,11 @@ func applyTableNaming(td *ir.TypeDef, naming *ir.IdentityTableNaming) {
 }
 
 // addType adds td as a DB table owned by the User table's file, and marks
-// it and its fields as the expansion's. When tenancy is enabled (#923),
+// it and its fields as the expansion's. A table the User trait adds takes
+// the trait's names for it (#661). When tenancy is enabled (#923),
 // non-scoped identity tables stay global (TenantGlobal = true).
 func (m *model) addType(td *ir.TypeDef) {
+	applyTableNaming(td, m.user.User.TableNaming(td.Name))
 	td.Owner = m.user.Owner
 	td.Role = ir.RoleDBTable
 	td.Origin = ir.OriginIdentity
