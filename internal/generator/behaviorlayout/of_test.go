@@ -140,6 +140,38 @@ func TestOfAListOfDateTimesIsNotConverted(t *testing.T) {
 	}
 }
 
+// An Encrypted<T> own field is the envelope's text to the core, whatever
+// T is (#609): a string with no convert and no list, so a list, a UUID or
+// a date-time sealed at rest reaches the core as its column holds it.
+func TestOfAnEncryptedFieldIsOpaqueText(t *testing.T) {
+	schema, reg := load(t)
+	order := schema.Types["Order"]
+	order.Fields = append(order.Fields,
+		&ir.FieldDef{Name: "tags", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, EncryptedAtRest: true},
+		&ir.FieldDef{Name: "owner", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, EncryptedAtRest: true},
+		&ir.FieldDef{Name: "dueAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}, EncryptedAtRest: true},
+		&ir.FieldDef{Name: "plainTags", TypeRef: ir.TypeRef{Name: "string", IsArray: true}},
+	)
+	layout, err := behaviorlayout.Of(schema, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := map[string]behaviorlayout.Column{}
+	for _, column := range layout.Types["Order"].Own {
+		own[column.Field] = column
+	}
+	for field, want := range map[string]behaviorlayout.Column{
+		"tags":      {Field: "tags", Column: "tags", Type: "string"},
+		"owner":     {Field: "owner", Column: "owner", Type: "string"},
+		"dueAt":     {Field: "dueAt", Column: "due_at", Type: "string"},
+		"plainTags": {Field: "plainTags", Column: "plain_tags", Type: "string", List: true},
+	} {
+		if got := own[field]; got != want {
+			t.Errorf("Order's own column %s = %+v, want %+v", field, got, want)
+		}
+	}
+}
+
 // A soft-deletable table's layout names the column its live rows hold
 // NULL, its deletedAt's as @column names it, which the adapter holds every
 // read and fenced write to; a table without deletedAt has none (D103).

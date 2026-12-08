@@ -125,7 +125,7 @@ async function build(): Promise<Handle> {
   const tsLedgerIdentity = await construct('ts-ledger', 'identity', () =>
     tsLedgerApi.identityService({ store: tsLedgerDbIdentityStore, config: identityConfig('TS_LEDGER_IDENTITY', values) })
   );
-  app.route('/', tsLedgerApi.buildRouter(tsLedgerImplementations, { identity: tsLedgerIdentity }));
+  app.route('/', tsLedgerApi.buildRouter(tsLedgerImplementations, { identity: tsLedgerIdentity, ...tsLedgerApi.matcherOptionsOf(tsLedgerImpl) }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
   const dispatch: Handle = (request, ctx) =>

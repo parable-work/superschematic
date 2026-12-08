@@ -46,3 +46,12 @@ func (o *APIOutput) HasBehaviorPermissions() bool {
 func (o *APIOutput) BehaviorPermissionsLiteral() string {
 	return tsStringList(o.BehaviorPermissions()) + " as const"
 }
+
+// HasPermissionMatcher reports whether deps.ts declares matcherOptionsOf,
+// which the entrypoint hands the implementation's permissionMatcher on
+// with: to the router of an API whose routes establish an end user, by its
+// authenticate or the user model, and to its agent dispatcher (D103,
+// #587).
+func (o *APIOutput) HasPermissionMatcher() bool {
+	return o.ChecksEndUsers() || o.Identity != nil || o.HasAgents()
+}

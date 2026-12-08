@@ -253,7 +253,7 @@ func (t TargetChangeTrigger) Trigger() Trigger {
 // and due at the statement's clock.
 func (t TargetChangeTrigger) FunctionSQL() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nDECLARE\n  %s timestamptz := clock_timestamp();\nBEGIN\n", pgQuote(t.FunctionName), pgWritten)
+	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nDECLARE\n  %s %s;\nBEGIN\n", pgQuote(t.FunctionName), pgWritten, pgWrittenType)
 	fmt.Fprintf(&b, "  -- Writes a message of %s for each row of %s whose relation\n  -- names the row of %s whose date its relative recurrence reads,\n  -- when that date moves, whoever writes it (#626).\n", t.Queue, t.Hearer, t.Table)
 	b.WriteString(pgOwnTable(t.FunctionName, t.Table, pgQuote(t.Table)))
 	fmt.Fprintf(&b, "  IF NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", t.moved("IS DISTINCT FROM", pgQuote))

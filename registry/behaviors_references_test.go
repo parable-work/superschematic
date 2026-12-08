@@ -149,6 +149,29 @@ func TestCoreOperationsStateTheirPermissions(t *testing.T) {
 			},
 		},
 		{
+			behavior: "Comments",
+			want: map[string][]string{
+				"interrupt":        {"moderatePermission"},
+				"edit":             {"moderatePermission"},
+				"deleteMessage":    {"moderatePermission"},
+				"purge":            {"moderatePermission"},
+				"pin":              {"pinPermission"},
+				"unpin":            {"pinPermission"},
+				"resolve":          {"resolvePermission"},
+				"reopen":           {"resolvePermission"},
+				"moveAnchor":       {"anchorPermission", "moderatePermission"},
+				"claimDeliveries":  {"deliverPermission"},
+				"settleDeliveries": {"deliverPermission"},
+			},
+		},
+		{
+			behavior: "Assignment",
+			want: map[string][]string{
+				"assign":   {"permission"},
+				"unassign": {"permission"},
+			},
+		},
+		{
 			behavior: "Schedules",
 			want: map[string][]string{
 				"setSchedule":    {"permission"},

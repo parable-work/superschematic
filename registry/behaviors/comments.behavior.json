@@ -749,7 +749,8 @@
       },
 
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": ["moderatePermission"]
     },
     {
       "name": "edit",
@@ -902,7 +903,8 @@
         }
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": ["moderatePermission"]
     },
     {
       "name": "deleteMessage",
@@ -982,7 +984,8 @@
         }
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": ["moderatePermission"]
     },
     {
       "name": "purge",
@@ -1008,7 +1011,8 @@
         }
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": ["moderatePermission"]
     },
     {
       "name": "react",
@@ -1254,7 +1258,8 @@
         }
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": ["pinPermission"]
     },
     {
       "name": "unpin",
@@ -1334,7 +1339,8 @@
         }
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": ["pinPermission"]
     },
     {
       "name": "resolve",
@@ -1421,7 +1427,8 @@
         }
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": ["resolvePermission"]
     },
     {
       "name": "reopen",
@@ -1501,7 +1508,8 @@
         }
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": ["resolvePermission"]
     },
     {
       "name": "moveAnchor",
@@ -1586,7 +1594,8 @@
         }
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": ["anchorPermission", "moderatePermission"]
     },
     {
       "name": "markRead",
@@ -2235,7 +2244,8 @@
         }
       },
       "writes": true,
-      "scope": "namespace"
+      "scope": "namespace",
+      "permissions": ["deliverPermission"]
     },
     {
       "name": "settleDeliveries",
@@ -2281,7 +2291,8 @@
         }
       },
       "writes": true,
-      "scope": "namespace"
+      "scope": "namespace",
+      "permissions": ["deliverPermission"]
     }
   ],
   "signals": [

@@ -53,7 +53,12 @@ APIs.
   // requests queue.
   const {{ .AgentOptions }} = await construct({{ tsQuote .Service }}, 'agent options', () => {{ .Impl }}.createAgentOptions({{ .DepsBase }}));
 {{- end }}
-  const {{ .Deps }}: {{ .Module }}.Deps = await construct({{ tsQuote .Service }}, 'runtime', () => {{ .Module }}.withRuntime({{ .DepsBase }}, {{ .RuntimeOptions }}{{ if .Agents }}, {{ .AgentOptions }}{{ end }}));
+{{- if .Agents }}
+  // A run's tool calls reach the behaviors' core as a route's caller does,
+  // decided by the implementation's permissionMatcher when it exports one
+  // (D103), unless its agent options name their own.
+{{- end }}
+  const {{ .Deps }}: {{ .Module }}.Deps = await construct({{ tsQuote .Service }}, 'runtime', () => {{ .Module }}.withRuntime({{ .DepsBase }}, {{ .RuntimeOptions }}{{ if .Agents }}, { ...{{ .Module }}.matcherOptionsOf({{ .Impl }}), ...{{ .AgentOptions }} }{{ end }}));
 {{- end }}
 {{- end }}
 

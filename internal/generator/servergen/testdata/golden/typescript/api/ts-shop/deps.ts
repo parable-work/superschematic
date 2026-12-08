@@ -21,6 +21,7 @@ import type { ManualRouteHandler } from '@superschematic/http-runtime/hono';
 import type { TsPricingSDK } from '@schemas/ts-pricing-sdk';
 import type { CartAbandoned } from '@schemas/ts-db-types';
 import type { TsDbOrm } from '@schemas/ts-db-types/orm';
+import type { PermissionMatcher } from '@superschematic/http-runtime';
 import type { EnvConfig } from './config';
 import type { Implementations } from './interfaces';
 
@@ -68,6 +69,28 @@ export type Constructor = (deps: Deps) => Implementations | Promise<Implementati
  * the API's Deps, as the Go entrypoint calls AuthMiddleware(deps).
  */
 export type AuthenticatorFactory = (deps: Deps) => Authenticator | Promise<Authenticator>;
+
+/**
+ * What matcherOptionsOf reads of an implementation: its create, and its
+ * permissionMatcher when it exports one, a matcher of the project's own
+ * (RouterRuntimeOptions.permissionMatcher) that decides, in place of the
+ * dotted rule, whether a caller's permissions cover what a route needs.
+ */
+export interface MatcherImplementation {
+  readonly create: unknown;
+  readonly permissionMatcher?: PermissionMatcher;
+}
+
+/**
+ * The options the entrypoint gives the router of
+ * the implementation's permissionMatcher, none when it exports none: the
+ * matcher, and the permissions of the API's catalog, which the behaviors'
+ * core holds a caller to as the matcher grants them (D103).
+ */
+export function matcherOptionsOf(implementation: MatcherImplementation): { readonly permissionMatcher?: PermissionMatcher; readonly behaviorPermissions?: readonly string[] } {
+  const { permissionMatcher } = implementation;
+  return permissionMatcher ? { permissionMatcher, behaviorPermissions: [] } : {};
+}
 
 /**
  * A handler per @manualRouteRegistration operation of ts-shop.

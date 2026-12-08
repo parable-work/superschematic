@@ -77,7 +77,10 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // Its agent dispatcher's (D158, D183), over its repositories and its
   // requests queue.
   const workApiAgentOptions = await construct('work-api', 'agent options', () => workApiImpl.createAgentOptions(workApiDepsBase));
-  const workApiDeps: workApiApi.Deps = await construct('work-api', 'runtime', () => workApiApi.withRuntime(workApiDepsBase, workApiRuntimeOptions, workApiAgentOptions));
+  // A run's tool calls reach the behaviors' core as a route's caller does,
+  // decided by the implementation's permissionMatcher when it exports one
+  // (D103), unless its agent options name their own.
+  const workApiDeps: workApiApi.Deps = await construct('work-api', 'runtime', () => workApiApi.withRuntime(workApiDepsBase, workApiRuntimeOptions, { ...workApiApi.matcherOptionsOf(workApiImpl), ...workApiAgentOptions }));
   // A queue of the notifier (D153): its handler takes each
   // message as it is, and the implementation has no method for it.
   const concurrency = workerConcurrency(4);

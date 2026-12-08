@@ -251,13 +251,13 @@ BEGIN
   IF TG_OP = 'DELETE' THEN
     IF OLD.product_id IS NOT NULL THEN
       INSERT INTO order_changed_queue (order_id, line_id, priority) VALUES (OLD.order_id, OLD.id, 'low')
-        ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();
+        ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();
     END IF;
     RETURN NULL;
   END IF;
   IF NEW.product_id IS NOT NULL THEN
     INSERT INTO order_changed_queue (order_id, line_id, priority) VALUES (NEW.order_id, NEW.id, 'low')
-      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();
+      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();
   END IF;
   RETURN NULL;
 END;

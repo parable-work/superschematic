@@ -1277,10 +1277,7 @@
             "use": "Comments",
             "behavior": "Comments",
             "operation": "post",
-            "writes": true,
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/post",
@@ -1493,10 +1490,7 @@
             "use": "Comments",
             "behavior": "Comments",
             "operation": "react",
-            "writes": true,
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/react",
@@ -1547,10 +1541,7 @@
             "use": "Comments",
             "behavior": "Comments",
             "operation": "unreact",
-            "writes": true,
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/unreact",
@@ -1601,10 +1592,7 @@
             "use": "Comments",
             "behavior": "Comments",
             "operation": "pin",
-            "writes": true,
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/pin",
@@ -1655,10 +1643,7 @@
             "use": "Comments",
             "behavior": "Comments",
             "operation": "unpin",
-            "writes": true,
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/unpin",
@@ -1709,10 +1694,7 @@
             "use": "Comments",
             "behavior": "Comments",
             "operation": "resolve",
-            "writes": true,
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/resolve",
@@ -1763,10 +1745,7 @@
             "use": "Comments",
             "behavior": "Comments",
             "operation": "reopen",
-            "writes": true,
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/reopen",
@@ -1817,10 +1796,7 @@
             "use": "Comments",
             "behavior": "Comments",
             "operation": "markRead",
-            "writes": true,
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/mark-read",
@@ -1871,10 +1847,7 @@
             "use": "Comments",
             "behavior": "Comments",
             "operation": "follow",
-            "writes": true,
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/follow",
@@ -1925,10 +1898,7 @@
             "key": "id",
             "use": "Comments",
             "behavior": "Comments",
-            "operation": "listMessages",
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "operation": "listMessages"
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/list-messages",
@@ -1979,10 +1949,7 @@
             "key": "id",
             "use": "Comments",
             "behavior": "Comments",
-            "operation": "getMessage",
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "operation": "getMessage"
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/get-message",
@@ -2033,10 +2000,7 @@
             "key": "id",
             "use": "Comments",
             "behavior": "Comments",
-            "operation": "listEdits",
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "operation": "listEdits"
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/list-edits",
@@ -2087,10 +2051,7 @@
             "key": "id",
             "use": "Comments",
             "behavior": "Comments",
-            "operation": "listReactions",
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "operation": "listReactions"
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/list-reactions",
@@ -2141,10 +2102,7 @@
             "key": "id",
             "use": "Comments",
             "behavior": "Comments",
-            "operation": "listPinned",
-            "permissions": [
-              "tickets.moderate"
-            ]
+            "operation": "listPinned"
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/list-pinned",

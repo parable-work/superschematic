@@ -294,7 +294,7 @@ func TestEnqueueTriggerExtendedWhenAndDelaySeconds(t *testing.T) {
 	pgFn := e.FunctionSQL()
 	for _, want := range []string{
 		"IF NEW.status IS DISTINCT FROM 'cancelled' AND NEW.tier IN ('pro', 'enterprise') AND (NEW.status IS NULL OR NEW.status NOT IN ('archived', 'deleted')) AND NEW.amount > 10 AND NEW.amount <= 500 THEN",
-		"INSERT INTO order_queued_queue (order_id, due_at) VALUES (NEW.id, clock_timestamp() + make_interval(secs => 45))",
+		"INSERT INTO order_queued_queue (order_id, due_at) VALUES (NEW.id, pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => 45))",
 	} {
 		if !strings.Contains(pgFn, want) {
 			t.Errorf("FunctionSQL missing %q:\n%s", want, pgFn)
@@ -324,7 +324,7 @@ func TestEnqueueTriggerExtendedWhenAndDelaySeconds(t *testing.T) {
 	backfill := e.BackfillSQL()
 	for _, want := range []string{
 		"INSERT INTO order_queued_queue (order_id, due_at)",
-		"clock_timestamp() + make_interval(secs => 45)",
+		"pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => 45)",
 		"src.status IS DISTINCT FROM 'cancelled'",
 		"(src.status IS NULL OR src.status NOT IN ('archived', 'deleted'))",
 	} {

@@ -1645,8 +1645,9 @@ func (s *TypeScriptServer) planLoopback(taken names) {
 
 // RouterOptions are the members of the options main.ts builds the API's
 // router with: its authenticator or its identity service, the service
-// authenticator over its callers field, and the handlers of its manually
-// registered operations, which the router mounts behind their auth gates.
+// authenticator over its callers field, the handlers of its manually
+// registered operations, which the router mounts behind their auth gates,
+// and the implementation's permission matcher.
 // RouterOptions returns the router options object properties for main.ts.
 func (a *TypeScriptAPI) RouterOptions() []string {
 	return a.routerOptions(false)
@@ -1680,6 +1681,12 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 	}
 	if a.ManualRoutes != "" {
 		out = append(out, "manualRoutes: "+a.ManualRoutes)
+	}
+	if a.Authenticate != "" || a.Identity != "" {
+		// The implementation's permissionMatcher, when it exports one,
+		// decides its routes' permissions, and the behaviors' core's
+		// (D103, #587).
+		out = append(out, "..."+a.Module+".matcherOptionsOf("+a.Impl+")")
 	}
 	if a.RateLimitStore != nil {
 		// Its @rateLimit routes count in the store, and in process while

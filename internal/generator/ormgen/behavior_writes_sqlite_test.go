@@ -56,7 +56,9 @@ func TestBehaviorIfVersionOnSQLiteKeepsTheTenantAndListOps(t *testing.T) {
 // that composes behaviors and has typed Encrypted<T> and @blindIndex
 // fields on SQLite to Postgres (D85, D103, #661): the behaviors' core
 // writes the envelopes and tokens its create, update, IfVersion update and
-// upsert seal beside the row, and a lookup by a token finds the row. Outside
+// upsert seal beside the row, and a lookup by a token finds the row. An
+// encrypted list (tags) is an envelope's text to the core, no list (#609).
+// Outside
 // -short mode behavior_vault_results_test.go runs on a SQLite file, and,
 // with the Postgres at SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL, on
 // Postgres too, which answers alike.
@@ -71,6 +73,7 @@ func TestTypedEncryptedAndBlindIndexOnABehaviorTableOnSQLite(t *testing.T) {
 		&ir.FieldDef{Name: "code", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Unique: true},
 		&ir.FieldDef{Name: "salary", TypeRef: ir.TypeRef{Name: "number"}, Required: true, EncryptedAtRest: true, BlindIndex: true},
 		&ir.FieldDef{Name: "secret", TypeRef: ir.TypeRef{Name: "string"}, EncryptedAtRest: true, BlindIndex: true},
+		&ir.FieldDef{Name: "tags", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, EncryptedAtRest: true},
 	)
 	output, err := Generate(schema, Options{SchemaName: workflowFixture, ModulePath: "example.com/schemas/orm/" + workflowFixture, TypesModule: "example.com/schemas/types/go/" + workflowFixture, Registry: reg, SQLite: true})
 	if err != nil {

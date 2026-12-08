@@ -9,6 +9,7 @@ import type { Pool } from 'pg';
 import type { Authenticator, Logger } from '@superschematic/http-runtime';
 import type { FixturePartiesDbOrm } from '@schemas/fixture-parties-db-types/orm';
 import type { Inbound, InboundOptions, Notifier, NotifierOptions, NotifierRoutesOptions } from '@superschematic/http-runtime/postgres';
+import type { PermissionMatcher } from '@superschematic/http-runtime';
 import type { Implementations } from './interfaces';
 
 /** What the implementation of fixture-triage-api is built from. */
@@ -80,3 +81,25 @@ export type RuntimeOptionsConstructor = (deps: DepsBase) => RuntimeOptions | Pro
  * the API's Deps, as the Go entrypoint calls AuthMiddleware(deps).
  */
 export type AuthenticatorFactory = (deps: Deps) => Authenticator | Promise<Authenticator>;
+
+/**
+ * What matcherOptionsOf reads of an implementation: its create, and its
+ * permissionMatcher when it exports one, a matcher of the project's own
+ * (RouterRuntimeOptions.permissionMatcher) that decides, in place of the
+ * dotted rule, whether a caller's permissions cover what a route needs.
+ */
+export interface MatcherImplementation {
+  readonly create: unknown;
+  readonly permissionMatcher?: PermissionMatcher;
+}
+
+/**
+ * The options the entrypoint gives the router of
+ * the implementation's permissionMatcher, none when it exports none: the
+ * matcher, and the permissions of the API's catalog, which the behaviors'
+ * core holds a caller to as the matcher grants them (D103).
+ */
+export function matcherOptionsOf(implementation: MatcherImplementation): { readonly permissionMatcher?: PermissionMatcher; readonly behaviorPermissions?: readonly string[] } {
+  const { permissionMatcher } = implementation;
+  return permissionMatcher ? { permissionMatcher, behaviorPermissions: [] } : {};
+}

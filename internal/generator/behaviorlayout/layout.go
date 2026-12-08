@@ -364,7 +364,9 @@ type Column struct {
 	Column string `json:"column"`
 
 	// Type is its IR type's name (string, number, boolean, or a scalar
-	// such as Temporal.DateTime or Identity.UUID).
+	// such as Temporal.DateTime or Identity.UUID). An Encrypted<T> own
+	// field's is string, whatever T is: its column holds the envelope's
+	// text, which the core holds as it is (#609).
 	Type string `json:"type"`
 
 	// Convert is how the adapter converts its value; absent for none, and
@@ -1125,6 +1127,13 @@ func ownColumnsOf(schema *ir.Schema, model *sqlutil.TableModel) ([]Column, []*Re
 			column.Convert = ConvertOf(column.Type)
 			own = append(own, column)
 			relations = append(relations, &RelationSpec{Name: c.Field, Type: c.Relation})
+		case c.Encrypted:
+			// An Encrypted<T> column holds the envelope's text (D85, #661),
+			// which the repository seals and opens around the core, so the
+			// core reads and writes it as an opaque string: no list, no
+			// UUID, no date-time to convert (#609).
+			own = append(own, Column{Field: c.Field, Column: c.Name, Type: "string"})
+			relations = append(relations, nil)
 		default:
 			own = append(own, columnOf(c.Field, c.Name, c.Def.TypeRef))
 			relations = append(relations, nil)

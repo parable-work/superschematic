@@ -101,9 +101,10 @@ type EnqueueRaise struct {
 }
 
 // event is the raise step's event from row, its identifiers quoted by
-// quote: jsonb_build_object on Postgres, json_object on SQLite.
+// quote: jsonb_build_object on Postgres, json_object on SQLite. Postgres's
+// built-ins are pg_catalog's, which the trigger function names (D103).
 func (r *EnqueueRaise) event(row string, quote func(string) string, sqlite bool) string {
-	id, key, build := "gen_random_uuid()::text", row+"."+quote(r.Key)+"::text", "jsonb_build_object"
+	id, key, build := "pg_catalog.gen_random_uuid()::pg_catalog.text", row+"."+quote(r.Key)+"::pg_catalog.text", "pg_catalog.jsonb_build_object"
 	if sqlite {
 		id, key, build = sqlutil.SQLiteNewUUID, "CAST("+row+"."+quote(r.Key)+" AS TEXT)", "json_object"
 	}
@@ -299,7 +300,7 @@ func buildRaiseTriggers(tableTypes []*ir.TypeDef, tables map[string]*Table, sche
 				t.When = append(t.When, enqueueWhenFromCondition(c.QuotedName, cond))
 			}
 			spec := sqlutil.QueueSpecOf(dispatch, queue.QuotedName, []string{step.QuotedName, eventColumn.QuotedName}, true)
-			t.Conflict = sqlutil.PostgresQueueStatements(spec).Conflict
+			t.Conflict = sqlutil.PostgresQueueTriggerConflict(spec)
 			t.SQLiteConflict = sqlutil.SQLiteQueueStatements(spec).Conflict
 			out = append(out, t)
 		}
@@ -399,7 +400,7 @@ func enqueueTrigger(td *ir.TypeDef, def *ir.EnqueueOnChange, source *Table, queu
 		}
 	}
 	spec := sqlutil.QueueSpecOf(queueDef, queue.QuotedName, columns, true)
-	t.Conflict = sqlutil.PostgresQueueStatements(spec).Conflict
+	t.Conflict = sqlutil.PostgresQueueTriggerConflict(spec)
 	t.SQLiteConflict = sqlutil.SQLiteQueueStatements(spec).Conflict
 	t.Backfill, t.BackfillOnWhenChange, t.SourceKey, t.ReplaceKeys = def.Backfill, def.BackfillOnWhenChange, source.PrimaryKey, nil
 	if q := queueDef.Queue; q.HasKey() && q.OnDuplicate == ir.QueueOnDuplicateReplace {
@@ -690,7 +691,7 @@ func (t EnqueueTrigger) columnsAndValues(row string, quote func(string) string, 
 		if sqlite {
 			values = append(values, fmt.Sprintf("strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now', '+%d seconds')", t.DelaySeconds))
 		} else {
-			values = append(values, fmt.Sprintf("clock_timestamp() + make_interval(secs => %d)", t.DelaySeconds))
+			values = append(values, fmt.Sprintf("pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => %d)", t.DelaySeconds))
 		}
 	}
 	return columns, values

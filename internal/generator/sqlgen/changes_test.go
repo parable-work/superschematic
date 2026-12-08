@@ -61,8 +61,8 @@ func TestChangeTriggers(t *testing.T) {
 	}
 	// Postgres's message is created and due when the write was made, the
 	// order the change queue's claim keeps one row's line in.
-	if pg := task.FunctionSQL(); !strings.Contains(pg, "DECLARE\n  written timestamptz := clock_timestamp();\n") ||
-		!strings.Contains(pg, `"before", "after", "due_at", "created_at")`) || !strings.Contains(pg, "floor(extract(epoch FROM written) * 1000)::bigint") ||
+	if pg := task.FunctionSQL(); !strings.Contains(pg, "DECLARE\n  written pg_catalog.timestamptz := pg_catalog.clock_timestamp();\n") ||
+		!strings.Contains(pg, `"before", "after", "due_at", "created_at")`) || !strings.Contains(pg, "pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint") ||
 		!strings.Contains(pg, "-- Writes a message of TaskChange for each write of a row of task\n") ||
 		!strings.HasSuffix(pg, pgDefinerTail) || !strings.Contains(pg, pgDefinerPath) {
 		t.Errorf("Postgres's function does not create its message at one read of the clock, with its owner's rights on a search_path that ends at pg_temp:\n%s", pg)
@@ -191,7 +191,7 @@ func TestChangeTriggerImages(t *testing.T) {
 		wide.Image = append(wide.Image, fmt.Sprintf("c%02d", i))
 	}
 	pg := wide.FunctionSQL()
-	if n := strings.Count(pg, "jsonb_build_object("); n != 8 || !strings.Contains(pg, `'c50', NEW."c50") || jsonb_build_object('c51', NEW."c51"`) {
+	if n := strings.Count(pg, "pg_catalog.jsonb_build_object("); n != 8 || !strings.Contains(pg, `'c50', NEW."c50") || pg_catalog.jsonb_build_object('c51', NEW."c51"`) {
 		t.Errorf("Postgres's four images (%d calls) are not each two calls of 50 and 10 joined:\n%s", n, pg)
 	}
 	insert := wide.SQLiteTriggers(sqliteQuote)[0].Definition
@@ -205,7 +205,7 @@ func TestChangeTriggerImages(t *testing.T) {
 
 	empty := wide
 	empty.Image = nil
-	if pg := empty.FunctionSQL(); !strings.Contains(pg, "  IF TG_OP = 'UPDATE' THEN\n    RETURN NULL;\n  END IF;\n") || !strings.Contains(pg, "'{}'::jsonb") {
+	if pg := empty.FunctionSQL(); !strings.Contains(pg, "  IF TG_OP = 'UPDATE' THEN\n    RETURN NULL;\n  END IF;\n") || !strings.Contains(pg, "'{}'::pg_catalog.jsonb") {
 		t.Errorf("Postgres's function of an empty image:\n%s", pg)
 	}
 	var names []string

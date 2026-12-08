@@ -214,7 +214,7 @@ func (t ChangeTrigger) image(row string, value func(row, column string) string, 
 // joined with ||.
 func (t ChangeTrigger) pgImage(row string) string {
 	value := func(row, column string) string { return row + "." + pgQuote(column) }
-	return t.image(row, value, "jsonb_build_object", pgImageChunk, func(chunks []string) string { return strings.Join(chunks, " || ") }, "'{}'::jsonb")
+	return t.image(row, value, "pg_catalog.jsonb_build_object", pgImageChunk, func(chunks []string) string { return strings.Join(chunks, " || ") }, "'{}'::pg_catalog.jsonb")
 }
 
 // sqliteImage is the row's image on SQLite: json_object, chunks nested in
@@ -287,10 +287,15 @@ func pgOwnTable(function, table, quotedTable string) string {
 // clock when the write was made, read once per message.
 const pgWritten = "written"
 
+// pgWrittenType is pgWritten's type and value. A queue-writing function
+// names pg_catalog's built-ins, so none a schema of its search_path holds
+// stands in for one (D103, #587).
+const pgWrittenType = "pg_catalog.timestamptz := pg_catalog.clock_timestamp()"
+
 // pgAt is the database's clock in epoch milliseconds on Postgres: the
 // statement's clock when the write was made, so a later write of one row
 // in one transaction is later.
-const pgAt = "floor(extract(epoch FROM " + pgWritten + ") * 1000)::bigint"
+const pgAt = "pg_catalog.floor(extract(epoch FROM " + pgWritten + ") * 1000)::bigint"
 
 // sqliteAt is the database's clock in epoch milliseconds on SQLite.
 const sqliteAt = "(CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))"
@@ -315,7 +320,7 @@ func (t ChangeTrigger) Trigger() Trigger {
 // write's clock is past the earlier's.
 func (t ChangeTrigger) FunctionSQL() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nDECLARE\n  %s timestamptz := clock_timestamp();\nBEGIN\n", pgQuote(t.FunctionName), pgWritten)
+	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nDECLARE\n  %s %s;\nBEGIN\n", pgQuote(t.FunctionName), pgWritten, pgWrittenType)
 	fmt.Fprintf(&b, "  -- Writes a message of %s for each write of a row of %s\n  -- its behaviors hear, whoever makes it (D103).\n", t.Queue, t.Table)
 	b.WriteString(pgOwnTable(t.FunctionName, t.Table, pgQuote(t.Table)))
 	if len(t.guarded()) == 0 {

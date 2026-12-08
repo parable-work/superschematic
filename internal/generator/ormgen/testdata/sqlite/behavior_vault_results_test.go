@@ -86,7 +86,7 @@ func behaviorVaultScript(t *testing.T, f behaviorVaultFixture) []behaviorVaultCa
 		return out, nil
 	}
 	summary := func(row *types.Order) string {
-		return fmt.Sprintf("%s code=%s status=%s salary=%v secret=%q version=%d", row.Title, row.Code, row.Status, row.Salary, row.Secret, row.Version)
+		return fmt.Sprintf("%s code=%s status=%s salary=%v secret=%q tags=%q version=%d", row.Title, row.Code, row.Status, row.Salary, row.Secret, row.Tags, row.Version)
 	}
 	// What the file holds of a cell: an envelope or a token of the key, which
 	// holds no plaintext.
@@ -117,7 +117,7 @@ func behaviorVaultScript(t *testing.T, f behaviorVaultFixture) []behaviorVaultCa
 
 	// A create through the core seals each encrypted field under the row's
 	// key, which it generates, and writes its token beside it.
-	desk, err := orders.CreateOne(ctx, &OrderCreate{Title: "desk", Code: "D-1", Salary: 1200.5, Secret: "s-desk"})
+	desk, err := orders.CreateOne(ctx, &OrderCreate{Title: "desk", Code: "D-1", Salary: 1200.5, Secret: "s-desk", Tags: []string{"oak", "tall"}})
 	if err != nil {
 		t.Fatalf("create the desk: %v", err)
 	}
@@ -126,12 +126,14 @@ func behaviorVaultScript(t *testing.T, f behaviorVaultFixture) []behaviorVaultCa
 	record("the file holds the desk's salary_bidx", held("salary_bidx", desk.Id, ""), nil)
 	record("the file holds the desk's secret", held("secret", desk.Id, "s-desk"), nil)
 	record("the file holds the desk's secret_bidx", held("secret_bidx", desk.Id, ""), nil)
+	record("the file holds the desk's tags", held("tags", desk.Id, "oak"), nil)
 	chair, err := orders.CreateOne(ctx, &OrderCreate{Title: "chair", Code: "C-1", Salary: 80})
 	if err != nil {
 		t.Fatalf("create the chair: %v", err)
 	}
 	record("the created chair", summary(chair), nil)
 	record("the file holds the chair's secret", held("secret", chair.Id, ""), nil)
+	record("the file holds the chair's tags", held("tags", chair.Id, ""), nil)
 
 	got, err := orders.GetOne(ctx, *desk.Id, nil)
 	if err == nil {
@@ -181,6 +183,16 @@ func behaviorVaultScript(t *testing.T, f behaviorVaultFixture) []behaviorVaultCa
 	record("the file holds the desk's secret_bidx after the null", held("secret_bidx", desk.Id, ""), nil)
 	found, err = titles(db, &OrderFilter{Secret: &BlindIndexFilter[string]{IsNull: ptrOf(true)}})
 	record("look up the orders with no secret after the null", found, err)
+
+	// An encrypted list is the envelope's text to the core, which it writes
+	// as it is: no list it reads element by element (#609).
+	retagged, err := orders.UpdateOne(ctx, *desk.Id, &OrderUpdate{Tags: &[]string{"walnut"}})
+	if err == nil {
+		record("retag the desk", summary(retagged), nil)
+	} else {
+		record("retag the desk", nil, err)
+	}
+	record("the file holds the desk's retagged tags", held("tags", desk.Id, "walnut"), nil)
 
 	// An upsert that finds its row updates it through the core, sealed under
 	// that row's key; one only if changed that holds its value already
@@ -283,6 +295,10 @@ func TestBehaviorVaultOnSQLiteAndPostgres(t *testing.T) {
 		"the file holds the desk's salary_bidx":                "token",
 		"the file holds the desk's secret":                     "envelope: v1",
 		"the file holds the desk's secret_bidx":                "token",
+		"the file holds the desk's tags":                       "envelope: v2",
+		"the file holds the chair's tags":                      "NULL",
+		"the file holds the desk's retagged tags":              "envelope: v2",
+		"retag the desk":                                       `desk code=D-1 status=draft salary=1500 secret="" tags=["walnut"] version=5`,
 		"the file holds the chair's secret":                    "NULL",
 		"get the desk with no keys":                            "no keys",
 		"look up the salary 1200.5":                            []string{"desk"},

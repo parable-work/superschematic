@@ -37,7 +37,8 @@
           "assignedBy": { "description": "The principal that assigned it.", "type": "string" }
         }
       },
-      "writes": true
+      "writes": true,
+      "permissions": ["permission"]
     },
     {
       "name": "unassign",
@@ -51,7 +52,8 @@
           "assignee": { "description": "The principal it was assigned to.", "type": "string" }
         }
       },
-      "writes": true
+      "writes": true,
+      "permissions": ["permission"]
     }
   ],
   "vetoes": [

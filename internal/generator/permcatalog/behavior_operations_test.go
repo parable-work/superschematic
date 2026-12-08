@@ -247,10 +247,13 @@ func TestCatalogListsExpireHoldersOverridePermission(t *testing.T) {
 	}
 }
 
-// TestCatalogListsEachOperationsOwnPermission (D103's step 5): Derived's,
-// Payments' and Recurrence's declarations say which operation checks which
-// permission, so an API that serves them lists each permission under the
-// operations that check it alone, not under every operation of the use.
+// TestCatalogListsEachOperationsOwnPermission (D103's step 5): Comments',
+// Derived's, Payments' and Recurrence's declarations say which operation
+// checks which permission, so an API that serves them lists each
+// permission under the operations that check it alone, not under every
+// operation of the use.
+// fixture-comments-api serves fixture-comments-db's Ticket, whose Comments
+// names tickets.moderate as its moderatePermission;
 // fixture-payments-api serves fixture-payments-db's Order, whose refunds
 // name payments.refund and whose record names payments.record, and its
 // Refund, whose record names payments.record; fixture-recurrence-api serves
@@ -275,6 +278,11 @@ func TestCatalogListsEachOperationsOwnPermission(t *testing.T) {
 		{"fixture-recurrence-api", "fixture-recurrence-db", map[string][]string{
 			"filings.manage": {"FilingRecurrenceMoveOneHandler", "FilingRecurrenceSetRecurrenceHandler", "FilingRecurrenceSkipHandler"},
 			"filings.work":   {"FilingRecurrenceCompleteHandler", "FilingRecurrenceListOccurrencesHandler"},
+		}},
+		// Comments' moderatePermission is checked by the operations that
+		// act on another's message alone, not by post, react or a read.
+		{"fixture-comments-api", "fixture-comments-db", map[string][]string{
+			"tickets.moderate": {"TicketCommentsCommentsDeleteMessageHandler", "TicketCommentsCommentsEditHandler", "TicketCommentsCommentsPurgeHandler"},
 		}},
 		// rederive checks no permission of Derived's.
 		{"fixture-derived-provenance-api", "fixture-derived-provenance-db", map[string][]string{

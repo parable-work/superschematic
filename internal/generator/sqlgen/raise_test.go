@@ -73,7 +73,7 @@ func TestRaiseTriggerSQL(t *testing.T) {
 		"CREATE OR REPLACE FUNCTION task_raise_task_assigned() RETURNS trigger AS $$",
 		"  -- Raises task.assigned after a write to task: a raise step of NoticeWork (#824).",
 		"  IF TG_OP = 'UPDATE' AND NOT (OLD.assignee IS DISTINCT FROM NEW.assignee) THEN\n    RETURN NULL;\n  END IF;",
-		"  IF NEW.assignee IS NOT NULL THEN\n    INSERT INTO notice_work_queue (step, event) VALUES ('raise', jsonb_build_object('id', gen_random_uuid()::text, 'table', 'Task', 'key', NEW.id::text, 'kind', 'task.assigned'));\n  END IF;",
+		"  IF NEW.assignee IS NOT NULL THEN\n    INSERT INTO notice_work_queue (step, event) VALUES ('raise', pg_catalog.jsonb_build_object('id', pg_catalog.gen_random_uuid()::pg_catalog.text, 'table', 'Task', 'key', NEW.id::pg_catalog.text, 'kind', 'task.assigned'));\n  END IF;",
 	} {
 		if !strings.Contains(pg, want) {
 			t.Errorf("the function lacks\n%s\nin\n%s", want, pg)

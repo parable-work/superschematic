@@ -197,7 +197,7 @@ BEGIN
   END IF;
   IF NEW."externalId" IS NOT NULL THEN
     INSERT INTO "linePosted" ("lineId", "amountCents") VALUES (NEW.id, NEW."amountCents")
-      ON CONFLICT ("lineId") WHERE state = 'ready' DO UPDATE SET "amountCents" = excluded."amountCents", due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();
+      ON CONFLICT ("lineId") WHERE state = 'ready' DO UPDATE SET "amountCents" = excluded."amountCents", due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();
   END IF;
   RETURN NULL;
 END;

@@ -1772,7 +1772,10 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": [
+        "moderatePermission"
+      ]
     },
     {
       "name": "edit",
@@ -2153,7 +2156,10 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": [
+        "moderatePermission"
+      ]
     },
     {
       "name": "deleteMessage",
@@ -2338,7 +2344,10 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": [
+        "moderatePermission"
+      ]
     },
     {
       "name": "purge",
@@ -2380,7 +2389,10 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": [
+        "moderatePermission"
+      ]
     },
     {
       "name": "react",
@@ -2951,7 +2963,10 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": [
+        "pinPermission"
+      ]
     },
     {
       "name": "unpin",
@@ -3136,7 +3151,10 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": [
+        "pinPermission"
+      ]
     },
     {
       "name": "resolve",
@@ -3326,7 +3344,10 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": [
+        "resolvePermission"
+      ]
     },
     {
       "name": "reopen",
@@ -3511,7 +3532,10 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": [
+        "resolvePermission"
+      ]
     },
     {
       "name": "moveAnchor",
@@ -3723,7 +3747,11 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "permissions": [
+        "anchorPermission",
+        "moderatePermission"
+      ]
     },
     {
       "name": "markRead",
@@ -5215,7 +5243,10 @@
         "type": "object"
       },
       "writes": true,
-      "scope": "namespace"
+      "scope": "namespace",
+      "permissions": [
+        "deliverPermission"
+      ]
     },
     {
       "name": "settleDeliveries",
@@ -5307,7 +5338,10 @@
         "type": "object"
       },
       "writes": true,
-      "scope": "namespace"
+      "scope": "namespace",
+      "permissions": [
+        "deliverPermission"
+      ]
     }
   ],
   "signals": [

@@ -151,7 +151,7 @@ async function main(): Promise<void> {
   const usersTsApiIdentity = await construct('users-ts-api', 'identity', () =>
     usersTsApiApi.identityService({ store: usersDbIdentityStore, config: identityConfig('USERS_TS_API_IDENTITY') })
   );
-  app.route('/', usersTsApiApi.buildRouter(usersTsApiImplementations, { identity: usersTsApiIdentity }));
+  app.route('/', usersTsApiApi.buildRouter(usersTsApiImplementations, { identity: usersTsApiIdentity, ...usersTsApiApi.matcherOptionsOf(usersTsApiImpl) }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
 
