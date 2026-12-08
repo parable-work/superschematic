@@ -833,7 +833,7 @@ describe("the generated live client", () => {
     served.requests = [];
     served.aborts = 0;
     const sdk = new FixtureSubApiSDK({ baseUrl: `http://localhost:${server.port}`, auth: { token: "tok-1" } });
-    const live = new FixtureSubApiLive(sdk, { closeDelayMs: 20 });
+    const live = new FixtureSubApiLive(sdk, { closeDelayMs: 20, subscriptions: "sse" });
     const first = live.orders.getOrder("o-1");
     const stopFirst = first.subscribe(() => {});
     const stopSecond = live.orders.getOrder("o-1").subscribe(() => {});
@@ -851,7 +851,7 @@ describe("the generated live client", () => {
   test("orderFeed applies the server's delta frames to the list", async () => {
     served.requests = [];
     const sdk = new FixtureSubApiSDK({ baseUrl: `http://localhost:${server.port}`, auth: { token: "tok-1" } });
-    const live = new FixtureSubApiLive(sdk);
+    const live = new FixtureSubApiLive(sdk, { subscriptions: "sse" });
     const feed = live.orders.orderFeed({ status: "open" });
     const states = [];
     const stop = feed.subscribe(() => states.push(feed.getSnapshot()));
@@ -870,7 +870,10 @@ describe("the generated live client", () => {
 
 describe("the generated live client's writes and pages", () => {
   const client = (options) =>
-    new FixtureSubApiLive(new FixtureSubApiSDK({ baseUrl: `http://localhost:${server.port}`, auth: { token: "tok-1" } }), options);
+    new FixtureSubApiLive(new FixtureSubApiSDK({ baseUrl: `http://localhost:${server.port}`, auth: { token: "tok-1" } }), {
+      subscriptions: "sse",
+      ...options,
+    });
 
   test("updateOrderStatus shows its change and marks Order's watchers stale until the stream answers", async () => {
     served.lists = [];

@@ -295,6 +295,12 @@ share one stream and one result. A reader gets a state: `loading`, a
 reader and closes a short time after the last one leaves (`closeDelayMs`).
 `store.ts` is the store, which knows no UI library, and `react.ts` is
 React's binding: a hook per `@subscribable` operation and one per write.
+{{- if $.MultiplexWebSocketPath}}
+Every stream is a subscription on one socket to the API, at
+`{{$.MultiplexWebSocketPath}}`, which opens with the first and closes when
+the last one ends; `new {{.ClassName}}(sdk, { subscriptions: 'sse' })`
+reads each over a stream of its own.
+{{- end}}
 
 ```tsx
 import { {{.ClassName}} } from '{{$.PackageName}}/live';
