@@ -291,6 +291,3 @@ func apply(read, arg string) string {
 
 // enum is the enum the schemas declare as name, or nil.
 func (s schemaSet) enum(name string) *ir.EnumDef { return s.ui().Enum(name) }
-
-// scalar is the scalar the schemas declare as name, or nil.
-func (s schemaSet) scalar(name string) *ir.ScalarDef { return s.ui().Scalar(name) }

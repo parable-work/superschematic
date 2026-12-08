@@ -582,22 +582,6 @@ func rustDefault(f *uimodel.Field) string {
 	return "Some(" + rustString(d.Text) + ".to_owned())"
 }
 
-// control sets a value's control, its reader and its attributes from its
-// type, its rules and its multiline hint (uimodel's ValueControlOf);
-// false for a type no control holds but JSON text.
-func (s schemaSet) control(f *formField, field *ir.FieldDef) bool {
-	c, ok := s.ui().ValueControlOf(field)
-	if !ok {
-		return false
-	}
-	f.Control, f.Read, f.Attrs = string(c.Control), string(c.Read), attrsOf(c.Rules)
-	f.Label += c.LabelSuffix
-	if c.Choosable {
-		f.Choosable = !f.Hidden
-	}
-	return true
-}
-
 // attrsOf is a control's static attributes from its rules, `required`
 // aside: ` minlength="2"`.
 func attrsOf(r uimodel.Rules) string {
