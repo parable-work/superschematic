@@ -125,7 +125,7 @@ async function build(): Promise<Handle> {
     if (answered) return answered;
     await next();
   });
-  app.route('/', ticketsApiApi.buildRouter(ticketsApiImplementations, { authenticate: ticketsApiAuthenticate, orm: ticketsApiDeps.orm }));
+  app.route('/', ticketsApiApi.buildRouter(ticketsApiImplementations, { authenticate: ticketsApiAuthenticate, ...ticketsApiApi.matcherOptionsOf(ticketsApiImpl), orm: ticketsApiDeps.orm }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
   const dispatch: Handle = (request, ctx) =>

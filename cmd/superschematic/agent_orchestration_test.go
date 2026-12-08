@@ -133,7 +133,7 @@ func TestAgentOrchestrationExampleUsesTheGeneratedWiring(t *testing.T) {
 		"providers: await construct('work-api', 'providers', () => workApiApi.providersOf(workApiConfig,",
 		"workApiApi.runtimeOptionsOf(workApiImpl)(workApiDepsBase)",
 		"workApiImpl.createAgentOptions(workApiDepsBase)",
-		"workApiApi.withRuntime(workApiDepsBase, workApiRuntimeOptions, workApiAgentOptions)",
+		"workApiApi.withRuntime(workApiDepsBase, workApiRuntimeOptions, { ...workApiApi.matcherOptionsOf(workApiImpl), ...workApiAgentOptions })",
 		"workApiApi.runtimeRoutes(workApiDeps, workApiRuntimeOptions, { authenticate: requestAuthenticator(workApiAuthenticate) })",
 		"grantAuthenticator({ orm: workApiDeps.orm, inner: await workApiImpl.authenticate(workApiDeps), runTokens: 'inner' })",
 	} {
@@ -313,7 +313,7 @@ func TestAgentOrchestrationExampleOnCloudflare(t *testing.T) {
 		"providers: await construct('work-api', 'providers', () => workApiApi.providersOf(workApiConfig,",
 		"workApiApi.runtimeOptionsOf(workApiImpl)(workApiDepsBase)",
 		"workApiImpl.createAgentOptions(workApiDepsBase)",
-		"workApiApi.withRuntime(workApiDepsBase, workApiRuntimeOptions, workApiAgentOptions)",
+		"workApiApi.withRuntime(workApiDepsBase, workApiRuntimeOptions, { ...workApiApi.matcherOptionsOf(workApiImpl), ...workApiAgentOptions })",
 		"workApiApi.runtimeRoutes(workApiDeps, workApiRuntimeOptions, { authenticate: requestAuthenticator(workApiAuthenticate) })",
 		"grantAuthenticator({ orm: workApiDeps.orm, inner: await workApiImpl.authenticate(workApiDeps), runTokens: 'inner' })",
 	} {

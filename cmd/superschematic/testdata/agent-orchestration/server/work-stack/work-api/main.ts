@@ -147,7 +147,10 @@ async function main(): Promise<void> {
   // Its agent dispatcher's (D158, D183), over its repositories and its
   // requests queue.
   const workApiAgentOptions = await construct('work-api', 'agent options', () => workApiImpl.createAgentOptions(workApiDepsBase));
-  const workApiDeps: workApiApi.Deps = await construct('work-api', 'runtime', () => workApiApi.withRuntime(workApiDepsBase, workApiRuntimeOptions, workApiAgentOptions));
+  // A run's tool calls reach the behaviors' core as a route's caller does,
+  // decided by the implementation's permissionMatcher when it exports one
+  // (D103), unless its agent options name their own.
+  const workApiDeps: workApiApi.Deps = await construct('work-api', 'runtime', () => workApiApi.withRuntime(workApiDepsBase, workApiRuntimeOptions, { ...workApiApi.matcherOptionsOf(workApiImpl), ...workApiAgentOptions }));
   const workApiImplementations = await construct('work-api', 'implementation', () => workApiImpl.create(workApiDeps));
   // A grant's token runs as its holder (D156), and the implementation's
   // authenticator establishes every other caller, a run's token among
@@ -167,7 +170,7 @@ async function main(): Promise<void> {
     if (answered) return answered;
     await next();
   });
-  app.route('/', workApiApi.buildRouter(workApiImplementations, { authenticate: workApiAuthenticate }));
+  app.route('/', workApiApi.buildRouter(workApiImplementations, { authenticate: workApiAuthenticate, ...workApiApi.matcherOptionsOf(workApiImpl) }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
 
