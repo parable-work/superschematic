@@ -369,7 +369,7 @@ APIs declare jobs or workers resolves on it only with each placed on
 another target's platform. `Unplaced` says, for such a kind, why the
 target places none and where one runs, which the refusal gives in place
 of that advice: the cloudflare target's derivers, and the kubernetes
-target's every kind but a server. `DatabasePlatforms`
+target's databases, buckets, memory stores, sites and apps. `DatabasePlatforms`
 names, per SQL dialect, the platform of a database whose DB services all
 list that dialect first, in place of the kind's: the local target's
 `local.sqlite`, and the cloudflare target's `cloudflare.hyperdrive` for

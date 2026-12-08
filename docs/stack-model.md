@@ -1404,8 +1404,9 @@ Resolution refuses a Go or Rust server on Workers, by the languages the
 platform declares (section 5.2).
 
 The shared Kubernetes server platform and its connector between servers
-are built as the `kubernetes` target (section 21, #634); the GKE and
-hosted Kubernetes rows' database platforms and connectors are not.
+are built as the `kubernetes` target (section 21, #634), with its job,
+worker and deriver platforms; the GKE and hosted Kubernetes rows'
+database platforms and connectors are not.
 
 ### 6.9 DNS
 
@@ -5842,8 +5843,9 @@ one (`git show e8e685a51:docs/stack-model.md` has the list as it was).
   binary, which the core's stack build writes the crate of and `stack
   build` builds.
 - **`extensions/kubernetes`**, a Go module of its own: the kubernetes
-  target (section 21, #634), its server platform, http connector, policy
-  rule and pinned pulumi-kubernetes schemas. The binary links it and pins
+  target (section 21, #634), its server, job, worker and deriver
+  platforms, their http connectors, policy rule and pinned
+  pulumi-kubernetes schemas. The binary links it and pins
   its provider (`kubernetes.ProviderVersion`); it names no deploy seam
   yet.
 - **`cmd/superschematic`**, a Go module of its own: the installed binary.
@@ -7362,9 +7364,10 @@ A stack may declare one or more private overlay networks with `@network({ member
 `extensions/kubernetes` registers the `kubernetes` target (#634): the
 Kubernetes server platform of section 6.8, which the GKE and hosted
 Kubernetes targets share, its http connector, and the cluster-CA trust
-section 9.9 left open. It is the first slice: servers only, applied by the
-`pulumi` provisioner over the operator's kubeconfig, every node typed by
-the Pulumi `kubernetes` provider at pulumi-kubernetes 4.35.1, whose
+section 9.9 left open. It places servers, jobs, workers and derivers
+(section 21.2), applied by the `pulumi` provisioner over the operator's
+kubeconfig, every node typed by the Pulumi `kubernetes` provider at
+pulumi-kubernetes 4.35.1, whose
 schemas the extension pins (`extensions/kubernetes/schemas`). The provider
 is native, not bridged from Terraform, so its pin fetches `schema.json`
 alone and its types record no Terraform mapping (`providerschema.Pin.Native`,
@@ -7403,6 +7406,9 @@ A server's settings are `replicas` (1), `cpu` (its request, `500m`),
 `memory` (requested and limited, `512Mi`) and `serviceAccountAnnotations`,
 through which a cloud's workload identity binds its ServiceAccount to a
 cloud account (`iam.gke.io/gcp-service-account`, `eks.amazonaws.com/role-arn`).
+A job's, a worker's and a deriver's are the same but `replicas`: a job
+runs one pod a run, and a worker's or a deriver's `instances` are the
+core's settings (section 8.8).
 
 ### 21.2 Realization
 
@@ -7424,6 +7430,39 @@ A server is named after its deployable (`shop-api`, `shop-api-pr` and the
   for an exposed server. Its address is `http://<name>.<namespace>.svc.<clusterDomain>`;
 - a NetworkPolicy that admits no peer to its pods, or every peer for an
   exposed server.
+
+What serves no HTTP is named after its deployable as a server is, and
+has the server's ServiceAccount and pod template, with its API's config,
+secrets and projected tokens, but no Service, no port and no probe, since
+its entrypoint serves none (sections 8.7 and 8.8), and a NetworkPolicy
+that admits no peer:
+
+- a job (`kubernetes.cronjob`, D52) is a CronJob. A schedule the
+  environment runs is its `schedule`, in the job's `timeZone`; a job the
+  environment runs on no schedule has a suspended CronJob whose schedule,
+  February 31, never comes, which holds its pod template, its image
+  pinned, for a run on demand, as the gcp target's Cloud Run job does.
+  Each run is a Job whose `backoffLimit` is the job's retries, of pods
+  that never restart in place (`restartPolicy: Never`), so each try is a
+  pod of its own, whose `activeDeadlineSeconds` is the job's timeout:
+  it bounds each try, as on Cloud Run. Runs may overlap
+  (`concurrencyPolicy: Allow`), as a Cloud Scheduler job starts an
+  execution whether or not the last one ended. A CronJob's name is at most
+  52 characters, since each Job it starts takes its name and eleven more,
+  so a longer job is refused;
+- a worker (`kubernetes.worker`, D53) is a Deployment of its instances,
+  none when the environment turns it off, so its messages wait and its
+  image stays pinned, with `WORKER_CONCURRENCY` set to its concurrency
+  and a `terminationGracePeriodSeconds` of its grace and ten seconds
+  more, in which it gives back what its handlers did not finish;
+- a deriver (`kubernetes.deriver`, D74) is a Deployment of its one
+  instance, none when the environment turns it off, with
+  `WORKER_CONCURRENCY` and its models and cost cap (#651).
+
+Their http edges to servers are the server's (section 21.3), through
+`kubernetes.cronjob-deployment`, `kubernetes.worker-deployment` and
+`kubernetes.deriver-deployment`, so a callee's callers field names each by
+its own ServiceAccount.
 
 The ServiceAccount and the NetworkPolicies are infrastructure, so every
 policy is in place before any rollout. The policy rule
@@ -7514,10 +7553,21 @@ Not taken:
   `serviceAccountAnnotations` setting and the public `jwksUrl` are the
   hooks it starts from.
 - **Other kinds.** Databases (a cloud's managed Postgres or an in-cluster
-  operator, with a connector per cloud), jobs as Jobs and CronJobs,
-  workers and derivers as Deployments without a Service, buckets, memory
-  stores, sites and apps. The target refuses each with its reason
-  (`Unplaced`).
+  operator, with a connector per cloud), buckets, memory stores, sites and
+  apps. The target refuses each with its reason (`Unplaced`). A worker's
+  queue and a deriver's tables are in its API's database, so until a
+  database platform or a sql connector to another provider comes, a
+  worker or a deriver resolves only beside a database some other
+  extension places with a connector from its platform, as the target's
+  tests do; a job with no database resolves as it is.
+- **Job runs.** A run on demand (`stack run`) and a run on every deploy
+  (`onDeploy`) are the target's job runner, a deploy seam: a Job started
+  from the CronJob's template (`kubectl create job --from=cronjob/<job>`),
+  watched to its end, with its last pod's error.
+- **Workers that drain or scale.** A worker in drain mode (D145), which
+  runs as a job its wakes and its tick start, and one whose settings give
+  it a range of instances, which a scaler moves with its queues' depth
+  (D53, amended), are refused.
 - **Exposure.** An exposed server's Service is a LoadBalancer and its
   public address none, since the load balancer's address is an output
   whose shape differs by cloud, so a site edge or a generic connector's
@@ -7526,8 +7576,9 @@ Not taken:
   it.
 - **Deploy seams.** The target names none, so an environment resolves,
   checks offline and renders its Pulumi program (the pulumi extension's
-  golden `kubernetes-mesh-preview`), but `stack plan` and `stack deploy`
-  refuse it, since it keeps no deploy state. What a deploy needs: a state
+  goldens `kubernetes-mesh-preview` and, with jobs, a worker and a
+  deriver, `kubernetes-background-preview`), but `stack plan` and `stack
+  deploy` refuse it, since it keeps no deploy state. What a deploy needs: a state
   store (a bucket of the cloud's, or the operator's Pulumi backend) with
   its lock and manifest, a secret store that writes each stack secret's
   Kubernetes Secret (the operator creates them meanwhile, with the

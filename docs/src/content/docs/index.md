@@ -73,8 +73,8 @@ versions of its schema
 A Stack service declares which services run where, in which
 environments. `superschematic stack dev` runs an environment on your
 machine, `stack deploy` applies one to Google Cloud or Cloudflare, or
-to a mix of providers, the kubernetes target renders a cluster's servers
-for you to apply, and
+to a mix of providers, the kubernetes target renders a cluster's servers,
+jobs and workers for you to apply, and
 `stack build` makes an environment on the embedded target one binary
 ([stacks and deploys](/superschematic/guides/stacks/)).
 
