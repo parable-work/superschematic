@@ -328,6 +328,15 @@ Every repository read, list, update, delete, upsert, and declared query on a
 - **Rust**: returns a tenant-missing error. Run inside `TenantLayer` /
   `scope_tenant(tc, fut)` or bind with `.in_tenant(tc)`.
 
+A table that composes behaviors keeps to its tenant the same way in the Go and
+TypeScript ORMs. A behavior's operation of a row
+(`orm.order.status.transition(id, ...)`), and the update and the delete the
+behaviors' core runs, answer the tenant the row is in. For another tenant the
+row is not found, in the words of a key no row holds, and nothing is written.
+With no `TenantContext` the call fails closed as a read does. In the TypeScript
+ORM a merge (`orm.label.mergeInto({ from, into })`) is held the same way: both
+rows are the active tenant's, or the merge is not found.
+
 System bypass (`AsSystem(ctx)` in Go, `orm.asSystem()` / `withSystemBypass` in
 TypeScript) allows cross-tenant reads, updates, and deletes for trusted
 internal jobs or lookups. Inserts into `@tenantScoped` tables still require an

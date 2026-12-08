@@ -86,6 +86,8 @@ var repositoryMembers = []string{
 	"resolveTenantForReadOrModify", "requireTenantForInsert",
 	"tenantConditionSql", "tenantAndSql", "tenantQualifiedAndSql",
 	"withTenantTransaction", "keyRowsIncludesTenant",
+	// A tenant's row before a write that names it by its key alone (#923).
+	"requireTenantReach", "onReachedRow",
 	// Tamper-evident hash-chained audit logs (#925).
 	"append", "verifyChain", "exportChain", "readChainEntries",
 }

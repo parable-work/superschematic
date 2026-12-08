@@ -2657,6 +2657,20 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /**
+   * requireReach before a write whose statements name the row by its key
+   * alone: a command the behaviors' core runs on it (D103), and a merge
+   * (D147). A statement of the repository's own names the tenant too, and
+   * these do not, so on a @tenantScoped table the row is held to the
+   * active tenant here, whoever the caller is (#923): another tenant's row
+   * is not there, as for a read of it, and with no tenant and no system
+   * bypass it is NoTenantError, as a read is.
+   */
+  private async requireTenantReach(id: unknown, write: boolean): Promise<void> {
+    if (!this.held && !this.def.tenantScoped) return;
+    if (!(await this.reachesRow(id, write))) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+  }
+
+  /**
    * Whether the row whose key is id is a live row the caller sees, or with
    * write may write (D156), and on a @tenantScoped table one of its
    * tenant's: the read requireReach holds a row to, asked of any table.
@@ -4439,8 +4453,9 @@ class TableRepository implements PlainRepository<Values> {
   private async updateOneFenced(id: unknown, update: Values, options: WriteOptions = {}, expectedVersion?: number): Promise<Values> {
     const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
-      // A row the caller may not write is not there (D156).
-      await repo.requireReach(id, true);
+      // A row the caller may not write is not there (D156), and neither is
+      // another tenant's, which the core's update would read by its key.
+      await (repo.behaviors ? repo.requireTenantReach(id, true) : repo.requireReach(id, true));
       const fences = resolveExpectedFences(repo.def, options.expectedFences, update);
       if (repo.behaviors) return repo.atomically(r => r.updateThroughCore(id, update, options.preconditions, fences, expectedVersion));
       repo.refusePreconditions(options.preconditions);
@@ -5626,7 +5641,7 @@ class TableRepository implements PlainRepository<Values> {
     const tenant = this.resolveTenantForReadOrModify();
     refuseExpectedFences(this.def.name, options.expectedFences, expectedVersion !== undefined ? 'deleteOneIfVersion' : 'deleteOne');
     return this.withTenantTransaction(async repo => {
-      await repo.requireReach(id, true);
+      await (repo.behaviors ? repo.requireTenantReach(id, true) : repo.requireReach(id, true));
       if (repo.behaviors) return repo.atomically(r => r.deleteThroughCore(id, options.preconditions, expectedVersion));
       repo.refusePreconditions(options.preconditions);
       if (!repo.def.softDelete) return repo.hardDeleteOneFenced(id, expectedVersion);
@@ -5758,12 +5773,13 @@ class TableRepository implements PlainRepository<Values> {
     const into = this.encode(input.into, keyColumn, 'into');
     if (String(from) === String(into)) throw new MergeError('self', `${this.def.name} ${String(input.from)} cannot be merged into itself`);
     const fold = async (repo: TableRepository): Promise<MergeResult> => {
-      // A row the caller may not write is not there (D156): each of the two,
-      // as a delete of from and an update of into would ask, before a
-      // statement repoints a row of another table. repo is this repository
-      // in the merge's transaction, with its viewer and its peers.
-      await repo.requireReach(input.from, true);
-      await repo.requireReach(input.into, true);
+      // A row the caller may not write is not there (D156), and neither is
+      // another tenant's (#923): each of the two, as a delete of from and
+      // an update of into would ask, before a statement repoints a row of
+      // another table. repo is this repository in the merge's transaction,
+      // with its viewer and its peers.
+      await repo.requireTenantReach(input.from, true);
+      await repo.requireTenantReach(input.into, true);
       // The merge stamps a row deleted, which records who deleted it.
       if (merge.requiresUser) repo.requireUser();
       const runner = repo.runner;
@@ -6523,20 +6539,37 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /**
+   * Runs run, a command of the behaviors' core on the row whose key is
+   * key, in a transaction, once the row is one the caller reaches
+   * (requireTenantReach), and throws keptNotFound's error for one it does
+   * not. A @tenantScoped table's row is read in the transaction on
+   * Postgres, which names the tenant to the database's row-level security
+   * first, as a read's does (#923).
+   */
+  private async onReachedRow<T>(key: unknown, write: boolean, run: (repo: TableRepository) => Promise<T>): Promise<T> {
+    this.resolveTenantForReadOrModify();
+    return this.withTenantTransaction(async scoped => {
+      try {
+        await scoped.requireTenantReach(key, write);
+      } catch (error) {
+        throw scoped.keptNotFound(error, key);
+      }
+      return scoped.atomically(run);
+    });
+  }
+
+  /**
    * Runs an operation of one of the table's uses on a row, in a transaction,
    * as options.caller presenting options.preconditions, and resolves to its
    * result; NotFoundError for a key no live row holds, and for a row the
    * caller does not see, or for an operation that writes, may not write
    * (D156), as a read, an updateOne and a deleteOne of it are, each over
-   * the core's not_found refusal.
+   * the core's not_found refusal. A @tenantScoped table's row is its
+   * tenant's (#923): another tenant's is not found in the same words, and
+   * with no tenant the call is NoTenantError.
    */
   private async operate(useId: string, operation: string, writes: boolean, key: unknown, params: unknown, options: RulesCallOptions = {}): Promise<unknown> {
-    try {
-      await this.requireReach(key, writes);
-    } catch (error) {
-      throw this.keptNotFound(error, key);
-    }
-    return this.atomically(async repo => {
+    return this.onReachedRow(key, writes, async repo => {
       const host = repo.rulesHost();
       const action = { kind: 'operation' as const, key: repo.wireKey(key), useId, operation, params: params ?? {} };
       const command = { caller: options.caller ?? repo.caller(), now: Date.now(), action };
@@ -6553,16 +6586,12 @@ class TableRepository implements PlainRepository<Values> {
    * read, D104's step 4, #713) and resolves to the fields of the use useId
    * it computes through its reads (#812): a reader's own (Comments'
    * unread), a count of the rows that point at it the caller reads
-   * (Rollups' values). The caller must reach the row as a read does, and
-   * the read writes nothing.
+   * (Rollups' values). The caller must reach the row as a read does, in
+   * the active tenant on a @tenantScoped table (#923), and the read writes
+   * nothing.
    */
   private async operateView(useId: string, key: unknown, options: RulesTableCallOptions = {}): Promise<Readonly<Record<string, unknown>>> {
-    try {
-      await this.requireReach(key, false);
-    } catch (error) {
-      throw this.keptNotFound(error, key);
-    }
-    return this.atomically(async repo => {
+    return this.onReachedRow(key, false, async repo => {
       const command = { caller: options.caller ?? repo.caller(), now: Date.now(), action: { kind: 'read' as const, key: repo.wireKey(key) } };
       try {
         const result = (await execute(repo.rulesHost(), repo.def.name, command)).result as Readonly<Record<string, Readonly<Record<string, unknown>>>> | null | undefined;

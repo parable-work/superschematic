@@ -21,7 +21,9 @@ var sqliteBehaviorVaultResultsTest string
 // repository of a database InTenant binds keeps to that tenant with no
 // tenant in the context, and an IfVersion update applies a list field's
 // Add, Remove and Max as UpdateOne does (#814), its stale version
-// refused.
+// refused. Another tenant's view finds the row not there, for an IfVersion
+// write and for the behavior's operation, the update and the delete the
+// core runs.
 func TestBehaviorIfVersionOnSQLiteKeepsTheTenantAndListOps(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the SQLite IfVersion check of a behavior table in -short mode")
@@ -182,6 +184,21 @@ func TestBehaviorIfVersion(t *testing.T) {
 	}
 	if err := inBeta.DeleteOneIfVersion(ctx, id, 3); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("DeleteOneIfVersion in beta = %v, want ErrNotFound", err)
+	}
+	// Nor do its behavior's operation, its update and its delete, which
+	// the core runs on a row it reads by its key: the row is as it was.
+	if _, err := inBeta.Status().Transition(ctx, id, OrderStatusTransitionParams{To: OrderStatusStatePaid}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Transition in beta = %v, want ErrNotFound", err)
+	}
+	ours := "Ours now"
+	if _, err := inBeta.UpdateOne(ctx, id, &OrderUpdate{Title: &ours}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateOne in beta = %v, want ErrNotFound", err)
+	}
+	if err := inBeta.DeleteOne(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteOne in beta = %v, want ErrNotFound", err)
+	}
+	if kept, err := inAlpha.GetOne(ctx, id, nil); err != nil || kept.Title != "Desk" || kept.Status != OrderStatusStateDraft || kept.Version != 3 {
+		t.Fatalf("alpha's order after beta's calls = %+v, %v; want the Desk, a draft at version 3", kept, err)
 	}
 	if err := inAlpha.DeleteOneIfVersion(ctx, id, 2); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("a stale DeleteOneIfVersion = %v, want ErrVersionConflict", err)
