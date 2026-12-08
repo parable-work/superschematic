@@ -371,6 +371,7 @@ export const entryTable: TableDefinition = {
     softDeleteMany: "UPDATE entry SET deleted_at = $1, deleted_by = $2%s",
     delete: "DELETE FROM entry WHERE id = $1",
     deleteMany: "DELETE FROM entry%s",
+    restore: "UPDATE entry SET deleted_at = NULL, deleted_by = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
   },
   softDelete: true,
   search: "entry.search_text",

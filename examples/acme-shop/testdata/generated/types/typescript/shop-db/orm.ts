@@ -2739,6 +2739,7 @@ export const reviewTable: TableDefinition = {
     softDeleteMany: "UPDATE review SET deleted_at = $1, deleted_by = $2%s",
     delete: "DELETE FROM review WHERE id = $1",
     deleteMany: "DELETE FROM review%s",
+    restore: "UPDATE review SET deleted_at = NULL, deleted_by = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
   },
   softDelete: true,
   search: "review.search_text",

@@ -223,6 +223,7 @@ export const noteTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     softDeleteIfVersion: "UPDATE note SET deleted_at = $1 WHERE id = $2 AND _version = $3 AND deleted_at IS NULL",
     deleteIfVersion: "DELETE FROM note WHERE id = $1 AND _version = $2",
+    restore: "UPDATE note SET deleted_at = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
   },
   softDelete: true,
   hasVersion: true,

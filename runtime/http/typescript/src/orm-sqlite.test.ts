@@ -317,7 +317,7 @@ describe('a soft-deletable table on SQLite', () => {
   const binColumns = '"id", "title", "meta", "created_at", "updated_at", "deleted_at", "deleted_by"';
   const deletedAtFilter = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'between', 'in', 'notIn', 'isNull'];
   /** The clock table with deletedAt and deletedBy, and a JSON object, which a filter compares by no operator. */
-  const binDefinition = (deletedAt: readonly string[] | undefined): OrmDefinition => ({
+  const binDefinition = (deletedAt: readonly string[] | undefined, restore: boolean): OrmDefinition => ({
     ...clockDefinition,
     tables: {
       note: {
@@ -342,6 +342,7 @@ describe('a soft-deletable table on SQLite', () => {
           liveCondition: 'note.deleted_at IS NULL',
           softDelete: 'UPDATE note SET deleted_at = ?1, deleted_by = ?2 WHERE id = ?3 AND deleted_at IS NULL',
           softDeleteMany: 'UPDATE note SET deleted_at = ?1, deleted_by = ?2%s',
+          ...(restore ? { restore: 'UPDATE note SET deleted_at = NULL, deleted_by = NULL WHERE id = ?1 AND deleted_at IS NOT NULL' } : {}),
         },
       },
     },
@@ -359,6 +360,7 @@ describe('a soft-deletable table on SQLite', () => {
       getOne(id: string, options?: { includeDeleted?: boolean }): Promise<BinRow>;
       findMany(filter: Record<string, unknown> | null, options?: { includeDeleted?: boolean }): Promise<{ rows: BinRow[] }>;
       deleteOne(id: string): Promise<void>;
+      restore(id: string): Promise<void>;
     };
   }
 
@@ -373,8 +375,8 @@ describe('a soft-deletable table on SQLite', () => {
   test('a filter on deletedAt tells the deleted rows from the live ones when a read includes deleted rows (#1049)', async () => {
     // The definition as the generator writes it, and as one written before deletedAt took a filter.
     for (const [name, definition] of [
-      ['deleted-at.sqlite', binDefinition(deletedAtFilter)],
-      ['deleted-at-before.sqlite', binDefinition(undefined)],
+      ['deleted-at.sqlite', binDefinition(deletedAtFilter, true)],
+      ['deleted-at-before.sqlite', binDefinition(undefined, true)],
     ] as const) {
       const db = await open(name);
       try {
@@ -403,7 +405,7 @@ describe('a soft-deletable table on SQLite', () => {
   test('a filter on a column that has no operators is refused, naming the column, and never dropped (#1049)', async () => {
     const db = await open('no-operators.sqlite');
     try {
-      const orm = sqliteOrm<BinRepositories>(db, binDefinition(deletedAtFilter), { user: 'u1' }) as Orm<BinRepositories>;
+      const orm = sqliteOrm<BinRepositories>(db, binDefinition(deletedAtFilter, true), { user: 'u1' }) as Orm<BinRepositories>;
       await orm.note.createOne({ title: 'kept' });
       await expect(orm.note.findMany({ meta: { eq: { a: 1 } } })).rejects.toThrow('orm: Note.meta takes no filter');
       await expect(orm.note.findMany({ deletedBy: { isNull: false } }, { includeDeleted: true })).rejects.toThrow('orm: Note.deletedBy takes no filter');
@@ -414,6 +416,52 @@ describe('a soft-deletable table on SQLite', () => {
       // A member that names no value asks for nothing, as one of a column with operators.
       expect((await orm.note.findMany({ meta: {}, title: {} })).rows.map(row => row.title)).toEqual(['kept']);
       expect((await orm.note.findMany({ meta: { eq: undefined }, deletedBy: null })).rows.map(row => row.title)).toEqual(['kept']);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('restore clears deletedAt and deletedBy of a deleted row, held to what deleteOne is (#1042)', async () => {
+    const db = await open('restore.sqlite');
+    try {
+      const definition = binDefinition(deletedAtFilter, true);
+      const orm = sqliteOrm<BinRepositories>(db, definition, { user: 'u1' }) as Orm<BinRepositories>;
+      const note = await orm.note.createOne({ title: 'back' });
+      // A live row is no deleted row, and neither is a key no row holds.
+      await expect(orm.note.restore(note.id)).rejects.toBeInstanceOf(NotFoundError);
+      await expect(orm.note.restore(base62UUID(uuidValue('00000000-0000-4000-8000-0000000000ff')!))).rejects.toBeInstanceOf(NotFoundError);
+      await orm.note.deleteOne(note.id);
+      await expect(orm.note.getOne(note.id)).rejects.toBeInstanceOf(NotFoundError);
+      const deleted = await orm.note.getOne(note.id, { includeDeleted: true });
+      expect([deleted.deletedAt instanceof Date, deleted.deletedBy]).toEqual([true, 'u1']);
+      // No acting user: the delete's NoUserError, and the row stays deleted.
+      const nobody = sqliteOrm<BinRepositories>(db, definition, { user: null }) as Orm<BinRepositories>;
+      await expect(nobody.note.deleteOne(note.id)).rejects.toThrow('no acting user');
+      await expect(nobody.note.restore(note.id)).rejects.toThrow('no acting user');
+      await expect(orm.note.getOne(note.id)).rejects.toBeInstanceOf(NotFoundError);
+      await orm.note.restore(note.id);
+      const restored = await orm.note.getOne(note.id);
+      expect([restored.title, restored.deletedAt, restored.deletedBy]).toEqual(['back', null, null]);
+      expect((await orm.note.findMany({ deletedAt: { isNull: false } }, { includeDeleted: true })).rows).toEqual([]);
+      // A second restore finds no deleted row, and the row deletes again.
+      await expect(orm.note.restore(note.id)).rejects.toBeInstanceOf(NotFoundError);
+      await orm.note.deleteOne(note.id);
+      await orm.note.restore(note.id);
+      expect((await orm.note.getOne(note.id)).deletedAt).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  test('restore is a soft-deletable table\'s, and its statement the types\' (#1042)', async () => {
+    const db = await open('restore-refused.sqlite');
+    try {
+      const before = sqliteOrm<BinRepositories>(db, binDefinition(deletedAtFilter, false), { user: 'u1' }) as Orm<BinRepositories>;
+      const note = await before.note.createOne({ title: 'stays' });
+      await before.note.deleteOne(note.id);
+      await expect(before.note.restore(note.id)).rejects.toThrow('orm: Note: these types hold no statement for restore: build them again');
+      const hard = sqliteOrm<BinRepositories>(db, clockDefinition, { user: 'u1' }) as Orm<BinRepositories>;
+      await expect(hard.note.restore(note.id)).rejects.toThrow('orm: Note keeps no deleted rows of its own, so its repository has no restore');
     } finally {
       db.close();
     }

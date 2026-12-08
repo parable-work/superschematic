@@ -337,6 +337,7 @@ export const tenantUserTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     softDeleteIfVersion: "UPDATE tenant_user SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND _version = $4 AND deleted_at IS NULL",
     deleteIfVersion: "DELETE FROM tenant_user USING history_actor WHERE id = $2 AND _version = $3",
+    restore: "UPDATE tenant_user SET deleted_at = NULL, deleted_by = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
   },
   softDelete: true,
   hasVersion: true,

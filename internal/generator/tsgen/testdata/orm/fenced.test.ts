@@ -173,7 +173,7 @@ describe.skipIf(dsn === '')('fences', () => {
     expect(await version(id)).toBe(6);
   });
 
-  test('a soft delete advances the fence that covers deletedAt, and a write of capacity alone does not', async () => {
+  test('a soft delete and a restore advance the fence that covers deletedAt, and a write of capacity alone does not', async () => {
     const [north, south, east] = await orm.depot.createMany([
       { name: 'North', capacity: n(10) },
       { name: 'South', capacity: n(10) },
@@ -191,6 +191,11 @@ describe.skipIf(dsn === '')('fences', () => {
     expect(await revision(south!.id)).toEqual({ revision: 1, deleted: true });
     expect(await revision(north!.id)).toEqual({ revision: 2, deleted: true });
     expect(await revision(east!.id)).toEqual({ revision: 0, deleted: false });
+    // A restore advances the fence its soft delete did (#1042), and one of a live row writes nothing.
+    await orm.depot.restore(north!.id);
+    expect(await revision(north!.id)).toEqual({ revision: 3, deleted: false });
+    await expect(orm.depot.restore(north!.id)).rejects.toBeInstanceOf(NotFoundError);
+    expect(await revision(north!.id)).toEqual({ revision: 3, deleted: false });
   });
 
   test("the bump follows an update's assignments and its stamp, once for each fence, and a table with no fence is written as before", async () => {

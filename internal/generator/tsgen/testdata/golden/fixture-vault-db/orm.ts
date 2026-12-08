@@ -286,6 +286,7 @@ export const plaidItemTable: TableDefinition = {
     deleteMany: "DELETE FROM plaid_item%s",
     stale: "SELECT id, access_token, webhook_secret FROM plaid_item WHERE access_token NOT LIKE $1 OR webhook_secret NOT LIKE $1 ORDER BY id LIMIT $2",
     reseal: "UPDATE plaid_item SET access_token = $1, webhook_secret = $2 WHERE id = $3 AND access_token IS NOT DISTINCT FROM $4 AND webhook_secret IS NOT DISTINCT FROM $5",
+    restore: "UPDATE plaid_item SET deleted_at = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
   },
   softDelete: true,
   search: "plaid_item.search_text",

@@ -68,11 +68,13 @@ createdAt is its default's, so the host's clock stamps neither.
 
 A soft-deletable table, one with deletedAt, stamps deletedAt (and
 deletedBy) on deleteOne and deleteMany, and leaves its deleted rows out of
-every read unless the options include them; hardDeleteOne removes a row.
-With includeDeleted, a filter on deletedAt tells the deleted rows from the
-live ones ({ deletedAt: { isNull: false } }) or keeps those deleted in a
-range (#1049). A filter never drops a member: one on a column that has no
-filter operators throws, naming the column.
+every read unless the options include them; hardDeleteOne removes a row,
+and restore(id) clears a deleted row's deletedAt and deletedBy, held to
+what deleteOne is (#1042). With includeDeleted, a filter on deletedAt
+tells the deleted rows from the live ones ({ deletedAt: { isNull: false }
+}) or keeps those deleted in a range (#1049). A filter never drops a
+member: one on a column that has no filter operators throws, naming the
+column.
 
 orm.transaction(fn) runs fn with repositories bound to one connection, and
 query and exec for raw SQL on it, and rolls back when fn throws. Its query
@@ -270,6 +272,8 @@ export interface TableStatements {
   /** A soft delete of one row and of many, which also advance a fence that covers a column they stamp (D119). */
   readonly softDelete: string;
   readonly softDeleteMany: string;
+  /** A restore of the deleted row whose key is $1 (#1042), which advances the fences its soft delete does; absent for a table without deletedAt, and in types written before it. */
+  readonly restore?: string;
   readonly delete: string;
   readonly deleteMany: string;
   /** A table with an Encrypted<T> column's: the rows another key sealed, and their reseal (D85). */
@@ -1835,6 +1839,18 @@ export interface SoftDeleteRepository<
 > extends Repository<Row, Create, Update, Filter, OrderField, SortField, UniqueKey, Key, PageKey, Relations, Preconditions, CreateBehaviors, Fences> {
   /** Removes the row whose key is id, deleted or not; NotFoundError when there is none. */
   hardDeleteOne(id: Key): Promise<void>;
+  /**
+   * Restores the soft-deleted row whose key is id (#1042): clears its
+   * deletedAt and deletedBy, so every read holds it again; getOne reads it.
+   * It is held to what deleteOne is: a row the caller may write (D156), and
+   * an acting user, without whom it throws NoUserError. NotFoundError when
+   * the key holds no deleted row, a live row's among them. A unique key
+   * another live row took while this one was deleted fails the restore, as
+   * it fails any write. A table that composes behaviors deletes through the
+   * behaviors' core, whose guards a restore would not run, so its
+   * repository throws for one.
+   */
+  restore(id: Key): Promise<void>;
 }
 
 /**
@@ -5557,6 +5573,41 @@ class TableRepository implements PlainRepository<Values> {
         throw new NotFoundError(`${repo.def.name} ${String(id)} not found`);
       }
       repo.wakeChanges(rowCount);
+      repo.wakeSearch(rowCount);
+    });
+  }
+
+  /**
+   * Restores the soft-deleted row whose key is id (#1042): its deletedAt and
+   * deletedBy cleared by the table's restore statement, so every read holds
+   * it again. It is held to what deleteOne is: the tenant, a row the caller
+   * may write (D156), read among the deleted rows, and an acting user. A key
+   * that holds no deleted row, a live row's among them, is NotFoundError, as
+   * deleteOne's of a row already deleted is. A table that composes behaviors
+   * deletes through the behaviors' core, whose guards a restore would not
+   * run, so its repository refuses one.
+   */
+  async restore(id: unknown): Promise<void> {
+    if (!this.def.softDelete || this.def.readOnly) {
+      throw new Error(`orm: ${this.def.name} keeps no deleted rows of its own, so its repository has no restore`);
+    }
+    if (this.behaviors) {
+      throw new Error(`orm: ${this.def.name} composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row`);
+    }
+    const restore = this.def.statements.restore;
+    if (!restore) throw new Error(`orm: ${this.def.name}: these types hold no statement for restore: build them again`);
+    const tenant = this.resolveTenantForReadOrModify();
+    return this.withTenantTransaction(async repo => {
+      await repo.requireReach(id, true, true);
+      repo.requireUser();
+      const args: unknown[] = [repo.encode(id, repo.keyColumn(), 'key')];
+      let sql = restore;
+      if (tenant) {
+        args.push(tenant.tenantId);
+        sql += repo.tenantAndSql(args.length);
+      }
+      const { rowCount } = await run(repo.runner, sql, args);
+      if (rowCount === 0) throw new NotFoundError(`${repo.def.name} ${String(id)} not found among its deleted rows`);
       repo.wakeSearch(rowCount);
     });
   }

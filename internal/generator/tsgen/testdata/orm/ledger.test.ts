@@ -229,10 +229,13 @@ describe.skipIf(dsn === '')('the ledger', () => {
     const fresh = await orm.entry.upsertOne(input, ['account', 'externalId'], {});
     expect(fresh.id).not.toBe(inserted.id);
     await expect(orm.entry.upsertOne({ ...input, id: inserted.id, externalId: 'plaid-2' }, ['id'], { memo: 'x' })).rejects.toBeInstanceOf(NotFoundError);
+    // Nor does a restore bring the deleted row back over the live one that took its key (#1042).
+    await expect(orm.entry.restore(inserted.id)).rejects.toMatchObject({ code: '23505' });
+    await expect(orm.entry.getOne(inserted.id)).rejects.toBeInstanceOf(NotFoundError);
     await expect(orm.entry.upsertOne(input, ['memo'] as never, {})).rejects.toThrow('no unique key');
   });
 
-  test('a soft delete stamps deletedAt and deletedBy, and reads leave the row out unless they include deleted rows', async () => {
+  test('a soft delete stamps deletedAt and deletedBy, reads leave the row out unless they include deleted rows, which a filter tells by deletedAt, and a restore brings it back', async () => {
     const owner = await account('soft');
     const keep = await orm.entry.createOne({ accountId: owner.id, amountCents: cents(1), bookedOn: day('2026-10-08'), tags: [] });
     const drop = await orm.entry.createOne({ accountId: owner.id, amountCents: cents(2), bookedOn: day('2026-10-08'), tags: [] });
@@ -261,6 +264,17 @@ describe.skipIf(dsn === '')('the ledger', () => {
     expect((await orm.entry.findMany(deleted)).total).toBe(0);
     // A filter on a column that has no operators is refused, never dropped: deletedBy keeps none.
     await expect(orm.entry.findMany({ ...filter, deletedBy: { eq: bob } } as never, { includeDeleted: true })).rejects.toThrow('orm: Entry.deletedBy takes no filter');
+    // A restore clears deletedAt and deletedBy (#1042), held to what the
+    // delete is: an acting user, and a key that holds a deleted row.
+    await expect(createOrm(db.pool).entry.restore(drop.id)).rejects.toBeInstanceOf(NoUserError);
+    await expect(orm.entry.restore(keep.id)).rejects.toBeInstanceOf(NotFoundError);
+    await orm.entry.restore(drop.id);
+    const restored = await orm.entry.getOne(drop.id);
+    expect([restored.deletedAt, restored.deletedBy, restored.updatedBy]).toEqual([null, null, alice]);
+    expect((await orm.entry.findMany(deleted, { includeDeleted: true })).total).toBe(0);
+    expect((await orm.entry.findMany(filter)).total).toBe(2);
+    await expect(orm.entry.restore(drop.id)).rejects.toBeInstanceOf(NotFoundError);
+    await orm.withUser(bob).entry.deleteOne(drop.id);
     expect(await orm.entry.deleteMany(filter)).toBe(1);
     expect((await orm.entry.findMany(filter, { includeDeleted: true })).total).toBe(2);
     await orm.entry.hardDeleteOne(drop.id);

@@ -1524,6 +1524,7 @@ export const recipeRefTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     softDeleteIfVersion: "UPDATE recipe_ref SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND _version = $4 AND deleted_at IS NULL",
     deleteIfVersion: "DELETE FROM recipe_ref USING history_actor WHERE id = $2 AND _version = $3",
+    restore: "UPDATE recipe_ref SET deleted_at = NULL, deleted_by = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
   },
   softDelete: true,
   hasVersion: true,

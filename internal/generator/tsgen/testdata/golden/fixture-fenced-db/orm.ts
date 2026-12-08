@@ -453,6 +453,7 @@ export const depotTable: TableDefinition = {
     softDeleteMany: "UPDATE depot SET deleted_at = $1, revision = depot.revision + 1%s",
     delete: "DELETE FROM depot WHERE id = $1",
     deleteMany: "DELETE FROM depot%s",
+    restore: "UPDATE depot SET deleted_at = NULL, revision = depot.revision + 1 WHERE id = $1 AND deleted_at IS NOT NULL",
   },
   softDelete: true,
   fences: [

@@ -136,6 +136,13 @@ type TableStatements struct {
 	SoftDeleteIfVersion string
 	SoftDeleteMany      string
 
+	// Restore clears deleted_at, and deleted_by on a table with it, on the
+	// deleted row whose key is $1 (#1042): the row is live again, as it was
+	// before its soft delete but for its fences. It advances each @fenced
+	// field a soft delete advances (D119), and takes no row that is live.
+	// Empty for a table without deletedAt.
+	Restore string
+
 	// Delete removes the row whose key is $1, and DeleteIfVersion the one
 	// at _version $2 too; DeleteMany the rows of the WHERE %s. On a
 	// versioned table with a history actor they follow HistoryActorCTE,
@@ -609,11 +616,13 @@ func tableStatements(table *TableModel, d tableDialect) TableStatements {
 			s.SoftDelete = "UPDATE " + t + " SET " + stamps + " WHERE " + key + " = " + p(3) + " AND " + deletedAt + " IS NULL"
 			s.SoftDeleteIfVersion = "UPDATE " + t + " SET " + stamps + " WHERE " + key + " = " + p(3) + " AND _version = " + p(4) + " AND " + deletedAt + " IS NULL"
 			s.SoftDeleteMany = "UPDATE " + t + " SET " + stamps + "%s"
+			s.Restore = "UPDATE " + t + " SET " + deletedAt + " = NULL, " + deletedBy + " = NULL" + table.fenced(deletedAt, deletedBy) + " WHERE " + key + " = " + p(1) + " AND " + deletedAt + " IS NOT NULL"
 		} else {
 			stamps := deletedAt + " = " + p(1) + table.fenced(deletedAt)
 			s.SoftDelete = "UPDATE " + t + " SET " + stamps + " WHERE " + key + " = " + p(2) + " AND " + deletedAt + " IS NULL"
 			s.SoftDeleteIfVersion = "UPDATE " + t + " SET " + stamps + " WHERE " + key + " = " + p(2) + " AND _version = " + p(3) + " AND " + deletedAt + " IS NULL"
 			s.SoftDeleteMany = "UPDATE " + t + " SET " + stamps + "%s"
+			s.Restore = "UPDATE " + t + " SET " + deletedAt + " = NULL" + table.fenced(deletedAt) + " WHERE " + key + " = " + p(1) + " AND " + deletedAt + " IS NOT NULL"
 		}
 	} else if table.LiveRoot != "" {
 		// The released rows of a soft-deleted root (D139): every read
@@ -801,6 +810,7 @@ func (s TableStatements) AllStatements() []NamedStatement {
 		{"updateMany", s.UpdateMany}, {"updatedAt", s.UpdatedAt}, {"updatedBy", s.UpdatedBy},
 		{"upsert", s.Upsert},
 		{"softDelete", s.SoftDelete}, {"softDeleteIfVersion", s.SoftDeleteIfVersion}, {"softDeleteMany", s.SoftDeleteMany},
+		{"restore", s.Restore},
 		{"delete", s.Delete}, {"deleteIfVersion", s.DeleteIfVersion}, {"deleteMany", s.DeleteMany},
 		{"version", s.Version}, {"nearest", s.Nearest},
 		{"stale", s.Stale}, {"reseal", s.Reseal},

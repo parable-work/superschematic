@@ -166,6 +166,7 @@ export const shelfTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     softDeleteIfVersion: "UPDATE shelf SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND _version = $4 AND deleted_at IS NULL",
     deleteIfVersion: "DELETE FROM shelf WHERE id = $1 AND _version = $2",
+    restore: "UPDATE shelf SET deleted_at = NULL, deleted_by = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
   },
   softDelete: true,
   hasVersion: true,

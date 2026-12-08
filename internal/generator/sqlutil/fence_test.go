@@ -174,6 +174,7 @@ func TestTableStatementsCarryTheFixedBumps(t *testing.T) {
 			"softDelete":          {s.SoftDelete, "UPDATE depot SET deleted_at = " + p + "1, revision = depot.revision + 1 WHERE id = " + p + "2 AND deleted_at IS NULL"},
 			"softDeleteIfVersion": {s.SoftDeleteIfVersion, "UPDATE depot SET deleted_at = " + p + "1, revision = depot.revision + 1 WHERE id = " + p + "2 AND _version = " + p + "3 AND deleted_at IS NULL"},
 			"softDeleteMany":      {s.SoftDeleteMany, "UPDATE depot SET deleted_at = " + p + "1, revision = depot.revision + 1%s"},
+			"restore":             {s.Restore, "UPDATE depot SET deleted_at = NULL, revision = depot.revision + 1 WHERE id = " + p + "1 AND deleted_at IS NOT NULL"},
 			"update":              {s.Update, "UPDATE depot SET %s WHERE id = " + p + "%d"},
 			"updateMany":          {s.UpdateMany, "UPDATE depot SET %s%s"},
 		} {

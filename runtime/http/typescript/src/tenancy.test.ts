@@ -461,6 +461,7 @@ function makeItemOrmDef(dialect: 'sqlite' | 'postgres'): OrmDefinition {
     softDeleteMany: isSqlite
       ? 'UPDATE "items" SET "deleted_at" = ?1%s'
       : 'UPDATE "items" SET "deleted_at" = $1%s',
+    restore: `UPDATE "items" SET "deleted_at" = NULL WHERE "id" = ${p1} AND "deleted_at" IS NOT NULL`,
     delete: `DELETE FROM "items" WHERE "id" = ${p1}`,
     deleteMany: 'DELETE FROM "items"%s',
   };
@@ -584,6 +585,18 @@ describe('ORM multi-tenant scoping', () => {
       await withTenant(alpha, async () => {
         await actingOrm.items.deleteOne('a2');
         await expect(orm.items.getOne('a2')).rejects.toBeInstanceOf(NotFoundError);
+      });
+      // A restore is held to its tenant as the delete is (#1042): beta finds no deleted row of alpha's.
+      const restoring = actingOrm as unknown as { items: { restore(id: string): Promise<void> } };
+      await expect(restoring.items.restore('a2')).rejects.toBeInstanceOf(NoTenantError);
+      await withTenant(beta, async () => {
+        await expect(restoring.items.restore('a2')).rejects.toBeInstanceOf(NotFoundError);
+      });
+      await expect(orm.inTenant(alpha).items.getOne('a2')).rejects.toBeInstanceOf(NotFoundError);
+      await withTenant(alpha, async () => {
+        await restoring.items.restore('a2');
+        expect((await orm.items.getOne('a2')).title).toBe('Alpha Two');
+        await actingOrm.items.deleteOne('a2');
         await orm.items.hardDeleteOne('a2');
       });
       expect((await orm.inTenant(alpha).items.findMany()).rows.map(r => r.id)).toEqual(['a1']);

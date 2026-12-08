@@ -1412,6 +1412,33 @@ deleted in a range of time. Without `includeDeleted` a read holds live
 rows alone, whatever the filter keeps, so a filter for deleted rows finds
 none. `deletedBy` takes no filter.
 
+The TypeScript repository of a soft-deletable table restores a row:
+
+```ts
+await orm.review.restore(id);
+```
+
+`restore(id)` clears the row's `deletedAt` and `deletedBy`, so every read
+holds it again, and resolves to nothing: `getOne(id)` reads the row. It
+changes no other column, `updatedAt` and `updatedBy` among them, and
+advances each [fence](#fences) a soft delete advances. It is held to
+what `deleteOne` is:
+
+- it needs an acting user, and throws `NoUserError` without one;
+- on a table with [per-record access](/superschematic/guides/api-routes/#per-record-access),
+  the row must be one the caller may write, read among the deleted rows;
+  any other is `NotFoundError`, as a row that is not there is;
+- it runs in the caller's tenant on a tenant-scoped table.
+
+A key that holds no deleted row is `NotFoundError`, a live row's among
+them, as `deleteOne` of a row already deleted is. A unique index covers
+live rows only, so a restore of a row whose key another live row took in
+the meantime fails with the database's unique violation, and the row stays
+deleted. A table that composes behaviors deletes through the behaviors'
+core, whose guards a restore would not run, so its repository throws for
+`restore`. The Go and Rust repositories have no restore yet; there, clear
+the two columns with a statement of your own.
+
 ## Who wrote a row
 
 A table's `createdBy`, `updatedBy` and `deletedBy` fields record the
@@ -2983,7 +3010,8 @@ and a page sorts by, the unique keys, and the repository
 (`ReviewRepository`): `getOne`, `getManyByIds`, `findOne`, `findMany`,
 `findPage`, `createOne`, `createMany`, `updateOne`, `updateMany`,
 `upsertOne`, `upsertOneResult`, `upsertMany`, `deleteOne`, `deleteMany`,
-and `hardDeleteOne` on a soft-deletable table. `findMany` counts the rows
+and `hardDeleteOne` and `restore` on a soft-deletable table
+([Soft delete](#soft-delete)). `findMany` counts the rows
 its filter finds before it reads a page of them, `total`; `{ count: false
 }` reads the page alone, and `total` is undefined (`SkipCount` in Go,
 whose total is then -1; under

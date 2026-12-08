@@ -979,6 +979,7 @@ export const labelTable: TableDefinition = {
     softDeleteMany: "UPDATE label SET deleted_at = $1, deleted_by = $2%s",
     delete: "DELETE FROM label WHERE id = $1",
     deleteMany: "DELETE FROM label%s",
+    restore: "UPDATE label SET deleted_at = NULL, deleted_by = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
   },
   softDelete: true,
   merge: {
@@ -1862,6 +1863,7 @@ export const subscriptionTable: TableDefinition = {
     softDeleteMany: "UPDATE subscription SET deleted_at = $1, deleted_by = $2%s",
     delete: "DELETE FROM subscription WHERE id = $1",
     deleteMany: "DELETE FROM subscription%s",
+    restore: "UPDATE subscription SET deleted_at = NULL, deleted_by = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
   },
   softDelete: true,
   uniqueKeys: {

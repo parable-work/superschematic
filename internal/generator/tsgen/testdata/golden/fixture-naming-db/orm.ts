@@ -306,6 +306,7 @@ export const lineItemTable: TableDefinition = {
     softDeleteMany: "UPDATE \"lineItem\" SET \"deletedAt\" = $1%s",
     delete: "DELETE FROM \"lineItem\" WHERE id = $1",
     deleteMany: "DELETE FROM \"lineItem\"%s",
+    restore: "UPDATE \"lineItem\" SET \"deletedAt\" = NULL WHERE id = $1 AND \"deletedAt\" IS NOT NULL",
   },
   softDelete: true,
   search: "\"lineItem\".search_text",

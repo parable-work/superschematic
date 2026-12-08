@@ -116,6 +116,7 @@ func TestTableStatementsOfALedger(t *testing.T) {
 		"insertMany":     "INSERT INTO entry (%s) VALUES %s RETURNING %s",
 		"softDelete":     "UPDATE entry SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND deleted_at IS NULL",
 		"softDeleteMany": "UPDATE entry SET deleted_at = $1, deleted_by = $2%s",
+		"restore":        "UPDATE entry SET deleted_at = NULL, deleted_by = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
 		"delete":         "DELETE FROM entry WHERE id = $1",
 		"updatedBy":      "updated_by = $%d",
 	} {
@@ -136,7 +137,7 @@ func TestTableStatementsOfALedger(t *testing.T) {
 		t.Errorf("Entry's upsert = %q", entry.Upsert)
 	}
 	account := TableStatementsOf(tables["Account"])
-	if account.Live != "" || account.SoftDelete != "" || !strings.Contains(account.Upsert, "DO UPDATE SET %s%s RETURNING") {
+	if account.Live != "" || account.SoftDelete != "" || account.Restore != "" || !strings.Contains(account.Upsert, "DO UPDATE SET %s%s RETURNING") {
 		t.Errorf("Account, which has no deletedAt, has %+v", account)
 	}
 	c := ColumnStatementsOf(tables["Account"].Column("name"))
@@ -184,6 +185,7 @@ func TestSQLiteTableStatementsOfALedger(t *testing.T) {
 		"update":        "UPDATE entry SET %s WHERE id = ?%d",
 		"updatedAt":     "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
 		"softDelete":    "UPDATE entry SET deleted_at = ?1, deleted_by = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+		"restore":       "UPDATE entry SET deleted_at = NULL, deleted_by = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
 		"delete":        "DELETE FROM entry WHERE id = ?1",
 	} {
 		var got string

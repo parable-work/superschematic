@@ -149,7 +149,7 @@ describe("a read-only table's repository", () => {
   };
   const part: TableDefinition = { name: 'Part', table: 'part', key: 'id', columns: columns('part'), statements: statements('part'), uniqueKeys: {} };
   const tables: OrmDefinition = { ...definition, tables: { partReleased: released, part } };
-  const writes = ['createOne', 'createMany', 'updateOne', 'updateMany', 'upsertOne', 'upsertOneResult', 'upsertMany', 'deleteOne', 'deleteMany', 'hardDeleteOne', 'mergeInto', 'reencrypt'];
+  const writes = ['createOne', 'createMany', 'updateOne', 'updateMany', 'upsertOne', 'upsertOneResult', 'upsertMany', 'deleteOne', 'deleteMany', 'hardDeleteOne', 'restore', 'mergeInto', 'reencrypt'];
 
   test('holds the reads alone, on the ORM and in a transaction, and a table beside it its writes', async () => {
     const { pool } = recording();
@@ -1571,6 +1571,48 @@ describe('IfVersion fences (D106) and @versioned history readers (D79)', () => {
       await orm.doc.deleteOneIfVersion('d1', 2);
       // Already soft-deleted -> NotFoundError, not VersionConflictError.
       await expect(orm.doc.deleteOneIfVersion('d1', 3)).rejects.toBeInstanceOf(NotFoundError);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('restore reaches a deleted row only for a caller who may write it, as deleteOne does (D156, #1042)', async () => {
+    const db = openSqlite(':memory:');
+    try {
+      await createDocTables(db, true);
+      const U1 = '00000000-0000-4000-8000-000000000001';
+      const U2 = '00000000-0000-4000-8000-000000000002';
+      const base = makeDocDef({ softDelete: true, audience: true });
+      const doc = base.tables.doc!;
+      const def: OrmDefinition = {
+        ...base,
+        tables: {
+          doc: {
+            ...doc,
+            // A read of a row the caller may see finds it by its key.
+            columns: doc.columns.map(column => (column.key ? { ...column, filter: ['eq', 'in'] } : column)),
+            statements: { ...doc.statements, restore: 'UPDATE doc SET deleted_at = NULL, _version = _version + 1 WHERE id = ?1 AND deleted_at IS NOT NULL' },
+          },
+        },
+      };
+      type Restoring = { doc: DocRepo & { restore(id: string): Promise<void> } };
+      const asOwner = sqliteOrm<Restoring>(db, def, { user: U1 });
+      const asOther = sqliteOrm<Restoring>(db, def, { user: U2 });
+      await asOwner.doc.createOne({ id: 'd1', title: 'Mine', effectiveAudience: [U1], effectiveAgents: [] });
+      // Who is outside the row's audience deletes and restores no row of it: each is the row that is not there.
+      await expect(asOther.doc.deleteOne('d1')).rejects.toBeInstanceOf(NotFoundError);
+      await asOwner.doc.deleteOne('d1');
+      await expect(asOther.doc.restore('d1')).rejects.toBeInstanceOf(NotFoundError);
+      await expect(asOwner.doc.getOne('d1')).rejects.toBeInstanceOf(NotFoundError);
+      await asOwner.doc.restore('d1');
+      const restored = await asOwner.doc.getOne('d1');
+      expect([restored.title, restored.deletedAt, restored._version]).toEqual(['Mine', null, 3]);
+      // The restore is a version of the row's history, live again.
+      expect((await asOwner.doc.listVersions('d1')).map(v => [v.version, v.value.deletedAt === null])).toEqual([
+        [1, true],
+        [2, false],
+        [3, true],
+      ]);
     } finally {
       db.close();
     }

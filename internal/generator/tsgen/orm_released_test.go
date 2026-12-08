@@ -77,6 +77,8 @@ export async function writes(row: PartReleasedRow): Promise<void> {
   await orm.partReleased.deleteMany(null);
   // @ts-expect-error No hardDeleteOne.
   await orm.partReleased.hardDeleteOne(row.id);
+  // @ts-expect-error No restore.
+  await orm.partReleased.restore(row.id);
   // Nor in a transaction.
   await orm.transaction(async tx => {
     // @ts-expect-error No createOne.

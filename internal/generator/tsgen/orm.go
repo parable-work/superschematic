@@ -519,6 +519,11 @@ var tenantStatements = []string{"tenantColumn", "tenantCondition", "tenantAnd", 
 // for _version-fenced updates and deletes (#679), emitted only when non-empty.
 var versionStatements = []string{"version", "versionFence", "softDeleteIfVersion", "deleteIfVersion"}
 
+// softDeleteStatements are the statements a soft-deletable table adds beside
+// its soft delete's (#1042), emitted only when non-empty, so a table without
+// deletedAt keeps its definition as it was.
+var softDeleteStatements = []string{"restore"}
+
 // materializedStatements are the statements a materialized projection view adds
 // (#664), emitted only when non-empty.
 var materializedStatements = []string{"refresh", "refreshConcurrently"}
@@ -809,6 +814,11 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 				if sql := statements[name]; sql != "" {
 					table.Statements = append(table.Statements, sqlutil.NamedStatement{Name: name, SQL: sql})
 				}
+			}
+		}
+		for _, name := range softDeleteStatements {
+			if sql := statements[name]; sql != "" {
+				table.Statements = append(table.Statements, sqlutil.NamedStatement{Name: name, SQL: sql})
 			}
 		}
 		for _, c := range t.VectorColumns() {
