@@ -2188,7 +2188,10 @@ mod tests {
     fn an_anonymous_caller_is_counted_by_its_client_address() {
         let mut extensions = http::Extensions::new();
         assert_eq!(subscription_client_address(&extensions), "");
-        assert_eq!(SubscriptionCaller::from_request(None, None, "").id, "anonymous");
+        assert_eq!(
+            SubscriptionCaller::from_request(None, None, "").id,
+            "anonymous"
+        );
         extensions.insert(crate::ClientIp(std::net::IpAddr::from([203, 0, 113, 9])));
         let client = subscription_client_address(&extensions);
         assert_eq!(client, "203.0.113.9");
