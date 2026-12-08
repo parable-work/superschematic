@@ -32,6 +32,15 @@ memoryStoreDeclarations:
     parts:
       - name: orderId
         type: { name: Identity.UUID }
+  - name: page-viewers
+    symbol: PageViewers
+    kind: set
+    doc: Who has a product's page open.
+    ttlSeconds: 45
+    maxMembers: 64
+    parts:
+      - name: productId
+        type: { name: Identity.UUID }
   - name: views
     symbol: ProductViews
     kind: counter

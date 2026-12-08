@@ -6,7 +6,8 @@
 // Store is the low-level store the generated Deps holds, one per listed
 // store. A caller never names a channel or a key itself: the store's typed
 // definitions, which its MemoryStore service's build writes (`shopcache`),
-// build each Channel and Key from the declaration's parts, through Name.
+// build each Channel, Key and MemberSet from the declaration's parts,
+// through Name.
 //
 // The code works without the store. A Disabled store, and a store that is
 // closed or not connected, refuses every call at once with ErrUnavailable,
@@ -107,10 +108,27 @@ type Store interface {
 	// that name exists, and reports whether this call set it.
 	Claim(ctx context.Context, ref Ref, ttl time.Duration) (bool, error)
 
-	// Delete removes the key ref names: a count starts again from zero and
-	// the next Claim gets true. Deleting a key that does not exist is no
-	// error.
+	// Delete removes the key ref names: a count starts again from zero,
+	// the next Claim gets true, and a set loses every member. Deleting a
+	// key that does not exist is no error.
 	Delete(ctx context.Context, ref Ref) error
+
+	// Add adds member to the set ref names, expiring ttl after this call,
+	// or renews it when the set holds it. It first drops every member
+	// whose expiry has passed, and a set it leaves with more than
+	// maxMembers drops the member that expires soonest, of those the
+	// lowest in byte order. A member's expiry is read by the caller's
+	// clock. A member that is no segment is refused.
+	Add(ctx context.Context, ref Ref, member string, ttl time.Duration, maxMembers int) error
+
+	// Remove takes member out of the set ref names. Removing an absent
+	// member is no error.
+	Remove(ctx context.Context, ref Ref, member string) error
+
+	// Members returns the live members of the set ref names, those whose
+	// expiry is after now, in byte order: at most maxMembers, the ones
+	// that expire last when the set holds more.
+	Members(ctx context.Context, ref Ref, maxMembers int) ([]string, error)
 
 	// Close closes the store's connections. Every call after it returns
 	// ErrUnavailable. It is safe to call more than once.
@@ -147,6 +165,12 @@ func (disabled) Count(context.Context, Ref) (int64, error) { return 0, ErrUnavai
 func (disabled) Claim(context.Context, Ref, time.Duration) (bool, error) {
 	return false, ErrUnavailable
 }
+
+func (disabled) Add(context.Context, Ref, string, time.Duration, int) error { return ErrUnavailable }
+
+func (disabled) Remove(context.Context, Ref, string) error { return ErrUnavailable }
+
+func (disabled) Members(context.Context, Ref, int) ([]string, error) { return nil, ErrUnavailable }
 
 // IsDisabled reports whether s is a Disabled store, which records no
 // metric.

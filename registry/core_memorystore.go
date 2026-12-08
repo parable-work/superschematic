@@ -68,9 +68,10 @@ var (
 		"required": ["use"],
 		"additionalProperties": false,
 		"properties": {
-			"use": {"enum": ["counter", "claim"]},
+			"use": {"enum": ["counter", "claim", "set"]},
 			"ttlSeconds": {"type": "integer"},
 			"maxTtlSeconds": {"type": "integer"},
+			"maxMembers": {"type": "integer"},
 			"name": {"type": "string", "minLength": 1},
 			"payload": {}
 		}
@@ -201,18 +202,19 @@ func channelOf(td *ir.TypeDef, obj map[string]any) (*ir.MemoryStoreDeclaration, 
 	return decl, nil
 }
 
-// keyOf reads @key({ use, ttlSeconds, maxTtlSeconds, name }) on td.
+// keyOf reads @key({ use, ttlSeconds, maxTtlSeconds, maxMembers, name })
+// on td.
 func keyOf(td *ir.TypeDef, obj map[string]any) (*ir.MemoryStoreDeclaration, error) {
 	if obj == nil {
-		return nil, ArgErrorf(0, "@key takes { use, ttlSeconds } or { use, maxTtlSeconds }")
+		return nil, ArgErrorf(0, "@key takes { use, ttlSeconds }, { use, maxTtlSeconds } or, for a set, { use, ttlSeconds, maxMembers }")
 	}
 	for _, key := range slices.Sorted(maps.Keys(obj)) {
 		switch key {
-		case "use", "ttlSeconds", "maxTtlSeconds", "name":
+		case "use", "ttlSeconds", "maxTtlSeconds", "maxMembers", "name":
 		case "payload":
-			return nil, ArgErrorf(0, "@key %s sets payload; a key holds a count or a claim, never a value", td.Name)
+			return nil, ArgErrorf(0, "@key %s sets payload; a key holds a count, a claim or a set's members, never a value", td.Name)
 		default:
-			return nil, ArgErrorf(0, "@key has no option %q; it takes use, ttlSeconds, maxTtlSeconds and name", key)
+			return nil, ArgErrorf(0, "@key has no option %q; it takes use, ttlSeconds, maxTtlSeconds, maxMembers and name", key)
 		}
 	}
 	var kind ir.MemoryStoreKind
@@ -221,8 +223,10 @@ func keyOf(td *ir.TypeDef, obj map[string]any) (*ir.MemoryStoreDeclaration, erro
 		kind = ir.MemoryStoreCounter
 	case "claim":
 		kind = ir.MemoryStoreClaim
+	case "set":
+		kind = ir.MemoryStoreSet
 	default:
-		return nil, ArgErrorf(0, "@key use is %q; it is counter or claim", use)
+		return nil, ArgErrorf(0, "@key use is %q; it is counter, claim or set", use)
 	}
 	decl, err := memoryStoreDeclaration(td, "key", kind, obj)
 	if err != nil {
@@ -245,15 +249,27 @@ func keyOf(td *ir.TypeDef, obj map[string]any) (*ir.MemoryStoreDeclaration, erro
 		}
 		*entry.dst = int(n)
 	}
+	members, hasMembers := obj["maxMembers"]
+	if hasMembers {
+		n, ok := members.(float64)
+		if !ok || n != float64(int(n)) {
+			return nil, ArgErrorf(0, "@key %s maxMembers is %v; it is a whole number of members", td.Name, members)
+		}
+		decl.MaxMembers = int(n)
+	}
 	if err := checkMemoryStoreTTL(decl); err != nil {
+		return nil, ArgErrorf(0, "@key %s: %v", td.Name, err)
+	}
+	if err := checkMemoryStoreMembers(decl, hasMembers); err != nil {
 		return nil, ArgErrorf(0, "@key %s: %v", td.Name, err)
 	}
 	return decl, nil
 }
 
-// checkMemoryStoreTTL checks a declaration's TTLs: a key sets exactly one
-// of ttlSeconds and maxTtlSeconds, from 1 second to 7 days, since every
-// key expires; a channel sets neither.
+// checkMemoryStoreTTL checks a declaration's TTLs: a counter or a claim
+// sets exactly one of ttlSeconds and maxTtlSeconds, from 1 second to 7
+// days, since every key expires; a set sets ttlSeconds, each member's; a
+// channel sets neither.
 func checkMemoryStoreTTL(decl *ir.MemoryStoreDeclaration) error {
 	ttl, maxTTL := decl.TTLSeconds != 0, decl.MaxTTLSeconds != 0
 	if !decl.Kind.IsKey() {
@@ -263,6 +279,10 @@ func checkMemoryStoreTTL(decl *ir.MemoryStoreDeclaration) error {
 		return nil
 	}
 	switch {
+	case decl.Kind == ir.MemoryStoreSet && maxTTL:
+		return fmt.Errorf("a set sets maxTtlSeconds; each member lives the set's ttlSeconds from the add that wrote it, so a set sets ttlSeconds")
+	case decl.Kind == ir.MemoryStoreSet && !ttl:
+		return fmt.Errorf("a set sets no ttlSeconds; every member expires, so a set sets its members' TTL")
 	case ttl && maxTTL:
 		return fmt.Errorf("sets both ttlSeconds and maxTtlSeconds; a key sets one: its TTL, or the longest a call may give it")
 	case !ttl && !maxTTL:
@@ -279,9 +299,29 @@ func checkMemoryStoreTTL(decl *ir.MemoryStoreDeclaration) error {
 	return nil
 }
 
+// checkMemoryStoreMembers checks a declaration's maxMembers: a set states
+// it, from 1 to ir.MemoryStoreSetMaxMembers, since a set with no bound is
+// a list of facts in the making, and no other declaration has it. given
+// says the declaration sets it, whatever its value.
+func checkMemoryStoreMembers(decl *ir.MemoryStoreDeclaration, given bool) error {
+	if decl.Kind != ir.MemoryStoreSet {
+		if given {
+			return fmt.Errorf("a %s sets maxMembers; only a set holds members", decl.Kind)
+		}
+		return nil
+	}
+	switch {
+	case !given:
+		return fmt.Errorf("a set sets no maxMembers; it states the most members it holds, from 1 to %d", ir.MemoryStoreSetMaxMembers)
+	case decl.MaxMembers < 1 || decl.MaxMembers > ir.MemoryStoreSetMaxMembers:
+		return fmt.Errorf("maxMembers is %d; it is from 1 to %d", decl.MaxMembers, ir.MemoryStoreSetMaxMembers)
+	}
+	return nil
+}
+
 // CheckMemoryStoreDeclaration checks one declaration in every form: its
-// name, its kind, its TTLs, that only a channel has a payload, and that
-// its parts are named, each once. Whether a part's type is a scalar and a
+// name, its kind, its TTLs, a set's maxMembers, that only a channel has a
+// payload, and that its parts are named, each once. Whether a part's type is a scalar and a
 // payload an object type of a dependency is the verification pass's.
 func CheckMemoryStoreDeclaration(decl *ir.MemoryStoreDeclaration) error {
 	if decl.Symbol == "" {
@@ -291,17 +331,21 @@ func CheckMemoryStoreDeclaration(decl *ir.MemoryStoreDeclaration) error {
 		return err
 	}
 	switch decl.Kind {
-	case ir.MemoryStoreChannel, ir.MemoryStoreCounter, ir.MemoryStoreClaim:
+	case ir.MemoryStoreChannel, ir.MemoryStoreCounter, ir.MemoryStoreClaim, ir.MemoryStoreSet:
 	default:
-		return fmt.Errorf("kind is %q; a declaration is a channel, a counter or a claim", decl.Kind)
+		return fmt.Errorf("kind is %q; a declaration is a channel, a counter, a claim or a set", decl.Kind)
 	}
 	if err := checkMemoryStoreTTL(decl); err != nil {
+		return err
+	}
+	// A data form leaves an unset maxMembers out, so zero is not given.
+	if err := checkMemoryStoreMembers(decl, decl.MaxMembers != 0); err != nil {
 		return err
 	}
 	if decl.Payload != nil {
 		switch {
 		case decl.Kind.IsKey():
-			return fmt.Errorf("a %s has a payload; a key holds a count or a claim, never a value", decl.Kind)
+			return fmt.Errorf("a %s has a payload; a key holds a count, a claim or a set's members, never a value", decl.Kind)
 		case decl.Payload.Name == "":
 			return fmt.Errorf("payload names no type")
 		case decl.Payload.IsArray || decl.Payload.IsMap:

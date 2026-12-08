@@ -9,10 +9,15 @@ for every D75 primitive:
 - count(ref): returns live counter value or 0 when absent/expired
 - claim(ref, ttlMs): atomic set-if-absent-or-expired for distributed locks
   and cross-isolate single-use MCP confirmation claims (#668)
-- delete(ref): deletes counter or claim key
+- delete(ref): deletes counter or claim key, or a whole set
+- add(ref, member, ttlMs, maxMembers) / remove(ref, member) /
+  members(ref, maxMembers): a set whose members each expire (#1036), read
+  by the Durable Object's clock; an add drops the expired members, then
+  the ones that expire soonest past maxMembers
 - publish(ref, data) / subscribe(ref, handler): cross-isolate pub/sub via
   SSE fan-out inside the key/channel's Durable Object shard
-- alarm(): automatic TTL expiration cleanup of ms_counters and ms_claims
+- alarm(): automatic TTL expiration cleanup of ms_counters, ms_claims and
+  ms_set_members
 
 Zero node:* imports so this module bundles cleanly for workerd and needs no
 @cloudflare/workers-types or nodejs_compat.
@@ -21,13 +26,17 @@ Zero node:* imports so this module bundles cleanly for workerd and needs no
 import type { DurableObjectSqlCursor } from './durable-stream.js';
 import { createLogger, type Logger } from './logger.js';
 import {
+  checkMaxMembers,
+  checkMember,
   checkMessage,
   checkTtl,
   formatMemoryStoreKey,
   MAX_MESSAGE_BYTES,
+  MAX_SET_MEMBERS,
   MAX_TTL_MS,
   memoryStorePrefix,
   MemoryStoreUnavailableError,
+  segmentProblem,
   type MemoryStore,
   type MessageHandler,
   type Ref,
@@ -35,10 +44,13 @@ import {
 } from './memorystore.js';
 import {
   createMemoryStoreMetrics,
+  OP_ADD,
   OP_CLAIM,
   OP_COUNT,
   OP_DELETE,
   OP_INCREMENT,
+  OP_MEMBERS,
+  OP_REMOVE,
   OUTCOME_ERROR,
   OUTCOME_OK,
   OUTCOME_TOO_LARGE,
@@ -172,6 +184,16 @@ export class MemoryStoreObject {
         expires_at INTEGER NOT NULL
       )`
     );
+    // A set's members, each with its own expiry. SQLite orders TEXT by the
+    // bytes of its UTF-8, the order a set's members are answered in.
+    this.ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS ms_set_members (
+        key TEXT NOT NULL,
+        member TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (key, member)
+      )`
+    );
     this.schemaReady = true;
   }
 
@@ -187,7 +209,10 @@ export class MemoryStoreObject {
     if (!this.ctx.storage.setAlarm) return;
     const cRows = this.ctx.storage.sql.exec<{ next_exp: number | null }>('SELECT MIN(expires_at) AS next_exp FROM ms_counters').toArray();
     const kRows = this.ctx.storage.sql.exec<{ next_exp: number | null }>('SELECT MIN(expires_at) AS next_exp FROM ms_claims').toArray();
-    const candidates = [cRows[0]?.next_exp, kRows[0]?.next_exp].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    const sRows = this.ctx.storage.sql.exec<{ next_exp: number | null }>('SELECT MIN(expires_at) AS next_exp FROM ms_set_members').toArray();
+    const candidates = [cRows[0]?.next_exp, kRows[0]?.next_exp, sRows[0]?.next_exp].filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v)
+    );
     if (candidates.length > 0) {
       await this.ctx.storage.setAlarm(Math.min(...candidates));
     }
@@ -198,6 +223,7 @@ export class MemoryStoreObject {
     const now = this.now();
     this.ctx.storage.sql.exec('DELETE FROM ms_counters WHERE expires_at <= ?', now);
     this.ctx.storage.sql.exec('DELETE FROM ms_claims WHERE expires_at <= ?', now);
+    this.ctx.storage.sql.exec('DELETE FROM ms_set_members WHERE expires_at <= ?', now);
     await this.rescheduleNextAlarm();
   }
 
@@ -321,7 +347,70 @@ export class MemoryStoreObject {
       if (!key) return jsonBody({ error: 'missing key' }, 400);
       this.ctx.storage.sql.exec('DELETE FROM ms_counters WHERE key = ?', key);
       this.ctx.storage.sql.exec('DELETE FROM ms_claims WHERE key = ?', key);
+      this.ctx.storage.sql.exec('DELETE FROM ms_set_members WHERE key = ?', key);
       return new Response(null, { status: 204 });
+    }
+
+    if (url.pathname === '/set-add') {
+      const key = typeof body.key === 'string' ? body.key : '';
+      const member = typeof body.member === 'string' ? body.member : '';
+      const ttlMs = typeof body.ttlMs === 'number' ? body.ttlMs : NaN;
+      const maxMembers = typeof body.maxMembers === 'number' ? body.maxMembers : NaN;
+      if (!key || segmentProblem(member) !== undefined || !Number.isInteger(ttlMs) || ttlMs < 1 || ttlMs > MAX_TTL_MS) {
+        return jsonBody({ error: 'invalid key, member or ttlMs' }, 400);
+      }
+      if (!Number.isInteger(maxMembers) || maxMembers < 1 || maxMembers > MAX_SET_MEMBERS) {
+        return jsonBody({ error: 'invalid maxMembers' }, 400);
+      }
+      const now = this.now();
+      const expiresAt = now + ttlMs;
+      this.ctx.storage.sql.exec('DELETE FROM ms_set_members WHERE key = ? AND expires_at <= ?', key, now);
+      this.ctx.storage.sql.exec(
+        'INSERT INTO ms_set_members (key, member, expires_at) VALUES (?, ?, ?) ON CONFLICT(key, member) DO UPDATE SET expires_at = excluded.expires_at',
+        key,
+        member,
+        expiresAt
+      );
+      // Past maxMembers, the ones that expire soonest go, of those the
+      // lowest members: what is left is the first maxMembers by expiry,
+      // then by member, both descending.
+      this.ctx.storage.sql.exec(
+        `DELETE FROM ms_set_members WHERE key = ? AND member IN (
+          SELECT member FROM ms_set_members WHERE key = ? ORDER BY expires_at DESC, member DESC LIMIT -1 OFFSET ?
+        )`,
+        key,
+        key,
+        maxMembers
+      );
+      await this.scheduleAlarmFor(expiresAt, now);
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.pathname === '/set-remove') {
+      const key = typeof body.key === 'string' ? body.key : '';
+      const member = typeof body.member === 'string' ? body.member : '';
+      if (!key || segmentProblem(member) !== undefined) return jsonBody({ error: 'invalid key or member' }, 400);
+      this.ctx.storage.sql.exec('DELETE FROM ms_set_members WHERE key = ? AND member = ?', key, member);
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.pathname === '/set-members') {
+      const key = typeof body.key === 'string' ? body.key : '';
+      const maxMembers = typeof body.maxMembers === 'number' ? body.maxMembers : NaN;
+      if (!key || !Number.isInteger(maxMembers) || maxMembers < 1 || maxMembers > MAX_SET_MEMBERS) {
+        return jsonBody({ error: 'invalid key or maxMembers' }, 400);
+      }
+      const rows = this.ctx.storage.sql
+        .exec<{ member: string }>(
+          `SELECT member FROM (
+            SELECT member FROM ms_set_members WHERE key = ? AND expires_at > ? ORDER BY expires_at DESC, member DESC LIMIT ?
+          ) ORDER BY member`,
+          key,
+          this.now(),
+          maxMembers
+        )
+        .toArray();
+      return jsonBody({ members: rows.map(row => row.member) });
     }
 
     if (url.pathname === '/publish') {
@@ -576,6 +665,24 @@ class DurableObjectMemoryStore implements MemoryStore {
   async delete(ref: Ref): Promise<void> {
     const full = this.fullKey(ref);
     await this.postJson<void>('/delete', ref, { key: full }, OP_DELETE);
+  }
+
+  async add(ref: Ref, member: string, ttlMs: number, maxMembers: number): Promise<void> {
+    checkMember(ref.declaration, member);
+    checkTtl(ttlMs);
+    checkMaxMembers(maxMembers);
+    await this.postJson<void>('/set-add', ref, { key: this.fullKey(ref), member, ttlMs, maxMembers }, OP_ADD);
+  }
+
+  async remove(ref: Ref, member: string): Promise<void> {
+    checkMember(ref.declaration, member);
+    await this.postJson<void>('/set-remove', ref, { key: this.fullKey(ref), member }, OP_REMOVE);
+  }
+
+  async members(ref: Ref, maxMembers: number): Promise<string[]> {
+    checkMaxMembers(maxMembers);
+    const res = await this.postJson<{ members: string[] }>('/set-members', ref, { key: this.fullKey(ref), maxMembers }, OP_MEMBERS);
+    return res.members;
   }
 
   async close(): Promise<void> {

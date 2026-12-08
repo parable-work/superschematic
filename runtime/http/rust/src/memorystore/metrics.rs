@@ -69,6 +69,15 @@ pub const OP_CLAIM: &str = "claim";
 /// Key operation: key delete.
 pub const OP_DELETE: &str = "delete";
 
+/// Key operation: a set's member added or renewed.
+pub const OP_ADD: &str = "add";
+
+/// Key operation: a set's member removed.
+pub const OP_REMOVE: &str = "remove";
+
+/// Key operation: a set's live members read.
+pub const OP_MEMBERS: &str = "members";
+
 #[cfg(not(feature = "otel"))]
 #[derive(Default)]
 pub(crate) struct Metrics;

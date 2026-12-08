@@ -20,8 +20,9 @@ var memoryStoreFixture = filepath.Join("..", "internal", "loader", "tsreader", "
 // TestMemoryStoreDeclarationsLoad: each @channel and @key class is a
 // declaration and no type, named in kebab case unless the decorator names
 // it, with its fields the parts in order, each part's format read from its
-// type, a payload imported from the dependency, and the core's reserved
-// rate-limit declaration among them, sorted by name.
+// type, a payload imported from the dependency, a set's TTL and
+// maxMembers, and the core's reserved rate-limit declaration among them,
+// sorted by name.
 func TestMemoryStoreDeclarationsLoad(t *testing.T) {
 	schema, err := LoadService(memoryStoreFixture)
 	if err != nil {
@@ -34,7 +35,7 @@ func TestMemoryStoreDeclarationsLoad(t *testing.T) {
 	for _, decl := range schema.MemoryStoreDeclarations {
 		names = append(names, decl.Name)
 	}
-	if got := strings.Join(names, ","); got != "mcp-confirmation,rate-limit,receipt-sent,stock-changed,stock-samples,views" {
+	if got := strings.Join(names, ","); got != "mcp-confirmation,page-viewers,rate-limit,receipt-sent,stock-changed,stock-samples,views" {
 		t.Errorf("declarations = %s", got)
 	}
 	views := schema.MemoryStoreDeclaration("views")
@@ -61,6 +62,15 @@ func TestMemoryStoreDeclarationsLoad(t *testing.T) {
 	}
 	if claim := schema.MemoryStoreDeclaration("receipt-sent"); claim == nil || claim.Kind != ir.MemoryStoreClaim || claim.TTLSeconds != 600 {
 		t.Errorf("receipt-sent = %+v", claim)
+	}
+	viewers := &ir.MemoryStoreDeclaration{
+		Name: "page-viewers", Symbol: "PageViewers", Kind: ir.MemoryStoreSet, TTLSeconds: 45, MaxMembers: 64,
+		Doc: "Who has a product's page open.", File: "src/cache.schema.ts",
+		Parts: []ir.MemoryStorePart{{Name: "productId", Type: ir.TypeRef{Name: "Identity.UUID"}, Format: ir.MemoryStorePartString}},
+	}
+	if set := schema.MemoryStoreDeclaration("page-viewers"); !reflect.DeepEqual(set, viewers) {
+		got, _ := json.MarshalIndent(set, "", "  ")
+		t.Errorf("page-viewers = %s", got)
 	}
 	if !reflect.DeepEqual(schema.MemoryStoreDeclaration(ir.MemoryStoreRateLimit), ir.MemoryStoreRateLimitDeclaration()) {
 		t.Errorf("rate-limit = %+v", schema.MemoryStoreDeclaration(ir.MemoryStoreRateLimit))
@@ -177,7 +187,36 @@ export abstract class Views { productId: Identity.UUID }`, []string{"store.schem
 export abstract class Sent { orderId: Identity.UUID }`, []string{"sets both ttlSeconds and maxTtlSeconds"}},
 		{"key with a payload past the type", `// @ts-expect-error a key holds no value
 @key({ use: "claim", ttlSeconds: 60, payload: StockLevel })
-export abstract class Sent { orderId: Identity.UUID }`, []string{"a key holds a count or a claim, never a value"}},
+export abstract class Sent { orderId: Identity.UUID }`, []string{"a key holds a count, a claim or a set's members, never a value"}},
+		{"set without maxMembers", `@key({ use: "set", ttlSeconds: 45 })
+export abstract class Viewers { pageId: Identity.UUID }`, []string{"store.schema.ts:4:6", "is not assignable to parameter of type 'KeyOptions'"}},
+		{"set without maxMembers past the type", `// @ts-expect-error a set states its maxMembers
+@key({ use: "set", ttlSeconds: 45 })
+export abstract class Viewers { pageId: Identity.UUID }`, []string{"store.schema.ts:5:", "a set sets no maxMembers; it states the most members it holds, from 1 to 1024"}},
+		{"set with no members", `@key({ use: "set", ttlSeconds: 45, maxMembers: 0 })
+export abstract class Viewers { pageId: Identity.UUID }`, []string{"maxMembers is 0; it is from 1 to 1024"}},
+		{"set with too many members", `@key({ use: "set", ttlSeconds: 45, maxMembers: 1025 })
+export abstract class Viewers { pageId: Identity.UUID }`, []string{"maxMembers is 1025; it is from 1 to 1024"}},
+		{"set with a fraction of a member", `@key({ use: "set", ttlSeconds: 45, maxMembers: 1.5 })
+export abstract class Viewers { pageId: Identity.UUID }`, []string{"maxMembers"}},
+		{"set with a maximum TTL past the type", `// @ts-expect-error a set's members live its ttlSeconds
+@key({ use: "set", maxTtlSeconds: 45, maxMembers: 8 })
+export abstract class Viewers { pageId: Identity.UUID }`, []string{"a set sets maxTtlSeconds; each member lives the set's ttlSeconds"}},
+		{"set without a TTL past the type", `// @ts-expect-error a set's members expire
+@key({ use: "set", maxMembers: 8 })
+export abstract class Viewers { pageId: Identity.UUID }`, []string{"a set sets no ttlSeconds; every member expires"}},
+		{"set with a payload past the type", `// @ts-expect-error a set holds members, no value
+@key({ use: "set", ttlSeconds: 45, maxMembers: 8, payload: StockLevel })
+export abstract class Viewers { pageId: Identity.UUID }`, []string{"never a value"}},
+		{"counter with maxMembers past the type", `// @ts-expect-error only a set holds members
+@key({ use: "counter", ttlSeconds: 60, maxMembers: 8 })
+export abstract class Views { productId: Identity.UUID }`, []string{"a counter sets maxMembers; only a set holds members"}},
+		{"claim with maxMembers past the type", `// @ts-expect-error only a set holds members
+@key({ use: "claim", ttlSeconds: 60, maxMembers: 8 })
+export abstract class Sent { orderId: Identity.UUID }`, []string{"a claim sets maxMembers; only a set holds members"}},
+		{"channel with maxMembers past the type", `// @ts-expect-error a channel holds no members
+@channel({ maxMembers: 8 })
+export abstract class Changed { productId: Identity.UUID }`, []string{"store.schema.ts:5:", "additional properties 'maxMembers' not allowed"}},
 		{"TTL above seven days", `@key({ use: "claim", ttlSeconds: 604801 })
 export abstract class Sent { orderId: Identity.UUID }`, []string{"ttlSeconds is 604801; it is from 1 to 604800"}},
 		{"TTL below a second", `@key({ use: "counter", maxTtlSeconds: -1 })
@@ -258,14 +297,25 @@ func TestMemoryStoreDataForm(t *testing.T) {
     parts:
       - name: day
         type: { name: boolean }
+  - name: page-viewers
+    symbol: PageViewers
+    kind: set
+    ttlSeconds: 45
+    maxMembers: 64
+    parts:
+      - name: pageId
+        type: { name: string }
 `,
 	})
 	schema, err := LoadService(ok)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(schema.MemoryStoreDeclarations); got != 4 {
-		t.Fatalf("declarations = %d, want 4", got)
+	if got := len(schema.MemoryStoreDeclarations); got != 5 {
+		t.Fatalf("declarations = %d, want 5", got)
+	}
+	if d := schema.MemoryStoreDeclaration("page-viewers"); d.Kind != ir.MemoryStoreSet || d.TTLSeconds != 45 || d.MaxMembers != 64 || d.Parts[0].Format != ir.MemoryStorePartString {
+		t.Errorf("page-viewers = %+v", d)
 	}
 	if d := schema.MemoryStoreDeclaration("stock-changed"); d.Parts[0].Format != ir.MemoryStorePartString || d.File != filepath.Join("src", "store.schema.yaml") {
 		t.Errorf("stock-changed = %+v", d)
@@ -277,6 +327,15 @@ func TestMemoryStoreDataForm(t *testing.T) {
 		{"channel with a TTL", "  - name: c\n    symbol: C\n    kind: channel\n    ttlSeconds: 60\n", "sets neither ttlSeconds nor maxTtlSeconds"},
 		{"key without a TTL", "  - name: k\n    symbol: K\n    kind: claim\n", "sets neither ttlSeconds nor maxTtlSeconds"},
 		{"unknown kind", "  - name: k\n    symbol: K\n    kind: list\n", "kind"},
+		{"set without maxMembers", "  - name: s\n    symbol: S\n    kind: set\n    ttlSeconds: 45\n", "a set sets no maxMembers"},
+		{"set with too many members", "  - name: s\n    symbol: S\n    kind: set\n    ttlSeconds: 45\n    maxMembers: 1025\n", "maxMembers is 1025; it is from 1 to 1024"},
+		{"set with a negative maxMembers", "  - name: s\n    symbol: S\n    kind: set\n    ttlSeconds: 45\n    maxMembers: -1\n", "maxMembers is -1; it is from 1 to 1024"},
+		{"set with a maximum TTL", "  - name: s\n    symbol: S\n    kind: set\n    maxTtlSeconds: 45\n    maxMembers: 8\n", "a set sets maxTtlSeconds"},
+		{"set without a TTL", "  - name: s\n    symbol: S\n    kind: set\n    maxMembers: 8\n", "a set sets no ttlSeconds"},
+		{"set with a payload", "  - name: s\n    symbol: S\n    kind: set\n    ttlSeconds: 45\n    maxMembers: 8\n    payload: { name: StockLevel }\n", "a set has a payload"},
+		{"counter with maxMembers", "  - name: k\n    symbol: K\n    kind: counter\n    ttlSeconds: 5\n    maxMembers: 8\n", "a counter sets maxMembers; only a set holds members"},
+		{"claim with maxMembers", "  - name: k\n    symbol: K\n    kind: claim\n    ttlSeconds: 5\n    maxMembers: 8\n", "a claim sets maxMembers; only a set holds members"},
+		{"channel with maxMembers", "  - name: c\n    symbol: C\n    kind: channel\n    maxMembers: 8\n", "a channel sets maxMembers; only a set holds members"},
 		{"key with a payload", "  - name: k\n    symbol: K\n    kind: claim\n    ttlSeconds: 5\n    payload: { name: StockLevel }\n", "a claim has a payload"},
 		{"reserved name", "  - name: rate-limit\n    symbol: RateLimit\n    kind: counter\n    maxTtlSeconds: 5\n", "takes the name rate-limit"},
 		{"reserved confirmation name", "  - name: mcp-confirmation\n    symbol: MCPConfirmation\n    kind: claim\n    maxTtlSeconds: 5\n", "takes the name mcp-confirmation"},

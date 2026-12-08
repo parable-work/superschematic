@@ -19,7 +19,8 @@ const InventoryVersion = 1
 // Inventory is what a MemoryStore service's build writes to
 // <output-root>/memorystore/<service>/inventory.json, in no language: every
 // declaration the store carries, the core's reserved ones among them, so a
-// reviewer reads each name, its parts and how long each key lives (D75).
+// reviewer reads each name, its parts, how long each key lives and how
+// many members a set holds (D75).
 type Inventory struct {
 	// Version is InventoryVersion.
 	Version int `json:"version"`
@@ -37,7 +38,7 @@ type InventoryDeclaration struct {
 	// named after.
 	Symbol string `json:"symbol"`
 
-	// Kind is channel, counter or claim.
+	// Kind is channel, counter, claim or set.
 	Kind ir.MemoryStoreKind `json:"kind"`
 
 	// Name is the declaration's name, one segment.
@@ -57,10 +58,13 @@ type InventoryDeclaration struct {
 	Payload *InventoryPayload `json:"payload,omitempty"`
 	Signal  bool              `json:"signal,omitempty"`
 
-	// TTLSeconds is a key's TTL; MaxTTLSeconds the longest a call may give
-	// it.
+	// TTLSeconds is a key's TTL, or each member's of a set; MaxTTLSeconds
+	// the longest a call may give it.
 	TTLSeconds    int `json:"ttlSeconds,omitempty"`
 	MaxTTLSeconds int `json:"maxTtlSeconds,omitempty"`
+
+	// MaxMembers is the most members a set holds.
+	MaxMembers int `json:"maxMembers,omitempty"`
 
 	// File is the schema file that declares it, relative to the service's
 	// directory; empty for a reserved one.
@@ -112,6 +116,7 @@ func NewInventory(in Input) Inventory {
 			Parts:         []InventoryPart{},
 			TTLSeconds:    decl.TTLSeconds,
 			MaxTTLSeconds: decl.MaxTTLSeconds,
+			MaxMembers:    decl.MaxMembers,
 			File:          decl.File,
 			Doc:           decl.Doc,
 			Reserved:      decl.Reserved,

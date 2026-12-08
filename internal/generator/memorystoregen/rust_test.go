@@ -49,13 +49,15 @@ func buildRust(t *testing.T, strict bool) string {
 
 // definitionsTest exercises the generated definitions against the
 // runtime's in-process store: each For's name, a refused part and TTL,
-// and a payload whose JSON holds keys StockLevel and StockBin do not
-// declare.
+// a set's members, and a payload whose JSON holds keys StockLevel and
+// StockBin do not declare.
 const definitionsTest = `use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use schemas_shop_cache_common_types::{Region, StockLevel};
-use schemas_shop_cache_types::{PRODUCT_VIEWS, RECEIPT_SENT, STOCK_CHANGED, STOCK_SAMPLES};
+use schemas_shop_cache_types::{
+    PageViewers, PAGE_VIEWERS, PRODUCT_VIEWS, RECEIPT_SENT, STOCK_CHANGED, STOCK_SAMPLES,
+};
 use superschematic_http_runtime::memorystore::{InProcessMemoryStore, MemoryStore, MemoryStoreError};
 
 fn product() -> superscalar::Uuid {
@@ -84,6 +86,27 @@ fn each_definition_names_its_parts_in_order() {
         PRODUCT_VIEWS.for_ttl(Duration::from_secs(1), &id, 1, Region::South, false, "a:b"),
         Err(MemoryStoreError::Name(_))
     ));
+    let viewers = PAGE_VIEWERS.for_(&id).unwrap();
+    assert_eq!(viewers.name(), "page-viewers:1vBzL4ARBgq9iQp4yVfPll");
+    assert_eq!(viewers.declaration(), PageViewers::NAME);
+    assert_eq!(viewers.ttl(), Duration::from_secs(45));
+    assert_eq!((PageViewers::TTL, PageViewers::MAX_MEMBERS), (viewers.ttl(), 64));
+    assert_eq!(viewers.max_members(), 64);
+}
+
+#[tokio::test]
+async fn a_set_holds_its_members_in_order() {
+    let store = InProcessMemoryStore::new("shop-cache");
+    let viewers = PAGE_VIEWERS.for_(&product()).unwrap();
+    for member in ["bob", "ada", "bob"] {
+        viewers.add(&store, member).await.unwrap();
+    }
+    assert_eq!(viewers.members(&store).await.unwrap(), ["ada", "bob"]);
+    viewers.remove(&store, "bob").await.unwrap();
+    assert!(matches!(viewers.add(&store, "a:b").await, Err(MemoryStoreError::Name(_))));
+    assert_eq!(viewers.members(&store).await.unwrap(), ["ada"]);
+    viewers.delete(&store).await.unwrap();
+    assert!(viewers.members(&store).await.unwrap().is_empty());
 }
 
 #[tokio::test]

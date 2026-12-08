@@ -750,10 +750,19 @@ against a fake-gcs-server that `SUPERSCHEMATIC_TEST_GCS_EMULATOR` names.
 
 `MemoryStore`, from the main entry, is what `Deps` holds per memory store
 an API lists in its `memoryStores` (D75): `available`, `publish` and
-`subscribe` on a channel, and `increment`, `count`, `claim` and `delete`
-on a key, each by a `Ref` that the store's generated definitions build
-(`shopCache.stockChanged.for(productId)` returns a `Channel<Signal>`, and
-a key's `for` or `forTTL` a `Key`). A disabled, closed or unreachable
+`subscribe` on a channel, `increment`, `count`, `claim` and `delete`
+on a key, and `add`, `remove` and `members` on a set, each by a `Ref`
+that the store's generated definitions build
+(`shopCache.stockChanged.for(productId)` returns a `Channel<Signal>`, a
+key's `for` or `forTTL` a `Key`, and a set's `for` a `MemberSet`). A set
+holds members that each expire their TTL after the add that wrote them,
+for presence such as who has a page open, and never a fact. A member is
+one segment, as a part is. `members` answers the live ones in the byte
+order of their UTF-8 (`compareUtf8`), at most the set's `maxMembers`, and
+an add to a full set drops the member that expires soonest. On Redis a
+member's expiry is read by each caller's clock (the `now` option, for a
+test), so replicas keep their clocks in step to well within the TTL. A
+disabled, closed or unreachable
 store throws `MemoryStoreUnavailableError` at once, and the caller takes
 its fallback path. `memoryStoreName` joins a declaration and its parts,
 each one segment, and throws `MemoryStoreNameError` for one that is not.
@@ -781,7 +790,9 @@ certificate of Memorystore's managed server CA chain), and with
 `auth: iam` each new connection authenticates as `default` with an access
 token from the metadata server (`GCE_METADATA_HOST` overrides its host).
 The store has one subscriber connection, refuses a message over 64 KiB
-before sending it, and logs no URL, token or part. `src/redis.test.ts`
+before sending it, and logs no URL, token, part or member. A set is one
+sorted set scored by each member's expiry, written in one `MULTI` and
+read by one `ZRANGE`, with no script on the server. `src/redis.test.ts`
 runs against the server `SUPERSCHEMATIC_TEST_MEMORY_STORE` names, a
 loopback `redis://` URL whose database is not 0, and the TLS and IAM cases
 against `SUPERSCHEMATIC_TEST_MEMORY_STORE_TLS`, its CA file

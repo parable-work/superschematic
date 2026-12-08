@@ -7,6 +7,9 @@
 //   - POST /count     { key }                -> { value }
 //   - POST /claim     { key, ttlMs }         -> { claimed }
 //   - POST /delete    { key }                -> 204 No Content
+//   - POST /set-add     { key, member, ttlMs, maxMembers } -> 204 No Content
+//   - POST /set-remove  { key, member }      -> 204 No Content
+//   - POST /set-members { key, maxMembers }  -> { members }
 //   - POST /publish   { channel, dataBase64 }-> { delivered }
 //   - GET  /subscribe?channel=<name>         -> text/event-stream
 //   - alarm()                                -> expires stale rows and reschedules
@@ -15,7 +18,21 @@ import { DurableObject } from 'cloudflare:workers';
 
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_SEGMENT_BYTES = 128;
+const MAX_SET_MEMBERS = 1024;
 const textEncoder = new TextEncoder();
+
+// A set's member is one segment, as the runtime's segmentProblem checks it:
+// 1 to 128 bytes of UTF-8, none a control byte or one of `: * ? [ ] @ \`.
+function isSegment(value) {
+  if (typeof value !== 'string') return false;
+  const bytes = textEncoder.encode(value);
+  if (bytes.length === 0 || bytes.length > MAX_SEGMENT_BYTES) return false;
+  for (const b of bytes) {
+    if (b < 0x20 || b === 0x7f || ':*?[]@\\'.includes(String.fromCharCode(b))) return false;
+  }
+  return true;
+}
 
 function base64ToBytes(encoded) {
   const binary = atob(encoded);
@@ -58,6 +75,16 @@ export class MemoryStoreObject extends DurableObject {
         expires_at INTEGER NOT NULL
       )`
     );
+    // A set's members, each with its own expiry. SQLite orders TEXT by the
+    // bytes of its UTF-8, the order a set's members are answered in.
+    this.ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS ms_set_members (
+        key TEXT NOT NULL,
+        member TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (key, member)
+      )`
+    );
     this.schemaReady = true;
   }
 
@@ -71,7 +98,10 @@ export class MemoryStoreObject extends DurableObject {
   async rescheduleNextAlarm() {
     const cRows = this.ctx.storage.sql.exec('SELECT MIN(expires_at) AS next_exp FROM ms_counters').toArray();
     const kRows = this.ctx.storage.sql.exec('SELECT MIN(expires_at) AS next_exp FROM ms_claims').toArray();
-    const candidates = [cRows[0]?.next_exp, kRows[0]?.next_exp].filter((v) => typeof v === 'number' && Number.isFinite(v));
+    const sRows = this.ctx.storage.sql.exec('SELECT MIN(expires_at) AS next_exp FROM ms_set_members').toArray();
+    const candidates = [cRows[0]?.next_exp, kRows[0]?.next_exp, sRows[0]?.next_exp].filter(
+      (v) => typeof v === 'number' && Number.isFinite(v)
+    );
     if (candidates.length > 0) {
       await this.ctx.storage.setAlarm(Math.min(...candidates));
     }
@@ -82,6 +112,7 @@ export class MemoryStoreObject extends DurableObject {
     const now = Date.now();
     this.ctx.storage.sql.exec('DELETE FROM ms_counters WHERE expires_at <= ?', now);
     this.ctx.storage.sql.exec('DELETE FROM ms_claims WHERE expires_at <= ?', now);
+    this.ctx.storage.sql.exec('DELETE FROM ms_set_members WHERE expires_at <= ?', now);
     await this.rescheduleNextAlarm();
   }
 
@@ -204,7 +235,70 @@ export class MemoryStoreObject extends DurableObject {
       if (!key) return jsonBody({ error: 'missing key' }, 400);
       this.ctx.storage.sql.exec('DELETE FROM ms_counters WHERE key = ?', key);
       this.ctx.storage.sql.exec('DELETE FROM ms_claims WHERE key = ?', key);
+      this.ctx.storage.sql.exec('DELETE FROM ms_set_members WHERE key = ?', key);
       return new Response(null, { status: 204 });
+    }
+
+    if (url.pathname === '/set-add') {
+      const key = typeof body?.key === 'string' ? body.key : '';
+      const member = body?.member;
+      const ttlMs = typeof body?.ttlMs === 'number' ? body.ttlMs : NaN;
+      const maxMembers = typeof body?.maxMembers === 'number' ? body.maxMembers : NaN;
+      if (!key || !isSegment(member) || !Number.isInteger(ttlMs) || ttlMs < 1 || ttlMs > MAX_TTL_MS) {
+        return jsonBody({ error: 'invalid key, member or ttlMs' }, 400);
+      }
+      if (!Number.isInteger(maxMembers) || maxMembers < 1 || maxMembers > MAX_SET_MEMBERS) {
+        return jsonBody({ error: 'invalid maxMembers' }, 400);
+      }
+      const now = Date.now();
+      const expiresAt = now + ttlMs;
+      this.ctx.storage.sql.exec('DELETE FROM ms_set_members WHERE key = ? AND expires_at <= ?', key, now);
+      this.ctx.storage.sql.exec(
+        'INSERT INTO ms_set_members (key, member, expires_at) VALUES (?, ?, ?) ON CONFLICT(key, member) DO UPDATE SET expires_at = excluded.expires_at',
+        key,
+        member,
+        expiresAt
+      );
+      // Past maxMembers, the ones that expire soonest go, of those the
+      // lowest members: what is left is the first maxMembers by expiry,
+      // then by member, both descending.
+      this.ctx.storage.sql.exec(
+        `DELETE FROM ms_set_members WHERE key = ? AND member IN (
+          SELECT member FROM ms_set_members WHERE key = ? ORDER BY expires_at DESC, member DESC LIMIT -1 OFFSET ?
+        )`,
+        key,
+        key,
+        maxMembers
+      );
+      await this.scheduleAlarmFor(expiresAt, now);
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.pathname === '/set-remove') {
+      const key = typeof body?.key === 'string' ? body.key : '';
+      const member = body?.member;
+      if (!key || !isSegment(member)) return jsonBody({ error: 'invalid key or member' }, 400);
+      this.ctx.storage.sql.exec('DELETE FROM ms_set_members WHERE key = ? AND member = ?', key, member);
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.pathname === '/set-members') {
+      const key = typeof body?.key === 'string' ? body.key : '';
+      const maxMembers = typeof body?.maxMembers === 'number' ? body.maxMembers : NaN;
+      if (!key || !Number.isInteger(maxMembers) || maxMembers < 1 || maxMembers > MAX_SET_MEMBERS) {
+        return jsonBody({ error: 'invalid key or maxMembers' }, 400);
+      }
+      const rows = this.ctx.storage.sql
+        .exec(
+          `SELECT member FROM (
+            SELECT member FROM ms_set_members WHERE key = ? AND expires_at > ? ORDER BY expires_at DESC, member DESC LIMIT ?
+          ) ORDER BY member`,
+          key,
+          Date.now(),
+          maxMembers
+        )
+        .toArray();
+      return jsonBody({ members: rows.map((row) => row.member) });
     }
 
     if (url.pathname === '/publish') {

@@ -155,6 +155,15 @@ func (n nonPrefixableStore) Claim(ctx context.Context, ref memorystore.Ref, ttl 
 func (n nonPrefixableStore) Delete(ctx context.Context, ref memorystore.Ref) error {
 	return n.inner.Delete(ctx, ref)
 }
+func (n nonPrefixableStore) Add(ctx context.Context, ref memorystore.Ref, member string, ttl time.Duration, maxMembers int) error {
+	return n.inner.Add(ctx, ref, member, ttl, maxMembers)
+}
+func (n nonPrefixableStore) Remove(ctx context.Context, ref memorystore.Ref, member string) error {
+	return n.inner.Remove(ctx, ref, member)
+}
+func (n nonPrefixableStore) Members(ctx context.Context, ref memorystore.Ref, maxMembers int) ([]string, error) {
+	return n.inner.Members(ctx, ref, maxMembers)
+}
 func (n nonPrefixableStore) Close() error { return n.inner.Close() }
 
 func TestForTenant_GenericStoreWrapperIsolation(t *testing.T) {
@@ -209,4 +218,66 @@ func TestForTenant_ValidationAndErrors(t *testing.T) {
 	for _, bad := range []string{"", "a:b", "a*b", "a?b", "a[0]", "a]b", "a@b", `a\b`, "a\x00b", "a\x1fb", "a\x7fb"} {
 		assert.Error(t, memorystore.CheckSegment(bad), "expected segment %q to be rejected", bad)
 	}
+}
+
+// TestForTenant_SetIsolation: a set's members are kept apart by tenant,
+// through a store's own prefixed view, through the wrapper of a store
+// that has none, and through MemberSetForTenant on the shared store.
+func TestForTenant_SetIsolation(t *testing.T) {
+	ctx := context.Background()
+	name, err := memorystore.Name("page-viewers", "p1")
+	require.NoError(t, err)
+	viewers := memorystore.NewMemberSet("page-viewers", name, time.Minute, 8)
+	for _, kind := range []string{"prefixable", "wrapped"} {
+		t.Run(kind, func(t *testing.T) {
+			backing := memorystore.NewInProcess("shop-cache")
+			defer func() { _ = backing.Close() }()
+			var shared memorystore.Store = backing
+			if kind == "wrapped" {
+				shared = nonPrefixableStore{inner: backing}
+			}
+			storeA, err := memorystore.ForTenant(shared, tenancy.NewForTest("tenant-a", ""))
+			require.NoError(t, err)
+			storeB, err := memorystore.ForTenant(shared, tenancy.NewForTest("tenant-b", ""))
+			require.NoError(t, err)
+
+			require.NoError(t, viewers.Add(ctx, storeA, "ada"))
+			require.NoError(t, viewers.Add(ctx, storeB, "bob"))
+			require.NoError(t, viewers.Add(ctx, storeB, "cy"))
+			require.NoError(t, viewers.Remove(ctx, storeB, "cy"))
+			gotA, err := viewers.Members(ctx, storeA)
+			require.NoError(t, err)
+			gotB, err := viewers.Members(ctx, storeB)
+			require.NoError(t, err)
+			gotShared, err := viewers.Members(ctx, shared)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"ada"}, gotA)
+			assert.Equal(t, []string{"bob"}, gotB)
+			assert.Empty(t, gotShared)
+
+			require.NoError(t, viewers.Delete(ctx, storeA))
+			gotA, err = viewers.Members(ctx, storeA)
+			require.NoError(t, err)
+			gotB, err = viewers.Members(ctx, storeB)
+			require.NoError(t, err)
+			assert.Empty(t, gotA)
+			assert.Equal(t, []string{"bob"}, gotB)
+		})
+	}
+
+	backing := memorystore.NewInProcess("shop-cache")
+	defer func() { _ = backing.Close() }()
+	scoped, err := memorystore.MemberSetForTenant(viewers, tenancy.NewForTest("tenant-a", ""))
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-a:page-viewers:p1", scoped.Name())
+	assert.Equal(t, time.Minute, scoped.TTL())
+	assert.Equal(t, 8, scoped.MaxMembers())
+	require.NoError(t, scoped.Add(ctx, backing, "ada"))
+	got, err := viewers.Members(ctx, backing)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	_, err = memorystore.MemberSetForTenant(viewers, tenancy.Context{})
+	require.ErrorIs(t, err, memorystore.ErrInvalidTenant)
+	_, err = memorystore.MemberSetForTenant(memorystore.MemberSet{}, tenancy.NewForTest("tenant-a", ""))
+	require.Error(t, err)
 }

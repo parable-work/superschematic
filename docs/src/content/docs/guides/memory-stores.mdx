@@ -1,6 +1,6 @@
 ---
 title: Memory stores
-description: Share wake-ups, counters and claims between the replicas of a server through a Redis or Valkey store that a MemoryStore service declares. Declare its channels and keys, list it in an API's config, use it from Deps in Go, TypeScript or Rust, share a rate limit, and run it locally on Valkey and on gcp on Memorystore for Valkey.
+description: Share wake-ups, counters, claims and presence between the replicas of a server through a Redis or Valkey store that a MemoryStore service declares. Declare its channels and keys, list it in an API's config, use it from Deps in Go, TypeScript or Rust, hold who has a page open in a set, share a rate limit, and run it locally on Valkey and on gcp on Memorystore for Valkey.
 sidebar:
   order: 5.65
 ---
@@ -10,7 +10,8 @@ import Snippet from '../../../components/Snippet.astro';
 A memory store is a Redis or Valkey server that every replica of a
 server, job or worker shares, for data whose loss costs a sample, never a
 record: a wake-up when another replica commits, a counter, a claim that
-stops a piece of work running twice at once. It is a service of the core
+stops a piece of work running twice at once, a set of who has a page open
+right now. It is a service of the core
 kind `MemoryStore`. Its schema declares each channel and key it carries,
 and an API that uses it lists it in its config, as it lists its
 `buckets`. D75 in the [decision log](https://github.com/parable-work/superschematic/blob/e8e685a5149a8897001153fb6cca1100ac90d0c0/docs/DECISIONS.md) records the decision, and section
@@ -21,9 +22,9 @@ the design.
 Three rules hold throughout:
 
 - **The store never holds a fact.** A channel carries a wake-up or a
-  sample that a replica can lose. A key holds a counter or a claim, and
-  every key expires. A fact stays in the database, and a waiter that hears
-  a wake-up reads the fact there.
+  sample that a replica can lose. A key holds a counter, a claim or a
+  set's members, and every key expires. A fact stays in the database, and
+  a waiter that hears a wake-up reads the fact there.
 - **The code works without the store.** A disabled or unreachable store
   refuses every call at once, and the caller takes the path it had before
   the store existed. Readiness never waits for the store.
@@ -36,6 +37,7 @@ Three rules hold throughout:
 | typed definitions of each store in Go, TypeScript and Rust, and `inventory.json`; a scaffolded implementation depends on the definitions of each store its API lists | |
 | `Deps` gains a store per listed store, in Go, TypeScript and Rust, on Redis or Valkey, with a disabled and an in-process store | |
 | the shared rate limit in each language | |
+| [a set whose members each expire](#hold-presence-in-a-set), in Go, TypeScript and Rust, on Redis or Valkey, in process and on cloudflare | |
 | `stack dev` runs one Valkey container per environment | |
 | on gcp, a Memorystore for Valkey instance per store, with its network and grants | a run against Google Cloud |
 | [on cloudflare](#on-cloudflare), a SQLite-backed Durable Object per key or channel, behind a Worker of the store's own, for TypeScript servers, jobs and queue workers on Workers | the store from a Cloudflare Container |
@@ -81,15 +83,24 @@ are the parts of the declaration's name:
   `maxTtlSeconds`, the longest TTL a call may give it, for a key whose life
   depends on the call. Both are 1 to 604800 seconds (7 days). A channel
   takes neither.
+- **Sets.** `@key({ use: "set", ttlSeconds, maxMembers })` holds members
+  that each expire, for [presence](#hold-presence-in-a-set). `ttlSeconds`
+  is each member's TTL from the add that wrote it. `maxMembers` is the
+  most members the set holds, from 1 to 1024, and every set states it. A
+  set takes no `maxTtlSeconds`, and no other declaration takes
+  `maxMembers`.
 
 A MemoryStore schema declares only channels and keys. `superschematic
-check` refuses a key without exactly one TTL, a channel with one, a part
-that is not a required scalar, a name that is not a segment, two
-declarations of one name, and any type, enum or operation in the schema.
+check` refuses a key without exactly one TTL, a channel with one, a set
+without `maxMembers` or with one out of range, `maxMembers` on a counter,
+a claim or a channel, a part that is not a required scalar, a name that is
+not a segment, two declarations of one name, and any type, enum or
+operation in the schema.
 
 A segment is 1 to 128 bytes, with no `:`, `*`, `?`, `[`, `]`, `@`, `\`
-or control character. A part's value at run time is held to the same
-rule, and a value that breaks it is refused at the call, never escaped. A
+or control character. A part's value at run time, and a set's member, is
+held to the same rule, and a value that breaks it is refused at the call,
+never escaped. A
 key's full name in the server is the store's name, the declaration's, then
 each part's wire form, joined by colons:
 
@@ -103,8 +114,8 @@ UUID's compact base62 form, an integer in base 10, `true` or `false`, an
 enum's wire value. So a name built from a value read off the wire in any
 language is the same name. The store's build also writes
 `inventory.json`, under `memorystore/<store>/` in the output root, with each
-declaration's symbol, kind, name pattern, parts, payload, TTL and owning
-file, so a reviewer sees what the store holds.
+declaration's symbol, kind, name pattern, parts, payload, TTL, a set's
+`maxMembers` and owning file, so a reviewer sees what the store holds.
 
 ## List it in an API
 
@@ -126,13 +137,14 @@ The store's build writes one package of definitions per language its
 `outputs.types` names, under `types/<language>/<store>`. Each declaration
 is one value with a typed constructor that takes the parts in order, so a
 caller never formats a name. A key with `maxTtlSeconds` has a constructor
-that takes the TTL first, and refuses one above the maximum.
+that takes the TTL first, and refuses one above the maximum. A set's
+value also holds its members' TTL and its `maxMembers`.
 
-| Language | Package | A channel | A key with `maxTtlSeconds` |
-| --- | --- | --- | --- |
-| Go | the module `<go_module_root>/types/go/<store>`, package `shopcache` | `shopcache.ProductChanged.For(id)`, a `memorystore.Channel[memorystore.Signal]` | `ForTTL(ttl, parts...)`, a `memorystore.Key` |
-| TypeScript | `<npm_scope>/<store>-types` | `productChanged.for(id)`, a `Channel<Signal>` | `forTTL(ttlMs, ...parts)`, a `Key` |
-| Rust | the crate `<rust_crate_prefix><store>-types` | `PRODUCT_CHANGED.for_(&id)`, a `Channel<Signal>` | `for_ttl(ttl, ...)`, a `Key` |
+| Language | Package | A channel | A key with `maxTtlSeconds` | A set |
+| --- | --- | --- | --- | --- |
+| Go | the module `<go_module_root>/types/go/<store>`, package `shopcache` | `shopcache.ProductChanged.For(id)`, a `memorystore.Channel[memorystore.Signal]` | `ForTTL(ttl, parts...)`, a `memorystore.Key` | `shopcache.PageViewers.For(id)`, a `memorystore.MemberSet` |
+| TypeScript | `<npm_scope>/<store>-types` | `productChanged.for(id)`, a `Channel<Signal>` | `forTTL(ttlMs, ...parts)`, a `Key` | `pageViewers.for(id)`, a `MemberSet` |
+| Rust | the crate `<rust_crate_prefix><store>-types` | `PRODUCT_CHANGED.for_(&id)`, a `Channel<Signal>` | `for_ttl(ttl, ...)`, a `Key` | `PAGE_VIEWERS.for_(&id)`, a `MemberSet` |
 
 In Go, a channel with a payload is a `memorystore.Channel[T]` of the
 payload's type in its schema's types module:
@@ -159,6 +171,13 @@ export const receiptSent = {
 export const stockChanged = {
   name: 'stock-changed',
   for(productId: string): Channel<Signal> { ... },
+} as const;
+
+export const pageViewers = {
+  name: 'page-viewers',
+  ttlMs: 45_000,
+  maxMembers: 64,
+  for(productId: string): MemberSet { ... },
 } as const;
 ```
 
@@ -216,6 +235,10 @@ argument:
 | `key.Count(ctx, store)` | `key.count(store)` | `key.count(store)` | the count, 0 when the key is absent |
 | `key.Claim(ctx, store)` | `key.claim(store)` | `key.claim(store)` | takes the claim for its TTL; true when this call took it |
 | `key.Delete(ctx, store)` | `key.delete(store)` | `key.delete(store)` | gives a claim back, or starts a count again |
+| `set.Add(ctx, store, member)` | `set.add(store, member)` | `set.add(store, member)` | adds the member for the set's TTL, or renews it |
+| `set.Remove(ctx, store, member)` | `set.remove(store, member)` | `set.remove(store, member)` | takes the member out; an absent one is no error |
+| `set.Members(ctx, store)` | `set.members(store)` | `set.members(store)` | the live members, in byte order, at most `maxMembers` |
+| `set.Delete(ctx, store)` | `set.delete(store)` | `set.delete(store)` | drops the whole set |
 | `store.Available()` | `store.available()` | `store.available()` | whether the store takes calls now |
 
 While the store is unavailable, every call fails at once:
@@ -272,7 +295,7 @@ connection. A call has 500 ms, and one retry covers a stale pooled
 connection. A field that is unset, or that the client cannot use, opens a
 disabled store after one log line. The client sends no `CLIENT` command
 and asks for no maintenance notifications, which managed servers refuse,
-and no log line holds a URL, a token or a part.
+and no log line holds a URL, a token, a part or a set's member.
 
 Only a workload whose APIs list a store links a Redis client: go-redis in
 the `memorystores.go` the build writes beside a Go entrypoint's
@@ -280,6 +303,87 @@ the `memorystores.go` the build writes beside a Go entrypoint's
 the HTTP runtime's `memorystore-redis` feature in a Rust crate. A
 TypeScript Worker on cloudflare imports no Redis client: its store is a
 Durable Object ([On Cloudflare](#on-cloudflare)).
+
+## Hold presence in a set
+
+A set answers "who is here right now": who has a page open, which
+workers are alive. It holds members that each expire on their own, so a
+caller that stops, without saying so, drops out after its TTL. It holds
+no fact. A member the store loses is added again by its caller's next
+heartbeat, and code that needs a record of who saw a page writes one to
+the database.
+
+```ts
+import { key } from "@superschematic/memory-store";
+import type { Identity } from "superscalar";
+
+/** Who has a product's page open. */
+@key({ use: "set", ttlSeconds: 45, maxMembers: 64 })
+export abstract class PageViewers {
+  productId: Identity.UUID;
+}
+```
+
+A caller adds its member on a heartbeat shorter than the TTL, removes it
+when it leaves, and reads the members back. In TypeScript:
+
+```ts
+import { MemoryStoreUnavailableError } from '@superschematic/http-runtime';
+import { pageViewers } from '@schemas/shop-cache-types';
+
+const viewers = pageViewers.for(productId);
+try {
+  await viewers.add(deps.shopCache, userId);        // every 15 s while the page is open
+  const here = await viewers.members(deps.shopCache); // ['ada', 'bob'], in byte order
+  await viewers.remove(deps.shopCache, userId);     // when the page closes
+} catch (error) {
+  if (!(error instanceof MemoryStoreUnavailableError)) throw error;
+  // The store is down: show no presence.
+}
+```
+
+In Go the same calls are `viewers.Add(ctx, deps.ShopCache, userID)`,
+`viewers.Members(ctx, deps.ShopCache)` and `viewers.Remove(ctx,
+deps.ShopCache, userID)` on `shopcache.PageViewers.For(productID)`, and
+in Rust `viewers.add(store, user_id)`, `viewers.members(store)` and
+`viewers.remove(store, user_id)` on `PAGE_VIEWERS.for_(&product_id)?`.
+
+- **Members.** A member is a string that is one segment, as a part is: 1
+  to 128 bytes, with no `:`, `*`, `?`, `[`, `]`, `@`, `\` or control
+  character. One that breaks the rule is refused at the call, never
+  escaped: an error in Go, a `MemoryStoreNameError` in TypeScript and
+  `MemoryStoreError::Name` in Rust. A member is a name, such as a user's
+  id, never a value: the set has nowhere to keep one.
+- **Expiry.** A member lives the set's `ttlSeconds` from the add that
+  wrote it, and adding it again renews it. `members` answers the members
+  whose expiry is after now, in the byte order of their UTF-8.
+- **Capacity.** A set never holds more than `maxMembers`. An add first
+  drops the members whose expiry has passed. If the set is then over
+  `maxMembers`, it drops the member that expires soonest, and of members
+  that expire together the lowest in byte order. So a new member of a full
+  set takes the place of the one closest to expiring. `maxMembers` and the
+  segment rule bound what one read answers: at most 1024 members of 128
+  bytes.
+- **Clocks.** On Redis and Valkey a member's expiry is a time on the
+  clock of the replica that added it, and a reader compares it with its
+  own clock. Keep the replicas' clocks in step to well within the TTL: a
+  replica whose clock runs a second fast sees a member gone a second
+  early. On cloudflare the store's Durable Object keeps the one clock.
+- **Delete.** `delete` on a set drops every member. The whole key also
+  expires one TTL after its last add.
+- **Without the store.** A disabled or unreachable store refuses `add`,
+  `remove` and `members` at once, as it refuses every call.
+
+On Redis and Valkey a set is one sorted set under the key's name, each
+member scored by its expiry in Unix milliseconds. The server keeps no
+expiry per member and the store runs no script on it: an add is one
+`MULTI` of `ZREMRANGEBYSCORE`, `ZADD`, `ZREMRANGEBYRANK` and `PEXPIRE`, a
+read is one `ZRANGE ... BYSCORE`, and a remove is `ZREM`. The metrics
+count each as a key operation, `add`, `remove` or `members`, by the
+declaration's name alone, never by a part or a member.
+`runtime/http/testdata/memorystore_parity.json` holds the rule's vectors
+under `sets`, which the in-process store of each runtime passes, and the
+Redis store of each runs against Valkey.
 
 ## Wait for another replica's commit
 
@@ -436,9 +540,10 @@ a private Worker of the store's own, named as a server's is
 URL, which runs the HTTP runtime's `MemoryStoreObject`, a SQLite-backed
 Durable Object class. Each key and each channel is a Durable Object of
 its own, named after the store and the key, so the isolates that share a
-key share one strongly consistent counter or claim, and keys never
-contend. A counter's and a claim's time to live are kept by the object,
-whose alarm deletes what expired, and a channel's messages fan out to its
+key share one strongly consistent counter, claim or set, and keys never
+contend. A counter's, a claim's and each of a set's members' time to live
+are kept by the object, whose alarm deletes what expired, and a channel's
+messages fan out to its
 subscribers from its object. Each environment, and each member of a
 parameterized one, has a Worker and objects of its own.
 

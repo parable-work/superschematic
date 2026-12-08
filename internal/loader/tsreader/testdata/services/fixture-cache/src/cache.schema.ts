@@ -20,6 +20,12 @@ export abstract class ReceiptSent {
   orderId: Identity.UUID;
 }
 
+/** Who has a product's page open. */
+@key({ use: "set", ttlSeconds: 45, maxMembers: 64 })
+export abstract class PageViewers {
+  productId: Identity.UUID;
+}
+
 /** Views of a product a day, in a region. */
 @key({ use: "counter", maxTtlSeconds: 86400, name: "views" })
 export abstract class ProductViews {

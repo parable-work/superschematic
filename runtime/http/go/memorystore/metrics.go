@@ -64,6 +64,11 @@ const (
 	OpCount     = "count"
 	OpClaim     = "claim"
 	OpDelete    = "delete"
+	// OpAdd, OpRemove and OpMembers are a set's: a member added or
+	// renewed, a member removed, and the live members read.
+	OpAdd     = "add"
+	OpRemove  = "remove"
+	OpMembers = "members"
 )
 
 // meterScope is the instrumentation scope of the store's metrics.

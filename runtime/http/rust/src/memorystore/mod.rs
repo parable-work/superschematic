@@ -13,7 +13,8 @@
 //! A caller never builds a name. The store's schema declares each channel
 //! and key, and its generated definitions crate gives one value per
 //! declaration whose `for_` takes the parts in order and returns the
-//! typed [`Channel`] or [`Key`] here:
+//! typed [`Channel`], [`Key`] or, for a set whose members each expire,
+//! [`MemberSet`] here:
 //!
 //! ```ignore
 //! let changed = shop_cache::STOCK_CHANGED.for_(&product_id)?;
@@ -26,7 +27,8 @@
 //! - A disabled or unreachable store refuses every call at once with
 //!   [`MemoryStoreError::Unavailable`], and the caller takes the path it had
 //!   before the store existed.
-//! - No log line holds the server's URL, a token or a part's value.
+//! - No log line holds the server's URL, a token, a part's value or a
+//!   set's member.
 //!
 //! A full name is `<prefix>:<name>`: the prefix is the store's name, or
 //! `<store>@<member>` in a member of a parameterized environment, and a
@@ -54,9 +56,9 @@ mod tests;
 
 pub use metrics::{
     ATTR_DECLARATION, ATTR_OP, ATTR_OUTCOME, ATTR_STORE, METRIC_CONNECTION_UP,
-    METRIC_DECODE_FAILURE, METRIC_KEY, METRIC_PUBLISH, METRIC_RECEIVE, OP_CLAIM, OP_COUNT,
-    OP_DELETE, OP_INCREMENT, OUTCOME_CANCELED, OUTCOME_ERROR, OUTCOME_OK, OUTCOME_TOO_LARGE,
-    OUTCOME_UNAVAILABLE,
+    METRIC_DECODE_FAILURE, METRIC_KEY, METRIC_PUBLISH, METRIC_RECEIVE, OP_ADD, OP_CLAIM, OP_COUNT,
+    OP_DELETE, OP_INCREMENT, OP_MEMBERS, OP_REMOVE, OUTCOME_CANCELED, OUTCOME_ERROR, OUTCOME_OK,
+    OUTCOME_TOO_LARGE, OUTCOME_UNAVAILABLE,
 };
 
 /// The most bytes one segment holds: a store's name, a member's, a
@@ -69,6 +71,9 @@ pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 /// The longest TTL a key may have: seven days.
 pub const MAX_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The most members a set may declare.
+pub const MAX_SET_MEMBERS: usize = 1024;
 
 /// The reserved declaration the core makes in every MemoryStore schema:
 /// the counters of the shared rate limit of each API whose
@@ -97,6 +102,8 @@ pub enum MemoryStoreError {
     Name(String),
     /// A key's TTL is under one millisecond or over its maximum.
     Ttl(String),
+    /// A set's `maxMembers` is under one or over [`MAX_SET_MEMBERS`].
+    Members(String),
     /// A message is over [`MAX_MESSAGE_BYTES`] encoded: its size.
     TooLarge(usize),
     /// A message could not be encoded.
@@ -115,6 +122,7 @@ impl fmt::Display for MemoryStoreError {
             Self::Unavailable => f.write_str("memory store unavailable"),
             Self::Name(message) => write!(f, "memory store name: {message}"),
             Self::Ttl(message) => write!(f, "memory store TTL: {message}"),
+            Self::Members(message) => write!(f, "memory store set: {message}"),
             Self::TooLarge(bytes) => write!(
                 f,
                 "memory store message is {bytes} bytes, over the {MAX_MESSAGE_BYTES} byte limit"
@@ -241,9 +249,34 @@ pub trait MemoryStore: Send + Sync {
     /// true.
     async fn claim(&self, key: &Ref, ttl: Duration) -> Result<bool, MemoryStoreError>;
 
-    /// Removes `key`: a count starts again from zero, and the next claim
-    /// gets true. Removing an absent key is no error.
+    /// Removes `key`: a count starts again from zero, the next claim gets
+    /// true, and a set loses every member. Removing an absent key is no
+    /// error.
     async fn delete(&self, key: &Ref) -> Result<(), MemoryStoreError>;
+
+    /// Adds `member` to the set `set`, expiring `ttl` after this call, or
+    /// renews it when the set holds it. It first drops every member whose
+    /// expiry has passed, and a set it leaves with more than `max_members`
+    /// drops the member that expires soonest, of those the lowest in byte
+    /// order. A member's expiry is read by the caller's clock. A member
+    /// that is no segment is refused.
+    async fn add(
+        &self,
+        set: &Ref,
+        member: &str,
+        ttl: Duration,
+        max_members: usize,
+    ) -> Result<(), MemoryStoreError>;
+
+    /// Takes `member` out of the set `set`. Removing an absent member is
+    /// no error.
+    async fn remove(&self, set: &Ref, member: &str) -> Result<(), MemoryStoreError>;
+
+    /// The live members of the set `set`, those whose expiry is after now,
+    /// in byte order: at most `max_members`, the ones that expire last
+    /// when the set holds more.
+    async fn members(&self, set: &Ref, max_members: usize)
+        -> Result<Vec<String>, MemoryStoreError>;
 
     /// Stops the store: every later call is unavailable. Calling it again
     /// does nothing.
@@ -307,6 +340,28 @@ impl<S: MemoryStore + ?Sized> MemoryStore for Arc<S> {
 
     async fn delete(&self, key: &Ref) -> Result<(), MemoryStoreError> {
         (**self).delete(key).await
+    }
+
+    async fn add(
+        &self,
+        set: &Ref,
+        member: &str,
+        ttl: Duration,
+        max_members: usize,
+    ) -> Result<(), MemoryStoreError> {
+        (**self).add(set, member, ttl, max_members).await
+    }
+
+    async fn remove(&self, set: &Ref, member: &str) -> Result<(), MemoryStoreError> {
+        (**self).remove(set, member).await
+    }
+
+    async fn members(
+        &self,
+        set: &Ref,
+        max_members: usize,
+    ) -> Result<Vec<String>, MemoryStoreError> {
+        (**self).members(set, max_members).await
     }
 
     async fn close(&self) {
@@ -455,6 +510,36 @@ pub(crate) fn ttl_millis(ttl: Duration) -> Result<u64, MemoryStoreError> {
         )));
     }
     Ok(u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Refuses a set's member that is no segment. The message names the
+/// set's declaration, never the member.
+///
+/// # Errors
+///
+/// [`MemoryStoreError::Name`] for a member [`check_segment`] refuses.
+pub fn check_member(declaration: &str, member: &str) -> Result<(), MemoryStoreError> {
+    check_segment(member)
+        .map_err(|err| MemoryStoreError::Name(format!("set {declaration} member: {err}")))
+}
+
+/// Refuses a set's `maxMembers` under one or over [`MAX_SET_MEMBERS`].
+pub(crate) fn check_max_members(max_members: usize) -> Result<(), MemoryStoreError> {
+    if !(1..=MAX_SET_MEMBERS).contains(&max_members) {
+        return Err(MemoryStoreError::Members(format!(
+            "a set holds from 1 to {MAX_SET_MEMBERS} members, not {max_members}"
+        )));
+    }
+    Ok(())
+}
+
+/// A clock's time in Unix milliseconds, in which a set member's expiry is
+/// kept; a time before the epoch is 0.
+pub(crate) fn unix_millis(now: SystemTime) -> i64 {
+    now.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 /// Refuses a message over [`MAX_MESSAGE_BYTES`].
@@ -817,6 +902,115 @@ impl Key {
     }
 }
 
+/// One set, with the TTL each member gets and the most members it holds.
+/// Get one from a generated definition's `for_`. It is for presence, such
+/// as who has a page open: a caller adds its member on a heartbeat shorter
+/// than the TTL, removes it when it leaves, and a member whose caller
+/// stops expires on its own. The set holds no fact, and a member the store
+/// loses is added again by its next heartbeat.
+///
+/// A member is one segment, as a part is, refused, never escaped. A
+/// member's expiry is read by the clock of the caller that adds or reads
+/// it, so replicas' clocks agree to well within the TTL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberSet {
+    reference: Ref,
+    ttl: Duration,
+    max_members: usize,
+}
+
+impl MemberSet {
+    /// The set `name` (without the store's prefix) of `declaration`, whose
+    /// members each live `ttl` after the add that wrote them, at most
+    /// `max_members` of them.
+    pub fn new(
+        declaration: impl Into<String>,
+        name: impl Into<String>,
+        ttl: Duration,
+        max_members: usize,
+    ) -> Self {
+        Self {
+            reference: Ref::new(declaration, name),
+            ttl,
+            max_members,
+        }
+    }
+
+    /// The set in its store.
+    pub fn reference(&self) -> &Ref {
+        &self.reference
+    }
+
+    /// Its name without the store's prefix. It holds the parts' values:
+    /// no log or metric carries it.
+    pub fn name(&self) -> &str {
+        &self.reference.name
+    }
+
+    /// Its declaration's name.
+    pub fn declaration(&self) -> &str {
+        &self.reference.declaration
+    }
+
+    /// How long a member lives after the add that wrote it.
+    pub fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
+    /// The most members the set holds.
+    pub fn max_members(&self) -> usize {
+        self.max_members
+    }
+
+    /// Adds `member` for the TTL, or renews it. Adding a new member to a
+    /// full set drops the member that expires soonest, of those the lowest
+    /// in byte order.
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryStoreError::Name`] for a member that is no segment, and
+    /// [`MemoryStoreError::Unavailable`] at once while the store is.
+    pub async fn add(&self, store: &dyn MemoryStore, member: &str) -> Result<(), MemoryStoreError> {
+        check_member(&self.reference.declaration, member)?;
+        store
+            .add(&self.reference, member, self.ttl, self.max_members)
+            .await
+    }
+
+    /// Takes `member` out; an absent one is no error.
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryStoreError::Name`] for a member that is no segment, and
+    /// [`MemoryStoreError::Unavailable`] at once while the store is.
+    pub async fn remove(
+        &self,
+        store: &dyn MemoryStore,
+        member: &str,
+    ) -> Result<(), MemoryStoreError> {
+        check_member(&self.reference.declaration, member)?;
+        store.remove(&self.reference, member).await
+    }
+
+    /// The live members, in byte order: at most [`Self::max_members`].
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryStoreError::Unavailable`] at once while the store is.
+    pub async fn members(&self, store: &dyn MemoryStore) -> Result<Vec<String>, MemoryStoreError> {
+        store.members(&self.reference, self.max_members).await
+    }
+
+    /// Removes the set, every member with it.
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryStoreError::Unavailable`] at once while the store is.
+    pub async fn delete(&self, store: &dyn MemoryStore) -> Result<(), MemoryStoreError> {
+        store.delete(&self.reference).await
+    }
+}
+
 // --- A disabled store --------------------------------------------------
 
 /// A store that is off: every call is [`MemoryStoreError::Unavailable`],
@@ -867,6 +1061,18 @@ impl MemoryStore for DisabledMemoryStore {
         Err(MemoryStoreError::Unavailable)
     }
 
+    async fn add(&self, _: &Ref, _: &str, _: Duration, _: usize) -> Result<(), MemoryStoreError> {
+        Err(MemoryStoreError::Unavailable)
+    }
+
+    async fn remove(&self, _: &Ref, _: &str) -> Result<(), MemoryStoreError> {
+        Err(MemoryStoreError::Unavailable)
+    }
+
+    async fn members(&self, _: &Ref, _: usize) -> Result<Vec<String>, MemoryStoreError> {
+        Err(MemoryStoreError::Unavailable)
+    }
+
     async fn close(&self) {}
 
     fn with_name_prefix(&self, prefix: String) -> Option<Arc<dyn MemoryStore>> {
@@ -914,6 +1120,9 @@ impl InProcessStatus {
 struct InProcessState {
     /// Each key's value and when it expires, by full name.
     keys: HashMap<String, (i64, SystemTime)>,
+    /// Each set's members with their expiry in Unix milliseconds, by full
+    /// name.
+    sets: HashMap<String, HashMap<String, i64>>,
     /// Each channel's handlers, by full name.
     channels: HashMap<String, Vec<(u64, Handler)>>,
 }
@@ -999,6 +1208,38 @@ impl InProcessMemoryStore {
             None => None,
         }
     }
+}
+
+/// Adds `member` to `set`, as every store does: it drops every member
+/// whose expiry is at or before `now`, sets the member's expiry to `now +
+/// ttl`, and then, while the set holds more than `max_members`, drops the
+/// member that expires soonest, of those the lowest in byte order.
+fn set_add(set: &mut HashMap<String, i64>, now: i64, ttl: i64, max_members: usize, member: &str) {
+    set.retain(|_, expiry| *expiry > now);
+    set.insert(member.to_string(), now.saturating_add(ttl));
+    while set.len() > max_members {
+        let soonest = set
+            .iter()
+            .min_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(b.0)))
+            .map(|(member, _)| member.clone());
+        let Some(soonest) = soonest else { break };
+        set.remove(&soonest);
+    }
+}
+
+/// The members of `set` whose expiry is after `now`, in byte order: at
+/// most `max_members`, the ones that expire last when it holds more. It
+/// drops the others.
+fn set_members(set: &mut HashMap<String, i64>, now: i64, max_members: usize) -> Vec<String> {
+    set.retain(|_, expiry| *expiry > now);
+    let mut live: Vec<(&String, i64)> = set.iter().map(|(member, at)| (member, *at)).collect();
+    if live.len() > max_members {
+        live.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(a.0)));
+        live.truncate(max_members);
+    }
+    let mut members: Vec<String> = live.into_iter().map(|(member, _)| member.clone()).collect();
+    members.sort();
+    members
 }
 
 impl fmt::Debug for InProcessMemoryStore {
@@ -1133,9 +1374,79 @@ impl MemoryStore for InProcessMemoryStore {
     async fn delete(&self, key: &Ref) -> Result<(), MemoryStoreError> {
         self.ready_key(&key.declaration, OP_DELETE)?;
         let full = self.full_name(key);
-        self.state().keys.remove(&full);
+        {
+            let mut state = self.state();
+            state.keys.remove(&full);
+            state.sets.remove(&full);
+        }
         self.metrics.key(&key.declaration, OP_DELETE, OUTCOME_OK);
         Ok(())
+    }
+
+    async fn add(
+        &self,
+        set: &Ref,
+        member: &str,
+        ttl: Duration,
+        max_members: usize,
+    ) -> Result<(), MemoryStoreError> {
+        check_member(&set.declaration, member)?;
+        let ttl = i64::try_from(ttl_millis(ttl)?).unwrap_or(i64::MAX);
+        check_max_members(max_members)?;
+        self.ready_key(&set.declaration, OP_ADD)?;
+        let now = unix_millis((self.clock)());
+        let full = self.full_name(set);
+        set_add(
+            self.state().sets.entry(full).or_default(),
+            now,
+            ttl,
+            max_members,
+            member,
+        );
+        self.metrics.key(&set.declaration, OP_ADD, OUTCOME_OK);
+        Ok(())
+    }
+
+    async fn remove(&self, set: &Ref, member: &str) -> Result<(), MemoryStoreError> {
+        check_member(&set.declaration, member)?;
+        self.ready_key(&set.declaration, OP_REMOVE)?;
+        let full = self.full_name(set);
+        {
+            let mut state = self.state();
+            if let Some(members) = state.sets.get_mut(&full) {
+                members.remove(member);
+                if members.is_empty() {
+                    state.sets.remove(&full);
+                }
+            }
+        }
+        self.metrics.key(&set.declaration, OP_REMOVE, OUTCOME_OK);
+        Ok(())
+    }
+
+    async fn members(
+        &self,
+        set: &Ref,
+        max_members: usize,
+    ) -> Result<Vec<String>, MemoryStoreError> {
+        check_max_members(max_members)?;
+        self.ready_key(&set.declaration, OP_MEMBERS)?;
+        let now = unix_millis((self.clock)());
+        let full = self.full_name(set);
+        let live = {
+            let mut state = self.state();
+            let live = state
+                .sets
+                .get_mut(&full)
+                .map(|members| set_members(members, now, max_members))
+                .unwrap_or_default();
+            if state.sets.get(&full).is_some_and(HashMap::is_empty) {
+                state.sets.remove(&full);
+            }
+            live
+        };
+        self.metrics.key(&set.declaration, OP_MEMBERS, OUTCOME_OK);
+        Ok(live)
     }
 
     async fn close(&self) {
@@ -1143,6 +1454,7 @@ impl MemoryStore for InProcessMemoryStore {
         self.metrics.close();
         let mut state = self.state();
         state.keys.clear();
+        state.sets.clear();
         state.channels.clear();
     }
 
@@ -1313,6 +1625,44 @@ impl<S: MemoryStore> MemoryStore for TenantMemoryStore<S> {
         match &self.scoped {
             Some(store) => store.delete(key).await,
             None => self.inner.delete(&self.fallback_ref(key)).await,
+        }
+    }
+
+    async fn add(
+        &self,
+        set: &Ref,
+        member: &str,
+        ttl: Duration,
+        max_members: usize,
+    ) -> Result<(), MemoryStoreError> {
+        match &self.scoped {
+            Some(store) => store.add(set, member, ttl, max_members).await,
+            None => {
+                let scoped = self.fallback_ref(set);
+                self.inner.add(&scoped, member, ttl, max_members).await
+            }
+        }
+    }
+
+    async fn remove(&self, set: &Ref, member: &str) -> Result<(), MemoryStoreError> {
+        match &self.scoped {
+            Some(store) => store.remove(set, member).await,
+            None => self.inner.remove(&self.fallback_ref(set), member).await,
+        }
+    }
+
+    async fn members(
+        &self,
+        set: &Ref,
+        max_members: usize,
+    ) -> Result<Vec<String>, MemoryStoreError> {
+        match &self.scoped {
+            Some(store) => store.members(set, max_members).await,
+            None => {
+                self.inner
+                    .members(&self.fallback_ref(set), max_members)
+                    .await
+            }
         }
     }
 

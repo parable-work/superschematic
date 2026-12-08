@@ -4,14 +4,20 @@
 //! -update`) and the Go, TypeScript and Rust runtimes
 //! each run: `names`, a declaration and its parts' wire strings joined into
 //! a name, with the store's prefix when the vector names a store, or
-//! refused; and `rateLimit`, the shared rate limit's sliding window
-//! (`windows`) and its counters' names (`keys`). A section the harness
-//! does not know fails it.
+//! refused; `rateLimit`, the shared rate limit's sliding window
+//! (`windows`) and its counters' names (`keys`); and `sets`, a set key's
+//! adds, removes and reads over the in-process store, by a clock each step
+//! sets (#1036). A section the harness does not know fails it.
 
 use serde::Deserialize;
 use serde_json::Value;
-use std::time::Duration;
-use superschematic_http_runtime::memorystore::{name, prefix, rate_limit_name, window_decision};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use superschematic_http_runtime::memorystore::{
+    name, prefix, rate_limit_name, window_decision, InProcessMemoryStore, MemberSet,
+    MemoryStoreError,
+};
 
 const VECTORS: &str = "../testdata/memorystore_parity.json";
 
@@ -23,6 +29,28 @@ struct ParityFile {
     names: Vec<NameVector>,
     #[serde(rename = "rateLimit")]
     rate_limit: RateLimit,
+    sets: Vec<SetVector>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SetVector {
+    name: String,
+    ttl_ms: u64,
+    max_members: usize,
+    steps: Vec<SetStep>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SetStep {
+    at_ms: u64,
+    op: String,
+    member: Option<String>,
+    max_members: Option<usize>,
+    #[serde(default)]
+    refused: bool,
+    want: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +148,52 @@ fn names() {
     }
 }
 
+#[tokio::test]
+async fn sets() {
+    let file = vectors();
+    assert!(!file.sets.is_empty());
+    for v in &file.sets {
+        let now = Arc::new(AtomicU64::new(0));
+        let clock = Arc::clone(&now);
+        let store = InProcessMemoryStore::with_clock("shop-cache", move || {
+            SystemTime::UNIX_EPOCH + Duration::from_millis(clock.load(Ordering::SeqCst))
+        });
+        let ttl = Duration::from_millis(v.ttl_ms);
+        let set = MemberSet::new("page-viewers", "page-viewers:p1", ttl, v.max_members);
+        for (i, step) in v.steps.iter().enumerate() {
+            now.store(step.at_ms, Ordering::SeqCst);
+            let at = format!("{}: step {i}, {}", v.name, step.op);
+            match step.op.as_str() {
+                "add" | "remove" => {
+                    let member = step.member.as_deref().expect(&at);
+                    let result = if step.op == "add" {
+                        set.add(&store, member).await
+                    } else {
+                        set.remove(&store, member).await
+                    };
+                    if step.refused {
+                        assert!(
+                            matches!(result, Err(MemoryStoreError::Name(_))),
+                            "{at}: {result:?}"
+                        );
+                    } else {
+                        assert_eq!(result, Ok(()), "{at}");
+                    }
+                }
+                "delete" => assert_eq!(set.delete(&store).await, Ok(()), "{at}"),
+                "members" => {
+                    let max_members = step.max_members.unwrap_or(v.max_members);
+                    let reader =
+                        MemberSet::new("page-viewers", "page-viewers:p1", ttl, max_members);
+                    let want = step.want.as_ref().expect(&at);
+                    assert_eq!(reader.members(&store).await.as_ref(), Ok(want), "{at}");
+                }
+                other => panic!("{at}: an op this runtime does not run: {other}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn rate_limit_windows() {
     let file = vectors();
@@ -162,7 +236,7 @@ fn rate_limit_keys() {
     }
 }
 
-/// The file holds no section beside the three the harness reads.
+/// The file holds no section beside the four the harness reads.
 #[test]
 fn the_file_holds_only_known_sections() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(VECTORS);
@@ -173,5 +247,5 @@ fn the_file_holds_only_known_sections() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys.len(), 3, "{keys:?}");
+    assert_eq!(keys.len(), 4, "{keys:?}");
 }

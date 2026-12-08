@@ -24,6 +24,23 @@
       "reserved": true
     },
     {
+      "symbol": "PageViewers",
+      "kind": "set",
+      "name": "page-viewers",
+      "namePattern": "{store}:page-viewers:{productId}",
+      "parts": [
+        {
+          "name": "productId",
+          "type": "Identity.UUID",
+          "format": "string"
+        }
+      ],
+      "ttlSeconds": 45,
+      "maxMembers": 64,
+      "file": "src/cache.schema.yaml",
+      "doc": "Who has a product's page open."
+    },
+    {
       "symbol": "RateLimit",
       "kind": "counter",
       "name": "rate-limit",

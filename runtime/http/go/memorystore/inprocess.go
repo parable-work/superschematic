@@ -15,7 +15,8 @@ import (
 // InProcess is a store in one process, with the semantics of the Redis
 // one: a key expires at its TTL against the store's clock, which a test
 // sets, a counter's TTL is set by the increment that creates it, a claim
-// is set only when absent, and a message reaches every handler subscribed
+// is set only when absent, a set's members each expire their TTL after
+// the add that wrote them, and a message reaches every handler subscribed
 // to its channel in the process, on a delivery goroutine of the store's,
 // in the order published. SetAvailable takes it down and up, as a server
 // that goes away would be.
@@ -27,6 +28,7 @@ type InProcess struct {
 	mu    sync.Mutex
 	now   func() time.Time
 	keys  map[string]inProcessKey
+	sets  map[string]setExpiries
 	queue chan inProcessMessage
 
 	available atomic.Bool
@@ -69,6 +71,7 @@ func NewInProcess(name string, opts ...InProcessOption) *InProcess {
 		fanout: NewFanout(nil),
 		now:    time.Now,
 		keys:   map[string]inProcessKey{},
+		sets:   map[string]setExpiries{},
 		queue:  make(chan inProcessMessage, 1024),
 		done:   make(chan struct{}),
 	}
@@ -132,6 +135,15 @@ func (p *prefixedInProcess) Claim(ctx context.Context, ref Ref, ttl time.Duratio
 }
 func (p *prefixedInProcess) Delete(ctx context.Context, ref Ref) error {
 	return p.base.deleteKey(ctx, p.prefix, ref)
+}
+func (p *prefixedInProcess) Add(ctx context.Context, ref Ref, member string, ttl time.Duration, maxMembers int) error {
+	return p.base.add(ctx, p.prefix, ref, member, ttl, maxMembers)
+}
+func (p *prefixedInProcess) Remove(ctx context.Context, ref Ref, member string) error {
+	return p.base.remove(ctx, p.prefix, ref, member)
+}
+func (p *prefixedInProcess) Members(ctx context.Context, ref Ref, maxMembers int) ([]string, error) {
+	return p.base.members(ctx, p.prefix, ref, maxMembers)
 }
 func (p *prefixedInProcess) TTL(ref Ref) (time.Duration, bool) {
 	return p.base.ttl(p.prefix, ref)
@@ -317,9 +329,90 @@ func (s *InProcess) deleteKey(ctx context.Context, prefix string, ref Ref) error
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.keys, FullName(prefix, ref))
+	full := FullName(prefix, ref)
+	delete(s.keys, full)
+	delete(s.sets, full)
 	s.metrics.Key(ctx, ref.Declaration, OpDelete, OutcomeOK)
 	return nil
+}
+
+// Add adds member to the set ref names, or renews it.
+func (s *InProcess) Add(ctx context.Context, ref Ref, member string, ttl time.Duration, maxMembers int) error {
+	return s.add(ctx, s.name, ref, member, ttl, maxMembers)
+}
+
+func (s *InProcess) add(ctx context.Context, prefix string, ref Ref, member string, ttl time.Duration, maxMembers int) error {
+	if err := s.ready(ctx, ref, OpAdd); err != nil {
+		return err
+	}
+	if err := CheckMember(ref, member); err != nil {
+		return err
+	}
+	if err := CheckTTL(ttl); err != nil {
+		return err
+	}
+	if err := CheckMaxMembers(maxMembers); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	full := FullName(prefix, ref)
+	set := s.sets[full]
+	if set == nil {
+		set = setExpiries{}
+		s.sets[full] = set
+	}
+	set.add(s.now().UnixMilli(), ttl.Milliseconds(), maxMembers, member)
+	s.metrics.Key(ctx, ref.Declaration, OpAdd, OutcomeOK)
+	return nil
+}
+
+// Remove takes member out of the set ref names.
+func (s *InProcess) Remove(ctx context.Context, ref Ref, member string) error {
+	return s.remove(ctx, s.name, ref, member)
+}
+
+func (s *InProcess) remove(ctx context.Context, prefix string, ref Ref, member string) error {
+	if err := s.ready(ctx, ref, OpRemove); err != nil {
+		return err
+	}
+	if err := CheckMember(ref, member); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	full := FullName(prefix, ref)
+	if set := s.sets[full]; set != nil {
+		delete(set, member)
+		if len(set) == 0 {
+			delete(s.sets, full)
+		}
+	}
+	s.metrics.Key(ctx, ref.Declaration, OpRemove, OutcomeOK)
+	return nil
+}
+
+// Members returns the live members of the set ref names, in byte order.
+func (s *InProcess) Members(ctx context.Context, ref Ref, maxMembers int) ([]string, error) {
+	return s.members(ctx, s.name, ref, maxMembers)
+}
+
+func (s *InProcess) members(ctx context.Context, prefix string, ref Ref, maxMembers int) ([]string, error) {
+	if err := s.ready(ctx, ref, OpMembers); err != nil {
+		return nil, err
+	}
+	if err := CheckMaxMembers(maxMembers); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	full := FullName(prefix, ref)
+	live := s.sets[full].members(s.now().UnixMilli(), maxMembers)
+	if len(s.sets[full]) == 0 {
+		delete(s.sets, full)
+	}
+	s.metrics.Key(ctx, ref.Declaration, OpMembers, OutcomeOK)
+	return live, nil
 }
 
 // TTL is how long the key ref names has left, and false when it is
@@ -339,7 +432,7 @@ func (s *InProcess) ttl(prefix string, ref Ref) (time.Duration, bool) {
 }
 
 // ListKeysWithPrefix returns all unexpired full key names whose prefix matches
-// prefix, in sorted order (#926).
+// prefix, in sorted order (#926): a set with a live member among them.
 func (s *InProcess) ListKeysWithPrefix(ctx context.Context, prefix string) ([]string, error) {
 	if !s.Available() {
 		return nil, ErrUnavailable
@@ -358,6 +451,17 @@ func (s *InProcess) ListKeysWithPrefix(ctx context.Context, prefix string) ([]st
 			out = append(out, k)
 		}
 	}
+	now := s.now().UnixMilli()
+	for k, set := range s.sets {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if len(set.members(now, MaxSetMembers)) > 0 {
+			out = append(out, k)
+		} else {
+			delete(s.sets, k)
+		}
+	}
 	sort.Strings(out)
 	return out, nil
 }
@@ -374,6 +478,7 @@ func (s *InProcess) DeleteRawKeys(ctx context.Context, keys []string) error {
 	defer s.mu.Unlock()
 	for _, k := range keys {
 		delete(s.keys, k)
+		delete(s.sets, k)
 	}
 	return nil
 }

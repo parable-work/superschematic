@@ -3,7 +3,8 @@
 /*
 The definitions of the memory store shop-cache (D75): a value per channel and key
 its schema declares, whose `for` takes the declaration's parts in order and
-returns the HTTP runtime's Channel or Key, so a caller never formats a name.
+returns the HTTP runtime's Channel, Key or MemberSet, so a caller never
+formats a name.
 Each call takes the MemoryStore an API's Deps holds for the store. A part
 that is no segment throws MemoryStoreNameError; a store that is disabled
 or unreachable throws MemoryStoreUnavailableError, and the caller takes its
@@ -12,12 +13,30 @@ declares, at every depth, and drops the message when the rest does not
 parse.
 */
 
-import { Channel, Key, checkTtl, integerPart, jsonCodec, memoryStoreName, signalChannel, type Signal } from '@superschematic/http-runtime';
+import { Channel, Key, MemberSet, checkTtl, integerPart, jsonCodec, memoryStoreName, signalChannel, type Signal } from '@superschematic/http-runtime';
 import { parseStockLevelJsonNonStrict } from '@schemas/shop-cache-common-types';
 import type { Region, StockLevel } from '@schemas/shop-cache-common-types/types';
 
 /** The store's name, the first segment of every name it holds. */
 export const STORE = 'shop-cache';
+
+/**
+ * Who has a product's page open.
+ *
+ * A set of at most 64 members, each of which lives 45 s from the add that wrote it: `{store}:page-viewers:{productId}`.
+ */
+export const pageViewers = {
+  /** The declaration's name, the segment after the store's. */
+  name: 'page-viewers',
+  /** Each member's TTL, in milliseconds, from the add that wrote it. */
+  ttlMs: 45_000,
+  /** The most members the set holds: a new member of a full set drops the one that expires soonest. */
+  maxMembers: 64,
+  /** The set of one productId. Throws MemoryStoreNameError for a part that is no segment. */
+  for(productId: string): MemberSet {
+    return new MemberSet({ declaration: 'page-viewers', name: memoryStoreName('page-viewers', productId) }, 45_000, 64);
+  },
+} as const;
 
 /**
  * One receipt email per order.

@@ -55,9 +55,11 @@ func GoModule(n naming.Naming, store string) string {
 // GenerateGo writes the store's Go definitions into in.Dir: a module whose
 // package is named after the store (`shopcache`), with a value per
 // declaration whose For takes the parts in order, each as its scalar's Go
-// type, and returns the runtime's memorystore.Channel[T] or
-// memorystore.Key (D75). A key whose life depends on the call has ForTTL in
-// place of For, which refuses a TTL above the declaration's maximum. A
+// type, and returns the runtime's memorystore.Channel[T], memorystore.Key
+// or, for a set, memorystore.MemberSet (D75). A key whose life depends on
+// the call has ForTTL in place of For, which refuses a TTL above the
+// declaration's maximum. A set's definition has its members' TTL and its
+// MaxMembers. A
 // channel's payload is the Go type its schema's types module already
 // declares; a channel with none carries memorystore.Signal.
 func GenerateGo(in Input) error {
@@ -147,6 +149,7 @@ type goParam struct {
 // Kind words.
 func (d goDef) Channel() bool { return d.Decl.Kind == ir.MemoryStoreChannel }
 func (d goDef) PerCall() bool { return d.Decl.MaxTTLSeconds > 0 }
+func (d goDef) Set() bool     { return d.Decl.Kind == ir.MemoryStoreSet }
 
 // Signature is For's (or ForTTL's) parameter list.
 func (d goDef) Signature() string {
@@ -515,6 +518,9 @@ func ForContext(ctx context.Context, store memorystore.Store) (memorystore.Store
 {{- else if .PerCall }}
 // {{ .Var }} is the {{ .Decl.Kind }} {{ .Decl.Name }}, {{ .Decl.NamePattern }}, whose TTL
 // each call gives, at most {{ .Decl.MaxTTLSeconds }}s.
+{{- else if .Set }}
+// {{ .Var }} is the set {{ .Decl.Name }}, {{ .Decl.NamePattern }}, of at
+// most {{ .Decl.MaxMembers }} members, each of which lives {{ .Decl.TTLSeconds }}s from the add that wrote it.
 {{- else }}
 // {{ .Var }} is the {{ .Decl.Kind }} {{ .Decl.Name }}, {{ .Decl.NamePattern }}, which
 // lives {{ .Decl.TTLSeconds }}s from the write that creates it.
@@ -582,6 +588,35 @@ func (d {{ .Type }}) ForTenant(tc tenancy.Context{{ if .Signature }}, {{ .Signat
 		return memorystore.Channel[{{ .Message }}]{}, err
 	}
 	return memorystore.ChannelForTenant(ch, tc)
+}
+{{- end }}
+{{- else if .Set }}
+
+// TTL is how long a member lives from the add that wrote it.
+func ({{ .Type }}) TTL() time.Duration { return {{ .TTL }} }
+
+// MaxMembers is the most members the set holds: a new member of a full
+// set drops the one that expires soonest.
+func ({{ .Type }}) MaxMembers() int { return {{ .Decl.MaxMembers }} }
+
+// For is the set{{ if .Params }} of {{ .PartList }}{{ end }}. It refuses a part that is no
+// segment.
+func ({{ .Type }}) For({{ .Signature }}) (memorystore.MemberSet, error) {
+	name, err := memorystore.Name({{ printf "%q" .Decl.Name }}{{ .Wires }})
+	if err != nil {
+		return memorystore.MemberSet{}, err
+	}
+	return memorystore.NewMemberSet({{ printf "%q" .Decl.Name }}, name, {{ .TTL }}, {{ .Decl.MaxMembers }}), nil
+}
+{{- if $.TenantScoped }}
+
+// ForTenant is the tenant-scoped set{{ if .Params }} of {{ .PartList }}{{ end }} for tc.
+func (d {{ .Type }}) ForTenant(tc tenancy.Context{{ if .Signature }}, {{ .Signature }}{{ end }}) (memorystore.MemberSet, error) {
+	m, err := d.For({{ .CallArgs }})
+	if err != nil {
+		return memorystore.MemberSet{}, err
+	}
+	return memorystore.MemberSetForTenant(m, tc)
 }
 {{- end }}
 {{- else }}

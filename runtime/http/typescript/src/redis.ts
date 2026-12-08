@@ -26,8 +26,17 @@ it expires. The store holds one subscriber connection, opened with the
 first subscription, which pings after 15 s with nothing heard; one that
 does not answer is replaced, and the new one subscribes to every channel
 the store holds. close() gives the commands in flight 500 ms, then
-destroys the connections. No log line holds the URL, a token or a name's
-parts.
+destroys the connections. No log line holds the URL, a token, a name's parts or a
+set's member.
+
+A set is a sorted set under the key's name, each member scored by its
+expiry in Unix milliseconds on this process's clock, since the server has
+no expiry per member and the store runs no script on it. An add is one
+MULTI: ZREMRANGEBYSCORE of the expired, ZADD, ZREMRANGEBYRANK down to
+maxMembers, which drops the lowest scores and of equal scores the lowest
+members, and PEXPIRE of the whole key. A read is ZRANGE BYSCORE REV from
++inf down to past now, at most maxMembers, sorted here by byte order; a
+remove is ZREM.
 */
 
 import { createClient, ErrorReply } from '@redis/client';
@@ -36,8 +45,11 @@ import { createSecureContext } from 'node:tls';
 import type { Logger } from './logger.js';
 import {
   MemoryStoreUnavailableError,
+  checkMaxMembers,
+  checkMember,
   checkMessage,
   checkTtl,
+  compareUtf8,
   formatMemoryStoreKey,
   memoryStorePrefix,
   type MemoryStore,
@@ -47,10 +59,13 @@ import {
 } from './memorystore.js';
 import {
   createMemoryStoreMetrics,
+  OP_ADD,
   OP_CLAIM,
   OP_COUNT,
   OP_DELETE,
   OP_INCREMENT,
+  OP_MEMBERS,
+  OP_REMOVE,
   OUTCOME_ERROR,
   OUTCOME_OK,
   OUTCOME_TOO_LARGE,
@@ -104,6 +119,8 @@ export interface RedisMemoryStoreOptions {
   readonly tokenSource?: () => Promise<AccessToken>;
   /** Records the store's metrics in place of the default meter provider. */
   readonly meterProvider?: MeterProvider;
+  /** The clock a set member's expiry is written and read by, in Unix milliseconds; Date.now by default. */
+  readonly now?: () => number;
 }
 
 /** The connection is one no store can be opened on: a CA that holds no certificate, say. */
@@ -214,6 +231,8 @@ class RedisMemoryStore implements MemoryStore {
   private readonly timings: RedisMemoryStoreTimings;
   private readonly logger: Logger;
   private readonly metrics: MemoryStoreMetrics;
+  /** The clock of a set member's expiry. */
+  private readonly now: () => number;
   /** The command connection, which the health ping replaces when it is half-open. */
   private client: Client;
   private readonly clientOptions: Parameters<typeof createClient>[0];
@@ -243,6 +262,7 @@ class RedisMemoryStore implements MemoryStore {
       throw new MemoryStoreConfigError(`memory store connection: ${error instanceof Error ? error.message : String(error)}`);
     }
     this.timings = { ...DEFAULT_REDIS_TIMINGS, ...options.timings };
+    this.now = options.now ?? Date.now;
     this.backoff = this.timings.minBackoffMs;
     this.secrets.push(connection.url);
     this.logger = (options.logger ?? noLogger).child({ memoryStore: this.name });
@@ -470,6 +490,46 @@ class RedisMemoryStore implements MemoryStore {
       outcome => this.metrics.key(ref.declaration, OP_DELETE, outcome),
       client => client.del(this.full(ref))
     );
+  }
+
+  async add(ref: Ref, member: string, ttlMs: number, maxMembers: number): Promise<void> {
+    checkMember(ref.declaration, member);
+    checkTtl(ttlMs);
+    checkMaxMembers(maxMembers);
+    const name = this.full(ref);
+    // One clock reading for the whole add, its retry included: a retry
+    // writes the same score again.
+    const now = Math.trunc(this.now());
+    await this.call(
+      outcome => this.metrics.key(ref.declaration, OP_ADD, outcome),
+      client =>
+        client
+          .multi()
+          .addCommand(['ZREMRANGEBYSCORE', name, '-inf', String(now)])
+          .addCommand(['ZADD', name, String(now + ttlMs), member])
+          .addCommand(['ZREMRANGEBYRANK', name, '0', String(-(maxMembers + 1))])
+          .addCommand(['PEXPIRE', name, String(ttlMs)])
+          .exec()
+    );
+  }
+
+  async remove(ref: Ref, member: string): Promise<void> {
+    checkMember(ref.declaration, member);
+    await this.call(
+      outcome => this.metrics.key(ref.declaration, OP_REMOVE, outcome),
+      client => client.sendCommand(['ZREM', this.full(ref), member])
+    );
+  }
+
+  async members(ref: Ref, maxMembers: number): Promise<string[]> {
+    checkMaxMembers(maxMembers);
+    const now = Math.trunc(this.now());
+    const reply = await this.call(
+      outcome => this.metrics.key(ref.declaration, OP_MEMBERS, outcome),
+      client => client.sendCommand(['ZRANGE', this.full(ref), '+inf', `(${now}`, 'BYSCORE', 'REV', 'LIMIT', '0', String(maxMembers)])
+    );
+    const members = Array.isArray(reply) ? reply.map(member => String(member)) : [];
+    return members.sort(compareUtf8);
   }
 
   async close(): Promise<void> {

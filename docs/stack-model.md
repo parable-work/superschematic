@@ -75,7 +75,7 @@ environments   a target (gcp, local, ...) and the values only a person can decid
 | job | one `@job` of an API schema | a run to completion, on a schedule or on demand | its API's needs: the same connection and addresses (D52) |
 | worker | one `@worker` of an API schema | a loop that handles a queue's messages until stopped | its API's needs; its queue lives in one of the API's databases (D53) |
 | bucket | one Bucket schema | object storage, private, with signed URLs | nothing (D54) |
-| memoryStore | one MemoryStore schema | channels, counters and claims that every replica shares and can lose | nothing (D75, section 8.12) |
+| memoryStore | one MemoryStore schema | channels, counters, claims and sets that every replica shares and can lose | nothing (D75, section 8.12) |
 | site | one Site schema | static files over HTTPS, with a config per environment | the public address of each API it calls (D55) |
 | deriver | one `@deriver` of an API schema | a loop that fills the Derived fields of its API's tables, through their repositories (D146), until stopped | its API's needs; its API's database (D74, section 8.8) |
 | app | one `@app` of a Rust API schema | the project's own HTTP program over its API's `Deps`, implementations and identity, at an address a server's platform gives it | its API's needs (D78, section 8.6) |
@@ -4345,8 +4345,8 @@ on either target.
 
 A memory store is a Redis or Valkey server that the replicas of a stack's
 servers, jobs, workers and derivers share, for data whose loss costs a
-sample, never a record: a wake-up, a counter, a claim (D75). It is a
-service of the core kind `MemoryStore`. An API lists the stores it uses
+sample, never a record: a wake-up, a counter, a claim, a set of who is
+present (D75). It is a service of the core kind `MemoryStore`. An API lists the stores it uses
 in its config, by handle, and may name one of them its `rateLimitStore`:
 
 ```ts
@@ -4370,7 +4370,12 @@ never waits for it.
   (`ir.MemoryStorePart.Format`). A channel's `payload` is an object type
   of a dependency of the store's schema, never `@strictJSON`; one without
   is a signal. A key is a `counter` or a `claim` and sets exactly one of
-  `ttlSeconds` and `maxTtlSeconds`, 1 to 604800. The IR records them as
+  `ttlSeconds` and `maxTtlSeconds`, 1 to 604800, or a `set` (#1036),
+  which sets `ttlSeconds`, each member's TTL from the add that wrote it,
+  and `maxMembers`, the most members it holds, 1 to 1024
+  (`ir.MemoryStoreSetMaxMembers`), and no `maxTtlSeconds`. A set holds
+  members that each expire, for presence such as who has a page open, and
+  no value: D75 leaves get and set of a value out. The IR records them as
   `Schema.MemoryStoreDeclarations`, sorted by name, and the core adds the
   reserved `rate-limit` counter to every store: parts `service`,
   `operation`, `window` and `client`, `maxTtlSeconds` 86405. On an API,
@@ -4395,11 +4400,12 @@ never waits for it.
   `shopcache.ProductChanged.For(id)`; TypeScript's is the service's types
   package, `productChanged.for(id)`; Rust's the service's types crate,
   `PRODUCT_CHANGED.for_(&id)`. A key with `maxTtlSeconds` has `ForTTL`,
-  `forTTL` or `for_ttl`, which refuses a TTL above the maximum. A
+  `forTTL` or `for_ttl`, which refuses a TTL above the maximum. A set's
+  `For` returns the runtime's `MemberSet`. A
   channel's decoder keeps only the members its payload declares, at every
   depth. Beside them, `memorystore/<store>/inventory.json` lists each
-  declaration's symbol, kind, name pattern, parts, payload or signal, TTL
-  and owning file. An API's implementation depends on the definitions of
+  declaration's symbol, kind, name pattern, parts, payload or signal, TTL,
+  a set's `maxMembers` and owning file. An API's implementation depends on the definitions of
   each store it lists: Go's server module requires them, and the scaffold
   of a TypeScript implementation's `package.json` and of a Rust one's
   `Cargo.toml` names them, so `import { productChanged } from
@@ -4437,7 +4443,8 @@ never waits for it.
   `memorystore.Store` (`runtime/http/go/memorystore`), TypeScript's
   `MemoryStore`, Rust's `Arc<dyn MemoryStore>`. The store has `Name`,
   `Available`, `Publish`, `Subscribe`, `Increment`, `Count`, `Claim`,
-  `Delete` and `Close`, each by a `Ref` the definitions build. While it is
+  `Delete`, a set's `Add`, `Remove` and `Members`, and `Close`, each by a
+  `Ref` the definitions build. While it is
   unavailable each call returns `ErrUnavailable`
   (`MemoryStoreUnavailableError`, `MemoryStoreError::Unavailable`) at
   once, except a subscribe, which is held until the store reconnects;
@@ -4463,6 +4470,23 @@ never waits for it.
   transaction, `Count` a `GET`, `Claim` `SET <name> <token> PX <ttl> NX
   GET`, true when nothing was there or the token read back is the call's
   own, and `Delete` a `DEL`.
+- **Sets.** A set's member is one segment, refused and never escaped. A
+  member lives the set's TTL from the add that wrote it, and an add renews
+  it. `Members` answers the members whose expiry is after now, in the byte
+  order of their UTF-8, at most `maxMembers`. An add first drops the
+  members whose expiry has passed, then, while the set holds more than
+  `maxMembers`, the member that expires soonest, of those the lowest in
+  byte order. On Redis a set is a sorted set under the key's name, each
+  member scored by its expiry in Unix milliseconds on the caller's clock,
+  since the server has no expiry per member and the store runs no script:
+  `Add` is `ZREMRANGEBYSCORE <name> -inf <now>`, `ZADD <name> <expiry>
+  <member>`, `ZREMRANGEBYRANK <name> 0 -(maxMembers+1)` and `PEXPIRE <name>
+  <ttl>` in one transaction, `Members` is `ZRANGE <name> +inf (<now>
+  BYSCORE REV LIMIT 0 <maxMembers>`, sorted by the caller, and `Remove` is
+  `ZREM`. Replicas' clocks agree to well within the TTL. The in-process
+  store and the Durable Object on cloudflare follow the same rule, and the
+  metrics count `add`, `remove` and `members` by declaration alone.
+  `memorystore_parity.json`'s `sets` hold the rule's vectors.
 - **Rate limit.** An API whose config names a `rateLimitStore` counts
   each `@rateLimit` route there, by httprate's sliding window in every
   language: allowed when `round(estimate) + 1 <= limit`, then an

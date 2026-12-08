@@ -4,6 +4,8 @@
 //! keys of a running `stack dev`; unset skips those tests. Each test keys
 //! under a store name of its own. A TCP proxy in the test's process stands
 //! between the store and the server where a test takes the server away.
+//! The sets' test runs the `sets` of the runtimes' shared vectors,
+//! `runtime/http/testdata/memorystore_parity.json`, on the server (#1036).
 //!
 //! The `auth: iam` test runs over TLS when
 //! `SUPERSCHEMATIC_TEST_MEMORY_STORE_TLS` names a `rediss://` Valkey whose
@@ -14,9 +16,9 @@
 //! token; it skips otherwise.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
@@ -25,7 +27,7 @@ use superschematic_http_runtime::memorystore::redis::{
     open, open_or_disabled, open_with, RedisOptions, Timings,
 };
 use superschematic_http_runtime::memorystore::{
-    Channel, Key, MemoryStore, MemoryStoreError, Signal, MAX_MESSAGE_BYTES,
+    Channel, Key, MemberSet, MemoryStore, MemoryStoreError, Signal, MAX_MESSAGE_BYTES,
 };
 use superschematic_http_runtime::stackconfig::{MemoryStore as Connection, MemoryStoreAuth};
 use tokio::net::{TcpListener, TcpStream};
@@ -146,6 +148,19 @@ async fn a_server_that_is_down_opens_unavailable_and_refuses_at_once() {
         key.increment(&store).await,
         Err(MemoryStoreError::Unavailable)
     );
+    let viewers = MemberSet::new("page-viewers", "page-viewers:p1", Duration::from_secs(5), 8);
+    assert_eq!(
+        viewers.add(&store, "ada").await,
+        Err(MemoryStoreError::Unavailable)
+    );
+    assert_eq!(
+        viewers.remove(&store, "ada").await,
+        Err(MemoryStoreError::Unavailable)
+    );
+    assert_eq!(
+        viewers.members(&store).await,
+        Err(MemoryStoreError::Unavailable)
+    );
     assert!(
         started.elapsed() < Duration::from_millis(50),
         "a call waited"
@@ -206,6 +221,244 @@ async fn counters_and_claims_expire_and_count_on_the_server() {
     assert!(!store.available());
     assert_eq!(
         counter.count(&store).await,
+        Err(MemoryStoreError::Unavailable)
+    );
+}
+
+/// The `sets` of the runtimes' shared vectors.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetVector {
+    name: String,
+    ttl_ms: u64,
+    max_members: usize,
+    steps: Vec<SetStep>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetStep {
+    at_ms: u64,
+    op: String,
+    member: Option<String>,
+    max_members: Option<usize>,
+    #[serde(default)]
+    refused: bool,
+    want: Option<Vec<String>>,
+}
+
+fn set_vectors() -> Vec<SetVector> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        sets: Vec<SetVector>,
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../testdata/memorystore_parity.json");
+    let data = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+    let file: File = serde_json::from_str(&data).unwrap();
+    assert!(!file.sets.is_empty());
+    file.sets
+}
+
+/// How often the server has run the commands `names` holds, their
+/// subcommands' (`cmdstat_script|load`) among them.
+async fn command_calls(admin: &mut redis::aio::MultiplexedConnection, names: &[&str]) -> u64 {
+    let stats: String = redis::cmd("INFO")
+        .arg("commandstats")
+        .query_async(admin)
+        .await
+        .unwrap();
+    stats
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("cmdstat_")?.split_once(":calls="))
+        .filter(|(command, _)| names.contains(&command.split('|').next().unwrap_or_default()))
+        .filter_map(|(_, rest)| rest.split(',').next()?.parse::<u64>().ok())
+        .sum()
+}
+
+/// The commands that run a script or a function on the server.
+const SCRIPTED: &[&str] = &[
+    "eval",
+    "evalsha",
+    "eval_ro",
+    "evalsha_ro",
+    "fcall",
+    "fcall_ro",
+    "function",
+    "script",
+];
+
+#[tokio::test]
+async fn a_set_answers_the_shared_vectors_on_the_server() {
+    let url = server_or_skip!();
+    let name = unique("sets");
+    let now = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&now);
+    let store = open_with(
+        &connection(&name, &url),
+        RedisOptions::new().with_clock(move || {
+            SystemTime::UNIX_EPOCH + Duration::from_millis(clock.load(Ordering::SeqCst))
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(store.available());
+    let mut admin = admin(&url).await;
+    for (n, v) in set_vectors().iter().enumerate() {
+        let key = format!("page-viewers:v{n}");
+        let ttl = Duration::from_millis(v.ttl_ms);
+        let set = MemberSet::new("page-viewers", key.clone(), ttl, v.max_members);
+        for (i, step) in v.steps.iter().enumerate() {
+            now.store(step.at_ms, Ordering::SeqCst);
+            let at = format!("{}: step {i}, {}", v.name, step.op);
+            match step.op.as_str() {
+                "add" | "remove" => {
+                    let member = step.member.as_deref().expect(&at);
+                    let result = if step.op == "add" {
+                        set.add(&store, member).await
+                    } else {
+                        set.remove(&store, member).await
+                    };
+                    if step.refused {
+                        assert!(
+                            matches!(result, Err(MemoryStoreError::Name(_))),
+                            "{at}: {result:?}"
+                        );
+                    } else {
+                        assert_eq!(result, Ok(()), "{at}");
+                    }
+                    // The server never holds more than maxMembers,
+                    // whatever a read asks for.
+                    let held: usize = redis::cmd("ZCARD")
+                        .arg(format!("{name}:{key}"))
+                        .query_async(&mut admin)
+                        .await
+                        .unwrap();
+                    assert!(held <= v.max_members, "{at}: the server holds {held}");
+                }
+                "delete" => assert_eq!(set.delete(&store).await, Ok(()), "{at}"),
+                "members" => {
+                    let max_members = step.max_members.unwrap_or(v.max_members);
+                    let reader = MemberSet::new("page-viewers", key.clone(), ttl, max_members);
+                    let want = step.want.as_ref().expect(&at);
+                    assert_eq!(reader.members(&store).await.as_ref(), Ok(want), "{at}");
+                }
+                other => panic!("{at}: an op this runtime does not run: {other}"),
+            }
+        }
+        set.delete(&store).await.unwrap();
+    }
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_set_is_one_sorted_set_that_expires_with_its_last_member() {
+    let url = server_or_skip!();
+    let name = unique("set");
+    let mut admin = admin(&url).await;
+    let before = command_calls(&mut admin, SCRIPTED).await;
+    let store = open(&connection(&name, &url)).await.unwrap();
+    let full = format!("{name}:page-viewers:p1");
+    let millis = |at: SystemTime| {
+        i64::try_from(
+            at.duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+
+    let viewers = MemberSet::new(
+        "page-viewers",
+        "page-viewers:p1",
+        Duration::from_secs(60),
+        3,
+    );
+    let started = millis(SystemTime::now());
+    viewers.add(&store, "ada").await.unwrap();
+    let kind: String = redis::cmd("TYPE")
+        .arg(&full)
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    assert_eq!(kind, "zset");
+    let score: i64 = redis::cmd("ZSCORE")
+        .arg(&full)
+        .arg("ada")
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    assert!(
+        score >= started + 60_000 && score <= millis(SystemTime::now()) + 60_000,
+        "the member's score is {score}, not its expiry in Unix milliseconds"
+    );
+    let ttl: i64 = redis::cmd("PTTL")
+        .arg(&full)
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    assert!(ttl > 55_000 && ttl <= 60_000, "the set's TTL is {ttl}ms");
+
+    // A member whose score has passed is no member, and the next add
+    // drops it.
+    let _: i64 = redis::cmd("ZADD")
+        .arg(&full)
+        .arg(started - 1)
+        .arg("gone")
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    assert_eq!(viewers.members(&store).await.unwrap(), ["ada"]);
+    viewers.add(&store, "bob").await.unwrap();
+    let gone: Option<i64> = redis::cmd("ZSCORE")
+        .arg(&full)
+        .arg("gone")
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    assert_eq!(gone, None, "an add left the expired member");
+    viewers.remove(&store, "bob").await.unwrap();
+    assert_eq!(viewers.members(&store).await.unwrap(), ["ada"]);
+
+    // A short TTL: the member goes by the clock, and the key with it. A
+    // second, so a slow machine still reads the member before it goes.
+    let brief = MemberSet::new(
+        "page-viewers",
+        "page-viewers:brief",
+        Duration::from_secs(1),
+        3,
+    );
+    brief.add(&store, "cy").await.unwrap();
+    assert_eq!(brief.members(&store).await.unwrap(), ["cy"]);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(brief.members(&store).await.unwrap().is_empty());
+    let left: i64 = redis::cmd("EXISTS")
+        .arg(format!("{name}:page-viewers:brief"))
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the server kept a set with no live member");
+
+    viewers.delete(&store).await.unwrap();
+    let left: i64 = redis::cmd("EXISTS")
+        .arg(&full)
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "delete left the set");
+    assert_eq!(
+        command_calls(&mut admin, SCRIPTED).await,
+        before,
+        "the server ran a script for the set"
+    );
+    assert!(
+        command_calls(&mut admin, &["zadd"]).await > 0,
+        "the server counted no ZADD: the command statistics were not read"
+    );
+    store.close().await;
+    assert_eq!(
+        viewers.members(&store).await,
         Err(MemoryStoreError::Unavailable)
     );
 }

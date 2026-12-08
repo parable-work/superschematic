@@ -30,6 +30,35 @@ import (
 // holds.
 const Store = "shop-cache"
 
+// PageViewers is the set page-viewers, {store}:page-viewers:{productId}, of at
+// most 64 members, each of which lives 45s from the add that wrote it.
+//
+// Who has a product's page open.
+var PageViewers pageViewersDef
+
+// pageViewersDef is PageViewers's type.
+type pageViewersDef struct{}
+
+// Name is the declaration's name.
+func (pageViewersDef) Name() string { return "page-viewers" }
+
+// TTL is how long a member lives from the add that wrote it.
+func (pageViewersDef) TTL() time.Duration { return 45 * time.Second }
+
+// MaxMembers is the most members the set holds: a new member of a full
+// set drops the one that expires soonest.
+func (pageViewersDef) MaxMembers() int { return 64 }
+
+// For is the set of productID. It refuses a part that is no
+// segment.
+func (pageViewersDef) For(productID scalars.IdentityUUID) (memorystore.MemberSet, error) {
+	name, err := memorystore.Name("page-viewers", memorystore.StringPart(productID))
+	if err != nil {
+		return memorystore.MemberSet{}, err
+	}
+	return memorystore.NewMemberSet("page-viewers", name, 45*time.Second, 64), nil
+}
+
 // ReceiptSent is the claim receipt-sent, {store}:receipt-sent:{orderId}, which
 // lives 600s from the write that creates it.
 //

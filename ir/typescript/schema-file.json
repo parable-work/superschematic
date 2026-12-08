@@ -6543,9 +6543,14 @@
           "enum": [
             "channel",
             "counter",
-            "claim"
+            "claim",
+            "set"
           ],
           "type": "string"
+        },
+        "maxMembers": {
+          "default": 0,
+          "type": "integer"
         },
         "maxTtlSeconds": {
           "default": 0,

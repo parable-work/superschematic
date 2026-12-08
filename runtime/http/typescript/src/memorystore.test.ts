@@ -6,22 +6,30 @@ import {
   InProcessMemoryStore,
   Key,
   MAX_MESSAGE_BYTES,
+  MAX_SET_MEMBERS,
+  MAX_TTL_MS,
   METRIC_CONNECTION_UP,
   METRIC_DECODE_FAILURE,
   METRIC_KEY,
   METRIC_PUBLISH,
   METRIC_RECEIVE,
+  MemberSet,
   MemoryRateLimitStore,
   MemoryStoreNameError,
   MemoryStoreRateLimitStore,
   MemoryStoreUnavailableError,
+  OP_ADD,
   OP_CLAIM,
   OP_COUNT,
   OP_DELETE,
   OP_INCREMENT,
+  OP_MEMBERS,
+  OP_REMOVE,
   OUTCOME_OK,
   OUTCOME_TOO_LARGE,
   OUTCOME_UNAVAILABLE,
+  compareUtf8,
+  createTestTenantContext,
   disabledMemoryStore,
   jsonCodec,
   memoryStoreName,
@@ -30,6 +38,7 @@ import {
   rateLimitWindow,
   signal,
   signalChannel,
+  tenantMemoryStore,
   type MemoryStore,
   type RateLimitStore,
 } from './index';
@@ -39,8 +48,9 @@ import { createRecordingMeterProvider } from './memorystore-metrics.testing.js';
 /*
 The memory store parity vectors (D75), which ir writes (`cd ir && go test
 -run TestWriteMemoryStoreParityVectors -update`) and the
-Go, TypeScript and Rust runtimes each run: names, and the shared rate
-limit's window and key names.
+Go, TypeScript and Rust runtimes each run: names, the shared rate
+limit's window and key names, and a set's adds, removes and reads over the
+in-process store (#1036).
 */
 
 const CORPUS = fileURLToPath(new URL('../../testdata/memorystore_parity.json', import.meta.url));
@@ -74,9 +84,26 @@ interface KeyVector {
   readonly want: string | null;
 }
 
+interface SetStep {
+  readonly atMs: number;
+  readonly op: 'add' | 'remove' | 'members' | 'delete';
+  readonly member?: string;
+  readonly maxMembers?: number;
+  readonly refused?: boolean;
+  readonly want?: readonly string[];
+}
+
+interface SetVector {
+  readonly name: string;
+  readonly ttlMs: number;
+  readonly maxMembers: number;
+  readonly steps: readonly SetStep[];
+}
+
 const corpus = JSON.parse(readFileSync(CORPUS, 'utf8')) as {
   readonly names: readonly NameVector[];
   readonly rateLimit: { readonly windows: readonly WindowVector[]; readonly keys: readonly KeyVector[] };
+  readonly sets: readonly SetVector[];
 };
 
 /** The name and the full name of v, or null where either is refused. */
@@ -102,6 +129,7 @@ describe('memory store parity vectors', () => {
     expect(corpus.names.length).toBeGreaterThan(0);
     expect(corpus.rateLimit.windows.length).toBeGreaterThan(0);
     expect(corpus.rateLimit.keys.length).toBeGreaterThan(0);
+    expect(corpus.sets.length).toBeGreaterThan(0);
   });
 
   for (const v of corpus.names) {
@@ -128,6 +156,38 @@ describe('memory store parity vectors', () => {
         got = null;
       }
       expect(got).toBe(v.want);
+    });
+  }
+
+  for (const v of corpus.sets) {
+    test(`sets: ${v.name}`, async () => {
+      let now = 0;
+      const store = new InProcessMemoryStore('shop-cache', { now: () => now });
+      const at = { declaration: 'page-viewers', name: 'page-viewers:p1' };
+      const set = new MemberSet(at, v.ttlMs, v.maxMembers);
+      for (const [i, step] of v.steps.entries()) {
+        now = step.atMs;
+        const where = `step ${i}, ${step.op}`;
+        switch (step.op) {
+          case 'add':
+          case 'remove': {
+            const call = step.op === 'add' ? set.add(store, step.member!) : set.remove(store, step.member!);
+            if (step.refused) await expect(call, where).rejects.toBeInstanceOf(MemoryStoreNameError);
+            else await call;
+            break;
+          }
+          case 'delete':
+            await set.delete(store);
+            break;
+          case 'members': {
+            const reader = step.maxMembers === undefined ? set : new MemberSet(at, v.ttlMs, step.maxMembers);
+            expect(await reader.members(store), where).toEqual([...step.want!]);
+            break;
+          }
+          default:
+            throw new Error(`${where}: an op this runtime does not run`);
+        }
+      }
     });
   }
 });
@@ -218,6 +278,133 @@ describe('InProcessMemoryStore', () => {
     await expect(store.subscribe(ref('stock-changed:p1'), () => undefined)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
   });
 
+  test('a set holds each member for its TTL from the add that wrote it, and an add renews it', async () => {
+    const c = clock();
+    const store = new InProcessMemoryStore('shop-cache', { now: c.now });
+    const viewers = new MemberSet(ref('page-viewers:p1'), 30_000, 8);
+    expect(await viewers.members(store)).toEqual([]);
+    await viewers.add(store, 'ada');
+    c.advance(20_000);
+    await viewers.add(store, 'bob');
+    expect(await viewers.members(store)).toEqual(['ada', 'bob']);
+    c.advance(9_999);
+    expect(await viewers.members(store)).toEqual(['ada', 'bob']);
+    c.advance(1);
+    expect(await viewers.members(store)).toEqual(['bob']);
+    await viewers.add(store, 'bob');
+    c.advance(29_999);
+    expect(await viewers.members(store)).toEqual(['bob']);
+    c.advance(1);
+    expect(await viewers.members(store)).toEqual([]);
+  });
+
+  test('a full set drops the member that expires soonest, and never holds more than maxMembers', async () => {
+    const c = clock();
+    const store = new InProcessMemoryStore('shop-cache', { now: c.now });
+    const viewers = new MemberSet(ref('page-viewers:p1'), 30_000, 3);
+    for (const member of ['a', 'b', 'c']) {
+      await viewers.add(store, member);
+      c.advance(1_000);
+    }
+    await viewers.add(store, 'a');
+    c.advance(1_000);
+    await viewers.add(store, 'd');
+    expect(await viewers.members(store)).toEqual(['a', 'c', 'd']);
+    for (let i = 0; i < 20; i++) {
+      c.advance(10);
+      await viewers.add(store, `m${i}`);
+      expect((await viewers.members(store)).length).toBeLessThanOrEqual(3);
+    }
+    expect(await viewers.members(store)).toEqual(['m17', 'm18', 'm19']);
+  });
+
+  test('members answer in the byte order of their UTF-8, not in the order of JavaScript strings', async () => {
+    const store = new InProcessMemoryStore('shop-cache', { now: clock().now });
+    const viewers = new MemberSet(ref('page-viewers:p1'), 30_000, 8);
+    const members = ['\u{1F600}', '\uFF5E', 'b', 'a', 'B', '\u00e9'];
+    for (const member of members) await viewers.add(store, member);
+    const want = ['B', 'a', 'b', '\u00e9', '\uFF5E', '\u{1F600}'];
+    expect(await viewers.members(store)).toEqual(want);
+    expect([...members].sort()).not.toEqual(want);
+    expect([...members].sort(compareUtf8)).toEqual(want);
+    const bytes = (s: string) => Buffer.from(s, 'utf8');
+    for (const a of [...members, '', 'ab', 'a\u{10000}', 'a\uE000', '\u{10FFFF}', '\uFFFF']) {
+      for (const b of [...members, '', 'ab', 'a\u{10000}', 'a\uE000', '\u{10FFFF}', '\uFFFF']) {
+        expect(Math.sign(compareUtf8(a, b)), `${JSON.stringify(a)} and ${JSON.stringify(b)}`).toBe(Math.sign(Buffer.compare(bytes(a), bytes(b))));
+      }
+    }
+  });
+
+  test('remove takes one member out, and delete the whole set', async () => {
+    const store = new InProcessMemoryStore('shop-cache', { now: clock().now });
+    const viewers = new MemberSet(ref('page-viewers:p1'), 30_000, 8);
+    const other = new MemberSet(ref('page-viewers:p2'), 30_000, 8);
+    await viewers.add(store, 'ada');
+    await viewers.add(store, 'bob');
+    await other.add(store, 'cy');
+    await viewers.remove(store, 'ada');
+    await viewers.remove(store, 'nobody');
+    expect(await viewers.members(store)).toEqual(['bob']);
+    await viewers.delete(store);
+    expect(await viewers.members(store)).toEqual([]);
+    expect(await other.members(store)).toEqual(['cy']);
+  });
+
+  test('a member that is no segment, a TTL and a maxMembers out of range are refused', async () => {
+    const store = new InProcessMemoryStore('shop-cache', { now: clock().now });
+    const viewers = new MemberSet(ref('page-viewers:p1'), 30_000, 8);
+    for (const member of ['', 'a:b', 'a*b', 'a@b', 'a\\b', 'a\nb', 'm'.repeat(129)]) {
+      await expect(viewers.add(store, member)).rejects.toBeInstanceOf(MemoryStoreNameError);
+      await expect(viewers.remove(store, member)).rejects.toBeInstanceOf(MemoryStoreNameError);
+      await expect(store.add(viewers.ref, member, 30_000, 8)).rejects.toBeInstanceOf(MemoryStoreNameError);
+      await expect(store.remove(viewers.ref, member)).rejects.toBeInstanceOf(MemoryStoreNameError);
+    }
+    // The refusal names the declaration and never the member.
+    const refusal = await viewers.add(store, 'ada:secret').catch(error => error as Error);
+    expect(refusal.message).toContain('page-viewers member');
+    expect(refusal.message).not.toContain('secret');
+    expect(await viewers.members(store)).toEqual([]);
+    for (const maxMembers of [0, -1, 1.5, MAX_SET_MEMBERS + 1, Number.NaN]) {
+      expect(() => new MemberSet(viewers.ref, 30_000, maxMembers)).toThrow(RangeError);
+      await expect(store.add(viewers.ref, 'ada', 30_000, maxMembers)).rejects.toBeInstanceOf(RangeError);
+      await expect(store.members(viewers.ref, maxMembers)).rejects.toBeInstanceOf(RangeError);
+    }
+    for (const ttlMs of [0, 1.5, MAX_TTL_MS + 1]) {
+      expect(() => new MemberSet(viewers.ref, ttlMs, 8)).toThrow(RangeError);
+      await expect(store.add(viewers.ref, 'ada', ttlMs, 8)).rejects.toBeInstanceOf(RangeError);
+    }
+    expect(new MemberSet(viewers.ref, MAX_TTL_MS, MAX_SET_MEMBERS).maxMembers).toBe(1024);
+  });
+
+  test('a set is refused at once while the store is down, kept through it, and kept apart by store and tenant', async () => {
+    const c = clock();
+    const store = new InProcessMemoryStore('shop-cache', { now: c.now });
+    const viewers = new MemberSet(ref('page-viewers:p1'), 30_000, 8);
+    await viewers.add(store, 'ada');
+    store.setAvailable(false);
+    for (const call of [() => viewers.add(store, 'bob'), () => viewers.remove(store, 'ada'), () => viewers.members(store), () => viewers.delete(store)]) {
+      await expect(call()).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+    }
+    store.setAvailable(true);
+    expect(await viewers.members(store)).toEqual(['ada']);
+
+    const preview = new InProcessMemoryStore(memoryStorePrefix('shop-cache', 'pr-12'), { now: c.now });
+    expect(await viewers.members(preview)).toEqual([]);
+    const acme = tenantMemoryStore(store, createTestTenantContext('acme'));
+    const globex = tenantMemoryStore(store, createTestTenantContext('globex'));
+    await viewers.add(acme, 'cy');
+    expect(await viewers.members(acme)).toEqual(['cy']);
+    expect(await viewers.members(globex)).toEqual([]);
+    expect(await viewers.members(store)).toEqual(['ada']);
+    await viewers.remove(acme, 'cy');
+    expect(await viewers.members(acme)).toEqual([]);
+    await acme.close();
+    await expect(viewers.members(acme)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+
+    await store.close();
+    await expect(viewers.members(store)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+  });
+
   test('keys carry the store prefix, so two stores in one process do not meet', async () => {
     const a = new InProcessMemoryStore(memoryStorePrefix('shop-cache'));
     const b = new InProcessMemoryStore(memoryStorePrefix('shop-cache', 'pr-12'));
@@ -237,6 +424,11 @@ describe('disabledMemoryStore', () => {
     await expect(store.count(ref('a'))).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
     await expect(store.claim(ref('a'), 1)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
     await expect(store.delete(ref('a'))).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+    await expect(store.add(ref('a'), 'ada', 1, 1)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+    await expect(store.remove(ref('a'), 'ada')).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+    await expect(store.members(ref('a'), 1)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+    // A member that is no segment is refused before the store is asked.
+    await expect(new MemberSet(ref('a'), 1, 1).add(store, 'a:b')).rejects.toBeInstanceOf(MemoryStoreNameError);
     await store.close();
   });
 });
@@ -475,6 +667,37 @@ describe('memory store metrics', () => {
       expect(disabledProvider.collectGauges()).toHaveLength(0);
     } finally {
       setDefaultMeterProvider(undefined);
+    }
+  });
+
+  test('set operations record add, remove and members by declaration alone, never a member', async () => {
+    const provider = createRecordingMeterProvider();
+    const store = new InProcessMemoryStore('shop-cache', { meterProvider: provider });
+    const viewers = new MemberSet(ref('page-viewers:p1'), 60_000, 8);
+    try {
+      await viewers.add(store, 'ada-7f3a');
+      await viewers.add(store, 'bob-91c2');
+      await viewers.remove(store, 'bob-91c2');
+      expect(await viewers.members(store)).toEqual(['ada-7f3a']);
+      await viewers.delete(store);
+      // A refused member records nothing.
+      await expect(viewers.add(store, 'cy:5d')).rejects.toBeInstanceOf(MemoryStoreNameError);
+      const attrs = { store: 'shop-cache', declaration: 'page-viewers', outcome: OUTCOME_OK };
+      expect(provider.counterSum(METRIC_KEY, { ...attrs, op: OP_ADD })).toBe(2);
+      expect(provider.counterSum(METRIC_KEY, { ...attrs, op: OP_REMOVE })).toBe(1);
+      expect(provider.counterSum(METRIC_KEY, { ...attrs, op: OP_MEMBERS })).toBe(1);
+      expect(provider.counterSum(METRIC_KEY, { ...attrs, op: OP_DELETE })).toBe(1);
+
+      store.setAvailable(false);
+      await expect(viewers.add(store, 'ada-7f3a')).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      await expect(viewers.remove(store, 'ada-7f3a')).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      await expect(viewers.members(store)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      for (const op of [OP_ADD, OP_REMOVE, OP_MEMBERS]) {
+        expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache', declaration: 'page-viewers', op, outcome: OUTCOME_UNAVAILABLE })).toBe(1);
+      }
+      for (const value of ['p1', 'ada-7f3a', 'bob-91c2', 'cy:5d']) provider.assertNoPart(value);
+    } finally {
+      await store.close();
     }
   });
 

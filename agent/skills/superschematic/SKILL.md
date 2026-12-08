@@ -107,7 +107,9 @@ DB `dependencies` entry or `@source`; another API through `calls`; a
 bucket through `buckets`; a memory store through `memoryStores`, and
 `rateLimitStore` to share its `@rateLimit` budgets across replicas. A
 memory store never holds a fact: every key expires, and the code keeps a
-path for when the store is unavailable.
+path for when the store is unavailable. A key is a counter, a claim, or a
+set whose members each expire (`@key({ use: "set", ttlSeconds, maxMembers
+})`), for presence such as who has a page open.
 
 ## The loop
 

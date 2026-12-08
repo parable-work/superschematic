@@ -17,7 +17,8 @@ import (
 // HTTP runtime's in-process store: a signal reaches its subscriber, a
 // payload whose message holds keys StockLevel does not declare, at the top
 // and in a nested StockBin, decodes without them, one that does not parse
-// is dropped and counted, a claim is taken once, forTTL refuses a TTL
+// is dropped and counted, a claim is taken once, a set holds its members
+// in order, forTTL refuses a TTL
 // above the maximum, a part that is no segment is refused, and each part's
 // wire string is the vectors' (a string scalar's wire form as it is, an
 // integer in base 10, an enum's value, a boolean's word).
@@ -25,7 +26,7 @@ const tsDefinitionsUse = `import { expect, test } from 'bun:test';
 import { InProcessMemoryStore, MemoryStoreNameError, signal } from '@superschematic/http-runtime';
 import { Region } from '@schemas/shop-cache-common-types/types';
 import type { StockLevel } from '@schemas/shop-cache-common-types/types';
-import { STORE, productViews, receiptSent, stockChanged, stockSamples } from './index';
+import { STORE, pageViewers, productViews, receiptSent, stockChanged, stockSamples } from './index';
 
 // The wire form of 3f2a9c1e-7b4d-4e8a-9c2f-1d5e6a7b8c9d, whose name the Go
 // and Rust definitions' tests build too.
@@ -41,6 +42,9 @@ test('the definitions name each channel and key by its typed parts', () => {
   expect(() => productViews.forTTL(1000, productId, 1.5, Region.South, false, 'x')).toThrow(MemoryStoreNameError);
   expect(() => productViews.forTTL(1000, productId, 1, Region.South, false, 'a:b')).toThrow(MemoryStoreNameError);
   expect(receiptSent.for('o-1').ttlMs).toBe(600_000);
+  const viewers = pageViewers.for(productId);
+  expect(viewers.ref).toEqual({ declaration: 'page-viewers', name: 'page-viewers:1vBzL4ARBgq9iQp4yVfPll' });
+  expect([pageViewers.ttlMs, pageViewers.maxMembers, viewers.ttlMs, viewers.maxMembers]).toEqual([45_000, 64, 45_000, 64]);
 });
 
 test('the definitions run against the in-process store', async () => {
@@ -66,6 +70,15 @@ test('the definitions run against the in-process store', async () => {
   const views = productViews.forTTL(60_000, productId, 1, Region.North, false, 'x');
   expect(await views.increment(store)).toBe(1);
   expect(await views.count(store)).toBe(1);
+
+  const viewers = pageViewers.for(productId);
+  for (const member of ['bob', 'ada', 'bob']) await viewers.add(store, member);
+  expect(await viewers.members(store)).toEqual(['ada', 'bob']);
+  await viewers.remove(store, 'bob');
+  await expect(viewers.add(store, 'a:b')).rejects.toBeInstanceOf(MemoryStoreNameError);
+  expect(await viewers.members(store)).toEqual(['ada']);
+  await viewers.delete(store);
+  expect(await viewers.members(store)).toEqual([]);
 });
 `
 

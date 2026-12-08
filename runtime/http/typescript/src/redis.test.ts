@@ -2,20 +2,26 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { createClient, ErrorReply } from '@redis/client';
 import { readFileSync } from 'node:fs';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import {
   Channel,
   Key,
   MAX_MESSAGE_BYTES,
+  MemberSet,
+  MemoryStoreNameError,
   METRIC_CONNECTION_UP,
   METRIC_DECODE_FAILURE,
   METRIC_KEY,
   METRIC_PUBLISH,
   METRIC_RECEIVE,
   MemoryStoreUnavailableError,
+  OP_ADD,
   OP_CLAIM,
   OP_COUNT,
   OP_DELETE,
   OP_INCREMENT,
+  OP_MEMBERS,
+  OP_REMOVE,
   OUTCOME_ERROR,
   OUTCOME_OK,
   OUTCOME_TOO_LARGE,
@@ -136,6 +142,10 @@ describe('openRedisMemoryStore', () => {
       const t = Date.now();
       await expect(store.count({ declaration: 'views', name: 'views:p1' })).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
       await expect(store.publish({ declaration: 'a', name: 'a' }, new Uint8Array())).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      const viewers = new MemberSet({ declaration: 'page-viewers', name: 'page-viewers:p1' }, 30_000, 8);
+      await expect(viewers.add(store, 'ada')).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      await expect(viewers.remove(store, 'ada')).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      await expect(viewers.members(store)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
       expect(Date.now() - t).toBeLessThan(50);
       expect(logger.lines.some(l => l.msg === 'memory store unavailable at open; reconnecting in the background')).toBe(true);
       expect(JSON.stringify(logger.lines)).not.toContain(url);
@@ -530,6 +540,115 @@ describe.skipIf(!PLAIN)('on a server (SUPERSCHEMATIC_TEST_MEMORY_STORE)', () => 
     await until(() => heardB === 4);
     expect(heardA).toBe(1);
     await expect(a.publish(ch.ref, new Uint8Array(64 * 1024 + 1))).rejects.toBeInstanceOf(RangeError);
+  });
+
+  // The sets of the shared vectors, which each runtime's in-process store
+  // runs, on the server: the sorted set answers every read alike (#1036).
+  const sets = (
+    JSON.parse(readFileSync(fileURLToPath(new URL('../../testdata/memorystore_parity.json', import.meta.url)), 'utf8')) as {
+      sets: {
+        name: string;
+        ttlMs: number;
+        maxMembers: number;
+        steps: { atMs: number; op: string; member?: string; maxMembers?: number; refused?: boolean; want?: string[] }[];
+      }[];
+    }
+  ).sets;
+  for (const v of sets) {
+    test(`a set on the server, by the shared vectors: ${v.name}`, async () => {
+      if (!admin.isOpen) await admin.connect();
+      let now = 0;
+      const store = await openRedisMemoryStore({ store: 'shop-cache', url, auth: 'none' }, { timings: FAST, now: () => now });
+      stores.push(store);
+      const at = { declaration: 'page-viewers', name: `page-viewers:${unique()}` };
+      const set = new MemberSet(at, v.ttlMs, v.maxMembers);
+      for (const [i, step] of v.steps.entries()) {
+        now = step.atMs;
+        const where = `step ${i}, ${step.op}`;
+        if (step.op === 'add' || step.op === 'remove') {
+          const call = step.op === 'add' ? set.add(store, step.member!) : set.remove(store, step.member!);
+          if (step.refused) await expect(call, where).rejects.toBeInstanceOf(MemoryStoreNameError);
+          else await call;
+          // The server never holds more than maxMembers, whatever a read asks for.
+          expect(await admin.zCard(`shop-cache:${at.name}`), where).toBeLessThanOrEqual(v.maxMembers);
+        } else if (step.op === 'delete') {
+          await set.delete(store);
+          expect(await admin.exists(`shop-cache:${at.name}`), where).toBe(0);
+        } else {
+          const reader = step.maxMembers === undefined ? set : new MemberSet(at, v.ttlMs, step.maxMembers);
+          expect(await reader.members(store), where).toEqual(step.want!);
+        }
+      }
+      await set.delete(store);
+    });
+  }
+
+  test('a set is one sorted set that expires with its last member, scored by expiry, with no script', async () => {
+    if (!admin.isOpen) await admin.connect();
+    // The calls the server has run of the commands names holds, their subcommands' (`cmdstat_script|load`) among them.
+    const calls = async (names: readonly string[]) => {
+      let total = 0;
+      for (const line of (await admin.info('commandstats')).split(/\r?\n/u)) {
+        const stat = /^cmdstat_([^|:]+)(?:\|[^:]*)?:calls=(\d+)/u.exec(line);
+        if (stat && names.includes(stat[1]!)) total += Number(stat[2]);
+      }
+      return total;
+    };
+    const scripted = () => calls(['eval', 'evalsha', 'eval_ro', 'evalsha_ro', 'fcall', 'fcall_ro', 'function', 'script']);
+    const before = await scripted();
+    const provider = createRecordingMeterProvider();
+    const store = await openRedisMemoryStore({ store: 'shop-cache', url, auth: 'none' }, { timings: FAST, meterProvider: provider });
+    stores.push(store);
+    const name = `page-viewers:${unique()}`;
+    const full = `shop-cache:${name}`;
+    const viewers = new MemberSet({ declaration: 'page-viewers', name }, 60_000, 3);
+    const started = Date.now();
+    await viewers.add(store, 'ada-7f3a');
+    expect(await admin.type(full)).toBe('zset');
+    const score = Number(await admin.zScore(full, 'ada-7f3a'));
+    expect(score).toBeGreaterThanOrEqual(started + 60_000);
+    expect(score).toBeLessThanOrEqual(Date.now() + 60_000);
+    const pttl = await admin.pTTL(full);
+    expect(pttl).toBeGreaterThan(55_000);
+    expect(pttl).toBeLessThanOrEqual(60_000);
+    // A member whose score has passed is no member, and the next add drops it.
+    await admin.zAdd(full, { score: started - 1, value: 'gone' });
+    expect(await viewers.members(store)).toEqual(['ada-7f3a']);
+    await viewers.add(store, 'bob');
+    expect(await admin.zScore(full, 'gone')).toBeNull();
+    await viewers.remove(store, 'bob');
+    expect(await viewers.members(store)).toEqual(['ada-7f3a']);
+    // Another replica's set, under the member's prefix, is another key.
+    const preview = await open('shop-cache', 'pr-12');
+    expect(await viewers.members(preview)).toEqual([]);
+    await viewers.add(preview, 'cy');
+    expect(await admin.zCard(`shop-cache@pr-12:${name}`)).toBe(1);
+    expect(await viewers.members(store)).toEqual(['ada-7f3a']);
+    await viewers.delete(preview);
+    await viewers.delete(store);
+    expect(await admin.exists(full)).toBe(0);
+    expect(await scripted()).toBe(before);
+    expect(await calls(['zadd'])).toBeGreaterThan(0);
+    const attrs = { store: 'shop-cache', declaration: 'page-viewers', outcome: OUTCOME_OK };
+    expect(provider.counterSum(METRIC_KEY, { ...attrs, op: OP_ADD })).toBe(2);
+    expect(provider.counterSum(METRIC_KEY, { ...attrs, op: OP_REMOVE })).toBe(1);
+    expect(provider.counterSum(METRIC_KEY, { ...attrs, op: OP_MEMBERS })).toBe(3);
+    for (const value of [name.split(':')[1]!, 'ada-7f3a', 'bob']) provider.assertNoPart(value);
+  });
+
+  test('a set member expires by the clock, and the key goes with the last of them', async () => {
+    if (!admin.isOpen) await admin.connect();
+    const [a, b] = [await open(), await open()];
+    const name = `page-viewers:${unique()}`;
+    // A second's TTL, so a slow machine still reads both before the first goes.
+    const viewers = new MemberSet({ declaration: 'page-viewers', name }, 1_000, 8);
+    await viewers.add(a, 'ada');
+    await Bun.sleep(300);
+    await viewers.add(b, 'bob');
+    expect(await viewers.members(a)).toEqual(['ada', 'bob']);
+    await until(async () => (await viewers.members(b)).join() === 'bob', 3_000);
+    await until(async () => (await viewers.members(a)).length === 0, 3_000);
+    await until(async () => (await admin.exists(`shop-cache:${name}`)) === 0, 3_000);
   });
 
   test('the store prefix keeps a member and another store apart', async () => {

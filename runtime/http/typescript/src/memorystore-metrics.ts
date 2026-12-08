@@ -71,6 +71,15 @@ export const OP_CLAIM = 'claim';
 /** Key operation: key delete. */
 export const OP_DELETE = 'delete';
 
+/** Key operation: a set's member added or renewed. */
+export const OP_ADD = 'add';
+
+/** Key operation: a set's member removed. */
+export const OP_REMOVE = 'remove';
+
+/** Key operation: a set's live members read. */
+export const OP_MEMBERS = 'members';
+
 /** Outcome attribute values for publish and key operations. */
 export type MemoryStoreOutcome =
   | typeof OUTCOME_OK
@@ -80,7 +89,14 @@ export type MemoryStoreOutcome =
   | typeof OUTCOME_CANCELED;
 
 /** Op attribute values for key operations. */
-export type MemoryStoreKeyOp = typeof OP_INCREMENT | typeof OP_COUNT | typeof OP_CLAIM | typeof OP_DELETE;
+export type MemoryStoreKeyOp =
+  | typeof OP_INCREMENT
+  | typeof OP_COUNT
+  | typeof OP_CLAIM
+  | typeof OP_DELETE
+  | typeof OP_ADD
+  | typeof OP_REMOVE
+  | typeof OP_MEMBERS;
 
 /** Attributes passed to a metric instrument. */
 export type MetricAttributes = Record<string, string | number | boolean | undefined>;

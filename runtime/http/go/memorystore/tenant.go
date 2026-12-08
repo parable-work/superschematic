@@ -104,6 +104,29 @@ func KeyForTenant(k Key, tc tenancy.Context) (Key, error) {
 	}, nil
 }
 
+// MemberSetForTenant returns a copy of m whose Ref.Name is prefixed with
+// the tenant ID for callers that target a shared non-Prefixable Store
+// directly.
+func MemberSetForTenant(m MemberSet, tc tenancy.Context) (MemberSet, error) {
+	if tc.IsZero() {
+		return MemberSet{}, fmt.Errorf("%w: tenant context is required", ErrInvalidTenant)
+	}
+	if err := CheckSegment(tc.TenantID()); err != nil {
+		return MemberSet{}, fmt.Errorf("%w: %w", ErrInvalidTenant, err)
+	}
+	if err := CheckRef(m.ref); err != nil {
+		return MemberSet{}, err
+	}
+	return MemberSet{
+		ref: Ref{
+			Declaration: m.ref.Declaration,
+			Name:        tc.TenantID() + ":" + m.ref.Name,
+		},
+		ttl:        m.ttl,
+		maxMembers: m.maxMembers,
+	}, nil
+}
+
 // ChannelForTenant returns a copy of c whose Ref.Name is prefixed with the
 // tenant ID for callers that target a shared non-Prefixable Store directly.
 func ChannelForTenant[T any](c Channel[T], tc tenancy.Context) (Channel[T], error) {
@@ -213,4 +236,28 @@ func (s *tenantStore) Delete(ctx context.Context, ref Ref) error {
 		return err
 	}
 	return s.base.Delete(ctx, scoped)
+}
+
+func (s *tenantStore) Add(ctx context.Context, ref Ref, member string, ttl time.Duration, maxMembers int) error {
+	scoped, err := s.scopeRef(ref)
+	if err != nil {
+		return err
+	}
+	return s.base.Add(ctx, scoped, member, ttl, maxMembers)
+}
+
+func (s *tenantStore) Remove(ctx context.Context, ref Ref, member string) error {
+	scoped, err := s.scopeRef(ref)
+	if err != nil {
+		return err
+	}
+	return s.base.Remove(ctx, scoped, member)
+}
+
+func (s *tenantStore) Members(ctx context.Context, ref Ref, maxMembers int) ([]string, error) {
+	scoped, err := s.scopeRef(ref)
+	if err != nil {
+		return nil, err
+	}
+	return s.base.Members(ctx, scoped, maxMembers)
 }

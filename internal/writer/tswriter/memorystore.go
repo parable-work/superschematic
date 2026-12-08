@@ -13,8 +13,8 @@ const memoryStorePackage = "@superschematic/memory-store"
 
 // emitMemoryStoreDeclaration renders a MemoryStore schema's channel or key
 // as the class the reader reads it from (D75): `@channel({ ... })` or
-// `@key({ use, ttlSeconds | maxTtlSeconds, ... })` on an abstract class
-// whose fields are the parts. A name the class's kebab case would give is
+// `@key({ use, ttlSeconds | maxTtlSeconds, maxMembers, ... })` on an
+// abstract class whose fields are the parts. A name the class's kebab case would give is
 // left out. A payload, and an enum a part names, is a type the document's
 // imports name. The core's reserved declarations are not written: every
 // load adds them.
@@ -33,6 +33,9 @@ func (e *emitter) emitMemoryStoreDeclaration(decl *ir.MemoryStoreDeclaration) {
 		}
 		if decl.MaxTTLSeconds != 0 {
 			parts = append(parts, fmt.Sprintf("maxTtlSeconds: %d", decl.MaxTTLSeconds))
+		}
+		if decl.MaxMembers != 0 {
+			parts = append(parts, fmt.Sprintf("maxMembers: %d", decl.MaxMembers))
 		}
 	} else if decl.Payload != nil {
 		e.importDocumentSymbol(decl.Payload.Name, fmt.Sprintf("declaration %s: payload", decl.Name))

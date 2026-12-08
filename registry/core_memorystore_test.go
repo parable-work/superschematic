@@ -63,6 +63,17 @@ func TestMemoryStoreDeclarationChecks(t *testing.T) {
 	if err := CheckMemoryStoreDeclaration(ok()); err != nil {
 		t.Fatalf("a sound declaration: %v", err)
 	}
+	set := func() *ir.MemoryStoreDeclaration {
+		return &ir.MemoryStoreDeclaration{Name: "page-viewers", Symbol: "PageViewers", Kind: ir.MemoryStoreSet, TTLSeconds: 45, MaxMembers: 64,
+			Parts: []ir.MemoryStorePart{{Name: "pageId", Type: ir.TypeRef{Name: "string"}}}}
+	}
+	for _, members := range []int{1, 64, ir.MemoryStoreSetMaxMembers} {
+		decl := set()
+		decl.MaxMembers = members
+		if err := CheckMemoryStoreDeclaration(decl); err != nil {
+			t.Fatalf("a sound set of %d members: %v", members, err)
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*ir.MemoryStoreDeclaration)
@@ -83,6 +94,19 @@ func TestMemoryStoreDeclarationChecks(t *testing.T) {
 		{"part twice", func(d *ir.MemoryStoreDeclaration) { d.Parts = append(d.Parts, d.Parts[0]) }, "part productId is given twice"},
 		{"list part", func(d *ir.MemoryStoreDeclaration) { d.Parts[0].Type.IsArray = true }, "is a list or a map"},
 		{"unknown format", func(d *ir.MemoryStoreDeclaration) { d.Parts[0].Format = "float" }, `format "float"`},
+		{"counter with maxMembers", func(d *ir.MemoryStoreDeclaration) { d.MaxMembers = 8 }, "a counter sets maxMembers; only a set holds members"},
+		{"claim with maxMembers", func(d *ir.MemoryStoreDeclaration) { d.Kind, d.MaxMembers = ir.MemoryStoreClaim, 8 }, "a claim sets maxMembers"},
+		{"channel with maxMembers", func(d *ir.MemoryStoreDeclaration) {
+			d.Kind, d.MaxTTLSeconds, d.MaxMembers = ir.MemoryStoreChannel, 0, 8
+		}, "a channel sets maxMembers"},
+		{"set without maxMembers", func(d *ir.MemoryStoreDeclaration) { *d = *set(); d.MaxMembers = 0 }, "a set sets no maxMembers"},
+		{"set with a negative maxMembers", func(d *ir.MemoryStoreDeclaration) { *d = *set(); d.MaxMembers = -1 }, "maxMembers is -1; it is from 1 to 1024"},
+		{"set past the most members", func(d *ir.MemoryStoreDeclaration) { *d = *set(); d.MaxMembers = ir.MemoryStoreSetMaxMembers + 1 }, "maxMembers is 1025; it is from 1 to 1024"},
+		{"set with a maximum TTL", func(d *ir.MemoryStoreDeclaration) { *d = *set(); d.TTLSeconds, d.MaxTTLSeconds = 0, 45 }, "a set sets maxTtlSeconds"},
+		{"set with both TTLs", func(d *ir.MemoryStoreDeclaration) { *d = *set(); d.MaxTTLSeconds = 45 }, "a set sets maxTtlSeconds"},
+		{"set without a TTL", func(d *ir.MemoryStoreDeclaration) { *d = *set(); d.TTLSeconds = 0 }, "a set sets no ttlSeconds"},
+		{"set whose TTL is past 7 days", func(d *ir.MemoryStoreDeclaration) { *d = *set(); d.TTLSeconds = 604801 }, "from 1 to 604800"},
+		{"set with a payload", func(d *ir.MemoryStoreDeclaration) { *d = *set(); d.Payload = &ir.TypeRef{Name: "StockLevel"} }, "a set has a payload"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decl := ok()

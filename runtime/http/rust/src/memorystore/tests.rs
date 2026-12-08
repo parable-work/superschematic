@@ -173,6 +173,239 @@ async fn a_closed_or_disabled_store_is_unavailable() {
         .subscribe(&disabled, |_| {})
         .await
         .is_err());
+    let viewers = MemberSet::new("page-viewers", "page-viewers:p1", Duration::from_secs(1), 8);
+    for off in [&store as &dyn MemoryStore, &disabled] {
+        assert_eq!(
+            viewers.add(off, "ada").await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            viewers.remove(off, "ada").await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            viewers.members(off).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            viewers.delete(off).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+    }
+}
+
+fn names(members: &[&str]) -> Result<Vec<String>, MemoryStoreError> {
+    Ok(members.iter().map(ToString::to_string).collect())
+}
+
+#[tokio::test]
+async fn a_set_member_lives_its_ttl_from_the_add_that_wrote_it() {
+    let clock = TestClock::at(1_000_000);
+    let store = clock.store("shop-cache");
+    let viewers = MemberSet::new(
+        "page-viewers",
+        "page-viewers:p1",
+        Duration::from_secs(30),
+        8,
+    );
+    assert_eq!(viewers.ttl(), Duration::from_secs(30));
+    assert_eq!(viewers.max_members(), 8);
+    assert_eq!(viewers.declaration(), "page-viewers");
+    assert_eq!(viewers.name(), "page-viewers:p1");
+    assert_eq!(viewers.members(&store).await, names(&[]));
+    viewers.add(&store, "ada").await.unwrap();
+    clock.advance(Duration::from_secs(10));
+    viewers.add(&store, "bob").await.unwrap();
+    clock.advance(Duration::from_secs(10));
+    // ada, renewed at 20 s, now expires at 50 s; bob at 40 s.
+    viewers.add(&store, "ada").await.unwrap();
+    clock.advance(Duration::from_millis(19_999));
+    assert_eq!(viewers.members(&store).await, names(&["ada", "bob"]));
+    clock.advance(Duration::from_millis(1));
+    assert_eq!(viewers.members(&store).await, names(&["ada"]));
+    clock.advance(Duration::from_secs(10));
+    assert_eq!(viewers.members(&store).await, names(&[]));
+    assert!(
+        store.state().sets.is_empty(),
+        "the store holds a set with no live member"
+    );
+}
+
+#[tokio::test]
+async fn a_full_set_drops_the_member_that_expires_soonest() {
+    let clock = TestClock::at(0);
+    let store = clock.store("shop-cache");
+    let viewers = MemberSet::new(
+        "page-viewers",
+        "page-viewers:p1",
+        Duration::from_secs(30),
+        3,
+    );
+    for member in ["a", "b", "c", "a", "d"] {
+        viewers.add(&store, member).await.unwrap();
+        clock.advance(Duration::from_secs(1));
+    }
+    assert_eq!(viewers.members(&store).await, names(&["a", "c", "d"]));
+    for i in 0..20 {
+        viewers.add(&store, &format!("m{i:02}")).await.unwrap();
+        clock.advance(Duration::from_millis(10));
+        let held = store.state().sets["shop-cache:page-viewers:p1"].len();
+        assert!(held <= 3, "the set holds {held} members");
+    }
+    assert_eq!(viewers.members(&store).await, names(&["m17", "m18", "m19"]));
+    // A tie goes to the higher member: the lowest in byte order is dropped.
+    let tied = MemberSet::new(
+        "page-viewers",
+        "page-viewers:tied",
+        Duration::from_secs(30),
+        2,
+    );
+    for member in ["b", "\u{1F600}", "\u{FF5E}", "a"] {
+        tied.add(&store, member).await.unwrap();
+    }
+    assert_eq!(
+        tied.members(&store).await,
+        names(&["\u{FF5E}", "\u{1F600}"])
+    );
+}
+
+#[tokio::test]
+async fn a_set_loses_one_member_to_remove_and_all_to_delete() {
+    let clock = TestClock::at(0);
+    let store = clock.store("shop-cache");
+    let viewers = MemberSet::new(
+        "page-viewers",
+        "page-viewers:p1",
+        Duration::from_secs(30),
+        8,
+    );
+    let other = MemberSet::new(
+        "page-viewers",
+        "page-viewers:p2",
+        Duration::from_secs(30),
+        8,
+    );
+    for member in ["ada", "bob"] {
+        viewers.add(&store, member).await.unwrap();
+    }
+    other.add(&store, "zed").await.unwrap();
+    viewers.remove(&store, "ada").await.unwrap();
+    assert_eq!(viewers.remove(&store, "nobody").await, Ok(()));
+    assert_eq!(viewers.members(&store).await, names(&["bob"]));
+    // Another prefix on the same state, as a member of a parameterized
+    // environment or a tenant has, is another set.
+    let preview = store
+        .with_name_prefix("shop-cache@pr-12".to_string())
+        .unwrap();
+    assert_eq!(viewers.members(&*preview).await, names(&[]));
+    viewers.add(&*preview, "cy").await.unwrap();
+    viewers.delete(&store).await.unwrap();
+    assert_eq!(viewers.members(&store).await, names(&[]));
+    assert_eq!(other.members(&store).await, names(&["zed"]));
+    assert_eq!(viewers.members(&*preview).await, names(&["cy"]));
+}
+
+#[tokio::test]
+async fn a_set_refuses_a_member_a_ttl_and_a_bound_out_of_range() {
+    let store = InProcessMemoryStore::new("shop-cache");
+    let viewers = MemberSet::new(
+        "page-viewers",
+        "page-viewers:p1",
+        Duration::from_secs(30),
+        8,
+    );
+    let long = "m".repeat(129);
+    for member in [
+        "", "a:b", "a*b", "a?b", "a[b", "a]b", "a@b", "a\\b", "a\nb", "a\x7fb", &long,
+    ] {
+        for result in [
+            viewers.add(&store, member).await,
+            viewers.remove(&store, member).await,
+            store
+                .add(viewers.reference(), member, Duration::from_secs(1), 8)
+                .await,
+            store.remove(viewers.reference(), member).await,
+        ] {
+            assert!(
+                matches!(result, Err(MemoryStoreError::Name(_))),
+                "{member:?}: {result:?}"
+            );
+        }
+    }
+    // The refusal names the declaration and never the member.
+    let err = viewers.add(&store, "ada:secret").await.unwrap_err();
+    assert!(
+        matches!(&err, MemoryStoreError::Name(m) if m.contains("set page-viewers member") && !m.contains("secret")),
+        "{err}"
+    );
+    assert_eq!(viewers.members(&store).await, names(&[]));
+    assert_eq!(viewers.add(&store, &"m".repeat(128)).await, Ok(()));
+    for max_members in [0, MAX_SET_MEMBERS + 1] {
+        assert!(matches!(
+            store
+                .add(
+                    viewers.reference(),
+                    "ada",
+                    Duration::from_secs(1),
+                    max_members
+                )
+                .await,
+            Err(MemoryStoreError::Members(_))
+        ));
+        assert!(matches!(
+            store.members(viewers.reference(), max_members).await,
+            Err(MemoryStoreError::Members(_))
+        ));
+    }
+    assert_eq!(
+        store
+            .add(
+                viewers.reference(),
+                "ada",
+                Duration::from_secs(1),
+                MAX_SET_MEMBERS
+            )
+            .await,
+        Ok(())
+    );
+    for ttl in [Duration::ZERO, MAX_TTL + Duration::from_millis(1)] {
+        assert!(matches!(
+            store.add(viewers.reference(), "ada", ttl, 8).await,
+            Err(MemoryStoreError::Ttl(_))
+        ));
+    }
+    // A member that is no segment is refused before a store that is off is asked.
+    assert!(matches!(
+        viewers.add(&DisabledMemoryStore::new("s"), "a:b").await,
+        Err(MemoryStoreError::Name(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_set_is_refused_while_the_store_is_down_and_kept_through_it() {
+    let store = InProcessMemoryStore::new("shop-cache");
+    let viewers = MemberSet::new(
+        "page-viewers",
+        "page-viewers:p1",
+        Duration::from_secs(30),
+        8,
+    );
+    viewers.add(&store, "ada").await.unwrap();
+    store.set_available(false);
+    assert_eq!(
+        viewers.add(&store, "bob").await,
+        Err(MemoryStoreError::Unavailable)
+    );
+    assert_eq!(
+        viewers.remove(&store, "ada").await,
+        Err(MemoryStoreError::Unavailable)
+    );
+    assert_eq!(
+        viewers.members(&store).await,
+        Err(MemoryStoreError::Unavailable)
+    );
+    store.set_available(true);
+    assert_eq!(viewers.members(&store).await, names(&["ada"]));
 }
 
 #[test]
@@ -474,6 +707,58 @@ mod metrics_tests {
             2
         );
         harness.assert_no_part("p1");
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn metrics_sets_record_each_op_by_declaration_alone() {
+        let harness = MetricHarness::new();
+        let store = InProcessMemoryStore::new("shop-cache").with_meter_provider(&harness.provider);
+        let viewers = MemberSet::new(
+            "page-viewers",
+            "page-viewers:product-7f3a",
+            Duration::from_secs(60),
+            8,
+        );
+        viewers.add(&store, "ada-91c2").await.unwrap();
+        viewers.add(&store, "bob-5d0e").await.unwrap();
+        viewers.remove(&store, "bob-5d0e").await.unwrap();
+        assert_eq!(viewers.members(&store).await.unwrap(), ["ada-91c2"]);
+        // A refused member records nothing.
+        assert!(viewers.add(&store, "cy:5d").await.is_err());
+        for (op, want) in [(OP_ADD, 2), (OP_REMOVE, 1), (OP_MEMBERS, 1)] {
+            assert_eq!(
+                harness.counter_sum(
+                    METRIC_KEY,
+                    "shop-cache",
+                    "page-viewers",
+                    Some(op),
+                    Some(OUTCOME_OK)
+                ),
+                want,
+                "{op}"
+            );
+        }
+        store.set_available(false);
+        assert!(viewers.add(&store, "ada-91c2").await.is_err());
+        assert!(viewers.remove(&store, "ada-91c2").await.is_err());
+        assert!(viewers.members(&store).await.is_err());
+        for op in [OP_ADD, OP_REMOVE, OP_MEMBERS] {
+            assert_eq!(
+                harness.counter_sum(
+                    METRIC_KEY,
+                    "shop-cache",
+                    "page-viewers",
+                    Some(op),
+                    Some(OUTCOME_UNAVAILABLE)
+                ),
+                1,
+                "{op}"
+            );
+        }
+        for value in ["product-7f3a", "ada-91c2", "bob-5d0e", "cy:5d"] {
+            harness.assert_no_part(value);
+        }
         store.close().await;
     }
 

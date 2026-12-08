@@ -1240,7 +1240,7 @@ func TestBucketsReachTheEmulator(t *testing.T) {
 // is not there, a pool held busy, and, with Docker, a Valkey container of
 // the test's own, which SUPERSCHEMATIC_TEST_MEMORY_STORE names unless the
 // environment names one, also behind a proxy that goes away or goes
-// silent (D75).
+// silent (D75), and a set by the runtimes' shared vectors (#1036).
 func TestMemoryStoresOnRedis(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
@@ -1286,7 +1286,8 @@ func TestMemoryStoresOnRedis(t *testing.T) {
 	}
 	test := exec.Command("go", "test", "-v", "-count=1", "-run", "^TestMemoryStore", ".")
 	test.Dir = dir
-	test.Env = append(os.Environ(), "SUPERSCHEMATIC_TEST_MEMORY_STORE="+server, "PWD="+dir)
+	vectors := filepath.Join(testpaths.RepoRoot(t), "runtime", "http", "testdata", "memorystore_parity.json")
+	test.Env = append(os.Environ(), "SUPERSCHEMATIC_TEST_MEMORY_STORE="+server, "SUPERSCHEMATIC_TEST_MEMORY_STORE_VECTORS="+vectors, "PWD="+dir)
 	out, err := test.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go test in %s: %v\n%s", dir, err, out)
@@ -1297,7 +1298,7 @@ func TestMemoryStoresOnRedis(t *testing.T) {
 		}
 	}
 	if server != "" {
-		for _, name := range []string{"TestMemoryStoreOnRedis", "TestMemoryStoreReconnects", "TestMemoryStoreRecoversASilentSubscriber", "TestMemoryStoreSubscribeDuringAnOutage"} {
+		for _, name := range []string{"TestMemoryStoreOnRedis", "TestMemoryStoreSetsOnRedis", "TestMemoryStoreReconnects", "TestMemoryStoreRecoversASilentSubscriber", "TestMemoryStoreSubscribeDuringAnOutage"} {
 			if !strings.Contains(string(out), "--- PASS: "+name) {
 				t.Errorf("%s did not pass against %s:\n%s", name, server, out)
 			}

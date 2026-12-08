@@ -700,7 +700,8 @@ export interface MCPToolAnnotations {
 export interface MemoryStoreDeclaration {
   doc?: string;
   file?: string;
-  kind: 'channel' | 'counter' | 'claim';
+  kind: 'channel' | 'counter' | 'claim' | 'set';
+  maxMembers?: number;
   maxTtlSeconds?: number;
   name: string;
   parts?: MemoryStorePart[];

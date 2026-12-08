@@ -2,14 +2,52 @@
 
 //! The channels and keys of the `shop-cache` memory store (D75): a value per
 //! declaration of its schema, whose `for_` takes the declaration's parts in
-//! order and returns the HTTP runtime's `Channel` or `Key`, so a caller never
-//! formats a name.
+//! order and returns the HTTP runtime's `Channel`, `Key` or `MemberSet`, so a
+//! caller never formats a name.
 
 #![allow(clippy::module_name_repetitions)]
 
 use std::time::Duration;
 
-use superschematic_http_runtime::memorystore::{self, Channel, Key, MemoryStoreError, Signal};
+use superschematic_http_runtime::memorystore::{
+    self, Channel, Key, MemberSet, MemoryStoreError, Signal,
+};
+
+/// Who has a product's page open.
+///
+/// A set, `{store}:page-viewers:{productId}`, of at most 64 members, each of
+/// which lives 45 seconds after the add that wrote it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageViewers;
+
+/// The `page-viewers` declaration.
+pub const PAGE_VIEWERS: PageViewers = PageViewers;
+
+impl PageViewers {
+    /// The declaration's name, the segment after the store's.
+    pub const NAME: &'static str = "page-viewers";
+    /// How long a member lives after the add that wrote it.
+    pub const TTL: Duration = Duration::from_secs(45);
+    /// The most members the set holds: a new member of a full set drops the
+    /// one that expires soonest.
+    pub const MAX_MEMBERS: usize = 64;
+
+    /// The set of `product_id`.
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryStoreError::Name`] for a part that is no segment.
+    pub fn for_(&self, product_id: &superscalar::Uuid) -> Result<MemberSet, MemoryStoreError> {
+        let product_id = memorystore::part(product_id)?;
+        let name = memorystore::name(Self::NAME, &[&product_id])?;
+        Ok(MemberSet::new(
+            Self::NAME,
+            name,
+            Self::TTL,
+            Self::MAX_MEMBERS,
+        ))
+    }
+}
 
 /// One receipt email per order.
 ///

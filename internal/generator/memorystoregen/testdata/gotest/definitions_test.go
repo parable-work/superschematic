@@ -30,7 +30,7 @@ func uuid(t *testing.T) scalars.IdentityUUID {
 }
 
 // TestDefinitions: each definition builds its declaration's name from its
-// typed parts, and its channel or key works on the in-process store.
+// typed parts, and its channel, key or set works on the in-process store.
 func TestDefinitions(t *testing.T) {
 	ctx := context.Background()
 	store := memorystore.NewInProcess(shopcache.Store)
@@ -117,9 +117,49 @@ func TestDefinitions(t *testing.T) {
 		t.Errorf("MaxTTL = %s", shopcache.ProductViews.MaxTTL())
 	}
 
+	viewers, err := shopcache.PageViewers.For(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if viewers.Name() != "page-viewers:"+wire || viewers.Declaration() != shopcache.PageViewers.Name() {
+		t.Errorf("PageViewers = %q of %q", viewers.Name(), viewers.Declaration())
+	}
+	if viewers.TTL() != 45*time.Second || shopcache.PageViewers.TTL() != 45*time.Second || viewers.MaxMembers() != 64 || shopcache.PageViewers.MaxMembers() != 64 {
+		t.Errorf("PageViewers lives %s and holds %d", viewers.TTL(), viewers.MaxMembers())
+	}
+	for _, member := range []string{"bob", "ada", "bob"} {
+		if err := viewers.Add(ctx, store, member); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := viewers.Members(ctx, store); err != nil || strings.Join(got, ",") != "ada,bob" {
+		t.Errorf("Members = %q, %v", got, err)
+	}
+	if err := viewers.Remove(ctx, store, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if err := viewers.Add(ctx, store, "a:b"); err == nil || !strings.Contains(err.Error(), "':'") {
+		t.Errorf("a member with a colon: %v", err)
+	}
+	if got, err := viewers.Members(ctx, store); err != nil || strings.Join(got, ",") != "ada" {
+		t.Errorf("Members after a remove = %q, %v", got, err)
+	}
+	if err := viewers.Delete(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := viewers.Members(ctx, store); err != nil || len(got) != 0 {
+		t.Errorf("Members after Delete = %q, %v", got, err)
+	}
+
 	disabled := memorystore.Disabled(shopcache.Store)
 	if _, err := views.Increment(ctx, disabled); !errors.Is(err, memorystore.ErrUnavailable) {
 		t.Errorf("Increment on a disabled store = %v", err)
+	}
+	if err := viewers.Add(ctx, disabled, "ada"); !errors.Is(err, memorystore.ErrUnavailable) {
+		t.Errorf("Add on a disabled store = %v", err)
+	}
+	if _, err := viewers.Members(ctx, disabled); !errors.Is(err, memorystore.ErrUnavailable) {
+		t.Errorf("Members on a disabled store = %v", err)
 	}
 }
 

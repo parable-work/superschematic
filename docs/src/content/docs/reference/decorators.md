@@ -227,7 +227,7 @@ is the core's.
 | Name | On | What it does | Covered in |
 | --- | --- | --- | --- |
 | `@channel({ payload?, name? })` | abstract class | a channel: a wake-up or a sample every replica can lose. `payload` is the object type of each message, from a dependency of the store's schema and never `@strictJSON`; without it the channel is a signal, whose name is the whole message. A channel takes no TTL | [Memory stores](/superschematic/guides/memory-stores/#declare-a-store) |
-| `@key({ use, ttlSeconds \| maxTtlSeconds, name? })` | abstract class | a key, which always expires: `use` is `"counter"`, which counts, or `"claim"`, which lets one caller do a piece of work once. It sets exactly one of `ttlSeconds`, its TTL from the write that creates it, and `maxTtlSeconds`, the longest TTL a call gives it; both are 1 to 604800 seconds | [Memory stores](/superschematic/guides/memory-stores/#declare-a-store) |
+| `@key({ use, ttlSeconds \| maxTtlSeconds, maxMembers?, name? })` | abstract class | a key, which always expires: `use` is `"counter"`, which counts, `"claim"`, which lets one caller do a piece of work once, or `"set"`, which holds members that each expire, for presence. A counter or a claim sets exactly one of `ttlSeconds`, its TTL from the write that creates it, and `maxTtlSeconds`, the longest TTL a call gives it; both are 1 to 604800 seconds. A set sets `ttlSeconds`, each member's TTL from the add that wrote it, and `maxMembers`, the most members it holds, 1 to 1024 | [Memory stores](/superschematic/guides/memory-stores/#declare-a-store) |
 
 ## Tasks: `@superschematic/tasks`
 

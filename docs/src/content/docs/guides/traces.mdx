@@ -133,7 +133,7 @@ the same resource as the spans:
 | `superschematic.queue.claims` | counter | messages a worker claimed, by queue (`messaging.destination.name`) and `outcome`, `ok` or `error` |
 | `superschematic.queue.outcomes` | counter | messages a worker finished, by queue and `outcome`: `completed`, `retried`, `dead`, `released` or `error` |
 | `superschematic.queue.process.duration` | histogram, seconds | how long a handler took, by queue and outcome |
-| `memorystore.connection.up`, `memorystore.publish`, `memorystore.receive`, `memorystore.decode_failure`, `memorystore.key` | gauge and counters | a [memory store's](/superschematic/guides/memory-stores/) connection and calls, by store and declaration, never a key or a part |
+| `memorystore.connection.up`, `memorystore.publish`, `memorystore.receive`, `memorystore.decode_failure`, `memorystore.key` | gauge and counters | a [memory store's](/superschematic/guides/memory-stores/) connection and calls, by store and declaration, never a key, a part or a set's member |
 
 Each JSON log line a server, job or worker writes inside a span carries
 the span's `trace_id` and `span_id`, in lowercase hex, so a log search

@@ -24,6 +24,10 @@
 // /** One receipt email per order. */
 // @key({ use: "claim", ttlSeconds: 600 })
 // export abstract class ReceiptSent { orderId!: Identity.UUID }
+//
+// /** Who has a product's page open. */
+// @key({ use: "set", ttlSeconds: 45, maxMembers: 200 })
+// export abstract class PageViewers { productId!: Identity.UUID }
 // ```
 //
 // A declaration's name is its class's name in kebab case (`StockChanged`
@@ -49,35 +53,61 @@ export type ChannelOptions = {
   readonly maxTtlSeconds?: never;
 };
 
-/** What a key is for: a counter counts, and a claim lets one caller do a piece of work once. */
-export type KeyUse = "counter" | "claim";
+/**
+ * What a key is for: a counter counts, a claim lets one caller do a piece
+ * of work once, and a set holds members that each expire, for presence
+ * such as who has a page open.
+ */
+export type KeyUse = "counter" | "claim" | "set";
 
 /** The members every key's options share. */
 type KeyCommon = {
-  /** counter or claim. */
-  readonly use: KeyUse;
   /** The declaration's name, one segment: a lowercase letter, then lowercase letters, digits, `.`, `_` and `-`. Unset is the class's name in kebab case. */
   readonly name?: string;
-  /** A key holds a count or a claim, never a value. */
+  /** A key holds a count, a claim or a set's members, never a value. */
   readonly payload?: never;
 };
 
+/** The members a counter's and a claim's options share. */
+type CountOrClaim = KeyCommon & {
+  /** counter or claim. */
+  readonly use: "counter" | "claim";
+  /** Only a set holds members. */
+  readonly maxMembers?: never;
+};
+
 /**
- * The options of `@key`. Every key expires: it sets exactly one of
- * `ttlSeconds`, its TTL from the write that creates it, and
+ * The options of `@key`. Every key expires. A counter or a claim sets
+ * exactly one of `ttlSeconds`, its TTL from the write that creates it, and
  * `maxTtlSeconds`, the longest TTL a call may give it, for a key whose life
  * depends on the call. Both are whole seconds from 1 to 604800 (7 days).
+ *
+ * A set sets `ttlSeconds`, each member's TTL from the add that wrote it,
+ * which adding the member again renews, and `maxMembers`, the most members
+ * it holds, from 1 to 1024. A member is one segment, as a part is. Adding a
+ * new member to a full set drops the member that expires soonest. A set
+ * holds no fact: it is for presence, and a member the store loses is added
+ * again by its next heartbeat.
  */
 export type KeyOptions =
-  | (KeyCommon & {
+  | (CountOrClaim & {
       /** The key's TTL from the write that creates it, in seconds: 1 to 604800. */
       readonly ttlSeconds: number;
       readonly maxTtlSeconds?: never;
     })
-  | (KeyCommon & {
+  | (CountOrClaim & {
       /** The longest TTL a call may give the key, in seconds: 1 to 604800. Its definition's ForTTL takes the TTL. */
       readonly maxTtlSeconds: number;
       readonly ttlSeconds?: never;
+    })
+  | (KeyCommon & {
+      readonly use: "set";
+      /** Each member's TTL from the add that wrote it, in seconds: 1 to 604800. */
+      readonly ttlSeconds: number;
+      /** The most members the set holds: 1 to 1024. */
+      readonly maxMembers: number;
+      /** A member lives the set's ttlSeconds; no call gives it another. */
+      readonly maxTtlSeconds?: never;
     });
 
 const noop: ClassDecorator = () => {};
@@ -87,7 +117,7 @@ export function channel(_options?: ChannelOptions): ClassDecorator {
   return noop;
 }
 
-/** Declares a key of the store, a counter or a claim: its class's fields are the parts of its name. */
+/** Declares a key of the store, a counter, a claim or a set: its class's fields are the parts of its name. */
 export function key(_options: KeyOptions): ClassDecorator {
   return noop;
 }

@@ -55,6 +55,7 @@ func TestMemoryStoreRoundTrip(t *testing.T) {
 		"@channel({ payload: StockLevel })\nexport abstract class StockSamples {",
 		`@key({ use: "claim", ttlSeconds: 600 })`,
 		`@key({ use: "counter", maxTtlSeconds: 86400, name: "views" })`,
+		"@key({ use: \"set\", ttlSeconds: 45, maxMembers: 64 })\nexport abstract class PageViewers {\n  productId: Identity.UUID;\n}",
 		"  region: Region;\n",
 	} {
 		if !strings.Contains(string(source), want) {

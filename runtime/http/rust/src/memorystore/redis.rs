@@ -32,13 +32,22 @@
 //! <ttl> NX` in one `MULTI`; a count `GET`; a claim `SET <name> <token> PX
 //! <ttl> NX GET`, whose random token lets a retried claim that the first
 //! attempt made read back its own token and still win; a delete `DEL`.
+//!
+//! A set is a sorted set under the key's name, each member scored by its
+//! expiry in Unix milliseconds on this process's clock, since the server
+//! has no expiry per member and the store runs no script on it. An add is
+//! one `MULTI`: `ZREMRANGEBYSCORE` of the expired, `ZADD`,
+//! `ZREMRANGEBYRANK` down to `maxMembers`, which drops the lowest scores
+//! and of equal scores the lowest members, and `PEXPIRE` of the whole key.
+//! A read is `ZRANGE ... BYSCORE REV` from `+inf` down to past now, at
+//! most `maxMembers`, sorted here by byte order; a remove is `ZREM`.
 
 use std::collections::HashMap;
 use std::future::{poll_fn, Future};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use futures_core::Stream;
@@ -56,8 +65,9 @@ use super::metrics::Metrics;
 #[cfg(feature = "otel")]
 use super::DecodeFailureRecorder;
 use super::{
-    check_message, prefix, ttl_millis, DisabledMemoryStore, Handler, MemoryStore, MemoryStoreError,
-    Ref, Subscription, OP_CLAIM, OP_COUNT, OP_DELETE, OP_INCREMENT, OUTCOME_ERROR, OUTCOME_OK,
+    check_max_members, check_member, check_message, prefix, ttl_millis, unix_millis, Clock,
+    DisabledMemoryStore, Handler, MemoryStore, MemoryStoreError, Ref, Subscription, OP_ADD,
+    OP_CLAIM, OP_COUNT, OP_DELETE, OP_INCREMENT, OP_MEMBERS, OP_REMOVE, OUTCOME_ERROR, OUTCOME_OK,
     OUTCOME_TOO_LARGE, OUTCOME_UNAVAILABLE,
 };
 use crate::gcs::{GcsClient, GcsOptions};
@@ -101,6 +111,7 @@ impl Default for Timings {
 pub struct RedisOptions {
     metadata_host: Option<String>,
     timings: Timings,
+    clock: Option<Clock>,
     #[cfg(feature = "otel")]
     meter_provider: Option<Arc<dyn opentelemetry::metrics::MeterProvider + Send + Sync>>,
 }
@@ -133,6 +144,14 @@ impl RedisOptions {
     #[must_use]
     pub fn with_timings(mut self, timings: Timings) -> Self {
         self.timings = timings;
+        self
+    }
+
+    /// The clock a set member's expiry is written and read by, in place of
+    /// the system's.
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
+        self.clock = Some(Arc::new(clock));
         self
     }
 
@@ -195,6 +214,7 @@ pub async fn open_with(
     let (commands, receiver) = mpsc::unbounded_channel();
     #[cfg(feature = "otel")]
     let meter_provider = options.meter_provider;
+    let clock: Clock = options.clock.unwrap_or_else(|| Arc::new(SystemTime::now));
     let inner = Arc::new_cyclic(|weak: &Weak<Inner>| {
         let up_weak = weak.clone();
         let up = move || up_weak.upgrade().is_some_and(|inner| inner.is_available());
@@ -211,6 +231,7 @@ pub async fn open_with(
             auth,
             url: connection.url.clone(),
             timings: options.timings,
+            clock,
             conn: Mutex::new(None),
             available: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -364,6 +385,8 @@ struct Inner {
     auth: Auth,
     url: String,
     timings: Timings,
+    /// The clock of a set member's expiry.
+    clock: Clock,
     /// The connection commands share, `None` while the server is down.
     conn: Mutex<Option<MultiplexedConnection>>,
     available: AtomicBool,
@@ -971,6 +994,122 @@ impl MemoryStore for RedisMemoryStore {
             .await
             .map(|_| ());
         self.inner.record_key(&key.declaration, OP_DELETE, &result);
+        result
+    }
+
+    async fn add(
+        &self,
+        set: &Ref,
+        member: &str,
+        ttl: Duration,
+        max_members: usize,
+    ) -> Result<(), MemoryStoreError> {
+        check_member(&set.declaration, member)?;
+        let ms = i64::try_from(ttl_millis(ttl)?).unwrap_or(i64::MAX);
+        check_max_members(max_members)?;
+        let name = self.full_name(set);
+        // One clock reading for the whole add, its retry included: a retry
+        // writes the same score again.
+        let now = unix_millis((self.inner.clock)());
+        let past = -i64::try_from(max_members)
+            .unwrap_or(i64::MAX)
+            .saturating_add(1);
+        let result = self
+            .inner
+            .run(|mut conn| {
+                let (name, member) = (name.clone(), member.to_string());
+                async move {
+                    // The members whose expiry has passed, then the member
+                    // with its expiry as its score, then every member past
+                    // maxMembers from the lowest score up, of equal scores
+                    // the lowest member first.
+                    redis::pipe()
+                        .atomic()
+                        .cmd("ZREMRANGEBYSCORE")
+                        .arg(&name)
+                        .arg("-inf")
+                        .arg(now)
+                        .ignore()
+                        .cmd("ZADD")
+                        .arg(&name)
+                        .arg(now.saturating_add(ms))
+                        .arg(&member)
+                        .ignore()
+                        .cmd("ZREMRANGEBYRANK")
+                        .arg(&name)
+                        .arg(0)
+                        .arg(past)
+                        .ignore()
+                        .cmd("PEXPIRE")
+                        .arg(&name)
+                        .arg(ms)
+                        .ignore()
+                        .query_async::<()>(&mut conn)
+                        .await
+                }
+            })
+            .await;
+        self.inner.record_key(&set.declaration, OP_ADD, &result);
+        result
+    }
+
+    async fn remove(&self, set: &Ref, member: &str) -> Result<(), MemoryStoreError> {
+        check_member(&set.declaration, member)?;
+        let name = self.full_name(set);
+        let result = self
+            .inner
+            .run(|mut conn| {
+                let (name, member) = (name.clone(), member.to_string());
+                async move {
+                    redis::cmd("ZREM")
+                        .arg(name)
+                        .arg(member)
+                        .query_async::<i64>(&mut conn)
+                        .await
+                }
+            })
+            .await
+            .map(|_| ());
+        self.inner.record_key(&set.declaration, OP_REMOVE, &result);
+        result
+    }
+
+    async fn members(
+        &self,
+        set: &Ref,
+        max_members: usize,
+    ) -> Result<Vec<String>, MemoryStoreError> {
+        check_max_members(max_members)?;
+        let name = self.full_name(set);
+        let after = format!("({}", unix_millis((self.inner.clock)()));
+        let result = self
+            .inner
+            .run(|mut conn| {
+                let (name, after) = (name.clone(), after.clone());
+                async move {
+                    redis::cmd("ZRANGE")
+                        .arg(name)
+                        .arg("+inf")
+                        .arg(after)
+                        .arg("BYSCORE")
+                        .arg("REV")
+                        .arg("LIMIT")
+                        .arg(0)
+                        .arg(max_members)
+                        .query_async::<Vec<Vec<u8>>>(&mut conn)
+                        .await
+                }
+            })
+            .await
+            .map(|members| {
+                let mut members: Vec<String> = members
+                    .iter()
+                    .map(|member| String::from_utf8_lossy(member).into_owned())
+                    .collect();
+                members.sort();
+                members
+            });
+        self.inner.record_key(&set.declaration, OP_MEMBERS, &result);
         result
     }
 

@@ -5,7 +5,9 @@ package main
 // TestMemoryStoresOnRedis (D75). The tests against a real server read
 // SUPERSCHEMATIC_TEST_MEMORY_STORE, a redis:// URL of a loopback host and
 // a database other than 0, so they never touch a running stack dev's keys,
-// and skip when it is unset. The others run against servers of their own:
+// and skip when it is unset. The sets' test also reads the shared vectors
+// at SUPERSCHEMATIC_TEST_MEMORY_STORE_VECTORS. The others run against
+// servers of their own:
 // a fake one that refuses CLIENT, over TLS with auth iam and a fake
 // metadata server, and a proxy that goes away or goes silent.
 
@@ -29,6 +31,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,6 +189,191 @@ func TestMemoryStoreOnRedis(t *testing.T) {
 		t.Errorf("Increment after Close = %v in %s", err, time.Since(start))
 	}
 	checkNoSecret(t, logs, raw)
+}
+
+// TestMemoryStoreSetsOnRedis: on a real server a set answers every read of
+// the shared vectors, which each runtime's in-process store runs, by a
+// clock the test sets, and never holds more than maxMembers; it is one
+// sorted set, each member scored by its expiry, that expires with its
+// last member, a member whose score has passed is no member, and the
+// server runs no script for it (#1036).
+func TestMemoryStoreSetsOnRedis(t *testing.T) {
+	raw := testServerURL(t)
+	path := os.Getenv("SUPERSCHEMATIC_TEST_MEMORY_STORE_VECTORS")
+	if path == "" {
+		t.Skip("SUPERSCHEMATIC_TEST_MEMORY_STORE_VECTORS is unset")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Sets []struct {
+			Name       string `json:"name"`
+			TTLMs      int64  `json:"ttlMs"`
+			MaxMembers int    `json:"maxMembers"`
+			Steps      []struct {
+				AtMs       int64     `json:"atMs"`
+				Op         string    `json:"op"`
+				Member     *string   `json:"member"`
+				MaxMembers int       `json:"maxMembers"`
+				Refused    bool      `json:"refused"`
+				Want       *[]string `json:"want"`
+			} `json:"steps"`
+		} `json:"sets"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil || len(file.Sets) == 0 {
+		t.Fatalf("the vectors at %s hold no sets: %v", path, err)
+	}
+	ctx := context.Background()
+	store := "shop-cache-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	logger, logs := observed()
+	s, err := openRedisStore(ctx, logger, stackconfig.MemoryStore{Store: store, URL: raw, Auth: stackconfig.AuthNone}, fast, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	opts, _ := redis.ParseURL(raw)
+	admin := redis.NewClient(opts)
+	defer admin.Close()
+	// calls is how often the server has run the commands names holds,
+	// their subcommands' (cmdstat_script|load) among them.
+	calls := func(names ...string) int64 {
+		stats, err := admin.Info(ctx, "commandstats").Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var total int64
+		for _, line := range strings.Split(stats, "\n") {
+			stat, rest, ok := strings.Cut(strings.TrimSpace(line), ":calls=")
+			if !ok {
+				continue
+			}
+			command, _, _ := strings.Cut(strings.TrimPrefix(stat, "cmdstat_"), "|")
+			count, _, _ := strings.Cut(rest, ",")
+			if n, err := strconv.ParseInt(count, 10, 64); err == nil && slices.Contains(names, command) {
+				total += n
+			}
+		}
+		return total
+	}
+	scripted := func() int64 {
+		return calls("eval", "evalsha", "eval_ro", "evalsha_ro", "fcall", "fcall_ro", "function", "script")
+	}
+	before := scripted()
+
+	var clock atomic.Int64
+	s.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	for n, v := range file.Sets {
+		t.Run(v.Name, func(t *testing.T) {
+			name, err := memorystore.Name("page-viewers", "v"+strconv.Itoa(n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			full := store + ":" + name
+			ttl := time.Duration(v.TTLMs) * time.Millisecond
+			set := memorystore.NewMemberSet("page-viewers", name, ttl, v.MaxMembers)
+			for i, step := range v.Steps {
+				clock.Store(step.AtMs)
+				where := fmt.Sprintf("step %d, %s", i, step.Op)
+				switch step.Op {
+				case "add", "remove":
+					call := set.Add
+					if step.Op == "remove" {
+						call = set.Remove
+					}
+					err := call(ctx, s, *step.Member)
+					if step.Refused != (err != nil) || errors.Is(err, memorystore.ErrUnavailable) {
+						t.Fatalf("%s: err = %v, refused in the vectors %v", where, err, step.Refused)
+					}
+					if held := admin.ZCard(ctx, full).Val(); held > int64(v.MaxMembers) {
+						t.Fatalf("%s: the server holds %d members, over the set's %d", where, held, v.MaxMembers)
+					}
+				case "delete":
+					if err := set.Delete(ctx, s); err != nil {
+						t.Fatalf("%s: %v", where, err)
+					}
+				case "members":
+					reader := set
+					if step.MaxMembers != 0 {
+						reader = memorystore.NewMemberSet("page-viewers", name, ttl, step.MaxMembers)
+					}
+					got, err := reader.Members(ctx, s)
+					if err != nil || step.Want == nil || got == nil || !slices.Equal(got, *step.Want) {
+						t.Fatalf("%s: members = %q, %v, want %q", where, got, err, step.Want)
+					}
+				default:
+					t.Fatalf("%s: an op this runtime does not run", where)
+				}
+			}
+			_ = set.Delete(ctx, s)
+		})
+	}
+
+	// On the process's own clock.
+	s.now = time.Now
+	viewers := memorystore.NewMemberSet("page-viewers", ref(t, "page-viewers", "product-7f3a").Name, time.Minute, 3)
+	full := store + ":page-viewers:product-7f3a"
+	started := time.Now()
+	if err := viewers.Add(ctx, s, "ada-91c2"); err != nil {
+		t.Fatal(err)
+	}
+	if kind := admin.Type(ctx, full).Val(); kind != "zset" {
+		t.Errorf("the set's key is a %s, want a sorted set", kind)
+	}
+	if score := int64(admin.ZScore(ctx, full, "ada-91c2").Val()); score < started.Add(time.Minute).UnixMilli() || score > time.Now().Add(time.Minute).UnixMilli() {
+		t.Errorf("the member's score = %d, want its expiry in Unix milliseconds", score)
+	}
+	if ttl := admin.PTTL(ctx, full).Val(); ttl <= 55*time.Second || ttl > time.Minute {
+		t.Errorf("PTTL of the set = %s, want about its members' TTL", ttl)
+	}
+	// A member whose score has passed is no member, and the next add drops it.
+	admin.ZAdd(ctx, full, redis.Z{Score: float64(started.UnixMilli() - 1), Member: "gone"})
+	if got, err := viewers.Members(ctx, s); err != nil || !slices.Equal(got, []string{"ada-91c2"}) {
+		t.Errorf("members beside an expired one = %q, %v", got, err)
+	}
+	if err := viewers.Add(ctx, s, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.ZScore(ctx, full, "gone").Err(); !errors.Is(err, redis.Nil) {
+		t.Errorf("an add left the expired member: %v", err)
+	}
+	if err := viewers.Remove(ctx, s, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	// A short TTL: the member goes by the clock, and the key with it.
+	brief := memorystore.NewMemberSet("page-viewers", ref(t, "page-viewers", "brief").Name, 200*time.Millisecond, 3)
+	if err := brief.Add(ctx, s, "cy"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		got, err := brief.Members(ctx, s)
+		return err == nil && len(got) == 0
+	})
+	waitFor(t, func() bool { return admin.Exists(ctx, store+":page-viewers:brief").Val() == 0 })
+	if err := viewers.Delete(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if n := admin.Exists(ctx, full).Val(); n != 0 {
+		t.Errorf("Delete left the set")
+	}
+	if after := scripted(); after != before {
+		t.Errorf("the set ran %d script commands", after-before)
+	}
+	if calls("zadd") == 0 {
+		t.Error("the server counted no ZADD: the command statistics were not read")
+	}
+	for _, secret := range []string{raw, "product-7f3a", "ada-91c2"} {
+		checkNoSecret(t, logs, secret)
+	}
+	_ = s.Close()
+	start := time.Now()
+	if err := viewers.Add(ctx, s, "ada-91c2"); !errors.Is(err, memorystore.ErrUnavailable) || time.Since(start) > 50*time.Millisecond {
+		t.Errorf("Add after Close = %v in %s", err, time.Since(start))
+	}
+	if _, err := viewers.Members(ctx, s); !errors.Is(err, memorystore.ErrUnavailable) {
+		t.Errorf("Members after Close = %v", err)
+	}
 }
 
 // TestMemoryStoreReconnects: a store whose server goes away goes
@@ -435,6 +623,21 @@ func TestMemoryStoreDownAtOpen(t *testing.T) {
 	start = time.Now()
 	if err := s.Publish(context.Background(), ref(t, "stock-changed", "p1"), []byte("{}")); !errors.Is(err, memorystore.ErrUnavailable) || time.Since(start) > 50*time.Millisecond {
 		t.Errorf("Publish = %v in %s", err, time.Since(start))
+	}
+	viewers := ref(t, "page-viewers", "p1")
+	start = time.Now()
+	_, readErr := s.Members(context.Background(), viewers, 8)
+	for call, err := range map[string]error{
+		"Add":     s.Add(context.Background(), viewers, "ada", time.Minute, 8),
+		"Remove":  s.Remove(context.Background(), viewers, "ada"),
+		"Members": readErr,
+	} {
+		if !errors.Is(err, memorystore.ErrUnavailable) {
+			t.Errorf("%s = %v, want ErrUnavailable", call, err)
+		}
+	}
+	if time.Since(start) > 50*time.Millisecond {
+		t.Errorf("a set's calls took %s on a store that is down", time.Since(start))
 	}
 	// Subscribe holds the subscription for when the server comes, at once.
 	start = time.Now()

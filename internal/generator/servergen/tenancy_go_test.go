@@ -110,6 +110,9 @@ func TestGoServerTenancyIdentityAndRedisPrefixable(t *testing.T) {
 		`type prefixedRedisStore struct`,
 		`_ memorystore.Prefixable = (*prefixedRedisStore)(nil)`,
 		`func (p *prefixedRedisStore) Close() error { return nil }`,
+		`func (p *prefixedRedisStore) Add(ctx context.Context, ref memorystore.Ref, member string, ttl time.Duration, maxMembers int) error { return p.base.setAdd(ctx, p.prefix, ref, member, ttl, maxMembers) }`,
+		`func (p *prefixedRedisStore) Remove(ctx context.Context, ref memorystore.Ref, member string) error { return p.base.setRemove(ctx, p.prefix, ref, member) }`,
+		`func (p *prefixedRedisStore) Members(ctx context.Context, ref memorystore.Ref, maxMembers int) ([]string, error) { return p.base.setMembers(ctx, p.prefix, ref, maxMembers) }`,
 	} {
 		if !strings.Contains(collapsedMem, want) {
 			t.Errorf("memorystores.go missing %q:\n%s", want, memSrc)

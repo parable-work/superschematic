@@ -34,8 +34,17 @@ package main
 // 15s without a message and is replaced, subscribed again to every
 // channel, when no reply comes within the next 15s, so a connection that
 // went silent without closing is found. A message over 64 KiB is refused
-// before it is sent. No log line holds a URL, a token or a part: go-redis's
-// own lines go through the runtime's redacting logger.
+// before it is sent. No log line holds a URL, a token, a part or a set's
+// member: go-redis's own lines go through the runtime's redacting logger.
+//
+// A set is a sorted set under the key's name, each member scored by its
+// expiry in Unix milliseconds on this process's clock, since the server
+// has no expiry per member and the store runs no script on it. An add is
+// one MULTI: ZREMRANGEBYSCORE of the expired, ZADD, ZREMRANGEBYRANK down
+// to maxMembers, which drops the lowest scores and of equal scores the
+// lowest members, and PEXPIRE of the whole key. A read is ZRANGE BYSCORE
+// REV from +inf down to past now, at most maxMembers, sorted here by byte
+// order; a remove is ZREM.
 
 import (
 	"context"
@@ -95,6 +104,9 @@ type redisStore struct {
 	fanout  *memorystore.Fanout
 	release func()
 
+	// now is the clock a set member's expiry is written and read by.
+	now func() time.Time
+
 	// kick wakes the subscriber goroutine when the fanout's channels
 	// change; it alone touches the subscriber connection. waiters are the
 	// Subscribe calls that wait for the server to confirm a channel.
@@ -135,6 +147,7 @@ func openRedisStore(ctx context.Context, logger *zap.Logger, conn stackconfig.Me
 		logger:  logger.With(zap.String("prefix", prefix), zap.String("host", host)),
 		tm:      tm,
 		fanout:  memorystore.NewFanout(logger),
+		now:     time.Now,
 		kick:    make(chan struct{}, 1),
 		waiters: map[string][]chan struct{}{},
 	}
@@ -354,6 +367,77 @@ func (s *redisStore) Delete(ctx context.Context, ref memorystore.Ref) error {
 		return err
 	}
 	return s.result(ctx, ref, memorystore.OpDelete, s.client.Del(ctx, memorystore.FullName(s.prefix, ref)).Err())
+}
+
+func (s *redisStore) Add(ctx context.Context, ref memorystore.Ref, member string, ttl time.Duration, maxMembers int) error {
+	return s.setAdd(ctx, s.prefix, ref, member, ttl, maxMembers)
+}
+
+func (s *redisStore) Remove(ctx context.Context, ref memorystore.Ref, member string) error {
+	return s.setRemove(ctx, s.prefix, ref, member)
+}
+
+func (s *redisStore) Members(ctx context.Context, ref memorystore.Ref, maxMembers int) ([]string, error) {
+	return s.setMembers(ctx, s.prefix, ref, maxMembers)
+}
+
+// setAdd adds member to the set ref names under prefix, or renews it, in
+// one transaction: no client sees the set over maxMembers, or without an
+// expiry. A retry writes the same score again.
+func (s *redisStore) setAdd(ctx context.Context, prefix string, ref memorystore.Ref, member string, ttl time.Duration, maxMembers int) error {
+	if err := s.ready(ctx, ref, memorystore.OpAdd, ttl); err != nil {
+		return err
+	}
+	if err := memorystore.CheckMember(ref, member); err != nil {
+		return err
+	}
+	if err := memorystore.CheckMaxMembers(maxMembers); err != nil {
+		return err
+	}
+	full := memorystore.FullName(prefix, ref)
+	now := s.now().UnixMilli()
+	_, err := s.client.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		// The members whose expiry has passed, then the member with its
+		// expiry as its score, then every member past maxMembers from the
+		// lowest score up, of equal scores the lowest member first.
+		pipe.ZRemRangeByScore(ctx, full, "-inf", strconv.FormatInt(now, 10))
+		_ = pipe.Process(ctx, redis.NewIntCmd(ctx, "zadd", full, now+ttl.Milliseconds(), member))
+		pipe.ZRemRangeByRank(ctx, full, 0, int64(-(maxMembers + 1)))
+		return pipe.Process(ctx, redis.NewIntCmd(ctx, "pexpire", full, ttl.Milliseconds()))
+	})
+	return s.result(ctx, ref, memorystore.OpAdd, err)
+}
+
+func (s *redisStore) setRemove(ctx context.Context, prefix string, ref memorystore.Ref, member string) error {
+	if err := s.ready(ctx, ref, memorystore.OpRemove, 0); err != nil {
+		return err
+	}
+	if err := memorystore.CheckMember(ref, member); err != nil {
+		return err
+	}
+	return s.result(ctx, ref, memorystore.OpRemove, s.client.ZRem(ctx, memorystore.FullName(prefix, ref), member).Err())
+}
+
+// setMembers reads the members whose score is past now, from the highest
+// score down, at most maxMembers, and answers them in byte order.
+func (s *redisStore) setMembers(ctx context.Context, prefix string, ref memorystore.Ref, maxMembers int) ([]string, error) {
+	if err := s.ready(ctx, ref, memorystore.OpMembers, 0); err != nil {
+		return nil, err
+	}
+	if err := memorystore.CheckMaxMembers(maxMembers); err != nil {
+		return nil, err
+	}
+	cmd := redis.NewStringSliceCmd(ctx, "zrange", memorystore.FullName(prefix, ref), "+inf", "("+strconv.FormatInt(s.now().UnixMilli(), 10), "byscore", "rev", "limit", 0, maxMembers)
+	_ = s.client.Process(ctx, cmd)
+	members, err := cmd.Result()
+	if err := s.result(ctx, ref, memorystore.OpMembers, err); err != nil {
+		return nil, err
+	}
+	if members == nil {
+		members = []string{}
+	}
+	slices.Sort(members)
+	return members, nil
 }
 
 func (s *redisStore) Subscribe(ctx context.Context, ref memorystore.Ref, h func(context.Context, []byte)) (memorystore.Subscription, error) {
@@ -644,7 +728,7 @@ func (s *redisStore) ready(ctx context.Context, ref memorystore.Ref, op string, 
 	if err := memorystore.CheckRef(ref); err != nil {
 		return err
 	}
-	if op == memorystore.OpIncrement || op == memorystore.OpClaim {
+	if op == memorystore.OpIncrement || op == memorystore.OpClaim || op == memorystore.OpAdd {
 		if err := memorystore.CheckTTL(ttl); err != nil {
 			return err
 		}

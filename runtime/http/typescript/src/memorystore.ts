@@ -8,7 +8,7 @@ from typed parts, so a caller never formats one.
 This module is the provider-neutral half: the MemoryStore interface the
 Deps field holds, its errors, the names, a disabled store and an
 in-process store for tests and for a process alone, and the typed layer
-the generated definitions drive (Channel, Signal, Key). It imports nothing
+the generated definitions drive (Channel, Signal, Key, MemberSet). It imports nothing
 from node:, so a Workers bundle holds it; the Redis implementation is the
 ./redis entry, which only a server whose APIs list a store depends on.
 
@@ -17,7 +17,8 @@ Three rules hold for every implementation:
     MemoryStoreUnavailableError, and the caller takes the path it had
     before the store existed.
   - Every key expires: Increment sets a TTL on the write that creates the
-    key, and Claim is a set-if-absent with its TTL.
+    key, Claim is a set-if-absent with its TTL, and each member of a set
+    expires its TTL after the add that wrote it.
   - A message is at most MAX_MESSAGE_BYTES encoded, refused before it is
     sent.
 
@@ -28,10 +29,13 @@ holds.
 
 import {
   createMemoryStoreMetrics,
+  OP_ADD,
   OP_CLAIM,
   OP_COUNT,
   OP_DELETE,
   OP_INCREMENT,
+  OP_MEMBERS,
+  OP_REMOVE,
   OUTCOME_OK,
   OUTCOME_TOO_LARGE,
   OUTCOME_UNAVAILABLE,
@@ -49,6 +53,9 @@ export const MAX_SEGMENT_BYTES = 128;
 
 /** The longest TTL a key may have: seven days, in milliseconds. */
 export const MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The most members a set may declare. */
+export const MAX_SET_MEMBERS = 1024;
 
 /**
  * A channel or a key of a store: the name of its declaration, which a
@@ -102,8 +109,28 @@ export interface MemoryStore {
   /** Sets the claim ref for ttlMs unless it is set: true when this call took it. */
   claim(ref: Ref, ttlMs: number): Promise<boolean>;
 
-  /** Deletes the key ref: a claim given back, or a counter reset. */
+  /** Deletes the key ref: a claim given back, a counter reset, or a set with every member dropped. */
   delete(ref: Ref): Promise<void>;
+
+  /**
+   * Adds member to the set ref for ttlMs, or renews it when the set holds
+   * it. The add first drops every member whose expiry has passed, and a
+   * set it leaves with more than maxMembers drops the member that expires
+   * soonest, of those the lowest in byte order. A member's expiry is read
+   * by the caller's clock. Throws MemoryStoreNameError for a member that is
+   * no segment.
+   */
+  add(ref: Ref, member: string, ttlMs: number, maxMembers: number): Promise<void>;
+
+  /** Takes member out of the set ref. Removing an absent member is no error. */
+  remove(ref: Ref, member: string): Promise<void>;
+
+  /**
+   * The live members of the set ref, those whose expiry is after now, in
+   * the byte order of their UTF-8: at most maxMembers, the ones that expire
+   * last when the set holds more.
+   */
+  members(ref: Ref, maxMembers: number): Promise<string[]>;
 
   /** Closes the store; every call after it throws MemoryStoreUnavailableError. Safe to call more than once. */
   close(): Promise<void>;
@@ -230,6 +257,18 @@ export function tenantMemoryStore(store: MemoryStore, tenant: TenantContext): Me
       ensureOpen();
       return store.delete(scope(ref));
     },
+    add: async (ref, member, ttlMs, maxMembers) => {
+      ensureOpen();
+      return store.add(scope(ref), member, ttlMs, maxMembers);
+    },
+    remove: async (ref, member) => {
+      ensureOpen();
+      return store.remove(scope(ref), member);
+    },
+    members: async (ref, maxMembers) => {
+      ensureOpen();
+      return store.members(scope(ref), maxMembers);
+    },
     close: async () => {
       closed = true;
     },
@@ -267,6 +306,42 @@ export function checkTtl(ttlMs: number, maxMs = MAX_TTL_MS): void {
   }
 }
 
+/** Throws RangeError for a set's maxMembers that is no whole number from 1 to MAX_SET_MEMBERS. */
+export function checkMaxMembers(maxMembers: number): void {
+  if (!Number.isInteger(maxMembers) || maxMembers < 1 || maxMembers > MAX_SET_MEMBERS) {
+    throw new RangeError(`a set of ${maxMembers} members is refused; a set holds a whole number of members from 1 to ${MAX_SET_MEMBERS}`);
+  }
+}
+
+/**
+ * Throws MemoryStoreNameError for a set's member that is no segment. The
+ * message names the declaration, never the member.
+ */
+export function checkMember(declaration: string, member: string): void {
+  const problem = segmentProblem(member);
+  if (problem) throw new MemoryStoreNameError(`${declaration} member: ${problem}`);
+}
+
+/**
+ * Orders two strings by the bytes of their UTF-8, which is their order by
+ * code point: the order a set's members are answered in, in every runtime.
+ * JavaScript's own order, by UTF-16 unit, puts a character past U+FFFF
+ * before U+E000 to U+FFFF.
+ */
+export function compareUtf8(a: string, b: string): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    let x = a.charCodeAt(i);
+    let y = b.charCodeAt(i);
+    if (x === y) continue;
+    // A surrogate stands for a code point past every other unit.
+    if (x >= 0xd800 && x <= 0xdfff) x += 0x10000;
+    if (y >= 0xd800 && y <= 0xdfff) y += 0x10000;
+    return x < y ? -1 : 1;
+  }
+  return a.length - b.length;
+}
+
 /** Throws RangeError for a message past MAX_MESSAGE_BYTES. */
 export function checkMessage(data: Uint8Array): void {
   if (data.byteLength > MAX_MESSAGE_BYTES) {
@@ -286,6 +361,9 @@ export function disabledMemoryStore(name: string): MemoryStore {
     count: refuse,
     claim: refuse,
     delete: refuse,
+    add: refuse,
+    remove: refuse,
+    members: refuse,
     close: () => Promise.resolve(),
   };
 }
@@ -311,6 +389,22 @@ interface Entry {
 }
 
 /**
+ * The member of a set that goes first when the set is over its maxMembers:
+ * the one with the lowest expiry, of those the lowest in byte order.
+ */
+function soonest(set: ReadonlyMap<string, number>): string {
+  let pick: string | undefined;
+  let expiry = Infinity;
+  for (const [member, at] of set) {
+    if (pick === undefined || at < expiry || (at === expiry && compareUtf8(member, pick) < 0)) {
+      pick = member;
+      expiry = at;
+    }
+  }
+  return pick!;
+}
+
+/**
  * A memory store in process memory, with the store's semantics: keys
  * expire against the clock (options.now), and a message published reaches
  * every subscription of the channel in this process, after publish
@@ -324,6 +418,8 @@ export class InProcessMemoryStore implements MemoryStore {
   private readonly onHandlerError: (error: unknown, ref: Ref) => void;
   private readonly metrics: MemoryStoreMetrics;
   private readonly keys = new Map<string, Entry>();
+  /** Each set's members with their expiry in the clock's milliseconds, by full name. */
+  private readonly sets = new Map<string, Map<string, number>>();
   private readonly channels = new Map<string, Set<{ ref: Ref; handler: MessageHandler }>>();
   private up = true;
   private closed = false;
@@ -436,14 +532,69 @@ export class InProcessMemoryStore implements MemoryStore {
 
   async delete(ref: Ref): Promise<void> {
     this.checkKey(ref.declaration, OP_DELETE);
-    this.keys.delete(this.full(ref));
+    const name = this.full(ref);
+    this.keys.delete(name);
+    this.sets.delete(name);
     this.metrics.key(ref.declaration, OP_DELETE, OUTCOME_OK);
+  }
+
+  async add(ref: Ref, member: string, ttlMs: number, maxMembers: number): Promise<void> {
+    checkMember(ref.declaration, member);
+    checkTtl(ttlMs);
+    checkMaxMembers(maxMembers);
+    this.checkKey(ref.declaration, OP_ADD);
+    const name = this.full(ref);
+    const now = this.now();
+    let set = this.sets.get(name);
+    if (!set) {
+      set = new Map();
+      this.sets.set(name, set);
+    }
+    for (const [other, expiresAt] of set) {
+      if (expiresAt <= now) set.delete(other);
+    }
+    set.set(member, now + ttlMs);
+    while (set.size > maxMembers) set.delete(soonest(set));
+    this.metrics.key(ref.declaration, OP_ADD, OUTCOME_OK);
+  }
+
+  async remove(ref: Ref, member: string): Promise<void> {
+    checkMember(ref.declaration, member);
+    this.checkKey(ref.declaration, OP_REMOVE);
+    const name = this.full(ref);
+    const set = this.sets.get(name);
+    if (set?.delete(member) && set.size === 0) this.sets.delete(name);
+    this.metrics.key(ref.declaration, OP_REMOVE, OUTCOME_OK);
+  }
+
+  async members(ref: Ref, maxMembers: number): Promise<string[]> {
+    checkMaxMembers(maxMembers);
+    this.checkKey(ref.declaration, OP_MEMBERS);
+    const name = this.full(ref);
+    const now = this.now();
+    const set = this.sets.get(name);
+    let live: [string, number][] = [];
+    if (set) {
+      for (const [member, expiresAt] of set) {
+        if (expiresAt <= now) set.delete(member);
+      }
+      if (set.size === 0) this.sets.delete(name);
+      live = [...set];
+    }
+    if (live.length > maxMembers) {
+      // The ones that expire last, as a full set's add keeps them.
+      live.sort((a, b) => b[1] - a[1] || compareUtf8(b[0], a[0]));
+      live.length = maxMembers;
+    }
+    this.metrics.key(ref.declaration, OP_MEMBERS, OUTCOME_OK);
+    return live.map(([member]) => member).sort(compareUtf8);
   }
 
   async close(): Promise<void> {
     this.closed = true;
     this.channels.clear();
     this.keys.clear();
+    this.sets.clear();
     this.metrics.close();
   }
 
@@ -593,6 +744,58 @@ export class Key {
   }
 
   /** Deletes the key: gives a claim back, or resets a counter. */
+  delete(store: MemoryStore): Promise<void> {
+    return store.delete(this.ref);
+  }
+}
+
+/**
+ * One set of a store, with each member's TTL and the most members it
+ * holds: what a generated definition's `for` returns for a key whose use is
+ * set. It is for presence, such as who has a page open: a caller adds its
+ * member on a heartbeat shorter than the TTL, removes it when it leaves,
+ * and a member whose caller stops expires on its own. The set holds no
+ * fact, and a member the store loses is added again by its next heartbeat.
+ *
+ * A member is one segment: 1 to 128 bytes of UTF-8 with none of
+ * `: * ? [ ] @` or a backslash and no control byte, refused, never escaped. A member's expiry is read by
+ * the clock of the caller that adds or reads it, so replicas' clocks agree
+ * to well within the TTL.
+ */
+export class MemberSet {
+  constructor(
+    readonly ref: Ref,
+    /** Each member's TTL in milliseconds, from the add that wrote it. */
+    readonly ttlMs: number,
+    /** The most members the set holds. */
+    readonly maxMembers: number
+  ) {
+    checkTtl(ttlMs);
+    checkMaxMembers(maxMembers);
+  }
+
+  /**
+   * Adds member for the TTL, or renews it. Adding a new member to a full
+   * set drops the member that expires soonest, of those the lowest in byte
+   * order. Throws MemoryStoreNameError for a member that is no segment.
+   */
+  async add(store: MemoryStore, member: string): Promise<void> {
+    checkMember(this.ref.declaration, member);
+    return store.add(this.ref, member, this.ttlMs, this.maxMembers);
+  }
+
+  /** Takes member out; an absent one is no error. Throws MemoryStoreNameError for a member that is no segment. */
+  async remove(store: MemoryStore, member: string): Promise<void> {
+    checkMember(this.ref.declaration, member);
+    return store.remove(this.ref, member);
+  }
+
+  /** The live members, in the byte order of their UTF-8: at most maxMembers. */
+  members(store: MemoryStore): Promise<string[]> {
+    return store.members(this.ref, this.maxMembers);
+  }
+
+  /** Deletes the set, every member with it. */
   delete(store: MemoryStore): Promise<void> {
     return store.delete(this.ref);
   }

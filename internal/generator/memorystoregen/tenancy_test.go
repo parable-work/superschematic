@@ -67,6 +67,7 @@ func TestTenantScopedGenerationAllTargets(t *testing.T) {
 		`ForTTLTenant(tc tenancy.Context`,
 		`memorystore.ChannelForTenant`,
 		`memorystore.KeyForTenant`,
+		`memorystore.MemberSetForTenant`,
 	} {
 		if !strings.Contains(goText, want) {
 			t.Errorf("Go definitions missing %q\n%s", want, goText)

@@ -1,10 +1,14 @@
 import { Database } from 'bun:sqlite';
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, mock, setSystemTime, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   Channel,
   jsonCodec,
   Key,
   MAX_MESSAGE_BYTES,
+  MemberSet,
+  MemoryStoreNameError,
   MemoryStoreUnavailableError,
   memoryStoreConfirmationStore,
   type MeterProvider,
@@ -17,10 +21,13 @@ import {
   METRIC_KEY,
   METRIC_PUBLISH,
   METRIC_RECEIVE,
+  OP_ADD,
   OP_CLAIM,
   OP_COUNT,
   OP_DELETE,
   OP_INCREMENT,
+  OP_MEMBERS,
+  OP_REMOVE,
   OUTCOME_OK,
   OUTCOME_TOO_LARGE,
   OUTCOME_UNAVAILABLE,
@@ -40,13 +47,19 @@ harness so every SQL statement, TTL expiration, alarm(), SSE pub/sub fan-out,
 single-use MCP confirmation claim, and D75 OTel metric runs end to end.
 */
 
+/** What the harness drives of a Durable Object: the runtime's class, or the module the cloudflare extension deploys. */
+type StoreObject = Pick<MemoryStoreObject, 'fetch' | 'alarm'>;
+
 interface HarnessInstance {
-  readonly obj: MemoryStoreObject;
+  readonly obj: StoreObject;
   readonly db: Database;
   getAlarm(): number | null;
 }
 
-function createDurableObjectHarness(now: () => number): {
+function createDurableObjectHarness(
+  now: () => number,
+  make: (state: DurableObjectState) => StoreObject = state => new MemoryStoreObject(state, {}, { now })
+): {
   readonly namespace: DurableObjectNamespaceBinding;
   readonly instances: Map<string, HarnessInstance>;
   close(): void;
@@ -75,7 +88,7 @@ function createDurableObjectHarness(now: () => number): {
       },
       blockConcurrencyWhile: async fn => fn(),
     };
-    const obj = new MemoryStoreObject(state, {}, { now });
+    const obj = make(state);
     const entry: HarnessInstance = { obj, db, getAlarm: () => alarmAt };
     instances.set(name, entry);
     return entry;
@@ -266,6 +279,208 @@ describe('Cloudflare Durable Object MemoryStore (#652)', () => {
       await store.close();
       h.close();
     }
+  });
+
+  // The sets of the shared vectors, which each runtime's in-process store
+  // runs, on the Durable Object: its SQLite answers every read alike (#1036).
+  const sets = (
+    JSON.parse(readFileSync(fileURLToPath(new URL('../../testdata/memorystore_parity.json', import.meta.url)), 'utf8')) as {
+      sets: {
+        name: string;
+        ttlMs: number;
+        maxMembers: number;
+        steps: { atMs: number; op: string; member?: string; maxMembers?: number; refused?: boolean; want?: string[] }[];
+      }[];
+    }
+  ).sets;
+  for (const v of sets) {
+    test(`a set, by the shared vectors: ${v.name}`, async () => {
+      let now = 0;
+      const h = createDurableObjectHarness(() => now);
+      const store = openDurableObjectMemoryStore(h.namespace, conn);
+      try {
+        const at = ref('page-viewers:p1');
+        const set = new MemberSet(at, v.ttlMs, v.maxMembers);
+        for (const [i, step] of v.steps.entries()) {
+          now = step.atMs;
+          const where = `step ${i}, ${step.op}`;
+          if (step.op === 'add' || step.op === 'remove') {
+            const call = step.op === 'add' ? set.add(store, step.member!) : set.remove(store, step.member!);
+            if (step.refused) await expect(call, where).rejects.toBeInstanceOf(MemoryStoreNameError);
+            else await call;
+            const held = h.instances.get('shop-cache:page-viewers:p1')?.db.query('SELECT COUNT(*) AS n FROM ms_set_members').get() as { n: number } | undefined;
+            expect(held?.n ?? 0, where).toBeLessThanOrEqual(v.maxMembers);
+          } else if (step.op === 'delete') {
+            await set.delete(store);
+          } else {
+            const reader = step.maxMembers === undefined ? set : new MemberSet(at, v.ttlMs, step.maxMembers);
+            expect(await reader.members(store), where).toEqual(step.want!);
+          }
+        }
+      } finally {
+        await store.close();
+        h.close();
+      }
+    });
+  }
+
+  test('a set is shared across isolates, its alarm purges expired members, and the object refuses what the client would', async () => {
+    let now = 50_000;
+    const h = createDurableObjectHarness(() => now);
+    const isolateA = openDurableObjectMemoryStore(h.namespace, conn);
+    const isolateB = openDurableObjectMemoryStore(h.namespace, conn);
+    try {
+      const viewers = new MemberSet(ref('page-viewers:p1'), 5_000, 8);
+      await viewers.add(isolateA, 'ada');
+      const inst = h.instances.get('shop-cache:page-viewers:p1')!;
+      expect(inst.getAlarm()).toBe(55_000);
+      now = 52_000;
+      await viewers.add(isolateB, 'bob');
+      expect(await viewers.members(isolateA)).toEqual(['ada', 'bob']);
+      expect(inst.getAlarm()).toBe(55_000);
+
+      // The alarm at ada's expiry purges her row and waits for bob's.
+      now = 55_000;
+      expect(await viewers.members(isolateB)).toEqual(['bob']);
+      expect(inst.db.query('SELECT member FROM ms_set_members ORDER BY member').all()).toEqual([{ member: 'ada' }, { member: 'bob' }]);
+      await inst.obj.alarm();
+      expect(inst.db.query('SELECT member FROM ms_set_members').all()).toEqual([{ member: 'bob' }]);
+      expect(inst.getAlarm()).toBe(57_000);
+
+      await viewers.remove(isolateA, 'bob');
+      expect(await viewers.members(isolateB)).toEqual([]);
+      await viewers.add(isolateB, 'cy');
+      await viewers.delete(isolateA);
+      expect(inst.db.query('SELECT member FROM ms_set_members').all()).toEqual([]);
+
+      // The object checks a request as the client does.
+      const post = (path: string, body: unknown) =>
+        inst.obj.fetch(new Request(`https://memorystore.internal${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+      const key = 'shop-cache:page-viewers:p1';
+      for (const body of [
+        { key, member: 'a:b', ttlMs: 5_000, maxMembers: 8 },
+        { key, member: '', ttlMs: 5_000, maxMembers: 8 },
+        { key, member: 'ada', ttlMs: 0, maxMembers: 8 },
+        { key, member: 'ada', ttlMs: 5_000, maxMembers: 0 },
+        { key, member: 'ada', ttlMs: 5_000, maxMembers: 1025 },
+        { key, member: 'ada', ttlMs: 5_000 },
+        { key: '', member: 'ada', ttlMs: 5_000, maxMembers: 8 },
+      ]) {
+        expect((await post('/set-add', body)).status).toBe(400);
+      }
+      expect((await post('/set-remove', { key, member: 'a*b' })).status).toBe(400);
+      expect((await post('/set-members', { key, maxMembers: 0 })).status).toBe(400);
+      expect(inst.db.query('SELECT member FROM ms_set_members').all()).toEqual([]);
+    } finally {
+      await isolateA.close();
+      await isolateB.close();
+      h.close();
+    }
+  });
+
+  // The module the cloudflare extension deploys is this class's twin, written
+  // by hand in JavaScript over cloudflare:workers. It runs here over the same
+  // SQLite, its clock the system's, which the test sets.
+  test('the deployed module (extensions/cloudflare/memorystore-object.js) answers every set of the shared vectors', async () => {
+    mock.module('cloudflare:workers', () => ({
+      DurableObject: class {
+        constructor(
+          readonly ctx: DurableObjectState,
+          readonly env: unknown
+        ) {}
+      },
+    }));
+    const deployed = (await import('../../../../extensions/cloudflare/memorystore-object.js')) as {
+      MemoryStoreObject: new (ctx: DurableObjectState, env: unknown) => StoreObject;
+    };
+    try {
+      for (const v of sets) {
+        const h = createDurableObjectHarness(Date.now, state => new deployed.MemoryStoreObject(state, {}));
+        const store = openDurableObjectMemoryStore(h.namespace, conn);
+        try {
+          const at = ref('page-viewers:p1');
+          const set = new MemberSet(at, v.ttlMs, v.maxMembers);
+          for (const [i, step] of v.steps.entries()) {
+            setSystemTime(new Date(step.atMs));
+            const where = `${v.name}: step ${i}, ${step.op}`;
+            if (step.op === 'add' || step.op === 'remove') {
+              const call = step.op === 'add' ? set.add(store, step.member!) : set.remove(store, step.member!);
+              if (step.refused) await expect(call, where).rejects.toBeInstanceOf(MemoryStoreNameError);
+              else await call;
+              const held = h.instances.get('shop-cache:page-viewers:p1')?.db.query('SELECT COUNT(*) AS n FROM ms_set_members').get() as { n: number } | undefined;
+              expect(held?.n ?? 0, where).toBeLessThanOrEqual(v.maxMembers);
+            } else if (step.op === 'delete') {
+              await set.delete(store);
+            } else {
+              const reader = step.maxMembers === undefined ? set : new MemberSet(at, v.ttlMs, step.maxMembers);
+              expect(await reader.members(store), where).toEqual(step.want!);
+            }
+          }
+        } finally {
+          await store.close();
+          h.close();
+        }
+      }
+
+      // It refuses what the runtime's class refuses, and its alarm purges a set's expired members.
+      setSystemTime(new Date(50_000));
+      const h = createDurableObjectHarness(Date.now, state => new deployed.MemoryStoreObject(state, {}));
+      const store = openDurableObjectMemoryStore(h.namespace, conn);
+      try {
+        const viewers = new MemberSet(ref('page-viewers:p1'), 5_000, 8);
+        await viewers.add(store, 'ada');
+        const inst = h.instances.get('shop-cache:page-viewers:p1')!;
+        expect(inst.getAlarm()).toBe(55_000);
+        const post = (path: string, body: unknown) =>
+          inst.obj.fetch(new Request(`https://memorystore.internal${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+        const key = 'shop-cache:page-viewers:p1';
+        for (const body of [
+          { key, member: 'a:b', ttlMs: 5_000, maxMembers: 8 },
+          { key, member: '', ttlMs: 5_000, maxMembers: 8 },
+          { key, member: 7, ttlMs: 5_000, maxMembers: 8 },
+          { key, member: 'm'.repeat(129), ttlMs: 5_000, maxMembers: 8 },
+          { key, member: 'ada', ttlMs: 0, maxMembers: 8 },
+          { key, member: 'ada', ttlMs: 5_000, maxMembers: 0 },
+          { key, member: 'ada', ttlMs: 5_000, maxMembers: 1025 },
+          { key, member: 'ada', ttlMs: 5_000 },
+        ]) {
+          expect((await post('/set-add', body)).status).toBe(400);
+        }
+        expect((await post('/set-remove', { key, member: 'a*b' })).status).toBe(400);
+        expect((await post('/set-members', { key, maxMembers: 0 })).status).toBe(400);
+        setSystemTime(new Date(55_000));
+        await inst.obj.alarm();
+        expect(inst.db.query('SELECT member FROM ms_set_members').all()).toEqual([]);
+      } finally {
+        await store.close();
+        h.close();
+      }
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test('set operations record add, remove and members by declaration alone, and a closed store refuses them', async () => {
+    const h = createDurableObjectHarness(() => 1_000);
+    const { provider, sum } = createRecordingMeterProvider();
+    const store = openDurableObjectMemoryStore(h.namespace, conn, { meterProvider: provider });
+    const viewers = new MemberSet(ref('page-viewers:p1'), 5_000, 8);
+    try {
+      await viewers.add(store, 'ada');
+      await viewers.remove(store, 'ada');
+      expect(await viewers.members(store)).toEqual([]);
+      const attrs = { store: 'shop-cache', declaration: 'page-viewers', outcome: OUTCOME_OK };
+      expect(sum(METRIC_KEY, { ...attrs, op: OP_ADD })).toBe(1);
+      expect(sum(METRIC_KEY, { ...attrs, op: OP_REMOVE })).toBe(1);
+      expect(sum(METRIC_KEY, { ...attrs, op: OP_MEMBERS })).toBe(1);
+    } finally {
+      await store.close();
+      h.close();
+    }
+    await expect(viewers.add(store, 'ada')).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+    await expect(viewers.remove(store, 'ada')).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+    await expect(viewers.members(store)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+    expect(sum(METRIC_KEY, { store: 'shop-cache', declaration: 'page-viewers', outcome: OUTCOME_UNAVAILABLE })).toBe(3);
   });
 
   test('publish and subscribe deliver messages over SSE across isolates and unsubscribe cleanly', async () => {

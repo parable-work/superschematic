@@ -142,6 +142,19 @@ fn tenant_memory_store_isolates_keys_and_channels() {
         assert_eq!(store_alpha.count(&counter).await.unwrap(), 0);
         assert_eq!(store_beta.count(&counter).await.unwrap(), 1);
 
+        // A set's members are kept apart by tenant on an identical Ref.
+        let viewers = Ref::new("page-viewers", "page-viewers:p1");
+        store_alpha.add(&viewers, "ada", ttl, 8).await.unwrap();
+        store_beta.add(&viewers, "bob", ttl, 8).await.unwrap();
+        store_beta.add(&viewers, "cy", ttl, 8).await.unwrap();
+        store_beta.remove(&viewers, "cy").await.unwrap();
+        assert_eq!(store_alpha.members(&viewers, 8).await.unwrap(), ["ada"]);
+        assert_eq!(store_beta.members(&viewers, 8).await.unwrap(), ["bob"]);
+        assert!(base.members(&viewers, 8).await.unwrap().is_empty());
+        store_alpha.delete(&viewers).await.unwrap();
+        assert!(store_alpha.members(&viewers, 8).await.unwrap().is_empty());
+        assert_eq!(store_beta.members(&viewers, 8).await.unwrap(), ["bob"]);
+
         // Pub/sub isolation across tenants on identical Ref.
         let chan = Ref::new("events", "events:updated");
         let got_alpha: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));

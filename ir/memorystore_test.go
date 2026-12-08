@@ -1,6 +1,7 @@
 package ir
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -111,5 +112,34 @@ func TestReservedRateLimitDeclaration(t *testing.T) {
 	api.AddReservedMemoryStoreDeclarations()
 	if len(api.MemoryStoreDeclarations) != 0 {
 		t.Error("an API got a reserved declaration")
+	}
+}
+
+// TestMemoryStoreKinds: a counter, a claim and a set are keys, a channel
+// is none, and a set's declaration round-trips its maxMembers, which a
+// declaration that is no set leaves out (#1036).
+func TestMemoryStoreKinds(t *testing.T) {
+	for kind, key := range map[MemoryStoreKind]bool{
+		MemoryStoreChannel: false, MemoryStoreCounter: true, MemoryStoreClaim: true, MemoryStoreSet: true, "list": false,
+	} {
+		if kind.IsKey() != key {
+			t.Errorf("%s.IsKey() = %v", kind, !key)
+		}
+	}
+	set := MemoryStoreDeclaration{Name: "page-viewers", Symbol: "PageViewers", Kind: MemoryStoreSet, TTLSeconds: 45, MaxMembers: 64}
+	data, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `{"name":"page-viewers","symbol":"PageViewers","kind":"set","ttlSeconds":45,"maxMembers":64}` {
+		t.Errorf("a set = %s", data)
+	}
+	var back MemoryStoreDeclaration
+	if err := json.Unmarshal(data, &back); err != nil || back.Kind != MemoryStoreSet || back.MaxMembers != 64 {
+		t.Errorf("read back %+v, %v", back, err)
+	}
+	claim, _ := json.Marshal(MemoryStoreDeclaration{Name: "sent", Symbol: "Sent", Kind: MemoryStoreClaim, TTLSeconds: 60})
+	if strings.Contains(string(claim), "maxMembers") {
+		t.Errorf("a claim = %s", claim)
 	}
 }

@@ -1,5 +1,6 @@
 # The memorystoregen goldens' store (D75): a signal channel, a channel whose
-# payload is a dependency's object type, a claim with a TTL, and a counter
+# payload is a dependency's object type, a claim with a TTL, a set whose
+# members each expire, and a counter
 # with a maximum TTL whose parts are one of each kind a part may be: a
 # string, a scalar whose wire form is a string, an integer scalar, a
 # boolean and an enum. Each language's golden test sets outputs.types to

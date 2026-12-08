@@ -21,7 +21,7 @@ import (
 // edge, whose field holds a MemoryStoreConnection.
 
 // MemoryStoreKind is what a declaration declares: a channel, or a key a
-// counter or a claim.
+// counter, a claim or a set.
 type MemoryStoreKind string
 
 const (
@@ -38,11 +38,18 @@ const (
 	// once: Claim is a set-if-absent with the TTL, and Delete gives it
 	// back.
 	MemoryStoreClaim MemoryStoreKind = "claim"
+
+	// MemoryStoreSet is a key that holds members, each of which expires
+	// on its own: Add writes a member with the TTL, or renews it, Remove
+	// takes it out, and Members reads the live ones back. It is for
+	// presence, such as who has a page open, never for a fact. A member
+	// is one segment, and the set holds at most MaxMembers of them.
+	MemoryStoreSet MemoryStoreKind = "set"
 )
 
-// IsKey reports whether k is a key's kind: a counter or a claim.
+// IsKey reports whether k is a key's kind: a counter, a claim or a set.
 func (k MemoryStoreKind) IsKey() bool {
-	return k == MemoryStoreCounter || k == MemoryStoreClaim
+	return k == MemoryStoreCounter || k == MemoryStoreClaim || k == MemoryStoreSet
 }
 
 // MemoryStorePartFormat is how a part's value is written into a name: the
@@ -77,7 +84,7 @@ type MemoryStoreDeclaration struct {
 	// language's generated definition is named.
 	Symbol string `json:"symbol" yaml:"symbol"`
 
-	// Kind is channel, counter or claim.
+	// Kind is channel, counter, claim or set.
 	Kind MemoryStoreKind `json:"kind" yaml:"kind"`
 
 	// Parts are the class's fields in declaration order, each a required
@@ -91,13 +98,21 @@ type MemoryStoreDeclaration struct {
 	// every key.
 	Payload *TypeRef `json:"payload,omitempty" yaml:"payload,omitempty"`
 
-	// TTLSeconds is a key's TTL from the write that creates it.
+	// TTLSeconds is a key's TTL from the write that creates it. A set's is
+	// each member's, from the Add that wrote it.
 	TTLSeconds int `json:"ttlSeconds,omitempty" yaml:"ttlSeconds,omitempty"`
 
 	// MaxTTLSeconds is the longest TTL a call may give a key whose life
-	// depends on the call, such as a rate limit's window. A key sets
-	// exactly one of TTLSeconds and MaxTTLSeconds; a channel neither.
+	// depends on the call, such as a rate limit's window. A counter or a
+	// claim sets exactly one of TTLSeconds and MaxTTLSeconds; a set sets
+	// TTLSeconds; a channel neither.
 	MaxTTLSeconds int `json:"maxTtlSeconds,omitempty" yaml:"maxTtlSeconds,omitempty"`
+
+	// MaxMembers is the most members a set holds, from 1 to
+	// MemoryStoreSetMaxMembers: adding a new member to a full set drops
+	// the member that expires soonest. Every set states it, and no other
+	// declaration has it.
+	MaxMembers int `json:"maxMembers,omitempty" yaml:"maxMembers,omitempty"`
 
 	// Doc is the class's doc comment.
 	Doc string `json:"doc,omitempty" yaml:"doc,omitempty"`
@@ -140,6 +155,11 @@ const (
 	// MemoryStoreMaxMessageBytes is the most bytes one encoded message of
 	// a channel holds: 64 KiB.
 	MemoryStoreMaxMessageBytes = 64 * 1024
+
+	// MemoryStoreSetMaxMembers is the most members a set may declare, its
+	// maxMembers: with the segment rule it bounds what one read of a set
+	// answers.
+	MemoryStoreSetMaxMembers = 1024
 )
 
 // MemoryStoreRateLimit is the name of the reserved declaration the core
