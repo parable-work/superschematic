@@ -9706,6 +9706,9 @@
         "grant": {
           "$ref": "#/$defs/IdentityTableNaming"
         },
+        "proposal": {
+          "$ref": "#/$defs/IdentityTableNaming"
+        },
         "review": {
           "$ref": "#/$defs/RoleReviewConfig"
         }
@@ -9758,6 +9761,9 @@
     "UserTrait": {
       "additionalProperties": false,
       "properties": {
+        "apiKey": {
+          "$ref": "#/$defs/IdentityTableNaming"
+        },
         "credential": {
           "$ref": "#/$defs/IdentityTableNaming"
         },
@@ -9767,6 +9773,18 @@
         "name": {
           "default": "",
           "type": "string"
+        },
+        "oauthClient": {
+          "$ref": "#/$defs/IdentityTableNaming"
+        },
+        "oauthCode": {
+          "$ref": "#/$defs/IdentityTableNaming"
+        },
+        "oauthGrant": {
+          "$ref": "#/$defs/IdentityTableNaming"
+        },
+        "oauthToken": {
+          "$ref": "#/$defs/IdentityTableNaming"
         },
         "session": {
           "$ref": "#/$defs/IdentityTableNaming"

@@ -400,8 +400,10 @@ path for when the store is unavailable.
   `in`, `isNull`) are needed: the build adds an indexed `<col>_bidx`
   column using HKDF+HMAC-SHA256 digests that work across key rotation and
   `reencrypt` while still refusing range, substring, and sort queries.
-  Custom SQL table and column names also apply to expanded identity tables
-  via `User<{ session?, credential? }>` and `UserRole<{ grant? }>`.
+  Custom SQL table and column names also apply to every table the user
+  model adds, via `User<{ session?, credential?, apiKey?, oauthClient?,
+  oauthGrant?, oauthCode?, oauthToken? }>` and `UserRole<{ grant?,
+  proposal? }>`.
 - **Two rows that are one are merged, not rewritten by hand.** Put
   `implements Mergeable` on a table of things people type (labels,
   customers, tags) and call `orm.label.mergeInto({ from, into })`

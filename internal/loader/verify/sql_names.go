@@ -82,18 +82,13 @@ func checkJoinTableNames(schema *ir.Schema, bases map[string]bool, tables map[st
 	}
 }
 
-// overrideRefusal is why td's names take no override, or "".
+// overrideRefusal is why td's names take no override, or "". A table the
+// user model adds takes the names its User or UserRole trait gives it, which
+// the identity runtimes read through the identity descriptor (#661).
 func overrideRefusal(td *ir.TypeDef) string {
 	switch {
 	case td.VersionGraph != nil || td.GraphMember != nil:
 		return "a version graph's runtimes name its tables themselves (support follows)"
-	case td.Origin == ir.OriginIdentity:
-		// Session, UserCredential, and UserRoleGrant take @table/@column
-		// overrides (#661) read through identitydesc; other expanded
-		// identity tables still keep their default names.
-		if td.Name != ir.IdentitySessionTable && td.Name != ir.IdentityCredentialTable && td.Name != ir.IdentityRoleGrantTable {
-			return "the user model adds it"
-		}
 	case td.Role == ir.RoleProjection:
 		return "it is a projection view, which @projection names"
 	}

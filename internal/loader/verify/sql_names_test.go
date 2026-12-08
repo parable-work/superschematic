@@ -277,3 +277,126 @@ func TestIdentityExpandedTableNamingOverrides(t *testing.T) {
 		})
 	}
 }
+
+// TestIdentityAPIKeyOAuthAndProposalNamingOverrides: the User trait's
+// apiKey and OAuth options and the UserRole trait's proposal name the
+// tables the expansion adds, as session, credential and grant do, and are
+// refused as those are, and a proposal without review is refused (#661).
+func TestIdentityAPIKeyOAuthAndProposalNamingOverrides(t *testing.T) {
+	makeSchema := func(edit func(s *ir.Schema)) *ir.Schema {
+		s := ir.NewSchema("auth-db", ir.SchemaKindDB)
+		s.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+		s.Scalars["Contact.Email"] = &ir.ScalarDef{Name: "Contact.Email", LanguagePrimitive: ir.LanguageString, CaseInsensitive: true, TypeMappings: map[string]string{"sql": "CITEXT"}}
+		s.Types["Account"] = &ir.TypeDef{
+			Name: "Account",
+			Role: ir.RoleDBTable,
+			User: &ir.UserTrait{
+				Login:       "email",
+				APIKey:      &ir.IdentityTableNaming{Table: "auth_api_keys", Columns: map[string]string{"user": "account_id", "tokenHash": "key_hash"}},
+				OAuthClient: &ir.IdentityTableNaming{Table: "auth_oauth_clients", Columns: map[string]string{"clientId": "client_key"}},
+				OAuthGrant:  &ir.IdentityTableNaming{Table: "auth_oauth_grants", Columns: map[string]string{"user": "account_id", "client": "client_ref"}},
+				OAuthCode:   &ir.IdentityTableNaming{Table: "auth_oauth_codes", Columns: map[string]string{"grant": "grant_ref", "codeHash": "code_digest"}},
+				OAuthToken:  &ir.IdentityTableNaming{Table: "auth_oauth_tokens", Columns: map[string]string{"grant": "grant_ref"}},
+			},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				{Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Required: true, Unique: true},
+			},
+		}
+		s.Types["Role"] = &ir.TypeDef{
+			Name: "Role",
+			Role: ir.RoleDBTable,
+			UserRole: &ir.UserRoleTrait{
+				Review:   &ir.RoleReviewConfig{Permission: "identity.roles.review"},
+				Proposal: &ir.IdentityTableNaming{Table: "auth_role_proposals", Columns: map[string]string{"proposedBy": "proposer_id", "decidedBy": "decider_id"}},
+			},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Unique: true},
+				{Name: "permissions", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
+			},
+		}
+		if edit != nil {
+			edit(s)
+		}
+		return s
+	}
+	verifyAll := func(s *ir.Schema) []string {
+		r := &Result{}
+		checkIdentity(s, r)
+		identity.Expand(s)
+		checkSQLNames(s, r)
+		return errorStrings(r)
+	}
+
+	s := makeSchema(nil)
+	if errs := verifyAll(s); len(errs) != 0 {
+		t.Fatalf("valid identity overrides failed: %v", errs)
+	}
+	for table, want := range map[string]string{
+		ir.IdentityAPIKeyTable:       "auth_api_keys",
+		ir.IdentityOAuthClientTable:  "auth_oauth_clients",
+		ir.IdentityOAuthGrantTable:   "auth_oauth_grants",
+		ir.IdentityOAuthCodeTable:    "auth_oauth_codes",
+		ir.IdentityOAuthTokenTable:   "auth_oauth_tokens",
+		ir.IdentityRoleProposalTable: "auth_role_proposals",
+	} {
+		if got := s.Types[table].SQLName; got != want {
+			t.Errorf("%s.SQLName = %q, want %q", table, got, want)
+		}
+	}
+	if got := fieldNamed(s.Types[ir.IdentityAPIKeyTable], "tokenHash").SQLName; got != "key_hash" {
+		t.Errorf("UserApiKey.tokenHash.SQLName = %q, want key_hash", got)
+	}
+	if got := fieldNamed(s.Types[ir.IdentityRoleProposalTable], "decidedBy").SQLName; got != "decider_id" {
+		t.Errorf("UserRoleProposal.decidedBy.SQLName = %q, want decider_id", got)
+	}
+
+	for _, tc := range []struct {
+		name string
+		edit func(s *ir.Schema)
+		want string
+	}{
+		{
+			name: "invalid apiKey table identifier",
+			edit: func(s *ir.Schema) { s.Types["Account"].User.APIKey.Table = "bad-table" },
+			want: `the User trait's apiKey.table "bad-table" is not a SQL identifier`,
+		},
+		{
+			name: "unknown oauthToken column field",
+			edit: func(s *ir.Schema) { s.Types["Account"].User.OAuthToken.Columns["user"] = "x" },
+			want: `the User trait's oauthToken.columns names unknown field "user" of OAuthToken`,
+		},
+		{
+			name: "oauthCode column override that takes a relation's default column",
+			edit: func(s *ir.Schema) { s.Types["Account"].User.OAuthCode.Columns["state"] = "client_id" },
+			want: "the User trait's oauthCode maps both client and state to column client_id",
+		},
+		{
+			name: "proposal column override that collides",
+			edit: func(s *ir.Schema) { s.Types["Role"].UserRole.Proposal.Columns["decidedBy"] = "proposer_id" },
+			want: "the UserRole trait's proposal maps both proposedBy and decidedBy to column proposer_id",
+		},
+		{
+			name: "proposal without review",
+			edit: func(s *ir.Schema) { s.Types["Role"].UserRole.Review = nil },
+			want: "the UserRole trait's proposal names the table of UserRoleProposal, which only review adds",
+		},
+		{
+			name: "oauthGrant table collides with an authored table",
+			edit: func(s *ir.Schema) {
+				s.Types["Grant"] = &ir.TypeDef{Name: "Grant", Role: ir.RoleDBTable, SQLName: "auth_oauth_grants", Fields: []*ir.FieldDef{
+					{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				}}
+			},
+			want: "Grant: its table auth_oauth_grants is the table of OAuthGrant",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := verifyAll(makeSchema(tc.edit))
+			if !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, tc.want) }) {
+				t.Fatalf("errors = %v, want one containing %q", errs, tc.want)
+			}
+		})
+	}
+}

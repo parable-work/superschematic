@@ -96,12 +96,3 @@ func checkSQLiteVersioned(schema *ir.Schema, in Input, r *Result) {
 			td.Name, schema.Name, strings.Join(others, " and "), schema.Name, strings.Join(others, " and "))
 	}
 }
-
-// refuseSQLiteMergeRoutes previously refused a @tableOperation merge (D147)
-// of a TypeScript server whose database listed sqlite first. TypeScript
-// repositories now run mergeInto on SQLite files opened with openSqlite
-// under interactive transactions (D182, #611), so SQLite-first servers are
-// allowed at load time; servers deployed to Cloudflare Workers over D1
-// (which has no interactive transactions) are refused when planning Workers
-// entrypoints in servergen and at runtime via refuseOnD1.
-func refuseSQLiteMergeRoutes(_ *ir.Schema, _ Input, _ string, _ string, _ *ir.FieldDef, _ *Result) {}

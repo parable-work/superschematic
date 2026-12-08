@@ -83,6 +83,60 @@ export abstract class User implements Reviewed, UserTrait<{ login: "handle" }> {
 	}
 }
 
+// TestIdentityTableNamingOptionsAreRead: the User trait's apiKey and OAuth
+// options and the UserRole trait's proposal name the tables those traits
+// add, as session, credential and grant do (#661).
+func TestIdentityTableNamingOptionsAreRead(t *testing.T) {
+	dir := decoratorTestService(t, "DB", map[string]string{"src/a.schema.ts": `import { Contact, Identity } from "superscalar";
+import { User, UserRole, key, unique } from "@superschematic/db";
+export abstract class Account implements User<{
+  login: "email";
+  apiKey: { table: "auth_api_keys"; columns: { user: "account_id"; tokenHash: "key_hash" } };
+  oauthClient: { table: "auth_oauth_clients" };
+  oauthGrant: { columns: { client: "client_ref" } };
+  oauthCode: { table: "auth_oauth_codes"; columns: { codeHash: "code_digest" } };
+  oauthToken: { table: "auth_oauth_tokens"; columns: { grant: "grant_ref" } };
+}> {
+  @key
+  id: Identity.UUID;
+  @unique
+  email: Contact.Email;
+}
+export abstract class Role implements UserRole<{
+  review: { permission: "identity.roles.review" };
+  proposal: { table: "auth_role_proposals"; columns: { proposedBy: "proposer_id" } };
+}> {
+  @key
+  id: Identity.UUID;
+  @unique
+  name: string;
+  permissions: string[];
+}
+`})
+	schema, _, err := LoadService(dir)
+	if err != nil {
+		t.Fatalf("LoadService: %v", err)
+	}
+	wantUser := &ir.UserTrait{
+		Login:       "email",
+		APIKey:      &ir.IdentityTableNaming{Table: "auth_api_keys", Columns: map[string]string{"user": "account_id", "tokenHash": "key_hash"}},
+		OAuthClient: &ir.IdentityTableNaming{Table: "auth_oauth_clients"},
+		OAuthGrant:  &ir.IdentityTableNaming{Columns: map[string]string{"client": "client_ref"}},
+		OAuthCode:   &ir.IdentityTableNaming{Table: "auth_oauth_codes", Columns: map[string]string{"codeHash": "code_digest"}},
+		OAuthToken:  &ir.IdentityTableNaming{Table: "auth_oauth_tokens", Columns: map[string]string{"grant": "grant_ref"}},
+	}
+	if got := schema.Types["Account"].User; !reflect.DeepEqual(got, wantUser) {
+		t.Errorf("Account.User = %+v, want %+v", got, wantUser)
+	}
+	wantRole := &ir.UserRoleTrait{
+		Review:   &ir.RoleReviewConfig{Permission: "identity.roles.review"},
+		Proposal: &ir.IdentityTableNaming{Table: "auth_role_proposals", Columns: map[string]string{"proposedBy": "proposer_id"}},
+	}
+	if got := schema.Types["Role"].UserRole; !reflect.DeepEqual(got, wantRole) {
+		t.Errorf("Role.UserRole = %+v, want %+v", got, wantRole)
+	}
+}
+
 // TestUserTraitRefusals pins each refusal of the traits' form and place,
 // at the class or its heritage entry, naming the class and the trait. A
 // config the UserConfig constraint already refuses reaches the walk only
@@ -121,7 +175,7 @@ export abstract class Account implements User<AccountConfig> ` + table,
 			name:   "an unknown key",
 			kind:   "DB",
 			source: imports + `export abstract class Account implements User<{ login: "email"; display: "email" }> ` + table,
-			want:   []string{`a.schema.ts:3:65: Account: the User trait's config has unknown key "display"; it takes login, name, session and credential`},
+			want:   []string{`a.schema.ts:3:65: Account: the User trait's config has unknown key "display"; it takes login, name, session, credential, apiKey, oauthClient, oauthGrant, oauthCode and oauthToken`},
 		},
 		{
 			name:   "an optional member",
@@ -147,7 +201,7 @@ export abstract class Account implements User<{ name: "email" }> ` + table,
 			kind: "DB",
 			source: imports + `// @ts-expect-error login is not a UserRoleConfig key
 export abstract class Role implements UserRole<{ login: "email" }> ` + table,
-			want: []string{`a.schema.ts:4:50: Role: the UserRole trait's config has unknown key "login"; it takes review and grant`},
+			want: []string{`a.schema.ts:4:50: Role: the UserRole trait's config has unknown key "login"; it takes review, grant and proposal`},
 		},
 		{
 			name: "missing review permission on UserRole",

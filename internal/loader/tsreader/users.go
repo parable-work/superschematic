@@ -143,26 +143,41 @@ func (w *walker) userTraitConfig(class string, t *astNode, typeArgs []*astNode) 
 			} else {
 				out.Name = value
 			}
-		case "session":
+		case "session", "credential", "apiKey", "oauthClient", "oauthGrant", "oauthCode", "oauthToken":
 			naming, serr := w.identityTableNamingFromTypeNode(class, "User", key, sig.Type)
 			if serr != nil {
 				return nil, serr
 			}
-			out.Session = naming
-		case "credential":
-			naming, serr := w.identityTableNamingFromTypeNode(class, "User", key, sig.Type)
-			if serr != nil {
-				return nil, serr
-			}
-			out.Credential = naming
+			*userTableNaming(out, key) = naming
 		default:
-			return nil, errorAtNode(m, "%s: the User trait's config has unknown key %q; it takes login, name, session and credential", class, key)
+			return nil, errorAtNode(m, "%s: the User trait's config has unknown key %q; it takes login, name, session, credential, apiKey, oauthClient, oauthGrant, oauthCode and oauthToken", class, key)
 		}
 	}
 	if !hasLogin {
 		return nil, errorAtNode(literal, "%s: the User trait's config needs login, the field a user signs in with", class)
 	}
 	return out, nil
+}
+
+// userTableNaming is the field of a User trait's config that the option
+// key, one that names an added table (#661), sets.
+func userTableNaming(cfg *ir.UserTrait, key string) **ir.IdentityTableNaming {
+	switch key {
+	case "session":
+		return &cfg.Session
+	case "credential":
+		return &cfg.Credential
+	case "apiKey":
+		return &cfg.APIKey
+	case "oauthClient":
+		return &cfg.OAuthClient
+	case "oauthGrant":
+		return &cfg.OAuthGrant
+	case "oauthCode":
+		return &cfg.OAuthCode
+	default:
+		return &cfg.OAuthToken
+	}
 }
 
 // userRoleTraitConfig reads the optional config of UserRole or
@@ -201,14 +216,18 @@ func (w *walker) userRoleTraitConfig(class string, t *astNode, typeArgs []*astNo
 				return nil, serr
 			}
 			out.Review = review
-		case "grant":
+		case "grant", "proposal":
 			naming, serr := w.identityTableNamingFromTypeNode(class, "UserRole", key, sig.Type)
 			if serr != nil {
 				return nil, serr
 			}
-			out.Grant = naming
+			if key == "grant" {
+				out.Grant = naming
+			} else {
+				out.Proposal = naming
+			}
 		default:
-			return nil, errorAtNode(m, "%s: the UserRole trait's config has unknown key %q; it takes review and grant", class, key)
+			return nil, errorAtNode(m, "%s: the UserRole trait's config has unknown key %q; it takes review, grant and proposal", class, key)
 		}
 	}
 	return out, nil
