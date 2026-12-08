@@ -24,8 +24,8 @@ use crate::database_types::orm::{Equals, FindOptions};
 use crate::interfaces::{
     RecipeArrangeArgs, RecipeBranchArgs, RecipeCommitArgs, RecipeComposeArgs, RecipeDiffArgs,
     RecipeDiscardArgs, RecipeEntityHistoryArgs, RecipeHistoryArgs, RecipeMaterializeArgs,
-    RecipeMergeArgs, RecipeRebaseArgs, RecipeReleaseArgs, RecipeReleasedArgs, RecipeRevertArgs,
-    RecipeSaveArgs, RecipeSealArgs,
+    RecipeMergeArgs, RecipeRebaseArgs, RecipeRefArgs, RecipeReleaseArgs, RecipeReleasedArgs,
+    RecipeRevertArgs, RecipeSaveArgs, RecipeSealArgs,
 };
 use crate::runtime::graph_routes::{self, GraphSet};
 use crate::runtime::postgres::tokio_postgres::types::{ToSql, Type};
@@ -361,6 +361,22 @@ async fn recipe_operations_graph_primary(graphs: &Graphs, root: &types::Identity
         .await?)
 }
 
+/// The live ref `row` is, as the API's ref view holds it (#1034): a row a
+/// read finds is not discarded.
+async fn recipe_operations_graph_ref_view(_graphs: &Graphs, row: &database_types::orm::RecipeRefRow) -> Result<Value, ApiError> {
+    Ok(json!({
+        "id": value_of(&row.id),
+        "root": value_of(&row.root_id),
+        "parent": value_of(&row.parent_ref_id),
+        "base": value_of(&row.base_commit_id),
+        "head": value_of(&row.head_commit_id),
+        "name": row.name,
+        "sealed": row.sealed_at.is_some(),
+        "discarded": false,
+        "version": row.version,
+    }))
+}
+
 /// The commit `id` of `root`: 404 for one that does not exist and one of
 /// another root.
 async fn recipe_operations_graph_commit(graphs: &Graphs, root: &types::IdentityUUID, id: &types::IdentityUUID) -> Result<(), ApiError> {
@@ -584,6 +600,22 @@ pub(crate) async fn recipe_branch(
     };
     let made = graphs.recipe.branch_at(&actor, &from, &body.name, base.as_ref()).await.map_err(refused)?;
     graph_routes::recode(ref_view(&made))
+}
+
+/// recipe.ref (`GET /api/recipes/{id}/refs/{ref}`): Recipe's ref (D138).
+pub(crate) async fn recipe_ref(
+    graphs: &Graphs,
+    principal: Option<Principal>,
+    args: RecipeRefArgs,
+) -> Result<types::RecipeGraphRef, ApiError> {
+    let set = recipe_operations_graph()?;
+    let _ = set;
+    let root = &args.id;
+    recipe_operations_graph_root(graphs, root).await?;
+    // A caller the route admits reads every live ref of the root, as it
+    // reads a ref's history and its tree: the row rule holds writes alone.
+    let row = recipe_operations_graph_ref(graphs, principal.as_ref(), root, &args.r#ref, false).await?;
+    graph_routes::recode(recipe_operations_graph_ref_view(graphs, &row).await?)
 }
 
 /// recipe.arrange (`POST /api/recipes/{id}/refs/{ref}/arrange`): Recipe's arrange (D138).

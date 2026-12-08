@@ -790,6 +790,32 @@ func TestGraphOperations(t *testing.T) {
 		refused(t, "nothing to commit", annC.post("/recipes/"+recipe+"/refs/"+draft.id+"/commit", map[string]any{"version": draft.version}), 409, "nothing_to_commit", "")
 	})
 
+	t.Run("ref reads a change set and the primary line it names, whose version a merge takes", func(t *testing.T) {
+		// A change set, as its last write left it: its head is its commit.
+		read := annC.get("/recipes/" + recipe + "/refs/" + draft.id).object(t)
+		if id(t, read["id"]) != draft.id || id(t, read["root"]) != recipe || id(t, read["parent"]) != main || id(t, read["head"]) != firstCommit ||
+			read["name"] != "draft" || read["sealed"] != false || read["discarded"] != false || number(t, read["version"]) != draft.version {
+			t.Errorf("the change set: %v, want draft at version %d with head %s", read, draft.version, firstCommit)
+		}
+		// The primary line, which the change set names as its parent: the
+		// version a merge into it takes (#1034). A read is not held to the
+		// ref's creator, so another caller the route admits reads it too.
+		primary := bobC.get("/recipes/" + recipe + "/refs/" + id(t, read["parent"])).object(t)
+		if id(t, primary["id"]) != main || id(t, primary["root"]) != recipe || primary["name"] != "main" || primary["parent"] != nil || primary["head"] != nil ||
+			primary["sealed"] != false || number(t, primary["version"]) != versionOf(main) {
+			t.Errorf("the primary line: %v, want main at version %d", primary, versionOf(main))
+		}
+		if theirs := bobC.get("/recipes/" + recipe + "/refs/" + draft.id).object(t); id(t, theirs["id"]) != draft.id {
+			t.Errorf("another caller's read of the change set: %v", theirs)
+		}
+		// A ref of another root and a ref that is not there are not found,
+		// and the route takes the permission the graph's other reads take.
+		refused(t, "a ref of another root", annC.get("/recipes/"+newRecipe("Stew")+"/refs/"+draft.id), 404, "not_found", "ref not found")
+		refused(t, "a ref that is not there", annC.get("/recipes/"+recipe+"/refs/"+newID()), 404, "not_found", "ref not found")
+		refused(t, "a caller without the permission", leeC.get("/recipes/"+recipe+"/refs/"+main), 403, "", "")
+		refused(t, "no caller", nobody.get("/recipes/"+recipe+"/refs/"+main), 401, "", "")
+	})
+
 	t.Run("a change set is its creator's: another caller is not found, and the override permission lifts the rule", func(t *testing.T) {
 		edits := map[string]any{"cover": map[string]any{"upsert": []any{map[string]any{"photoUrl": "https://example.com/soup.jpg"}}}}
 		refused(t, "bob's save", bobC.put("/recipes/"+recipe+"/refs/"+draft.id+"/edits", map[string]any{"version": draft.version, "edits": edits}), 404, "not_found", "ref not found")
@@ -1347,6 +1373,7 @@ func TestGraphOperations(t *testing.T) {
 			"recipe_materialize",
 			"recipe_merge",
 			"recipe_rebase",
+			"recipe_ref",
 			"recipe_release",
 			"recipe_released",
 			"recipe_revert",

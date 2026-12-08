@@ -159,7 +159,7 @@ func (e EndpointInfo) GraphWrites() bool {
 		return false
 	}
 	switch op.Operation {
-	case ir.GraphOpHistory, ir.GraphOpCompose, ir.GraphOpReleased, ir.GraphOpMaterialize, ir.GraphOpDiff, ir.GraphOpEntityHistory:
+	case ir.GraphOpRef, ir.GraphOpHistory, ir.GraphOpCompose, ir.GraphOpReleased, ir.GraphOpMaterialize, ir.GraphOpDiff, ir.GraphOpEntityHistory:
 		return false
 	default:
 		return true

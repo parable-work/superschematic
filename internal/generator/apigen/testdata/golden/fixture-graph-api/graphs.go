@@ -482,6 +482,28 @@ func (g *recipeOperationsRoutes) Branch(ctx context.Context, id types.IdentityUU
 	return &out, nil
 }
 
+// Ref serves GET /api/recipes/{id}/refs/{ref}: Recipe's ref (D138).
+func (g *recipeOperationsRoutes) Ref(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID) (*types.RecipeGraphRef, error) {
+	if err := g.root(ctx, id, false); err != nil {
+		return nil, err
+	}
+	// A caller the route admits reads every live ref of the root, as it
+	// reads a ref's history and its tree: the row rule holds writes alone.
+	row, err := g.ref(ctx, id, ref, false)
+	if err != nil {
+		return nil, err
+	}
+	view, err := runtimegraphroutes.RefView(recipeOperationsGraph, row)
+	if err != nil {
+		return nil, err
+	}
+	out, err := graphDecode[types.RecipeGraphRef](view)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Arrange serves POST /api/recipes/{id}/refs/{ref}/arrange: Recipe's arrange (D138).
 func (g *recipeOperationsRoutes) Arrange(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID, input *types.RecipeGraphArrangeInput) (*types.RecipeGraphSaveResult, error) {
 	if err := g.root(ctx, id, true); err != nil {

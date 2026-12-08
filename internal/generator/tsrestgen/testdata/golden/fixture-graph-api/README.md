@@ -59,6 +59,7 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `GET` | `/api/recipes/{id}/diff` | `recipe.diff` | recipes.write |
 | `GET` | `/api/recipes/{id}/entities/{kind}/{key}/history` | `recipe.entityHistory` | recipes.write |
 | `POST` | `/api/recipes/{id}/refs` | `recipe.branch` | recipes.write |
+| `GET` | `/api/recipes/{id}/refs/{ref}` | `recipe.ref` | recipes.write |
 | `POST` | `/api/recipes/{id}/refs/{ref}/arrange` | `recipe.arrange` | recipes.write |
 | `POST` | `/api/recipes/{id}/refs/{ref}/commit` | `recipe.commit` | recipes.write |
 | `POST` | `/api/recipes/{id}/refs/{ref}/discard` | `recipe.discard` | recipes.write |

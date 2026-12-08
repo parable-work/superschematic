@@ -602,6 +602,14 @@ func (g *{{ $set.Routes }}) {{ .ShortImplName }}(ctx context.Context{{- range .P
 	}
 	discarded := true
 	return &discarded, nil
+{{- else if eq $op "ref" }}
+	// A caller the route admits reads every live ref of the root, as it
+	// reads a ref's history and its tree: the row rule holds writes alone.
+	row, err := g.ref(ctx, {{ $set.RootKeyParam }}, ref, false)
+	if err != nil {
+		return nil, err
+	}
+	view, err := runtimegraphroutes.RefView({{ $set.Var }}, row)
 {{- else if eq $op "history" }}
 	row, err := g.ref(ctx, {{ $set.RootKeyParam }}, ref, false)
 	if err != nil {

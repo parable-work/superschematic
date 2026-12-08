@@ -65,6 +65,17 @@ pub struct RecipeBranchArgs {
     pub input: types::RecipeGraphBranchInput,
 }
 
+/// The arguments of recipe.ref (`GET /api/recipes/{id}/refs/{ref}`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct RecipeRefArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
+    /// The `ref` path parameter.
+    pub r#ref: types::IdentityUUID,
+}
+
 /// The arguments of recipe.arrange (`POST /api/recipes/{id}/refs/{ref}/arrange`),
 /// decoded and checked by the router. `check` makes the same checks on
 /// arguments a caller builds.

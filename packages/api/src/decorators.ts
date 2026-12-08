@@ -939,6 +939,7 @@ export type GraphOperationName =
   | "rebase"
   | "revert"
   | "discard"
+  | "ref"
   | "history"
   | "compose"
   | "release"

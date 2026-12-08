@@ -220,6 +220,38 @@ describe('the graph operations of fixture-graph-api', () => {
     expect(await refusal(sdk(ANN).recipe.commit(recipe, draft.id, { version: draft.version }))).toMatchObject({ status: 409, code: 'nothing_to_commit' });
   });
 
+  test('ref reads a change set and the primary line it names, whose version a merge takes', async () => {
+    // A change set, as its last write left it: its head is its commit.
+    const read = await sdk(ANN).recipe.ref(recipe, draft.id);
+    expect(read).toEqual({
+      id: draft.id,
+      root: recipe,
+      parent: main,
+      base: read.base,
+      head: firstCommit,
+      name: 'draft',
+      sealed: false,
+      discarded: false,
+      version: draft.version,
+    });
+    // The primary line, which the change set names as its parent: the
+    // version a merge into it takes (#1034). A read is not held to the
+    // ref's creator, so another caller the route admits reads it too.
+    const primary = await sdk(BOB).recipe.ref(recipe, read.parent);
+    expect(primary).toMatchObject({ id: main, root: recipe, name: 'main', sealed: false, discarded: false });
+    expect(primary.parent ?? null).toBeNull();
+    expect(primary.head ?? null).toBeNull();
+    expect(primary.version).toBe(await versionOf(main));
+    expect((await sdk(BOB).recipe.ref(recipe, draft.id)).id).toBe(draft.id);
+    // A ref of another root and a ref that is not there are not found, and
+    // the route takes the permission the graph's other reads take.
+    const other = await newRecipe('Stew');
+    expect((await refusal(sdk(ANN).recipe.ref(other, draft.id))).status).toBe(404);
+    expect((await refusal(sdk(ANN).recipe.ref(recipe, crypto.randomUUID()))).status).toBe(404);
+    expect((await refusal(sdk(LEE).recipe.ref(recipe, main))).status).toBe(403);
+    expect((await refusal(sdk().recipe.ref(recipe, main))).status).toBe(401);
+  });
+
   test("a change set is its creator's: another caller is not found, and the override permission lifts the rule", async () => {
     const edits = { cover: { upsert: [{ photoUrl: 'https://example.com/soup.jpg' }] } };
     expect(await refusal(sdk(BOB).recipe.save(recipe, draft.id, { version: draft.version, edits }))).toMatchObject({
@@ -575,6 +607,7 @@ describe('the MCP endpoint of fixture-graph-api', () => {
         'recipe_materialize',
         'recipe_merge',
         'recipe_rebase',
+        'recipe_ref',
         'recipe_release',
         'recipe_released',
         'recipe_revert',

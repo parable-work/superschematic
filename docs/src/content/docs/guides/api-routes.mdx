@@ -4198,6 +4198,7 @@ ref of that root and `{commit}` a commit of it.
 | `rebase` | `POST /api/recipes/{id}/refs/{ref}/rebase` | `{ version, resolutions? }` | `RecipeGraphMergeResult` |
 | `revert` | `POST /api/recipes/{id}/refs/{ref}/revert` | `{ version, toCommit }` | `RecipeGraphCommitResult` |
 | `discard` | `POST /api/recipes/{id}/refs/{ref}/discard` | `{ version }` | `true` |
+| `ref` | `GET /api/recipes/{id}/refs/{ref}` | | the ref, a `RecipeGraphRef`: its `parent`, its `head` and its `version` |
 | `history` | `GET /api/recipes/{id}/refs/{ref}/history` | | the ref's commits, newest first |
 | `compose` | `GET /api/recipes/{id}/refs/{ref}/tree` | | the ref's tree, a `RecipeGraphTree` |
 | `release` | `POST /api/recipes/{id}/release` | `{ commit, version }` | the release pointer, a `RecipeGraphRelease` |
@@ -4278,6 +4279,13 @@ set is held the same way; a merge into a primary line, which no caller
 owns, is not, and neither is the change set a merge reads. A holder of
 `overridePermission` writes every change set. `by` takes `createdBy`
 alone for now.
+
+A write through a ref takes the ref's `version` as the caller read it, and
+a `merge` the version of the ref it merges into. `ref` reads one: a client
+reads its change set, whose `parent` names the primary line it branched
+from, and then that ref, whose `version` its merge takes. Like `history`
+and `compose` it is a read, which the row rule does not hold: a caller the
+route admits reads every live ref of the root.
 
 The actor of every write is the caller's subject, which the graph records
 as a UUID. A write by a request with no caller, or by one whose subject is

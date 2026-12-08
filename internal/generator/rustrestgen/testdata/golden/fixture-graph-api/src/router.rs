@@ -56,6 +56,8 @@ static RECIPE_ENTITY_HISTORY_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uui
 static RECIPE_ENTITY_HISTORY_KIND: ParamSpec = ParamSpec::new("kind", ParamKind::String).required();
 static RECIPE_ENTITY_HISTORY_KEY: ParamSpec = ParamSpec::new("key", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static RECIPE_BRANCH_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static RECIPE_REF_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static RECIPE_REF_REF: ParamSpec = ParamSpec::new("ref", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static RECIPE_ARRANGE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static RECIPE_ARRANGE_REF: ParamSpec = ParamSpec::new("ref", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static RECIPE_COMMIT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
@@ -135,6 +137,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .operation("branch")
         .apply(post(handle_recipe_branch));
     router = router.route("/api/recipes/{id}/refs", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&state.implementations.authenticator), &["recipes.write"])
+        .operation("ref")
+        .apply(get(handle_recipe_ref));
+    router = router.route("/api/recipes/{id}/refs/{ref}", route);
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &["recipes.write"])
         .operation("arrange")
@@ -1101,6 +1108,178 @@ async fn dispatch_recipe_branch(
             return response;
         }
         run_recipe_branch(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+/// Decodes the arguments of recipe.ref in the order the TypeScript
+/// router reads them: path, query, input, then body fields.
+fn decode_recipe_ref(captures: &HashMap<String, String>) -> Result<RecipeRefArgs, ApiError> {
+    Ok(RecipeRefArgs {
+        id: RECIPE_REF_ID.path(captures)?,
+        r#ref: RECIPE_REF_REF.path(captures)?,
+    })
+}
+
+impl RecipeRefArgs {
+    /// Checks arguments a caller built, in-process rather than in a
+    /// request, as the router checks a request's: each by its parameter's
+    /// rules, then the input by its type's, a refusal the 400 the router
+    /// answers.
+    pub fn check(&self) -> Result<(), ApiError> {
+        RECIPE_REF_ID.check_value(ParamLocation::Path, &self.id)?;
+        RECIPE_REF_REF.check_value(ParamLocation::Path, &self.r#ref)?;
+        Ok(())
+    }
+}
+
+async fn run_recipe_ref(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeRefArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's ref (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_ref(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_ref(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let request_id = request_id_from_headers(&headers);
+    // axum decodes each capture once, but keeps an escape it cannot decode
+    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
+    // both answer a problem here.
+    let path_params = match path_params {
+        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
+        _ => {
+            return error_response(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ))
+        }
+    };
+    let query = match query_values(query) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    let args = match decode_recipe_ref(&path_params) {
+        Ok(args) => args,
+        Err(err) => return error_response(err),
+    };
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/refs/{ref}".to_string());
+    ctx.headers = headers_to_map(&headers);
+    ctx.principal = Some(principal);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    if let Some(response) = check_route_gate(
+        state.route_gate.as_ref(),
+        mcp_gated.is_some(),
+        ctx.principal.as_ref(),
+        RouteAutonomy {
+            operation: "recipe.ref",
+            method: "GET",
+            class: None,
+            mode: None,
+        },
+        &ctx.path_params,
+        &query,
+        None,
+        request_id.as_deref(),
+    )
+    .await
+    {
+        return response;
+    }
+    run_recipe_ref(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_ref(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("ref"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_recipe_ref(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/refs/{ref}".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.ref",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_ref(
             state.as_ref(),
             ctx,
             args,
@@ -3424,6 +3603,7 @@ pub(super) enum DirectRoute {
     Op14,
     Op15,
     Op16,
+    Op17,
 }
 
 pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
@@ -3432,18 +3612,19 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("GET", "/api/recipes/{id}/diff", DirectRoute::Op2),
     ("GET", "/api/recipes/{id}/entities/{kind}/{key}/history", DirectRoute::Op3),
     ("POST", "/api/recipes/{id}/refs", DirectRoute::Op4),
-    ("POST", "/api/recipes/{id}/refs/{ref}/arrange", DirectRoute::Op5),
-    ("POST", "/api/recipes/{id}/refs/{ref}/commit", DirectRoute::Op6),
-    ("POST", "/api/recipes/{id}/refs/{ref}/discard", DirectRoute::Op7),
-    ("PUT", "/api/recipes/{id}/refs/{ref}/edits", DirectRoute::Op8),
-    ("GET", "/api/recipes/{id}/refs/{ref}/history", DirectRoute::Op9),
-    ("POST", "/api/recipes/{id}/refs/{ref}/merge", DirectRoute::Op10),
-    ("POST", "/api/recipes/{id}/refs/{ref}/rebase", DirectRoute::Op11),
-    ("POST", "/api/recipes/{id}/refs/{ref}/revert", DirectRoute::Op12),
-    ("POST", "/api/recipes/{id}/refs/{ref}/seal", DirectRoute::Op13),
-    ("GET", "/api/recipes/{id}/refs/{ref}/tree", DirectRoute::Op14),
-    ("POST", "/api/recipes/{id}/release", DirectRoute::Op15),
-    ("GET", "/api/recipes/{id}/released", DirectRoute::Op16),
+    ("GET", "/api/recipes/{id}/refs/{ref}", DirectRoute::Op5),
+    ("POST", "/api/recipes/{id}/refs/{ref}/arrange", DirectRoute::Op6),
+    ("POST", "/api/recipes/{id}/refs/{ref}/commit", DirectRoute::Op7),
+    ("POST", "/api/recipes/{id}/refs/{ref}/discard", DirectRoute::Op8),
+    ("PUT", "/api/recipes/{id}/refs/{ref}/edits", DirectRoute::Op9),
+    ("GET", "/api/recipes/{id}/refs/{ref}/history", DirectRoute::Op10),
+    ("POST", "/api/recipes/{id}/refs/{ref}/merge", DirectRoute::Op11),
+    ("POST", "/api/recipes/{id}/refs/{ref}/rebase", DirectRoute::Op12),
+    ("POST", "/api/recipes/{id}/refs/{ref}/revert", DirectRoute::Op13),
+    ("POST", "/api/recipes/{id}/refs/{ref}/seal", DirectRoute::Op14),
+    ("GET", "/api/recipes/{id}/refs/{ref}/tree", DirectRoute::Op15),
+    ("POST", "/api/recipes/{id}/release", DirectRoute::Op16),
+    ("GET", "/api/recipes/{id}/released", DirectRoute::Op17),
 ];
 
 /// Dispatches an API route directly without axum, applying request IDs and
@@ -3468,18 +3649,19 @@ pub(super) async fn handle_routes(
             DirectRoute::Op2 => dispatch_recipe_diff(Arc::clone(state), request, params).await,
             DirectRoute::Op3 => dispatch_recipe_entity_history(Arc::clone(state), request, params).await,
             DirectRoute::Op4 => dispatch_recipe_branch(Arc::clone(state), request, params).await,
-            DirectRoute::Op5 => dispatch_recipe_arrange(Arc::clone(state), request, params).await,
-            DirectRoute::Op6 => dispatch_recipe_commit(Arc::clone(state), request, params).await,
-            DirectRoute::Op7 => dispatch_recipe_discard(Arc::clone(state), request, params).await,
-            DirectRoute::Op8 => dispatch_recipe_save(Arc::clone(state), request, params).await,
-            DirectRoute::Op9 => dispatch_recipe_history(Arc::clone(state), request, params).await,
-            DirectRoute::Op10 => dispatch_recipe_merge(Arc::clone(state), request, params).await,
-            DirectRoute::Op11 => dispatch_recipe_rebase(Arc::clone(state), request, params).await,
-            DirectRoute::Op12 => dispatch_recipe_revert(Arc::clone(state), request, params).await,
-            DirectRoute::Op13 => dispatch_recipe_seal(Arc::clone(state), request, params).await,
-            DirectRoute::Op14 => dispatch_recipe_compose(Arc::clone(state), request, params).await,
-            DirectRoute::Op15 => dispatch_recipe_release(Arc::clone(state), request, params).await,
-            DirectRoute::Op16 => dispatch_recipe_released(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_recipe_ref(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_recipe_arrange(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_recipe_commit(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_recipe_discard(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_recipe_save(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_recipe_history(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_recipe_merge(Arc::clone(state), request, params).await,
+            DirectRoute::Op12 => dispatch_recipe_rebase(Arc::clone(state), request, params).await,
+            DirectRoute::Op13 => dispatch_recipe_revert(Arc::clone(state), request, params).await,
+            DirectRoute::Op14 => dispatch_recipe_seal(Arc::clone(state), request, params).await,
+            DirectRoute::Op15 => dispatch_recipe_compose(Arc::clone(state), request, params).await,
+            DirectRoute::Op16 => dispatch_recipe_release(Arc::clone(state), request, params).await,
+            DirectRoute::Op17 => dispatch_recipe_released(Arc::clone(state), request, params).await,
         },
         RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
         RouteMatch::NotFound => not_found_response(),

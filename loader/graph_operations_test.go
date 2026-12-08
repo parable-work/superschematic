@@ -93,6 +93,7 @@ func TestGraphOperationsExpand(t *testing.T) {
 		{"rebase", "POST", "recipes/{id}/refs/{ref}/rebase", []string{arg("id", uuid), arg("ref", uuid), arg("input", "RecipeGraphRebaseInput")}, "RecipeGraphMergeResult", "recipe_rebase", "Recipe graph: rebase", true, false, write},
 		{"revert", "POST", "recipes/{id}/refs/{ref}/revert", []string{arg("id", uuid), arg("ref", uuid), arg("input", "RecipeGraphRevertInput")}, "RecipeGraphCommitResult", "recipe_revert", "Recipe graph: revert", true, false, write},
 		{"discard", "POST", "recipes/{id}/refs/{ref}/discard", []string{arg("id", uuid), arg("ref", uuid), arg("input", "RecipeGraphDiscardInput")}, "boolean", "recipe_discard", "Recipe graph: discard", true, false, write},
+		{"ref", "GET", "recipes/{id}/refs/{ref}", []string{arg("id", uuid), arg("ref", uuid)}, "RecipeGraphRef", "recipe_ref", "Recipe graph: ref", false, true, write},
 		{"history", "GET", "recipes/{id}/refs/{ref}/history", []string{arg("id", uuid), arg("ref", uuid)}, "RecipeGraphCommit[]", "recipe_history", "Recipe graph: history", false, true, write},
 		{"compose", "GET", "recipes/{id}/refs/{ref}/tree", []string{arg("id", uuid), arg("ref", uuid)}, "RecipeGraphTree", "recipe_compose", "Recipe graph: compose", false, true, write},
 		{"release", "POST", "recipes/{id}/release", []string{arg("id", uuid), arg("input", "RecipeGraphReleaseInput")}, "RecipeGraphRelease", "recipe_release", "Recipe graph: release", false, false, []string{"recipes.release"}},
@@ -307,7 +308,7 @@ func TestGraphOperationsRefusals(t *testing.T) {
 	authored := func(name string, op *ir.FieldDef) *ir.OperationSet {
 		return &ir.OperationSet{Name: name, Operations: []*ir.FieldDef{op}}
 	}
-	const operations = "branch, save, arrange, commit, seal, merge, rebase, revert, discard, history, compose, release, released, materialize, diff, entityHistory"
+	const operations = "branch, save, arrange, commit, seal, merge, rebase, revert, discard, ref, history, compose, release, released, materialize, diff, entityHistory"
 	cases := []struct {
 		name string
 		api  func() *ir.Schema

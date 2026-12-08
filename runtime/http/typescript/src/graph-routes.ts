@@ -56,6 +56,7 @@ export type GraphOperationName =
   | 'rebase'
   | 'revert'
   | 'discard'
+  | 'ref'
   | 'history'
   | 'compose'
   | 'release'
@@ -659,6 +660,37 @@ export function graphDiscard(orm: object, graph: GraphFacade, operation: GraphOp
     }
     await writing(graph, ctx).discard(idOf(ref.id, 'ref'), bodyOf(operation, request).version as number);
     return true;
+  });
+}
+
+/**
+ * A ref as the facade answers one, from its live row as the repository
+ * reads it: a row a read finds is not discarded.
+ */
+function refView(row: Row): Values {
+  return {
+    id: row.id,
+    root: row.rootId,
+    parent: row.parentRefId ?? null,
+    base: row.baseCommitId ?? null,
+    head: row.headCommitId ?? null,
+    name: row.name,
+    sealed: row.sealedAt !== null && row.sealedAt !== undefined,
+    discarded: false,
+    version: row._version,
+  };
+}
+
+/**
+ * Ref (#1034): a ref of the root, a change set or a primary line, with
+ * its head and the version a write through it takes. A caller the route
+ * admits reads every live ref of the root, as it reads a ref's history
+ * and its tree; the row rule holds writes alone.
+ */
+export function graphRef(orm: object, _graph: GraphFacade, operation: GraphOperation, ctx: RequestContext, request: GraphRequest): Promise<unknown> {
+  return answered(async () => {
+    const root = await rootOf(orm, operation.graph, request);
+    return refView(await pathRef(orm, operation, ctx, request, root, false));
   });
 }
 

@@ -288,6 +288,7 @@ var graphCases = []string{
 	"save writes rows with order keys, and the tree reads them back",
 	"arrange puts a parent's children in the order given",
 	"commit writes a commit, and a stale version is a version conflict",
+	"ref reads a change set and the primary line it names, whose version a merge takes",
 	"a change set is its creator's: another caller is not found, and the override permission lifts the rule",
 	"merge with a tag commits onto the primary line, and history, diff and materialize read it",
 	"release needs its own permission, a second release at the same version conflicts, and released reads the tree",

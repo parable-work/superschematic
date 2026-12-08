@@ -381,6 +381,46 @@ async fn graph_operations_and_mcp_run_on_sqlite() {
     assert_eq!(status, StatusCode::OK, "ada commit: {body}");
     draft_version = body["data"]["ref"]["version"].as_i64().expect("version");
 
+    // The ref route reads a change set and the primary line it names as
+    // its parent, with the version a merge into it takes (#1034).
+    let (status, body) = send(
+        &router,
+        Method::GET,
+        &format!("/recipes/{recipe}/refs/{draft_id}"),
+        ANN,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "ref: {body}");
+    assert_eq!(body["data"]["id"], json!(draft_id));
+    assert_eq!(body["data"]["name"], json!("draft"));
+    assert_eq!(body["data"]["sealed"], json!(false));
+    assert_eq!(body["data"]["discarded"], json!(false));
+    assert_eq!(body["data"]["version"].as_i64(), Some(draft_version));
+    assert!(body["data"]["head"].is_string(), "the change set's head: {body}");
+    let parent = body["data"]["parent"].as_str().expect("parent").to_owned();
+    let (status, body) = send(
+        &router,
+        Method::GET,
+        &format!("/recipes/{recipe}/refs/{parent}"),
+        ANN,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the primary line: {body}");
+    assert_eq!(body["data"]["name"], json!("main"));
+    assert!(body["data"]["parent"].is_null(), "the primary line's parent: {body}");
+    assert_eq!(body["data"]["version"].as_i64(), Some(ref_version(&db, &main)));
+    let (status, _) = send(
+        &router,
+        Method::GET,
+        &format!("/recipes/{recipe}/refs/00000000-0000-4000-8000-00000000dead"),
+        ANN,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
     // 6. Merge with tag, history, materialize, diff.
     let (status, body) = send(
         &router,
@@ -622,6 +662,7 @@ async fn graph_operations_and_mcp_run_on_sqlite() {
             "recipe_materialize",
             "recipe_merge",
             "recipe_rebase",
+            "recipe_ref",
             "recipe_release",
             "recipe_released",
             "recipe_revert",

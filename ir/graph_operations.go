@@ -43,6 +43,7 @@ const (
 	GraphOpRebase        = "rebase"
 	GraphOpRevert        = "revert"
 	GraphOpDiscard       = "discard"
+	GraphOpRef           = "ref"
 	GraphOpHistory       = "history"
 	GraphOpCompose       = "compose"
 	GraphOpRelease       = "release"
@@ -56,9 +57,9 @@ const (
 // when it narrows none, in the order the loader adds them.
 var GraphOperationNames = []string{
 	GraphOpBranch, GraphOpSave, GraphOpArrange, GraphOpCommit, GraphOpSeal,
-	GraphOpMerge, GraphOpRebase, GraphOpRevert, GraphOpDiscard, GraphOpHistory,
-	GraphOpCompose, GraphOpRelease, GraphOpReleased, GraphOpMaterialize,
-	GraphOpDiff, GraphOpEntityHistory,
+	GraphOpMerge, GraphOpRebase, GraphOpRevert, GraphOpDiscard, GraphOpRef,
+	GraphOpHistory, GraphOpCompose, GraphOpRelease, GraphOpReleased,
+	GraphOpMaterialize, GraphOpDiff, GraphOpEntityHistory,
 }
 
 // GraphOperationsOwned are the operations that write a change set, which

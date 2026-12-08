@@ -683,6 +683,40 @@ async fn {{ .Fn }}_primary(graphs: &Graphs, {{ if $.HasTenancy }}_tenant: Option
     }
 }
 
+/// The live ref `row` names, as the API's ref view holds it (#1034): its
+/// row of the fixed layout's `graph_ref`.
+async fn {{ .Fn }}_ref_view(graphs: &Graphs, row: &GraphRefRow) -> Result<Value, ApiError> {
+    let ref_key = canonical_id(&row.id)?;
+    let view = graphs
+        .db
+        .read_async(move |connection| -> Result<Option<Value>, crate::runtime::orm::Error> {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT id, root_id, parent_ref_id, base_commit_id, head_commit_id, name, sealed_at IS NOT NULL, _version FROM graph_ref WHERE graph = ?1 AND id = ?2 AND deleted_at IS NULL LIMIT 1",
+                )
+                .map_err(|err| crate::runtime::orm::Error::Database(err.to_string()))?;
+            match stmt.query_row(rusqlite::params!["{{ .GraphName }}", ref_key], |row| {
+                Ok(json!({
+                    "id": row.get::<_, String>(0)?,
+                    "root": row.get::<_, String>(1)?,
+                    "parent": row.get::<_, Option<String>>(2)?,
+                    "base": row.get::<_, Option<String>>(3)?,
+                    "head": row.get::<_, Option<String>>(4)?,
+                    "name": row.get::<_, String>(5)?,
+                    "sealed": row.get::<_, bool>(6)?,
+                    "discarded": false,
+                    "version": row.get::<_, i64>(7)?,
+                }))
+            }) {
+                Ok(view) => Ok(Some(view)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(err) => Err(crate::runtime::orm::Error::Database(err.to_string())),
+            }
+        })
+        .await?;
+    view.ok_or_else(|| graph_routes::not_found("ref not found"))
+}
+
 /// The commit `id` of `root`: 404 for one that does not exist and one of
 /// another root.
 async fn {{ .Fn }}_commit(graphs: &Graphs, {{ if $.HasTenancy }}_tenant: Option<&TenantContext>, {{ end }}root: &types::IdentityUUID, id: &types::IdentityUUID) -> Result<(), ApiError> {
@@ -817,6 +851,22 @@ async fn {{ .Fn }}_primary(graphs: &Graphs, {{ if $.HasTenancy }}tenant: Option<
         .find_one(Some(&filter), &FindOptions::default())
         .await?)
 {{- end }}
+}
+
+/// The live ref `row` is, as the API's ref view holds it (#1034): a row a
+/// read finds is not discarded.
+async fn {{ .Fn }}_ref_view(_graphs: &Graphs, row: &database_types::orm::{{ .Graph }}RefRow) -> Result<Value, ApiError> {
+    Ok(json!({
+        "id": value_of(&row.id),
+        "root": value_of(&row.root_id),
+        "parent": value_of(&row.parent_ref_id),
+        "base": value_of(&row.base_commit_id),
+        "head": value_of(&row.head_commit_id),
+        "name": row.name,
+        "sealed": row.sealed_at.is_some(),
+        "discarded": false,
+        "version": row.version,
+    }))
 }
 
 /// The commit `id` of `root`: 404 for one that does not exist and one of
@@ -1069,6 +1119,11 @@ pub(crate) async fn {{ .SnakeName }}(
     let actor = actor(principal.as_ref())?;
     graphs.{{ $set.Field }}.discard(&actor, &row.id, body.version).await.map_err(refused)?;
     Ok(true)
+{{- else if eq $op "ref" }}
+    // A caller the route admits reads every live ref of the root, as it
+    // reads a ref's history and its tree: the row rule holds writes alone.
+    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, false).await?;
+    graph_routes::recode({{ $set.Fn }}_ref_view(graphs, &row).await?)
 {{- else if eq $op "history" }}
     let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, false).await?;
     let commits = graphs.{{ $set.Field }}.history(&row.id).await.map_err(refused)?;

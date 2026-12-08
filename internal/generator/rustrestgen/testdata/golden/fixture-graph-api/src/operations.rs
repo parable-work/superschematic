@@ -84,6 +84,21 @@ pub const RECIPE_BRANCH: OperationInfo = OperationInfo {
     service: None,
 };
 
+/// recipe.ref (`GET /api/recipes/{id}/refs/{ref}`).
+pub const RECIPE_REF: OperationInfo = OperationInfo {
+    namespace: "recipe",
+    name: "ref",
+    method: "GET",
+    path: "/api/recipes/{id}/refs/{ref}",
+    requires_auth: true,
+    permissions: &["recipes.write"],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    body_limit: None,
+    service: None,
+};
+
 /// recipe.arrange (`POST /api/recipes/{id}/refs/{ref}/arrange`).
 pub const RECIPE_ARRANGE: OperationInfo = OperationInfo {
     namespace: "recipe",
@@ -271,6 +286,7 @@ pub const ALL: &[OperationInfo] = &[
     RECIPE_DIFF,
     RECIPE_ENTITY_HISTORY,
     RECIPE_BRANCH,
+    RECIPE_REF,
     RECIPE_ARRANGE,
     RECIPE_COMMIT,
     RECIPE_DISCARD,

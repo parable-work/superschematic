@@ -12,6 +12,7 @@ import {
   graphMaterialize,
   graphMerge,
   graphRebase,
+  graphRef,
   graphRelease,
   graphReleased,
   graphRevert,
@@ -174,6 +175,7 @@ describe('a ref and a commit', () => {
       for (const run of [
         graphCompose(orm, graph, operation('compose'), context(ANN), request({ ref })),
         graphHistory(orm, graph, operation('history'), context(ANN), request({ ref })),
+        graphRef(orm, graph, operation('ref'), context(ANN), request({ ref })),
         graphSave(orm, graph, operation('save', true), context(ANN), request({ ref }, { version: 1, edits: {} })),
         graphMerge(orm, graph, operation('merge'), context(ANN), request({ ref }, { version: 1 })),
         graphRevert(orm, graph, operation('revert'), context(ANN), request({ ref }, { version: 1, toCommit: 'c1' })),
@@ -183,6 +185,44 @@ describe('a ref and a commit', () => {
     }
     expect(calls).toEqual([]);
     expect(asked.find(each => each.table === 'recipeRef')?.filter).toEqual({ id: { eq: 'nowhere' }, rootId: { eq: ROOT } });
+  });
+
+  test('ref answers a live ref of the root as the facade answers one, to any caller the route admits', async () => {
+    const { orm } = repositories({
+      recipe: [{ id: ROOT }],
+      recipeRef: [
+        { id: 'main', rootId: ROOT, parentRefId: null, baseCommitId: null, headCommitId: 'c1', name: 'main', sealedAt: null, createdBy: ANN, _version: 4 },
+        { id: 'draft', rootId: ROOT, parentRefId: 'main', baseCommitId: 'c1', headCommitId: null, name: 'draft', sealedAt: new Date(0), createdBy: ANN, _version: 2 },
+      ],
+      recipeCommit: [],
+    });
+    const { graph, calls } = facade();
+    // The primary line: its head and the version a merge into it takes.
+    expect(await graphRef(orm, graph, operation('ref'), context(BOB), request({ ref: 'main' }))).toEqual({
+      id: 'main',
+      root: ROOT,
+      parent: null,
+      base: null,
+      head: 'c1',
+      name: 'main',
+      sealed: false,
+      discarded: false,
+      version: 4,
+    });
+    // A change set another caller made, sealed: the row rule holds writes alone.
+    expect(await graphRef(orm, graph, operation('ref', true), context(BOB), request({ ref: 'draft' }))).toEqual({
+      id: 'draft',
+      root: ROOT,
+      parent: 'main',
+      base: 'c1',
+      head: null,
+      name: 'draft',
+      sealed: true,
+      discarded: false,
+      version: 2,
+    });
+    // It reads the repositories alone.
+    expect(calls).toEqual([]);
   });
 
   test("a ref the body names is held to the root too", async () => {

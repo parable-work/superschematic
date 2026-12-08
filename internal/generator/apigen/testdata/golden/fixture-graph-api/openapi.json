@@ -2394,6 +2394,120 @@
         }
       }
     },
+    "/api/recipes/{id}/refs/{ref}": {
+      "get": {
+        "description": "Reads a ref of the root, a change set or the primary line a change set names as its parent: its head and the version a write through it takes.",
+        "operationId": "RecipeRefHandler",
+        "parameters": [
+          {
+            "description": "id parameter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ref parameter",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/RecipeGraphRef"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row of the root holds the key, or the root has no such ref, commit or kind; a change set the set's row rule keeps from the caller is not told apart from one that is not there."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "schema_epoch: a commit read is from a newer schema epoch than the server's."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Recipe graph: ref",
+        "tags": [
+          "recipe"
+        ],
+        "x-superschematic-docs": {
+          "capability": "recipe.graph.ref",
+          "description": "Reads a ref of the root, a change set or the primary line a change set names as its parent: its head and the version a write through it takes.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "title": "Recipe graph: ref",
+          "visibility": "public"
+        }
+      }
+    },
     "/api/recipes/{id}/refs/{ref}/arrange": {
       "post": {
         "description": "Puts one parent's children of a kind in the order keys gives, on a change set at version.",

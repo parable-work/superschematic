@@ -270,7 +270,7 @@ export default {
     check(sse.startsWith('event: message\ndata: '), 'unexpected mcp frame: ' + sse);
     const parsed = JSON.parse(sse.slice('event: message\ndata: '.length));
     const names = (parsed?.result?.tools ?? []).map(t => t.name).filter(n => n.startsWith('recipe_')).sort();
-    check(names.length === 16 && names.includes('recipe_save') && names.includes('recipe_release'), 'unexpected mcp tools: ' + JSON.stringify(names));
+    check(names.length === 17 && names.includes('recipe_save') && names.includes('recipe_ref') && names.includes('recipe_release'), 'unexpected mcp tools: ' + JSON.stringify(names));
 
     console.log('graph worker fetch.ts under workerd: instantiated @superschematic/versiongraph from wasm module and served MCP tools');
   },

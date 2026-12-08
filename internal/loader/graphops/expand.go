@@ -127,6 +127,7 @@ var routes = map[string]route{
 	ir.GraphOpRebase:        {"POST", "/refs/{" + RefParam + "}/rebase"},
 	ir.GraphOpRevert:        {"POST", "/refs/{" + RefParam + "}/revert"},
 	ir.GraphOpDiscard:       {"POST", "/refs/{" + RefParam + "}/discard"},
+	ir.GraphOpRef:           {"GET", "/refs/{" + RefParam + "}"},
 	ir.GraphOpHistory:       {"GET", "/refs/{" + RefParam + "}/history"},
 	ir.GraphOpCompose:       {"GET", "/refs/{" + RefParam + "}/tree"},
 	ir.GraphOpRelease:       {"POST", "/release"},
@@ -183,6 +184,7 @@ var descriptions = map[string]string{
 	ir.GraphOpRebase:        "Moves a change set at version onto its parent's head. With conflicts left after resolutions it answers them and writes nothing.",
 	ir.GraphOpRevert:        "Writes the rows that make a change set at version compose to the tree of toCommit, and commits them.",
 	ir.GraphOpDiscard:       "Discards a ref at version, which frees its name.",
+	ir.GraphOpRef:           "Reads a ref of the root, a change set or the primary line a change set names as its parent: its head and the version a write through it takes.",
 	ir.GraphOpHistory:       "Lists the commits a ref wrote, newest first.",
 	ir.GraphOpCompose:       "Reads a ref's tree: its base commit's tree with the ref's own rows laid over it, with its content hash and the problems found in it.",
 	ir.GraphOpRelease:       "Points the root's release at a tagged commit, at the pointer's version: 0 for the root's first release.",
@@ -430,6 +432,9 @@ func (b *builder) operationOf(set *ir.OperationSet, key *ir.FieldDef, op string,
 		refParam("The ref to discard.")
 		input(version)
 		out.TypeRef = ir.TypeRef{Name: "boolean"}
+	case ir.GraphOpRef:
+		refParam("The ref to read.")
+		out.TypeRef = b.ref()
 	case ir.GraphOpHistory:
 		refParam("The ref whose commits to list.")
 		out.TypeRef = b.commit()

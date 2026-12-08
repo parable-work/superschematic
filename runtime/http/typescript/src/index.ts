@@ -452,6 +452,7 @@ export {
   graphMaterialize,
   graphMerge,
   graphRebase,
+  graphRef,
   graphRelease,
   graphReleased,
   graphRevert,

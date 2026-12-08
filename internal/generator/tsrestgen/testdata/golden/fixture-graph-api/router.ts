@@ -17,7 +17,7 @@
 // caller; a refusal of the graph's engine is the problem of its code.
 
 import { Hono, type Env } from 'hono';
-import { graphArrange, graphBranch, graphCommit, graphCompose, graphDiff, graphDiscard, graphEntityHistory, graphHistory, graphMaterialize, graphMerge, graphRebase, graphRelease, graphReleased, graphRevert, graphSave, graphSeal, type GraphOperation, type GraphSet, type OperationSpec } from '@superschematic/http-runtime';
+import { graphArrange, graphBranch, graphCommit, graphCompose, graphDiff, graphDiscard, graphEntityHistory, graphHistory, graphMaterialize, graphMerge, graphRebase, graphRef, graphRelease, graphReleased, graphRevert, graphSave, graphSeal, type GraphOperation, type GraphSet, type OperationSpec } from '@superschematic/http-runtime';
 import {
   mountOperation,
   type RouterRuntimeOptions,
@@ -61,6 +61,7 @@ export type OperationName =
   | 'diff'
   | 'entityHistory'
   | 'branch'
+  | 'ref'
   | 'arrange'
   | 'commit'
   | 'discard'
@@ -129,6 +130,17 @@ export const operationSpecs = {
     queryParams: [],
     bodyParams: [],
     input: { parse: (value: unknown) => parseRecipeGraphBranchInputFromJSON(parseRecipeGraphBranchInputJson(value)), required: true },
+    auth: { public: false, required: true, permissions: ['recipes.write'] },
+    manual: false,
+  },
+  ref: {
+    name: 'ref',
+    namespace: 'recipe',
+    method: 'GET',
+    path: '/api/recipes/{id}/refs/{ref}',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }, { name: 'ref', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
     auth: { public: false, required: true, permissions: ['recipes.write'] },
     manual: false,
   },
@@ -309,6 +321,7 @@ export const graphOperations = {
   diff: { graph: recipeGraph, operation: 'diff' },
   entityHistory: { graph: recipeGraph, operation: 'entityHistory' },
   branch: { graph: recipeGraph, operation: 'branch' },
+  ref: { graph: recipeGraph, operation: 'ref' },
   arrange: { graph: recipeGraph, operation: 'arrange', by: ['createdBy'], overridePermission: 'recipes.admin' },
   commit: { graph: recipeGraph, operation: 'commit', by: ['createdBy'], overridePermission: 'recipes.admin' },
   discard: { graph: recipeGraph, operation: 'discard', by: ['createdBy'], overridePermission: 'recipes.admin' },
@@ -450,6 +463,20 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.branch,
       rateLimitPerMinute: rateLimits.branch,
       timeoutSeconds: timeouts.branch,
+    }
+  );
+  // Recipe's ref (D138): the runtime's handler reads the root through
+  // the repositories and runs the operation through the graph's facade,
+  // and a refusal of the graph's engine is the problem of its code.
+  mountOperation(
+    router,
+    operationSpecs.ref,
+    (ctx, request) => graphRef(options.orm, options.graphs.recipe, graphOperations.ref, ctx, request),
+    options,
+    {
+      bodyLimitBytes: bodyLimits.ref,
+      rateLimitPerMinute: rateLimits.ref,
+      timeoutSeconds: timeouts.ref,
     }
   );
   // Recipe's arrange (D138): the runtime's handler reads the root through

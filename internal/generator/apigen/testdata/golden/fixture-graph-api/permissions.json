@@ -38,6 +38,7 @@
         "RecipeMaterializeHandler",
         "RecipeMergeHandler",
         "RecipeRebaseHandler",
+        "RecipeRefHandler",
         "RecipeReleasedHandler",
         "RecipeRevertHandler",
         "RecipeSaveHandler",

@@ -201,6 +201,15 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 				runtimesession.RequirePermissions("recipes.write"),
 			},
 		},
+		// Reads a ref of the root, a change set or the primary line a change set names as its parent: its head and the version a write through it takes.
+		{
+			Method:  "GET",
+			Path:    "/recipes/{id}/refs/{ref}",
+			Handler: createRecipeRefHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
+			Middlewares: []runtimerouting.Middleware{
+				runtimesession.RequirePermissions("recipes.write"),
+			},
+		},
 		// Puts one parent's children of a kind in the order keys gives, on a change set at version.
 		{
 			Method:  "POST",
@@ -611,6 +620,66 @@ func createRecipeBranchHandler(impl *recipeOperationsRoutes) gohttp.HandlerFunc 
 
 		// Call implementation
 		result, err := impl.Branch(callerContext(r.Context()), Id, &input)
+		if err != nil {
+			// Get logger from context and use proper error handling
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Respond with result
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createRecipeRefHandler creates a handler for GET /api/recipes/{id}/refs/{ref}
+//
+// Reads a ref of the root, a change set or the primary line a change set names as its parent: its head and the version a write through it takes.
+//
+// It runs Recipe's ref, an operation of a version graph of
+// fixture-version-graph-db (D138), through the method of graphs.go that serves it:
+// no implementation method serves it.
+func createRecipeRefHandler(impl *recipeOperationsRoutes) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+		RefStr, err := runtimerouting.PathParam(r, "ref")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "ref must be percent-encoded UTF-8")
+			return
+		}
+		if RefStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "ref is required")
+			return
+		}
+		Ref, err := types.ParseIdentityUUID(RefStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "ref must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Call implementation
+		result, err := impl.Ref(callerContext(r.Context()), Id, Ref)
 		if err != nil {
 			// Get logger from context and use proper error handling
 			logger := LoggerFromContext(r.Context())
