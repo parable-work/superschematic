@@ -50,7 +50,9 @@ func fileDownloadResponse(download *ir.FileDownloadDef) map[string]interface{} {
 		"Last-Modified":          stringHeader("When the file last changed, when the operation says"),
 	}
 	if policy := download.SandboxPolicy(); policy != "" {
-		headers["Content-Security-Policy"] = stringHeader(policy)
+		// The sandbox is the schema's; a policy the operation names adds its
+		// other directives after it (#1047).
+		headers["Content-Security-Policy"] = stringHeader(policy + ", then the other directives of a policy the operation names")
 		headers["Cross-Origin-Resource-Policy"] = stringHeader("same-origin")
 	}
 	content := map[string]interface{}{}

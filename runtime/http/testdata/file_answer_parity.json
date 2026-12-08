@@ -1,5 +1,5 @@
 {
-  "description": "What a FileDownload result answers past its filename (D141). `etags`: the ETag header of the tag an implementation names, a quoted tag as written and any other value in quotes, or `refused` for a value no header can carry. `dates`: the seconds since the epoch an HTTP date names, in the fixed format and the two obsolete ones, or null for a value that is no HTTP date. `matches`: whether an If-None-Match header names an entity tag, by the weak comparison. `answers`: a route's answer for a schema's `download`, the `file` the implementation returns (`lastModified` is RFC 3339) and a request's `method` and `headers`: its `status` and each header of `headers`, null for one the answer does not carry. The TypeScript runtime's downloadResponse, entityTag, parseHttpDate and ifNoneMatchNames and the Go runtime's response.ServeFile, EntityTag, ParseHTTPDate and IfNoneMatchNames answer each vector alike.",
+  "description": "What a FileDownload result answers past its filename (D141). `etags`: the ETag header of the tag an implementation names, a quoted tag as written and any other value in quotes, or `refused` for a value no header can carry. `dates`: the seconds since the epoch an HTTP date names, in the fixed format and the two obsolete ones, or null for a value that is no HTTP date. `matches`: whether an If-None-Match header names an entity tag, by the weak comparison. `answers`: a route's answer for a schema's `download`, the `file` the implementation returns (`lastModified` is RFC 3339) and a request's `method` and `headers`: its `status` and each header of `headers`, null for one the answer does not carry. A sandboxed answer's Content-Security-Policy is the schema's sandbox, then the other directives of the policy the file's headers name, each `sandbox` of that policy left out (#1047). The TypeScript runtime's downloadResponse, entityTag, parseHttpDate and ifNoneMatchNames, the Go runtime's response.ServeFile, EntityTag, ParseHTTPDate and IfNoneMatchNames and the Rust runtime's download_bytes_response, entity_tag, parse_http_date and if_none_match_names answer each vector alike.",
   "etags": [
     { "name": "an opaque value is quoted", "tag": "v3", "header": "\"v3\"" },
     { "name": "a strong tag is sent as written", "tag": "\"v3\"", "header": "\"v3\"" },
@@ -178,7 +178,7 @@
         "content-type": "image/png",
         "content-disposition": "attachment",
         "x-content-type-options": "nosniff",
-        "content-security-policy": "sandbox",
+        "content-security-policy": "sandbox; default-src *",
         "cross-origin-resource-policy": "same-origin"
       }
     },
@@ -193,6 +193,106 @@
         "content-security-policy": "sandbox allow-scripts allow-popups",
         "cross-origin-resource-policy": "same-origin",
         "content-disposition": "inline"
+      }
+    },
+    {
+      "name": "the implementation's directives follow the sandbox",
+      "download": { "contentType": "text/html; charset=utf-8", "disposition": "inline", "sandbox": ["allow-scripts"] },
+      "file": { "headers": { "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'" } },
+      "method": "GET",
+      "request": {},
+      "status": 200,
+      "headers": {
+        "content-security-policy": "sandbox allow-scripts; default-src 'none'; frame-ancestors 'self'",
+        "cross-origin-resource-policy": "same-origin"
+      }
+    },
+    {
+      "name": "the implementation's sandbox is left out, whatever its case and place",
+      "download": { "contentType": "text/html; charset=utf-8", "sandbox": ["allow-scripts"] },
+      "file": {
+        "headers": { "Content-Security-Policy": "sandbox allow-same-origin allow-scripts; default-src 'none' ;; SANDBOX allow-forms;\tSandbox\tallow-top-navigation; frame-ancestors 'self';" }
+      },
+      "method": "GET",
+      "request": {},
+      "status": 200,
+      "headers": {
+        "content-security-policy": "sandbox allow-scripts; default-src 'none'; frame-ancestors 'self'",
+        "cross-origin-resource-policy": "same-origin"
+      }
+    },
+    {
+      "name": "a sandbox alone in the implementation's policy changes nothing",
+      "download": { "contentType": "text/html; charset=utf-8", "sandbox": true },
+      "file": { "headers": { "Content-Security-Policy": "sandbox allow-same-origin allow-scripts" } },
+      "method": "GET",
+      "request": {},
+      "status": 200,
+      "headers": {
+        "content-security-policy": "sandbox",
+        "cross-origin-resource-policy": "same-origin"
+      }
+    },
+    {
+      "name": "a list of policies keeps its policies, each without a sandbox",
+      "download": { "contentType": "text/html; charset=utf-8", "sandbox": ["allow-popups"] },
+      "file": {
+        "headers": { "Content-Security-Policy": "sandbox allow-same-origin, default-src 'self'; sandbox allow-scripts , img-src data:; sandbox" }
+      },
+      "method": "GET",
+      "request": {},
+      "status": 200,
+      "headers": {
+        "content-security-policy": "sandbox allow-popups; default-src 'self', img-src data:",
+        "cross-origin-resource-policy": "same-origin"
+      }
+    },
+    {
+      "name": "a directive that only names sandbox as a value is kept",
+      "download": { "contentType": "text/html; charset=utf-8", "sandbox": true },
+      "file": { "headers": { "Content-Security-Policy": "report-to sandbox; sandbox-src x" } },
+      "method": "GET",
+      "request": {},
+      "status": 200,
+      "headers": {
+        "content-security-policy": "sandbox; report-to sandbox; sandbox-src x",
+        "cross-origin-resource-policy": "same-origin"
+      }
+    },
+    {
+      "name": "an empty policy from the implementation is the sandbox alone",
+      "download": { "contentType": "text/html; charset=utf-8", "sandbox": ["allow-scripts"] },
+      "file": { "headers": { "Content-Security-Policy": " ; , ;" } },
+      "method": "GET",
+      "request": {},
+      "status": 200,
+      "headers": {
+        "content-security-policy": "sandbox allow-scripts",
+        "cross-origin-resource-policy": "same-origin"
+      }
+    },
+    {
+      "name": "without a sandbox the implementation's policy is sent as written",
+      "download": { "contentType": "text/html; charset=utf-8" },
+      "file": { "headers": { "Content-Security-Policy": "sandbox allow-scripts; default-src 'none'" } },
+      "method": "GET",
+      "request": {},
+      "status": 200,
+      "headers": {
+        "content-security-policy": "sandbox allow-scripts; default-src 'none'",
+        "cross-origin-resource-policy": null
+      }
+    },
+    {
+      "name": "a 304 carries the merged policy",
+      "download": { "contentType": "text/html; charset=utf-8", "sandbox": true },
+      "file": { "etag": "v3", "headers": { "Content-Security-Policy": "frame-ancestors 'none'" } },
+      "method": "GET",
+      "request": { "If-None-Match": "\"v3\"" },
+      "status": 304,
+      "headers": {
+        "content-security-policy": "sandbox; frame-ancestors 'none'",
+        "cross-origin-resource-policy": "same-origin"
       }
     },
     {

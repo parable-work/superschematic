@@ -37,7 +37,9 @@ type FileDownloadDef struct {
 	CacheControl string `json:"cacheControl,omitempty" yaml:"cacheControl,omitempty"`
 
 	// Sandbox, when set, has the answer carry Content-Security-Policy:
-	// sandbox and Cross-Origin-Resource-Policy: same-origin (D141).
+	// sandbox and Cross-Origin-Resource-Policy: same-origin (D141). A
+	// policy the implementation names in the file's headers adds its other
+	// directives after the sandbox, which stays this one.
 	Sandbox *FileDownloadSandbox `json:"sandbox,omitempty" yaml:"sandbox,omitempty"`
 }
 

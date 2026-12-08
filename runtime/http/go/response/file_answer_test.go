@@ -186,3 +186,48 @@ func TestFileSpecSandboxPolicy(t *testing.T) {
 		}
 	}
 }
+
+// TestSandboxedPolicyValues: a header of several values is a list of
+// policies, as one value with commas is, and no value's sandbox stands in
+// for the spec's (#1047).
+func TestSandboxedPolicyValues(t *testing.T) {
+	for _, c := range []struct {
+		policies []string
+		want     string
+	}{
+		{nil, "sandbox allow-scripts"},
+		{[]string{""}, "sandbox allow-scripts"},
+		{[]string{"default-src 'none'", "sandbox allow-same-origin; img-src data:"}, "sandbox allow-scripts; default-src 'none', img-src data:"},
+		{[]string{"sandbox allow-same-origin", "SANDBOX"}, "sandbox allow-scripts"},
+		{[]string{"sandbox allow-same-origin", "frame-ancestors 'self'"}, "sandbox allow-scripts; frame-ancestors 'self'"},
+	} {
+		if got := SandboxedPolicy("sandbox allow-scripts", c.policies...); got != c.want {
+			t.Errorf("%q: %q, want %q", c.policies, got, c.want)
+		}
+	}
+}
+
+// TestServeFileMergesThePolicyOnTheWriter: a Content-Security-Policy a
+// middleware set on the response before the route ran keeps its other
+// directives on a sandboxed answer, after the spec's sandbox, and a file's
+// own policy replaces it, as every header of the file's does (#1047).
+func TestServeFileMergesThePolicyOnTheWriter(t *testing.T) {
+	spec := FileSpec{ContentType: "text/html", Sandbox: true, SandboxAllow: []string{"allow-scripts"}}
+	for _, c := range []struct {
+		name string
+		file http.Header
+		want string
+	}{
+		{"the writer's policy", nil, "sandbox allow-scripts; default-src 'none'"},
+		{"the file's policy replaces the writer's", http.Header{"Content-Security-Policy": {"frame-ancestors 'self'", "sandbox allow-modals; img-src data:"}}, "sandbox allow-scripts; frame-ancestors 'self', img-src data:"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			recorder.Header().Set("Content-Security-Policy", "sandbox allow-same-origin; default-src 'none'")
+			ServeFile(recorder, httptest.NewRequest(http.MethodGet, "/api/files/1", nil), spec, &FileDownload{Body: strings.NewReader("the file"), Header: c.file})
+			if got := recorder.Result().Header.Values("Content-Security-Policy"); len(got) != 1 || got[0] != c.want {
+				t.Errorf("Content-Security-Policy = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

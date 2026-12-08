@@ -66,7 +66,9 @@ func TestFileTransfersInTheAPIOutput(t *testing.T) {
 		`\"statement.csv\" unless the operation names another`,
 		// D141: each media type, the disposition, the headers and the 304.
 		`"text/html; charset=utf-8": {`, `inline, with the file's name in filename and filename* (RFC 6266)`,
-		`"description": "sandbox allow-popups"`, `"Cross-Origin-Resource-Policy": {`, `"X-Content-Type-Options": {`,
+		// The sandbox, and that an operation's own policy follows it (#1047).
+		`"description": "sandbox allow-popups, then the other directives of a policy the operation names"`,
+		`"Cross-Origin-Resource-Policy": {`, `"X-Content-Type-Options": {`,
 		`\"private, no-cache\", unless the operation sets another`, `"ETag": {`, `"304": {`,
 	} {
 		if !strings.Contains(output.OpenAPISpecRaw, want) {

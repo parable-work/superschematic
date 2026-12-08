@@ -488,7 +488,8 @@ export interface OperationDownload {
   /**
    * true adds Content-Security-Policy: sandbox and
    * Cross-Origin-Resource-Policy: same-origin (D141); a list adds its
-   * tokens to the policy.
+   * tokens to the policy. The other directives of a policy the
+   * implementation names follow the sandbox (sandboxedPolicy).
    */
   readonly sandbox?: boolean | readonly string[];
 }

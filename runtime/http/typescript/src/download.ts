@@ -10,7 +10,10 @@ RFC 8187). A stream body is sent as the implementation writes it.
 
 Every file answer says X-Content-Type-Options: nosniff. A sandboxed one
 adds Content-Security-Policy: sandbox, with the tokens the schema lists,
-and Cross-Origin-Resource-Policy: same-origin. Cache-Control is the
+and Cross-Origin-Resource-Policy: same-origin. A policy the
+implementation names beside it, in the file's headers, keeps its other
+directives, after the sandbox, and loses any sandbox directive of its own
+(sandboxedPolicy): the sandbox is the schema's alone. Cache-Control is the
 schema's, no-store without one.
 
 With an entity tag or a last-modified time, a GET or a HEAD whose
@@ -47,7 +50,9 @@ export interface FileDownload {
   readonly lastModified?: Date;
   /**
    * Headers beside the ones the route writes, such as Vary. A Cache-Control
-   * here replaces the schema's.
+   * here replaces the schema's, and a Content-Security-Policy here adds its
+   * directives to a sandboxed answer's, after the sandbox, which stays the
+   * schema's (sandboxedPolicy).
    */
   readonly headers?: Readonly<Record<string, string>>;
 }
@@ -201,6 +206,39 @@ export function sandboxPolicy(sandbox: OperationDownload['sandbox']): string | u
   return sandbox === true ? 'sandbox' : ['sandbox', ...sandbox].join(' ');
 }
 
+/** ASCII whitespace, which parts a directive's name from its value and surrounds a directive. */
+const POLICY_SPACE = /[\t\n\f\r ]+/u;
+const POLICY_TRIM = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/gu;
+
+/**
+ * The Content-Security-Policy of a sandboxed file answer whose
+ * implementation names a policy too: sandbox, the schema's (sandboxPolicy),
+ * then the directives of policy, the implementation's, as it wrote them.
+ * `sandbox allow-scripts` and `default-src 'none'; frame-ancestors 'self'`
+ * answer `sandbox allow-scripts; default-src 'none'; frame-ancestors 'self'`.
+ *
+ * The sandbox stays the schema's: every `sandbox` directive of policy is
+ * left out, whatever its case. A browser reads the first directive of a
+ * name in a policy and the last sandbox of a list of policies, so one the
+ * implementation wrote could otherwise stand in for the schema's. A policy
+ * with commas is a list of policies: the sandbox joins the first that
+ * keeps a directive, and the others follow it as policies of their own. A
+ * policy that keeps no directive answers the sandbox alone.
+ */
+export function sandboxedPolicy(sandbox: string, policy: string | null | undefined): string {
+  const policies: string[][] = [];
+  for (const serialized of (policy ?? '').split(',')) {
+    const directives = serialized
+      .split(';')
+      .map(directive => directive.replace(POLICY_TRIM, ''))
+      .filter(directive => directive !== '' && directive.split(POLICY_SPACE)[0]!.toLowerCase() !== 'sandbox');
+    if (directives.length > 0) policies.push(directives);
+  }
+  if (policies.length === 0) return sandbox;
+  policies[0]!.unshift(sandbox);
+  return policies.map(directives => directives.join('; ')).join(', ');
+}
+
 /**
  * The response of a FileDownload result: the file, its media type, its
  * name and its validators, or a 304 when request's validators match them.
@@ -242,9 +280,11 @@ function fileResponse(file: FileDownload, download: OperationDownload, requestId
   headers.set('cache-control', download.cacheControl ?? 'no-store');
   for (const [name, value] of Object.entries(file.headers ?? {})) headers.set(name, value);
   headers.set('x-content-type-options', 'nosniff');
-  const policy = sandboxPolicy(download.sandbox);
-  if (policy !== undefined) {
-    headers.set('content-security-policy', policy);
+  const sandbox = sandboxPolicy(download.sandbox);
+  if (sandbox !== undefined) {
+    // The file's policy keeps its other directives; the sandbox is the
+    // schema's.
+    headers.set('content-security-policy', sandboxedPolicy(sandbox, headers.get('content-security-policy')));
     headers.set('cross-origin-resource-policy', 'same-origin');
   }
   if (etag !== undefined) headers.set('etag', etag);

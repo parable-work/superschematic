@@ -494,6 +494,7 @@ export {
   notModified,
   parseHttpDate,
   sandboxPolicy,
+  sandboxedPolicy,
 } from './download.js';
 export type { DownloadRequest, FileDownload } from './download.js';
 export {

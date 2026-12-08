@@ -126,7 +126,9 @@ export type FileDownloadConfig = {
   /**
    * true answers the file with Content-Security-Policy: sandbox and
    * Cross-Origin-Resource-Policy: same-origin (D141); a list adds its
-   * tokens to the policy: ["allow-scripts"].
+   * tokens to the policy: ["allow-scripts"]. A Content-Security-Policy
+   * the implementation names among the file's headers adds its other
+   * directives after the sandbox, which stays the one written here.
    */
   readonly sandbox?: boolean | readonly string[];
 };

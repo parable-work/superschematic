@@ -265,3 +265,65 @@ fn file_answer_matches_parity_corpus() {
         }
     }
 }
+
+/// A header of several values is a list of policies, as one value with
+/// commas is: the sandbox joins the first that keeps a directive, and no
+/// value's sandbox stands in for the spec's (#1047).
+#[test]
+fn sandboxed_policy_reads_each_value_of_the_header() {
+    use superschematic_http_runtime::download::sandboxed_policy;
+
+    let sandbox = "sandbox allow-scripts";
+    for (policies, want) in [
+        (vec![], "sandbox allow-scripts"),
+        (vec![""], "sandbox allow-scripts"),
+        (
+            vec![
+                "default-src 'none'",
+                "sandbox allow-same-origin; img-src data:",
+            ],
+            "sandbox allow-scripts; default-src 'none', img-src data:",
+        ),
+        (
+            vec!["sandbox allow-same-origin", "SANDBOX"],
+            "sandbox allow-scripts",
+        ),
+        (
+            vec!["sandbox allow-same-origin", "frame-ancestors 'self'"],
+            "sandbox allow-scripts; frame-ancestors 'self'",
+        ),
+    ] {
+        assert_eq!(
+            sandboxed_policy(sandbox, policies.iter().copied()),
+            want,
+            "{policies:?}"
+        );
+    }
+
+    // Each value of the file's header reaches the answer's one policy.
+    let spec = FileSpec {
+        content_type: "text/html",
+        content_types: &[],
+        filename: None,
+        disposition: None,
+        cache_control: None,
+        sandbox: true,
+        sandbox_allow: &["allow-scripts"],
+    };
+    let mut file = FileDownload::new("<p>hi</p>");
+    let name = HeaderName::from_static("content-security-policy");
+    file.headers.append(
+        name.clone(),
+        HeaderValue::from_static("frame-ancestors 'self'"),
+    );
+    file.headers.append(
+        name.clone(),
+        HeaderValue::from_static("sandbox allow-modals; img-src data:"),
+    );
+    let resp = download_bytes_response(Ok(file), &spec, &Method::GET, &HeaderMap::new(), None);
+    let sent: Vec<_> = resp.headers().get_all(&name).iter().collect();
+    assert_eq!(
+        sent,
+        ["sandbox allow-scripts; frame-ancestors 'self', img-src data:"]
+    );
+}

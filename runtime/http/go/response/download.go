@@ -33,7 +33,10 @@ type FileDownload struct {
 	// Last-Modified to the second; the zero time sends none.
 	LastModified time.Time
 	// Header holds headers beside the ones the route writes, such as Vary.
-	// A Cache-Control here replaces the schema's.
+	// A Cache-Control here replaces the schema's, and a
+	// Content-Security-Policy here adds its directives to a sandboxed
+	// answer's, after the sandbox, which stays the schema's
+	// (SandboxedPolicy).
 	Header http.Header
 }
 
@@ -69,6 +72,52 @@ func (s FileSpec) SandboxPolicy() string {
 		return ""
 	}
 	return strings.Join(append([]string{"sandbox"}, s.SandboxAllow...), " ")
+}
+
+// policySpace is ASCII whitespace, which parts a directive's name from its
+// value and surrounds a directive.
+const policySpace = "\t\n\f\r "
+
+// SandboxedPolicy is the Content-Security-Policy of a sandboxed file answer
+// whose implementation names a policy too: sandbox, the schema's
+// (FileSpec.SandboxPolicy), then the directives of policies, the values of
+// the implementation's header, as it wrote them. `sandbox allow-scripts`
+// and `default-src 'none'; frame-ancestors 'self'` answer `sandbox
+// allow-scripts; default-src 'none'; frame-ancestors 'self'`.
+//
+// The sandbox stays the schema's: every `sandbox` directive of policies is
+// left out, whatever its case. A browser reads the first directive of a
+// name in a policy and the last sandbox of a list of policies, so one the
+// implementation wrote could otherwise stand in for the schema's. A value
+// with commas, and each value past the first, is a list of policies: the
+// sandbox joins the first that keeps a directive, and the others follow it
+// as policies of their own. Policies that keep no directive answer the
+// sandbox alone. The TypeScript runtime's sandboxedPolicy writes the same
+// header (runtime/http/testdata/file_answer_parity.json).
+func SandboxedPolicy(sandbox string, policies ...string) string {
+	kept := []string{}
+	for _, serialized := range strings.Split(strings.Join(policies, ","), ",") {
+		var directives []string
+		for _, directive := range strings.Split(serialized, ";") {
+			directive = strings.Trim(directive, policySpace)
+			name := directive
+			if i := strings.IndexAny(directive, policySpace); i >= 0 {
+				name = directive[:i]
+			}
+			if directive == "" || strings.EqualFold(name, "sandbox") {
+				continue
+			}
+			directives = append(directives, directive)
+		}
+		if len(directives) > 0 {
+			kept = append(kept, strings.Join(directives, "; "))
+		}
+	}
+	if len(kept) == 0 {
+		return sandbox
+	}
+	kept[0] = sandbox + "; " + kept[0]
+	return strings.Join(kept, ", ")
 }
 
 // DownloadFilename is the name a filename offers once its directories and
@@ -300,8 +349,10 @@ func File(w http.ResponseWriter, r *http.Request, contentType, defaultFilename s
 // ServeFile answers a FileDownload result (D81, D141): the file's headers,
 // its Content-Type, the Content-Disposition of its filename, or the spec's
 // when it names none, its validators, then its body. Every answer says
-// X-Content-Type-Options: nosniff, a sandboxed one carries its policy, and
-// Cache-Control is the spec's, no-store without one. A request whose
+// X-Content-Type-Options: nosniff, a sandboxed one carries its policy, with
+// the other directives of a policy the file names after the sandbox
+// (SandboxedPolicy), and Cache-Control is the spec's, no-store without one.
+// A request whose
 // validators match the file's is answered 304 and the body is closed
 // unread. A nil file, a media type the spec does not list and an entity
 // tag no header can carry are the implementation's errors, a 500.
@@ -343,8 +394,10 @@ func ServeFile(w http.ResponseWriter, r *http.Request, spec FileSpec, file *File
 	}
 	noStore(w)
 	header.Set("X-Content-Type-Options", "nosniff")
-	if policy := spec.SandboxPolicy(); policy != "" {
-		header.Set("Content-Security-Policy", policy)
+	if sandbox := spec.SandboxPolicy(); sandbox != "" {
+		// The file's policy keeps its other directives; the sandbox is the
+		// spec's.
+		header.Set("Content-Security-Policy", SandboxedPolicy(sandbox, header.Values("Content-Security-Policy")...))
 		header.Set("Cross-Origin-Resource-Policy", "same-origin")
 	}
 	if etag != "" {

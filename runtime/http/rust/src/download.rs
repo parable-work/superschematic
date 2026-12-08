@@ -7,8 +7,11 @@
 //!
 //! Every file answer says `X-Content-Type-Options: nosniff`. A sandboxed one
 //! adds `Content-Security-Policy: sandbox`, with the tokens the schema lists,
-//! and `Cross-Origin-Resource-Policy: same-origin`. `Cache-Control` is the
-//! schema's, `no-store` without one.
+//! and `Cross-Origin-Resource-Policy: same-origin`. A policy the
+//! implementation names beside it, in the file's headers, keeps its other
+//! directives, after the sandbox, and loses any sandbox directive of its
+//! own ([`sandboxed_policy`]): the sandbox is the schema's alone.
+//! `Cache-Control` is the schema's, `no-store` without one.
 //!
 //! With an entity tag or a last-modified time, a `GET` or `HEAD` whose
 //! `If-None-Match` names the tag, or, when it sends no `If-None-Match`, whose
@@ -65,7 +68,9 @@ pub struct FileDownload {
     /// When the file last changed (D141), sent as `Last-Modified` to the second.
     pub last_modified: Option<SystemTime>,
     /// Headers beside the ones the route writes, such as `Vary`. A `Cache-Control`
-    /// here replaces the schema's.
+    /// here replaces the schema's, and a `Content-Security-Policy` here adds its
+    /// directives to a sandboxed answer's, after the sandbox, which stays the
+    /// schema's ([`sandboxed_policy`]).
     pub headers: HeaderMap,
 }
 
@@ -148,6 +153,50 @@ impl FileSpec {
             policy.push_str(token);
         }
         Some(policy)
+    }
+}
+
+/// ASCII whitespace, which parts a directive's name from its value and
+/// surrounds a directive.
+const POLICY_SPACE: [char; 5] = ['\t', '\n', '\x0c', '\r', ' '];
+
+/// The `Content-Security-Policy` of a sandboxed file answer whose
+/// implementation names a policy too: `sandbox`, the schema's
+/// ([`FileSpec::sandbox_policy`]), then the directives of `policies`, the
+/// values of the implementation's header, as it wrote them. `sandbox
+/// allow-scripts` and `default-src 'none'; frame-ancestors 'self'` answer
+/// `sandbox allow-scripts; default-src 'none'; frame-ancestors 'self'`.
+///
+/// The sandbox stays the schema's: every `sandbox` directive of `policies`
+/// is left out, whatever its case. A browser reads the first directive of a
+/// name in a policy and the last sandbox of a list of policies, so one the
+/// implementation wrote could otherwise stand in for the schema's. A value
+/// with commas, and each value past the first, is a list of policies: the
+/// sandbox joins the first that keeps a directive, and the others follow it
+/// as policies of their own. Policies that keep no directive answer the
+/// sandbox alone. Held to `runtime/http/testdata/file_answer_parity.json`.
+pub fn sandboxed_policy<'a>(sandbox: &str, policies: impl IntoIterator<Item = &'a str>) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    for serialized in policies.into_iter().flat_map(|value| value.split(',')) {
+        let directives: Vec<&str> = serialized
+            .split(';')
+            .map(|directive| directive.trim_matches(POLICY_SPACE))
+            .filter(|directive| {
+                let name = directive.split(POLICY_SPACE).next().unwrap_or_default();
+                !directive.is_empty() && !name.eq_ignore_ascii_case("sandbox")
+            })
+            .collect();
+        if !directives.is_empty() {
+            kept.push(directives.join("; "));
+        }
+    }
+    match kept.first_mut() {
+        None => sandbox.to_owned(),
+        Some(first) => {
+            first.insert_str(0, "; ");
+            first.insert_str(0, sandbox);
+            kept.join(", ")
+        }
     }
 }
 
@@ -509,10 +558,20 @@ pub fn download_bytes_response(
         }
     }
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    if let Some(policy) = spec.sandbox_policy() {
-        if let Ok(value) = HeaderValue::from_str(&policy) {
-            headers.insert(CONTENT_SECURITY_POLICY, value);
-        }
+    if let Some(sandbox) = spec.sandbox_policy() {
+        // The file's policy keeps its other directives; the sandbox is the
+        // spec's. A value that is not text is left out with its sandbox.
+        let policy = sandboxed_policy(
+            &sandbox,
+            headers
+                .get_all(CONTENT_SECURITY_POLICY)
+                .iter()
+                .filter_map(|value| value.to_str().ok()),
+        );
+        let value = HeaderValue::from_str(&policy)
+            .or_else(|_| HeaderValue::from_str(&sandbox))
+            .unwrap_or_else(|_| HeaderValue::from_static("sandbox"));
+        headers.insert(CONTENT_SECURITY_POLICY, value);
         headers.insert(
             CROSS_ORIGIN_RESOURCE_POLICY,
             HeaderValue::from_static("same-origin"),
