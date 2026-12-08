@@ -12,7 +12,8 @@ use superschematic_http_runtime::bucket::{
 };
 use superschematic_http_runtime::handle::block_on;
 use superschematic_http_runtime::memorystore::{
-    check_segment, for_tenant, InProcessMemoryStore, MemoryStore, Ref,
+    check_segment, for_tenant, full_name, Handler, InProcessMemoryStore, MemoryStore,
+    MemoryStoreError, Ref, Subscription,
 };
 use superschematic_http_runtime::tenancy::{
     check_tenant_id, normalize_host, ResolvedFrom, TenantContext, TenantError, MAX_TENANT_ID_BYTES,
@@ -188,6 +189,117 @@ fn tenant_memory_store_isolates_keys_and_channels() {
             "", "a:b", "a*b", "a?b", "a[b", "a]b", "a@b", "a\\b", "a\x00b",
         ] {
             assert!(check_segment(bad).is_err(), "segment {bad:?} must fail");
+        }
+    });
+}
+
+/// A store that takes no prefix: it hands every call to the in-process
+/// store it holds and leaves `with_name_prefix` at its default, as a
+/// store written outside this crate does.
+struct NoPrefixStore(Arc<InProcessMemoryStore>);
+
+#[async_trait::async_trait]
+impl MemoryStore for NoPrefixStore {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn available(&self) -> bool {
+        self.0.available()
+    }
+    async fn publish(&self, channel: &Ref, data: &[u8]) -> Result<(), MemoryStoreError> {
+        self.0.publish(channel, data).await
+    }
+    async fn subscribe(
+        &self,
+        channel: &Ref,
+        handler: Handler,
+    ) -> Result<Subscription, MemoryStoreError> {
+        self.0.subscribe(channel, handler).await
+    }
+    async fn increment(&self, key: &Ref, ttl: Duration) -> Result<i64, MemoryStoreError> {
+        self.0.increment(key, ttl).await
+    }
+    async fn count(&self, key: &Ref) -> Result<i64, MemoryStoreError> {
+        self.0.count(key).await
+    }
+    async fn claim(&self, key: &Ref, ttl: Duration) -> Result<bool, MemoryStoreError> {
+        self.0.claim(key, ttl).await
+    }
+    async fn delete(&self, key: &Ref) -> Result<(), MemoryStoreError> {
+        self.0.delete(key).await
+    }
+    async fn add(
+        &self,
+        set: &Ref,
+        member: &str,
+        ttl: Duration,
+        max_members: usize,
+    ) -> Result<(), MemoryStoreError> {
+        self.0.add(set, member, ttl, max_members).await
+    }
+    async fn remove(&self, set: &Ref, member: &str) -> Result<(), MemoryStoreError> {
+        self.0.remove(set, member).await
+    }
+    async fn members(
+        &self,
+        set: &Ref,
+        max_members: usize,
+    ) -> Result<Vec<String>, MemoryStoreError> {
+        self.0.members(set, max_members).await
+    }
+    async fn close(&self) {}
+}
+
+/// A tenant's name opens with `@<tenant>:`, which no declaration's name
+/// can, so a tenant's key is its own whatever the tenant is called: here
+/// the tenant has the name `tenant` and a declaration's name, and that
+/// declaration's first part has another declaration's name.
+#[test]
+fn tenant_names_are_apart_from_names_outside_every_tenant() {
+    block_on(async {
+        let ttl = Duration::from_secs(60);
+        assert_eq!(
+            full_name("cache", &Ref::new("views", "@hits:views")),
+            "cache@hits:views"
+        );
+        assert_eq!(
+            full_name("cache", &Ref::new("hits", "hits:views")),
+            "cache:hits:views"
+        );
+
+        for tenant_id in ["hits", "tenant"] {
+            let base = Arc::new(InProcessMemoryStore::new("cache"));
+            // Keys outside every tenant that the tenant's names resemble.
+            let plain = [
+                Ref::new("hits", "hits:views"),
+                Ref::new("tenant", format!("tenant:{tenant_id}:views")),
+            ];
+            for key in &plain {
+                assert_eq!(base.increment(key, ttl).await.unwrap(), 1);
+            }
+
+            let views = Ref::new("views", "views");
+            let tenant = TenantContext::for_test(tenant_id, None);
+            let scoped = for_tenant(NoPrefixStore(Arc::clone(&base)), tenant.clone()).unwrap();
+            assert_eq!(
+                scoped.increment(&views, ttl).await.unwrap(),
+                1,
+                "tenant {tenant_id}: its key counts from its own first increment"
+            );
+
+            // The tenant's view of the built-in store holds the same key.
+            let view = for_tenant(Arc::clone(&base), tenant).unwrap();
+            assert_eq!(view.count(&views).await.unwrap(), 1);
+            assert_eq!(view.increment(&views, ttl).await.unwrap(), 2);
+
+            for key in &plain {
+                assert_eq!(
+                    base.count(key).await.unwrap(),
+                    1,
+                    "tenant {tenant_id}: {} keeps its own count",
+                    key.name
+                );
+            }
         }
     });
 }

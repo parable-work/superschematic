@@ -343,7 +343,7 @@ pub struct RedisMemoryStore {
 
 impl RedisMemoryStore {
     fn full_name(&self, reference: &Ref) -> String {
-        format!("{}:{}", self.name(), reference.name)
+        super::full_name(self.name(), reference)
     }
 }
 

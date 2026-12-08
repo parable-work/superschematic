@@ -454,6 +454,21 @@ pub fn prefix(store: &str, member: Option<&str>) -> Result<String, MemoryStoreEr
     }
 }
 
+/// The name a store keys or publishes `reference` under: its prefix, `:`,
+/// and the reference's name. A reference scoped to a tenant has a name that
+/// opens with `@<tenant>:` ([`TenantMemoryStore`] over a store that takes no
+/// prefix), and its full name is `<prefix>@<tenant>:<name>`: the name a
+/// tenant's view of a built-in store gives the same reference, as the Go
+/// and TypeScript runtimes write it.
+#[must_use]
+pub fn full_name(prefix: &str, reference: &Ref) -> String {
+    if reference.name.starts_with('@') {
+        format!("{prefix}{}", reference.name)
+    } else {
+        format!("{prefix}:{}", reference.name)
+    }
+}
+
 /// A part's wire string: the value as its JSON encoding writes it, a
 /// string as it is, an integer in base 10 and a boolean `true` or `false`.
 /// A scalar is written in its canonical form (a UUID in its wire form), an
@@ -1180,7 +1195,7 @@ impl InProcessMemoryStore {
     }
 
     fn full_name(&self, reference: &Ref) -> String {
-        format!("{}:{}", self.name, reference.name)
+        full_name(&self.name, reference)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, InProcessState> {
@@ -1489,8 +1504,10 @@ impl MemoryStore for InProcessMemoryStore {
 /// Every key and pub/sub channel is namespaced as
 /// `{store}@{tenant}:<ref.name>` on built-in stores ([`InProcessMemoryStore`],
 /// [`DisabledMemoryStore`], and Redis/Valkey stores). Custom stores that do
-/// not override prefix scoping receive a tenant-prefixed [`Ref::name`]
-/// (`tenant:<tenant>:<ref.name>`).
+/// not override prefix scoping receive a tenant-scoped [`Ref::name`],
+/// `@<tenant>:<ref.name>`, as the Go and TypeScript runtimes write it. No
+/// segment holds `@`, so no declaration's name opens with it, and such a
+/// name is never a name outside every tenant.
 pub struct TenantMemoryStore<S: MemoryStore> {
     inner: S,
     scoped: Option<Arc<dyn MemoryStore>>,
@@ -1537,7 +1554,7 @@ impl<S: MemoryStore> TenantMemoryStore<S> {
     fn fallback_ref(&self, reference: &Ref) -> Ref {
         Ref {
             declaration: reference.declaration.clone(),
-            name: format!("tenant:{}:{}", self.tenant.tenant_id(), reference.name),
+            name: format!("@{}:{}", self.tenant.tenant_id(), reference.name),
         }
     }
 }

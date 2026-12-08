@@ -390,12 +390,19 @@ model (`implements User`, `implements UserRole`):
 
 ### `MemoryStore` namespacing
 
-Shared caches, counters, claims, and pub/sub channels are isolated per tenant
-under the prefix `{store}@{tenant}:<name>` (or `<tenant>:<name>` for custom
-backends that do not implement `Prefixable`):
+Shared caches, counters, claims, sets, and pub/sub channels are isolated per
+tenant under the prefix `{store}@{tenant}:<name>`. A custom backend that takes
+no prefix is handed each name as `@<tenant>:<name>`. No declaration's name can
+open with `@`, so a tenant's names stay apart from the names outside every
+tenant whatever the tenant is called, and a backend that writes its names with
+the runtime's helper (`memorystore.FullName` in Go, `formatMemoryStoreKey` in
+TypeScript, `memorystore::full_name` in Rust) writes the same
+`{store}@{tenant}:<name>`:
 
-- **Go**: `memorystore.ForTenant(store, tc)` or `memorystore.ForContext(ctx, store)`
-  (and `KeyForTenant` / `ChannelForTenant`).
+- **Go**: `memorystore.ForTenant(store, tc)` or `memorystore.ForContext(ctx, store)`.
+  `KeyForTenant`, `ChannelForTenant` and `MemberSetForTenant`, which a generated
+  definition's `ForTenant` calls, scope one key, channel or set for a caller
+  that holds the shared store: each names what the tenant's view names.
 - **TypeScript**: `tenantMemoryStore(store, tc)` from `@superschematic/http-runtime`,
   or the generated API helpers `memoryStoreFor(store, tenant?)` and
   `memoryStoresFor(deps, tenant?)`.

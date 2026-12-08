@@ -269,7 +269,7 @@ func TestForTenant_SetIsolation(t *testing.T) {
 	defer func() { _ = backing.Close() }()
 	scoped, err := memorystore.MemberSetForTenant(viewers, tenancy.NewForTest("tenant-a", ""))
 	require.NoError(t, err)
-	assert.Equal(t, "tenant-a:page-viewers:p1", scoped.Name())
+	assert.Equal(t, "@tenant-a:page-viewers:p1", scoped.Name())
 	assert.Equal(t, time.Minute, scoped.TTL())
 	assert.Equal(t, 8, scoped.MaxMembers())
 	require.NoError(t, scoped.Add(ctx, backing, "ada"))
@@ -280,4 +280,89 @@ func TestForTenant_SetIsolation(t *testing.T) {
 	require.ErrorIs(t, err, memorystore.ErrInvalidTenant)
 	_, err = memorystore.MemberSetForTenant(memorystore.MemberSet{}, tenancy.NewForTest("tenant-a", ""))
 	require.Error(t, err)
+}
+
+// A tenant's name opens with `@<tenant>:`, which no declaration's name can,
+// so a tenant's key, set or channel is its own whatever the tenant is
+// called: here the tenant has a declaration's name, and that declaration's
+// first part has another declaration's name.
+func TestTenantNamesAreApartFromNamesOutsideEveryTenant(t *testing.T) {
+	ctx := context.Background()
+	tenant := tenancy.NewForTest("hits", "")
+
+	plainName, err := memorystore.Name("hits", "views")
+	require.NoError(t, err)
+	plain := memorystore.NewKey("hits", plainName, time.Minute)
+	viewsName, err := memorystore.Name("views")
+	require.NoError(t, err)
+	views := memorystore.NewKey("views", viewsName, time.Minute)
+
+	stores := map[string]func(*memorystore.InProcess) memorystore.Store{
+		"built-in":        func(s *memorystore.InProcess) memorystore.Store { return s },
+		"takes no prefix": func(s *memorystore.InProcess) memorystore.Store { return nonPrefixableStore{inner: s} },
+	}
+	for name, wrap := range stores {
+		t.Run(name, func(t *testing.T) {
+			backing := memorystore.NewInProcess("cache")
+			defer func() { _ = backing.Close() }()
+			store := wrap(backing)
+
+			_, err := plain.Increment(ctx, store)
+			require.NoError(t, err)
+
+			// The key the definition scopes to the tenant, on the shared store.
+			scoped, err := memorystore.KeyForTenant(views, tenant)
+			require.NoError(t, err)
+			assert.Equal(t, "@hits:views", scoped.Name())
+			assert.Equal(t, "cache@hits:views", memorystore.FullName(store.Name(), scoped.Ref()))
+			got, err := scoped.Increment(ctx, store)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), got, "the tenant's key counts from its own first increment")
+
+			// The tenant's view of the store holds the same key.
+			view, err := memorystore.ForTenant(store, tenant)
+			require.NoError(t, err)
+			got, err = views.Count(ctx, view)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), got, "the view and the scoped key are one key")
+			got, err = views.Increment(ctx, view)
+			require.NoError(t, err)
+			assert.Equal(t, int64(2), got)
+
+			got, err = plain.Count(ctx, store)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), got, "the key outside every tenant keeps its own count")
+		})
+	}
+}
+
+func TestTenantSetsAndChannelsAreApartFromNamesOutsideEveryTenant(t *testing.T) {
+	ctx := context.Background()
+	tenant := tenancy.NewForTest("page-viewers", "")
+	backing := memorystore.NewInProcess("cache")
+	defer func() { _ = backing.Close() }()
+
+	plainName, err := memorystore.Name("page-viewers", "online")
+	require.NoError(t, err)
+	plain := memorystore.NewMemberSet("page-viewers", plainName, time.Minute, 8)
+	onlineName, err := memorystore.Name("online")
+	require.NoError(t, err)
+	online := memorystore.NewMemberSet("online", onlineName, time.Minute, 8)
+
+	scoped, err := memorystore.MemberSetForTenant(online, tenant)
+	require.NoError(t, err)
+	require.NoError(t, scoped.Add(ctx, backing, "ada"))
+	got, err := plain.Members(ctx, backing)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	view, err := memorystore.ForTenant(backing, tenant)
+	require.NoError(t, err)
+	got, err = online.Members(ctx, view)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ada"}, got)
+
+	ch, err := memorystore.ChannelForTenant(memorystore.NewChannel[string]("online", onlineName), tenant)
+	require.NoError(t, err)
+	assert.Equal(t, "@page-viewers:online", ch.Name())
+	assert.Equal(t, "cache@page-viewers:online", memorystore.FullName(backing.Name(), ch.Ref()))
 }

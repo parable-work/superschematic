@@ -30,6 +30,7 @@ package memorystore
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/parable-work/superschematic/ir"
@@ -180,8 +181,15 @@ func IsDisabled(s Store) bool {
 }
 
 // FullName is the name the store keys or publishes ref under: its prefix,
-// `:`, and ref's name.
+// `:`, and ref's name. A ref scoped to a tenant has a name that opens with
+// `@<tenant>:` (KeyForTenant, ChannelForTenant, MemberSetForTenant, and
+// ForTenant over a store that takes no prefix), and its full name is
+// `<prefix>@<tenant>:<name>`: the name a tenant's view of the store gives
+// the same ref, as the TypeScript and Rust runtimes write it.
 func FullName(prefix string, ref Ref) string {
+	if strings.HasPrefix(ref.Name, tenantMarker) {
+		return prefix + ref.Name
+	}
 	return prefix + ":" + ref.Name
 }
 

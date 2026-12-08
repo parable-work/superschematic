@@ -43,11 +43,22 @@ func TenantPrefix(storeName string, tc tenancy.Context) (string, error) {
 	return storeName + "@" + tenantID, nil
 }
 
+// tenantMarker opens the name of a ref scoped to a tenant. No segment holds
+// `@` (CheckSegment), so no declaration's name opens with it: a tenant's
+// name is never a name outside every tenant, whatever the tenant is called.
+const tenantMarker = "@"
+
+// tenantRefName is name scoped to tenantID: `@<tenant>:<name>`.
+func tenantRefName(tenantID, name string) string {
+	return tenantMarker + tenantID + ":" + name
+}
+
 // ForTenant returns a tenant-isolated Store view over store for tc.
 //
 // When store implements Prefixable (such as *InProcess), every key and pub/sub
 // channel is stored under "<store>@<tenant>:<ref.Name>". For any other Store
-// implementation, ForTenant wraps every Ref as "<tenant>:<ref.Name>" so tenant
+// implementation, ForTenant wraps every Ref as "@<tenant>:<ref.Name>", which
+// FullName writes as the same "<store>@<tenant>:<ref.Name>", so tenant
 // isolation is guaranteed across all backends.
 //
 // Closing the returned tenant view does not close the shared backing store.
@@ -83,8 +94,9 @@ func ForContext(ctx context.Context, store Store) (Store, error) {
 	return ForTenant(store, tc)
 }
 
-// KeyForTenant returns a copy of k whose Ref.Name is prefixed with the tenant
-// ID for callers that target a shared non-Prefixable Store directly.
+// KeyForTenant returns a copy of k whose Ref.Name is scoped to the tenant,
+// "@<tenant>:<name>", for callers that target a shared Store directly. On
+// that store it is the key the tenant's view (ForTenant) gives k.
 func KeyForTenant(k Key, tc tenancy.Context) (Key, error) {
 	if tc.IsZero() {
 		return Key{}, fmt.Errorf("%w: tenant context is required", ErrInvalidTenant)
@@ -98,15 +110,15 @@ func KeyForTenant(k Key, tc tenancy.Context) (Key, error) {
 	return Key{
 		ref: Ref{
 			Declaration: k.ref.Declaration,
-			Name:        tc.TenantID() + ":" + k.ref.Name,
+			Name:        tenantRefName(tc.TenantID(), k.ref.Name),
 		},
 		ttl: k.ttl,
 	}, nil
 }
 
-// MemberSetForTenant returns a copy of m whose Ref.Name is prefixed with
-// the tenant ID for callers that target a shared non-Prefixable Store
-// directly.
+// MemberSetForTenant returns a copy of m whose Ref.Name is scoped to the
+// tenant, "@<tenant>:<name>", for callers that target a shared Store
+// directly. On that store it is the set the tenant's view gives m.
 func MemberSetForTenant(m MemberSet, tc tenancy.Context) (MemberSet, error) {
 	if tc.IsZero() {
 		return MemberSet{}, fmt.Errorf("%w: tenant context is required", ErrInvalidTenant)
@@ -120,15 +132,16 @@ func MemberSetForTenant(m MemberSet, tc tenancy.Context) (MemberSet, error) {
 	return MemberSet{
 		ref: Ref{
 			Declaration: m.ref.Declaration,
-			Name:        tc.TenantID() + ":" + m.ref.Name,
+			Name:        tenantRefName(tc.TenantID(), m.ref.Name),
 		},
 		ttl:        m.ttl,
 		maxMembers: m.maxMembers,
 	}, nil
 }
 
-// ChannelForTenant returns a copy of c whose Ref.Name is prefixed with the
-// tenant ID for callers that target a shared non-Prefixable Store directly.
+// ChannelForTenant returns a copy of c whose Ref.Name is scoped to the
+// tenant, "@<tenant>:<name>", for callers that target a shared Store
+// directly. On that store it is the channel the tenant's view gives c.
 func ChannelForTenant[T any](c Channel[T], tc tenancy.Context) (Channel[T], error) {
 	if tc.IsZero() {
 		return Channel[T]{}, fmt.Errorf("%w: tenant context is required", ErrInvalidTenant)
@@ -142,7 +155,7 @@ func ChannelForTenant[T any](c Channel[T], tc tenancy.Context) (Channel[T], erro
 	return Channel[T]{
 		ref: Ref{
 			Declaration: c.ref.Declaration,
-			Name:        tc.TenantID() + ":" + c.ref.Name,
+			Name:        tenantRefName(tc.TenantID(), c.ref.Name),
 		},
 	}, nil
 }
@@ -175,7 +188,7 @@ func (s *tenantStore) scopeRef(ref Ref) (Ref, error) {
 	}
 	return Ref{
 		Declaration: ref.Declaration,
-		Name:        s.tenantID + ":" + ref.Name,
+		Name:        tenantRefName(s.tenantID, ref.Name),
 	}, nil
 }
 
