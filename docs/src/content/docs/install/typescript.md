@@ -169,11 +169,11 @@ its `overrides` point every dependency on that package at the checkout
 with a `file:` path from the root.
 
 `@superschematic/versiongraph` is unpublished until the first tag, and
-`superscalar` until superscalar's first release. Until then a `*`
-dependency fails `bun install` with a 404, so set both paths to a
-checkout. The install resolves the whole workspace, so one schema with a
-version graph and no path breaks the install of every types package
-beside it. The version-graph package loads from its `dist/`: build it in
+`superscalar` until superscalar's first release. Until then the registry
+holds each name at version 0.0.0, with no code: a `*` dependency installs
+it, and the package that imports it fails when it runs. So set both paths
+to a checkout; `superschematic init` writes them. The version-graph
+package loads from its `dist/`: build it in
 the checkout first (`bun install && bun run build` in
 `runtime/versiongraph/typescript`, which builds the core with cargo and
 its `wasm32-unknown-unknown` target, or without cargo stages the prebuilt

@@ -420,10 +420,13 @@ const initIgnoreRules = `# The output root is generated, but for the lockfiles o
 `
 
 // initPathKeys are the [paths] keys init sets, in the order it writes
-// them, with the checkout directory each names: those acme-shop's naming
-// file sets, and the behaviors' core's (D103), which a project needs once
-// a table types a field as a behavior or implements one, long after init
-// ran. A key whose directory the checkout lacks is left out.
+// them, with the checkout directory each names: every runtime module's,
+// those a project needs only later among them, long after init ran. The
+// behaviors' core's (D103) are needed once a table types a field as a
+// behavior or implements one, and the version graph's in each language
+// (D19) once a schema declares a graph: left unset, a generated package
+// names the published one, which holds no code before the first release
+// (#1032). A key whose directory the checkout lacks is left out.
 var initPathKeys = []struct{ key, dir string }{
 	{"scalar_go", "third_party/superscalar/go"},
 	{"scalar_typescript", "third_party/superscalar/bindings/typescript"},
@@ -435,6 +438,9 @@ var initPathKeys = []struct{ key, dir string }{
 	{"http_runtime_rust", "runtime/http/rust"},
 	{"http_runtime_typescript", "runtime/http/typescript"},
 	{"versiongraph_go", "runtime/versiongraph/go"},
+	{"versiongraph_typescript", "runtime/versiongraph/typescript"},
+	{"versiongraph_rust", "runtime/versiongraph/rust-engine"},
+	{"versiongraph_python", "runtime/versiongraph/python"},
 	{"rules_go", "runtime/rules/go"},
 	{"rules_typescript", "runtime/rules/typescript"},
 	{"rules_adapter_rust", "runtime/engine/rust/rules-adapter"},

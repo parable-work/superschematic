@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,11 +90,43 @@ func TestInitWritesASchemasRoot(t *testing.T) {
 	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/rules/typescript")), names.Paths.RulesTypeScript)
 	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/engine/rust/rules-adapter")), names.Paths.RulesAdapterRust)
 	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/engine/rust/rules-behaviors")), names.Paths.RulesBehaviorsRust)
+	// The version graph's runtime in each language (D19), which a schema
+	// that declares a graph needs whenever the project adds one: unset, a
+	// generated package names the published one (#1032).
+	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/versiongraph/go")), names.Paths.VersionGraphGo)
+	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/versiongraph/typescript")), names.Paths.VersionGraphTypeScript)
+	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/versiongraph/rust-engine")), names.Paths.VersionGraphRust)
+	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/versiongraph/python")), names.Paths.VersionGraphPython)
 	assert.Empty(t, names.Paths.BuildContext, "the checkout does not hold the project")
 
 	assert.Contains(t, out, "Wrote the schemas root ./schemas:\n  superschematic.toml\n  tsconfig.base.json\n  .gitignore\n  services/\n")
 	assert.Contains(t, out, "Go modules under example.com/notes, npm packages under @notes")
 	assert.True(t, strings.HasSuffix(out, "\nNext, add a service:\n  superschematic new service <name> --kind DB|API|General|Bucket|Site|MemoryStore|Tasks\n"), out)
+}
+
+// TestInitSetsEveryPathsKey: each key of the naming file's [paths] table is
+// one init sets from the checkout, to a directory this checkout has, or
+// one it leaves to the project: ptr, which names a module only a project
+// that splits it from the schema runtime has, and build_context, which
+// init writes when the checkout holds the project. A runtime module's key
+// init does not write leaves a new project to the published package,
+// which holds no code before the first release (#1032).
+func TestInitSetsEveryPathsKey(t *testing.T) {
+	initUnsetPathKeys := []string{"ptr", "build_context"}
+	set := map[string]bool{}
+	for _, p := range initPathKeys {
+		assert.False(t, set[p.key], "initPathKeys names %s twice", p.key)
+		set[p.key] = true
+		assert.DirExists(t, filepath.Join(repoCheckout(t), filepath.FromSlash(p.dir)), "[paths] %s", p.key)
+	}
+	paths := reflect.TypeFor[naming.PathsConfig]()
+	for i := range paths.NumField() {
+		key := paths.Field(i).Tag.Get("toml")
+		require.NotEmpty(t, key, "PathsConfig.%s has no toml key", paths.Field(i).Name)
+		if !set[key] && !slices.Contains(initUnsetPathKeys, key) {
+			t.Errorf("init writes no [paths] %s: name its directory in initPathKeys, or the key here with why init leaves it out", key)
+		}
+	}
 }
 
 // TestInitDefaults: without a terminal, the module root and the scope come

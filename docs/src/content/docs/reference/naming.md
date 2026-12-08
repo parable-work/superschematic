@@ -658,10 +658,13 @@ Default: unset. This repository's own file sets
 Directory of the TypeScript version-graph runtime's npm package
 (`package.json`). A generated TypeScript types package whose schema
 declares a version graph depends on it with a `file:` spec. Unset, the
-dependency is `*`, and `@superschematic/versiongraph` is unpublished until
-the first tag, so until then set this key whenever a schema declares a
-graph. Without it `bun install` fails with a 404, and since the generated
-types packages form one Bun workspace, it fails for every package in it.
+dependency is `*`, and until the first release the registry's
+`@superschematic/versiongraph` is version 0.0.0, which holds the name and
+no code: `bun install` takes it, and a server over a graph fails when it
+runs. So until then set this key whenever a schema declares a graph;
+`superschematic init` writes it, with `versiongraph_go`,
+`versiongraph_rust` and `versiongraph_python`, from the checkout it
+names.
 The image of a TypeScript server that serves a version graph's
 operations (`@graphOperations`) builds the core's WebAssembly module from
 the crate beside this package, `../rust`, so the build context holds
