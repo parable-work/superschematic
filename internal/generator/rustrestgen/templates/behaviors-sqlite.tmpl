@@ -22,6 +22,16 @@
 //! `run_view`, which reads what the use computes at a read through the
 //! core's read, as the caller.
 {{- end }}
+{{- if .BehaviorsHeld }}
+//! The rows of {{ .BehaviorDatabase }} keep to a caller (D156, D181): an
+//! operation runs on a row only for a caller who may write it, or for one
+//! that writes nothing a caller who sees it, as its repositories hold an
+//! update and a read, and any other row is the core's not_found of a row no
+//! live row holds (`reach`).
+{{- if .HasTableBehaviorOperations }} The row an operation of the table as a
+//! whole answers is null for a caller who does not see it (`keep_answer`).
+{{- end }}
+{{- end }}
 {{- end }}
 {{- range $i, $w := .BehaviorWorkers }}
 {{- if or $i $.HasBehaviorOperations }}
@@ -155,7 +165,9 @@ impl From<orm::Error> for Failure {
 /// is `key`, with `params`, in a transaction of the file's writing
 /// connection, as the request's caller, and returns its result once the
 /// transaction commits. The key goes to the core in its wire form, its JSON
-/// string. A refusal of the core or the adapter rolls the transaction back
+/// string.{{ if .BehaviorsHeld }} A row the caller may not write, or for an operation that writes
+/// nothing does not see, is answered as the core's not_found of a row no live
+/// row holds, with nothing written (D156, D181).{{ end }} A refusal of the core or the adapter rolls the transaction back
 /// and is the problem of its status, code, message and details; a writer
 /// held past the busy timeout is a 503 the caller may try again (D58); a
 /// refusal of status 500 or of no error status, any other failure of the
@@ -181,6 +193,12 @@ where
     };
     let params = serde_json::to_value(params).map_err(internal)?;
     let caller = caller(ctx);
+    {{- if .BehaviorsHeld }}
+    let access = orm::AccessCaller::of(ctx.principal.as_ref());
+    {{- if .HasTenancy }}
+    let tenant = ctx.tenant().cloned();
+    {{- end }}
+    {{- end }}
     let (type_name, use_id, operation) = (
         type_name.to_owned(),
         use_id.to_owned(),
@@ -189,6 +207,15 @@ where
     let ran = behaviors
         .db
         .write_async(move |connection| {
+            {{- if .BehaviorsHeld }}
+            {{- if .HasTenancy }}
+            reach(
+                connection, access, tenant, &type_name, &key, &use_id, &operation,
+            )?;
+            {{- else }}
+            reach(connection, access, &type_name, &key, &use_id, &operation)?;
+            {{- end }}
+            {{- end }}
             let host = Host::new(core(), layout());
             sqlite::run_operation(
                 &host, connection, &type_name, &key, &use_id, &operation, params, caller,
@@ -202,7 +229,9 @@ where
 
 /// Reads the fields the use `use_id` computes at a read of the row of
 /// `type_name` whose key is `key` (#713, #1008), on a reading connection of the
-/// file, as the request's caller, through the core's read action. Its
+/// file, as the request's caller, through the core's read action.{{ if .BehaviorsHeld }} A row the caller
+/// does not see is answered as the core's not_found of a row no live row holds
+/// (D156, D181).{{ end }} Its
 /// refusals and failures are answered as `run_operation`'s.
 pub(crate) async fn run_view<K, R>(
     behaviors: &Behaviors,
@@ -220,10 +249,19 @@ where
         other => other.to_string(),
     };
     let caller = caller(ctx);
+    {{- if .BehaviorsHeld }}
+    let access = orm::AccessCaller::of(ctx.principal.as_ref());
+    {{- if .HasTenancy }}
+    let tenant = ctx.tenant().cloned();
+    {{- end }}
+    {{- end }}
     let (type_name, use_id) = (type_name.to_owned(), use_id.to_owned());
     let ran = behaviors
         .db
         .read_async(move |connection| {
+            {{- if .BehaviorsHeld }}
+            reach_row(connection, access, {{ if .HasTenancy }}tenant, {{ end }}&type_name, &key, false)?;
+            {{- end }}
             let host = Host::new(core(), layout());
             let mut read = sqlite::run_read(&host, connection, &type_name, &key, caller)
                 .map_err(Failure::Rules)?;
@@ -244,7 +282,8 @@ where
 /// the file's writing connection, as the request's caller, and returns its
 /// result once the transaction commits: the core writes each row it reaches
 /// through a call on that row, each held to its version, and a read-only
-/// one writes nothing. Its refusals and failures are answered as
+/// one writes nothing.{{ if .BehaviorsHeld }} The row an answer names (Aliased's resolve, Pool's pick) is null
+/// for a caller who does not see it (D156, D181).{{ end }} Its refusals and failures are answered as
 /// `run_operation`'s.
 pub(crate) async fn run_table_operation<P, R>(
     behaviors: &Behaviors,
@@ -260,6 +299,12 @@ where
 {
     let params = serde_json::to_value(params).map_err(internal)?;
     let caller = caller(ctx);
+    {{- if .BehaviorsHeld }}
+    let access = orm::AccessCaller::of(ctx.principal.as_ref());
+    {{- if .HasTenancy }}
+    let tenant = ctx.tenant().cloned();
+    {{- end }}
+    {{- end }}
     let (type_name, use_id, operation) = (
         type_name.to_owned(),
         use_id.to_owned(),
@@ -269,6 +314,31 @@ where
         .db
         .write_async(move |connection| {
             let host = Host::new(core(), layout());
+            {{- if .BehaviorsHeld }}
+            let mut result = sqlite::run_table_operation(
+                &host,
+                connection,
+                &type_name,
+                &use_id,
+                &operation,
+                params,
+                caller,
+                &ExecuteOptions::default(),
+            )
+            .map_err(Failure::Rules)?;
+            keep_answer(
+                connection,
+                access,
+                {{- if .HasTenancy }}
+                tenant,
+                {{- end }}
+                &type_name,
+                &use_id,
+                &operation,
+                &mut result,
+            )?;
+            Ok(result)
+            {{- else }}
             sqlite::run_table_operation(
                 &host,
                 connection,
@@ -280,10 +350,55 @@ where
                 &ExecuteOptions::default(),
             )
             .map_err(Failure::Rules)
+            {{- end }}
         })
         .await;
     answer(ran)
 }
+{{- if .BehaviorsHeld }}
+
+/// Holds the answer of `operation` of the use `use_id` on the table of
+/// `type_name` as a whole to the request's caller (D156, D181): the core
+/// reads every row, so the repositories of {{ .BehaviorDatabase }}'s Rust types, opened
+/// on `connection` for the caller, the anonymous one for a request with none,
+/// answer null for the row it names (Aliased's resolve, Pool's pick) when the
+/// caller does not see it, as their own table operation does. Any other
+/// answer is left as it is; a failure of the check is the server's internal
+/// error.
+fn keep_answer(
+    connection: &Connection,
+    access: orm::AccessCaller,
+    {{- if .HasTenancy }}
+    tenant: Option<TenantContext>,
+    {{- end }}
+    type_name: &str,
+    use_id: &str,
+    operation: &str,
+    answer: &mut Value,
+) -> Result<(), Failure> {
+    let Some(member) = layout()
+        .table(type_name)
+        .and_then(|table| table.uses.iter().find(|used| used.id == use_id))
+        .map(|used| used.member().to_owned())
+    else {
+        return Ok(());
+    };
+    let definition = crate::database_types::orm::sqlite_definition()?;
+    {{- if .HasTenancy }}
+    let mut repositories =
+        orm::sqlite::Repositories::new(connection, definition)?.with_access(access);
+    if let Some(tenant) = tenant {
+        repositories = repositories.with_tenant(tenant);
+    }
+    {{- else }}
+    let repositories = orm::sqlite::Repositories::new(connection, definition)?.with_access(access);
+    {{- end }}
+    repositories
+        .table(type_name)?
+        .keep_answer(&member, operation, answer)?;
+    Ok(())
+}
+{{- end }}
 {{- end }}
 {{- if .HasBehaviorPreconditions }}
 
@@ -317,6 +432,12 @@ where
         ..ExecuteOptions::default()
     };
     let caller = caller(ctx);
+    {{- if .BehaviorsHeld }}
+    let access = orm::AccessCaller::of(ctx.principal.as_ref());
+    {{- if .HasTenancy }}
+    let tenant = ctx.tenant().cloned();
+    {{- end }}
+    {{- end }}
     let (type_name, use_id, operation) = (
         type_name.to_owned(),
         use_id.to_owned(),
@@ -325,6 +446,15 @@ where
     let ran = behaviors
         .db
         .write_async(move |connection| {
+            {{- if .BehaviorsHeld }}
+            {{- if .HasTenancy }}
+            reach(
+                connection, access, tenant, &type_name, &key, &use_id, &operation,
+            )?;
+            {{- else }}
+            reach(connection, access, &type_name, &key, &use_id, &operation)?;
+            {{- end }}
+            {{- end }}
             let host = Host::new(core(), layout());
             sqlite::run_operation_with(
                 &host, connection, &type_name, &key, &use_id, &operation, params, caller, &options,
@@ -349,6 +479,71 @@ fn presented(input: &mut Value) -> Map<String, Value> {
             .filter(|(_, entry)| !entry.is_null())
             .collect(),
         _ => Map::new(),
+    }
+}
+{{- end }}
+{{- if .BehaviorsHeld }}
+
+/// Refuses an operation on the row of `type_name` whose key is `key`, in
+/// its wire form, that the request's caller may not write, or for one that
+/// writes nothing, as RULES_LAYOUT declares it, does not see (D156, D181):
+/// the repositories of {{ .BehaviorDatabase }}'s Rust types, opened on `connection`
+/// for the caller, the anonymous one for a request with none, check the row as
+/// their update and their operation do. A row out of reach is the core's
+/// not_found of a row no live row holds, in its words, so its 404 is a
+/// missing row's; a failure of the check is the server's internal error.
+fn reach(
+    connection: &Connection,
+    access: orm::AccessCaller,
+    {{- if .HasTenancy }}
+    tenant: Option<TenantContext>,
+    {{- end }}
+    type_name: &str,
+    key: &str,
+    use_id: &str,
+    operation: &str,
+) -> Result<(), Failure> {
+    let writes = layout()
+        .table(type_name)
+        .and_then(|table| table.uses.iter().find(|used| used.id == use_id))
+        .and_then(|used| {
+            used.operations
+                .iter()
+                .find(|declared| declared.name == operation)
+        })
+        .is_none_or(|declared| declared.writes);
+    reach_row(connection, access, {{ if .HasTenancy }}tenant, {{ end }}type_name, key, writes)
+}
+
+/// Refuses a call on the row of `type_name` whose key is `key` when the
+/// request's caller does not hold the required read or write reach on it.
+fn reach_row(
+    connection: &Connection,
+    access: orm::AccessCaller,
+    {{- if .HasTenancy }}
+    tenant: Option<TenantContext>,
+    {{- end }}
+    type_name: &str,
+    key: &str,
+    writes: bool,
+) -> Result<(), Failure> {
+    let definition = crate::database_types::orm::sqlite_definition()?;
+    {{- if .HasTenancy }}
+    let mut repositories =
+        orm::sqlite::Repositories::new(connection, definition)?.with_access(access);
+    if let Some(tenant) = tenant {
+        repositories = repositories.with_tenant(tenant);
+    }
+    {{- else }}
+    let repositories = orm::sqlite::Repositories::new(connection, definition)?.with_access(access);
+    {{- end }}
+    let repository = repositories.table(type_name)?;
+    match repository.reach(&Value::String(key.to_owned()), writes) {
+        Ok(()) => Ok(()),
+        Err(orm::Error::NotFound(_)) => Err(Failure::Rules(Error::from(Refusal::not_found(
+            format!("{type_name} {key} does not exist"),
+        )))),
+        Err(err) => Err(Failure::File(err)),
     }
 }
 {{- end }}

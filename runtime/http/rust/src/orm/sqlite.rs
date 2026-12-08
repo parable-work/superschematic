@@ -899,6 +899,16 @@ impl Repository<'_> {
         )
     }
 
+    /// Refuses, as [`Error::NotFound`], the row whose key is `key` when the
+    /// caller the repositories keep to (D156) does not see it, or with
+    /// `write` may not write it, as an update, a delete and a behavior's
+    /// operation are refused before they run: the check of a caller that
+    /// runs the behaviors' core itself, a Rust server's behavior route
+    /// (D181). Opened for no caller, and as the system, every row passes.
+    pub fn reach(&self, key: &Value, write: bool) -> Result<(), Error> {
+        finish(self.runner().require_reach(key, write))
+    }
+
     /// Reads the row whose key is `key` through the behaviors' core as the
     /// repositories' caller (#713), and answers the fields of the use under
     /// `member` each reader reads its own of. A key no live row holds is
@@ -928,6 +938,22 @@ impl Repository<'_> {
         params: &Value,
     ) -> Result<Value, Error> {
         finish(self.runner().table_operation(member, operation, params))
+    }
+
+    /// Holds `answer`, what the behaviors' core answered `operation` of the
+    /// behavior under `member` on the table as a whole, to the caller the
+    /// repositories keep to (D156), as [`Repository::table_operation`]
+    /// holds its own: the row an answer names (Aliased's `resolve`, Pool's
+    /// `pick`) is null for a caller who does not see it. The check of a
+    /// caller that runs the core itself, a Rust server's behavior route
+    /// (D181). Opened for no caller, and as the system, every row is seen.
+    pub fn keep_answer(
+        &self,
+        member: &str,
+        operation: &str,
+        answer: &mut Value,
+    ) -> Result<(), Error> {
+        finish(self.runner().keep_answer(member, operation, answer))
     }
 
     /// Reseals under the current field key every envelope of the table's

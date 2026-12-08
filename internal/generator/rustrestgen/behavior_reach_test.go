@@ -8,6 +8,12 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/rustgen"
+	"github.com/parable-work/superschematic/internal/generator/rustsdkgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/sqlmigrate"
+	"github.com/parable-work/superschematic/internal/testpaths"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // audienceBehaviorsFixture is fixture-audience-behaviors-api, whose
@@ -57,6 +63,29 @@ func TestTheBehaviorOperationsOfAHeldDatabaseCheckTheCallersReach(t *testing.T) 
 	deps.DatabaseTypesCrate = "schemas-fixture-audience-behaviors-db-types"
 	if err := held.checkBehaviorDeps(&deps); err != nil {
 		t.Errorf("a crate whose Deps names the held database's Rust types: %v", err)
+	}
+	deps.SQLite = true
+	if err := held.checkBehaviorDeps(&deps); err != nil {
+		t.Errorf("a SQLite crate whose Deps names the held database's Rust types: %v", err)
+	}
+	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
+		for _, hasTenancy := range []bool{false, true} {
+			out := audienceBehaviorsFixture.generate(t, db)
+			out.HasTenancy = hasTenancy
+			sqliteDeps := deps
+			sqliteDeps.DatabaseTypesPath = "../../types/rust/" + audienceBehaviorsFixture.db
+			if err := out.SetDeps(sqliteDeps); err != nil {
+				t.Fatalf("set sqlite deps (tenancy=%v): %v", hasTenancy, err)
+			}
+			dir := t.TempDir()
+			if err := WriteAPI(out, dir); err != nil {
+				t.Fatalf("write api (tenancy=%v): %v", hasTenancy, err)
+			}
+			source := filepath.Join(dir, "src", "behaviors.rs")
+			if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
+				t.Errorf("rustfmt lays out SQLite held src/behaviors.rs otherwise (tenancy=%v): %v\n%s", hasTenancy, err, diff)
+			}
+		}
 	}
 }
 
@@ -354,6 +383,379 @@ async fn cases(db: Arc<Database>) {
         .await
         .unwrap();
     let runner: types::IdentityUUID = row.get::<_, String>(0).parse().unwrap();
+    let pick = |token: String| {
+        let base_url = base_url.clone();
+        async move { serde_json::to_value(sdk(&base_url, &token).runner.pool.pick(input(json!({})), None).await.unwrap()).unwrap() }
+    };
+    assert_eq!(pick(format!("user:{CAROL}")).await["member"], Value::Null, "pick for a user outside the runner's audience");
+    assert_eq!(pick(format!("user:{ALICE}")).await["member"]["key"], json!(wire(&runner)), "pick for the runner's owner");
+}
+`
+
+// TestRustBehaviorOperationsKeepToTheCallerOnSQLite serves
+// fixture-audience-behaviors-api's build_router on a local socket over a
+// SQLite file holding fixture-audience-behaviors-db's tables and runs every
+// case of behaviorReachCases through the generated Rust SDK (D116, D156,
+// D181): row-level read/write reach checks and Pool's pick answer filtering.
+// It skips without cargo and in -short mode.
+func TestRustBehaviorOperationsKeepToTheCallerOnSQLite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the Rust server's behavior operations under per-record access against SQLite in -short mode")
+	}
+	cargo, err := exec.LookPath("cargo")
+	if err != nil {
+		t.Skip("cargo not available; skipping the Rust server's behavior operations under per-record access on SQLite")
+	}
+	paths := testpaths.Local(t)
+	api, db, reg := audienceBehaviorsFixture.load(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := naming.Default()
+	typesRoot := filepath.Join(root, "types", "rust")
+	for _, service := range []struct {
+		schema *ir.Schema
+		deps   map[string]*ir.Schema
+		sqlite bool
+	}{{db, nil, true}, {api, map[string]*ir.Schema{audienceBehaviorsFixture.db: db}, false}} {
+		crates := map[string]string{}
+		for name := range service.deps {
+			crates[name] = names.RustTypesCrate(name)
+		}
+		types, err := rustgen.Generate(service.schema, rustgen.Options{
+			SchemaName:       service.schema.Name,
+			Dependencies:     service.deps,
+			DependencyCrates: crates,
+			Registry:         reg,
+			SQLite:           service.sqlite,
+			Clock:            nestedArraysClock,
+		})
+		if err != nil {
+			t.Fatalf("rustgen.Generate %s: %v", service.schema.Name, err)
+		}
+		if err := rustgen.WriteTypes(types, filepath.Join(typesRoot, service.schema.Name)); err != nil {
+			t.Fatalf("rustgen.WriteTypes %s: %v", service.schema.Name, err)
+		}
+	}
+
+	apiDir := filepath.Join(root, "api", audienceBehaviorsFixture.api)
+	src := apiSource{upstream: audienceBehaviorsFixture.db, upstreamIR: db}
+	output, err := generateFrom(api, src, Options{
+		SchemaName: audienceBehaviorsFixture.api,
+		TypesCrate: names.RustTypesCrate(audienceBehaviorsFixture.api),
+		TypesDir:   filepath.Join(typesRoot, audienceBehaviorsFixture.api),
+		OutputDir:  apiDir,
+		Clock:      nestedArraysClock,
+	})
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	deps := behaviorDeps(behaviorLayout(t, db, reg))
+	deps.Database = audienceBehaviorsFixture.db
+	deps.SQLite = true
+	deps.DatabaseTypesCrate = names.RustTypesCrate(audienceBehaviorsFixture.db)
+	if deps.DatabaseTypesPath, err = naming.RelPath(apiDir, filepath.Join(typesRoot, audienceBehaviorsFixture.db)); err != nil {
+		t.Fatal(err)
+	}
+	if deps.Behaviors.AdapterPath, err = naming.RelPath(apiDir, paths.RulesAdapterRust); err != nil {
+		t.Fatal(err)
+	}
+	if deps.Behaviors.BehaviorsPath, err = naming.RelPath(apiDir, paths.RulesBehaviorsRust); err != nil {
+		t.Fatal(err)
+	}
+	if err := output.SetDeps(deps); err != nil {
+		t.Fatalf("set deps: %v", err)
+	}
+	if err := SetReplacePaths(output, paths, apiDir); err != nil {
+		t.Fatalf("set replace paths: %v", err)
+	}
+	if err := WriteAPI(output, apiDir); err != nil {
+		t.Fatalf("write api: %v", err)
+	}
+
+	apiOutput, err := apiOutputOf(api, src, Options{SchemaName: audienceBehaviorsFixture.api, Clock: nestedArraysClock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdkDir := filepath.Join(root, "sdk", "rust", audienceBehaviorsFixture.api)
+	sdkOutput, err := rustsdkgen.Generate(apiOutput, names.RustSDKCrate(audienceBehaviorsFixture.api), output.TypesCrate, nestedArraysClock)
+	if err != nil {
+		t.Fatalf("rustsdkgen.Generate: %v", err)
+	}
+	if err := rustsdkgen.WriteSDKWithTools(sdkOutput, apiOutput, sdkDir, output.TypesDir, nestedArraysClock); err != nil {
+		t.Fatalf("write the Rust SDK: %v", err)
+	}
+
+	model, err := sqlmigrate.BuildModel(db, sqlgen.Options{SchemaName: audienceBehaviorsFixture.db}, sqlmigrate.SQLite)
+	if err != nil {
+		t.Fatalf("build SQLite model: %v", err)
+	}
+	create, err := sqlmigrate.CreateSQL(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(apiDir, "tests"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(apiDir, "tests", "behaviors_sqlite.sql"), []byte(create), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := os.ReadFile(filepath.Join(apiDir, "Cargo.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := testpaths.RustPatch(paths, names) +
+		names.HTTPRuntimeRustCrate + ` = { path = "` + filepath.ToSlash(paths.HTTPRuntimeRust) + "\" }\n"
+	sdkDependency := sdkOutput.CrateName + ` = { path = "../../sdk/rust/` + audienceBehaviorsFixture.api + "\" }\n"
+	manifest = append(manifest, []byte(sdkDependency+`
+[dev-dependencies]
+tokio = { version = "1.52.2", features = ["test-util"] }
+tempfile = "3.27.0"
+
+`+patch)...)
+	if err := os.WriteFile(filepath.Join(apiDir, "Cargo.toml"), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	test := strings.NewReplacer(
+		"API_CRATE", strings.ReplaceAll(output.CrateName, "-", "_"),
+		"SDK_CRATE", strings.ReplaceAll(sdkOutput.CrateName, "-", "_"),
+	).Replace(behaviorReachSQLiteRoundtripTest)
+	if err := os.WriteFile(filepath.Join(apiDir, "tests", "behavior_reach_sqlite.rs"), []byte(test), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	crate := behaviorCrate{dir: apiDir, output: output}
+	cargoInBehaviorCrate(t, cargo, crate, "clippy", "--quiet", "--all-targets", "--", "-D", "warnings")
+	out := cargoInBehaviorCrate(t, cargo, crate, "test", "--quiet", "--test", "behavior_reach_sqlite", "--", "--nocapture")
+	for _, name := range behaviorReachCases {
+		if !strings.Contains(out, "case: "+name+"\n") {
+			t.Errorf("the case %q did not run:\n%s", name, out)
+		}
+	}
+}
+
+const behaviorReachSQLiteRoundtripTest = `//! The behavior operations of fixture-audience-behaviors-api under per-record
+//! access on SQLite end to end (D116, D156, D181).
+
+use std::sync::Arc;
+
+use API_CRATE::runtime::orm::sqlite::{rusqlite, Database};
+use API_CRATE::runtime::{bearer_token, ActingFor, ApiError, Authenticator, GrantReach, Principal, PrincipalKind};
+use API_CRATE::{build_router, types, Handlers, Implementations};
+use SDK_CRATE::{ClientConfig, FixtureAudienceBehaviorsApiSdk, SDKError};
+use async_trait::async_trait;
+use axum::http::request::Parts;
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+
+const ALICE: &str = "5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90";
+const BOB: &str = "6a1d4b63-9b6f-4d2c-8e2f-3a7a2c8d9e02";
+const CAROL: &str = "7b2e5c74-ac70-4e3d-9f30-4b8b3d9eaf13";
+const PARTY: &str = "8c3f6d85-bd81-4f4e-a041-5c9c4eafb024";
+const AGENT: &str = "9d407e96-ce92-4a5f-b152-6dad5fb0c135";
+
+struct Tokens;
+
+#[async_trait]
+impl Authenticator for Tokens {
+    async fn authenticate(&self, request: &Parts) -> Result<Option<Principal>, ApiError> {
+        let Some(token) = bearer_token(&request.headers) else {
+            return Ok(None);
+        };
+        let parts: Vec<&str> = token.split(':').collect();
+        let principal = Principal::new(parts[1], Vec::<String>::new());
+        Ok(Some(match parts[0] {
+            "party" => principal.of_kind(PrincipalKind::Party).with_grants(vec![GrantReach {
+                id: "g1".to_owned(),
+                target_type: "Task".to_owned(),
+                target_id: parts[2].to_owned(),
+                reaches: Default::default(),
+            }]),
+            "agent" => principal.of_kind(PrincipalKind::Agent).acting_for(ActingFor {
+                kind: None,
+                subject: parts[2].to_owned(),
+            }),
+            _ => principal,
+        }))
+    }
+}
+
+struct TestDb {
+    _dir: tempfile::TempDir,
+    db: Arc<Database>,
+    next_id: std::sync::atomic::AtomicU32,
+}
+
+impl TestDb {
+    fn open() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reach.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(include_str!("behaviors_sqlite.sql")).unwrap();
+        }
+        let db = Arc::new(Database::open(&path).unwrap());
+        Self {
+            _dir: dir,
+            db,
+            next_id: std::sync::atomic::AtomicU32::new(1),
+        }
+    }
+
+    fn next_uuid(&self) -> (types::IdentityUUID, String) {
+        let n = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let text = format!("00000000-0000-4000-8000-{n:012x}");
+        (text.parse().unwrap(), text)
+    }
+
+    fn task(&self, audience: &str, agents: &str, named: &[&str]) -> (types::IdentityUUID, String) {
+        let (id, text) = self.next_uuid();
+        let named_json = serde_json::to_string(named).unwrap();
+        let id_text = text.clone();
+        self.db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO task (id, title, owner, status, status_entered_at, audience, audience_named, agent_access) VALUES (?1, 't', ?2, 'open', '2026-01-01T00:00:00.000Z', ?3, ?4, ?5)",
+                    [id_text.as_str(), ALICE, audience, named_json.as_str(), agents],
+                )
+                .unwrap();
+                Ok::<_, API_CRATE::runtime::orm::Error>(())
+            })
+            .unwrap();
+        (id, text)
+    }
+
+    fn runner(&self) -> (types::IdentityUUID, String) {
+        let (id, text) = self.next_uuid();
+        let id_text = text.clone();
+        self.db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO runner (id, owner, rank, audience) VALUES (?1, ?2, 1, 'private')",
+                    [id_text.as_str(), ALICE],
+                )
+                .unwrap();
+                Ok::<_, API_CRATE::runtime::orm::Error>(())
+            })
+            .unwrap();
+        (id, text)
+    }
+
+    fn state(&self, id: &str) -> (String, i64) {
+        self.db
+            .read(|conn| {
+                let row: (String, i64) = conn
+                    .query_row(
+                        "SELECT t.status, (SELECT count(*) FROM task_comments_messages m WHERE m.task_id = t.id) FROM task t WHERE t.id = ?1",
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                Ok::<_, API_CRATE::runtime::orm::Error>(row)
+            })
+            .unwrap()
+    }
+}
+
+async fn serve(db: Arc<Database>) -> String {
+    let implementations = Implementations::new(Handlers { authenticator: Arc::new(Tokens) }, db);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, build_router(implementations)).await.unwrap() });
+    base_url
+}
+
+fn sdk(base_url: &str, token: &str) -> FixtureAudienceBehaviorsApiSdk {
+    FixtureAudienceBehaviorsApiSdk::new(ClientConfig::with_base_url(base_url.to_string(), Some(token.to_string()), None)).unwrap()
+}
+
+fn input<T: DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).unwrap()
+}
+
+fn wire(id: &types::IdentityUUID) -> String {
+    serde_json::to_value(id).unwrap().as_str().unwrap().to_string()
+}
+
+fn refusal(err: SDKError) -> (u16, String, String) {
+    match err {
+        SDKError::Api { status_code, message, code, .. } => (status_code, code.unwrap_or_default(), message),
+        other => panic!("not a refusal of the API: {other}"),
+    }
+}
+
+async fn refused(sdk: &FixtureAudienceBehaviorsApiSdk, task: types::IdentityUUID) {
+    let gone = (404, "not_found".to_owned(), format!("Task {} does not exist", wire(&task)));
+    let err = sdk.task.status.transition(task, input(json!({"to": "done"})), None).await.unwrap_err();
+    assert_eq!(refusal(err), gone, "transition");
+    let err = sdk.task.comments.post(task, input(json!({"body": "Can I see this?"})), None).await.unwrap_err();
+    assert_eq!(refusal(err), gone, "post");
+    let err = sdk.task.comments.edit(task, input(json!({"message": 1, "body": "Mine now"})), None).await.unwrap_err();
+    assert_eq!(refusal(err), gone, "edit");
+    let err = sdk.task.comments.delete_message(task, input(json!({"message": 1})), None).await.unwrap_err();
+    assert_eq!(refusal(err), gone, "delete a message");
+    let err = sdk.task.comments.list_messages(task, input(json!({})), None).await.unwrap_err();
+    assert_eq!(refusal(err), gone, "list the messages");
+}
+
+async fn answers(sdk: &FixtureAudienceBehaviorsApiSdk, task: types::IdentityUUID) {
+    let moved = sdk.task.status.transition(task, input(json!({"to": "done"})), None).await.unwrap();
+    assert_eq!(serde_json::to_value(&moved).unwrap(), json!({"from": "open", "to": "done"}));
+    let posted = sdk.task.comments.post(task, input(json!({"body": "Done on Tuesday."})), None).await.unwrap();
+    let message = serde_json::to_value(&posted).unwrap()["id"].clone();
+    sdk.task.comments.edit(task, input(json!({"message": message, "body": "Done on Wednesday."})), None).await.unwrap();
+    let page = serde_json::to_value(sdk.task.comments.list_messages(task, input(json!({})), None).await.unwrap()).unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{page}");
+    assert_eq!((&items[0]["id"], &items[0]["body"]), (&message, &json!("Done on Wednesday.")));
+    sdk.task.comments.delete_message(task, input(json!({"message": message})), None).await.unwrap();
+}
+
+#[tokio::test]
+async fn behavior_operations_keep_to_the_callers_reach_on_sqlite() {
+    let db = TestDb::open();
+    let base_url = serve(Arc::clone(&db.db)).await;
+
+    println!("case: a private row's and a named row's behaviors are not found for a user outside their audience, and write nothing");
+    let (mine, mine_text) = db.task("private", "followRole", &[]);
+    let (bobs, bobs_text) = db.task("named", "followRole", &[BOB]);
+    let carol = sdk(&base_url, &format!("user:{CAROL}"));
+    for (task, text) in [(mine, &mine_text), (bobs, &bobs_text)] {
+        refused(&carol, task).await;
+        assert_eq!(db.state(text), ("open".to_owned(), 0), "a refused call wrote");
+    }
+
+    println!("case: a private row's behaviors answer its owner");
+    answers(&sdk(&base_url, &format!("user:{ALICE}")), mine).await;
+    assert_eq!(db.state(&mine_text).0, "done");
+
+    println!("case: a named row's behaviors answer the principals it names");
+    answers(&sdk(&base_url, &format!("user:{BOB}")), bobs).await;
+    assert_eq!(db.state(&bobs_text).0, "done");
+
+    println!("case: a party whose grant reaches the row runs its behaviors, and one whose grant reaches another row finds it not there");
+    let (reached, _) = db.task("everyone", "followRole", &[]);
+    let (other, other_text) = db.task("everyone", "followRole", &[]);
+    let party = sdk(&base_url, &format!("party:{PARTY}:{}", wire(&reached)));
+    answers(&party, reached).await;
+    refused(&party, other).await;
+    assert_eq!(db.state(&other_text), ("open".to_owned(), 0), "a refused call wrote");
+
+    println!("case: an agent run reads a read-only row's conversation, and its moves and posts are not found");
+    let (watered, watered_text) = db.task("everyone", "readOnly", &[]);
+    sdk(&base_url, &format!("user:{ALICE}")).task.comments.post(watered, input(json!({"body": "First."})), None).await.unwrap();
+    let agent = sdk(&base_url, &format!("agent:{AGENT}:{ALICE}"));
+    let page = serde_json::to_value(agent.task.comments.list_messages(watered, input(json!({})), None).await.unwrap()).unwrap();
+    assert_eq!(page["items"].as_array().map(Vec::len), Some(1), "{page}");
+    let gone = (404, "not_found".to_owned(), format!("Task {} does not exist", wire(&watered)));
+    let err = agent.task.status.transition(watered, input(json!({"to": "done"})), None).await.unwrap_err();
+    assert_eq!(refusal(err), gone, "transition");
+    let err = agent.task.comments.post(watered, input(json!({"body": "On it."})), None).await.unwrap_err();
+    assert_eq!(refusal(err), gone, "post");
+    assert_eq!(db.state(&watered_text), ("open".to_owned(), 1), "a refused call wrote");
+
+    println!("case: pick answers a user no runner it does not see");
+    let (runner, _) = db.runner();
     let pick = |token: String| {
         let base_url = base_url.clone();
         async move { serde_json::to_value(sdk(&base_url, &token).runner.pool.pick(input(json!({})), None).await.unwrap()).unwrap() }

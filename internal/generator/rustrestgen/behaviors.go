@@ -254,7 +254,7 @@ func implemented(endpoints []EndpointInfo) []EndpointInfo {
 // may write the row, or for an operation that writes nothing see it, through
 // the repositories of the database's Rust types, as their update_one and
 // operation do, and answers a row out of reach as the core's not_found of a
-// row no live row holds. The crate then depends on those types' Postgres
+// row no live row holds. The crate then depends on those types'
 // repositories (HasDatabaseTypes).
 func (o *APIOutput) BehaviorsHeld() bool {
 	return o.HasBehaviorOperations() && o.heldDatabases[o.BehaviorDatabase()]
@@ -777,9 +777,6 @@ func (o *APIOutput) checkBehaviorDeps(deps *DepsInfo) error {
 		// repositories, which a crate that names none would leave unchecked.
 		return fmt.Errorf("rustrestgen: %s %s (D103) on rows of %s that keep to a caller (D156), whose reach each operation checks through the repositories of %s's Rust types, and its Deps names no Rust types of %s (D181)", o.SchemaName, o.behaviorWork(), db, db, db)
 	}
-	if o.BehaviorsHeld() && deps.SQLite {
-		return fmt.Errorf("rustrestgen: %s %s (D103) on rows of %s that keep to a caller (D156), which the Rust repositories hold on Postgres alone (D181, D182), and %s is a SQLite file", o.SchemaName, o.behaviorWork(), db, db)
-	}
 	return nil
 }
 
@@ -851,7 +848,12 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 			adapter = append(adapter, "Error", "Refusal")
 		}
 		root = append(root, "block_on")
+	}
+	if o.HasUserEvents() || o.BehaviorsHeld() {
 		uses = append(uses, "use "+o.RuntimeCrateIdent+"::orm::sqlite::rusqlite::Connection;")
+	}
+	if o.BehaviorsHeld() && o.HasTenancy {
+		uses = append(uses, "use "+o.RuntimeCrateIdent+"::tenancy::TenantContext;")
 	}
 	if o.HasNotifierEvents() {
 		uses = append(uses, "use "+o.RuntimeCrateIdent+"::orm::notify::Notifier;")

@@ -74,6 +74,12 @@
 {{if or .ORM.Tables .ORM.HasPagedQueries .ORM.OperationStructs .ORM.OperationEnums -}}
 use serde::{Deserialize, Serialize};
 {{end -}}
+{{if .ORM.UsesBTreeMap -}}
+use std::collections::BTreeMap;
+{{end -}}
+{{if .ORM.UsesHashMap -}}
+use std::collections::HashMap;
+{{end -}}
 use {{.HTTPRuntimeIdent}}::orm;
 
 // What a repository's caller names beside the table's own types: its
@@ -525,11 +531,12 @@ pub mod postgres {
     // D193).
     pub use orm::agents;
 {{- end}}
+{{- if or (not .BindsRules) .ORM.HasPostgresQueries}}
+    use deadpool_postgres::GenericClient;
+{{- end}}
 {{- if .BindsRules}}
     use orm::postgres::CoreClient;
     use rules::adapter;
-{{- else}}
-    use deadpool_postgres::GenericClient;
 {{- end}}
 {{range .ORM.Tables}}
 {{- if .ReadOnly}}

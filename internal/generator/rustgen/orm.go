@@ -128,6 +128,43 @@ func (o *ORMInfo) HasOptionalNullableOperationMembers() bool {
 	return false
 }
 
+// UsesHashMap reports whether any ORM table, filter, or query page key type
+// references HashMap.
+func (o *ORMInfo) UsesHashMap() bool {
+	return o.usesTypeToken("HashMap<")
+}
+
+// UsesBTreeMap reports whether any ORM table, filter, or query page key type
+// references BTreeMap.
+func (o *ORMInfo) UsesBTreeMap() bool {
+	return o.usesTypeToken("BTreeMap<")
+}
+
+func (o *ORMInfo) usesTypeToken(needle string) bool {
+	if o == nil {
+		return false
+	}
+	has := func(members []ORMMember) bool {
+		for _, m := range members {
+			if strings.Contains(m.Type, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, t := range o.Tables {
+		if has(t.Row) || has(t.RowWire) || has(t.Create) || has(t.Update) || has(t.Filter) {
+			return true
+		}
+	}
+	for _, q := range o.Queries {
+		if q.Page != nil && has(q.Page.Key) {
+			return true
+		}
+	}
+	return false
+}
+
 // ORMUse is a use of a behavior on a table that has operations (D103), as
 // orm.rs types them: a struct of a method per operation, which each
 // dialect's repositories open, as the Go ORM's db.Order.Status() and the
@@ -753,7 +790,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		}
 		typed := ORMTable{
 			Type:         t.Type,
-			Fn:           codegen.ToSnakeCase(t.Type),
+			Fn:           rustutil.EscapeKeyword(codegen.ToSnakeCase(t.Type)),
 			KeyType:      keyTypes[t.Type],
 			TenantScoped: t.TenantScoped,
 			AuditChain:   t.AuditChain,
@@ -1060,6 +1097,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 	if err := rustORMQueries(schema, opts, info, &postgres, &sqlite, types); err != nil {
 		return nil, err
 	}
+	qualifyShadowedORMTypes(info, output)
 	if postgres.EnvironmentSearch, err = environmentSearchOf(schema, tables); err != nil {
 		return nil, err
 	}
@@ -1142,7 +1180,7 @@ func rustORMViews(
 	policy := sqlutil.DDLPolicyOf(opts.Naming.OrDefault())
 	for i := range views {
 		v := &views[i]
-		fn := codegen.ToSnakeCase(v.Type)
+		fn := rustutil.EscapeKeyword(codegen.ToSnakeCase(v.Type))
 		for _, name := range []string{v.Type + "Row", v.Type + "Filter", v.Type + "Repository"} {
 			if owner, ok := takenTypes[name]; ok {
 				return fmt.Errorf("rustgen: the projection %s would declare %s, which the table %s's repository declares; rename the projection", v.Type, name, owner)
@@ -1586,7 +1624,7 @@ func ormUses(table ORMTable, ops behaviortypes.TableOperations) []ORMUse {
 		member := strings.TrimPrefix(toRustFieldName(use.Member), "r#")
 		u := ORMUse{
 			Struct: use.Base + "Operations",
-			Fn:     table.Fn + "_" + member,
+			Fn:     codegen.ToSnakeCase(table.Type) + "_" + member,
 			Member: use.Member,
 			Doc: fmt.Sprintf("The operations of `%s`'s `%s`, %s (D103), each run through the behaviors' core in the transaction the repositories were opened over: on the row whose key it takes, or on the table as a whole (D104).",
 				table.Type, use.Member, behaviortypes.An(use.Behavior)),
@@ -1772,4 +1810,131 @@ func registryBehavior(reg *registry.Registry, name string) (registry.Behavior, b
 		return registry.Behavior{}, false
 	}
 	return reg.Behavior(name)
+}
+
+// qualifyShadowedORMTypes qualifies schema types referenced by ORM table or
+// query members when an ORM-local type in orm.rs (such as <Table>Filter) has
+// the same name and would shadow the glob-imported schema type.
+func qualifyShadowedORMTypes(info *ORMInfo, output *ModuleOutput) {
+	if info == nil || output == nil {
+		return
+	}
+	localTypes := map[string]bool{}
+	for _, t := range info.Tables {
+		localTypes[t.Type+"Row"] = true
+		localTypes[t.Type+"Filter"] = true
+		if !t.ReadOnly {
+			localTypes[t.Type+"Create"] = true
+			localTypes[t.Type+"Update"] = true
+		}
+		if t.RowWireName != "" {
+			localTypes[t.RowWireName] = true
+		}
+	}
+	for _, q := range info.Queries {
+		if q.Page != nil && q.Page.KeyType != "" {
+			localTypes[q.Page.KeyType] = true
+		}
+	}
+	for _, s := range info.OperationStructs {
+		localTypes[s.Name] = true
+	}
+	for _, e := range info.OperationEnums {
+		localTypes[e.Name] = true
+	}
+
+	shadowed := map[string]string{}
+	add := func(name, module string) {
+		if localTypes[name] {
+			shadowed[name] = module + "::" + name
+		}
+	}
+	for _, s := range output.Scalars {
+		add(s.Name, "crate::scalars")
+	}
+	for _, e := range output.Enums {
+		add(e.Name, "crate::enums")
+	}
+	for _, u := range output.Unions {
+		add(u.Name, "crate::unions")
+	}
+	for _, t := range output.Types {
+		add(t.Name, "crate::types")
+	}
+	for _, t := range output.ImportedTypes {
+		add(t.Name, "crate::types")
+	}
+	if len(shadowed) == 0 {
+		return
+	}
+
+	qualifyMembers := func(members []ORMMember) {
+		for i := range members {
+			members[i].Type = qualifyRustTypeIdents(members[i].Type, shadowed)
+		}
+	}
+	for i := range info.Tables {
+		t := &info.Tables[i]
+		t.KeyType = qualifyRustTypeIdents(t.KeyType, shadowed)
+		qualifyMembers(t.Row)
+		qualifyMembers(t.RowWire)
+		qualifyMembers(t.Create)
+		qualifyMembers(t.Update)
+		for j := range t.Filter {
+			// Relation and boolean filter members (Box<*Filter>, Vec<*Filter>)
+			// intentionally reference ORM-local filter structs; only column
+			// filter wrappers (orm::Equals<T>, orm::Text<T>, etc.) wrap schema types.
+			if strings.HasPrefix(t.Filter[j].Type, "orm::") {
+				t.Filter[j].Type = qualifyRustTypeIdents(t.Filter[j].Type, shadowed)
+			}
+		}
+		for j := range t.RowVariants {
+			if repl, ok := shadowed[t.RowVariants[j].Union]; ok {
+				t.RowVariants[j].Union = repl
+			}
+		}
+	}
+	for i := range info.Queries {
+		q := &info.Queries[i]
+		q.ParamsType = qualifyRustTypeIdents(q.ParamsType, shadowed)
+		q.RowType = qualifyRustTypeIdents(q.RowType, shadowed)
+		if q.Page != nil {
+			qualifyMembers(q.Page.Key)
+		}
+	}
+}
+
+// qualifyRustTypeIdents replaces unqualified identifier tokens in rustType
+// found in shadowed with their module-qualified paths.
+func qualifyRustTypeIdents(rustType string, shadowed map[string]string) string {
+	isIdentStart := func(b byte) bool {
+		return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+	}
+	isIdentCont := func(b byte) bool {
+		return isIdentStart(b) || (b >= '0' && b <= '9')
+	}
+	var b strings.Builder
+	b.Grow(len(rustType))
+	for i := 0; i < len(rustType); {
+		if isIdentStart(rustType[i]) {
+			start := i
+			i++
+			for i < len(rustType) && isIdentCont(rustType[i]) {
+				i++
+			}
+			ident := rustType[start:i]
+			alreadyQualified := start >= 2 && rustType[start-2:start] == "::"
+			if !alreadyQualified {
+				if repl, ok := shadowed[ident]; ok {
+					b.WriteString(repl)
+					continue
+				}
+			}
+			b.WriteString(ident)
+			continue
+		}
+		b.WriteByte(rustType[i])
+		i++
+	}
+	return b.String()
 }
