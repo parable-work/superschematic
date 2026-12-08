@@ -43,7 +43,7 @@ binary.
 | [the cloudflare target](#deploy-to-cloudflare): its values, its state in R2 with a deploy lock per run, its secrets in the Secrets Store, `stack bootstrap` with the CI's account tokens and `--github`, the generated CI's sign-in, [TypeScript servers on Workers](#servers-on-workers), with their bundles in R2 and the CI's bundle check, [calls between Workers](#calls-between-workers) through service bindings, [buckets on R2](#buckets-on-r2), [databases on D1](#databases-on-d1), migrated from the deploying machine, with sqlite-first databases as SQLite files under `stack dev`, [Postgres databases through Hyperdrive](#databases-on-hyperdrive), pgvector included, migrated from the deploying machine on their origin, APIs over the user model on them and on D1, [TypeScript jobs on Cron Triggers](#jobs-on-cron-triggers), run once through a Workflow for `stack run` and on every deploy, [TypeScript queue workers and behavior workers](#queue-workers-on-cron-triggers) that drain their Postgres queues at each firing of a Cron Trigger or over D1, on up to 25 claim loops a firing, and are woken through a Workflow for a message due sooner, [memory stores on Durable Objects](/superschematic/guides/memory-stores/#on-cloudflare), trace export when the environment's `telemetry` names a collector, and [sites on Workers](#sites-on-workers) static assets | a deploy that has reached Cloudflare; a Hyperdrive config the deploy makes itself |
 | [the embedded target](#build-one-binary): an environment that is one binary, with every Rust server and worker of it in one process, each database a SQLite file under one data directory and the site compiled in; `stack build` with the plans a release records (`--release`), which the binary migrates its files with as it starts; calls between its APIs in the process, with the loopback credential; an API over the user model, its identity store on the database's file; memory stores in the process; `stack dev` | jobs, buckets and derivers in the binary; installing, signing and updating it |
 | [the kubernetes target](#deploy-to-kubernetes): its values, Go, TypeScript and Rust servers as Deployments behind Services with a NetworkPolicy each, calls between them over projected service account tokens, resolution, checks and the rendered Pulumi program | `stack plan` and `stack deploy` on it; databases, jobs, workers, buckets, memory stores, sites and apps on it; Ingress and DNS |
-| [an environment that mixes providers](#mix-providers-in-one-environment): a deployable a setting's `platform` puts on another target's provider, deployed in one program with each provider's credentials, builder, bundle store, secret store, migration runner and job runner | a guest provider's own values, bootstrap, site, `stack queue` and CI identity |
+| [an environment that mixes providers](#mix-providers-in-one-environment): a deployable a setting's `platform` puts on another target's provider, deployed in one program with each provider's credentials, builder, bundle store, site publisher, queue runner, secret store, migration runner and job runner | a guest provider's own values, bootstrap and CI identity |
 | `@requireService` and `@allowService`, the stack's check that every `calls` edge reaches an operation, and each server's check of its callers' credentials against its API's callers field ([service callers](#service-callers)); two signing keys per edge that the deploy rotates ([Key rotation](#key-rotation)) | a platform credential kind, such as a mesh's mTLS identity |
 | [runtime providers](/superschematic/guides/runtime-providers/): a provider slot per environment in the deployable's `env`, checked against the providers its API lists, each deployable's `providers` in `environment.json`, and the refusal of an environment that runs a feature with no provider of the interface it needs, [notifications](/superschematic/guides/notifications/) and [agent runs](/superschematic/guides/agent-runs/) among them ([Environments](#environments)); a generated TypeScript, Go and Rust server that links the providers and builds them into `Deps` | |
 | [generated CI](#generated-ci): `outputs.ci` writes a GitHub Actions workflow that checks, plans, previews and deploys the stack, signing in to gcp through Workload Identity Federation, and, for a stack with a queue, a workflow you dispatch that runs [`stack queue`](#queue-operations-from-ci) once the environment's reviewers approve it; a `check` step that fails a pull request whose committed workflow is not the one the build writes | other CI systems |
@@ -3023,6 +3023,10 @@ provider's own follows the provider:
   to the program and to the guest target's seams.
 - A guest's image is built through its target's builder, and its bundle
   published and fetched through its target's bundle store.
+- A guest's site is published, by `stack deploy` and `stack build`,
+  through its target's site publisher.
+- `stack queue` on a guest's database runs through its target's queue
+  runner.
 - A `Secret<T>` field's value goes to the store of each target its
   readers are on, which `stack secrets set` and the deploy's check both
   cover.
@@ -3032,8 +3036,7 @@ provider's own follows the provider:
 
 Not built yet, each refused or left as it was: a guest's own values, such
 as Workers' `accountId`, so a guest platform that needs them does not
-deploy yet; a guest's bootstrap; a guest's site, which a deploy refuses;
-`stack queue` on a guest's database; and a guest's CI identity in the
+deploy yet; a guest's bootstrap; and a guest's CI identity in the
 generated workflow, which signs in to the environment's target alone.
 
 ## Build one binary
