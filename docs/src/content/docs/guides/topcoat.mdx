@@ -1121,9 +1121,11 @@ exposes the API as well, or keeps the app internal.
 `topcoat::serve`. Never call `topcoat::start` there: it binds `HOST` and
 `PORT`, `127.0.0.1:3000` by default, so on Cloud Run the app would listen
 on the container's loopback and never pass its startup probe. acme's
-`Backoffice`, an app of `shop-stock`, is three lines:
+`Backoffice`, an app of `shop-stock`, also loads the Topcoat asset bundle
+when there is one, and its root layout loads the runtime's script, which
+a live list renders in place with ([Live lists](#live-lists)):
 
-<Snippet file="apps/backoffice/src/lib.rs" symbol="serve" />
+<Snippet file="apps/backoffice/src/lib.rs" symbol={['serve', 'document']} />
 
 Its crate depends on the API crate and the Topcoat crate by path, under
 the output root (`../../schemas/dist/topcoat/shop-stock`), and on
@@ -1136,10 +1138,12 @@ of its own:
 <Snippet file="schemas/superschematic.toml" from="[extension.topcoat]" to="pages_live" />
 
 The image carries the Topcoat asset bundle at `/assets`, beside the
-binary, but `serve` loads none yet, so the lists are GET forms that load
-the page again rather than live lists: a `serve` that loads it with
-`AssetBundle::load()` and serves the runtime makes them live
-([Live lists](#live-lists)). On gcp the app's Cloud
+binary, which `serve` loads with `AssetBundle::load()`, so a deployed
+live list renders a filter's or a page's results in place. `shop-stock`'s
+stock list has no filter or page yet, so it is a table either way.
+`stack dev` runs the app from its build, with no bundle beside the
+binary: `serve` says so, and a live list is a GET form that loads the
+page again. On gcp the app's Cloud
 Run service is internal-only unless the stack exposes it, which `stack
 init` does for every app; on `local` it is a process at its port.
 Run it from `examples/acme-shop` with `superschematic-topcoat stack dev
