@@ -2,6 +2,8 @@
 //! wire, and its reading of a UUID in either form: what the identity store
 //! moves a key with, and what a queue's message writes into a `UUID`
 //! column (D65), since a Rust type's `Identity.UUID` serializes as base62.
+//! A subscription's watch reads both forms too: a notice holds a UUID
+//! column hyphenated, a request names it in base62 (#1078).
 
 const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 

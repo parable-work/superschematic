@@ -266,6 +266,9 @@ async fn next_chunk(body: &mut Body) -> Option<String> {
 #[tokio::test]
 async fn generated_rust_subscribable_route_end_to_end() {
     let tenant_id = "11111111-1111-4111-8111-111111111111";
+    // The trigger's notice holds the key hyphenated (<column>::text); a
+    // client names the row by the id a response wrote, base62 (#1078).
+    let tenant_wire_id = "WCfTognyye34UJm92NqYz";
     let name = Arc::new(Mutex::new("Acme Alpha".to_string()));
     let allowed = Arc::new(AtomicBool::new(true));
     let hub = SubscriptionHub::new();
@@ -313,7 +316,7 @@ async fn generated_rust_subscribable_route_end_to_end() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/api/tenants/{tenant_id}?includeArchived=false"))
+                .uri(format!("/api/tenants/{tenant_wire_id}?includeArchived=false"))
                 .header("authorization", "Bearer u1:tenants.read")
                 .header("accept", "text/event-stream")
                 .body(Body::empty())

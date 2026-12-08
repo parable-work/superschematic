@@ -972,7 +972,30 @@ pub fn parse_subscription_notice(payload: &str) -> Option<SubscriptionNotice> {
     })
 }
 
+/// Whether a notice's key or `by` value names what a path parameter or
+/// caller id names (#1078): the same text, or, for a UUID column, whose
+/// notice value is hyphenated (the trigger writes `<column>::text`), the
+/// same UUID in the form a client sends, base62 as a response writes it,
+/// or hyphenated.
+fn same_notice_value(actual: &str, expected: &str) -> bool {
+    if actual == expected {
+        return true;
+    }
+    if actual.len() != 36 {
+        return false;
+    }
+    match (
+        crate::uuid62::parse_uuid(actual),
+        crate::uuid62::parse_uuid(expected),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Reports whether `notice` can affect a stream configured with `watch`.
+/// A notice holds a UUID key or column hyphenated, and matches a parameter
+/// or caller id that names the same UUID in base62.
 pub fn matches_watch(
     watch: &SubscriptionWatch,
     notice: &SubscriptionNotice,
@@ -985,7 +1008,7 @@ pub fn matches_watch(
     if let Some(key_param) = watch.key {
         if !notice.key.is_empty() {
             if let Some(expected) = path_params.get(key_param) {
-                if !expected.is_empty() && notice.key != *expected {
+                if !expected.is_empty() && !same_notice_value(&notice.key, expected) {
                     return false;
                 }
             }
@@ -1006,13 +1029,13 @@ pub fn matches_watch(
                 };
                 if let Some(param_name) = filter.param {
                     if let Some(expected) = path_params.get(param_name) {
-                        if !expected.is_empty() && notice_val != expected {
+                        if !expected.is_empty() && !same_notice_value(notice_val, expected) {
                             return false;
                         }
                     }
                 } else if !watch.audience_scoped
                     && !caller.id.is_empty()
-                    && notice_val != &caller.id
+                    && !same_notice_value(notice_val, &caller.id)
                 {
                     return false;
                 }
@@ -2125,6 +2148,120 @@ mod tests {
             ..Default::default()
         };
         assert!(matches_watch(&watch, &wildcard, &params, &other));
+    }
+
+    /// A notice holds a UUID key or `by` column as the trigger writes it,
+    /// `<column>::text`, hyphenated; a client names the row by the id a
+    /// response wrote, base62. The two name one row (#1078).
+    #[test]
+    fn matches_watch_compares_uuid_forms() {
+        let order_db = "0b6d4e9a-5f3c-4c2e-9a1b-7d8e9f0a1b2c";
+        let team_db = "6a1f2e3d-4c5b-4a69-8877-665544332211";
+        let customer_db = "f0e1d2c3-b4a5-4968-8776-655443322110";
+        let wire =
+            |db: &str| crate::uuid62::uuid_to_base62(crate::uuid62::parse_uuid(db).expect("uuid"));
+        let (order, team, customer) = (wire(order_db), wire(team_db), wire(customer_db));
+
+        static KEYED_BY: &[SubscriptionWatchFilter] = &[SubscriptionWatchFilter {
+            column: "team_id",
+            param: Some("teamId"),
+        }];
+        let keyed = SubscriptionWatch {
+            table: "Order",
+            sql_table: "order",
+            key: Some("id"),
+            by: KEYED_BY,
+            override_permission: None,
+            audience_scoped: false,
+        };
+        let notice_of = |key: &str, team_id: &str| SubscriptionNotice {
+            table: "order".to_owned(),
+            key: key.to_owned(),
+            by: Some(
+                [("team_id".to_owned(), team_id.to_owned())]
+                    .into_iter()
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        let anyone = SubscriptionCaller::default();
+        for (id, team_id) in [
+            (order.clone(), team.clone()),
+            (order_db.to_owned(), team_db.to_owned()),
+            (order_db.to_uppercase(), team_db.to_uppercase()),
+        ] {
+            let params: BTreeMap<String, String> =
+                [("id".to_owned(), id), ("teamId".to_owned(), team_id)]
+                    .into_iter()
+                    .collect();
+            assert!(matches_watch(
+                &keyed,
+                &notice_of(order_db, team_db),
+                &params,
+                &anyone
+            ));
+        }
+        let params: BTreeMap<String, String> = [
+            ("id".to_owned(), order.clone()),
+            ("teamId".to_owned(), team.clone()),
+        ]
+        .into_iter()
+        .collect();
+        assert!(!matches_watch(
+            &keyed,
+            &notice_of(customer_db, team_db),
+            &params,
+            &anyone
+        ));
+        assert!(!matches_watch(
+            &keyed,
+            &notice_of(order_db, customer_db),
+            &params,
+            &anyone
+        ));
+
+        static OWNER_BY: &[SubscriptionWatchFilter] = &[SubscriptionWatchFilter {
+            column: "customer_id",
+            param: None,
+        }];
+        let owned = SubscriptionWatch {
+            table: "Order",
+            sql_table: "order",
+            key: None,
+            by: OWNER_BY,
+            override_permission: None,
+            audience_scoped: false,
+        };
+        let owner_notice = SubscriptionNotice {
+            table: "order".to_owned(),
+            key: order_db.to_owned(),
+            by: Some(
+                [("customer_id".to_owned(), customer_db.to_owned())]
+                    .into_iter()
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        let owner = SubscriptionCaller {
+            id: customer,
+            ..Default::default()
+        };
+        let other = SubscriptionCaller {
+            id: team,
+            ..Default::default()
+        };
+        assert!(matches_watch(
+            &owned,
+            &owner_notice,
+            &BTreeMap::new(),
+            &owner
+        ));
+        assert!(!matches_watch(
+            &owned,
+            &owner_notice,
+            &BTreeMap::new(),
+            &other
+        ));
     }
 
     #[test]

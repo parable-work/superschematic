@@ -20,6 +20,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/apperror"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
 type sseFrame struct {
@@ -226,6 +227,51 @@ func TestMatchesWatch(t *testing.T) {
 	}
 	if !MatchesWatch(otherNotice, watch, pathParams, admin, nil) {
 		t.Fatal("expected override permission to bypass caller filter")
+	}
+}
+
+// A notice holds a UUID key or by column as the trigger writes it,
+// <column>::text, hyphenated; a client names the row by the id a response
+// wrote, base62. The two name one row (#1078).
+func TestMatchesWatchUUIDForms(t *testing.T) {
+	const (
+		orderDB    = "0b6d4e9a-5f3c-4c2e-9a1b-7d8e9f0a1b2c"
+		teamDB     = "6a1f2e3d-4c5b-4a69-8877-665544332211"
+		customerDB = "f0e1d2c3-b4a5-4968-8776-655443322110"
+	)
+	order, team, customer := rowrefs.UUIDFromDB(orderDB), rowrefs.UUIDFromDB(teamDB), rowrefs.UUIDFromDB(customerDB)
+	if len(order) == 36 || len(team) == 36 || len(customer) == 36 {
+		t.Fatalf("base62 forms = %q %q %q", order, team, customer)
+	}
+	keyed := Watch{Table: "Order", SQLTable: "order", Key: "id", By: []WatchFilter{{Column: "team_id", Param: "teamId"}}}
+	notice := Notice{Table: "order", Key: orderDB, By: map[string]*string{"team_id": strPtr(teamDB)}}
+	for name, params := range map[string]map[string]string{
+		"base62":           {"id": order, "teamId": team},
+		"hyphenated":       {"id": orderDB, "teamId": teamDB},
+		"upper hyphenated": {"id": strings.ToUpper(orderDB), "teamId": strings.ToUpper(teamDB)},
+	} {
+		if !MatchesWatch(notice, keyed, params, Caller{}, nil) {
+			t.Errorf("%s: a notice of the row did not match", name)
+		}
+	}
+	if MatchesWatch(Notice{Table: "order", Key: customerDB, By: notice.By}, keyed, map[string]string{"id": order, "teamId": team}, Caller{}, nil) {
+		t.Error("a notice of another row matched")
+	}
+	if MatchesWatch(Notice{Table: "order", Key: orderDB, By: map[string]*string{"team_id": strPtr(customerDB)}}, keyed, map[string]string{"id": order, "teamId": team}, Caller{}, nil) {
+		t.Error("a notice of another parent matched")
+	}
+
+	owned := Watch{Table: "Order", SQLTable: "order", By: []WatchFilter{{Column: "customer_id"}}}
+	ownerNotice := Notice{Table: "order", Key: orderDB, By: map[string]*string{"customer_id": strPtr(customerDB)}}
+	if !MatchesWatch(ownerNotice, owned, nil, Caller{Key: customer, Subject: customer}, nil) {
+		t.Error("the owner's base62 subject did not match its hyphenated column")
+	}
+	if MatchesWatch(ownerNotice, owned, nil, Caller{Key: team, Subject: team}, nil) {
+		t.Error("another caller's subject matched")
+	}
+	// A text column compares as text.
+	if MatchesWatch(Notice{Table: "order", Key: "o-1", By: map[string]*string{"customer_id": strPtr("u-2")}}, owned, nil, Caller{Key: "u-1", Subject: "u-1"}, nil) {
+		t.Error("a text subject matched another")
 	}
 }
 

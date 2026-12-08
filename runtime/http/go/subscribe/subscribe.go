@@ -36,6 +36,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
 const (
@@ -724,8 +725,25 @@ func ParseNotice(payload string) (Notice, bool) {
 	}, true
 }
 
+// sameNoticeValue reports whether a notice's key or by value names what a
+// path parameter or caller subject names (#1078): the same text, or, for a
+// UUID column, whose notice value is hyphenated (the trigger writes
+// <column>::text), the same UUID in the form a client sends, base62 as a
+// response writes it, or hyphenated.
+func sameNoticeValue(actual, expected string) bool {
+	if actual == expected {
+		return true
+	}
+	if len(actual) != 36 {
+		return false
+	}
+	db := rowrefs.UUIDToDB(actual)
+	return db != "" && strings.EqualFold(db, rowrefs.UUIDToDB(expected))
+}
+
 // MatchesWatch reports whether notice can affect watch for a subscriber with
-// pathParams and caller.
+// pathParams and caller. A notice holds a UUID key or column hyphenated, and
+// matches a parameter or subject that names the same UUID in base62.
 func MatchesWatch(
 	notice Notice,
 	watch Watch,
@@ -737,7 +755,7 @@ func MatchesWatch(
 		return false
 	}
 	if watch.Key != "" && notice.Key != "" {
-		if expectedKey, ok := pathParams[watch.Key]; ok && notice.Key != expectedKey {
+		if expectedKey, ok := pathParams[watch.Key]; ok && !sameNoticeValue(notice.Key, expectedKey) {
 			return false
 		}
 	}
@@ -765,7 +783,7 @@ func MatchesWatch(
 		}
 		if notice.By != nil {
 			if actual, present := notice.By[f.Column]; present {
-				if actual == nil || *actual != expected {
+				if actual == nil || !sameNoticeValue(*actual, expected) {
 					return false
 				}
 			}
@@ -797,7 +815,7 @@ func MatchesWatch(
 				allPresent = false
 				break
 			}
-			if actual != nil && *actual == caller.Subject {
+			if actual != nil && sameNoticeValue(*actual, caller.Subject) {
 				return true
 			}
 		}
