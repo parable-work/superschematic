@@ -113,8 +113,14 @@ func stageSecurityServices(
 	write(filepath.Join(dbDir, "src", "index.ts"), `export * from "./models.schema";`+"\n")
 	write(filepath.Join(dbDir, "src", "models.schema.ts"), dbSchemaTS)
 
+	// {{repo}} in the API's config is the repository's root, relative to
+	// the service's directory, as a provider's directory is.
+	toRepo, err := filepath.Rel(apiDir, repoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
 	write(filepath.Join(apiDir, "tsconfig.json"), tsconfig)
-	write(filepath.Join(apiDir, "schema.config.json"), apiConfig)
+	write(filepath.Join(apiDir, "schema.config.json"), strings.ReplaceAll(apiConfig, "{{repo}}", filepath.ToSlash(toRepo)))
 	write(filepath.Join(apiDir, "src", "index.ts"), `export * from "./api.schema";`+"\n")
 	write(filepath.Join(apiDir, "src", "api.schema.ts"), apiSchemaTS)
 
