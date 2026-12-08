@@ -464,3 +464,273 @@ async fn the_mcp_endpoint_lists_and_calls_the_callers_tools() {
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     assert_eq!(refused["result"]["structuredContent"]["code"], "conflict");
 }
+
+/// acme.Rating's declaration with `rate`'s invocation policy `ask`.
+fn asking_rating() -> Value {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/rules/acme-rating.transcript.json"
+    ))
+    .expect("the acme.Rating transcript");
+    let transcript: Value = serde_json::from_str(&text).expect("JSON");
+    let mut declared = transcript["declarations"][0].clone();
+    declared["operations"][0]["invocationPolicy"] = json!("ask");
+    declared
+}
+
+/// A server over a store of Product, rated by acme.Rating, whose
+/// confirmations read `clock` (Unix milliseconds) and the product p1.
+async fn rating_app(clock: Arc<std::sync::atomic::AtomicU64>) -> axum::Router {
+    use std::sync::atomic::Ordering;
+    use superschematic_http_runtime::mcp::Confirmations;
+    use superschematic_rules_dev::SqliteStore;
+    use superschematic_rules_handler::Declarations;
+
+    let declared = asking_rating();
+    let core = superschematic_rules_behaviors::core_declaring(std::slice::from_ref(&declared))
+        .expect("the core runs acme.Rating");
+    let declarations = Declarations::ported_with(&[declared]).expect("the files read");
+    let store = SqliteStore::memory(&declarations).expect("SQLite opens");
+    let dev = Arc::new(Mutex::new(
+        Dev::over(core, declarations, store).with_clock(|| 1_767_225_600_000),
+    ));
+    let confirmations = Confirmations::new(&[7u8; 32])
+        .expect("a key")
+        .with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
+    let options = Options::new(dev_callers(Some(Caller::new("developer", ["Product"]))))
+        .with_confirmations(confirmations);
+    let app = router(dev, options);
+    let product = json!({"name": "Product",
+        "fields": [{"name": "title", "typeRef": {"name": "string"}}],
+        "behaviors": [{"name": "acme.Rating", "config": {"maxStars": 5}}]});
+    for (path, body) in [
+        ("/namespaces/default/schemas", Some(product)),
+        ("/namespaces/default/schemas/Product/publish", None),
+        (
+            "/namespaces/default/schemas/Product/instances",
+            Some(json!({"id": "p1", "data": {"title": "Desk lamp"}})),
+        ),
+    ] {
+        let (status, answer, _) = send(&app, "POST", path, &[], body).await;
+        assert!(status == 200 || status == 201, "{path}: {answer}");
+    }
+    app
+}
+
+/// The JSON-RPC message of an MCP answer: the one `message` event of a
+/// 2025 client's stream, or a 2026-07-28 client's JSON body.
+fn mcp_message(answer: &Value) -> Value {
+    match answer.as_str() {
+        Some(text) => {
+            let data = text
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .expect("a message");
+            serde_json::from_str(data).expect("JSON-RPC")
+        }
+        None => answer.clone(),
+    }
+}
+
+/// The result of a `tools/call` of `name` with `arguments` as `subject`,
+/// from a 2025 client.
+async fn call_tool(app: &axum::Router, subject: &str, name: &str, arguments: Value) -> Value {
+    let (status, answer, _) = send(
+        app,
+        "POST",
+        "/namespaces/default/mcp",
+        &[
+            ("accept", "application/json, text/event-stream"),
+            (SUBJECT_HEADER, subject),
+            ("x-superschematic-permissions", "Product"),
+        ],
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}})),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    let message = mcp_message(&answer);
+    assert!(message["result"].is_object(), "{message}");
+    message["result"].clone()
+}
+
+/// How many ratings p1 holds.
+async fn ratings(app: &axum::Router) -> Value {
+    let summary = call_tool(
+        app,
+        "developer",
+        "product_rating_summary",
+        json!({"id": "p1"}),
+    )
+    .await;
+    assert!(summary["isError"].is_null(), "{summary}");
+    summary["structuredContent"]["ratingCount"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_that_asks_runs_once_with_the_token_its_first_call_answered() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_767_225_600_000));
+    let app = rating_app(Arc::clone(&clock)).await;
+
+    // tools/list says which tool asks, and where its token goes.
+    let (_, listed, _) = send(
+        &app,
+        "POST",
+        "/namespaces/default/mcp",
+        &[("accept", "application/json, text/event-stream")],
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})),
+    )
+    .await;
+    let listed = mcp_message(&listed);
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let rate = tools
+        .iter()
+        .find(|tool| tool["name"] == "product_rate")
+        .expect("product_rate");
+    assert_eq!(rate["_meta"]["invocationPolicy"], "ask");
+    assert_eq!(
+        rate["inputSchema"]["properties"]["confirmationToken"]["type"],
+        "string"
+    );
+    for tool in tools.iter().filter(|tool| tool["name"] != "product_rate") {
+        assert_eq!(tool["_meta"]["invocationPolicy"], "auto", "{tool}");
+    }
+
+    // A read runs as called, with no confirmation.
+    assert_eq!(ratings(&app).await, 0);
+
+    let arguments = json!({"id": "p1", "params": {"stars": 4}});
+    let asked = call_tool(&app, "ann", "product_rate", arguments.clone()).await;
+    assert_eq!(asked["isError"], true, "{asked}");
+    let required = &asked["structuredContent"];
+    assert_eq!(required["status"], 428, "{asked}");
+    assert_eq!(required["code"], "confirmation_required");
+    assert_eq!(
+        required["details"]["summary"],
+        "Product: rate (product_rate) with {\"id\":\"p1\",\"params\":{\"stars\":4}}"
+    );
+    let token = required["details"]["confirmationToken"].clone();
+    assert!(token
+        .as_str()
+        .is_some_and(|token| token.starts_with("v1.token.")));
+    assert_eq!(ratings(&app).await, 0, "asking runs nothing");
+
+    // Another caller's call, or the same caller's with other arguments, does
+    // not redeem it, and does not spend it.
+    let mut confirmed = arguments.clone();
+    confirmed["confirmationToken"] = token.clone();
+    let other = call_tool(&app, "ben", "product_rate", confirmed.clone()).await;
+    assert_eq!(other["structuredContent"]["details"]["refused"], "mismatch");
+    let mut changed = confirmed.clone();
+    changed["params"]["stars"] = json!(5);
+    let changed = call_tool(&app, "ann", "product_rate", changed).await;
+    assert_eq!(
+        changed["structuredContent"]["details"]["refused"],
+        "mismatch"
+    );
+    let mut forged = arguments.clone();
+    forged["confirmationToken"] = json!("v1.token.1.AAAA.BBBB.CCCC");
+    let forged = call_tool(&app, "ann", "product_rate", forged).await;
+    assert_eq!(forged["structuredContent"]["details"]["refused"], "invalid");
+    assert_eq!(ratings(&app).await, 0);
+
+    let rated = call_tool(&app, "ann", "product_rate", confirmed.clone()).await;
+    assert!(rated["isError"].is_null(), "{rated}");
+    assert_eq!(rated["structuredContent"]["ratingCount"], 1, "{rated}");
+    assert_eq!(ratings(&app).await, 1);
+
+    // The token is spent: the same call asks again.
+    let again = call_tool(&app, "ann", "product_rate", confirmed).await;
+    assert_eq!(again["structuredContent"]["code"], "confirmation_required");
+    assert_eq!(again["structuredContent"]["details"]["refused"], "used");
+    assert_eq!(ratings(&app).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_confirmation_runs_nothing_and_a_bad_call_is_refused_unasked() {
+    use std::sync::atomic::Ordering;
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_767_225_600_000));
+    let app = rating_app(Arc::clone(&clock)).await;
+    let arguments = json!({"id": "p1", "params": {"stars": 4}});
+    let asked = call_tool(&app, "ann", "product_rate", arguments.clone()).await;
+    let mut confirmed = arguments;
+    confirmed["confirmationToken"] =
+        asked["structuredContent"]["details"]["confirmationToken"].clone();
+    // Ten minutes and a second later.
+    clock.fetch_add(601_000, Ordering::SeqCst);
+    let late = call_tool(&app, "ann", "product_rate", confirmed).await;
+    assert_eq!(late["structuredContent"]["code"], "confirmation_required");
+    assert_eq!(late["structuredContent"]["details"]["refused"], "expired");
+    assert_eq!(ratings(&app).await, 0);
+
+    // A call that makes no request is refused before anyone is asked (D98).
+    let bad = call_tool(&app, "ann", "product_rate", json!({"params": {"stars": 4}})).await;
+    assert_eq!(bad["isError"], true, "{bad}");
+    assert_eq!(bad["structuredContent"]["status"], 400, "{bad}");
+    assert!(bad["structuredContent"]["details"]["confirmationToken"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_elicits_is_asked_in_band_and_the_call_runs_on_accept() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_767_225_600_000));
+    let app = rating_app(clock).await;
+    let call = |more: Value| {
+        let mut params = json!({
+            "name": "product_rate",
+            "arguments": {"id": "p1", "params": {"stars": 3}},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+                "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}},
+            },
+        });
+        for (key, value) in more.as_object().into_iter().flatten() {
+            params[key] = value.clone();
+        }
+        let app = app.clone();
+        async move {
+            let (status, answer, _) = send(
+                &app,
+                "POST",
+                "/namespaces/default/mcp",
+                &[
+                    ("accept", "application/json, text/event-stream"),
+                    ("mcp-protocol-version", "2026-07-28"),
+                    (SUBJECT_HEADER, "ann"),
+                ],
+                Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})),
+            )
+            .await;
+            assert_eq!(status, 200, "{answer}");
+            mcp_message(&answer)["result"].clone()
+        }
+    };
+    let asked = call(json!({})).await;
+    assert_eq!(asked["resultType"], "input_required", "{asked}");
+    assert_eq!(
+        asked["inputRequests"]["confirm"]["method"],
+        "elicitation/create"
+    );
+    assert_eq!(ratings(&app).await, 0);
+    let declined = call(json!({
+        "inputResponses": {"confirm": {"action": "decline"}},
+        "requestState": asked["requestState"],
+    }))
+    .await;
+    assert_eq!(
+        declined["structuredContent"]["code"], "confirmation_declined",
+        "{declined}"
+    );
+    assert_eq!(ratings(&app).await, 0);
+    let asked = call(json!({})).await;
+    let accepted = call(json!({
+        "inputResponses": {"confirm": {"action": "accept"}},
+        "requestState": asked["requestState"],
+    }))
+    .await;
+    assert_eq!(
+        accepted["structuredContent"]["ratingCount"], 1,
+        "{accepted}"
+    );
+    assert_eq!(ratings(&app).await, 1);
+}

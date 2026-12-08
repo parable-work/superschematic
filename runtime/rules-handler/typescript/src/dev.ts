@@ -88,10 +88,15 @@ export function devCallers(fallback?: Caller): Authenticate {
 /** A row as the handler answers it: its key, its own and owned fields, and its version. */
 export type Row = { [field: string]: Json } & { _version?: number };
 
-/** A tool the caller may call, as MCP lists it, with the call the handler makes of it. */
+/**
+ * A tool the caller may call, as MCP lists it, with the call the handler makes of it.
+ * confirm marks a tool whose invocation policy asks (D93): the MCP endpoint runs a call
+ * of it only once the person confirms the call, and its input schema takes confirmationToken.
+ */
 export interface ToolEntry {
   tool: McpTool;
   call: JsonObject;
+  confirm?: true;
 }
 
 /** What each request answers, by its kind. */
@@ -132,6 +137,10 @@ export type McpCallOutcome = { readonly result: unknown } | { readonly problem: 
 export interface McpToolSet {
   list(): readonly McpTool[] | Promise<readonly McpTool[]>;
   call(name: string, args: Readonly<Record<string, unknown>>): Promise<McpCallOutcome>;
+  /** The tool name names when its policy asks (D93), which the transport confirms before call; undefined for any other. */
+  confirms(name: string): McpTool | undefined | Promise<McpTool | undefined>;
+  /** A call of a tool that asks whose arguments make no request: its refusal, before anyone is asked (D98). */
+  check(name: string, args: Readonly<Record<string, unknown>>): McpCallOutcome | undefined | Promise<McpCallOutcome | undefined>;
 }
 
 /** The MCP endpoint's transport, which the host brings. */
@@ -140,7 +149,9 @@ export interface DevMcp {
    * Serves one request to the MCP endpoint over the caller's tools, its
    * caller already authenticated: @superschematic/http-runtime/mcp's
    * serveMcp fits, given its server info, the caller's subject and the
-   * request id.
+   * request id, and the McpConfirmations that confirm the calls of the
+   * tools that ask (D93), scoped to the namespace. Without them a call of
+   * such a tool is refused and runs nothing.
    */
   serve(request: Request, tools: McpToolSet, context: { readonly caller: Caller; readonly requestId: string; readonly namespace?: string }): Promise<Response>;
   /** The error a call of a tool the caller is not offered throws: that module's McpUnknownToolError. */
@@ -540,8 +551,18 @@ export class Dev {
   /** The caller's tools as an MCP transport asks for them; a refused call's problem carries requestId. */
   mcpTools(caller: Caller, requestId: string = this.#uuid(), namespace = 'default'): McpToolSet {
     const unknownTool = this.#mcp?.unknownTool ?? ((message: string) => new Error(message));
+    const asking = (name: string) => this.tools(caller, namespace).find(entry => entry.tool.name === name && entry.confirm === true);
     return {
       list: () => this.tools(caller, namespace).map(entry => entry.tool),
+      confirms: name => asking(name)?.tool,
+      check: (name, args) => {
+        const entry = asking(name);
+        if (entry === undefined) {
+          return undefined;
+        }
+        const made = this.#call('tool', { call: entry.call, arguments: args }) as { refused?: Refusal };
+        return made.refused === undefined ? undefined : { problem: JSON.parse(this.#written({ refused: made.refused, requestId }).body) as Record<string, unknown> };
+      },
       call: async (name, args) => {
         const called = this.callTool(caller, name, args, namespace);
         if (called === undefined) {
@@ -857,8 +878,18 @@ export class AsyncDev {
 
   mcpTools(caller: Caller, requestId: string = this.#uuid(), namespace = 'default'): McpToolSet {
     const unknownTool = this.#mcp?.unknownTool ?? ((message: string) => new Error(message));
+    const asking = async (name: string) => (await this.tools(caller, namespace)).find(entry => entry.tool.name === name && entry.confirm === true);
     return {
       list: async () => (await this.tools(caller, namespace)).map(entry => entry.tool),
+      confirms: async name => (await asking(name))?.tool,
+      check: async (name, args) => {
+        const entry = await asking(name);
+        if (entry === undefined) {
+          return undefined;
+        }
+        const made = this.#call('tool', { call: entry.call, arguments: args }) as { refused?: Refusal };
+        return made.refused === undefined ? undefined : { problem: JSON.parse(this.#written({ refused: made.refused, requestId }).body) as Record<string, unknown> };
+      },
       call: async (name, args) => {
         const called = await this.callTool(caller, name, args, namespace);
         if (called === undefined) {
