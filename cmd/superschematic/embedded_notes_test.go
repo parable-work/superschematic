@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -571,7 +572,10 @@ func request(t *testing.T, method, url, body string, headers map[string]string) 
 // recorded to the schema's; builds the binary as a build that is no
 // release; and runs it at the environment's port until it is interrupted,
 // when the binary stops with it. The binary's own start finds the file at
-// the model its carried plans end at, and applies none.
+// the model its carried plans end at, and applies none. The console
+// serves over the binary's file (#700): its migration status, a note's
+// row, the queue's counts and a retry of its dead messages, all through
+// the migration runner, and the binary's lines.
 func TestStackDevRunsEmbeddedNotesAsOneProcess(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the cargo build of examples/embedded-notes in -short mode")
@@ -599,7 +603,8 @@ func TestStackDevRunsEmbeddedNotesAsOneProcess(t *testing.T) {
 	root.SetOut(log)
 	root.SetErr(log)
 	root.SetIn(strings.NewReader(""))
-	root.SetArgs([]string{"stack", "dev", "--remove-data"})
+	consolePort := freePort(t)
+	root.SetArgs([]string{"stack", "dev", "--remove-data", "--console-port", strconv.Itoa(consolePort)})
 	done := make(chan error, 1)
 	go func() { done <- root.ExecuteContext(ctx) }()
 
@@ -628,6 +633,7 @@ func TestStackDevRunsEmbeddedNotesAsOneProcess(t *testing.T) {
 	if _, err := os.Stat(file); err != nil {
 		t.Errorf("the database's file is not under the state directory: %v", err)
 	}
+	checkConsoleOverTheBinary(t, fmt.Sprintf("http://127.0.0.1:%d", consolePort))
 	cancel()
 	select {
 	case err := <-done:
@@ -638,13 +644,78 @@ func TestStackDevRunsEmbeddedNotesAsOneProcess(t *testing.T) {
 		t.Fatalf("stack dev did not stop:\n%s", log.String())
 	}
 	got := log.String()
-	for _, want := range []string{"migrate notes-db: ", " steps to model", "is one binary", `"plans":0`, `"msg":"worker started"`} {
+	for _, want := range []string{"migrate notes-db: ", " steps to model", "is one binary", `"plans":0`, `"msg":"worker started"`,
+		fmt.Sprintf("Console: http://127.0.0.1:%d/ (its API under /api/; it retries and drops a queue's dead messages, and runs no job)", consolePort)} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stack dev's output lacks %q:\n%s", want, got)
 		}
 	}
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
 		t.Errorf("--remove-data left the database's file: %v", err)
+	}
+}
+
+// checkConsoleOverTheBinary reads, through the console at base, what
+// stack dev's binary holds: notes-db's migration status, which is this
+// build's; the note the test wrote, from notes-db's file; PinRequested's
+// counts, and a retry of its dead messages, of which there are none; and
+// the binary's lines.
+func checkConsoleOverTheBinary(t *testing.T, base string) {
+	t.Helper()
+	get := func(path string) []byte {
+		t.Helper()
+		status, _, body := request(t, http.MethodGet, base+path, "", nil)
+		if status != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", path, status, body)
+		}
+		return body
+	}
+	var env struct {
+		Databases []struct {
+			Name     string `json:"name"`
+			Services []struct {
+				Name   string `json:"name"`
+				Tables []struct {
+					Name   string `json:"name"`
+					Origin string `json:"origin"`
+					Kind   string `json:"kind"`
+				} `json:"tables"`
+			} `json:"services"`
+		} `json:"databases"`
+	}
+	if err := json.Unmarshal(get("/api/environment"), &env); err != nil || len(env.Databases) != 1 {
+		t.Fatalf("the console's environment: %+v, %v", env, err)
+	}
+	db := env.Databases[0].Name
+	if body := get("/api/databases/" + db + "/migrations"); !strings.Contains(string(body), `"current": true`) {
+		t.Errorf("notes-db's migrations: %s", body)
+	}
+	table := ""
+	for _, svc := range env.Databases[0].Services {
+		for _, tb := range svc.Tables {
+			if tb.Kind == "entity" && tb.Origin == "Note" {
+				table = tb.Name
+			}
+		}
+	}
+	if table == "" {
+		t.Fatalf("the console describes no table of Note: %+v", env)
+	}
+	if body := get("/api/databases/" + db + "/services/notes-db/tables/" + table + "/rows?filter=title:eq:dev"); !strings.Contains(string(body), `"dev"`) || !strings.Contains(string(body), `"total": 1`) {
+		t.Errorf("the note's row: %s", body)
+	}
+	if body := get("/api/queues/notes-db/PinRequested"); !strings.Contains(string(body), `"dead": 0`) {
+		t.Errorf("PinRequested's counts: %s", body)
+	}
+	headers := map[string]string{"X-Superschematic-Console": "write", "Content-Type": "application/json"}
+	if status, _, body := request(t, http.MethodPost, base+"/api/queues/notes-db/PinRequested/retry", `{"all":true}`, headers); status != http.StatusOK {
+		t.Errorf("a retry of PinRequested's dead messages = %d %s", status, body)
+	}
+	if body := get("/api/processes/binary/output"); !strings.Contains(string(body), "worker started") {
+		t.Errorf("the binary's lines: %s", body)
+	}
+	if status, _, body := request(t, http.MethodGet, base+"/", "", nil); status != http.StatusOK || !strings.Contains(string(body), "superschematic console") {
+		t.Errorf("the console's page = %d %s", status, body)
 	}
 }
 

@@ -73,11 +73,17 @@ func (p *Provisioner) Read(ctx context.Context, req registry.ProvisionRequest, s
 // document, written to a file of its own, against the database of the DB
 // service stack dev runs, and returns what the runner printed.
 func (p *Provisioner) runDocument(ctx context.Context, req registry.ProvisionRequest, service, command string, document []byte) ([]byte, error) {
-	env := req.Environment
 	url, err := runningDatabaseURL(req, service)
 	if err != nil {
 		return nil, err
 	}
+	return p.runDocumentAt(ctx, req.Environment, service, url, command, document)
+}
+
+// runDocumentAt runs the migration runner's command, queue or read, on the
+// document, written to a file of its own, against the database of the DB
+// service of env at url, and returns what the runner printed.
+func (p *Provisioner) runDocumentAt(ctx context.Context, env *ir.ResolvedEnvironment, service, url, command string, document []byte) ([]byte, error) {
 	runner, err := p.migrateBinary()
 	if err != nil {
 		return nil, err
@@ -120,9 +126,16 @@ func runningDatabaseURL(req registry.ProvisionRequest, service string) (string, 
 	if !onSQLite {
 		return "", err
 	}
-	if _, statErr := os.Stat(file); statErr != nil {
+	return existingSQLiteURL(env, service, file)
+}
+
+// existingSQLiteURL is the sqlite: URL of the DB service's file, which
+// must be there: the runner would create a file that is not, an empty
+// database with no table.
+func existingSQLiteURL(env *ir.ResolvedEnvironment, service, file string) (string, error) {
+	if _, err := os.Stat(file); err != nil {
 		return "", fmt.Errorf("local: the SQLite database of %s, %s, is not there (%w); run the environment with superschematic stack dev --environment %s, which creates and migrates it, then run this again",
-			service, file, statErr, env.Environment)
+			service, file, err, env.Environment)
 	}
 	return SQLiteURL(file), nil
 }
@@ -153,6 +166,12 @@ func (p *Provisioner) MigrationStatus(ctx context.Context, req registry.Provisio
 	if err != nil {
 		return nil, err
 	}
+	return p.migrationStatusAt(ctx, req.Environment, service, url)
+}
+
+// migrationStatusAt reads the migration status of the DB service of env
+// on its database at url.
+func (p *Provisioner) migrationStatusAt(ctx context.Context, env *ir.ResolvedEnvironment, service, url string) ([]byte, error) {
 	runner, err := p.migrateBinary()
 	if err != nil {
 		return nil, err
@@ -161,7 +180,72 @@ func (p *Provisioner) MigrationStatus(ctx context.Context, req registry.Provisio
 	if err == nil {
 		return out, nil
 	}
-	return nil, runnerError(err, req.Environment, service, url)
+	return nil, runnerError(err, env, service, url)
+}
+
+// SQLiteFiles reads and changes the SQLite files of a running environment
+// that builds as one binary (D116), which stack dev keeps under the
+// environment's state directory as this target lays its files out, for
+// the stack's console (#700). Its MigrationStatus, Read and Queue are the
+// provisioner's, which run the migration runner, at each DB service's
+// file in place of the one a local environment resolves: the runner reads
+// a file the binary holds open, as it reads one a local server does.
+type SQLiteFiles struct {
+	// Provisioner runs the migration runner; nil finds it as stack dev
+	// does.
+	Provisioner *Provisioner
+
+	// Environment is the environment the binary runs.
+	Environment *ir.ResolvedEnvironment
+
+	// Files are each DB service's file, by service.
+	Files map[string]string
+}
+
+// url is the sqlite: URL of the DB service's file, which must be there.
+func (f SQLiteFiles) url(service string) (string, error) {
+	file, ok := f.Files[service]
+	if !ok {
+		return "", fmt.Errorf("local: environment %s hosts no database of %s", f.Environment.Environment, service)
+	}
+	return existingSQLiteURL(f.Environment, service, file)
+}
+
+func (f SQLiteFiles) provisioner() *Provisioner {
+	if f.Provisioner == nil {
+		return &Provisioner{}
+	}
+	return f.Provisioner
+}
+
+// MigrationStatus reads the migration status of the DB service's file, as
+// the provisioner's MigrationStatus reads a local database's.
+func (f SQLiteFiles) MigrationStatus(ctx context.Context, service string) ([]byte, error) {
+	url, err := f.url(service)
+	if err != nil {
+		return nil, err
+	}
+	return f.provisioner().migrationStatusAt(ctx, f.Environment, service, url)
+}
+
+// Read runs a read document on the DB service's file, as the
+// provisioner's Read does, in a transaction that cannot write.
+func (f SQLiteFiles) Read(ctx context.Context, service string, document []byte) ([]byte, error) {
+	url, err := f.url(service)
+	if err != nil {
+		return nil, err
+	}
+	return f.provisioner().runDocumentAt(ctx, f.Environment, service, url, "read", document)
+}
+
+// Queue runs a queue document (internal/queueops) on the DB service's
+// file, as the provisioner's Queue does.
+func (f SQLiteFiles) Queue(ctx context.Context, service string, document []byte) ([]byte, error) {
+	url, err := f.url(service)
+	if err != nil {
+		return nil, err
+	}
+	return f.provisioner().runDocumentAt(ctx, f.Environment, service, url, "queue", document)
 }
 
 // runnerLine is the error the migration runner wrote to stderr: the last

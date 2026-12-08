@@ -371,6 +371,10 @@ target. Dev migrates each database's SQLite file under the state
 directory as the local target does, from the model the file recorded to
 the schema's, builds the binary as stack build builds one that is no
 release, and runs it on 127.0.0.1 at the environment's port until Ctrl-C.
+The console serves over it as over a local environment, and reads and
+changes the binary's SQLite files with the migration runner; it keeps the
+binary's lines as the process binary, and runs no job, as the binary runs
+none.
 
 Without a directory, dev runs the working directory when it is a Stack
 service, else the one Stack service under ./services when the working
@@ -548,9 +552,6 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	// An environment that builds as one binary runs as the one process it
 	// is (D116).
 	if env.IsBinary() {
-		if flags.consoleSet && flags.consolePort > 0 {
-			return fmt.Errorf("--console-port: environment %s builds as one binary, which the console does not read yet (#700)", env.Environment)
-		}
 		return runStackDevBinary(cmd, p, env, flags)
 	}
 	spec, ok := p.reg.Provisioner(env.Provisioner)
@@ -628,7 +629,7 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	}
 	printLocalSummary(out, env, stateDir, devSites)
 	if port > 0 {
-		defer startConsole(ctx, out, port, env, hosted, prov, req, output)()
+		defer startConsole(ctx, out, port, env, hosted, consoleLive{prov: prov, req: req}, output)()
 	}
 
 	var runErr error

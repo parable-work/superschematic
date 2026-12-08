@@ -28,7 +28,8 @@ import (
 // each process's output and the lines of a trace. What it changes is what
 // the command line may: a queue's retry and drop, with stack queue's
 // document, and a job's run, with stack run's. It answers on loopback
-// alone.
+// alone. Over an environment that builds as one binary (D116) it reads and
+// changes the binary's SQLite files (local.SQLiteFiles) and runs no job.
 
 // The local provisioner's reads and runs the console makes
 // (local.Provisioner's MigrationStatus, Read, Queue, RunJobFor and
@@ -100,9 +101,10 @@ const consoleShutdownTimeout = 5 * time.Second
 
 // serveConsole serves the console over env on 127.0.0.1:port until ctx is
 // done or the returned stop is called: the DB services of hosted describe
-// its databases, prov reads what they hold now and runs what the console
-// changes, and output holds each process's lines; nil keeps none.
-func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, prov registry.Provisioner, req registry.ProvisionRequest, output *console.OutputLog) (func(), error) {
+// its databases, live reads what they hold now and runs what the console
+// changes (consoleLive over a local environment, local.SQLiteFiles over one
+// binary's), and output holds each process's lines; nil keeps none.
+func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, live console.Live, output *console.OutputLog) (func(), error) {
 	described, err := console.Describe(env, hosted)
 	if err != nil {
 		return nil, err
@@ -116,7 +118,7 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 		Handler: console.Serve(console.Config{
 			Environment: described,
 			Services:    hosted,
-			Live:        consoleLive{prov: prov, req: req},
+			Live:        live,
 			Output:      output,
 			Context:     ctx,
 		}),
@@ -130,10 +132,7 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 			_, _ = fmt.Fprintf(out, "console: %v\n", err)
 		}
 	}()
-	writes := "it retries and drops a queue's dead messages and runs a job"
-	if !described.Writes {
-		writes = "it changes nothing in a production environment"
-	}
+	writes := consoleWrites(described, live)
 	_, _ = fmt.Fprintf(out, "\nConsole: http://%s/ (its API under /api/; %s)\n", addr, writes)
 	return func() {
 		sctx, cancel := context.WithTimeout(context.Background(), consoleShutdownTimeout)
@@ -143,12 +142,31 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 	}, nil
 }
 
+// consoleWrites says what the console changes over the environment
+// described, with live: what the command line may, as far as live runs it.
+func consoleWrites(described *console.Environment, live console.Live) string {
+	if !described.Writes {
+		return "it changes nothing in a production environment"
+	}
+	_, queues := live.(console.QueueRunner)
+	_, jobs := live.(console.JobRunner)
+	switch {
+	case queues && jobs:
+		return "it retries and drops a queue's dead messages and runs a job"
+	case queues:
+		return "it retries and drops a queue's dead messages, and runs no job"
+	case jobs:
+		return "it runs a job"
+	}
+	return "it changes nothing"
+}
+
 // startConsole serves the console as serveConsole does and returns its
 // stop. The console is not the environment: when it cannot start, as when
 // another process holds its port, stack dev says so and the environment
 // runs on without it (#700).
-func startConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, prov registry.Provisioner, req registry.ProvisionRequest, output *console.OutputLog) func() {
-	stop, err := serveConsole(ctx, out, port, env, hosted, prov, req, output)
+func startConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, live console.Live, output *console.OutputLog) func() {
+	stop, err := serveConsole(ctx, out, port, env, hosted, live, output)
 	if err != nil {
 		_, _ = fmt.Fprintf(out, "\nConsole: not served (%v); the environment runs without it. --console-port <port> serves it on another port, and --console-port 0 serves none\n", err)
 		return func() {}

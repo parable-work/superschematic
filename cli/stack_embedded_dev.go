@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/parable-work/superschematic/internal/console"
 	"github.com/parable-work/superschematic/internal/embedded"
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
@@ -83,6 +84,20 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 	if err != nil {
 		return err
 	}
+	// The console keeps stack dev's lines, and the binary's as the lines
+	// of console.BinaryProcess.
+	consoleAt, err := consolePort(flags, p.schemasRoot, env)
+	if err != nil {
+		return err
+	}
+	var output *console.OutputLog
+	binaryOut, binaryErr := out, cmd.ErrOrStderr()
+	if consoleAt > 0 {
+		output = console.NewOutputLog(0)
+		out = output.Tee(out)
+		binaryOut = output.TeeProcess(binaryOut, console.BinaryProcess)
+		binaryErr = output.TeeProcess(binaryErr, console.BinaryProcess)
+	}
 	version, err := openSchemaVersion(p.servicesRoot, p.names, p.reg)
 	if err != nil {
 		return err
@@ -111,6 +126,9 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 		}
 	}
 	plans := filepath.Join(programDir(p.outputRoot, env.Stack, env.Environment), local.MigrationsDir)
+	// hosted are the DB services the console describes, each with the
+	// model its file is migrated to.
+	hosted := map[string]console.Service{}
 	for _, d := range databases {
 		file, ok := files[d.Service]
 		if !ok {
@@ -123,6 +141,12 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 		if err := devMigrate(ctx, out, d.Service, file, to, filepath.Join(plans, d.Service+".plan.json")); err != nil {
 			return err
 		}
+		// model loaded the schema, so this reads it back.
+		schema, _, err := version.load(d.Service)
+		if err != nil {
+			return err
+		}
+		hosted[d.Service] = console.Service{Schema: schema, Model: to}
 	}
 
 	planned, err := embedded.Plan(embedded.PlanInput{
@@ -154,9 +178,17 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 		env.Stack, env.Environment, built.Binary, port, ir.SiteDevAPIPrefix, stateDir)
 	run := exec.Command(built.Binary, "--data", stateDir)
 	run.Env = append(os.Environ(), "PORT="+strconv.Itoa(port))
-	run.Stdout, run.Stderr = out, cmd.ErrOrStderr()
+	run.Stdout, run.Stderr = binaryOut, binaryErr
 	if err := run.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", built.Binary, err)
+	}
+	// The console reads and changes the files the binary holds, with the
+	// migration runner, as it reads a local environment's. The binary runs
+	// no job, so the console runs none.
+	stopConsole := func() {}
+	if consoleAt > 0 {
+		live := local.SQLiteFiles{Environment: env, Files: files}
+		stopConsole = startConsole(ctx, out, consoleAt, env, hosted, live, output)
 	}
 	done := make(chan error, 1)
 	go func() { done <- run.Wait() }()
@@ -174,6 +206,7 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 			runErr = fmt.Errorf("%s: %w", built.Binary, err)
 		}
 	}
+	stopConsole()
 	if flags.removeData {
 		for _, file := range files {
 			for _, name := range []string{file, file + "-journal", file + "-wal", file + "-shm"} {
