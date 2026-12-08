@@ -531,12 +531,19 @@ func WithSubscriptionMaxConsecutiveFailures(n int) SubscriptionClientOption {
 	}
 }
 
+// multiplexSub is one subscription on the socket. Its frames wait in queue,
+// which has no bound, until Subscribe hands them to onEvent: the socket's
+// reader never waits for a slow onEvent and never drops a frame, and the
+// subscription's terminal error comes after every frame before it, as in
+// the TypeScript SDK. The server bounds what it holds for a slow socket.
 type multiplexSub struct {
 	subID  string
 	op     string
 	params map[string]any
 	cursor string
-	ch     chan multiplexDelivery
+	queue  []multiplexDelivery
+	// wake holds one signal that queue grew or the subscription ended.
+	wake   chan struct{}
 	closed bool
 }
 
@@ -598,7 +605,7 @@ func (sc *SubscriptionClient) Subscribe(
 		op:     op,
 		params: params,
 		cursor: cursor,
-		ch:     make(chan multiplexDelivery, 64),
+		wake:   make(chan struct{}, 1),
 	}
 	sc.mu.Lock()
 	if sc.closed {
@@ -620,19 +627,34 @@ func (sc *SubscriptionClient) Subscribe(
 	defer sc.unsubscribe(subID)
 
 	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case d, ok := <-sub.ch:
-			if !ok {
-				return nil
-			}
+		sc.mu.Lock()
+		var (
+			d     multiplexDelivery
+			has   bool
+			ended = sub.closed
+		)
+		if len(sub.queue) > 0 {
+			d, has = sub.queue[0], true
+			sub.queue[0] = multiplexDelivery{}
+			sub.queue = sub.queue[1:]
+		}
+		sc.mu.Unlock()
+		if has {
 			if d.err != nil {
 				return d.err
 			}
 			if !onEvent(d.ev) {
 				return nil
 			}
+			continue
+		}
+		if ended {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-sub.wake:
 		}
 	}
 }
@@ -682,13 +704,18 @@ func (sc *SubscriptionClient) finishSub(sub *multiplexSub, err error) {
 	}
 	sub.closed = true
 	if err != nil {
-		select {
-		case sub.ch <- multiplexDelivery{err: err}:
-		default:
-		}
+		sub.queue = append(sub.queue, multiplexDelivery{err: err})
 	}
-	close(sub.ch)
 	sc.mu.Unlock()
+	signalMultiplexSub(sub)
+}
+
+// signalMultiplexSub wakes the subscription's Subscribe loop.
+func signalMultiplexSub(sub *multiplexSub) {
+	select {
+	case sub.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (sc *SubscriptionClient) sendSub(conn *sdkWSConn, sub *multiplexSub) {
@@ -839,14 +866,13 @@ func (sc *SubscriptionClient) handleFrame(conn *sdkWSConn, raw []byte) {
 
 func (sc *SubscriptionClient) deliver(sub *multiplexSub, ev runtime.SubscriptionEvent) {
 	sc.mu.Lock()
-	defer sc.mu.Unlock()
 	if sub.closed {
+		sc.mu.Unlock()
 		return
 	}
-	select {
-	case sub.ch <- multiplexDelivery{ev: ev}:
-	default:
-	}
+	sub.queue = append(sub.queue, multiplexDelivery{ev: ev})
+	sc.mu.Unlock()
+	signalMultiplexSub(sub)
 }
 
 func (sc *SubscriptionClient) dial() (*sdkWSConn, int, []byte, http.Header, error) {
