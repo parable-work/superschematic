@@ -417,6 +417,7 @@ export abstract class Payments<C extends PaymentsConfig> {
    * status only moves forward, so an event that arrives late is recorded and
    * changes nothing.
    * @writes
+   * @checks record.permission
    */
   abstract recordPaymentEvent(params: RecordPaymentEventParams): RecordPaymentEventResult;
 
@@ -440,14 +441,17 @@ export abstract class Payments<C extends PaymentsConfig> {
    * above what is captured, less what is refunded and what refunds already
    * ask. The same idempotencyKey returns the same refund.
    * @writes
+   * @checks refunds.permission
    */
   abstract refundPayment(params: RefundPaymentParams): RefundPaymentResult;
 
   /**
    * Lists the actions waiting for a provider across the schema's instances,
    * oldest first, one page at a time: what its adapter is to do. An action
-   * stops waiting when an event for it is recorded.
+   * stops waiting when an event for it is recorded. Needs the config's record
+   * permission.
    * @scope schema
+   * @checks record.permission
    */
   abstract listPaymentActions(params: ListPaymentActionsParams): ListPaymentActionsResult;
 
@@ -470,6 +474,7 @@ export abstract class Payments<C extends PaymentsConfig> {
    * permission, and refuses a status or an amount that is not what that
    * instance recorded of the refund.
    * @writes
+   * @checks record.permission
    */
   abstract settleRefundFor(params: SettleRefundForParams): SettleRefundForResult;
 

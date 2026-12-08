@@ -196,18 +196,17 @@ const LEASE_FLOOR: usize = 474;
 const PRESENCE_FLOOR: usize = 141;
 
 /// The steps `core-budget.transcript.json` holds, of the engine's
-/// `workqueue-budget.json`'s 796 (D104): 164 define and publish checks,
-/// seven of them refused, and 331 commands, 99 creates, 162 operations, 68
+/// `workqueue-budget.json`'s 796 (D104): 166 define and publish checks,
+/// seven of them refused, and 347 commands, 100 creates, 172 operations, 73
 /// updates (the engine's link and unlink among them, as updates of a
 /// relation's column) and 2 deletes, 46 of them writing the scopes they
 /// reach as their others, in the 31 scenarios that compose no Queue, with
-/// each row's meters, holds and buckets as its sub-rows. The five claimed
-/// through Queue hold none, and the two limitField scenarios stop at their
-/// setLimit of a meter whose limit an own field holds; the rest of the 301
-/// left out are opens, reads of rows, of the event log and of the engine's
+/// each row's meters, holds and buckets as its sub-rows; the two limitField
+/// scenarios whole, their setLimit writing the field as an update. The five
+/// claimed through Queue hold none; the rest of the 283 left out are opens, reads of rows, of the event log and of the engine's
 /// store, Links' own validation and the defines that name Links. An
 /// adapter's replay holds its own count to this one.
-const BUDGET_FLOOR: usize = 495;
+const BUDGET_FLOOR: usize = 513;
 
 /// The steps `core-retries.transcript.json` holds, of
 /// `workqueue-retries.json`'s 379 (D104, step 2): 54 define and publish
@@ -231,16 +230,16 @@ const RETRIES_FLOOR: usize = 282;
 const RETRIES_WAITS_FLOOR: usize = 134;
 
 /// The steps `core-periods-and-presence.transcript.json` holds, of the
-/// hand-written `core-periods-and-presence.json`'s 118 (D104): 25 define
-/// and publish checks, eleven of them refused, and 52 commands (creates,
+/// hand-written `core-periods-and-presence.json`'s 122 (D104): 25 define
+/// and publish checks, eleven of them refused, and 54 commands (creates,
 /// updates, Budget's operations, Presence's beats and miss, transitions and
 /// the one deadline the runner's sweeps ran), each holding its row's
 /// version after the step, with Budget's meters and buckets as their
 /// sub-rows and Presence's miss as its armed deadline, in its 8 scenarios;
-/// none is a repeat. The 41 left out are the opens, the reads of rows and
+/// none is a repeat. The 43 left out are the opens, the reads of rows and
 /// the sweeps that ran nothing. An adapter's replay holds its own count to
 /// this one.
-const PERIODS_AND_PRESENCE_FLOOR: usize = 77;
+const PERIODS_AND_PRESENCE_FLOOR: usize = 79;
 
 /// The steps `core-seats.transcript.json` holds, of the hand-written
 /// `core-seats.json`'s 97 (D104, step 3): 22 define and publish checks,

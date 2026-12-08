@@ -221,6 +221,10 @@ func (d BehaviorDeclaration) StatesPermissions() bool {
 
 // OperationPermissions are the permissions op checks under a use's config:
 // the strings its permissions' paths reach in config, sorted, each once.
+// An entry of alternatives joined by | is a fallback: the first of them
+// that reaches a permission is the one checked (Recurrence's
+// managePermission|permission, its config's permission when it names no
+// managePermission).
 func OperationPermissions(op BehaviorOperation, config json.RawMessage) []string {
 	if len(op.Permissions) == 0 || len(config) == 0 {
 		return nil
@@ -230,10 +234,21 @@ func OperationPermissions(op BehaviorOperation, config json.RawMessage) []string
 		return nil
 	}
 	var out []string
-	for _, path := range op.Permissions {
-		for _, v := range ConfigValues(decoded, path) {
-			if s, ok := v.Value.(string); ok && s != "" && !slices.Contains(out, s) {
-				out = append(out, s)
+	for _, entry := range op.Permissions {
+		for _, path := range strings.Split(entry, "|") {
+			var reached []string
+			for _, v := range ConfigValues(decoded, path) {
+				if s, ok := v.Value.(string); ok && s != "" {
+					reached = append(reached, s)
+				}
+			}
+			for _, s := range reached {
+				if !slices.Contains(out, s) {
+					out = append(out, s)
+				}
+			}
+			if len(reached) > 0 {
+				break
 			}
 		}
 	}
@@ -269,9 +284,11 @@ func checkBehaviorPaths(decl BehaviorDeclaration) error {
 		}
 	}
 	for _, op := range decl.Operations {
-		for _, path := range op.Permissions {
-			if err := CheckConfigPath(decl.ConfigSchema, path); err != nil {
-				return fmt.Errorf("registry: behavior %s operation %s permissions %s: %w", decl.Name, op.Name, path, err)
+		for _, entry := range op.Permissions {
+			for _, path := range strings.Split(entry, "|") {
+				if err := CheckConfigPath(decl.ConfigSchema, path); err != nil {
+					return fmt.Errorf("registry: behavior %s operation %s permissions %s: %w", decl.Name, op.Name, entry, err)
+				}
 			}
 		}
 	}

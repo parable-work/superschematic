@@ -300,7 +300,8 @@ type RefundPaymentsOperations interface {
 	RefundPayment(ctx context.Context, id types.IdentityUUID, params RefundPaymentsRefundPaymentParams) (*RefundPaymentsRefundPaymentResult, error)
 	// ListPaymentActions lists the actions waiting for a provider across the
 	// schema's instances, oldest first, one page at a time: what its adapter is
-	// to do. An action stops waiting when an event for it is recorded.
+	// to do. An action stops waiting when an event for it is recorded. Needs the
+	// config's record permission.
 	ListPaymentActions(ctx context.Context, params RefundPaymentsListPaymentActionsParams) (*RefundPaymentsListPaymentActionsResult, error)
 	// RefundFor records a refund that a refund instance asks of this one: its
 	// Payments' refundOf link must point here, it must be in an issueOn state,

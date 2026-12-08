@@ -433,7 +433,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 				runtimesession.RequirePermissions("products.write"),
 			},
 		},
-		// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded.
+		// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission.
 		{
 			Method:  "POST",
 			Path:    "/refund/payments/list-payment-actions",
@@ -841,7 +841,7 @@ func createProductCreateProductImageUploadHandler(impl ProductImplementation) go
 
 // createRefundPaymentsListPaymentActionsHandler creates a handler for POST /api/refund/payments/list-payment-actions
 //
-// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded.
+// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission.
 //
 // It runs Refund's Payments listPaymentActions, a Payments (D103), an operation of the
 // table as a whole (D104), through the ORM of shop-db, which runs it

@@ -438,7 +438,10 @@
         ],
         "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "permissions": [
+        "managePermission|permission"
+      ]
     },
     {
       "name": "complete",
@@ -595,7 +598,10 @@
         ],
         "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "permissions": [
+        "permission"
+      ]
     },
     {
       "name": "skip",
@@ -732,7 +738,10 @@
         ],
         "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "permissions": [
+        "managePermission|permission"
+      ]
     },
     {
       "name": "moveOne",
@@ -871,7 +880,10 @@
         ],
         "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "permissions": [
+        "managePermission|permission"
+      ]
     },
     {
       "name": "listOccurrences",
@@ -1029,7 +1041,10 @@
           "items"
         ],
         "type": "object"
-      }
+      },
+      "permissions": [
+        "permission"
+      ]
     }
   ],
   "events": [

@@ -204,13 +204,12 @@ const LEASE_FLOOR: usize = 474;
 /// the rows of the leases it expired, its others) and 52 checks (D104).
 const PRESENCE_FLOOR: usize = 141;
 
-/// core-budget's floor, as the core's milestone states it: 495 steps, 331
-/// commands (162 operations and 68 updates, 46 of the commands writing a
-/// scope's row, their others) and 164 checks (D104); its meters, holds and
-/// buckets held as sub-table rows. The scenarios that compose Queue, and the
-/// limitField scenarios past their setLimit, the transcript leaves out
-/// with its reasons.
-const BUDGET_FLOOR: usize = 495;
+/// core-budget's floor, as the core's milestone states it: 513 steps, 347
+/// commands (172 operations and 73 updates, 46 of the commands writing a
+/// scope's row, their others) and 166 checks (D104); its meters, holds and
+/// buckets held as sub-table rows. The scenarios that compose Queue the
+/// transcript leaves out with its reasons.
+const BUDGET_FLOOR: usize = 513;
 
 /// core-retries' floor, as the core's milestone states it: 250 steps, 196
 /// commands (149 of them recordAttempt, each attempt a row of its
@@ -228,12 +227,12 @@ const RETRIES_FLOOR: usize = 282;
 const RETRIES_WAITS_FLOOR: usize = 158;
 
 /// core-periods-and-presence's floor, as the core's milestone states it:
-/// 77 steps of the scenarios written by hand (D104), 52 commands, each
+/// 79 steps of the scenarios written by hand (D104), 54 commands, each
 /// holding its row's version (1 of them a miss the runner ran), and 25
 /// checks, the define refusals among them: each reset period, a rolling
 /// window across a boundary, observe and its permission, and ttlByState on
 /// a beat and on a transition.
-const PERIODS_AND_PRESENCE_FLOOR: usize = 77;
+const PERIODS_AND_PRESENCE_FLOOR: usize = 79;
 
 /// core-seats' floor, as the core's milestone states it, raised by the
 /// update of a fromField held to its seat's max: 88 steps of the scenarios

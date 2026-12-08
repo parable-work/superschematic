@@ -495,6 +495,7 @@ export abstract class Recurrence<C extends RecurrenceConfig> {
    * answered unchanged, but for a relative one whose date has moved: it is
    * planned again from the date, and stays as it was set.
    * @writes
+   * @checks managePermission|permission
    */
   abstract setRecurrence(params: SetRecurrenceParams): SetRecurrenceResult;
 
@@ -506,6 +507,7 @@ export abstract class Recurrence<C extends RecurrenceConfig> {
    * as references name one. An afterDone recurrence plans its next occurrence
    * from now.
    * @writes
+   * @checks permission
    */
   abstract complete(params: CompleteParams): CompleteResult;
 
@@ -513,6 +515,7 @@ export abstract class Recurrence<C extends RecurrenceConfig> {
    * Skips an occurrence that is upcoming, open or missed: it is finished, and
    * the next is not held by it. A skipped or done one is answered unchanged.
    * @writes
+   * @checks managePermission|permission
    */
   abstract skip(params: SkipParams): SkipResult;
 
@@ -523,12 +526,14 @@ export abstract class Recurrence<C extends RecurrenceConfig> {
    * opened, as it drops every one. A finished one is the veto
    * occurrence_finished.
    * @writes
+   * @checks managePermission|permission
    */
   abstract moveOne(params: MoveOneParams): MoveOneResult;
 
   /**
    * Lists the row's occurrences whose due lies in [from, to), in due order,
    * every state, at most 500; with states, only those.
+   * @checks permission
    */
   abstract listOccurrences(params: ListOccurrencesParams): ListOccurrencesResult;
 

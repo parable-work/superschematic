@@ -312,7 +312,7 @@ export interface CheckoutUses {
       };
     };
   }, T.IdentityUUID> & TableOperations<{
-    /** Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. */
+    /** Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission. */
     listPaymentActions: {
       params: { cursor?: string; limit?: number; provider: string };
       result: {
@@ -2314,7 +2314,7 @@ export interface RefundUses {
       };
     };
   }, T.IdentityUUID> & TableOperations<{
-    /** Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. */
+    /** Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission. */
     listPaymentActions: {
       params: { cursor?: string; limit?: number; provider: string };
       result: {

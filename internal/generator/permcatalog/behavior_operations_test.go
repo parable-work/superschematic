@@ -246,3 +246,53 @@ func TestCatalogListsExpireHoldersOverridePermission(t *testing.T) {
 		t.Errorf("jobs.override is required by %v, want expireHolder and expire among them", got)
 	}
 }
+
+// TestCatalogListsEachOperationsOwnPermission (D103's step 5): Derived's,
+// Payments' and Recurrence's declarations say which operation checks which
+// permission, so an API that serves them lists each permission under the
+// operations that check it alone, not under every operation of the use.
+// fixture-payments-api serves fixture-payments-db's Order, whose refunds
+// name payments.refund and whose record names payments.record, and its
+// Refund, whose record names payments.record; fixture-recurrence-api serves
+// fixture-recurrence-db's Filing, whose permission is filings.work and whose
+// managePermission is filings.manage; fixture-derived-provenance-api serves
+// fixture-derived-provenance-db's Ticket, whose deriver needs tickets.derive
+// and whose Provenance's review tickets.review, and its Article, whose
+// deriver needs articles.derive.
+func TestCatalogListsEachOperationsOwnPermission(t *testing.T) {
+	for _, tc := range []struct {
+		api, db string
+		want    map[string][]string
+	}{
+		{"fixture-payments-api", "fixture-payments-db", map[string][]string{
+			"payments.record": {
+				"OrderPaymentsPaymentsListPaymentActionsHandler", "OrderPaymentsPaymentsRecordPaymentEventHandler", "OrderPaymentsPaymentsSettleRefundForHandler",
+				"RefundPaymentsPaymentsListPaymentActionsHandler", "RefundPaymentsPaymentsRecordPaymentEventHandler", "RefundPaymentsPaymentsSettleRefundForHandler",
+			},
+			"payments.refund": {"OrderPaymentsPaymentsRefundPaymentHandler"},
+		}},
+		// A managePermission is checked in place of permission, not beside it.
+		{"fixture-recurrence-api", "fixture-recurrence-db", map[string][]string{
+			"filings.manage": {"FilingRecurrenceMoveOneHandler", "FilingRecurrenceSetRecurrenceHandler", "FilingRecurrenceSkipHandler"},
+			"filings.work":   {"FilingRecurrenceCompleteHandler", "FilingRecurrenceListOccurrencesHandler"},
+		}},
+		// rederive checks no permission of Derived's.
+		{"fixture-derived-provenance-api", "fixture-derived-provenance-db", map[string][]string{
+			"articles.derive": {"ArticleSummariesDerivedApplyDerivedHandler", "ArticleSummariesDerivedFailedDerivationsHandler", "ArticleSummariesDerivedSettleDerivationsHandler", "ArticleSummariesDerivedStaleDerivationsHandler"},
+			"tickets.derive":  {"TicketTriageDerivedApplyDerivedHandler", "TicketTriageDerivedFailedDerivationsHandler", "TicketTriageDerivedSettleDerivationsHandler", "TicketTriageDerivedStaleDerivationsHandler"},
+			"tickets.review":  {"TicketTriageProvenanceAcceptHandler", "TicketTriageProvenanceRejectHandler"},
+		}},
+	} {
+		t.Run(tc.api, func(t *testing.T) {
+			operations := catalogOf(t, tc.api, tc.db)
+			if len(operations) != len(tc.want) {
+				t.Errorf("the catalog = %v, want %v", operations, tc.want)
+			}
+			for name, ops := range tc.want {
+				if got := operations[name]; !slices.Equal(got, ops) {
+					t.Errorf("%s is required by %v, want %v", name, got, ops)
+				}
+			}
+		})
+	}
+}

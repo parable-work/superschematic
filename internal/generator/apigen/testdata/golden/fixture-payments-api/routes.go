@@ -160,7 +160,7 @@ func publicAPIRoutes(cfg Config) []runtimerouting.Route {
 
 func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 	return []runtimerouting.Route{
-		// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded.
+		// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission.
 		{
 			Method:  "POST",
 			Path:    "/order/payments/list-payment-actions",
@@ -214,7 +214,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Path:    "/order/{id}/status/transition",
 			Handler: createOrderPaymentsStatusTransitionHandler(cfg.DB),
 		},
-		// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded.
+		// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission.
 		{
 			Method:  "POST",
 			Path:    "/refund/payments/list-payment-actions",
@@ -281,7 +281,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 
 // createOrderPaymentsPaymentsListPaymentActionsHandler creates a handler for POST /api/order/payments/list-payment-actions
 //
-// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded.
+// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission.
 //
 // It runs Order's Payments listPaymentActions, a Payments (D103), an operation of the
 // table as a whole (D104), through the ORM of fixture-payments-db, which runs it
@@ -843,7 +843,7 @@ func createOrderPaymentsStatusTransitionHandler(db orm.DatabaseInterface) gohttp
 
 // createRefundPaymentsPaymentsListPaymentActionsHandler creates a handler for POST /api/refund/payments/list-payment-actions
 //
-// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded.
+// Lists the actions waiting for a provider across the schema's instances, oldest first, one page at a time: what its adapter is to do. An action stops waiting when an event for it is recorded. Needs the config's record permission.
 //
 // It runs Refund's Payments listPaymentActions, a Payments (D103), an operation of the
 // table as a whole (D104), through the ORM of fixture-payments-db, which runs it
