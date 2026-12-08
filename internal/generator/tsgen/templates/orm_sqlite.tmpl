@@ -379,6 +379,9 @@ export const {{.Const}}: OrmDefinition = {
 {{- if .RequireUpdatedBy}}
   requireUpdatedBy: true,
 {{- end}}
+{{- if .ImportPermission}}
+  importPermission: {{jsonString .ImportPermission}},
+{{- end}}
   tables: {
 {{- range .SQLite.Tables}}
     {{.Member}}: {{.Const}},

@@ -96,9 +96,13 @@ type ORMInfo struct {
 
 	// SystemActor is the DB service's system actor when it names one, which
 	// asSystem() acts as (D87), and nil for the runtime's default.
-	// RequireUpdatedBy is outputs.sql.requireUpdatedBy.
+	// RequireUpdatedBy is outputs.sql.requireUpdatedBy, and
+	// ImportPermission outputs.sql.importPermission (#1044): the
+	// definition carries it only when the DB service sets it, and a create
+	// that gives a row its times needs its caller to hold it.
 	SystemActor      *ORMSystemActor
 	RequireUpdatedBy bool
+	ImportPermission string
 
 	// Rules is the layout document of the database's tables whose fields
 	// are behaviors (D103), which orm.ts embeds as RulesConst and the
@@ -667,6 +671,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 		HistoryActorCTE:   sqlutil.HistoryActorCTE(opts.Naming.HistoryActorSetting),
 		ClearHistoryActor: sqlutil.ClearHistoryActor(opts.Naming.HistoryActorSetting),
 		RequireUpdatedBy:  opts.Actor.RequireUpdatedBy,
+		ImportPermission:  opts.Actor.ImportPermission,
 		Postgres:          !opts.NoPostgres,
 		HasTenancy:        schema.HasTenancy(),
 	}

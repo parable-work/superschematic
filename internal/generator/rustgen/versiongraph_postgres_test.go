@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	"github.com/parable-work/superschematic/loader"
@@ -32,7 +33,10 @@ import (
 // with each entry's typed row, and the last holds a merge's conflicts to
 // the typed value's field names: a field whose column has another name, a
 // group of fields and a kind that is one unit, each settled by a
-// resolution keyed as its conflict was.
+// resolution keyed as its conflict was. The crate is generated with an
+// import permission (#1043): a save_with, a commit and a merge are written
+// at the time a caller holding it names, and refused as import_forbidden
+// without it.
 //
 // The crate is built with its postgres feature, so the test that arranges
 // parts, which releases them, reads part_released through the generated
@@ -54,7 +58,13 @@ func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load %s: %v", service, err)
 	}
-	output, err := Generate(schema, Options{SchemaName: service, Clock: codegen.FixedClock(time.Unix(0, 0).UTC())})
+	// The crate is generated as a DB service that names an import
+	// permission generates it (#1043).
+	output, err := Generate(schema, Options{
+		SchemaName: service,
+		Actor:      sqlutil.Actor{ImportPermission: "recipes.import"},
+		Clock:      codegen.FixedClock(time.Unix(0, 0).UTC()),
+	})
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
@@ -122,12 +132,13 @@ tokio-postgres = "0.7.18"
 		"facade_merges_releases_rebases_and_sweeps",
 		"facade_branches_at_a_base_commit_and_lists_an_entitys_rows",
 		"facade_names_a_conflicts_unit_by_field",
+		"facade_writes_at_the_time_a_caller_holding_the_import_permission_names",
 	} {
 		if !strings.Contains(string(out), "test "+test+" ... ok") {
 			t.Fatalf("the generated crate did not run %s:\n%s", test, out)
 		}
 	}
-	t.Logf("the generated crate ran its five facade tests against Postgres")
+	t.Logf("the generated crate ran its six facade tests against Postgres")
 }
 
 // versionGraphFacadeTest is the generated crate's tests/facade.rs; CRATE is
@@ -137,7 +148,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use superschematic_versiongraph_engine::postgres::TokioPostgres;
-use superschematic_versiongraph_engine::{CommitOptions, SweepOptions, Take};
+use superschematic_versiongraph_engine::{CommitOptions, SaveOptions, SweepOptions, Take};
 use CRATE::*;
 
 fn uuid(text: &str) -> IdentityUUID {
@@ -344,7 +355,7 @@ async fn facade_arranges_a_kind_ordered_by_a_string_key() {
 
     // Part keeps its released rows (D139): a release writes them into
     // part_released, in its transaction.
-    let tagged = CommitOptions { message: "parts".to_owned(), tag: true };
+    let tagged = CommitOptions { message: "parts".to_owned(), tag: true, ..CommitOptions::default() };
     graph
         .commit(&cook(), &uuid(&draft.id), arranged.ref_.version, &CommitOptions::default())
         .await
@@ -444,7 +455,7 @@ async fn facade_merges_releases_rebases_and_sweeps() {
     let (graph, sql, root, _database) = graph("flow").await;
     let main = graph.create_primary(&cook(), &root, "main").await.expect("create_primary");
     let main_id = uuid(&main.id);
-    let tagged = CommitOptions { message: "v1".to_owned(), tag: true };
+    let tagged = CommitOptions { message: "v1".to_owned(), tag: true, ..CommitOptions::default() };
     let one = land(&graph, &main_id, "one", steps(vec![step(1, "Mix", None)]), tagged).await;
     let v1 = one.commit.expect("a tagged merge commit");
     assert_eq!((v1.sequence, v1.message.as_str()), (Some(1), "v1"));
@@ -469,7 +480,7 @@ async fn facade_merges_releases_rebases_and_sweeps() {
     assert_eq!((conflict.ours.clone(), conflict.theirs.clone()), (Some(json!("Mix well")), Some(json!("Mix fast"))));
     let resolution = RecipeResolution { kind: RecipeEntityKind::Step, entity_key: mix, path: "/instruction".to_owned(), take: Some(Take::Theirs), value: None };
     let settled = graph
-        .merge(&cook(), &uuid(&b.id), &main_id, current_version(&graph, &main_id).await, &[resolution], &CommitOptions { message: "v2".to_owned(), tag: true })
+        .merge(&cook(), &uuid(&b.id), &main_id, current_version(&graph, &main_id).await, &[resolution], &CommitOptions { message: "v2".to_owned(), tag: true, ..CommitOptions::default() })
         .await
         .expect("merge b with a resolution");
     let v2 = settled.commit.expect("a merge commit");
@@ -761,5 +772,70 @@ async fn facade_names_a_conflicts_unit_by_field() {
     assert_eq!(tree.note[0].body, "No salt");
     assert_eq!(tree.part.iter().find(|p| p.entity_key == Some(knead)).expect("the part").parent_key, Some(crust));
     assert_eq!((tree.tasting[0].score, tree.tasting[0].verdict), (5.0, Verdict::Tweak));
+}
+
+/// A save, a commit and a merge name the time they are written at only for
+/// a caller holding the graph's import permission (#1043), the DB service's
+/// outputs.sql.importPermission, which the facade was generated with. A
+/// write that names a time without it writes nothing.
+#[tokio::test]
+async fn facade_writes_at_the_time_a_caller_holding_the_import_permission_names() {
+    assert_eq!(RECIPE_GRAPH_IMPORT_PERMISSION, "recipes.import");
+    let (graph, sql, root, _database) = graph("import").await;
+    assert_eq!(graph.engine().import_permission(), Some("recipes.import"));
+    let main = graph.create_primary(&cook(), &root, "main").await.expect("create_primary");
+    let main_id = uuid(&main.id);
+    let draft = graph.branch(&cook(), &main_id, "imported").await.expect("branch");
+    let draft_id = uuid(&draft.id);
+    let edits = steps(vec![step(1, "Mix", None)]);
+    // The time is kept to the microsecond, in UTC.
+    let at = "2019-03-04T07:06:07.123456+02:00";
+    let holding = |permissions: &[&str]| permissions.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    let count = |query: &'static str| {
+        let sql = &sql;
+        async move { sql.query_one(query, &[]).await.expect("count").get::<_, i64>(0) }
+    };
+
+    for permissions in [vec![], holding(&["recipes.importx"]), holding(&["recipesx"]), holding(&["recipe"]), holding(&["recipes.import.steps"]), holding(&[""])] {
+        let options = SaveOptions { at: Some(at.to_owned()), permissions };
+        assert_eq!(code(graph.save_with(&cook(), &draft_id, draft.version, &edits, &options).await), "import_forbidden", "{options:?}");
+    }
+    assert_eq!(count("SELECT count(*) FROM step").await, 0);
+    let saved = graph
+        .save_with(&cook(), &draft_id, draft.version, &edits, &SaveOptions { at: Some(at.to_owned()), permissions: holding(&["recipes.import"]) })
+        .await
+        .expect("a save at a time, holding the permission");
+    assert_eq!(
+        count("SELECT count(*) FROM step WHERE created_at = '2019-03-04T05:06:07.123456Z'::timestamptz AND updated_at = '2019-03-04T05:06:07.123456Z'::timestamptz").await,
+        1
+    );
+
+    let at_time = |at: &str, permissions: &[&str]| CommitOptions { at: Some(at.to_owned()), permissions: holding(permissions), ..CommitOptions::default() };
+    assert_eq!(code(graph.commit(&cook(), &draft_id, saved.ref_.version, &at_time(at, &[])).await), "import_forbidden");
+    // A time with no offset is no time to write at.
+    assert_eq!(code(graph.commit(&cook(), &draft_id, saved.ref_.version, &at_time("2019-03-04T05:06:07", &["recipes"])).await), "invalid_time");
+    // A permission that covers the import permission grants.
+    let committed = graph.commit(&cook(), &draft_id, saved.ref_.version, &at_time(at, &["recipes"])).await.expect("a commit at a time");
+    assert_eq!(committed.commit.expect("a commit").created_at, "2019-03-04T05:06:07.123456Z");
+    assert_eq!(count("SELECT count(*) FROM recipe_commit WHERE created_at = '2019-03-04T05:06:07.123456Z'::timestamptz").await, 1);
+
+    // A merge is not written before its source's head.
+    assert_eq!(code(graph.merge(&cook(), &draft_id, &main_id, main.version, &[], &at_time("2019-03-05T00:00:00Z", &[])).await), "import_forbidden");
+    assert_eq!(
+        code(graph.merge(&cook(), &draft_id, &main_id, main.version, &[], &at_time("2019-03-01T00:00:00Z", &["recipes.import"])).await),
+        "invalid_time"
+    );
+    let merged = graph
+        .merge(&cook(), &draft_id, &main_id, main.version, &[], &CommitOptions { tag: true, ..at_time("2019-03-05T00:00:00Z", &["recipes.import"]) })
+        .await
+        .expect("a merge at a time");
+    assert_eq!(merged.commit.expect("a commit").sequence, Some(1));
+    assert_eq!(count("SELECT count(*) FROM recipe_commit WHERE created_at = '2019-03-05T00:00:00Z'::timestamptz").await, 1);
+
+    // A write that names no time is at the database's clock, as before.
+    let later = graph.branch(&cook(), &main_id, "later").await.expect("branch later");
+    let now = graph.save(&cook(), &uuid(&later.id), later.version, &steps(vec![step(2, "Rest", None)])).await.expect("save at the clock");
+    graph.commit(&cook(), &uuid(&later.id), now.ref_.version, &CommitOptions::default()).await.expect("commit at the clock");
+    assert_eq!(count("SELECT count(*) FROM recipe_commit WHERE created_at > now() - interval '10 minutes'").await, 1);
 }
 `

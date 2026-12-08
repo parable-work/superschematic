@@ -445,7 +445,10 @@ type Options struct {
 	SQLite bool
 
 	// Actor is the DB service's system actor and whether an update needs
-	// an acting user (D87), which orm.rs's definitions carry.
+	// an acting user (D87), which orm.rs's definitions carry, and its
+	// import permission (#1043), which each version graph's facade makes
+	// its engine with. The repositories have no import path of their own
+	// (#1044).
 	Actor sqlutil.Actor
 
 	// Clock stamps the generated output.
@@ -604,7 +607,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	}
 
 	output.HasVersionedTypes = codegen.HasHistoryTypes(objectTypes)
-	if output.VersionGraphs, err = versionGraphs(schema, output.Types); err != nil {
+	if output.VersionGraphs, err = versionGraphs(schema, output.Types, opts.Actor.ImportPermission); err != nil {
 		return nil, err
 	}
 	if output.IdentityDescriptor, err = identityDescriptor(schema); err != nil {

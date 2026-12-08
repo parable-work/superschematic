@@ -496,7 +496,9 @@ type Options struct {
 	NoPostgres bool
 
 	// Actor is the DB service's system actor and whether an update needs
-	// an acting user (D87), which orm.ts's definition carries.
+	// an acting user (D87), which orm.ts's definition carries, and its
+	// import permission (#1043, #1044), which the definition and each
+	// version graph's facade carry when it names one.
 	Actor sqlutil.Actor
 
 	// Clock stamps the generated output.
@@ -611,7 +613,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		output.UnionReads = buildUnionReads(model, output.Scalars)
 	}
 
-	if output.VersionGraphs, err = versionGraphs(schema); err != nil {
+	if output.VersionGraphs, err = versionGraphs(schema, opts.Actor.ImportPermission); err != nil {
 		return nil, err
 	}
 	if output.IdentityDescriptor, err = identityDescriptor(schema); err != nil {

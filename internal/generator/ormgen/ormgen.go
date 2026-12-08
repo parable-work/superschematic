@@ -145,7 +145,9 @@ type ORMOutput struct {
 	UserIDGoType string
 
 	// Actor is the system actor AsSystem acts as and whether an update
-	// needs an acting user (D87).
+	// needs an acting user (D87), and the DB service's import permission
+	// (#1043), which each version graph's facade makes its engine with.
+	// The repositories have no import path of their own (#1044).
 	Actor sqlutil.Actor
 
 	// Naming supplies the scalar and schema-ir module paths go.mod requires.
@@ -1708,7 +1710,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		return nil, err
 	}
 
-	graphs, err := versionGraphs(schema, repositories)
+	graphs, err := versionGraphs(schema, repositories, opts.Actor.ImportPermission)
 	if err != nil {
 		return nil, err
 	}

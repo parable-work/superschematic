@@ -27,6 +27,13 @@ type VersionGraphInfo struct {
 	SchemaEpoch   int64
 	SnapshotEvery int64
 
+	// ImportPermission is the DB service's outputs.sql.importPermission
+	// (#1043), as a Rust string literal: the permission a save, a commit or
+	// a merge that names its time needs, which the facade hands its engine.
+	// Empty for none, and the facade then carries none: no write takes a
+	// time.
+	ImportPermission string
+
 	// KeyType is the Rust type of an entity key, a root and a ref or commit
 	// id: the member types' entity key type, e.g. "IdentityUUID".
 	KeyType string
@@ -69,9 +76,10 @@ type VersionGraphColumnInfo struct {
 	Relation bool
 }
 
-// versionGraphs builds the facade of every graph schema declares. types
-// are the generated structs, which give each member's entity key type.
-func versionGraphs(schema *ir.Schema, types []TypeInfo) ([]VersionGraphInfo, error) {
+// versionGraphs builds the facade of every graph schema declares, each with
+// importPermission, the DB service's, as its import permission. types are
+// the generated structs, which give each member's entity key type.
+func versionGraphs(schema *ir.Schema, types []TypeInfo, importPermission string) ([]VersionGraphInfo, error) {
 	described, err := graphdesc.Graphs(schema)
 	if err != nil {
 		return nil, err
@@ -95,6 +103,9 @@ func versionGraphs(schema *ir.Schema, types []TypeInfo) ([]VersionGraphInfo, err
 			SnapshotEvery: g.Root.VersionGraph.SnapshotInterval(),
 			KindEnum:      g.Name + "EntityKind",
 			OperationEnum: g.Name + "PatchOperation",
+		}
+		if importPermission != "" {
+			vg.ImportPermission = rustutil.RawString(importPermission)
 		}
 		for _, member := range g.Members {
 			typ := byName[member.Type.Name]

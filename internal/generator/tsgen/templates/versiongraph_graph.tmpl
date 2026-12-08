@@ -53,6 +53,17 @@ export const {{$g.Name}}GraphSchemaEpoch = {{$g.SchemaEpoch}};
  * its tree stops there. A tagged or released commit is snapshotted too.
  */
 export const {{$g.Name}}GraphSnapshotEvery = {{$g.SnapshotEvery}};
+{{- if $g.ImportPermission}}
+
+/**
+ * {{$g.Name}}GraphImportPermission is the permission a save, a commit or a
+ * merge of the {{$g.Name}} graph that names its time (options.at) needs: the
+ * DB service's outputs.sql.importPermission. One of the write's
+ * options.permissions must cover it, else the write is
+ * ImportForbiddenError and writes nothing.
+ */
+export const {{$g.Name}}GraphImportPermission = {{jsonString $g.ImportPermission}};
+{{- end}}
 
 /** The {{$g.Name}} graph's member kinds: the typed value each tree member holds. */
 export interface {{$g.Name}}Kinds {
@@ -103,6 +114,9 @@ const {{lowerFirst $g.Name}}Graph: FacadeGraph<{{$g.Name}}Kinds> = {
   schemaEpoch: {{$g.Name}}GraphSchemaEpoch,
   snapshotEvery: {{$g.Name}}GraphSnapshotEvery,
   historyActorSetting: {{jsonString .Naming.HistoryActorSetting}},
+{{- if $g.ImportPermission}}
+  importPermission: {{$g.Name}}GraphImportPermission,
+{{- end}}
   kinds: {
 {{- range $g.Kinds}}
     {{.Member}}: {
@@ -130,6 +144,13 @@ const {{lowerFirst $g.Name}}Graph: FacadeGraph<{{$g.Name}}Kinds> = {
  * client; every write but sweep records options.actor, and every write
  * through a ref takes the ref's expected version and fails with
  * VersionConflictError when the ref has moved on.
+{{- if $g.ImportPermission}}
+ *
+ * A save, a commit and a merge may name the time they are written at
+ * (options.at), as an import of history made elsewhere does, when one of
+ * options.permissions covers {{$g.Name}}GraphImportPermission. A write that
+ * names a time without it is ImportForbiddenError and writes nothing.
+{{- end}}
  */
 export class {{$g.Name}}Graph extends VersionGraphFacade<{{$g.Name}}Kinds, {{$g.Name}}EntityKind, {{$g.Name}}PatchOperation, {{$g.Ordered}}> {
   constructor(client: Client, options: FacadeOptions = {}) {

@@ -181,6 +181,13 @@ type SQLOutputConfig struct {
 	// nullable updatedBy as it was.
 	RequireUpdatedBy bool `json:"requireUpdatedBy,omitempty"`
 
+	// ImportPermission is the permission a write that names its own time
+	// needs (#1043, #1044): a TypeScript repository's createOne that gives
+	// a row's createdAt and updatedAt, and a save, a commit or a merge of
+	// one of the database's version graphs that gives its time. Empty lets
+	// nobody: such a write is refused, never written at the clock's time.
+	ImportPermission string `json:"importPermission,omitempty"`
+
 	// Search is the database's search index (#740).
 	Search *SQLSearchConfig `json:"search,omitempty"`
 
@@ -248,6 +255,14 @@ func (o *Outputs) SystemActor() (actor SQLSystemActorConfig, set bool) {
 // RequireUpdatedBy is outputs.sql.requireUpdatedBy.
 func (o *Outputs) RequireUpdatedBy() bool {
 	return o != nil && o.SQL != nil && o.SQL.RequireUpdatedBy
+}
+
+// ImportPermission is outputs.sql.importPermission, or "" (#1043, #1044).
+func (o *Outputs) ImportPermission() string {
+	if o == nil || o.SQL == nil {
+		return ""
+	}
+	return o.SQL.ImportPermission
 }
 
 // SQLEncryptionConfig is outputs.sql.encryption (D85): where the keys of a
@@ -605,6 +620,12 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 			if _, _, ok := SplitEncryptionKey(e.Key); !ok {
 				return nil, fmt.Errorf("outputs.sql.encryption.key %q must name an @envVars Secret<string> by its declaring type and field, such as \"FieldKeys.FINANCES_DB_KEY\"", e.Key)
 			}
+		}
+		// A permission is compared by its name: one with a space around
+		// it is a name no caller holds, so nobody would import and
+		// nothing would say why.
+		if p := sql.ImportPermission; p != strings.TrimSpace(p) {
+			return nil, fmt.Errorf("outputs.sql.importPermission %q must not have surrounding whitespace", p)
 		}
 	}
 

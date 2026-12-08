@@ -220,6 +220,11 @@ export type SqlOutputConfig = {
    */
   readonly requireUpdatedBy?: boolean;
   /**
+   * The permission a write that names its own time needs, as an import of rows made in another system does (#1043, #1044): the TypeScript repository's createOne(input, { import: { createdAt, updatedAt } }), whose caller (orm.withBehaviorCaller) must hold it, and a save, a commit or a merge of one of the database's version graphs that gives its time (at) and the permissions its caller holds. A held permission covers it when they are equal or it is nested under the held one with a dot. Unset, nobody may: such a write is refused and writes nothing, never written at the clock's time instead. The acting user grants nothing, the system actor among them.
+   * @minLength 1
+   */
+  readonly importPermission?: string;
+  /**
    * The database's search index (#740): how the words of its @searchable tables are read.
    */
   readonly search?: SqlSearchConfig;

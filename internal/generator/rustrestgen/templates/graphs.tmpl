@@ -1064,9 +1064,12 @@ pub(crate) async fn {{ .SnakeName }}(
 {{- else if eq $op "commit" }}
     let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
     let actor = actor(principal.as_ref())?;
+    // A request names no time: the commit is written at the database's
+    // clock (#1043).
     let options = engine::CommitOptions {
         message: body.message.unwrap_or_default(),
         tag: body.tag.unwrap_or(false),
+        ..engine::CommitOptions::default()
     };
     let committed = graphs.{{ $set.Field }}.commit(&actor, &row.id, body.version, &options).await.map_err(refused)?;
     graph_routes::recode(commit_result(&committed))
@@ -1089,9 +1092,12 @@ pub(crate) async fn {{ .SnakeName }}(
     if target.parent_ref_id.is_some() {
         {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &into, true).await?;
     }
+    // A request names no time: the commit is written at the database's
+    // clock (#1043).
     let options = engine::CommitOptions {
         message: body.message.unwrap_or_default(),
         tag: body.tag.unwrap_or(false),
+        ..engine::CommitOptions::default()
     };
     let resolutions = {{ $set.Fn }}_resolutions(set, &body.resolutions)?;
     let merged = graphs.{{ $set.Field }}.merge(&actor, &source.id, &into, body.version, &resolutions, &options).await.map_err(refused)?;

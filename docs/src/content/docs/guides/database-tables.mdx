@@ -1507,6 +1507,82 @@ UUID, as a custom authenticator may give, is no acting user.
 of a table with `updatedBy` need an acting user too, so a nullable
 `updatedBy` is never left as it was by a write that forgot to name one.
 
+## Importing rows with their times
+
+A row's `createdAt` is its column's default and its `updatedAt` the time
+of each update: both are the database's clock, and no `...Create` type
+holds either. An import of rows made in another system gives them (#1044).
+The TypeScript repository's `createOne` takes them in its options:
+
+```ts
+const importer = orm.asSystem().withBehaviorCaller({ subject: "importer", permissions: ["data.import"] });
+for (const old of tickets) {
+  await importer.ticket.createOne({ title: old.title }, { import: { createdAt: old.createdAt, updatedAt: old.updatedAt } });
+}
+```
+
+The row's `createdAt` and `updatedAt` are the times given. With no
+`updatedAt`, it is the `createdAt` given: the row was last written when it
+was made. A table that composes behaviors takes them too, in the create
+its behaviors' core runs.
+
+One rule holds every write that names its own time: a row, a version
+graph's save, commit and merge, and a Comments message.
+
+- A write names its own time only when its caller holds the import
+  permission its declaration names. A permission the caller holds covers
+  it when they are equal, or when it is nested under the held one with a
+  dot: `data` covers `data.import`, and `datax` does not.
+- The DB service's `outputs.sql.importPermission` declares it for the
+  database's rows and its version graphs. A Comments use's
+  `importPermission` declares it for that use's messages
+  ([A row's conversation](#a-rows-conversation)).
+- A declaration that names none lets nobody.
+- A write that names a time without the permission is refused and writes
+  nothing. It is never written at the clock's time instead.
+- The acting user grants nothing. The system actor (`orm.asSystem()`)
+  holds no permission by being it.
+
+```ts
+outputs: {
+  sql: { importPermission: "data.import" },
+}
+```
+
+A repository's caller is the one its behaviors' commands run as:
+`orm.withBehaviorCaller({ subject, permissions })`, and without it the
+acting user, holding no permissions. So an import script names its caller
+and the permissions it holds, as above, and the acting user still stamps
+`createdBy`. A create that gives times and may not throws
+`ImportForbiddenError`, whose `code` is `import_forbidden`, before it reads
+its input, and a table operation answers it 403.
+
+Past the permission, the repository refuses, with nothing written:
+
+| A create that gives | Is refused when |
+| --- | --- |
+| `createdAt` | it is no valid `Date`, it is after the host's clock, or the table has no `createdAt` |
+| `updatedAt` | it is no valid `Date`, it is after the host's clock, it is before `createdAt`, or the table has no `updatedAt` |
+
+A version graph's writes have rules of their own for a time
+([Write times](/superschematic/reference/version-graphs/#write-times)),
+and so have a Comments `post` and `resolve`
+([A row's conversation](#a-rows-conversation)).
+
+What an import does not do:
+
+- `createMany` and the upserts take no times: an import creates row by
+  row. A time among a create's fields is not written.
+- The Go and Rust repositories have no import path.
+- A `@tableOperation`'s create passes no times, so a request names none
+  through a generated route.
+- A `@versioned` table's history holds the imported row with the times
+  given, recorded when the import ran: `getAsOf` at a time before the
+  import finds no row.
+- A behavior's own writes at the create keep the clock's time: Numbering
+  numbers an imported row in the year of the import, whatever its
+  `createdAt`.
+
 ## Who may read a row
 
 `@audience`, from `@superschematic/db`, gives each row of a table who may
@@ -3036,7 +3112,9 @@ its filter finds before it reads a page of them, `total`; `{ count: false
 }` reads the page alone, and `total` is undefined (`SkipCount` in Go,
 whose total is then -1; under
 [`go.orm_find_total = "with_total"`](/superschematic/reference/naming/#goorm_find_total)
-Go's `FindMany` counts only when `WithTotal` is set).
+Go's `FindMany` counts only when `WithTotal` is set). `createOne` takes
+the times an import gives a row in its options
+([Importing rows with their times](#importing-rows-with-their-times)).
 
 <Snippet file="testdata/generated/types/typescript/shop-db/orm.ts" symbol="ReviewFilter" />
 
@@ -5467,7 +5545,9 @@ blocks (`ref`, another row; `action`, a card for what the poster did;
 deployment keeps, held to the config's `attachments`), mentions, a `thread` to reply
 in, a message of it to quote (`quotes`), and a `clientId`, by which a retry
 returns the message it posted. A ref block names a row of a table the
-database's layout holds; whether the caller may read it is the route's. A
+database's layout holds, by the row's key; whether the caller may read it
+is the route's. It may also name a member of a version graph, by its
+entity key ([A ref block to a graph member](#a-ref-block-to-a-graph-member)). A
 ref block is a reference of the row too: the row it names lists the
 conversation's row among its backlinks
 ([References and files on any row](#references-and-files-on-any-row)). An
@@ -5488,54 +5568,46 @@ one thread's replies, by `before`, `after` or `around`;
 `getMessage`, `listReactions` and `listPinned` read. Each refusal is
 the core's, in its words.
 
-Each caller has a read marker on the conversation and on each thread.
-`markRead` moves it, and `follow` follows a thread or stops (#713). A
-caller follows each thread it posts in or is mentioned in without asking.
-A reader's `unread`, how many of others' top-level messages stand past its
-marker, is its own, so no read of the row carries it: the use's `view`
-reads the row through the core as the caller and answers it.
+A reply posted in a resolved thread leaves it resolved. With
+`reopenOnReply: true` in the config, a reply reopens its thread in the
+same write, whoever replies: the setting lets it, not
+`resolvePermission`. A top-level message, an edit and a reaction reopen
+nothing, and a thread whose top-level message is deleted stays resolved.
 
 ```ts
-await orm.ticket.comments.markRead(id, { upTo: posted.id }); // { readUpTo: 1, unread: 0 }
-await orm.ticket.comments.follow(id, { thread: posted.id, on: false });
-const { unread } = await orm.ticket.comments.view(id);
+// tickets-db
+export abstract class Ticket implements Comments<Ticket, { reopenOnReply: true; importPermission: "tickets.import" }> {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  title: string;
+}
 ```
 
-In Go the use's `View(ctx, id)` answers the fields as their JSON
-(`map[string]json.RawMessage`), and in Rust `view(&key)` as `orm::Values`.
-A view, as a read, needs a caller who may read the row.
-
-With `events: true` in its config, a table's Comments emits `mentioned`
-and `replied` about the row, naming the subjects who should hear of each
-message, which the notifier raises into its inbox: the in-app inbox is the
-notifier's
-([a table's conversation in the inbox](/superschematic/guides/notifications/#a-tables-conversation-in-the-inbox)).
-The table then keeps an event queue, which a `@behaviorWorker` runs.
-
-A message records the subject its author acted for (`for`, the caller's
-`actingFor`) and the channel kind the call came over (`via`, the caller's
-`channel`, D157): a reply by text that the notifier runs as its sender
-records `sms`, as does an agent's message for a party who wrote in, when
-its caller names the channel. A call over the API names none.
+An import of a conversation from another system gives each message the
+time it was posted at, and each resolved thread the time it was resolved
+at: `post` takes `postedAt` and `resolve` takes `resolvedAt`, in epoch
+milliseconds. Only a caller holding the config's `importPermission` gives
+one. A config that names none lets nobody (`not_configured`), and a
+caller without the permission is refused (`forbidden`): a call that gives
+a time is never written at the clock's time instead. The time is not
+after the call's, a reply's not before its thread's top-level message's,
+and a thread's `resolvedAt` not before the message was posted
+(`invalid_argument`).
 
 ```ts
-const agent = orm.withBehaviorCaller({ subject: runId, kind: "agent", actingFor: partyId, channel: "sms" });
-await agent.ticket.comments.post(id, { body: "Running late, there by 4." }); // { author: runId, for: partyId, via: "sms", ... }
+const importer = orm.withBehaviorCaller({ subject: "importer", permissions: ["tickets.import"] });
+const first = await importer.ticket.comments.post(id, { body: "Seen on Safari.", postedAt: 1735689600000 });
+await importer.ticket.comments.post(id, { body: "Fixed.", thread: first.id, postedAt: 1735693200000 });
+await importer.ticket.comments.resolve(id, { thread: first.id, resolvedAt: 1735696800000 });
 ```
 
-The messages' `blocks` have a GIN index on Postgres, which a row's
-backlinks read by JSONB containment
-([References and files on any row](#references-and-files-on-any-row)).
-
-The core also runs a reply streamed as it is written (`begin`,
-`appendDraft`, `finish`, `interrupt`), which
-[development mode](/superschematic/guides/development-mode/) serves and a
-table's generated API leaves out. Claiming and settling deliveries, search
-across a namespace and `moveAnchor` wait for the core. The build leaves
-these operations out of the table's and refuses their config members,
-such as `composeTimeoutMs` and `anchorPermission`. Comments can be added
-to a table with rows, whose conversations start empty, and cannot be
-removed from one. A table whose behaviors keep sub-tables has no upserts.
+A message's `createdAt` and `postedAt` are the time given, so
+`lastMessageAt` and the edit window read it. Its author is the caller,
+and its number and its place in the conversation are the next, so an
+import posts the messages in the order they were posted. Its mentions
+and its thread's followers hear of it as of any message. Under
+`reopenOnReply`, an imported reply from before its thread was resolved
+leaves the thread resolved.
 
 ### Fields a model fills, and who set each
 

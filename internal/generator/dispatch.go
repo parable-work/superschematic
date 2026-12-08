@@ -373,11 +373,12 @@ func (r run) pyTypes() (*pygen.ModuleOutput, map[string]*ir.Schema, error) {
 		return nil, nil, err
 	}
 	output, err := pygen.Generate(r.Schema, pygen.Options{
-		SchemaName:   r.Config.Name,
-		Dependencies: deps,
-		Naming:       r.Options.Naming,
-		Registry:     r.Registry,
-		Clock:        r.Options.Clock,
+		SchemaName:       r.Config.Name,
+		Dependencies:     deps,
+		Naming:           r.Options.Naming,
+		Registry:         r.Registry,
+		ImportPermission: r.Outputs.ImportPermission(),
+		Clock:            r.Options.Clock,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: python types for %s: %w", r.Config.Name, err)

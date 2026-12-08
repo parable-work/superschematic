@@ -654,9 +654,12 @@ pub(crate) async fn recipe_commit(
     let body: graph_routes::CommitInput = graph_routes::body(&args.input)?;
     let row = recipe_operations_graph_ref(graphs, principal.as_ref(), root, &args.r#ref, true).await?;
     let actor = actor(principal.as_ref())?;
+    // A request names no time: the commit is written at the database's
+    // clock (#1043).
     let options = engine::CommitOptions {
         message: body.message.unwrap_or_default(),
         tag: body.tag.unwrap_or(false),
+        ..engine::CommitOptions::default()
     };
     let committed = graphs.recipe.commit(&actor, &row.id, body.version, &options).await.map_err(refused)?;
     graph_routes::recode(commit_result(&committed))
@@ -753,9 +756,12 @@ pub(crate) async fn recipe_merge(
     if target.parent_ref_id.is_some() {
         recipe_operations_graph_ref(graphs, principal.as_ref(), root, &into, true).await?;
     }
+    // A request names no time: the commit is written at the database's
+    // clock (#1043).
     let options = engine::CommitOptions {
         message: body.message.unwrap_or_default(),
         tag: body.tag.unwrap_or(false),
+        ..engine::CommitOptions::default()
     };
     let resolutions = recipe_operations_graph_resolutions(set, &body.resolutions)?;
     let merged = graphs.recipe.merge(&actor, &source.id, &into, body.version, &resolutions, &options).await.map_err(refused)?;

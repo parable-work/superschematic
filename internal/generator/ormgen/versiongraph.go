@@ -2,6 +2,7 @@ package ormgen
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -22,6 +23,13 @@ type VersionGraph struct {
 	Descriptor    string
 	SchemaEpoch   int64
 	SnapshotEvery int64
+
+	// ImportPermission is the DB service's outputs.sql.importPermission
+	// (#1043), as a Go string literal: the permission a save, a commit or a
+	// merge that names its time needs, which the facade's engine is built
+	// with. Empty for none, and the facade then carries none: no write
+	// takes a time.
+	ImportPermission string
 
 	RefType     string // e.g. "RecipeRef"
 	CommitType  string // e.g. "RecipeCommit"
@@ -76,8 +84,9 @@ type VersionGraphColumn struct {
 	Guard string
 }
 
-// versionGraphs builds the facade of every graph schema declares.
-func versionGraphs(schema *ir.Schema, repositories []Repository) ([]VersionGraph, error) {
+// versionGraphs builds the facade of every graph schema declares, each with
+// importPermission, the DB service's, as its import permission.
+func versionGraphs(schema *ir.Schema, repositories []Repository, importPermission string) ([]VersionGraph, error) {
 	byType := make(map[string]*Repository, len(repositories))
 	for i := range repositories {
 		byType[repositories[i].TypeName] = &repositories[i]
@@ -108,6 +117,9 @@ func versionGraphs(schema *ir.Schema, repositories []Repository) ([]VersionGraph
 			RefType:       ref.TypeName,
 			CommitType:    commit.TypeName,
 			ReleaseType:   release.TypeName,
+		}
+		if importPermission != "" {
+			vg.ImportPermission = strconv.Quote(importPermission)
 		}
 		for _, member := range g.Members {
 			repo := byType[member.Type.Name]

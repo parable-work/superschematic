@@ -400,6 +400,12 @@ var recipeGraphFields = map[string]graphFields{
 // the actor of its writes. Every write through a ref takes the ref's
 // expected _version and fails with ErrVersionConflict when the ref has moved
 // on.
+//
+// A save (SaveWith), a commit and a merge may name the time they are
+// written at, as an import of history made elsewhere does: At in their
+// options, held to the options' Permissions. This graph's database names no
+// import permission (outputs.sql.importPermission), so every write that
+// names a time is ErrImportForbidden.
 type RecipeGraph struct {
 	db          *Database
 	walkCeiling int
@@ -452,11 +458,41 @@ type RecipeEdits struct {
 	Utensil    GraphEdits[types.Utensil]
 }
 
-// RecipeCommitOptions are a commit's message and whether it is published:
-// a tagged commit takes the root's next sequence.
+// RecipeCommitOptions are a commit's message, whether it is published,
+// and the time it is written at: a tagged commit takes the root's next
+// sequence.
 type RecipeCommitOptions struct {
 	Message string
 	Tag     bool
+	// At is the time the commit is written at, its CreatedAt, and the time
+	// of every row the operation writes, for an import of history made
+	// elsewhere: a date-time with an offset (RFC 3339), kept to the
+	// microsecond. It is held to Permissions as RecipeSaveOptions.At is,
+	// and it is ErrInvalidTime too when it is before the time of the
+	// commit the new one follows or, for a merge, of the source's head.
+	// With "" the commit is at the database's clock, and Permissions is
+	// not read.
+	At string
+	// Permissions are the permissions the caller holds, which At is held
+	// to.
+	Permissions []string
+}
+
+// RecipeSaveOptions are the time a save's rows are written at, and the
+// permissions the time is held to (SaveWith).
+type RecipeSaveOptions struct {
+	// At is the time of every row the save writes, for an import of
+	// history made elsewhere: a date-time with an offset (RFC 3339), kept
+	// to the microsecond. The graph must have an import permission that
+	// one of Permissions covers, else the save is ErrImportForbidden; a
+	// time that is not a date-time with an offset, or is after the clock,
+	// is ErrInvalidTime. With "" the rows are written at the database's
+	// clock, and Permissions is not read.
+	At string
+	// Permissions are the permissions the caller holds. One covers the
+	// import permission when they are equal or the import permission is
+	// nested under it with a dot.
+	Permissions []string
 }
 
 // RecipeSaveResult is a saved ref at its new _version and the rows Save
@@ -600,8 +636,18 @@ func (g *RecipeGraph) BranchAt(ctx context.Context, fromRef types.IdentityUUID, 
 
 // Save applies edits to a change set at version: upserts, then deletes,
 // then unsets, kind by kind. It refuses a sealed ref, and a primary line
-// with ErrPrimaryMergeOnly.
+// with ErrPrimaryMergeOnly. Its rows are written at the database's clock;
+// SaveWith names their time.
 func (g *RecipeGraph) Save(ctx context.Context, ref types.IdentityUUID, version int64, edits RecipeEdits) (*RecipeSaveResult, error) {
+	return g.SaveWith(ctx, ref, version, edits, RecipeSaveOptions{})
+}
+
+// SaveWith is Save with options: opts.At is the time of the rows it
+// writes, held to opts.Permissions (see RecipeSaveOptions). A save that
+// names a time and may not is ErrImportForbidden, and writes nothing.
+// Without a time the rows are written at the database's clock, as Save
+// writes them.
+func (g *RecipeGraph) SaveWith(ctx context.Context, ref types.IdentityUUID, version int64, edits RecipeEdits, opts RecipeSaveOptions) (*RecipeSaveResult, error) {
 	result := &RecipeSaveResult{}
 	err := g.run(ctx, func(tx pgx.Tx, e *engine.Engine, actor string) error {
 		canonicalEdits := engine.Edits{}
@@ -626,7 +672,7 @@ func (g *RecipeGraph) Save(ctx context.Context, ref types.IdentityUUID, version 
 		if err := recipeUtensilEdits(canonicalEdits, edits.Utensil); err != nil {
 			return err
 		}
-		saved, err := e.Save(ctx, actor, uuidText(ref), version, canonicalEdits)
+		saved, err := e.SaveWith(ctx, actor, uuidText(ref), version, canonicalEdits, engine.SaveOptions{At: opts.At, Permissions: opts.Permissions})
 		if err != nil {
 			return err
 		}
@@ -697,11 +743,12 @@ func (g *RecipeGraph) OrderKeys(before, after string, count int) ([]string, erro
 // (or its base), writes a commit with a patch per changed entity and moves
 // the ref's head. It returns ErrNothingToCommit when nothing changed, an
 // *InvalidTreeError when the composed tree breaks the graph's rules, and
-// ErrPrimaryMergeOnly for a primary line.
+// ErrPrimaryMergeOnly for a primary line. opts.At is the time the commit is
+// written at, held to opts.Permissions (see RecipeCommitOptions).
 func (g *RecipeGraph) Commit(ctx context.Context, ref types.IdentityUUID, version int64, opts RecipeCommitOptions) (*RecipeCommitResult, error) {
 	result := &RecipeCommitResult{}
 	err := g.run(ctx, func(tx pgx.Tx, e *engine.Engine, actor string) error {
-		committed, err := e.Commit(ctx, actor, uuidText(ref), version, engine.CommitOptions{Message: opts.Message, Tag: opts.Tag})
+		committed, err := e.Commit(ctx, actor, uuidText(ref), version, engine.CommitOptions{Message: opts.Message, Tag: opts.Tag, At: opts.At, Permissions: opts.Permissions})
 		if err != nil {
 			return err
 		}
@@ -734,11 +781,13 @@ func (g *RecipeGraph) Seal(ctx context.Context, ref types.IdentityUUID, version 
 // source's base. Without conflicts it writes the result onto target and
 // commits it in the same transaction, with opts' message and tag. With
 // conflicts left after resolutions it returns them and writes nothing. It is
-// the only write a primary line takes.
+// the only write a primary line takes. opts.At is the time of the commit
+// and of the rows written onto target, held to opts.Permissions (see
+// RecipeCommitOptions).
 func (g *RecipeGraph) Merge(ctx context.Context, source, target types.IdentityUUID, targetVersion int64, resolutions []RecipeResolution, opts RecipeCommitOptions) (*RecipeMergeResult, error) {
 	result := &RecipeMergeResult{}
 	err := g.run(ctx, func(tx pgx.Tx, e *engine.Engine, actor string) error {
-		merged, err := e.Merge(ctx, actor, uuidText(source), uuidText(target), targetVersion, g.resolutions(resolutions), engine.CommitOptions{Message: opts.Message, Tag: opts.Tag})
+		merged, err := e.Merge(ctx, actor, uuidText(source), uuidText(target), targetVersion, g.resolutions(resolutions), engine.CommitOptions{Message: opts.Message, Tag: opts.Tag, At: opts.At, Permissions: opts.Permissions})
 		if err != nil {
 			return err
 		}

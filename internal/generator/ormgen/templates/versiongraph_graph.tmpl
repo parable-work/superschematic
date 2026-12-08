@@ -31,11 +31,23 @@ const {{ .Name }}GraphSchemaEpoch = {{ .SchemaEpoch }}
 // its chain a commit of the {{ .Name }} graph is snapshotted at, so reading its
 // tree stops there. A tagged or released commit is snapshotted too.
 const {{ .Name }}GraphSnapshotEvery = {{ .SnapshotEvery }}
+{{- if .ImportPermission }}
+
+// {{ .Name }}GraphImportPermission is the permission a save, a commit or a
+// merge of the {{ .Name }} graph that names its time needs ({{ .Name }}SaveOptions.At,
+// {{ .Name }}CommitOptions.At): the DB service's outputs.sql.importPermission.
+// One of the write's Permissions must cover it, else the write is
+// ErrImportForbidden and writes nothing.
+const {{ .Name }}GraphImportPermission = {{ .ImportPermission }}
+{{- end }}
 
 var {{ lowerFirst .Name }}GraphRuntime = &graphRuntime{
 	descriptor:    {{ .Name }}GraphDescriptor,
 	schemaEpoch:   {{ .Name }}GraphSchemaEpoch,
 	snapshotEvery: {{ .Name }}GraphSnapshotEvery,
+{{- if .ImportPermission }}
+	importPermission: {{ .Name }}GraphImportPermission,
+{{- end }}
 }
 
 // {{ lowerFirst .Name }}GraphFields are each kind's columns with the field of the
@@ -62,6 +74,14 @@ var {{ lowerFirst .Name }}GraphFields = map[string]graphFields{
 // the actor of its writes. Every write through a ref takes the ref's
 // expected _version and fails with ErrVersionConflict when the ref has moved
 // on.
+//
+// A save (SaveWith), a commit and a merge may name the time they are
+// written at, as an import of history made elsewhere does: At in their
+// options, held to the options' Permissions.{{ if .ImportPermission }} One of them must cover
+// {{ .Name }}GraphImportPermission, else the write is ErrImportForbidden and
+// writes nothing.{{ else }} This graph's database names no
+// import permission (outputs.sql.importPermission), so every write that
+// names a time is ErrImportForbidden.{{ end }}
 type {{ .Name }}Graph struct {
 	db          *Database
 	walkCeiling int
@@ -106,11 +126,41 @@ type {{ .Name }}Edits struct {
 {{- end }}
 }
 
-// {{ .Name }}CommitOptions are a commit's message and whether it is published:
-// a tagged commit takes the root's next sequence.
+// {{ .Name }}CommitOptions are a commit's message, whether it is published,
+// and the time it is written at: a tagged commit takes the root's next
+// sequence.
 type {{ .Name }}CommitOptions struct {
 	Message string
 	Tag     bool
+	// At is the time the commit is written at, its CreatedAt, and the time
+	// of every row the operation writes, for an import of history made
+	// elsewhere: a date-time with an offset (RFC 3339), kept to the
+	// microsecond. It is held to Permissions as {{ .Name }}SaveOptions.At is,
+	// and it is ErrInvalidTime too when it is before the time of the
+	// commit the new one follows or, for a merge, of the source's head.
+	// With "" the commit is at the database's clock, and Permissions is
+	// not read.
+	At string
+	// Permissions are the permissions the caller holds, which At is held
+	// to.
+	Permissions []string
+}
+
+// {{ .Name }}SaveOptions are the time a save's rows are written at, and the
+// permissions the time is held to (SaveWith).
+type {{ .Name }}SaveOptions struct {
+	// At is the time of every row the save writes, for an import of
+	// history made elsewhere: a date-time with an offset (RFC 3339), kept
+	// to the microsecond. The graph must have an import permission that
+	// one of Permissions covers, else the save is ErrImportForbidden; a
+	// time that is not a date-time with an offset, or is after the clock,
+	// is ErrInvalidTime. With "" the rows are written at the database's
+	// clock, and Permissions is not read.
+	At string
+	// Permissions are the permissions the caller holds. One covers the
+	// import permission when they are equal or the import permission is
+	// nested under it with a dot.
+	Permissions []string
 }
 
 // {{ .Name }}SaveResult is a saved ref at its new _version and the rows Save
@@ -250,8 +300,18 @@ func (g *{{ .Name }}Graph) BranchAt(ctx context.Context, fromRef {{ .UUIDGoType 
 
 // Save applies edits to a change set at version: upserts, then deletes,
 // then unsets, kind by kind. It refuses a sealed ref, and a primary line
-// with ErrPrimaryMergeOnly.
+// with ErrPrimaryMergeOnly. Its rows are written at the database's clock;
+// SaveWith names their time.
 func (g *{{ .Name }}Graph) Save(ctx context.Context, ref {{ .UUIDGoType }}, version int64, edits {{ .Name }}Edits) (*{{ .Name }}SaveResult, error) {
+	return g.SaveWith(ctx, ref, version, edits, {{ .Name }}SaveOptions{})
+}
+
+// SaveWith is Save with options: opts.At is the time of the rows it
+// writes, held to opts.Permissions (see {{ .Name }}SaveOptions). A save that
+// names a time and may not is ErrImportForbidden, and writes nothing.
+// Without a time the rows are written at the database's clock, as Save
+// writes them.
+func (g *{{ .Name }}Graph) SaveWith(ctx context.Context, ref {{ .UUIDGoType }}, version int64, edits {{ .Name }}Edits, opts {{ .Name }}SaveOptions) (*{{ .Name }}SaveResult, error) {
 	result := &{{ .Name }}SaveResult{}
 	err := g.run(ctx, func(tx pgx.Tx, e *engine.Engine, actor string) error {
 		canonicalEdits := engine.Edits{}
@@ -260,7 +320,7 @@ func (g *{{ .Name }}Graph) Save(ctx context.Context, ref {{ .UUIDGoType }}, vers
 			return err
 		}
 {{- end }}
-		saved, err := e.Save(ctx, actor, uuidText(ref), version, canonicalEdits)
+		saved, err := e.SaveWith(ctx, actor, uuidText(ref), version, canonicalEdits, engine.SaveOptions{At: opts.At, Permissions: opts.Permissions})
 		if err != nil {
 			return err
 		}
@@ -331,11 +391,12 @@ func (g *{{ .Name }}Graph) OrderKeys(before, after string, count int) ([]string,
 // (or its base), writes a commit with a patch per changed entity and moves
 // the ref's head. It returns ErrNothingToCommit when nothing changed, an
 // *InvalidTreeError when the composed tree breaks the graph's rules, and
-// ErrPrimaryMergeOnly for a primary line.
+// ErrPrimaryMergeOnly for a primary line. opts.At is the time the commit is
+// written at, held to opts.Permissions (see {{ .Name }}CommitOptions).
 func (g *{{ .Name }}Graph) Commit(ctx context.Context, ref {{ .UUIDGoType }}, version int64, opts {{ .Name }}CommitOptions) (*{{ .Name }}CommitResult, error) {
 	result := &{{ .Name }}CommitResult{}
 	err := g.run(ctx, func(tx pgx.Tx, e *engine.Engine, actor string) error {
-		committed, err := e.Commit(ctx, actor, uuidText(ref), version, engine.CommitOptions{Message: opts.Message, Tag: opts.Tag})
+		committed, err := e.Commit(ctx, actor, uuidText(ref), version, engine.CommitOptions{Message: opts.Message, Tag: opts.Tag, At: opts.At, Permissions: opts.Permissions})
 		if err != nil {
 			return err
 		}
@@ -368,11 +429,13 @@ func (g *{{ .Name }}Graph) Seal(ctx context.Context, ref {{ .UUIDGoType }}, vers
 // source's base. Without conflicts it writes the result onto target and
 // commits it in the same transaction, with opts' message and tag. With
 // conflicts left after resolutions it returns them and writes nothing. It is
-// the only write a primary line takes.
+// the only write a primary line takes. opts.At is the time of the commit
+// and of the rows written onto target, held to opts.Permissions (see
+// {{ .Name }}CommitOptions).
 func (g *{{ .Name }}Graph) Merge(ctx context.Context, source, target {{ .UUIDGoType }}, targetVersion int64, resolutions []{{ .Name }}Resolution, opts {{ .Name }}CommitOptions) (*{{ .Name }}MergeResult, error) {
 	result := &{{ .Name }}MergeResult{}
 	err := g.run(ctx, func(tx pgx.Tx, e *engine.Engine, actor string) error {
-		merged, err := e.Merge(ctx, actor, uuidText(source), uuidText(target), targetVersion, g.resolutions(resolutions), engine.CommitOptions{Message: opts.Message, Tag: opts.Tag})
+		merged, err := e.Merge(ctx, actor, uuidText(source), uuidText(target), targetVersion, g.resolutions(resolutions), engine.CommitOptions{Message: opts.Message, Tag: opts.Tag, At: opts.At, Permissions: opts.Permissions})
 		if err != nil {
 			return err
 		}

@@ -23,6 +23,12 @@ type VersionGraphInfo struct {
 	SchemaEpoch   int64
 	SnapshotEvery int64
 
+	// ImportPermission is the DB service's outputs.sql.importPermission
+	// (#1043): the permission a save, a commit or a merge that names its
+	// time needs, which the facade hands its engine. Empty for none, and
+	// the facade then carries none: no write takes a time.
+	ImportPermission string
+
 	Kinds []VersionGraphKindInfo
 
 	// Ordered is the type of the members arrange takes, those whose order
@@ -56,8 +62,9 @@ type VersionGraphColumnInfo struct {
 	Write bool
 }
 
-// versionGraphs builds the facade of every graph schema declares.
-func versionGraphs(schema *ir.Schema) ([]VersionGraphInfo, error) {
+// versionGraphs builds the facade of every graph schema declares, each with
+// importPermission, the DB service's, as its import permission.
+func versionGraphs(schema *ir.Schema, importPermission string) ([]VersionGraphInfo, error) {
 	described, err := graphdesc.Graphs(schema)
 	if err != nil {
 		return nil, err
@@ -74,6 +81,8 @@ func versionGraphs(schema *ir.Schema) ([]VersionGraphInfo, error) {
 			Descriptor:    strings.TrimSuffix(string(descriptor), "\n"),
 			SchemaEpoch:   g.Root.VersionGraph.SchemaEpoch,
 			SnapshotEvery: g.Root.VersionGraph.SnapshotInterval(),
+
+			ImportPermission: importPermission,
 		}
 		var ordered []string
 		for i, member := range g.Members {

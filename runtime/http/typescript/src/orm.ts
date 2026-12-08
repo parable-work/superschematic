@@ -19,7 +19,7 @@ import {
   type VerifyChainOptions,
 } from './audit.js';
 import { NoTenantError, currentTenant, isSystemBypass, isTenantContext, type TenantContext } from './tenancy.js';
-import type { GrantReach } from './auth.js';
+import { covers, type GrantReach } from './auth.js';
 import { sha256Hex } from './sha256.js';
 import { FieldEncryptionError } from './fieldcrypt-error.js';
 import { canonicalJson as fieldCanonicalJson, isFieldKeyring, parseWebFieldKeys, type FieldCell, type FieldKeyringLike, type FieldKeys } from './fieldcrypt-web.js';
@@ -65,6 +65,20 @@ and any delete of a soft-deletable table, throws NoUserError here too, and
 so does an update of a table with updatedBy when the DB service sets
 requireUpdatedBy. updatedAt is the database's time of each update, as
 createdAt is its default's, so the host's clock stamps neither.
+
+An import gives a row the times it was made and last written at in another
+system (#1044): createOne(input, { import: { createdAt, updatedAt } })
+writes the row's createdAt and updatedAt as given, updatedAt the createdAt
+when it gives none. Only a caller holding the DB service's
+outputs.sql.importPermission may: the definition names it
+(importPermission), and the repository's caller, the ORM's behavior caller
+(withBehaviorCaller), must hold it, as the behaviors' core holds a caller
+to a permission. A definition that names none lets nobody, and the acting
+user grants nothing, the system actor among them. A create that gives
+times without it throws ImportForbiddenError and writes nothing: it is
+never written at the clock's time instead. A time is a valid Date, not
+after the host's clock, and updatedAt is not before createdAt. createMany
+and the upserts take no times.
 
 A soft-deletable table, one with deletedAt, stamps deletedAt (and
 deletedBy) on deleteOne and deleteMany, and leaves its deleted rows out of
@@ -910,6 +924,13 @@ export interface OrmDefinition {
   readonly systemActor?: SystemActor;
   /** An update of a table with updatedBy needs an acting user, as a create of a table with createdBy does (D87). */
   readonly requireUpdatedBy?: boolean;
+  /**
+   * The permission a create that gives a row its times needs (#1044): the
+   * DB service's outputs.sql.importPermission, which the repository's
+   * caller must hold for createOne's options.import. Absent, nobody may,
+   * and such a create is refused (ImportForbiddenError).
+   */
+  readonly importPermission?: string;
   /** The tables, by the member of the ORM that holds each one's repository. */
   readonly tables: Readonly<Record<string, TableDefinition>>;
   /** The declared queries, by name, which the ORM's queries member runs (D86). */
@@ -1030,6 +1051,34 @@ export class NoUserError extends Error {
     super(message);
     this.name = 'NoUserError';
   }
+}
+
+/**
+ * The error of a create that gives a row its times (createOne's
+ * options.import) and may not (#1044): the database names no
+ * importPermission, or the repository's caller does not hold it. Nothing
+ * is written. A table operation answers it 403 forbidden.
+ */
+export class ImportForbiddenError extends Error {
+  readonly code = 'import_forbidden';
+  constructor(message = 'a create that gives a row its times needs the import permission') {
+    super(message);
+    this.name = 'ImportForbiddenError';
+  }
+}
+
+/**
+ * Whether caller holds permission, as the behaviors' core asks it
+ * (superschematic_rules::Caller::holds): a service standing in for an end
+ * user holds none; a caller whose permissions are its host's matcher's
+ * answers (exactPermissions) holds the names it was granted and nothing
+ * nested under one; any other holds what a permission of its own covers,
+ * by the dotted rule a route's permissions are held to (./auth, covers).
+ */
+function callerHolds(caller: CoreCaller, permission: string): boolean {
+  if (caller.standsIn) return false;
+  const held = caller.permissions ?? [];
+  return caller.exactPermissions ? held.includes(permission) : held.some(have => covers(have, permission));
 }
 
 /** The error of a declared query that returns one row, or one or none, whose statement read more than one (D95). */
@@ -1573,9 +1622,32 @@ export interface WriteOptions<Preconditions = Readonly<Record<string, unknown>>,
  * generated orm.ts types them per table (<Type>CreateBehaviors), a member
  * for each use whose behavior declares create parameters; a table that
  * composes no behaviors refuses them.
+ *
+ * import gives the row the times it was made and last written at, as an
+ * import of rows from another system does (#1044, ImportTimes). Only a
+ * caller holding the database's importPermission may give it.
  */
 export interface CreateOptions<Behaviors = Readonly<Record<string, unknown>>> {
   readonly behaviors?: Behaviors;
+  readonly import?: ImportTimes;
+}
+
+/**
+ * The times createOne writes a row with in place of the database's clock
+ * (#1044): an import's, of a row made in another system. The repository's
+ * caller must hold the database's importPermission (the DB service's
+ * outputs.sql.importPermission), which orm.withBehaviorCaller({ subject,
+ * permissions }) gives it; a database that names none lets nobody, and a
+ * create that gives times without it throws ImportForbiddenError and
+ * writes nothing. Each time is a valid Date not after the host's clock,
+ * and updatedAt is not before createdAt; a table with no createdAt
+ * column, or none for an updatedAt given, takes none.
+ */
+export interface ImportTimes {
+  /** The row's createdAt. */
+  readonly createdAt: Date;
+  /** The row's updatedAt. Absent, it is createdAt: the row was last written when it was made. */
+  readonly updatedAt?: Date;
 }
 
 /** The repository of a table. */
@@ -1594,9 +1666,12 @@ export interface Repository<
   CreateBehaviors = Readonly<Record<string, unknown>>,
   Fences = Readonly<Record<string, number>>,
 > extends ReadRepository<Row, Filter, OrderField, SortField, Key, PageKey, Relations> {
-  /** Inserts a row; an optional member left unset takes its column's default. options.behaviors are a behavior table's create parameters, by use member (#729). */
+  /**
+   * Inserts a row; an optional member left unset takes its column's default. options.behaviors are a behavior table's create parameters, by use member (#729).
+   * options.import gives the row its createdAt and updatedAt, as an import does (#1044): its caller must hold the database's importPermission, else ImportForbiddenError.
+   */
   createOne(input: Create, options?: CreateOptions<CreateBehaviors>): Promise<Row>;
-  /** Inserts the rows in one statement, DEFAULT for each column a row leaves unset that another sets. */
+  /** Inserts the rows in one statement, DEFAULT for each column a row leaves unset that another sets. A row's times are the database's clock's: an import creates row by row, with createOne. */
   createMany(inputs: readonly Create[]): Promise<Row[]>;
   /** Sets the members update sets, null setting a column NULL, on the live row whose key is id; NotFoundError when there is none, VersionConflictError when an expectedFences counter has moved. */
   updateOne(id: Key, update: Update, options?: WriteOptions<Preconditions, Fences>): Promise<Row>;
@@ -1951,8 +2026,11 @@ export interface OrmMembers<R, X = unknown> {
    * through the core, and an operation, a deadline or a change given no
    * options.caller) run as caller (D103, D104): the subject and the
    * permissions the behaviors' configs name, such as Constants' and
-   * StateRules' permission on an update. Unset, a command runs as the acting
-   * user holding no permissions; null unsets it. Go's ORM is
+   * StateRules' permission on an update. It is also the caller a create
+   * that gives a row its times is held to (#1044): createOne's
+   * options.import needs it to hold the database's importPermission.
+   * Unset, a command runs as the acting user holding no permissions, the
+   * system actor among them; null unsets it. Go's ORM is
    * WithBehaviorCaller.
    */
   withBehaviorCaller(caller: CoreCaller | null): this;
@@ -3885,13 +3963,56 @@ class TableRepository implements PlainRepository<Values> {
     return { set: false };
   }
 
-  /** Whether a create writes the column at all: never createdAt, updatedAt or internal metadata. */
+  /** Whether a create writes the column at all: never createdAt, updatedAt or internal metadata. An import's times are importColumns'. */
   private insertable(column: TableColumn): boolean {
     return !column.internal && column.audit !== 'createdAt' && column.audit !== 'updatedAt';
   }
 
-  /** The columns, placeholders and values of one row's insert, in CreateOne's order: the key, the fields, the relations. */
-  private insertOne(input: Values, args: unknown[]): { columns: string[]; placeholders: string[] } {
+  /**
+   * The audit times a create that gives them writes (#1044), each column
+   * with its value as the insert binds it, or none for a create that gives
+   * no times, which leaves both to the database's clock. It refuses, in
+   * this order and before anything is written: a database that names no
+   * importPermission and a caller that does not hold it
+   * (ImportForbiddenError); a table with no createdAt column, or none for
+   * the updatedAt given; and a time that is no valid Date, is after the
+   * host's clock, or an updatedAt before createdAt. updatedAt is createdAt
+   * when none is given: the row was last written when it was made.
+   */
+  private importColumns(given: ImportTimes | null | undefined): { column: TableColumn; value: unknown }[] {
+    if (given === undefined || given === null) return [];
+    const permission = this.orm.importPermission;
+    if (permission === undefined || permission === '') {
+      throw new ImportForbiddenError(
+        `orm: createOne of ${this.def.name} gives the row its times, and the database names no importPermission (outputs.sql.importPermission), so nobody may`
+      );
+    }
+    const caller = this.caller();
+    if (!callerHolds(caller, permission)) {
+      throw new ImportForbiddenError(`orm: createOne of ${this.def.name} gives the row its times: ${caller.subject === '' ? 'its caller' : caller.subject} needs permission ${permission}`);
+    }
+    const createdAt = this.audit('createdAt');
+    const updatedAt = this.audit('updatedAt');
+    if (!createdAt) throw new Error(`orm: create ${this.def.name}: import gives createdAt, and ${this.def.name} has no createdAt`);
+    if (given.updatedAt !== undefined && given.updatedAt !== null && !updatedAt) {
+      throw new Error(`orm: create ${this.def.name}: import gives updatedAt, and ${this.def.name} has no updatedAt`);
+    }
+    const now = Date.now();
+    const time = (name: 'createdAt' | 'updatedAt', value: unknown): Date => {
+      if (!(value instanceof Date) || Number.isNaN(value.getTime())) throw new Error(`orm: create ${this.def.name}: import.${name} is not a valid Date`);
+      if (value.getTime() > now) throw new Error(`orm: create ${this.def.name}: import.${name} is after now`);
+      return value;
+    };
+    const created = time('createdAt', given.createdAt);
+    const updated = given.updatedAt === undefined || given.updatedAt === null ? created : time('updatedAt', given.updatedAt);
+    if (updated.getTime() < created.getTime()) throw new Error(`orm: create ${this.def.name}: import.updatedAt is before import.createdAt`);
+    const out = [{ column: createdAt, value: this.encode(created, createdAt, 'import') }];
+    if (updatedAt) out.push({ column: updatedAt, value: this.encode(updated, updatedAt, 'import') });
+    return out;
+  }
+
+  /** The columns, placeholders and values of one row's insert, in CreateOne's order: the key, the fields, the relations, then an import's times (importColumns). */
+  private insertOne(input: Values, args: unknown[], times: readonly { column: TableColumn; value: unknown }[] = []): { columns: string[]; placeholders: string[] } {
     const tenant = this.requireTenantForInsert();
     const tenantRaw = tenant ? this.tenantColumnRaw() : undefined;
     const tenantQuoted = tenant ? this.tenantColumnQuoted() : undefined;
@@ -3936,6 +4057,7 @@ class TableRepository implements PlainRepository<Values> {
         }
       }
     }
+    for (const { column, value } of times) add(column, value);
     if (tenant !== undefined && !tenantStamped) {
       columns.push(tenantQuoted!);
       args.push(tenant.tenantId);
@@ -3945,10 +4067,13 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async createOne(input: Values, options?: CreateOptions): Promise<Values> {
+    // An import's rule first (#1044): a caller who may not give a row its
+    // times learns nothing else of the create.
+    const times = this.importColumns(options?.import);
     const tenant = this.requireTenantForInsert();
     if (this.behaviors) {
       const params = this.createParams(options?.behaviors);
-      const created = await this.atomically(repo => repo.createThroughCore(input, params));
+      const created = await this.atomically(repo => repo.createThroughCore(input, params, times));
       await this.requireCreatedReach(created);
       recordConformanceWrite(this.def, String(created[this.def.key] ?? ''), 'created', tenant);
       return created;
@@ -3957,7 +4082,7 @@ class TableRepository implements PlainRepository<Values> {
     if (given.length > 0) throw new Error(`orm: createOne of ${this.def.name} gives behaviors ${given.join(', ')}, and ${this.def.name} composes none (#729)`);
     return this.withTenantTransaction(async repo => {
       const args: unknown[] = [];
-      const { columns, placeholders } = repo.insertOne(await repo.sealed(repo.stamped(input), 'create'), args);
+      const { columns, placeholders } = repo.insertOne(await repo.sealed(repo.stamped(input), 'create'), args, times);
       const s = repo.def.statements;
       const { rows } = await run(repo.runner, fill(s.insert, columns.join(', '), placeholders.join(', '), s.columns), args);
       const created = await repo.decode(rows[0]!);
@@ -6077,7 +6202,7 @@ class TableRepository implements PlainRepository<Values> {
     };
   }
 
-  /** The caller a behavior's command runs as: the ORM's behavior caller (withBehaviorCaller), else the acting user, holding no permissions. */
+  /** The caller a behavior's command runs as, and an import is held to (#1044): the ORM's behavior caller (withBehaviorCaller), else the acting user, holding no permissions. */
   private caller(): CoreCaller {
     return this.behaviorCaller ?? { subject: this.user ?? '', permissions: [] };
   }
@@ -6218,12 +6343,20 @@ class TableRepository implements PlainRepository<Values> {
     return this.keyColumn().uuid ? uuidFromDb(id) : String(id);
   }
 
-  /** createOne through the core, in a transaction (this repository's), with each use's create parameters by use id. */
-  private async createThroughCore(input: Values, params?: Readonly<Record<string, unknown>>): Promise<Values> {
+  /**
+   * createOne through the core, in a transaction (this repository's), with
+   * each use's create parameters by use id. An import's times
+   * (importColumns) go with the create's own columns, which the adapter's
+   * insert binds as they are, so the row holds them and no default's
+   * clock: the core reads and writes neither column.
+   */
+  private async createThroughCore(input: Values, params?: Readonly<Record<string, unknown>>, times: readonly { column: TableColumn; value: unknown }[] = []): Promise<Values> {
     const stamped = await this.sealed(this.stamped(input), 'create');
     const keyed = stamped[this.def.key];
     const id = keyed === undefined || keyed === null || keyed === '' ? undefined : this.wireKey(keyed);
-    const key = await runCreate(this.rulesHost(), this.def.name, this.coreOwn(stamped), this.caller(), { id, ownColumns: this.createColumns(stamped), params });
+    const ownColumns = this.createColumns(stamped);
+    for (const { column, value } of times) ownColumns[columnKey(column.column)] = value;
+    const key = await runCreate(this.rulesHost(), this.def.name, this.coreOwn(stamped), this.caller(), { id, ownColumns, params });
     return this.getOne(key);
   }
 

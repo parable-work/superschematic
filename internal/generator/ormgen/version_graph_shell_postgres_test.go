@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 )
 
 // TestVersionGraphShellOnPostgres generates fixture-version-graph-db, whose
@@ -26,7 +28,9 @@ import (
 // lock is an advisory lock, which Postgres keys to the database, and go
 // test runs pygen's, rustgen's and tsgen's facade tests, which sweep the
 // same graph, beside this one. The variable's role must be able to create
-// databases.
+// databases. The module is generated with an import permission, and
+// versionGraphImportTest holds a save, a commit and a merge that name a
+// time to it (#1043).
 func TestVersionGraphShellOnPostgres(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
@@ -34,7 +38,15 @@ func TestVersionGraphShellOnPostgres(t *testing.T) {
 	if os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL") == "" {
 		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to run the version graph shell against Postgres")
 	}
-	ormDir := generateORMModule(t, versionGraphFixture)
+	// The module is generated as a DB service that names an import
+	// permission generates it (#1043); TestGeneratedVersionGraphORM's names
+	// none.
+	ormDir := generateORMModuleAt(t, filepath.Join(fixturesDir, versionGraphFixture), versionGraphFixture, func(o *Options) {
+		o.Actor = sqlutil.Actor{ImportPermission: "recipes.import"}
+	})
+	if err := os.WriteFile(filepath.Join(ormDir, "graph_import_test.go"), []byte(versionGraphImportTest), 0o644); err != nil {
+		t.Fatalf("write graph import test: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(ormDir, "graph_shell_test.go"), []byte(versionGraphShellTest), 0o644); err != nil {
 		t.Fatalf("write graph shell test: %v", err)
 	}
@@ -48,12 +60,132 @@ func TestVersionGraphShellOnPostgres(t *testing.T) {
 		t.Fatalf("write graph units test: %v", err)
 	}
 	out := runORMModule(t, ormDir)
-	for _, test := range []string{"TestVersionGraphShellOnPostgres", "TestVersionGraphFacadeKeepsEveryClass", "TestVersionGraphFacadeArranges", "TestVersionGraphFacadeReleasesRebasesAndSweeps", "TestVersionGraphFacadeNamesUnitsByField", "TestVersionGraphFacadeBranchesAtACommit", "TestVersionGraphFieldNames"} {
+	for _, test := range []string{"TestVersionGraphShellOnPostgres", "TestVersionGraphFacadeKeepsEveryClass", "TestVersionGraphFacadeArranges", "TestVersionGraphFacadeReleasesRebasesAndSweeps", "TestVersionGraphFacadeNamesUnitsByField", "TestVersionGraphFacadeBranchesAtACommit", "TestVersionGraphFieldNames", "TestVersionGraphFacadeWritesAtATime"} {
 		if !strings.Contains(out, "--- PASS: "+test) {
 			t.Fatalf("the generated ORM module did not run %s", test)
 		}
 	}
 }
+
+// versionGraphImportTest holds the facade's writes at a time (#1043): the
+// module is generated with outputs.sql.importPermission "recipes.import",
+// and a SaveWith, a Commit and a Merge that name a time write at it for a
+// caller holding a permission that covers it, and are ErrImportForbidden,
+// writing nothing, for any other.
+const versionGraphImportTest = `package orm
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	types "example.com/schemas/types/go/fixture-version-graph-db"
+)
+
+func TestVersionGraphFacadeWritesAtATime(t *testing.T) {
+	dsn := os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to run the version graph facade against Postgres")
+	}
+	if RecipeGraphImportPermission != "recipes.import" {
+		t.Fatalf("RecipeGraphImportPermission = %q", RecipeGraphImportPermission)
+	}
+	db, pool := openShellDatabase(t, dsn)
+	ctx := WithUserID(context.Background(), mustShellUUID(t, "5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90"))
+	g := db.RecipeGraph()
+	recipe, err := db.Recipe.CreateOne(ctx, &types.Recipe{Title: "Loaf"})
+	if err != nil {
+		t.Fatalf("create recipe: %v", err)
+	}
+	main, err := g.CreatePrimary(ctx, *recipe.Id, "main")
+	if err != nil {
+		t.Fatalf("CreatePrimary: %v", err)
+	}
+	draft, err := g.Branch(ctx, *main.Id, "imported")
+	if err != nil {
+		t.Fatalf("Branch: %v", err)
+	}
+	edits := RecipeEdits{Step: GraphEdits[types.Step]{Upsert: []*types.Step{{Position: 1, Instruction: "Mix", Timings: types.GenericJSON("{}")}}}}
+	// The time is kept to the microsecond, in UTC.
+	const at = "2019-03-04T07:06:07.123456+02:00"
+	count := func(what, query string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return n
+	}
+
+	for _, permissions := range [][]string{nil, {}, {"recipes.importx"}, {"recipesx"}, {"recipe"}, {"recipes.import.steps"}, {""}} {
+		if _, err := g.SaveWith(ctx, *draft.Id, draft.Version, edits, RecipeSaveOptions{At: at, Permissions: permissions}); !errors.Is(err, ErrImportForbidden) {
+			t.Fatalf("a save at a time holding %q = %v, want ErrImportForbidden", permissions, err)
+		}
+	}
+	if n := count("count steps", "SELECT count(*) FROM step"); n != 0 {
+		t.Fatalf("the refused saves wrote %d steps", n)
+	}
+	saved, err := g.SaveWith(ctx, *draft.Id, draft.Version, edits, RecipeSaveOptions{At: at, Permissions: []string{"recipes.import"}})
+	if err != nil {
+		t.Fatalf("a save at a time, holding the permission: %v", err)
+	}
+	if n := count("count steps at the time", "SELECT count(*) FROM step WHERE created_at = $1::timestamptz AND updated_at = $1::timestamptz", at); n != 1 {
+		t.Fatalf("%d steps are at the save's time, want 1", n)
+	}
+
+	if _, err := g.Commit(ctx, *draft.Id, saved.Ref.Version, RecipeCommitOptions{Message: "imported", At: at}); !errors.Is(err, ErrImportForbidden) {
+		t.Fatalf("a commit at a time with no permission = %v, want ErrImportForbidden", err)
+	}
+	// A time with no offset, and one after the clock, are no times to write at.
+	for _, bad := range []string{"2019-03-04T05:06:07", time.Now().Add(time.Hour).UTC().Format(time.RFC3339)} {
+		if _, err := g.Commit(ctx, *draft.Id, saved.Ref.Version, RecipeCommitOptions{At: bad, Permissions: []string{"recipes"}}); !errors.Is(err, ErrInvalidTime) {
+			t.Fatalf("a commit at %s = %v, want ErrInvalidTime", bad, err)
+		}
+	}
+	// A permission that covers the import permission grants.
+	committed, err := g.Commit(ctx, *draft.Id, saved.Ref.Version, RecipeCommitOptions{Message: "imported", At: at, Permissions: []string{"recipes"}})
+	if err != nil {
+		t.Fatalf("a commit at a time, holding a covering permission: %v", err)
+	}
+	if n := count("count commits at the time", "SELECT count(*) FROM recipe_commit WHERE id = $1 AND created_at = $2::timestamptz", committed.Commit.Id.ToUUID(), at); n != 1 {
+		t.Fatalf("the commit is not at its time")
+	}
+
+	// A merge is not written before its source's head.
+	if _, err := g.Merge(ctx, *draft.Id, *main.Id, main.Version, nil, RecipeCommitOptions{At: "2019-03-05T00:00:00Z"}); !errors.Is(err, ErrImportForbidden) {
+		t.Fatalf("a merge at a time with no permission = %v, want ErrImportForbidden", err)
+	}
+	if _, err := g.Merge(ctx, *draft.Id, *main.Id, main.Version, nil, RecipeCommitOptions{At: "2019-03-01T00:00:00Z", Permissions: []string{"recipes.import"}}); !errors.Is(err, ErrInvalidTime) {
+		t.Fatalf("a merge before its source's head = %v, want ErrInvalidTime", err)
+	}
+	merged, err := g.Merge(ctx, *draft.Id, *main.Id, main.Version, nil, RecipeCommitOptions{Message: "imported", Tag: true, At: "2019-03-05T00:00:00Z", Permissions: []string{"recipes.import"}})
+	if err != nil || merged.Commit == nil {
+		t.Fatalf("a merge at a time, holding the permission: %v", err)
+	}
+	if n := count("count merges at the time", "SELECT count(*) FROM recipe_commit WHERE id = $1 AND created_at = '2019-03-05T00:00:00Z'::timestamptz", merged.Commit.Id.ToUUID()); n != 1 {
+		t.Fatalf("the merge's commit is not at its time")
+	}
+
+	// A write that names no time is at the database's clock, as before.
+	later, err := g.Branch(ctx, *main.Id, "later")
+	if err != nil {
+		t.Fatalf("Branch later: %v", err)
+	}
+	now, err := g.Save(ctx, *later.Id, later.Version, RecipeEdits{Step: GraphEdits[types.Step]{Upsert: []*types.Step{{Position: 2, Instruction: "Rest", Timings: types.GenericJSON("{}")}}}})
+	if err != nil {
+		t.Fatalf("save at the clock: %v", err)
+	}
+	clock, err := g.Commit(ctx, *later.Id, now.Ref.Version, RecipeCommitOptions{Message: "now"})
+	if err != nil {
+		t.Fatalf("commit at the clock: %v", err)
+	}
+	if n := count("count commits at the clock", "SELECT count(*) FROM recipe_commit WHERE id = $1 AND created_at > now() - interval '10 minutes'", clock.Commit.Id.ToUUID()); n != 1 {
+		t.Fatalf("a commit that names no time is not at the clock")
+	}
+}
+`
 
 // versionGraphUnitsTest holds what the facade names by field (#1057): a
 // merge's conflicts and the resolutions that settle them, over a field

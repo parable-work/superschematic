@@ -62,7 +62,7 @@ var repositoryMembers = []string{
 	"keyColumn", "audit", "decode", "read", "atomically", "cell", "ring", "open", "seal", "sealed",
 	"sealedUpdate", "setsEncrypted", "encode", "requireUser", "conditions", "group", "whereOf", "liveWhere",
 	"hasVersion", "versionMiss", "updateOneFenced", "deleteOneFenced", "hardDeleteOneFenced",
-	"orderBy", "loaded", "nearestSettings", "stamped", "insertValue", "insertable", "insertOne",
+	"orderBy", "loaded", "nearestSettings", "stamped", "insertValue", "insertable", "importColumns", "insertOne",
 	"insertOrder", "insertTuples", "setClauses", "compareAs", "stamp", "uniqueKey", "expressionKey",
 	"keyColumns", "upsertWhere", "upsertRow", "upsertBatches", "heldRow", "rowsOfKeys", "resealed", "rulesHost",
 	"caller", "columnNamed", "ownedColumns", "coreOwn", "createColumns", "updateColumns",

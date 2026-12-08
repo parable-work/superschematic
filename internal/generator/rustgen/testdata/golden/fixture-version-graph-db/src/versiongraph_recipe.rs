@@ -733,6 +733,12 @@ pub struct RecipeChange {
 /// every write through a ref the ref's expected version, failing with
 /// `version_conflict` when the ref has moved on. Refs, commits and release
 /// pointers come back as the engine's, with ids in their canonical form.
+///
+/// A save (`save_with`), a commit and a merge may name the time they are
+/// written at, as an import of history made elsewhere does: `at` in their
+/// options, held to the options' `permissions`. This graph's database
+/// names no import permission (`outputs.sql.importPermission`), so every
+/// write that names a time is `import_forbidden`.
 #[derive(Debug, Clone)]
 pub struct RecipeGraph {
     engine: engine::Engine,
@@ -795,8 +801,21 @@ impl RecipeGraph {
 
     /// Applies edits to a change set at `version`: upserts, then deletes,
     /// then unsets, kind by kind. It refuses a sealed ref, and a primary line
-    /// with `primary_merge_only`.
+    /// with `primary_merge_only`. Its rows are written at the database's
+    /// clock; `save_with` names their time.
     pub async fn save(&self, actor: &IdentityUUID, ref_: &IdentityUUID, version: i64, edits: &RecipeEdits) -> Result<RecipeSaveResult, engine::Error> {
+        self.save_with(actor, ref_, version, edits, &engine::SaveOptions::default()).await
+    }
+
+    /// Applies edits as `save` does, at the time `options` names:
+    /// `options.at` is the time of every row the save writes, for an import
+    /// of history made elsewhere. The graph must have an import permission
+    /// that one of `options.permissions`, the permissions the caller holds,
+    /// covers, else the save is `import_forbidden`; a time that is not a
+    /// date-time with an offset, or is after the clock, is `invalid_time`.
+    /// A refused save writes nothing. Without a time the rows are written
+    /// at the database's clock, and the permissions are not read.
+    pub async fn save_with(&self, actor: &IdentityUUID, ref_: &IdentityUUID, version: i64, edits: &RecipeEdits, options: &engine::SaveOptions) -> Result<RecipeSaveResult, engine::Error> {
         let mut canonical = engine::Edits::new();
         self.kind_edits(&mut canonical, "cover", &edits.cover, RECIPE_COVER_WRITES)?;
         self.kind_edits(&mut canonical, "ingredient", &edits.ingredient, RECIPE_INGREDIENT_WRITES)?;
@@ -805,7 +824,7 @@ impl RecipeGraph {
         self.kind_edits(&mut canonical, "step", &edits.step, RECIPE_STEP_WRITES)?;
         self.kind_edits(&mut canonical, "tasting", &edits.tasting, RECIPE_TASTING_WRITES)?;
         self.kind_edits(&mut canonical, "utensil", &edits.utensil, RECIPE_UTENSIL_WRITES)?;
-        let saved = self.engine.save(&id(actor)?, &id(ref_)?, version, &canonical).await?;
+        let saved = self.engine.save_with(&id(actor)?, &id(ref_)?, version, &canonical, options).await?;
         Ok(RecipeSaveResult {
             ref_: saved.ref_,
             saved: tree(saved.saved, String::new(), Vec::new())?,
@@ -876,7 +895,10 @@ impl RecipeGraph {
     /// (or its base), writes a commit with a patch per changed entity and
     /// moves the ref's head. It fails with `nothing_to_commit` when nothing
     /// changed, `invalid_tree` when the composed tree breaks the graph's
-    /// rules, and `primary_merge_only` on a primary line.
+    /// rules, and `primary_merge_only` on a primary line. `options.at` is
+    /// the time the commit is written at, held to `options.permissions` as
+    /// `save_with`'s is, and `invalid_time` too when it is before the time
+    /// of the commit the new one follows.
     pub async fn commit(&self, actor: &IdentityUUID, ref_: &IdentityUUID, version: i64, options: &engine::CommitOptions) -> Result<engine::CommitResult, engine::Error> {
         self.engine.commit(&id(actor)?, &id(ref_)?, version, options).await
     }
@@ -892,6 +914,10 @@ impl RecipeGraph {
     /// and commits it in the same transaction, with `options`' message and
     /// tag. With conflicts left after `resolutions` it returns them and
     /// writes nothing. It is the only write a primary line takes.
+    /// `options.at` is the time of the commit and of the rows written onto
+    /// `target`, held to `options.permissions` as `save_with`'s is, and
+    /// `invalid_time` too when it is before the time of the commit it
+    /// follows on `target` or of `source`'s head.
     pub async fn merge(&self, actor: &IdentityUUID, source: &IdentityUUID, target: &IdentityUUID, target_version: i64, resolutions: &[RecipeResolution], options: &engine::CommitOptions) -> Result<RecipeMergeResult, engine::Error> {
         let merged = self
             .engine

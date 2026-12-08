@@ -27,6 +27,13 @@ type VersionGraphInfo struct {
 	SchemaEpoch   int64
 	SnapshotEvery int64
 
+	// ImportPermission is the DB service's outputs.sql.importPermission
+	// (#1043), as a Python string literal: the permission a save, a commit
+	// or a merge that names its time needs, which the facade hands its
+	// engine. Empty for none, and the facade then carries none: no write
+	// takes a time.
+	ImportPermission string
+
 	Kinds []VersionGraphKindInfo
 }
 
@@ -57,10 +64,11 @@ type VersionGraphColumnInfo struct {
 	Write bool
 }
 
-// versionGraphs builds the facade of every graph schema declares. Without
+// versionGraphs builds the facade of every graph schema declares, each with
+// importPermission, the DB service's, as its import permission. Without
 // versionField (python.version_field = "off") the models hold no row
 // version, so no field takes the version column.
-func versionGraphs(schema *ir.Schema, versionField bool) ([]VersionGraphInfo, error) {
+func versionGraphs(schema *ir.Schema, versionField bool, importPermission string) ([]VersionGraphInfo, error) {
 	described, err := graphdesc.Graphs(schema)
 	if err != nil {
 		return nil, err
@@ -78,6 +86,9 @@ func versionGraphs(schema *ir.Schema, versionField bool) ([]VersionGraphInfo, er
 			Descriptor:    pyTripleQuoted(strings.TrimSuffix(string(descriptor), "\n")),
 			SchemaEpoch:   g.Root.VersionGraph.SchemaEpoch,
 			SnapshotEvery: g.Root.VersionGraph.SnapshotInterval(),
+		}
+		if importPermission != "" {
+			vg.ImportPermission = pythonQuote(importPermission)
 		}
 		members := map[string]string{}
 		for i, member := range g.Members {

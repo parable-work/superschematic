@@ -632,7 +632,14 @@ subject and the permissions the behaviors' configs name, such as
 Constants' and StateRules' permission on an update (D104), while the acting
 user still stamps the audit fields; `null` unsets it, and unset a command
 runs as the acting user holding no permissions (Go's ORM is
-`WithBehaviorCaller`); `updateOne(id, update, { preconditions })`,
+`WithBehaviorCaller`); `createOne(input, { import: { createdAt, updatedAt } })`
+writes a row with the times an import gives it, `updatedAt` the
+`createdAt` when it gives none, only when that caller holds the
+definition's `importPermission`, the DB service's
+`outputs.sql.importPermission` (#1044): a definition that names none lets
+nobody, the acting user grants nothing, and a create that gives times and
+may not throws `ImportForbiddenError` and writes nothing;
+`updateOne(id, update, { preconditions })`,
 `deleteOne(id, { preconditions })` and an operation's `{ preconditions }`
 present the caller's preconditions to the core (D16, D104), each use's
 entry by its use id, typed per table by the generated orm.ts

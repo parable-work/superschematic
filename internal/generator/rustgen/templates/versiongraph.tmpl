@@ -32,6 +32,15 @@ pub const {{$g.ConstPrefix}}_GRAPH_SCHEMA_EPOCH: i64 = {{$g.SchemaEpoch}};
 /// {{$g.Name}} graph is snapshotted at, so reading its tree stops there. A
 /// tagged or released commit is snapshotted too.
 pub const {{$g.ConstPrefix}}_GRAPH_SNAPSHOT_EVERY: usize = {{$g.SnapshotEvery}};
+{{- if $g.ImportPermission}}
+
+/// The permission a save, a commit or a merge of the {{$g.Name}} graph that
+/// names its time needs (`SaveOptions::at`, `CommitOptions::at`): the DB
+/// service's `outputs.sql.importPermission`. One of the write's
+/// permissions must cover it, else the write is `import_forbidden` and
+/// writes nothing.
+pub const {{$g.ConstPrefix}}_GRAPH_IMPORT_PERMISSION: &str = {{$g.ImportPermission}};
+{{- end}}
 
 /// The setting the graph's history triggers read a hard delete's actor
 /// from.
@@ -219,6 +228,14 @@ pub struct {{$g.Name}}Change {
 /// every write through a ref the ref's expected version, failing with
 /// `version_conflict` when the ref has moved on. Refs, commits and release
 /// pointers come back as the engine's, with ids in their canonical form.
+///
+/// A save (`save_with`), a commit and a merge may name the time they are
+/// written at, as an import of history made elsewhere does: `at` in their
+/// options, held to the options' `permissions`.{{if $g.ImportPermission}} One of them must cover
+/// `{{$g.ConstPrefix}}_GRAPH_IMPORT_PERMISSION`, else the write is
+/// `import_forbidden` and writes nothing.{{else}} This graph's database
+/// names no import permission (`outputs.sql.importPermission`), so every
+/// write that names a time is `import_forbidden`.{{end}}
 #[derive(Debug, Clone)]
 pub struct {{$g.Name}}Graph {
     engine: engine::Engine,
@@ -226,7 +243,7 @@ pub struct {{$g.Name}}Graph {
 
 impl {{$g.Name}}Graph {
     /// The graph over a storage adapter, at the graph's schema epoch and
-    /// snapshot interval.
+    /// snapshot interval{{if $g.ImportPermission}}, with its import permission{{end}}.
     pub fn new(storage: Arc<dyn engine::Storage>) -> Result<Self, engine::Error> {
         let options = engine::Options {
             schema_epoch: {{$g.ConstPrefix}}_GRAPH_SCHEMA_EPOCH,
@@ -234,6 +251,9 @@ impl {{$g.Name}}Graph {
             ..engine::Options::default()
         };
         let engine = engine::Engine::new({{$g.ConstPrefix}}_GRAPH_DESCRIPTOR, storage, options)?;
+{{- if $g.ImportPermission}}
+        let engine = engine.with_import_permission({{$g.ConstPrefix}}_GRAPH_IMPORT_PERMISSION);
+{{- end}}
         Ok(Self { engine })
     }
 
@@ -281,13 +301,26 @@ impl {{$g.Name}}Graph {
 
     /// Applies edits to a change set at `version`: upserts, then deletes,
     /// then unsets, kind by kind. It refuses a sealed ref, and a primary line
-    /// with `primary_merge_only`.
+    /// with `primary_merge_only`. Its rows are written at the database's
+    /// clock; `save_with` names their time.
     pub async fn save(&self, actor: &{{$g.KeyType}}, ref_: &{{$g.KeyType}}, version: i64, edits: &{{$g.Name}}Edits) -> Result<{{$g.Name}}SaveResult, engine::Error> {
+        self.save_with(actor, ref_, version, edits, &engine::SaveOptions::default()).await
+    }
+
+    /// Applies edits as `save` does, at the time `options` names:
+    /// `options.at` is the time of every row the save writes, for an import
+    /// of history made elsewhere. The graph must have an import permission
+    /// that one of `options.permissions`, the permissions the caller holds,
+    /// covers, else the save is `import_forbidden`; a time that is not a
+    /// date-time with an offset, or is after the clock, is `invalid_time`.
+    /// A refused save writes nothing. Without a time the rows are written
+    /// at the database's clock, and the permissions are not read.
+    pub async fn save_with(&self, actor: &{{$g.KeyType}}, ref_: &{{$g.KeyType}}, version: i64, edits: &{{$g.Name}}Edits, options: &engine::SaveOptions) -> Result<{{$g.Name}}SaveResult, engine::Error> {
         let mut canonical = engine::Edits::new();
 {{- range $g.Kinds}}
         self.kind_edits(&mut canonical, "{{.Kind}}", &edits.{{.FieldName}}, {{.ConstPrefix}}_WRITES)?;
 {{- end}}
-        let saved = self.engine.save(&id(actor)?, &id(ref_)?, version, &canonical).await?;
+        let saved = self.engine.save_with(&id(actor)?, &id(ref_)?, version, &canonical, options).await?;
         Ok({{$g.Name}}SaveResult {
             ref_: saved.ref_,
             saved: tree(saved.saved, String::new(), Vec::new())?,
@@ -354,7 +387,10 @@ impl {{$g.Name}}Graph {
     /// (or its base), writes a commit with a patch per changed entity and
     /// moves the ref's head. It fails with `nothing_to_commit` when nothing
     /// changed, `invalid_tree` when the composed tree breaks the graph's
-    /// rules, and `primary_merge_only` on a primary line.
+    /// rules, and `primary_merge_only` on a primary line. `options.at` is
+    /// the time the commit is written at, held to `options.permissions` as
+    /// `save_with`'s is, and `invalid_time` too when it is before the time
+    /// of the commit the new one follows.
     pub async fn commit(&self, actor: &{{$g.KeyType}}, ref_: &{{$g.KeyType}}, version: i64, options: &engine::CommitOptions) -> Result<engine::CommitResult, engine::Error> {
         self.engine.commit(&id(actor)?, &id(ref_)?, version, options).await
     }
@@ -370,6 +406,10 @@ impl {{$g.Name}}Graph {
     /// and commits it in the same transaction, with `options`' message and
     /// tag. With conflicts left after `resolutions` it returns them and
     /// writes nothing. It is the only write a primary line takes.
+    /// `options.at` is the time of the commit and of the rows written onto
+    /// `target`, held to `options.permissions` as `save_with`'s is, and
+    /// `invalid_time` too when it is before the time of the commit it
+    /// follows on `target` or of `source`'s head.
     pub async fn merge(&self, actor: &{{$g.KeyType}}, source: &{{$g.KeyType}}, target: &{{$g.KeyType}}, target_version: i64, resolutions: &[{{$g.Name}}Resolution], options: &engine::CommitOptions) -> Result<{{$g.Name}}MergeResult, engine::Error> {
         let merged = self
             .engine

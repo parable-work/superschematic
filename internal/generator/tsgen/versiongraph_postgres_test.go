@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	"github.com/parable-work/superschematic/loader"
@@ -31,7 +32,11 @@ import (
 // own there and drops it after: the graph's sweep lock is an advisory lock,
 // which Postgres keys to the database, and go test runs pygen's, rustgen's
 // and ormgen's facade tests, which sweep the same graph, beside this one.
-// The variable's role must be able to create databases.
+// The variable's role must be able to create databases. The package is
+// generated with an import permission, and a second one with none (#1043):
+// a save, a commit and a merge are written at the time a caller holding the
+// permission names, and refused as ImportForbiddenError without it, and on
+// the second package whoever asks.
 func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
@@ -43,7 +48,14 @@ func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load fixture-version-graph-db: %v", err)
 	}
-	typesRoot, bunPath := buildTSPackages(t, []tsPackageCase{{name: "fixture-version-graph-db", schema: schema}})
+	// The package is generated as a DB service that names an import
+	// permission generates it (#1043), and once more, under another name,
+	// as one that names none.
+	const plainPackage = "fixture-version-graph-plain-db"
+	typesRoot, bunPath := buildTSPackages(t, []tsPackageCase{
+		{name: "fixture-version-graph-db", schema: schema, actor: sqlutil.Actor{ImportPermission: "recipes.import"}},
+		{name: plainPackage, schema: schema},
+	})
 	dir := filepath.Join(typesRoot, "fixture-version-graph-db")
 
 	paths := testpaths.Local(t)
@@ -52,6 +64,7 @@ func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 	source := strings.NewReplacer(
 		"PG_MODULE", filepath.Join(paths.VersionGraphTypeScript, "node_modules", "pg", "lib", "index.js"),
 		"CREATE_SQL", createSQL,
+		"PLAIN_PACKAGE", plainPackage,
 	).Replace(versionGraphFacadeTest)
 	if err := os.WriteFile(filepath.Join(dir, "graph_facade.test.ts"), []byte(source), 0o644); err != nil {
 		t.Fatal(err)
@@ -74,7 +87,13 @@ func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 		t.Fatalf("parse bun's report: %v\n%s", err, junit)
 	}
 	// Each test ran and passed: a testcase with no failure and no skip.
-	for _, name := range []string{"the facade keeps every class", "the facade arranges a kind ordered by a string key", "the facade merges, releases, rebases and sweeps"} {
+	for _, name := range []string{
+		"the facade keeps every class",
+		"the facade arranges a kind ordered by a string key",
+		"the facade merges, releases, rebases and sweeps",
+		"the facade writes at the time a caller holding the import permission names",
+		"a facade generated with no import permission takes no time",
+	} {
 		tc, ok := cases[name]
 		if !ok {
 			t.Fatalf("bun did not run %q:\n%s", name, junit)
@@ -151,14 +170,16 @@ func TestJunitTestcases(t *testing.T) {
 
 // versionGraphFacadeTest drives the generated RecipeGraph with bun. PG_MODULE
 // and CREATE_SQL are replaced with the pg driver the version-graph package
-// installs and the fixture's DDL.
+// installs and the fixture's DDL, and PLAIN_PACKAGE with the package
+// generated with no import permission.
 const versionGraphFacadeTest = `import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import pg from "PG_MODULE";
 import { pgPool } from "@superschematic/versiongraph/postgres";
-import { NotTaggedError, NoParentError } from "@superschematic/versiongraph/facade";
+import { ImportForbiddenError, InvalidTimeError, NotTaggedError, NoParentError } from "@superschematic/versiongraph/facade";
 import { createOrm } from "./orm";
-import { RecipeGraph, RecipeGraphDescriptor, RecipeGraphSnapshotEvery } from "./versiongraph";
+import { RecipeGraph, RecipeGraphDescriptor, RecipeGraphImportPermission, RecipeGraphSnapshotEvery } from "./versiongraph";
+import * as plain from "../PLAIN_PACKAGE/versiongraph";
 import { RecipeEntityKind, RecipePatchOperation, Verdict, type Note, type Part, type Step, type Tasting } from "./types";
 
 const dsn = process.env.SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL!;
@@ -542,6 +563,101 @@ test("the facade merges, releases, rebases and sweeps", async () => {
   expect(passes).toEqual([false]);
   expect(RecipeGraphSnapshotEvery).toBe(3);
   expect(RecipeGraphDescriptor.graph).toBe("recipe");
+});
+
+// A save, a commit and a merge name the time they are written at only for
+// a caller holding the graph's import permission (#1043), the DB service's
+// outputs.sql.importPermission, which the facade was generated with. A
+// write that names a time without it writes nothing.
+test("the facade writes at the time a caller holding the import permission names", async () => {
+  expect(RecipeGraphImportPermission).toBe("recipes.import");
+  const g = new RecipeGraph(pgPool(pool), { actor });
+  const root = await recipe();
+  const main = await g.createPrimary(root, "main");
+  const draft = await g.branch(main.id, "imported");
+  const edits = { step: { upsert: [{ position: 1, instruction: "Mix", timings: {} } as unknown as Step] } };
+  // The time is kept to the microsecond, in UTC.
+  const at = "2019-03-04T07:06:07.123456+02:00";
+  const written = new Date("2019-03-04T05:06:07.123Z");
+
+  for (const permissions of [undefined, [], ["recipes.importx"], ["recipesx"], ["recipe"], ["recipes.import.steps"], [""]]) {
+    const refused = await g.save(draft.id, draft.version, edits, { at, permissions }).catch((error) => error);
+    expect({ permissions, refused: refused instanceof ImportForbiddenError, code: refused?.code }).toEqual({
+      permissions,
+      refused: true,
+      code: "import_forbidden",
+    });
+  }
+  expect((await g.compose(draft.id)).step).toEqual([]);
+
+  const saved = await g.save(draft.id, draft.version, edits, { at, permissions: ["recipes.import"] });
+  expect([saved.saved.step[0]!.createdAt, saved.saved.step[0]!.updatedAt]).toEqual([written, written]);
+
+  await expect(g.commit(draft.id, saved.ref.version, { message: "imported", at })).rejects.toBeInstanceOf(ImportForbiddenError);
+  // A time with no offset, and one after the clock, are no times to write at.
+  await expect(g.commit(draft.id, saved.ref.version, { at: "2019-03-04T05:06:07", permissions: ["recipes"] })).rejects.toBeInstanceOf(InvalidTimeError);
+  await expect(
+    g.commit(draft.id, saved.ref.version, { at: new Date(Date.now() + 3_600_000).toISOString(), permissions: ["recipes"] }),
+  ).rejects.toMatchObject({ code: "invalid_time" });
+  // A permission that covers the import permission grants.
+  const committed = await g.commit(draft.id, saved.ref.version, { message: "imported", at, permissions: ["recipes"] });
+  expect(committed.commit!.createdAt).toBe("2019-03-04T05:06:07.123456Z");
+  const stored = await pool.query("SELECT created_at, (created_at = $2::timestamptz) AS exact FROM recipe_commit WHERE id = $1::uuid", [
+    hyphenated(committed.commit!.id),
+    "2019-03-04T05:06:07.123456Z",
+  ]);
+  expect(stored.rows).toEqual([{ created_at: written, exact: true }]);
+
+  // A merge is not written before its source's head.
+  await expect(g.merge(draft.id, main.id, main.version, [], { at: "2019-03-05T00:00:00Z" })).rejects.toBeInstanceOf(ImportForbiddenError);
+  await expect(
+    g.merge(draft.id, main.id, main.version, [], { at: "2019-03-01T00:00:00Z", permissions: ["recipes.import"] }),
+  ).rejects.toBeInstanceOf(InvalidTimeError);
+  const merged = await g.merge(draft.id, main.id, main.version, [], {
+    message: "imported",
+    tag: true,
+    at: "2019-03-05T00:00:00Z",
+    permissions: ["recipes.import"],
+  });
+  expect([merged.commit!.message, merged.commit!.sequence, new Date(merged.commit!.createdAt).toISOString()]).toEqual([
+    "imported",
+    1,
+    "2019-03-05T00:00:00.000Z",
+  ]);
+  expect((await g.materialize(merged.commit!.id)).step.map((s) => [s.instruction, s.createdAt])).toEqual([["Mix", new Date("2019-03-05T00:00:00.000Z")]]);
+
+  // A write that names no time is at the database's clock, as before.
+  const later = await g.branch(merged.ref.id, "later");
+  const now = await g.save(later.id, later.version, { step: { upsert: [{ position: 2, instruction: "Rest", timings: {} } as unknown as Step] } });
+  expect(Math.abs(now.saved.step[0]!.createdAt.getTime() - Date.now())).toBeLessThan(600_000);
+  const clock = await g.commit(later.id, now.ref.version, { message: "now" });
+  expect(Math.abs(Date.parse(clock.commit!.createdAt) - Date.now())).toBeLessThan(600_000);
+});
+
+// A database that names no import permission generates a facade with none
+// (plain is the same schema's package, generated so): no write takes a
+// time, whatever permissions it passes.
+test("a facade generated with no import permission takes no time", async () => {
+  expect("RecipeGraphImportPermission" in plain).toBe(false);
+  const g = new plain.RecipeGraph(pgPool(pool), { actor });
+  const root = await recipe();
+  const main = await g.createPrimary(root, "main");
+  const draft = await g.branch(main.id, "imported");
+  const edits = { step: { upsert: [{ position: 1, instruction: "Mix", timings: {} } as unknown as Step] } };
+  const at = "2019-03-04T05:06:07Z";
+  for (const permissions of [["recipes.import"], ["recipes"], [], undefined]) {
+    const refused = await g.save(draft.id, draft.version, edits, { at, permissions }).catch((error) => error);
+    expect({ permissions, name: refused?.name, code: refused?.code }).toEqual({ permissions, name: "ImportForbiddenError", code: "import_forbidden" });
+  }
+  expect((await g.compose(draft.id)).step).toEqual([]);
+  const saved = await g.save(draft.id, draft.version, edits);
+  await expect(g.commit(draft.id, saved.ref.version, { at, permissions: ["recipes.import"] })).rejects.toMatchObject({ code: "import_forbidden" });
+  const committed = await g.commit(draft.id, saved.ref.version);
+  expect(Math.abs(Date.parse(committed.commit!.createdAt) - Date.now())).toBeLessThan(600_000);
+  await expect(g.merge(draft.id, main.id, main.version, [], { at, permissions: ["recipes.import"] })).rejects.toMatchObject({
+    code: "import_forbidden",
+  });
+  expect((await g.merge(draft.id, main.id, main.version)).commit).not.toBeNull();
 });
 
 // A UUID given hyphenated in its canonical form, base62.

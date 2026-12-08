@@ -52,30 +52,41 @@ func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load %s: %v", service, err)
 	}
-	output, err := Generate(schema, Options{SchemaName: service, Clock: codegen.FixedClock(time.Unix(0, 0).UTC())})
+	// The package is generated as a DB service that names an import
+	// permission generates it (#1043), and once more, under another name,
+	// as one that names none.
+	clock := codegen.FixedClock(time.Unix(0, 0).UTC())
+	output, err := Generate(schema, Options{SchemaName: service, ImportPermission: "recipes.import", Clock: clock})
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
+	plain, err := Generate(schema, Options{SchemaName: "fixture-version-graph-plain-db", Clock: clock})
+	if err != nil {
+		t.Fatalf("generate with no import permission: %v", err)
+	}
 	root := t.TempDir()
 	outDir := filepath.Join(root, output.PythonModuleName)
+	plainDir := filepath.Join(root, plain.PythonModuleName)
 	paths := testpaths.Local(t)
-	if err := SetVersionGraphPath(output, paths, outDir); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteTypes(output, outDir); err != nil {
-		t.Fatalf("write types: %v", err)
+	for dir, out := range map[string]*ModuleOutput{outDir: output, plainDir: plain} {
+		if err := SetVersionGraphPath(out, paths, dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteTypes(out, dir); err != nil {
+			t.Fatalf("write types: %v", err)
+		}
 	}
 	ddl := filepath.Join(root, "create.sql")
 	pgtest.WriteCreateSQL(t, filepath.Join(testpaths.RepoRoot(t), "runtime", "versiongraph", "testdata", "fixture", "create.sql"), ddl)
 	test := filepath.Join(root, "test_graph_facade.py")
-	source := strings.ReplaceAll(versionGraphFacadeTest, "MODULE", output.PythonModuleName)
+	source := strings.NewReplacer("MODULE", output.PythonModuleName, "PLAIN", plain.PythonModuleName).Replace(versionGraphFacadeTest)
 	if err := os.WriteFile(test, []byte(source), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(uv, "run", "--project", paths.VersionGraphPython, "python", "-m", "pytest", "-v", "-p", "no:cacheprovider", test)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(),
-		"PYTHONPATH="+outDir,
+		"PYTHONPATH="+outDir+string(os.PathListSeparator)+plainDir,
 		"FACADE_DDL="+ddl,
 	)
 	out, err := cmd.CombinedOutput()
@@ -88,6 +99,8 @@ func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 		"test_facade_merges_releases_rebases_and_sweeps",
 		"test_facade_branches_at_a_base_and_lists_an_entitys_rows",
 		"test_facade_names_a_conflicts_unit_by_field",
+		"test_facade_writes_at_the_time_a_caller_holding_the_import_permission_names",
+		"test_a_facade_generated_with_no_import_permission_takes_no_time",
 	}
 	for _, name := range names {
 		if !strings.Contains(string(out), name+" PASSED") {
@@ -98,7 +111,8 @@ func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 }
 
 // versionGraphFacadeTest is the pytest file that imports the generated
-// package; MODULE is its module name.
+// package; MODULE is its module name, and PLAIN the module name of the
+// package generated with no import permission.
 const versionGraphFacadeTest = `import json
 import os
 import time
@@ -109,9 +123,13 @@ import pytest
 from psycopg.conninfo import make_conninfo
 
 from MODULE.types import Note, Part, Step, Tasting
-from MODULE.versiongraph_recipe import RecipeEdits, RecipeGraph
+from MODULE.versiongraph_recipe import RECIPE_GRAPH_IMPORT_PERMISSION, RecipeEdits, RecipeGraph
+from PLAIN import versiongraph_recipe as plain_recipe
+from PLAIN.types import Step as PlainStep
 from superschematic_versiongraph.facade import (
     CommitOptions,
+    ImportForbiddenError,
+    InvalidTimeError,
     NoParentError,
     NotTaggedError,
     Resolution,
@@ -532,4 +550,86 @@ def test_facade_names_a_conflicts_unit_by_field(graph):
     assert [n.body for n in tree.note] == ["No salt"]
     assert [p.parent_key for p in tree.part if p.entity_key == knead] == [crust]
     assert [(t.score, t.verdict) for t in tree.tasting] == [(5, "tweak")]
+
+def test_facade_writes_at_the_time_a_caller_holding_the_import_permission_names(graph):
+    """A save, a commit and a merge name the time they are written at only
+    for a caller holding the graph's import permission (#1043), the DB
+    service's outputs.sql.importPermission, which the facade was generated
+    with. A write that names a time without it writes nothing."""
+    g, sql = graph
+    assert RECIPE_GRAPH_IMPORT_PERMISSION == "recipes.import"
+    main = g.create_primary(BREAD, "main")
+    draft = g.branch(main.id, "imported")
+    edits = steps(step(1, "Mix"))
+    # The time is kept to the microsecond, in UTC.
+    at = "2019-03-04T07:06:07.123456+02:00"
+    written = datetime(2019, 3, 4, 5, 6, 7, 123456, tzinfo=timezone.utc)
+
+    for permissions in ((), ["recipes.importx"], ["recipesx"], ["recipe"], ["recipes.import.steps"], [""]):
+        with pytest.raises(ImportForbiddenError) as refused:
+            g.save(draft.id, draft.version, edits, at=at, permissions=permissions)
+        assert error_code(refused.value) == "import_forbidden", permissions
+    assert g.compose(draft.id).step == []
+
+    saved = g.save(draft.id, draft.version, edits, at=at, permissions=["recipes.import"])
+    assert sql.execute("SELECT created_at, updated_at FROM step").fetchall() == [(written, written)]
+
+    with pytest.raises(ImportForbiddenError):
+        g.commit(draft.id, saved.ref.version, CommitOptions(message="imported", at=at))
+    # A time with no offset, and one after the clock, are no times to write at.
+    for bad in ("2019-03-04T05:06:07", (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()):
+        with pytest.raises(InvalidTimeError):
+            g.commit(draft.id, saved.ref.version, CommitOptions(at=bad, permissions=["recipes"]))
+    # A permission that covers the import permission grants.
+    committed = g.commit(draft.id, saved.ref.version, CommitOptions(message="imported", at=at, permissions=["recipes"]))
+    assert committed.commit.created_at == "2019-03-04T05:06:07.123456Z"
+    assert sql.execute("SELECT created_at FROM recipe_commit").fetchall() == [(written,)]
+
+    # A merge is not written before its source's head.
+    with pytest.raises(ImportForbiddenError):
+        g.merge(draft.id, main.id, main.version, (), CommitOptions(at="2019-03-05T00:00:00Z"))
+    with pytest.raises(InvalidTimeError):
+        g.merge(draft.id, main.id, main.version, (), CommitOptions(at="2019-03-01T00:00:00Z", permissions=["recipes.import"]))
+    merged = g.merge(draft.id, main.id, main.version, (), CommitOptions(message="imported", tag=True, at="2019-03-05T00:00:00Z", permissions=["recipes.import"]))
+    assert merged.commit is not None and merged.commit.sequence == 1
+    assert sql.execute("SELECT count(*) FROM recipe_commit WHERE created_at = '2019-03-05T00:00:00Z'::timestamptz").fetchone() == (1,)
+
+    # A write that names no time is at the database's clock, as before.
+    later = g.branch(main.id, "later")
+    now = g.save(later.id, later.version, steps(step(2, "Rest")))
+    clock = g.commit(later.id, now.ref.version)
+    assert sql.execute("SELECT count(*) FROM recipe_commit WHERE id = %s::uuid AND created_at > now() - interval '10 minutes'", [hyphenated(clock.commit.id)]).fetchone() == (1,)
+
+
+def test_a_facade_generated_with_no_import_permission_takes_no_time(graph):
+    """A database that names no import permission generates a facade with
+    none (PLAIN is the same schema's package, generated so): no write takes
+    a time, whatever permissions it passes."""
+    _, sql = graph
+    assert not hasattr(plain_recipe, "RECIPE_GRAPH_IMPORT_PERMISSION")
+    g = plain_recipe.RecipeGraph(psycopg_client(sql), actor=COOK)
+    main = g.create_primary(BREAD, "main")
+    draft = g.branch(main.id, "imported")
+    mix = PlainStep.model_validate_json(step(1, "Mix").model_dump_json(by_alias=True, exclude_none=True))
+    edits = plain_recipe.RecipeEdits(step=TypedKindEdits(upsert=[mix]))
+    at = "2019-03-04T05:06:07Z"
+    for permissions in (["recipes.import"], ["recipes"], ()):
+        with pytest.raises(ImportForbiddenError):
+            g.save(draft.id, draft.version, edits, at=at, permissions=permissions)
+    assert g.compose(draft.id).step == []
+    saved = g.save(draft.id, draft.version, edits)
+    with pytest.raises(ImportForbiddenError):
+        g.commit(draft.id, saved.ref.version, CommitOptions(at=at, permissions=["recipes.import"]))
+    assert g.commit(draft.id, saved.ref.version).commit is not None
+    with pytest.raises(ImportForbiddenError):
+        g.merge(draft.id, main.id, main.version, (), CommitOptions(at=at, permissions=["recipes.import"]))
+
+
+def hyphenated(key):
+    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    n = 0
+    for c in key:
+        n = n * 62 + alphabet.index(c)
+    text = format(n, "032x")
+    return "-".join((text[:8], text[8:12], text[12:16], text[16:20], text[20:]))
 `

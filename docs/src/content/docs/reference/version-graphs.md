@@ -624,7 +624,9 @@ commit, seal, merge, rebase, revert, release, released, materialize, compose, di
 history, discard and sweep, with the walk ceiling, the schema-epoch check
 and the named errors. It reads and writes canonical rows only, takes every
 id as a UUID in its canonical form (base62) or hyphenated, and takes an
-actor for every write.
+actor for every write. A save, a commit and a merge may name the time they
+are written at, for a caller holding the engine's import permission
+([Write times](#write-times)).
 
 A branch starts a change set at the head of the ref it branches, or at a
 commit you name: any commit of the ref's root. A change set that starts at
@@ -776,6 +778,74 @@ change set with its previous head as the parent (its new base when it had
 no commit), so its `History` keeps its commits. On a change set already on
 its parent's head it moves only the ref's `_version`; on a primary line it
 is `ErrNoParent`.
+
+### Write times
+
+A save, a commit and a merge may name the time they are written at (#1043),
+so an import of history made in another system writes each row and each
+commit at the time it happened, and nothing is backdated with SQL
+afterwards. No other operation takes a time, and a write that names none
+is at the database's clock, as every write was before.
+
+One rule holds every such write: a write names its own time only when its
+caller holds the graph's import permission. An engine is given the
+permission when it is made, and each write passes the time and the names
+of the permissions its caller holds. An engine with no import permission
+lets nobody. A write that names a time and may not is refused and writes
+nothing: it is never written at the clock's time instead. The actor grants
+nothing, whoever it is; the application decides which permissions a
+caller holds, and passes them.
+
+A generated facade's engine takes the permission from the DB service's
+`outputs.sql.importPermission`, the name that also holds a TypeScript
+repository's imported rows
+([Importing rows with their times](/superschematic/guides/database-tables/#importing-rows-with-their-times)):
+
+```ts
+outputs: {
+  sql: { importPermission: "recipes.import" },
+}
+```
+
+| Language | The engine's import permission | The time and the permissions | Refused as |
+| --- | --- | --- | --- |
+| Go | `engine.Options{ImportPermission}` | `SaveWith(ctx, actor, ref, version, edits, SaveOptions{At, Permissions})`; `CommitOptions{At, Permissions}` on `Commit` and `Merge` | `ErrImportForbidden`, `ErrInvalidTime` |
+| TypeScript | `importPermission` in the engine's options | `save(..., { at, permissions })`; `{ at, permissions }` in `commit`'s and `merge`'s options | `ImportForbiddenError`, `InvalidTimeError` |
+| Rust | `engine.with_import_permission(name)` | `save_with(..., &SaveOptions { at, permissions })`; `at` and `permissions` in `CommitOptions` | `Error::ImportForbidden`, `Error::InvalidTime` |
+| Python | `Engine(..., import_permission=name)` | `save(..., at=..., permissions=[...])`; `CommitOptions(message, tag, at, permissions)` | `ImportForbiddenError`, `InvalidTimeError` |
+
+Their codes are `import_forbidden` and `invalid_time` in every language.
+The engine holds a write that names a time to these rules, in this order,
+and refuses it at the first it breaks, before it writes anything:
+
+1. The permission. One of the write's permissions covers the engine's
+   import permission, by the rule a route's permissions are held to: they
+   are equal, or the import permission is nested under the held one with a
+   dot. `recipes` and `recipes.import` cover `recipes.import`; `recipesx`,
+   `recipe` and `recipes.import.steps` do not. Else it is
+   `import_forbidden`.
+2. The form. The time is a date-time with an offset, `Z` or numeric (RFC
+   3339), kept to the microsecond: digits past it are dropped, and it is
+   stored and read back in UTC. Anything else is `invalid_time`.
+3. The clock. A time after the engine's clock is `invalid_time`: nothing
+   is written in the future.
+4. The commit it follows, for a commit and a merge. A commit is not
+   before the commit it follows, the ref's head or, with no commit of its
+   own, its base; a merge is not before its source's head either. Else it
+   is `invalid_time`.
+
+A save's time is the `updated_at` of every row it writes, and the
+`created_at` of each row it creates on the ref. A commit's and a merge's
+is the commit's `createdAt`, and the time of the rows a merge writes onto
+its target. A history image's `recorded_at` and a ref's own `updated_at`
+stay the database's clock.
+[runtime/versiongraph/README.md](https://github.com/parable-work/superschematic/blob/main/runtime/versiongraph/README.md#write-times)
+has the rules in full, the range a time may lie in and the storage
+contract.
+
+The routes `@graphOperations` generates take a commit's message and tag
+and no time, and a table's routes take none either: a request names no
+time through them, whatever its caller holds.
 
 ### Snapshots
 
@@ -952,10 +1022,11 @@ released, err := g.Released(ctx, *recipe.Id)                    // the pointer a
 | `BranchAt(ctx, fromRef, name, base)` | Creates a change set of `fromRef` whose base is the commit `base` points to, a commit of the ref's root, or `fromRef`'s head when `base` is nil. `ErrNotFound` for a commit that does not exist, `ErrRootMismatch` for another root's. |
 | `Save(ctx, ref, version, RecipeEdits)` | On a change set, applies each kind's `GraphEdits[T]`: `Upsert` writes each row as the ref's override of its entity, found by `EntityKey` (a row without one is a new entity, whose key the database generates). Every ref holds its own row of an entity, so the row's id is never the caller's: Save ignores it and the table's default generates it, whether the `@key` is `AutoGenerate<Identity.UUID>` or a plain `Identity.UUID`. `Delete` writes a row that deletes the entity on the ref; `Unset` removes the ref's own row, so the ref reads the entity through its base again. A sealed ref refuses it with `ErrRefSealed`, a primary line with `ErrPrimaryMergeOnly`. A row the core would refuse in a tree, such as one whose order column holds no order key, is the core's `invalid_row`, and the save writes nothing. |
 | `Arrange(ctx, ref, version, kind, parent, keys)` | On a change set, puts one parent's children of `kind` in the order `keys` gives ([Order keys](#order-keys)): the longest run already in order keeps its keys, and each other child's new key is written as the ref's row of it. `parent` is a pointer, nil for the rows with no parent. It returns what `Save` returns, the ref and the rows written, and moves the ref's `_version` also when nothing moved. The core's `invalid_arrangement` and `order_not_a_key` come back as a `*versiongraph.Error` with that `Code`. `ErrRefSealed` on a sealed ref, `ErrPrimaryMergeOnly` on a primary line. |
+| `SaveWith(ctx, ref, version, RecipeEdits, RecipeSaveOptions)` | `Save` at a time ([Write times](#write-times)): `At` is the time of the rows it writes, held to `Permissions`, the permissions the caller holds. `ErrImportForbidden` when they do not cover the graph's import permission or it has none, and `ErrInvalidTime` for a time the engine does not take. With no `At` it is `Save`. |
 | `OrderKeys(before, after, count)` | `count` order keys that sort strictly between `before` and `after`, the start and the end when empty. No transaction and no user. |
-| `Commit(ctx, ref, version, RecipeCommitOptions)` | Composes a change set, checks the tree with `validate`, diffs it against the ref's last commit (or its base), and writes a commit with one patch per changed entity pinning the winning row's `(id, _version)`. Moves the ref's head. `Message` is stored; `Tag` takes the root's next `sequence`, which makes the commit a published version. `ErrNothingToCommit` when nothing changed; an `*InvalidTreeError` (`ErrInvalidTree`) lists what `validate` found; `ErrPrimaryMergeOnly` on a primary line. |
+| `Commit(ctx, ref, version, RecipeCommitOptions)` | Composes a change set, checks the tree with `validate`, diffs it against the ref's last commit (or its base), and writes a commit with one patch per changed entity pinning the winning row's `(id, _version)`. Moves the ref's head. `Message` is stored; `Tag` takes the root's next `sequence`, which makes the commit a published version. `At` and `Permissions` write it at a time, as `SaveWith`'s do. `ErrNothingToCommit` when nothing changed; an `*InvalidTreeError` (`ErrInvalidTree`) lists what `validate` found; `ErrPrimaryMergeOnly` on a primary line. |
 | `Seal(ctx, ref, version)` | Commits a change set when it has changes and sets `sealedAt`. The ref then refuses writes. `ErrPrimaryMergeOnly` on a primary line. |
-| `Merge(ctx, source, target, targetVersion, resolutions, RecipeCommitOptions)` | Merges the source's head commit into the target against the source's base. Without conflicts it writes the result onto the target and commits in the same transaction, with the options' message and tag. It is the only write a primary line takes. With conflicts left after `resolutions` it returns them as `[]RecipeConflict` (kind, entity key, unit path, the base, ours and theirs values, the fields that differ in a group or a whole entity, and each side's author) and writes nothing. A `RecipeResolution` takes a side (`versiongraph.Take`) or gives a value for one conflict's path. |
+| `Merge(ctx, source, target, targetVersion, resolutions, RecipeCommitOptions)` | Merges the source's head commit into the target against the source's base. Without conflicts it writes the result onto the target and commits in the same transaction, with the options' message and tag, at the options' `At` when they name one. It is the only write a primary line takes. With conflicts left after `resolutions` it returns them as `[]RecipeConflict` (kind, entity key, unit path, the base, ours and theirs values, the fields that differ in a group or a whole entity, and each side's author) and writes nothing. A `RecipeResolution` takes a side (`versiongraph.Take`) or gives a value for one conflict's path. |
 | `Rebase(ctx, draft, version, resolutions)` | Catches a change set up with its parent's head ([Rebase](#rebase)), returning a `RecipeMergeResult`: the moved change set and its commit, or the conflicts, with nothing written. `ErrNoParent` on a primary line. |
 | `Revert(ctx, ref, version, toCommit)` | Writes the rows that make a change set compose to `toCommit`'s tree, and commits. History is never rewritten. `ErrPrimaryMergeOnly` on a primary line. |
 | `Release(ctx, root, commit, version)` | Points the root's release at a tagged commit, fenced by the pointer's `_version` (0 for the first release), and returns the typed `RecipeRelease`. In the same transaction it rewrites the root's rows in each [released table](#released-rows). `ErrNotTagged` for an untagged commit. |
@@ -989,13 +1060,22 @@ column too.
 (4096) commits; `g.WithWalkCeiling(n)` returns a graph with another
 ceiling. It refuses a commit whose `schemaEpoch` is newer than the one the
 ORM was generated with (`RecipeGraphSchemaEpoch`) with `ErrSchemaEpoch`.
-`RecipeGraphSnapshotEvery` is the graph's snapshot interval.
+`RecipeGraphSnapshotEvery` is the graph's snapshot interval, and
+`RecipeGraphImportPermission` its import permission, a constant the ORM
+has only when the DB service sets `outputs.sql.importPermission`:
+
+```go
+at := RecipeSaveOptions{At: "2019-03-04T05:06:07Z", Permissions: []string{RecipeGraphImportPermission}}
+saved, err := g.SaveWith(ctx, *draft.Id, draft.Version, edits, at)
+```
+
 The other named errors are `ErrEntityNotFound` (deleting or unsetting an
 entity the ref does not hold), `ErrHistoryMissing` (a row version a commit
 names is gone from history), `ErrRootMismatch` (two refs, or a ref and a
 commit, of different roots), `ErrMergeIntoItself`, `ErrNameTaken` (the
 root already has a live ref of that name), `ErrPrimaryMergeOnly`,
-`ErrNotTagged`, `ErrNoParent` and `ErrNoActor`. They are the engine's errors;
+`ErrNotTagged`, `ErrNoParent`, `ErrNoActor`, and `ErrImportForbidden` and
+`ErrInvalidTime` ([Write times](#write-times)). They are the engine's errors;
 the engine's `ErrVersionConflict` and `ErrNotFound` also match the ORM's.
 
 ## Link the core
@@ -1255,7 +1335,9 @@ names, at
 [`[paths] versiongraph_typescript`](/superschematic/reference/naming/#pathsversiongraph_typescript)
 when that is set. The file holds `RecipeGraphDescriptor`,
 `RecipeGraphSchemaEpoch`, `RecipeGraphSnapshotEvery`, the typed tree,
-edits, conflict, resolution and change types, and `RecipeGraph`:
+edits, conflict, resolution and change types, and `RecipeGraph`, and
+`RecipeGraphImportPermission` when the DB service sets
+`outputs.sql.importPermission`:
 
 ```ts
 import { pgPool } from "@superschematic/versiongraph/postgres";
@@ -1292,6 +1374,17 @@ relation field comes back as an object holding the target's key. The
 TypeScript repositories (D79) leave a graph's own tables to the facade, so
 refs, commits and release pointers come back as the engine's `Ref`,
 `Commit` and `Release`.
+
+`save`, `commit` and `merge` take the time they are written at and the
+permissions their caller holds in their options
+([Write times](#write-times)). A facade generated with no import
+permission refuses a time with `ImportForbiddenError`:
+
+```ts
+const at = { at: "2019-03-04T05:06:07Z", permissions: caller.permissions };
+const saved = await graph.save(draft.id, draft.version, { step: { upsert: [mix] } }, at);
+const { commit } = await graph.commit(draft.id, saved.ref.version, { message: "imported", ...at });
+```
 
 ```
 make versiongraph-scenarios-ts   # every scenario on SQLite, the SQLite adapter's tests and the SQLite vectors; then every scenario, the canonical vectors against Postgres, the adapter's, the sweeper's and the facade's tests; a gained column end to end on each backend
@@ -1384,7 +1477,7 @@ let saved = graph.save(&actor, &draft_id, draft.version, &edits).await?;
 graph.commit(&actor, &draft_id, saved.ref_.version, &CommitOptions::default()).await?;
 let merged = graph
     .merge(&actor, &draft_id, &IdentityUUID::from_str(&main.id)?, main.version, &[],
-        &CommitOptions { message: "first".into(), tag: true })
+        &CommitOptions { message: "first".into(), tag: true, ..CommitOptions::default() })
     .await?;
 let tree = graph.materialize(&IdentityUUID::from_str(&merged.commit.unwrap().id)?).await?;
 ```
@@ -1410,6 +1503,17 @@ The Rust facade differs from the Go one where the languages do:
   to-one relation is the object that holds its key.
 - Errors are the engine's `Error`; `Error::code()` is the stable code
   (`version_conflict`, `primary_merge_only`, ...).
+- `save_with(actor, ref_, version, edits, &SaveOptions)` is Go's
+  `SaveWith`, and `commit` and `merge` take the engine's `CommitOptions`
+  whole, its `at` and `permissions` among them
+  ([Write times](#write-times)). The file holds
+  `RECIPE_GRAPH_IMPORT_PERMISSION`, which `new` makes the engine with,
+  when the DB service sets `outputs.sql.importPermission`:
+
+  ```rust
+  let at = SaveOptions { at: Some("2019-03-04T05:06:07Z".into()), permissions: caller_permissions };
+  let saved = graph.save_with(&actor, &draft_id, draft.version, &edits, &at).await?;
+  ```
 
 The facade turns a typed edit into a canonical row from each field's serde
 JSON, and a canonical row back into a typed value, so a field comes back in
@@ -1574,7 +1678,8 @@ names, from a uv path source at
 [`[paths] versiongraph_python`](/superschematic/reference/naming/#pathsversiongraph_python)
 when that is set. The file holds `RECIPE_GRAPH_DESCRIPTOR`, the schema
 epoch and snapshot interval, the typed `RecipeTree` and `RecipeEdits`, and
-`RecipeGraph`:
+`RecipeGraph`, and `RECIPE_GRAPH_IMPORT_PERMISSION` when the DB service
+sets `outputs.sql.importPermission`:
 
 ```python
 from schemas_types_recipes_db.types import Step
@@ -1609,6 +1714,16 @@ entity. A whole entity's row leaves its to-one relations out, as a typed
 row does, so the model validates it; a group's value holds one as the
 object that holds its key. `entity_history` returns
 `RecipeEntityChange`s, whose `row` is the model of the entity's kind.
+
+`save` takes the time it is written at and the permissions its caller
+holds as `at` and `permissions`, and `commit` and `merge` take them in
+`CommitOptions` ([Write times](#write-times)). A facade generated with no
+import permission refuses a time with `ImportForbiddenError`:
+
+```python
+saved = graph.save(draft.id, draft.version, edits, at="2019-03-04T05:06:07Z", permissions=caller_permissions)
+graph.commit(draft.id, saved.ref.version, CommitOptions("imported", at="2019-03-04T05:06:07Z", permissions=caller_permissions))
+```
 
 ```
 make versiongraph-scenarios-python   # every scenario, the SQLite adapter's tests and the SQLite vectors on SQLite; then every scenario, the canonical vectors against Postgres, the adapter's, the sweeper's and the facade's tests
@@ -1652,6 +1767,9 @@ SQLite ones among them, on the default Python and on 3.9.
   server on a SQLite file too, through the SQLite adapter, and a
   TypeScript server on Workers bundles the core's WebAssembly module
   through the package's `workerd` entry (#592).
+- A request names no time: the graph's routes and a table's routes write
+  at the database's clock ([Write times](#write-times)), so an import runs
+  through a facade or an engine, in a script or a job of the application.
 - Who may commit, seal, merge, tag or release is the application's policy.
   `Sweep` collects discarded drafts and prunes history, but nothing runs it
   unless a service calls it or `RunSweeper`.

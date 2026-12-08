@@ -34,6 +34,14 @@ from .types import (
 # {{$g.Name}} graph is snapshotted at, so reading its tree stops there. A
 # tagged or released commit is snapshotted too.
 {{$g.ConstPrefix}}_GRAPH_SNAPSHOT_EVERY = {{$g.SnapshotEvery}}
+{{- if $g.ImportPermission}}
+
+# The permission a save, a commit or a merge of the {{$g.Name}} graph that
+# names its time (at) needs: the DB service's outputs.sql.importPermission.
+# One of the write's permissions must cover it, else the write is
+# ImportForbiddenError and writes nothing.
+{{$g.ConstPrefix}}_GRAPH_IMPORT_PERMISSION = {{$g.ImportPermission}}
+{{- end}}
 
 # The setting the graph's history triggers read a hard delete's actor from.
 {{$g.ConstPrefix}}_GRAPH_HISTORY_ACTOR_SETTING = "{{.Naming.HistoryActorSetting}}"
@@ -102,6 +110,9 @@ _{{$g.ConstPrefix}}_GRAPH = _facade.FacadeGraph(
 {{- end}}
     ),
     tree={{$g.Name}}Tree,
+{{- if $g.ImportPermission}}
+    import_permission={{$g.ConstPrefix}}_GRAPH_IMPORT_PERMISSION,
+{{- end}}
 )
 
 class {{$g.Name}}Graph(_facade.VersionGraphFacade[{{$g.Name}}Tree, {{$g.Name}}Edits]):
@@ -120,6 +131,14 @@ class {{$g.Name}}Graph(_facade.VersionGraphFacade[{{$g.Name}}Tree, {{$g.Name}}Ed
     relations empty. A merge's conflicts and resolutions name each unit by
     the model's field, by its JSON name, as an edit and a tree's row do: a
     field, a group of fields the graph declares, or the whole entity.
+{{- if $g.ImportPermission}}
+
+    A save, a commit and a merge may name the time they are written at
+    (save's at, CommitOptions.at), as an import of history made elsewhere
+    does, when one of the permissions passed with it covers
+    {{$g.ConstPrefix}}_GRAPH_IMPORT_PERMISSION. A write that names a time
+    without it is ImportForbiddenError and writes nothing.
+{{- end}}
     """
 
     def __init__(self, client: _facade.Client, *, actor: str = "", walk_ceiling: int = 0) -> None:

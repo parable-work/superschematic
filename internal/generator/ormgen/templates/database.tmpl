@@ -807,6 +807,14 @@ var (
 	// ErrNoParent is returned by a Rebase of a primary line, which has no
 	// parent to rebase onto.
 	ErrNoParent = engine.ErrNoParent
+	// ErrImportForbidden is returned by a SaveWith, a Commit or a Merge
+	// that names a time (At) on a graph whose database names no import
+	// permission, or with Permissions that do not cover it.
+	ErrImportForbidden = engine.ErrImportForbidden
+	// ErrInvalidTime is returned by a SaveWith, a Commit or a Merge whose
+	// time is not a date-time with an offset, is after the clock, or is
+	// before the time of a commit the write follows.
+	ErrInvalidTime = engine.ErrInvalidTime
 )
 
 // DefaultDiscardGrace is how long after a ref is discarded a sweep keeps
@@ -860,6 +868,9 @@ type graphRuntime struct {
 	descriptor    string
 	schemaEpoch   int64
 	snapshotEvery int64
+	// importPermission is the permission a write that names a time needs
+	// (#1043); "" is none, and then no write takes a time.
+	importPermission string
 
 	once    sync.Once
 	adapter *postgres.Adapter
@@ -874,7 +885,7 @@ func (r *graphRuntime) load() error {
 		if r.adapter, r.err = postgres.New(descriptor, postgres.Options{HistoryActorSetting: "{{ .Naming.HistoryActorSetting }}"}); r.err != nil {
 			return
 		}
-		if r.engine, r.err = engine.New(descriptor, nil, engine.Options{SchemaEpoch: r.schemaEpoch, SnapshotEvery: int(r.snapshotEvery)}); r.err != nil {
+		if r.engine, r.err = engine.New(descriptor, nil, engine.Options{SchemaEpoch: r.schemaEpoch, SnapshotEvery: int(r.snapshotEvery), ImportPermission: r.importPermission}); r.err != nil {
 			return
 		}
 		var d struct {

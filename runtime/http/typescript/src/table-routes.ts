@@ -77,8 +77,8 @@ not read.
 It imports nothing from pg or the repositories, so the main entry stays
 free of them: it takes the repositories as a value, reads a table's
 columns from the definition its repository holds, and recognizes an error
-by its shape, the repositories' NotFoundError, NoUserError and
-PageKeyError by their names and a Postgres error by its SQLSTATE,
+by its shape, the repositories' NotFoundError, NoUserError,
+ImportForbiddenError and PageKeyError by their names and a Postgres error by its SQLSTATE,
 whichever copy of the runtime or the driver threw it.
 */
 
@@ -455,6 +455,9 @@ function listed(names: readonly string[]): string {
  *   handler's read and its write: 404 not_found;
  * - their NoUserError, a write that stamps its caller with none: 401
  *   unauthorized;
+ * - their ImportForbiddenError, a create that gives a row its times from
+ *   a caller who may not (#1044): 403 forbidden. A table operation's
+ *   create passes no times, so a request names none through it;
  * - their PageKeyError, a cursor that names no row of its order: the
  *   refused-cursor 400;
  * - a unique key another row holds (23505): 409 conflict, naming the key's
@@ -495,6 +498,8 @@ function refusalOf(
   if (name === 'MergeError') return conflict(error instanceof Error ? error.message : `${operation.type} cannot be merged so`, { cause: error });
   // A party's or an agent run's write that leaves a row its grants do not reach (D156).
   if (name === 'AccessRefusedError') return forbidden(`${operation.type}: the row is not one the caller's grants reach`, { cause: error });
+  // A create that gives a row its times, from a caller who may not (#1044).
+  if (name === 'ImportForbiddenError') return forbidden(`${operation.type}: its caller may not give a row its times`, { cause: error });
   const failed = databaseError(error);
   if (!failed) return error;
   const body = operation.body ?? [];

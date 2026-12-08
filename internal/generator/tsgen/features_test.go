@@ -9,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -34,6 +35,13 @@ type featureRun struct {
 	env         []string
 	keep        string
 	secrets     []string
+	// service writes the service directory the fixture is loaded from, for
+	// a run whose schema its test declares; nil loads fixture from
+	// fixturesDir.
+	service func(t *testing.T) string
+	// actor is the outputs.sql actor options the package is generated
+	// with, its import permission among them (#1044).
+	actor sqlutil.Actor
 }
 
 // runFeature generates run's fixture's TypeScript package, type-checks it,
@@ -51,7 +59,11 @@ func runFeature(t *testing.T, run featureRun, sqlite bool) {
 		t.Skipf("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to run %s against Postgres", run.test)
 	}
 	reg := registry.New(naming.Default())
-	schema, err := loader.LoadService(filepath.Join(fixturesDir, run.fixture), loader.WithRegistry(reg))
+	serviceDir := filepath.Join(fixturesDir, run.fixture)
+	if run.service != nil {
+		serviceDir = run.service(t)
+	}
+	schema, err := loader.LoadService(serviceDir, loader.WithRegistry(reg))
 	if err != nil {
 		t.Fatalf("load %s: %v", run.fixture, err)
 	}
@@ -91,6 +103,7 @@ func runFeature(t *testing.T, run featureRun, sqlite bool) {
 		registry: reg,
 		sqlite:   sqlite,
 		extra:    check,
+		actor:    run.actor,
 	}})
 	dir := filepath.Join(typesRoot, run.fixture)
 	for name, text := range files {

@@ -408,6 +408,12 @@ type Options struct {
 	// fields behaviors.py types; a schema that composes none needs none.
 	Registry *registry.Registry
 
+	// ImportPermission is the DB service's outputs.sql.importPermission
+	// (#1043), which each version graph's facade hands its engine: the
+	// permission a save, a commit or a merge that names its time needs.
+	// Empty for none.
+	ImportPermission string
+
 	// Clock stamps the generated output.
 	Clock codegen.Clock
 }
@@ -557,7 +563,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		return nil, err
 	}
 
-	if output.VersionGraphs, err = versionGraphs(schema, !output.omitsVersionField); err != nil {
+	if output.VersionGraphs, err = versionGraphs(schema, !output.omitsVersionField, opts.ImportPermission); err != nil {
 		return nil, err
 	}
 	if output.Behaviors, err = behaviortypes.Build(schema, opts.Registry); err != nil {

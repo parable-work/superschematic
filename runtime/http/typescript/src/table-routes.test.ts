@@ -476,6 +476,24 @@ describe('a create', () => {
       detail: 'Authentication required',
     });
   });
+
+  test('a create passes the repository no times, and a refused import is 403 forbidden, in none of the repository\'s words', async () => {
+    // A generated create gives createOne the body's members and no
+    // options: a request names no time through it (#1044).
+    const { orm, calls } = fake('issue', issueColumns, { createOne: () => row });
+    await tableCreate(orm, create, ctx, request({ teamId: 't1' }, { title: 'x' }));
+    expect(calls.filter(call => call[0] === 'createOne').map(call => call.length)).toEqual([2]);
+    const refusing = fake('issue', issueColumns, {
+      createOne: () => {
+        throw Object.assign(new Error('orm: createOne of Issue gives the row its times: u1 needs permission data.import'), { name: 'ImportForbiddenError', code: 'import_forbidden' });
+      },
+    }).orm;
+    expect(await problemOf(tableCreate(refusing, create, ctx, request({ teamId: 't1' }, { title: 'x' })))).toEqual({
+      status: 403,
+      code: 'forbidden',
+      detail: 'Issue: its caller may not give a row its times',
+    });
+  });
 });
 
 describe('an update', () => {

@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes/behaviortypestest"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -42,6 +43,10 @@ type tsPackageCase struct {
 	// naming is the naming file the package is generated with; the zero
 	// value is the defaults.
 	naming naming.Naming
+	// actor is the DB service's outputs.sql actor options the package is
+	// generated with, its import permission among them (#1043, #1044); the
+	// zero value is a service that sets none.
+	actor sqlutil.Actor
 }
 
 // buildTSPackages writes each case's TypeScript types package, wired
@@ -79,6 +84,7 @@ func buildTSPackages(t *testing.T, cases []tsPackageCase) (typesRoot, bunPath st
 			Clock:        fixedClock,
 			SQLite:       tc.sqlite,
 			Naming:       tc.naming,
+			Actor:        tc.actor,
 		})
 		if err != nil {
 			t.Fatalf("generate %s: %v", tc.name, err)

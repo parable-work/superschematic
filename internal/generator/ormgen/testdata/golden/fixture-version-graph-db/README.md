@@ -98,3 +98,13 @@ archive through cgo. Build the archive from a superschematic checkout with
 `scripts/versiongraph-archive.sh` and put the directory it prints in
 `CGO_LDFLAGS` as `-L<dir>`; a `replace` directive to that checkout finds it
 without the flag.
+
+A save, a commit and a merge may name the time they are written at, as an
+import of history made in another system does: `SaveWith` takes
+`<Name>SaveOptions{At, Permissions}`, and `Commit` and `Merge` take `At`
+and `Permissions` in `<Name>CommitOptions`. The DB service's
+`outputs.sql.importPermission` names the permission such a write needs,
+which one of `Permissions` must cover; a database that names none lets
+nobody. A write that names a time and may not is `ErrImportForbidden`, a
+time the engine does not take `ErrInvalidTime`, and neither writes
+anything.

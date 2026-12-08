@@ -27,7 +27,9 @@ const versionGraphFixture = "fixture-version-graph-db"
 // the graph tables hold: one entityKey lives on two refs, a second row for
 // the same (entityKey, ref) is refused, a ref that member rows reference
 // cannot be deleted, and a patch row keeps the member row version it names
-// out of the generated prune function.
+// out of the generated prune function. The module's database names no
+// import permission, so its facade's writes that name a time are
+// ErrImportForbidden (#1043).
 func TestGeneratedVersionGraphORM(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
@@ -318,6 +320,42 @@ func TestVersionGraphTablesOnPostgres(t *testing.T) {
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("history versions of %v = %v, want %v", *tc.id, got, tc.want)
 		}
+	}
+
+	// The module's database names no import permission (#1043), so its
+	// facade's writes take no time, whatever permissions they pass.
+	g := db.RecipeGraph()
+	loaf, err := db.Recipe.CreateOne(ctx, &types.Recipe{Title: "Loaf"})
+	if err != nil {
+		t.Fatalf("create loaf: %v", err)
+	}
+	line, err := g.CreatePrimary(ctx, *loaf.Id, "main")
+	if err != nil {
+		t.Fatalf("CreatePrimary: %v", err)
+	}
+	change, err := g.Branch(ctx, *line.Id, "imported")
+	if err != nil {
+		t.Fatalf("Branch: %v", err)
+	}
+	edits := RecipeEdits{Step: GraphEdits[types.Step]{Upsert: []*types.Step{{Position: 1, Instruction: "Mix", Timings: types.GenericJSON("{}")}}}}
+	const at = "2019-03-04T05:06:07Z"
+	for _, permissions := range [][]string{{"recipes.import"}, {"recipes"}, nil} {
+		if _, err := g.SaveWith(ctx, *change.Id, change.Version, edits, RecipeSaveOptions{At: at, Permissions: permissions}); !errors.Is(err, ErrImportForbidden) {
+			t.Fatalf("a save at a time on a graph with no import permission = %v, want ErrImportForbidden", err)
+		}
+	}
+	kept, err := g.SaveWith(ctx, *change.Id, change.Version, edits, RecipeSaveOptions{})
+	if err != nil {
+		t.Fatalf("a save that names no time: %v", err)
+	}
+	if _, err := g.Commit(ctx, *change.Id, kept.Ref.Version, RecipeCommitOptions{At: at, Permissions: []string{"recipes.import"}}); !errors.Is(err, ErrImportForbidden) {
+		t.Fatalf("a commit at a time on a graph with no import permission = %v, want ErrImportForbidden", err)
+	}
+	if _, err := g.Commit(ctx, *change.Id, kept.Ref.Version, RecipeCommitOptions{}); err != nil {
+		t.Fatalf("a commit that names no time: %v", err)
+	}
+	if _, err := g.Merge(ctx, *change.Id, *line.Id, line.Version, nil, RecipeCommitOptions{At: at, Permissions: []string{"recipes.import"}}); !errors.Is(err, ErrImportForbidden) {
+		t.Fatalf("a merge at a time on a graph with no import permission = %v, want ErrImportForbidden", err)
 	}
 }
 `
