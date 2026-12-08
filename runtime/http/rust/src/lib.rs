@@ -136,6 +136,9 @@ pub mod singleflight;
 pub mod stackconfig;
 // SSE subscriptions for @subscribable GET read operations (#696, #927).
 pub mod subscribe;
+// The bounded queue between a subscription and its transport (#927).
+#[cfg(feature = "server")]
+pub mod subscribe_outbound;
 // Multiplexed WebSocket subscriptions (#927).
 #[cfg(feature = "server")]
 pub mod subscribe_ws;

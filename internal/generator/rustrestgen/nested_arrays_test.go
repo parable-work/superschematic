@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
@@ -182,6 +183,9 @@ type cargoOptions struct {
 	// naming is the naming file the API crate is generated with; the zero
 	// value is the core's.
 	naming naming.Naming
+	// subscriptions is outputs.api.subscriptions (#927); nil keeps the
+	// API's own.
+	subscriptions *apigen.SubscriptionsConfig
 	// targetDir is the cargo target directory of the build, which two
 	// builds of one test share so the second compiles only its own crates;
 	// empty builds in a directory of its own.
@@ -226,6 +230,9 @@ func cargoTestAPICrateWith(t *testing.T, service string, schema *ir.Schema, test
 	})
 	if err != nil {
 		t.Fatalf("generate: %v", err)
+	}
+	if options.subscriptions != nil {
+		output.Subscriptions = options.subscriptions
 	}
 	if options.deps != nil {
 		if err := output.SetDeps(*options.deps); err != nil {

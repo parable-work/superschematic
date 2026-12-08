@@ -25,6 +25,11 @@ bytes = "1.12.1"
 futures-core = "0.3.34"
 http = "1"
 http-body-util = { version = "0.1.3", optional = true }
+# The multiplexed subscription socket's upgrade (#927): hyper's, and
+# hyper-util's tokio adapter of the upgraded connection. Both are axum's
+# already.
+hyper = { version = "1.11.1", optional = true }
+hyper-util = { version = "0.1.20", features = ["tokio"], optional = true }
 # Service credentials (D37): RS256, ES256 and Ed25519 signature checks, the
 # Ed25519 signing of the key-pair token source, and its random jti.
 ring = "0.17.14"
@@ -109,7 +114,7 @@ default = ["server"]
 # The HTTP server transport: axum routers, middleware, tower CORS and telemetry
 # layers, webhook middleware, and tokio signal handling. Leave off with
 # `default-features = false` for hostless `Api::handle` builds (D116).
-server = ["dep:axum", "dep:http-body-util", "dep:tokio", "dep:tokio-util", "dep:tower-layer", "dep:tower-service"]
+server = ["dep:axum", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio", "tokio/io-util", "dep:tokio-util", "dep:tower-layer", "dep:tower-service"]
 # HttpFetcher: the default JWKS fetcher of JwtServiceAuthenticator and the
 # default metadata client of GoogleIdTokenSource. Without it, a service
 # passes its own KeyFetcher or HttpGetter.
@@ -235,6 +240,10 @@ required-features = ["server"]
 
 [[test]]
 name = "subscribe_overlap"
+required-features = ["server"]
+
+[[test]]
+name = "subscribe_socket"
 required-features = ["server"]
 
 [[test]]

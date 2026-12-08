@@ -63,6 +63,10 @@ func TestSubscribableRustRoutesGeneration(t *testing.T) {
 		`sub_id: Some("getTenant".to_owned()),`,
 		`.or_else(|| ctx.query_params.get("cursor").cloned())`,
 		"extract_subscription_payload(resp)",
+		// An anonymous caller's streams are counted by its address (#927).
+		"extensions: http::Extensions,",
+		"let client = subscription_client_address(&extensions);",
+		"&recheck_client,",
 	} {
 		if !strings.Contains(routerSrc, want) {
 			t.Errorf("router.rs missing %q", want)
@@ -115,6 +119,14 @@ func TestSubscribableRustDeltaAndMultiplexGeneration(t *testing.T) {
 		"retention_window_seconds: 900",
 		`pub const MULTIPLEX_WEBSOCKET_PATH: &str = "/api/subscriptions";`,
 		"pub const MULTIPLEX_MAX_SUBS_PER_CONNECTION: usize = 16;",
+		// The socket is mounted, and runs each subscription through its
+		// route (#927).
+		"let multiplex_state = Arc::clone(&state);",
+		"with_multiplex_websocket(app, multiplex_state)",
+		"MULTIPLEX_WEBSOCKET_PATH,",
+		`run: route_run(routes.clone(), "/api/tenants/{id}", Arc::clone(&parts)),`,
+		`operations.insert("getTenant".to_owned(), operation);`,
+		"max_subs_per_connection: MULTIPLEX_MAX_SUBS_PER_CONNECTION,",
 	} {
 		if !strings.Contains(routerSrc, want) {
 			t.Errorf("router.rs missing %q", want)
@@ -130,7 +142,11 @@ func TestSubscribableRustAPICrateLiveSSE(t *testing.T) {
 	withoutEncryption(schema)
 	withSubscribableGetTenant(schema)
 	withDeltaListTenants(schema)
-	cargoTestAPICrate(t, "fixture-api", schema, "subscribable_live", subscribableRouterTest+deltaRouterTest)
+	// The multiplexed socket is mounted at its path, as Go's and
+	// TypeScript's are (#927).
+	cargoTestAPICrateWith(t, "fixture-api", schema, "subscribable_live", subscribableRouterTest+deltaRouterTest+multiplexRouterTest, cargoOptions{
+		subscriptions: &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions"},
+	})
 }
 
 const subscribableRouterTest = `use std::sync::atomic::{AtomicBool, Ordering};
