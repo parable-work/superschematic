@@ -1312,13 +1312,28 @@ const (
 	SandboxStatusStateUnreachable = types.SandboxStatusStateUnreachable
 )
 
+// SandboxObservedState is a state Sandbox's observed Reconcile reports, one
+// of the states of Sandbox.status.
+type SandboxObservedState = types.SandboxObservedState
+
+// The values of SandboxObservedState.
+const (
+	SandboxObservedStatePending     = types.SandboxObservedStatePending
+	SandboxObservedStateStarting    = types.SandboxObservedStateStarting
+	SandboxObservedStateRunning     = types.SandboxObservedStateRunning
+	SandboxObservedStateStopping    = types.SandboxObservedStateStopping
+	SandboxObservedStateStopped     = types.SandboxObservedStateStopped
+	SandboxObservedStateFailed      = types.SandboxObservedStateFailed
+	SandboxObservedStateUnreachable = types.SandboxObservedStateUnreachable
+)
+
 // SandboxFilter provides filtering for Sandbox queries
 type SandboxFilter struct {
 	Id                   *UUIDFilter
 	Name                 *StringFilter
 	Status               *StateFilter[SandboxStatusState]
 	StatusEnteredAt      *DateTimeFilter
-	Observed             *StringFilter
+	Observed             *StateFilter[SandboxObservedState]
 	ObservedObservedAt   *DateTimeFilter
 	ObservedDrift        *StringFilter
 	ObservedReconciledAt *DateTimeFilter
@@ -1464,10 +1479,14 @@ func (f *SandboxFilter) conditions(args *[]interface{}, paramOffset int) []strin
 		conditions = appendFilterNull(conditions, f.StatusEnteredAt.IsNull, `sandbox.status_entered_at IS NULL`, `sandbox.status_entered_at IS NOT NULL`)
 	}
 	if f.Observed != nil {
-		conditions = appendFilterValue(conditions, args, &paramNum, `sandbox.observed = $%d`, f.Observed.Eq)
-		conditions = appendFilterValue(conditions, args, &paramNum, `sandbox.observed IS DISTINCT FROM $%d`, f.Observed.Ne)
-		conditions = appendFilterIn(conditions, args, &paramNum, `sandbox.observed IN (%s)`, f.Observed.In)
-		conditions = appendFilterIn(conditions, args, &paramNum, `(sandbox.observed IN (%s)) IS NOT TRUE`, f.Observed.NotIn)
+		if f.Observed.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `sandbox.observed = $%d`, string(*f.Observed.Eq))
+		}
+		if f.Observed.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `sandbox.observed IS DISTINCT FROM $%d`, string(*f.Observed.Ne))
+		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `sandbox.observed IN (%s)`, f.Observed.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `(sandbox.observed IN (%s)) IS NOT TRUE`, f.Observed.NotIn)
 		if f.Observed.ILike != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `sandbox.observed ILIKE $%d`, "%"+*f.Observed.ILike+"%")
 		}

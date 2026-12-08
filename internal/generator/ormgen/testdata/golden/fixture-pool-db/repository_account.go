@@ -56,16 +56,6 @@ func (input *AccountCreate) row() *types.Account {
 	return row
 }
 
-// AccountPoolAvailability is a Pool member's availability on Account.
-type AccountPoolAvailability string
-
-// The values of AccountPoolAvailability.
-const (
-	AccountPoolAvailabilityOpen AccountPoolAvailability = "open"
-	AccountPoolAvailabilityNear AccountPoolAvailability = "near"
-	AccountPoolAvailabilityOut  AccountPoolAvailability = "out"
-)
-
 // AccountPoolMarkOutParams are the parameters of pool's markOut.
 type AccountPoolMarkOutParams struct {
 	// Reason is why it is out: the provider's word, or the caller's.
@@ -1127,7 +1117,7 @@ func (r *AccountRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 	result := &types.Account{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
-	var tempPoolAvailability sql.NullString
+	var tempPoolAvailability *types.AccountPoolAvailability
 	var tempPoolOutUntil *types.TemporalDateTime
 	var tempPoolOutReason sql.NullString
 	var tempPoolCheckedAt *types.TemporalDateTime
@@ -1183,8 +1173,9 @@ func (r *AccountRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 			// Copy nullable fields when present
 			var jsonFieldDecodeErr error
 
-			if selectedPoolAvailability && tempPoolAvailability.Valid {
-				result.PoolAvailability = tempPoolAvailability.String
+			if selectedPoolAvailability && tempPoolAvailability != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.PoolAvailability = tempPoolAvailability
 			}
 			if selectedPoolOutUntil && tempPoolOutUntil != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1232,8 +1223,9 @@ func (r *AccountRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		if err == nil {
 			// Copy nullable fields when present
 
-			if tempPoolAvailability.Valid {
-				result.PoolAvailability = tempPoolAvailability.String
+			if tempPoolAvailability != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.PoolAvailability = tempPoolAvailability
 			}
 			if tempPoolOutUntil != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1325,7 +1317,7 @@ func (r *AccountRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 
 		// Create temporary variables for nullable fields that need pointer scanning
 
-		var tempPoolAvailability sql.NullString
+		var tempPoolAvailability *types.AccountPoolAvailability
 		var tempPoolOutUntil *types.TemporalDateTime
 		var tempPoolOutReason sql.NullString
 		var tempPoolCheckedAt *types.TemporalDateTime
@@ -1363,8 +1355,8 @@ func (r *AccountRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 
 		// Copy nullable fields when present
 
-		if tempPoolAvailability.Valid {
-			entity.PoolAvailability = tempPoolAvailability.String
+		if tempPoolAvailability != nil {
+			entity.PoolAvailability = tempPoolAvailability
 		}
 		if tempPoolOutUntil != nil {
 			entity.PoolOutUntil = tempPoolOutUntil
@@ -1471,7 +1463,7 @@ func (r *AccountRepository) FindOne(ctx context.Context, filter *AccountFilter, 
 	result := &types.Account{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
-	var tempPoolAvailability sql.NullString
+	var tempPoolAvailability *types.AccountPoolAvailability
 	var tempPoolOutUntil *types.TemporalDateTime
 	var tempPoolOutReason sql.NullString
 	var tempPoolCheckedAt *types.TemporalDateTime
@@ -1527,8 +1519,9 @@ func (r *AccountRepository) FindOne(ctx context.Context, filter *AccountFilter, 
 			// Copy nullable fields when present
 			var jsonFieldDecodeErr error
 
-			if selectedPoolAvailability && tempPoolAvailability.Valid {
-				result.PoolAvailability = tempPoolAvailability.String
+			if selectedPoolAvailability && tempPoolAvailability != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.PoolAvailability = tempPoolAvailability
 			}
 			if selectedPoolOutUntil && tempPoolOutUntil != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1577,8 +1570,9 @@ func (r *AccountRepository) FindOne(ctx context.Context, filter *AccountFilter, 
 		if err == nil {
 			// Copy nullable fields when present
 
-			if tempPoolAvailability.Valid {
-				result.PoolAvailability = tempPoolAvailability.String
+			if tempPoolAvailability != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.PoolAvailability = tempPoolAvailability
 			}
 			if tempPoolOutUntil != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1790,7 +1784,7 @@ func (r *AccountRepository) findRows(ctx context.Context, method, query string, 
 
 		// Create temporary variables for nullable fields that need pointer scanning (per-row)
 
-		var tempPoolAvailability sql.NullString
+		var tempPoolAvailability *types.AccountPoolAvailability
 		var tempPoolOutUntil *types.TemporalDateTime
 		var tempPoolOutReason sql.NullString
 		var tempPoolCheckedAt *types.TemporalDateTime
@@ -1845,8 +1839,9 @@ func (r *AccountRepository) findRows(ctx context.Context, method, query string, 
 		// Copy nullable fields when present
 		var jsonFieldDecodeErr error
 
-		if selectedPoolAvailability && tempPoolAvailability.Valid {
-			result.PoolAvailability = tempPoolAvailability.String
+		if selectedPoolAvailability && tempPoolAvailability != nil {
+			// Complex type: nullable complex types are pointers, assign directly
+			result.PoolAvailability = tempPoolAvailability
 		}
 		if selectedPoolOutUntil && tempPoolOutUntil != nil {
 			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -2111,7 +2106,7 @@ func (r *AccountRepository) scanReturned(row pgx.Row, extra ...any) (*types.Acco
 	result := &types.Account{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
-	var tempPoolAvailability sql.NullString
+	var tempPoolAvailability *types.AccountPoolAvailability
 	var tempPoolOutUntil *types.TemporalDateTime
 	var tempPoolOutReason sql.NullString
 	var tempPoolCheckedAt *types.TemporalDateTime
@@ -2152,8 +2147,9 @@ func (r *AccountRepository) scanReturned(row pgx.Row, extra ...any) (*types.Acco
 
 	// Copy nullable fields when present
 
-	if tempPoolAvailability.Valid {
-		result.PoolAvailability = tempPoolAvailability.String
+	if tempPoolAvailability != nil {
+		// Complex type: nullable complex types are pointers, assign directly
+		result.PoolAvailability = tempPoolAvailability
 	}
 	if tempPoolOutUntil != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly

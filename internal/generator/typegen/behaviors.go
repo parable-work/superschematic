@@ -9,21 +9,30 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // HasBehaviors reports whether the module writes behaviors.go: a type of
-// the schema composes behaviors, or a DB table has a field-anchored Workflow
-// whose states are typed as an enum on its struct.
+// the schema composes behaviors, or a DB table has an owned field a
+// behavior narrows to an enum of states, typed as that enum on its struct.
 func (o *ModuleOutput) HasBehaviors() bool {
-	return len(o.Behaviors) > 0 || len(o.WorkflowStateEnums) > 0
+	return len(o.Behaviors) > 0 || len(o.StateEnums) > 0
 }
 
-// buildWorkflowStateEnums collects the state enum for every field-anchored
-// Workflow column on a DB table of schema (D104), appends each enum to
-// output.WorkflowStateEnums, and returns typeName -> fieldName -> enumName.
-func buildWorkflowStateEnums(schema *ir.Schema, output *ModuleOutput) map[string]map[string]string {
+// buildStateEnums collects the enum of every owned field of a DB table of
+// schema that its behavior narrows to a named enum of strings (D104): a
+// field-anchored Workflow's state, a Reconcile's observed state, a Pool
+// member's availability, as behaviortypes.FieldEnums finds them with reg.
+// A Workflow's states are read from its config without reg. It appends
+// each enum to output.StateEnums and returns typeName -> fieldName ->
+// enumName.
+func buildStateEnums(schema *ir.Schema, reg *registry.Registry, output *ModuleOutput) (map[string]map[string]string, error) {
 	if schema == nil || len(schema.Types) == 0 {
-		return nil
+		return nil, nil
+	}
+	fieldEnums, err := behaviortypes.FieldEnums(schema, reg)
+	if err != nil {
+		return nil, err
 	}
 	taken := map[string]bool{}
 	for _, s := range output.Scalars {
@@ -70,43 +79,55 @@ func buildWorkflowStateEnums(schema *ir.Schema, output *ModuleOutput) map[string
 			continue
 		}
 		for _, fd := range td.Fields {
-			if fd.Behavior == nil || fd.Behavior.Behavior != "Workflow" || !fd.Behavior.Value {
+			enum, ok := fieldEnums[td.Name][fd.Name]
+			if !ok {
+				if enum, ok = workflowStateEnum(td, fd); !ok {
+					continue
+				}
+			}
+			if taken[enum.Name] {
 				continue
 			}
-			ref, ok := td.FieldBehavior(fd.Behavior.Use)
-			if !ok || len(ref.Config) == 0 {
-				continue
-			}
-			var cfg struct {
-				States []string `json:"states"`
-			}
-			if err := json.Unmarshal(ref.Config, &cfg); err != nil || len(cfg.States) == 0 {
-				continue
-			}
-			enumName := td.Name + codegen.ToPascalCase(fd.Name) + "State"
-			if taken[enumName] {
-				continue
-			}
-			taken[enumName] = true
-			members := make([]behaviortypes.EnumMember, 0, len(cfg.States))
-			for _, state := range cfg.States {
-				members = append(members, behaviortypes.EnumMember{
-					Name:  behaviortypes.MemberName(state),
-					Value: state,
-				})
-			}
-			output.WorkflowStateEnums = append(output.WorkflowStateEnums, behaviortypes.Enum{
-				Name:    enumName,
-				Doc:     fmt.Sprintf("%s is a state of %s's %s Workflow.", enumName, td.Name, fd.Name),
-				Members: members,
-			})
+			taken[enum.Name] = true
+			output.StateEnums = append(output.StateEnums, enum)
 			if narrowed[td.Name] == nil {
 				narrowed[td.Name] = map[string]string{}
 			}
-			narrowed[td.Name][fd.Name] = enumName
+			narrowed[td.Name][fd.Name] = enum.Name
 		}
 	}
-	return narrowed
+	return narrowed, nil
+}
+
+// workflowStateEnum is the enum of the states of fd, a field-anchored
+// Workflow of td, as its config lists them; false for any other field.
+func workflowStateEnum(td *ir.TypeDef, fd *ir.FieldDef) (behaviortypes.Enum, bool) {
+	if fd.Behavior == nil || fd.Behavior.Behavior != "Workflow" || !fd.Behavior.Value {
+		return behaviortypes.Enum{}, false
+	}
+	ref, ok := td.FieldBehavior(fd.Behavior.Use)
+	if !ok || len(ref.Config) == 0 {
+		return behaviortypes.Enum{}, false
+	}
+	var cfg struct {
+		States []string `json:"states"`
+	}
+	if err := json.Unmarshal(ref.Config, &cfg); err != nil || len(cfg.States) == 0 {
+		return behaviortypes.Enum{}, false
+	}
+	enumName := td.Name + codegen.ToPascalCase(fd.Name) + "State"
+	members := make([]behaviortypes.EnumMember, 0, len(cfg.States))
+	for _, state := range cfg.States {
+		members = append(members, behaviortypes.EnumMember{
+			Name:  behaviortypes.MemberName(state),
+			Value: state,
+		})
+	}
+	return behaviortypes.Enum{
+		Name:    enumName,
+		Doc:     fmt.Sprintf("%s is a state of %s's %s Workflow.", enumName, td.Name, fd.Name),
+		Members: members,
+	}, true
 }
 
 // BehaviorsUseJSON reports whether behaviors.go holds a field of any JSON,

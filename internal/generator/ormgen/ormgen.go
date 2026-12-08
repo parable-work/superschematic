@@ -1393,6 +1393,14 @@ func (f Field) ValueGoType() string {
 	return value
 }
 
+// scansSQLNullString reports whether a read scans the field through a
+// sql.NullString: an optional string column that is no JSON, no envelope
+// and no list. One a behavior narrows to an enum of states (D104) scans
+// through a pointer to the enum instead.
+func (f Field) scansSQLNullString() bool {
+	return !f.IsJSONField && !f.IsTypedEncrypted && !f.IsRequired && !f.IsPrimaryKey && !f.IsAuditField && !f.IsArray && f.GoType == "string" && !f.IsNullableBool
+}
+
 // GoPointer reports whether the field's Go representation in the types
 // package is a pointer: an auto-generated field's, or a nullable one's
 // (DerefValue).
@@ -3152,7 +3160,7 @@ func computeImportNeeds(repo *Repository) {
 		}
 		// A JSON column (a map among them) scans through []byte, never
 		// sql.NullString.
-		if !field.IsJSONField && !field.IsTypedEncrypted && !field.IsRequired && !field.IsPrimaryKey && !field.IsAuditField && !field.IsArray && field.GoType == "string" && !field.IsNullableBool {
+		if field.scansSQLNullString() {
 			repo.NeedsSQLNull = true
 		}
 

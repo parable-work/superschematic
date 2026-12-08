@@ -4,7 +4,6 @@ package orm
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -101,21 +100,6 @@ func (o sandboxStatusOperations) Transition(ctx context.Context, id types.Identi
 		return out, nil
 	})
 }
-
-// SandboxObservedState is a state Sandbox's observed Reconcile reports, one
-// of the states of Sandbox.status.
-type SandboxObservedState string
-
-// The values of SandboxObservedState.
-const (
-	SandboxObservedStatePending     SandboxObservedState = "pending"
-	SandboxObservedStateStarting    SandboxObservedState = "starting"
-	SandboxObservedStateRunning     SandboxObservedState = "running"
-	SandboxObservedStateStopping    SandboxObservedState = "stopping"
-	SandboxObservedStateStopped     SandboxObservedState = "stopped"
-	SandboxObservedStateFailed      SandboxObservedState = "failed"
-	SandboxObservedStateUnreachable SandboxObservedState = "unreachable"
-)
 
 // SandboxObservedObserveParams are the parameters of observed's observe.
 type SandboxObservedObserveParams struct {
@@ -549,7 +533,7 @@ func (r *SandboxRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 	// Create temporary variables for nullable fields that need pointer scanning
 
 	var tempStatusEnteredAt *types.TemporalDateTime
-	var tempObserved sql.NullString
+	var tempObserved *types.SandboxObservedState
 	var tempObservedObservedAt *types.TemporalDateTime
 	var tempObservedDrift []byte
 	var tempObservedReconciledAt *types.TemporalDateTime
@@ -605,8 +589,9 @@ func (r *SandboxRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StatusEnteredAt = tempStatusEnteredAt
 			}
-			if selectedObserved && tempObserved.Valid {
-				result.Observed = tempObserved.String
+			if selectedObserved && tempObserved != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.Observed = tempObserved
 			}
 			if selectedObservedObservedAt && tempObservedObservedAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -656,8 +641,9 @@ func (r *SandboxRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StatusEnteredAt = tempStatusEnteredAt
 			}
-			if tempObserved.Valid {
-				result.Observed = tempObserved.String
+			if tempObserved != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.Observed = tempObserved
 			}
 			if tempObservedObservedAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -752,7 +738,7 @@ func (r *SandboxRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 		// Create temporary variables for nullable fields that need pointer scanning
 
 		var tempStatusEnteredAt *types.TemporalDateTime
-		var tempObserved sql.NullString
+		var tempObserved *types.SandboxObservedState
 		var tempObservedObservedAt *types.TemporalDateTime
 		var tempObservedDrift []byte
 		var tempObservedReconciledAt *types.TemporalDateTime
@@ -789,8 +775,8 @@ func (r *SandboxRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 		if tempStatusEnteredAt != nil {
 			entity.StatusEnteredAt = tempStatusEnteredAt
 		}
-		if tempObserved.Valid {
-			entity.Observed = tempObserved.String
+		if tempObserved != nil {
+			entity.Observed = tempObserved
 		}
 		if tempObservedObservedAt != nil {
 			entity.ObservedObservedAt = tempObservedObservedAt
@@ -894,7 +880,7 @@ func (r *SandboxRepository) FindOne(ctx context.Context, filter *SandboxFilter, 
 	// Create temporary variables for nullable fields that need pointer scanning
 
 	var tempStatusEnteredAt *types.TemporalDateTime
-	var tempObserved sql.NullString
+	var tempObserved *types.SandboxObservedState
 	var tempObservedObservedAt *types.TemporalDateTime
 	var tempObservedDrift []byte
 	var tempObservedReconciledAt *types.TemporalDateTime
@@ -950,8 +936,9 @@ func (r *SandboxRepository) FindOne(ctx context.Context, filter *SandboxFilter, 
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StatusEnteredAt = tempStatusEnteredAt
 			}
-			if selectedObserved && tempObserved.Valid {
-				result.Observed = tempObserved.String
+			if selectedObserved && tempObserved != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.Observed = tempObserved
 			}
 			if selectedObservedObservedAt && tempObservedObservedAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1002,8 +989,9 @@ func (r *SandboxRepository) FindOne(ctx context.Context, filter *SandboxFilter, 
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StatusEnteredAt = tempStatusEnteredAt
 			}
-			if tempObserved.Valid {
-				result.Observed = tempObserved.String
+			if tempObserved != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.Observed = tempObserved
 			}
 			if tempObservedObservedAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1212,7 +1200,7 @@ func (r *SandboxRepository) findRows(ctx context.Context, method, query string, 
 		// Create temporary variables for nullable fields that need pointer scanning (per-row)
 
 		var tempStatusEnteredAt *types.TemporalDateTime
-		var tempObserved sql.NullString
+		var tempObserved *types.SandboxObservedState
 		var tempObservedObservedAt *types.TemporalDateTime
 		var tempObservedDrift []byte
 		var tempObservedReconciledAt *types.TemporalDateTime
@@ -1267,8 +1255,9 @@ func (r *SandboxRepository) findRows(ctx context.Context, method, query string, 
 			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 			result.StatusEnteredAt = tempStatusEnteredAt
 		}
-		if selectedObserved && tempObserved.Valid {
-			result.Observed = tempObserved.String
+		if selectedObserved && tempObserved != nil {
+			// Complex type: nullable complex types are pointers, assign directly
+			result.Observed = tempObserved
 		}
 		if selectedObservedObservedAt && tempObservedObservedAt != nil {
 			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1536,7 +1525,7 @@ func (r *SandboxRepository) scanReturned(row pgx.Row, extra ...any) (*types.Sand
 	// Create temporary variables for nullable fields that need pointer scanning
 
 	var tempStatusEnteredAt *types.TemporalDateTime
-	var tempObserved sql.NullString
+	var tempObserved *types.SandboxObservedState
 	var tempObservedObservedAt *types.TemporalDateTime
 	var tempObservedDrift []byte
 	var tempObservedReconciledAt *types.TemporalDateTime
@@ -1577,8 +1566,9 @@ func (r *SandboxRepository) scanReturned(row pgx.Row, extra ...any) (*types.Sand
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 		result.StatusEnteredAt = tempStatusEnteredAt
 	}
-	if tempObserved.Valid {
-		result.Observed = tempObserved.String
+	if tempObserved != nil {
+		// Complex type: nullable complex types are pointers, assign directly
+		result.Observed = tempObserved
 	}
 	if tempObservedObservedAt != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
