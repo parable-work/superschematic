@@ -1236,6 +1236,23 @@ types:
 	}
 }
 
+// TestLoadRefusesAColumnAGraphMemberDoesNotDeclare: a column the sql
+// generator adds to a @graphMember's table that is no field of the member
+// is one its graph's descriptor does not declare, and a storage adapter
+// refuses a row with it, so every save of the member failed while the
+// schema loaded (#1030). The load refuses each by name: the search_text
+// column @searchField generates, and the foreign key another table's
+// HasMany adds.
+func TestLoadRefusesAColumnAGraphMemberDoesNotDeclare(t *testing.T) {
+	dir := filepath.Join("..", "internal", "loader", "tsreader", "testdata", "services", "broken-graph-member-search-field")
+	for _, want := range []string{
+		"Item.name: @searchField adds the generated column search_text to Item, and a version graph's descriptor declares no generated column, so no row of the member could be saved; take @searchField off the @graphMember (support follows)",
+		"Shelf.items: HasMany<Item> adds the column shelf_id to Item, a @graphMember, and a version graph's descriptor declares a member's own fields alone, so no row of the member could be saved; declare the relation on Item (a Relation<Shelf> field whose column is shelf_id)",
+	} {
+		assertLoad(t, dir, want)
+	}
+}
+
 func requireBun(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("bun"); err != nil {

@@ -73,3 +73,45 @@ func TestVersionGraphScenarioFixtureIsCurrent(t *testing.T) {
 		}
 	}
 }
+
+// TestAGraphMembersTableHoldsNoColumnItsDescriptorLacks: a storage adapter
+// refuses a row with a column its kind's descriptor does not declare, so a
+// column the sql generator adds to a member's table and graphdesc leaves
+// out breaks every save of the member (#1030). The fixture's members have
+// none: every column of each member's table, and the search_text a
+// @searchField would generate, is one the kind declares.
+func TestAGraphMembersTableHoldsNoColumnItsDescriptorLacks(t *testing.T) {
+	const fixture = "fixture-version-graph-db"
+	schema, err := loader.LoadService(filepath.Join(tsFixtures, fixture))
+	if err != nil {
+		t.Fatalf("load %s: %v", fixture, err)
+	}
+	graphs, err := graphdesc.Graphs(schema)
+	if err != nil {
+		t.Fatalf("describe the graphs: %v", err)
+	}
+	ddl, err := sqlgen.Generate(schema, sqlgen.Options{SchemaName: fixture})
+	if err != nil {
+		t.Fatalf("generate the DDL: %v", err)
+	}
+	tables := map[string]sqlgen.Table{}
+	for _, table := range ddl.Tables {
+		tables[table.Name] = table
+	}
+	for _, g := range graphs {
+		for _, kind := range g.Descriptor.Kinds {
+			table, ok := tables[kind.Table]
+			if !ok {
+				t.Fatalf("the DDL has no table %s for kind %s", kind.Table, kind.Kind)
+			}
+			for _, column := range table.Columns {
+				if _, ok := kind.Columns[column.Name]; !ok {
+					t.Errorf("%s.%s is a column of the table that kind %s does not declare", kind.Table, column.Name, kind.Kind)
+				}
+			}
+			if len(table.SearchFields) > 0 {
+				t.Errorf("%s has a generated %s column, which kind %s does not declare", kind.Table, sqlgen.SearchTextColumn, kind.Kind)
+			}
+		}
+	}
+}

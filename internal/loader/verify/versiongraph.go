@@ -198,6 +198,8 @@ func checkGraphMember(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 		}
 	}
 
+	checkMemberColumns(schema, td, r)
+
 	if parent := cfg.Parent; parent != nil {
 		of := schema.Types[parent.Of]
 		if of == nil || of.GraphMember == nil || of.GraphMember.Graph != cfg.Graph {
@@ -312,6 +314,47 @@ func checkConflictGrouping(schema *ir.Schema, td, root *ir.TypeDef, columns map[
 				continue
 			}
 			grouped[name] = group
+		}
+	}
+}
+
+// checkMemberColumns refuses a column the sql generator adds to a member's
+// table that is no field of the member (#1030). A graph's descriptor
+// declares the member's fields' columns and its role columns
+// (graphdesc), and a storage adapter refuses a row with any other, so
+// every save of the member would fail: the search_text column
+// @searchField generates, and the foreign key another table's
+// HasMany<Member> adds when the member declares no relation to it.
+func checkMemberColumns(schema *ir.Schema, td *ir.TypeDef, r *Result) {
+	for _, fd := range td.Fields {
+		if fd.SearchField {
+			r.errorf(td.Owner, "%s.%s: @searchField adds the generated column %s to %s, and a version graph's descriptor declares no generated column, so no row of the member could be saved; take @searchField off the @graphMember (support follows)", td.Name, fd.Name, searchTextColumn, td.Name)
+		}
+	}
+	columns := map[string]bool{}
+	for _, fd := range td.Fields {
+		switch {
+		case isTableRelation(schema, fd) && (fd.TypeRef.IsArray || fd.TypeRef.IsMap):
+		case isTableRelation(schema, fd):
+			columns[sqlutil.ForeignKeyColumn(fd)] = true
+		default:
+			columns[sqlutil.ColumnName(fd)] = true
+		}
+	}
+	for _, name := range sortedTypeNames(schema.Types) {
+		parent := schema.Types[name]
+		if !isDBTable(parent) {
+			continue
+		}
+		column := sqlutil.TableName(parent) + "_id"
+		if columns[column] {
+			continue
+		}
+		for _, fd := range parent.Fields {
+			if fd.HasMany && !fd.ManyToMany && fd.TypeRef.IsArray && !fd.JsonField && fd.TypeRef.Name == td.Name {
+				r.errorf(parent.Owner, "%s.%s: HasMany<%s> adds the column %s to %s, a @graphMember, and a version graph's descriptor declares a member's own fields alone, so no row of the member could be saved; declare the relation on %s (a Relation<%s> field whose column is %s)", parent.Name, fd.Name, td.Name, column, td.Name, td.Name, parent.Name, column)
+				break
+			}
 		}
 	}
 }

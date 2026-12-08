@@ -541,7 +541,8 @@ and `nearest` runs through Hyperdrive unchanged.
 
 `@searchField` on one or more fields adds a generated `search_text` column
 that joins them, and a trigram index on it. The DDL enables the `pg_trgm`
-extension.
+extension. A version graph's member takes no `@searchField`
+([Declare a graph](/superschematic/reference/version-graphs/#declare-a-graph)).
 
 <Snippet file="testdata/generated/sql/shop-db/create.sql" from="ALTER TABLE review ADD COLUMN search_text" to="STORED;" />
 

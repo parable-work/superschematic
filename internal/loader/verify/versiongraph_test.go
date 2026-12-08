@@ -591,6 +591,41 @@ func TestVersionGraphDeclarations(t *testing.T) {
 			},
 			want: "Step: @graphMember conflictGroups card names position more than once",
 		},
+		// A column the sql generator adds to a member's table that is no
+		// field of the member (#1030): the descriptor does not declare
+		// it, and every save of the member would fail.
+		{
+			name: "a search field on a member",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].Fields = append(s.Types["Step"].Fields, &ir.FieldDef{Name: "instruction", TypeRef: ir.TypeRef{Name: "string"}, Required: true, SearchField: true})
+			},
+			want: "Step.instruction: @searchField adds the generated column search_text to Step, and a version graph's descriptor declares no generated column",
+		},
+		{
+			name: "a search field on a table outside the graph",
+			mutate: func(s *ir.Schema) {
+				s.Types["Recipe"].Fields[1].SearchField = true
+			},
+		},
+		{
+			name: "a list of members on a table the member does not relate to",
+			mutate: func(s *ir.Schema) {
+				s.Types["Shelf"] = &ir.TypeDef{
+					Name: "Shelf", Role: ir.RoleDBTable, Owner: "src/shelf.schema.ts",
+					Fields: []*ir.FieldDef{
+						{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+						{Name: "steps", TypeRef: ir.TypeRef{Name: "Step", IsArray: true}, HasMany: true},
+					},
+				}
+			},
+			want: "Shelf.steps: HasMany<Step> adds the column shelf_id to Step, a @graphMember",
+		},
+		{
+			name: "a list of members on a table the member relates to",
+			mutate: func(s *ir.Schema) {
+				s.Types["Recipe"].Fields = append(s.Types["Recipe"].Fields, &ir.FieldDef{Name: "steps", TypeRef: ir.TypeRef{Name: "Step", IsArray: true}, HasMany: true})
+			},
+		},
 		{
 			name:   "a conflict unit off a member",
 			mutate: func(s *ir.Schema) { s.Types["Recipe"].Fields[1].ConflictUnit = ir.ConflictUnitAtomic },

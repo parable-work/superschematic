@@ -103,6 +103,12 @@ Verification refuses:
 - a `parent.of` that is not a member of the same graph, a `parent.key`
   that is not a UUID field, and an `order` that is not a `Generic.Int64`
   field or a `string` field;
+- a member with a `@searchField`, whose generated `search_text` column
+  the graph's descriptor does not declare, and a `HasMany<Member>` on a
+  table the member declares no relation to, which adds a foreign key to
+  the member's table: a storage adapter refuses a row with a column its
+  descriptor lacks, so no row of the member could be saved. Declare the
+  relation on the member, and search its rows with a query of your own;
 - a `released` member whose `<Member>Released` the schema already defines,
   that has a content field named `entityKey`, `commit` or `sequence`,
   which its released table adds, or that has an `Encrypted<T>` content
@@ -220,7 +226,7 @@ The loader adds `PartReleased`, table `part_released`:
 | `id` | A row id of its own, the table's key. |
 | the member's relation to its root (`recipe`) | The root whose released tree holds the row. The row is deleted with its root. |
 | `entityKey` | The entity's key. A root and an entity key name one row (`uq_part_released_root_entity`). |
-| the member's content fields | Every field of the member that is content: not its key, its audit fields or a field with `@conflictUnit("excluded")`. Each is declared as the member declares it, so its `@searchField`, its validations and its vector come with it. |
+| the member's content fields | Every field of the member that is content: not its key, its audit fields or a field with `@conflictUnit("excluded")`. Each is declared as the member declares it, so its validations and its vector come with it. |
 | `commit`, `sequence` | The released commit that last wrote the row, and that commit's sequence. |
 
 The member's `@index` and `@unique` indexes that name content fields alone
