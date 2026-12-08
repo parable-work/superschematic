@@ -1071,6 +1071,19 @@ type RefundPage struct {
 // Filters and Update Structs
 // ========================================
 
+// OrderPaymentsState is a state of Order's Payments.
+type OrderPaymentsState = types.OrderPaymentsState
+
+// The values of OrderPaymentsState.
+const (
+	OrderPaymentsStateUnpaid            = types.OrderPaymentsStateUnpaid
+	OrderPaymentsStatePending           = types.OrderPaymentsStatePending
+	OrderPaymentsStateAuthorized        = types.OrderPaymentsStateAuthorized
+	OrderPaymentsStatePaid              = types.OrderPaymentsStatePaid
+	OrderPaymentsStatePartiallyRefunded = types.OrderPaymentsStatePartiallyRefunded
+	OrderPaymentsStateRefunded          = types.OrderPaymentsStateRefunded
+)
+
 // OrderStatusState is a state of Order's status Workflow.
 type OrderStatusState = types.OrderStatusState
 
@@ -1094,7 +1107,7 @@ type OrderFilter struct {
 	PaymentsOutstanding *Int64Filter
 	PaymentsOverpaid    *Int64Filter
 	PaymentsCurrency    *StringFilter
-	PaymentsState       *StringFilter
+	PaymentsState       *StateFilter[OrderPaymentsState]
 	Status              *StateFilter[OrderStatusState]
 	StatusEnteredAt     *DateTimeFilter
 	Version             *Int64Filter
@@ -1331,10 +1344,14 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 		conditions = appendFilterNull(conditions, f.PaymentsCurrency.IsNull, `"order".payments_currency IS NULL`, `"order".payments_currency IS NOT NULL`)
 	}
 	if f.PaymentsState != nil {
-		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_state = $%d`, f.PaymentsState.Eq)
-		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_state IS DISTINCT FROM $%d`, f.PaymentsState.Ne)
-		conditions = appendFilterIn(conditions, args, &paramNum, `"order".payments_state IN (%s)`, f.PaymentsState.In)
-		conditions = appendFilterIn(conditions, args, &paramNum, `("order".payments_state IN (%s)) IS NOT TRUE`, f.PaymentsState.NotIn)
+		if f.PaymentsState.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `"order".payments_state = $%d`, string(*f.PaymentsState.Eq))
+		}
+		if f.PaymentsState.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `"order".payments_state IS DISTINCT FROM $%d`, string(*f.PaymentsState.Ne))
+		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `"order".payments_state IN (%s)`, f.PaymentsState.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `("order".payments_state IN (%s)) IS NOT TRUE`, f.PaymentsState.NotIn)
 		if f.PaymentsState.ILike != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `"order".payments_state ILIKE $%d`, "%"+*f.PaymentsState.ILike+"%")
 		}
@@ -1449,6 +1466,19 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 	return conditions
 }
 
+// RefundPaymentsState is a state of Refund's Payments.
+type RefundPaymentsState = types.RefundPaymentsState
+
+// The values of RefundPaymentsState.
+const (
+	RefundPaymentsStateUnpaid            = types.RefundPaymentsStateUnpaid
+	RefundPaymentsStatePending           = types.RefundPaymentsStatePending
+	RefundPaymentsStateAuthorized        = types.RefundPaymentsStateAuthorized
+	RefundPaymentsStatePaid              = types.RefundPaymentsStatePaid
+	RefundPaymentsStatePartiallyRefunded = types.RefundPaymentsStatePartiallyRefunded
+	RefundPaymentsStateRefunded          = types.RefundPaymentsStateRefunded
+)
+
 // RefundStatusState is a state of Refund's status Workflow.
 type RefundStatusState = types.RefundStatusState
 
@@ -1471,7 +1501,7 @@ type RefundFilter struct {
 	PaymentsOutstanding *Int64Filter
 	PaymentsOverpaid    *Int64Filter
 	PaymentsCurrency    *StringFilter
-	PaymentsState       *StringFilter
+	PaymentsState       *StateFilter[RefundPaymentsState]
 	Status              *StateFilter[RefundStatusState]
 	StatusEnteredAt     *DateTimeFilter
 	Version             *Int64Filter
@@ -1712,10 +1742,14 @@ func (f *RefundFilter) conditions(args *[]interface{}, paramOffset int) []string
 		conditions = appendFilterNull(conditions, f.PaymentsCurrency.IsNull, `refund.payments_currency IS NULL`, `refund.payments_currency IS NOT NULL`)
 	}
 	if f.PaymentsState != nil {
-		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_state = $%d`, f.PaymentsState.Eq)
-		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_state IS DISTINCT FROM $%d`, f.PaymentsState.Ne)
-		conditions = appendFilterIn(conditions, args, &paramNum, `refund.payments_state IN (%s)`, f.PaymentsState.In)
-		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.payments_state IN (%s)) IS NOT TRUE`, f.PaymentsState.NotIn)
+		if f.PaymentsState.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.payments_state = $%d`, string(*f.PaymentsState.Eq))
+		}
+		if f.PaymentsState.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.payments_state IS DISTINCT FROM $%d`, string(*f.PaymentsState.Ne))
+		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `refund.payments_state IN (%s)`, f.PaymentsState.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `(refund.payments_state IN (%s)) IS NOT TRUE`, f.PaymentsState.NotIn)
 		if f.PaymentsState.ILike != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `refund.payments_state ILIKE $%d`, "%"+*f.PaymentsState.ILike+"%")
 		}

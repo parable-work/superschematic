@@ -71,8 +71,8 @@ func (j *Jobs) SettlePayments(ctx context.Context) error {
 		return reconcile(ctx, j.DB, j.Pay, checkout)
 	})
 	errs = append(errs, err)
-	paid := "paid"
-	err = eachCheckout(ctx, j.DB, &orm.CheckoutFilter{Status: &orm.StateFilter[orm.CheckoutStatusState]{Eq: &held}, PaymentsState: &orm.StringFilter{Eq: &paid}}, func(checkout *db.Checkout) error {
+	paid := orm.CheckoutPaymentsStatePaid
+	err = eachCheckout(ctx, j.DB, &orm.CheckoutFilter{Status: &orm.StateFilter[orm.CheckoutStatusState]{Eq: &held}, PaymentsState: &orm.StateFilter[orm.CheckoutPaymentsState]{Eq: &paid}}, func(checkout *db.Checkout) error {
 		ok, err := place(ctx, j.DB, *checkout.Id)
 		if ok {
 			moved++
@@ -103,9 +103,9 @@ func (j *Jobs) SettlePayments(ctx context.Context) error {
 // the checkout's Payments settled on it, to issued.
 func issueRefunds(ctx context.Context, database orm.DatabaseInterface) (int, error) {
 	approved := orm.RefundStatusStateApproved
-	refunded := "refunded"
+	refunded := orm.RefundPaymentsStateRefunded
 	refunds, _, err := database.GetRefundRepository().FindMany(ctx,
-		&orm.RefundFilter{Status: &orm.StateFilter[orm.RefundStatusState]{Eq: &approved}, PaymentsState: &orm.StringFilter{Eq: &refunded}}, &orm.RefundFindOptions{Fields: orm.RefundFields{}.All()})
+		&orm.RefundFilter{Status: &orm.StateFilter[orm.RefundStatusState]{Eq: &approved}, PaymentsState: &orm.StateFilter[orm.RefundPaymentsState]{Eq: &refunded}}, &orm.RefundFindOptions{Fields: orm.RefundFields{}.All()})
 	if err != nil {
 		return 0, fmt.Errorf("list the refunds acmepay made: %w", err)
 	}

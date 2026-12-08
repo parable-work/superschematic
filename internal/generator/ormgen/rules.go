@@ -905,11 +905,11 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 				DateTime: dateTime,
 				Pointer:  fd.MemberGoType() != fd.ValueGoType(),
 			})
-			// A field the behavior narrows to a named enum (a Workflow's
-			// state, a Reconcile's observed state, a Pool member's
-			// availability) is the types package's enum on the row and
-			// on <Type>Filter, which query.go aliases rather than
-			// re-declaring it in repository_<table>.go (D104).
+			// A field the behavior narrows to an enum (a Workflow's state,
+			// a Reconcile's observed state, a Pool member's availability,
+			// Payments' and Holds' state) is the types package's enum on
+			// the row and on <Type>Filter, which query.go aliases rather
+			// than re-declaring it in repository_<table>.go (D104).
 			if enum, ok := stateEnums[fd.Name]; ok {
 				narrowStateField(repo, fd.Name, enum)
 			}

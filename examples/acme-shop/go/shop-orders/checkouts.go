@@ -260,7 +260,9 @@ func (c *Checkouts) view(ctx context.Context, checkout *db.Checkout) (*types.Che
 		Lines:    make([]types.CheckoutLineView, 0, len(lines)),
 		PickupAt: checkout.PickupAt,
 		DueCents: types.FinanceMoney(count(checkout.PaymentsDue)),
-		Payment:  checkout.PaymentsState,
+	}
+	if checkout.PaymentsState != nil {
+		view.Payment = string(*checkout.PaymentsState)
 	}
 	if checkout.PaymentsCurrency != "" {
 		currency := types.FinanceCurrency(checkout.PaymentsCurrency)

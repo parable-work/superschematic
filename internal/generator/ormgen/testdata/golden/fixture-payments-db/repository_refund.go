@@ -1040,7 +1040,7 @@ func (r *RefundRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 	var tempPaymentsOutstanding *types.GenericInt64
 	var tempPaymentsOverpaid *types.GenericInt64
 	var tempPaymentsCurrency sql.NullString
-	var tempPaymentsState sql.NullString
+	var tempPaymentsState *types.RefundPaymentsState
 	var tempStatusEnteredAt *types.TemporalDateTime
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
@@ -1142,8 +1142,9 @@ func (r *RefundRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 			if selectedPaymentsCurrency && tempPaymentsCurrency.Valid {
 				result.PaymentsCurrency = tempPaymentsCurrency.String
 			}
-			if selectedPaymentsState && tempPaymentsState.Valid {
-				result.PaymentsState = tempPaymentsState.String
+			if selectedPaymentsState && tempPaymentsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.PaymentsState = tempPaymentsState
 			}
 			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1220,8 +1221,9 @@ func (r *RefundRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 			if tempPaymentsCurrency.Valid {
 				result.PaymentsCurrency = tempPaymentsCurrency.String
 			}
-			if tempPaymentsState.Valid {
-				result.PaymentsState = tempPaymentsState.String
+			if tempPaymentsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.PaymentsState = tempPaymentsState
 			}
 			if tempStatusEnteredAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1342,7 +1344,7 @@ func (r *RefundRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.I
 		var tempPaymentsOutstanding *types.GenericInt64
 		var tempPaymentsOverpaid *types.GenericInt64
 		var tempPaymentsCurrency sql.NullString
-		var tempPaymentsState sql.NullString
+		var tempPaymentsState *types.RefundPaymentsState
 		var tempStatusEnteredAt *types.TemporalDateTime
 
 		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
@@ -1408,8 +1410,8 @@ func (r *RefundRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.I
 		if tempPaymentsCurrency.Valid {
 			entity.PaymentsCurrency = tempPaymentsCurrency.String
 		}
-		if tempPaymentsState.Valid {
-			entity.PaymentsState = tempPaymentsState.String
+		if tempPaymentsState != nil {
+			entity.PaymentsState = tempPaymentsState
 		}
 		if tempStatusEnteredAt != nil {
 			entity.StatusEnteredAt = tempStatusEnteredAt
@@ -1532,7 +1534,7 @@ func (r *RefundRepository) FindOne(ctx context.Context, filter *RefundFilter, op
 	var tempPaymentsOutstanding *types.GenericInt64
 	var tempPaymentsOverpaid *types.GenericInt64
 	var tempPaymentsCurrency sql.NullString
-	var tempPaymentsState sql.NullString
+	var tempPaymentsState *types.RefundPaymentsState
 	var tempStatusEnteredAt *types.TemporalDateTime
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
@@ -1634,8 +1636,9 @@ func (r *RefundRepository) FindOne(ctx context.Context, filter *RefundFilter, op
 			if selectedPaymentsCurrency && tempPaymentsCurrency.Valid {
 				result.PaymentsCurrency = tempPaymentsCurrency.String
 			}
-			if selectedPaymentsState && tempPaymentsState.Valid {
-				result.PaymentsState = tempPaymentsState.String
+			if selectedPaymentsState && tempPaymentsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.PaymentsState = tempPaymentsState
 			}
 			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1715,8 +1718,9 @@ func (r *RefundRepository) FindOne(ctx context.Context, filter *RefundFilter, op
 			if tempPaymentsCurrency.Valid {
 				result.PaymentsCurrency = tempPaymentsCurrency.String
 			}
-			if tempPaymentsState.Valid {
-				result.PaymentsState = tempPaymentsState.String
+			if tempPaymentsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.PaymentsState = tempPaymentsState
 			}
 			if tempStatusEnteredAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1969,7 +1973,7 @@ func (r *RefundRepository) findRows(ctx context.Context, method, query string, a
 		var tempPaymentsOutstanding *types.GenericInt64
 		var tempPaymentsOverpaid *types.GenericInt64
 		var tempPaymentsCurrency sql.NullString
-		var tempPaymentsState sql.NullString
+		var tempPaymentsState *types.RefundPaymentsState
 		var tempStatusEnteredAt *types.TemporalDateTime
 
 		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
@@ -2070,8 +2074,9 @@ func (r *RefundRepository) findRows(ctx context.Context, method, query string, a
 		if selectedPaymentsCurrency && tempPaymentsCurrency.Valid {
 			result.PaymentsCurrency = tempPaymentsCurrency.String
 		}
-		if selectedPaymentsState && tempPaymentsState.Valid {
-			result.PaymentsState = tempPaymentsState.String
+		if selectedPaymentsState && tempPaymentsState != nil {
+			// Complex type: nullable complex types are pointers, assign directly
+			result.PaymentsState = tempPaymentsState
 		}
 		if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
 			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -2379,7 +2384,7 @@ func (r *RefundRepository) scanReturned(row pgx.Row, extra ...any) (*types.Refun
 	var tempPaymentsOutstanding *types.GenericInt64
 	var tempPaymentsOverpaid *types.GenericInt64
 	var tempPaymentsCurrency sql.NullString
-	var tempPaymentsState sql.NullString
+	var tempPaymentsState *types.RefundPaymentsState
 	var tempStatusEnteredAt *types.TemporalDateTime
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
@@ -2454,8 +2459,9 @@ func (r *RefundRepository) scanReturned(row pgx.Row, extra ...any) (*types.Refun
 	if tempPaymentsCurrency.Valid {
 		result.PaymentsCurrency = tempPaymentsCurrency.String
 	}
-	if tempPaymentsState.Valid {
-		result.PaymentsState = tempPaymentsState.String
+	if tempPaymentsState != nil {
+		// Complex type: nullable complex types are pointers, assign directly
+		result.PaymentsState = tempPaymentsState
 	}
 	if tempStatusEnteredAt != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly

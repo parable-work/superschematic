@@ -20,9 +20,10 @@ func (o *ModuleOutput) HasBehaviors() bool {
 }
 
 // buildStateEnums collects the enum of every owned field of a DB table of
-// schema that its behavior narrows to a named enum of strings (D104): a
+// schema that its behavior narrows to an enum of strings (D104): a
 // field-anchored Workflow's state, a Reconcile's observed state, a Pool
-// member's availability, as behaviortypes.FieldEnums finds them with reg.
+// member's availability, Payments' and Holds' state, as
+// behaviortypes.FieldEnums finds and names them with reg.
 // A Workflow's states are read from its config without reg. It appends
 // each enum to output.StateEnums and returns typeName -> fieldName ->
 // enumName.

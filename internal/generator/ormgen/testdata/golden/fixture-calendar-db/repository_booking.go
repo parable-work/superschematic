@@ -4,7 +4,6 @@ package orm
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -736,7 +735,7 @@ func (r *BookingRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 	result := &types.Booking{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
-	var tempHoldsState sql.NullString
+	var tempHoldsState *types.BookingHoldsState
 	var tempHoldsTotal []byte
 	var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -788,8 +787,9 @@ func (r *BookingRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 			// Copy nullable fields when present
 			var jsonFieldDecodeErr error
 
-			if selectedHoldsState && tempHoldsState.Valid {
-				result.HoldsState = tempHoldsState.String
+			if selectedHoldsState && tempHoldsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.HoldsState = tempHoldsState
 			}
 			if len(tempHoldsTotal) > 0 {
 				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
@@ -834,8 +834,9 @@ func (r *BookingRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		if err == nil {
 			// Copy nullable fields when present
 
-			if tempHoldsState.Valid {
-				result.HoldsState = tempHoldsState.String
+			if tempHoldsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.HoldsState = tempHoldsState
 			}
 			if len(tempHoldsTotal) > 0 {
 				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
@@ -955,7 +956,7 @@ func (r *BookingRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 
 		// Create temporary variables for nullable fields that need pointer scanning
 
-		var tempHoldsState sql.NullString
+		var tempHoldsState *types.BookingHoldsState
 		var tempHoldsTotal []byte
 		var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -991,8 +992,8 @@ func (r *BookingRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 
 		// Copy nullable fields when present
 
-		if tempHoldsState.Valid {
-			entity.HoldsState = tempHoldsState.String
+		if tempHoldsState != nil {
+			entity.HoldsState = tempHoldsState
 		}
 		if len(tempHoldsTotal) > 0 {
 			if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &entity.HoldsTotal); err != nil {
@@ -1099,7 +1100,7 @@ func (r *BookingRepository) FindOne(ctx context.Context, filter *BookingFilter, 
 	result := &types.Booking{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
-	var tempHoldsState sql.NullString
+	var tempHoldsState *types.BookingHoldsState
 	var tempHoldsTotal []byte
 	var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -1151,8 +1152,9 @@ func (r *BookingRepository) FindOne(ctx context.Context, filter *BookingFilter, 
 			// Copy nullable fields when present
 			var jsonFieldDecodeErr error
 
-			if selectedHoldsState && tempHoldsState.Valid {
-				result.HoldsState = tempHoldsState.String
+			if selectedHoldsState && tempHoldsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.HoldsState = tempHoldsState
 			}
 			if len(tempHoldsTotal) > 0 {
 				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
@@ -1204,8 +1206,9 @@ func (r *BookingRepository) FindOne(ctx context.Context, filter *BookingFilter, 
 		if err == nil {
 			// Copy nullable fields when present
 
-			if tempHoldsState.Valid {
-				result.HoldsState = tempHoldsState.String
+			if tempHoldsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.HoldsState = tempHoldsState
 			}
 			if len(tempHoldsTotal) > 0 {
 				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
@@ -1442,7 +1445,7 @@ func (r *BookingRepository) findRows(ctx context.Context, method, query string, 
 
 		// Create temporary variables for nullable fields that need pointer scanning (per-row)
 
-		var tempHoldsState sql.NullString
+		var tempHoldsState *types.BookingHoldsState
 		var tempHoldsTotal []byte
 		var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -1493,8 +1496,9 @@ func (r *BookingRepository) findRows(ctx context.Context, method, query string, 
 		// Copy nullable fields when present
 		var jsonFieldDecodeErr error
 
-		if selectedHoldsState && tempHoldsState.Valid {
-			result.HoldsState = tempHoldsState.String
+		if selectedHoldsState && tempHoldsState != nil {
+			// Complex type: nullable complex types are pointers, assign directly
+			result.HoldsState = tempHoldsState
 		}
 		if len(tempHoldsTotal) > 0 {
 			if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
@@ -1807,7 +1811,7 @@ func (r *BookingRepository) scanReturned(row pgx.Row, extra ...any) (*types.Book
 	result := &types.Booking{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
-	var tempHoldsState sql.NullString
+	var tempHoldsState *types.BookingHoldsState
 	var tempHoldsTotal []byte
 	var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -1846,8 +1850,9 @@ func (r *BookingRepository) scanReturned(row pgx.Row, extra ...any) (*types.Book
 
 	// Copy nullable fields when present
 
-	if tempHoldsState.Valid {
-		result.HoldsState = tempHoldsState.String
+	if tempHoldsState != nil {
+		// Complex type: nullable complex types are pointers, assign directly
+		result.HoldsState = tempHoldsState
 	}
 	if len(tempHoldsTotal) > 0 {
 		if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {

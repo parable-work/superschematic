@@ -10,15 +10,16 @@ import (
 )
 
 // FieldEnums are the owned fields of schema's tables that their use's
-// narrowing types as a named enum of strings, by type and then field (D104):
-// a Workflow's state, a Reconcile's observed state, a Pool member's
-// availability. TypeScript's repositories type such a field as the enum's
-// literals; the Go and Rust types and repositories type it as the enum,
-// named as the use's operations name it (OrderStatusState,
-// SandboxObservedState, AccountPoolAvailability). A field whose narrowing
-// is an enum written in place (Payments' state) has no name and is left
-// out, as is a list. nil when no table composes behaviors; reg declares the
-// behaviors.
+// narrowing types as an enum of strings, by type and then field (D104): a
+// Workflow's state, a Reconcile's observed state, a Pool member's
+// availability, Payments' and Holds' state. TypeScript's repositories type
+// such a field as the enum's literals; the Go and Rust types and
+// repositories type it as the enum, named as the use's operations name it
+// (OrderStatusState, SandboxObservedState, AccountPoolAvailability). An
+// enum the narrowing writes in place, which no operation names, is named
+// for the use's base and the field (OrderPaymentsState,
+// CheckoutHoldsState). A list is left out. nil when no table composes
+// behaviors; reg declares the behaviors.
 func FieldEnums(schema *ir.Schema, reg *registry.Registry) (map[string]map[string]Enum, error) {
 	if schema == nil || reg == nil {
 		return nil, nil
@@ -67,12 +68,12 @@ func FieldEnums(schema *ir.Schema, reg *registry.Registry) (map[string]map[strin
 					continue
 				}
 				node, _ := shape.Schema.(map[string]any)
-				aliasName, _ := node[RefKey].(string)
-				if aliasName == "" {
-					continue
-				}
-				enum, ok := aliasEnum(narrowed.Aliases, aliasName, base, name, member, use.Anchor != "")
-				if !ok {
+				var enum Enum
+				if aliasName, _ := node[RefKey].(string); aliasName != "" {
+					if enum, ok = aliasEnum(narrowed.Aliases, aliasName, base, name, member, use.Anchor != ""); !ok {
+						continue
+					}
+				} else if enum, ok = inPlaceEnum(node, base+MemberName(field.Name), field.Name, name, member, use.Behavior, use.Anchor != ""); !ok {
 					continue
 				}
 				if out[name] == nil {
@@ -120,4 +121,31 @@ func aliasEnum(aliases []Alias, name, base, typeName, member string, anchored bo
 		return enum, true
 	}
 	return Enum{}, false
+}
+
+// inPlaceEnum is the enum of strings node writes in place, named name: its
+// doc names the field of the use (a state of Order's Payments, a state of
+// Order's payment Payments for a use anchored on payment); false for a
+// node that is no such enum.
+func inPlaceEnum(node map[string]any, name, field, typeName, member, behavior string, anchored bool) (Enum, bool) {
+	values, _ := node["enum"].([]any)
+	strs, ok := stringValues(values)
+	if !ok {
+		return Enum{}, false
+	}
+	owner := typeName + "'s " + behavior
+	if anchored {
+		owner = typeName + "'s " + member + " " + behavior
+	}
+	enum := Enum{Name: name, Doc: fmt.Sprintf("%s is %s of %s.", name, An(field), owner)}
+	seen := map[string]bool{}
+	for _, value := range strs {
+		member := MemberName(value)
+		if seen[member] {
+			return Enum{}, false
+		}
+		seen[member] = true
+		enum.Members = append(enum.Members, EnumMember{Name: member, Value: value})
+	}
+	return enum, true
 }

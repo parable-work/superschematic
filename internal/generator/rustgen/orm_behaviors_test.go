@@ -104,6 +104,24 @@ func TestRepositoriesTypeAReconcilesObservedState(t *testing.T) {
 	runBehaviorRepositories(t, "fixture-seats-db", "seats_rules", seatsRulesTest)
 }
 
+//go:embed testdata/orm/payments_rules.rs
+var paymentsRulesTest string
+
+// TestRepositoriesTypePaymentsState runs fixture-payments-db's Order and
+// Refund, whose Payments state is an enum Payments' narrowing writes in
+// place (D104), on both dialects: the row's paymentsState is
+// OrderPaymentsState, named for the use's base and the field as the Go
+// types name it, unpaid on a new order and pending once a payment is open,
+// and the filter of paymentsState takes its states, as TypeScript's
+// repositories type it as the states' literals. Holds' state takes the
+// same path (CheckoutHoldsState), which ormgen's compile check holds.
+//
+// It needs cargo, which it skips without, and runs outside -short. Without
+// the database the Postgres half is skipped, and the test says so.
+func TestRepositoriesTypePaymentsState(t *testing.T) {
+	runBehaviorRepositories(t, "fixture-payments-db", "payments_rules", paymentsRulesTest)
+}
+
 //go:embed testdata/orm/aliased_rules.rs
 var aliasedRulesTest string
 

@@ -1239,7 +1239,7 @@ type Checkout struct {
 
 	Address *CheckoutAddress `json:"address,omitempty"`
 
-	HoldsState string `json:"holdsState,omitempty"`
+	HoldsState *CheckoutHoldsState `json:"holdsState,omitempty"`
 
 	HoldsTotal *GenericJSON `json:"holdsTotal,omitempty"`
 
@@ -1257,7 +1257,7 @@ type Checkout struct {
 
 	PaymentsCurrency string `json:"paymentsCurrency,omitempty"`
 
-	PaymentsState string `json:"paymentsState,omitempty"`
+	PaymentsState *CheckoutPaymentsState `json:"paymentsState,omitempty"`
 
 	Status CheckoutStatusState `json:"status"`
 
@@ -10439,7 +10439,7 @@ type Refund struct {
 
 	PaymentsCurrency string `json:"paymentsCurrency,omitempty"`
 
-	PaymentsState string `json:"paymentsState,omitempty"`
+	PaymentsState *RefundPaymentsState `json:"paymentsState,omitempty"`
 
 	Status RefundStatusState `json:"status"`
 
