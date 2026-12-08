@@ -3035,9 +3035,10 @@ export abstract class Backoffice {}
   way: the readiness path may answer 503 while a database is down,
   which is no reason to restart the instance. An app not exposed is
   internal-only and reachable by no one. cloudflare runs it in a
-  container, `cloudflare.container-app`, whose proxy takes it as ready
-  once `/healthz` answers below 500, and asks no declared readiness
-  path yet.
+  container, `cloudflare.container-app`, whose version binds the
+  readiness path as `CONTAINER_READINESS`; its proxy forwards no request
+  until a GET of that path answers 200, or, with none, until `/healthz`
+  answers below 500, which any program listening on the port does.
 
 ### 8.7 Jobs
 
@@ -4327,7 +4328,9 @@ own off or on; the target sets the same variables as `plain_text`
 bindings, with `cloud.provider=cloudflare`,
 `cloud.platform=cloudflare_workers`, `cloud.account.id` and the bundle's
 digest as `service.version`, and the runtime's `./workers-telemetry` reads
-them (section 18.5, D64, amended). A headers secret is a
+them (section 18.5, D64, amended). A Cloudflare Container's
+`service.version` is its image instead, which the deploy pins to its
+digest as it does `CONTAINER_IMAGE`, as gcp's is (#644). A headers secret is a
 `secrets_store_secret` binding, `OTEL_EXPORTER_OTLP_HEADERS`, naming the
 environment's secret in its Secrets Store as a `Secret<T>` field's binding
 does (section 18.4): `./workers-telemetry` awaits it at the first flush,

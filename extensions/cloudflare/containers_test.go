@@ -614,6 +614,11 @@ func TestCloudflareContainerApp(t *testing.T) {
 		if bindings[cloudflare.ContainerModeBinding]["text"] != "app" {
 			t.Fatalf("CONTAINER_MODE = %+v, want app", bindings[cloudflare.ContainerModeBinding])
 		}
+		// An app that declares no readiness path gets none, and its proxy
+		// takes /healthz answering below 500 as ready (#654).
+		if b, ok := bindings[cloudflare.ContainerReadinessBinding]; ok {
+			t.Errorf("an app with no readiness path binds %s = %+v", cloudflare.ContainerReadinessBinding, b)
+		}
 		wantRepo := cloudflare.ContainerImageRepo(accountID, "app-stack", appDeployable)
 		digest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		pinned, err := stack.PinImages(env, map[string]string{appDeployable: wantRepo + "@" + digest})
@@ -629,6 +634,31 @@ func TestCloudflareContainerApp(t *testing.T) {
 		}
 		if gotPinned != wantRepo+"@"+digest {
 			t.Fatalf("pinned CONTAINER_IMAGE = %q, want %q", gotPinned, wantRepo+"@"+digest)
+		}
+	})
+
+	// An app that declares a readiness path gets it as CONTAINER_READINESS,
+	// which its proxy waits to answer 200 (#654), and so does no server.
+	t.Run("declared readiness path", func(t *testing.T) {
+		services := containerAppTestServices(registry.APILanguageRust)
+		for i := range services {
+			if services[i].Name == "backoffice-api" {
+				services[i].Apps[0].Readiness = "/stock/readyz"
+			}
+		}
+		env, err := stack.Resolve(reg, stack.Input{Stack: containerAppStack(false, false, nil), Environment: "Staging", Services: services})
+		if err != nil {
+			t.Fatalf("resolve failed: %v", err)
+		}
+		if d := env.Deployable(appDeployable); d == nil || d.App == nil || d.App.Readiness != "/stock/readyz" {
+			t.Fatalf("the app is %+v, want its readiness /stock/readyz", d)
+		}
+		bindings := versionBindings(t, node(t, env, appDeployable+".version"))
+		if got, want := jsonOf(t, bindings[cloudflare.ContainerReadinessBinding]), `{"name":"CONTAINER_READINESS","text":"/stock/readyz","type":"plain_text"}`; got != want {
+			t.Errorf("the app's readiness binding is %s, want %s", got, want)
+		}
+		if b, ok := versionBindings(t, node(t, env, "device-bridge.version"))[cloudflare.ContainerReadinessBinding]; ok {
+			t.Errorf("a container server binds %s = %+v", cloudflare.ContainerReadinessBinding, b)
 		}
 	})
 
@@ -874,4 +904,49 @@ func TestCloudflareContainerApp(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestContainerProxyReadiness (#654) runs the proxy the extension embeds
+// under bun, its cloudflare:workers import pointed at a stand-in
+// DurableObject, and checks its readiness wait with
+// testdata/container-proxy/check.mjs: a declared CONTAINER_READINESS path
+// is ready on 200 alone, and without one /healthz is ready below 500.
+func TestContainerProxyReadiness(t *testing.T) {
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		if os.Getenv("SUPERSCHEMATIC_REQUIRE_TS_CHECKS") != "" {
+			t.Fatal("bun is not on PATH")
+		}
+		t.Skip("bun is not on PATH")
+	}
+	const workersImport = "from 'cloudflare:workers';"
+	script := cloudflare.ContainerProxyScript()
+	if !strings.Contains(script, workersImport) {
+		t.Fatalf("container-proxy.js holds no %q to point at the stand-in", workersImport)
+	}
+	dir := t.TempDir()
+	check, err := os.ReadFile(filepath.Join("testdata", "container-proxy", "check.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"package.json":          `{"type": "module"}` + "\n",
+		"cloudflare-workers.js": "export class DurableObject {\n  constructor(ctx, env) {\n    this.ctx = ctx;\n    this.env = env;\n  }\n}\n",
+		"container-proxy.js":    strings.Replace(script, workersImport, "from './cloudflare-workers.js';", 1),
+		"check.mjs":             string(check),
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(bun, "check.mjs")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bun check.mjs: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "container proxy readiness: 4 cases") {
+		t.Errorf("the check did not report its cases:\n%s", out)
+	}
 }

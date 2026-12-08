@@ -31,7 +31,11 @@ import (
 // OTEL_SERVICE_NAME, its deployable's name, as the entrypoint's default is,
 // and OTEL_RESOURCE_ATTRIBUTES: the environment (a preview member's name
 // with its parameters), the provider, the account, and the bundle's digest
-// as service.version, which the deploy pins; with a sample ratio,
+// as service.version, which the deploy pins; a Cloudflare Container's
+// service.version is its image instead, by its repository as a part of its
+// own, which the deploy pins to the image's digest as it does
+// CONTAINER_IMAGE (stackdeploy.PinImages), as gcp writes its containers'
+// (#644); with a sample ratio,
 // OTEL_TRACES_SAMPLER and its argument too. With a headers secret it gets
 // OTEL_EXPORTER_OTLP_HEADERS as a secrets_store_secret binding, which
 // names the secret of the environment in its Secrets Store (SecretName) as
@@ -138,7 +142,7 @@ func telemetrySecrets(env registry.StackEnvironment, d ir.ResolvedDeployable) []
 // deployable d, when it exports, and refuses a binding of d's config that
 // names one of them.
 func addTelemetry(env registry.StackEnvironment, v accountValues, d ir.ResolvedDeployable, version map[string]any) error {
-	bindings, err := telemetryBindings(env, v, d)
+	bindings, err := telemetryBindings(env, v, d, "")
 	if err != nil {
 		return err
 	}
@@ -152,8 +156,10 @@ func addTelemetry(env registry.StackEnvironment, v accountValues, d ir.ResolvedD
 
 // telemetryBindings returns the bindings of the trace export of deployable
 // d, none when it does not export, and refuses a binding of d's config
-// that names one of them.
-func telemetryBindings(env registry.StackEnvironment, v accountValues, d ir.ResolvedDeployable) ([]map[string]any, error) {
+// that names one of them. image is the repository of a Cloudflare
+// Container's image, its service.version, or empty for a Worker's bundle,
+// whose digest is.
+func telemetryBindings(env registry.StackEnvironment, v accountValues, d ir.ResolvedDeployable, image string) ([]map[string]any, error) {
 	t, err := telemetryOf(env, d)
 	if err != nil || t == nil {
 		return nil, err
@@ -167,10 +173,24 @@ func telemetryBindings(env registry.StackEnvironment, v accountValues, d ir.Reso
 			return nil, fmt.Errorf("binding %s: the target sets %s itself, since the environment's telemetry turns export on (D67, D64 amended)", b.Field, b.Field)
 		}
 	}
-	// The bundle's digest as a part of its own, which the deploy pins.
 	attributes := join("deployment.environment.name=", suffixed(env, env.Name, "-"),
 		",cloud.provider=cloudflare,cloud.platform=cloudflare_workers,cloud.account.id=", v.accountID,
-		",service.version=sha256:", ir.BundleDigestToken)
+		",service.version=")
+	if image == "" {
+		// The bundle's digest, which the deploy pins.
+		attributes = join(attributes, "sha256:", ir.BundleDigestToken)
+	} else {
+		// The image as a part of its own, which join would fold into the
+		// text before it, so the deploy pins it to its digest here as it
+		// does CONTAINER_IMAGE (stackdeploy.PinImages).
+		var parts ir.Concat
+		if c, ok := attributes.(ir.Concat); ok {
+			parts = append(parts, c...)
+		} else {
+			parts = append(parts, attributes)
+		}
+		attributes = append(parts, image)
+	}
 	bindings := []map[string]any{
 		{"type": bindingPlainText, "name": "OTEL_EXPORTER_OTLP_ENDPOINT", "text": t.endpoint},
 		{"type": bindingPlainText, "name": "OTEL_SERVICE_NAME", "text": d.Name},

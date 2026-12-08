@@ -62,7 +62,8 @@ Environment:
   SUPERSCHEMATIC_PREBUILT_PLATFORM the platform to fetch for; unset is
                                    this host's, from go env
   GITHUB_TOKEN                     sent to github.com, for a private
-                                   repository
+                                   repository; GH_TOKEN when it is unset
+                                   and gh is not on PATH
 
 Needs python3 alone, or the GitHub CLI (gh) for a private repository's
 releases when GITHUB_TOKEN is unset.
@@ -441,17 +442,25 @@ def release_url(tag: str, file: str) -> str:
 
 
 def download(tag: str, file: str, dest: Path) -> None:
+    """Writes the release asset tag/file to dest, which may be named apart
+    from the asset (pin downloads each family's manifest.json to
+    <family>-manifest.json)."""
     url = release_url(tag, file)
     gh = shutil.which("gh")
     if url.startswith("https://github.com/") and gh and not os.environ.get("GITHUB_TOKEN"):
         repo = os.environ.get("SUPERSCHEMATIC_PREBUILT_REPO", DEFAULT_REPO)
-        result = subprocess.run([gh, "release", "download", tag, "--repo", repo, "--pattern", file, "--dir", str(dest.parent), "--clobber"], capture_output=True, text=True)
+        # --output, not --dir: --dir writes the asset under its own name,
+        # which is not dest's when the caller renames it (#657).
+        result = subprocess.run([gh, "release", "download", tag, "--repo", repo, "--pattern", file, "--output", str(dest), "--clobber"], capture_output=True, text=True)
         if result.returncode != 0:
             raise PrebuiltError(f"gh release download {tag} {file}: {result.stderr.strip()}")
+        if not dest.is_file():
+            raise PrebuiltError(f"gh release download {tag} {file} wrote no {dest}")
         return
     request = urllib.request.Request(url)
-    if url.startswith("https://github.com/") and os.environ.get("GITHUB_TOKEN"):
-        request.add_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if url.startswith("https://github.com/") and token:
+        request.add_header("Authorization", "Bearer " + token)
     try:
         with urllib.request.urlopen(request, timeout=300) as response, open(dest, "wb") as f:
             shutil.copyfileobj(response, f)

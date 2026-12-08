@@ -8,14 +8,21 @@
 // background worker), the Durable Object resolves all app and private-network
 // bindings listed in CONTAINER_ENV_KEYS (supporting plain_text, secret_text,
 // and async Secrets Store bindings) and passes them into ctx.container.start,
-// waits for CONTAINER_PORT to listen, and forwards HTTP/WebSocket traffic over
-// loopback TCP to the container.
+// waits for the container to be ready on CONTAINER_PORT, and forwards
+// HTTP/WebSocket traffic over loopback TCP to the container.
+//
+// Ready means a GET of CONTAINER_READINESS, the readiness path an app's `@app`
+// declares, answers 200 (#654). Without one, a GET of /healthz answering any
+// status below 500 counts: a server's entrypoint answers it while it runs, and
+// an app that declares no path is ready once its port answers at all, since
+// its program owns every route.
 
 import { DurableObject } from 'cloudflare:workers';
 
 const DEFAULT_PORT = 8080;
 const READY_TIMEOUT_MS = 60_000;
 const READY_POLL_MS = 200;
+const DEFAULT_READY_PATH = '/healthz';
 const WORKER_HEARTBEAT_MS = 30_000;
 
 /**
@@ -97,22 +104,32 @@ export class AppContainer extends DurableObject {
         enableInternet: true,
       });
     }
-    // For HTTP servers, wait until the container accepts TCP on its port.
+    // For HTTP servers and apps, wait until the container is ready on its
+    // port: a 200 from the declared readiness path, or with none any answer
+    // below 500 from /healthz.
     if (this.env.CONTAINER_MODE !== 'worker') {
+      const declared = this.env.CONTAINER_READINESS || '';
+      const path = declared || DEFAULT_READY_PATH;
+      const ready = (status) => (declared ? status === 200 : status < 500);
       const deadline = Date.now() + READY_TIMEOUT_MS;
       const tcp = this.ctx.container.getTcpPort(this.port);
+      let last = 'no answer';
       while (Date.now() < deadline) {
         try {
-          const probe = await tcp.fetch('http://127.0.0.1/healthz', { method: 'GET' });
-          if (probe.status < 500 || probe.status === 404) {
+          const probe = await tcp.fetch(`http://127.0.0.1${path}`, { method: 'GET' });
+          await probe.body?.cancel();
+          if (ready(probe.status)) {
             return;
           }
+          last = `status ${probe.status}`;
         } catch {
           // Container still starting (or companion joining private network).
         }
         await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
       }
-      throw new Error(`container did not become ready on port ${this.port} within ${READY_TIMEOUT_MS}ms`);
+      throw new Error(
+        `container did not become ready on port ${this.port} within ${READY_TIMEOUT_MS}ms: GET ${path} answered ${last}, want ${declared ? '200' : 'below 500'}`,
+      );
     }
   }
 

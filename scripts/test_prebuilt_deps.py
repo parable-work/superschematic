@@ -223,6 +223,44 @@ class PrebuiltDepsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("but this checkout's inputs give", result.stderr)
 
+    def test_pin_through_gh_writes_each_manifest_where_it_reads_it(self):
+        # CI sets GH_TOKEN alone, so download goes through gh, which writes
+        # the asset under its own name with --dir; pin reads
+        # <family>-manifest.json (#657). A stand-in gh serves the releases
+        # from disk as `gh release download` does.
+        digests = self.publish()
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        gh = bin_dir / "gh"
+        gh.write_text(
+            f"#!{sys.executable}\n"
+            "import os, shutil, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "assert args[:2] == ['release', 'download'], args\n"
+            "tag = args[2]\n"
+            "rest = [a for a in args[3:] if a != '--clobber']\n"
+            "opts = dict(zip(rest[0::2], rest[1::2]))\n"
+            "pattern = opts['--pattern']\n"
+            "source = Path(os.environ['FAKE_GH_RELEASES']) / tag / pattern\n"
+            "if not source.is_file():\n"
+            "    sys.exit(f'release asset not found: {tag}/{pattern}')\n"
+            "dest = Path(opts['--output']) if '--output' in opts else Path(opts.get('--dir', '.')) / pattern\n"
+            "shutil.copy(source, dest)\n"
+        )
+        gh.chmod(0o755)
+        del self.env["SUPERSCHEMATIC_PREBUILT_URL"]
+        self.env.pop("GITHUB_TOKEN", None)
+        self.env["GH_TOKEN"] = "unused"
+        self.env["FAKE_GH_RELEASES"] = str(self.releases)
+        self.env["PATH"] = str(bin_dir) + os.pathsep + self.env.get("PATH", "")
+        self.run_script("pin", "superscalar", "versiongraph", "rules")
+        pin = (self.repo / "prebuilt.pin").read_text()
+        for family, digest in digests.items():
+            self.assertIn(f"{family}_manifest_sha256={digest}", pin)
+        self.run_script("fetch", "superscalar")
+        self.assertTrue((self.repo / "third_party/superscalar/go/include/superscalar.h").is_file())
+
     def test_a_tarball_that_leaves_its_directory_is_refused(self):
         digests = self.publish()
         tag = self.tag("superscalar")

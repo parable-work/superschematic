@@ -118,7 +118,8 @@ export on for each server and job, to that OTLP/HTTP collector, an
 `plain_text` bindings `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`,
 `OTEL_RESOURCE_ATTRIBUTES` (the environment, `cloud.provider=cloudflare`,
 `cloud.platform=cloudflare_workers`, the account and
-`service.version=sha256:{bundle-digest}`, which the deploy pins), and
+`service.version=sha256:{bundle-digest}`, which the deploy pins, or a
+Cloudflare Container's image, which it pins to the image's digest), and
 with a ratio the sampler's two. A server's or a job's `telemetry: false`
 or `true` turns its own off or on; on with no endpoint is refused, and so
 is a config field of one of those names. `headersSecret: "<Type>.<FIELD>"`
