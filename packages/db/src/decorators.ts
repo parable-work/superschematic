@@ -672,6 +672,20 @@ export interface GraphMemberOptions {
    * ORM reads it and writes nothing to it.
    */
   readonly released?: boolean;
+  /**
+   * `"member"` makes the member's whole row one conflict unit: two
+   * different edits of one entity are one conflict, at path `""`, which
+   * lists the fields that differ and is settled by taking a side.
+   */
+  readonly conflictUnit?: "member";
+  /**
+   * Groups of the member's content fields that merge as one unit each,
+   * by group name: two sides that change a group differently, in
+   * whichever of its fields, are one conflict at `/<group>`, which lists
+   * the fields that differ. A group's name is no field of the member, and
+   * a field is in at most one group.
+   */
+  readonly conflictGroups?: Readonly<Record<string, readonly string[]>>;
 }
 
 /**

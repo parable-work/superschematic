@@ -79,12 +79,21 @@ type Kind struct {
 	Order     string            `json:"order,omitempty"`
 	Singleton bool              `json:"singleton,omitempty"`
 	Units     map[string]string `json:"units,omitempty"`
-	Excluded  []string          `json:"excluded,omitempty"`
+	// Unit is "entity" for a kind whose whole row is one conflict unit
+	// (@graphMember conflictUnit "member"), and Groups the kind's groups
+	// of columns that merge as one unit each (conflictGroups), each
+	// group's columns sorted by name.
+	Unit     string              `json:"unit,omitempty"`
+	Groups   map[string][]string `json:"groups,omitempty"`
+	Excluded []string            `json:"excluded,omitempty"`
 	// History is what the kind's history images keep.
 	History History `json:"history"`
 	// Columns gives every column of the kind's table its value class.
 	Columns map[string]string `json:"columns"`
 }
+
+// UnitEntity is a Kind's Unit when its whole row is one conflict unit.
+const UnitEntity = "entity"
 
 // OrderIsKey reports whether the kind's siblings are ordered by a string
 // key (D137), which Arrange and OrderKeys make, rather than by an integer.
@@ -247,6 +256,20 @@ func describe(schema *ir.Schema, root, td *ir.TypeDef, sqlTypes map[string]strin
 	}
 	if td.GraphMember.Order != "" {
 		kind.Order = columns[td.GraphMember.Order]
+	}
+	if td.GraphMember.ConflictUnit == ir.ConflictUnitMember {
+		kind.Unit = UnitEntity
+	}
+	for group, fields := range td.GraphMember.ConflictGroups {
+		if kind.Groups == nil {
+			kind.Groups = map[string][]string{}
+		}
+		grouped := make([]string, 0, len(fields))
+		for _, field := range fields {
+			grouped = append(grouped, columns[field])
+		}
+		sort.Strings(grouped)
+		kind.Groups[group] = grouped
 	}
 	for _, fd := range td.Fields {
 		column := columns[fd.Name]

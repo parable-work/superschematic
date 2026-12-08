@@ -76,6 +76,7 @@ func generateDefinition(reg *registry.Registry) ([]byte, error) {
 		{"FieldDef", "conflictUnit", []string{
 			ir.ConflictUnitAtomic, ir.ConflictUnitKeyed, ir.ConflictUnitJSONSchema, ir.ConflictUnitExcluded,
 		}},
+		{"GraphMemberConfig", "conflictUnit", []string{ir.ConflictUnitMember}},
 		{"ServiceCallers", "mode", []string{string(ir.ServiceCallersRequire), string(ir.ServiceCallersAllow)}},
 		{"MemoryStoreDeclaration", "kind", []string{
 			string(ir.MemoryStoreChannel), string(ir.MemoryStoreCounter), string(ir.MemoryStoreClaim),

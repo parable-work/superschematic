@@ -218,7 +218,10 @@ func TestVersionGraphIRRoundTrip(t *testing.T) {
 	root := &TypeDef{Name: "Recipe", Role: RoleDBTable, VersionGraph: &VersionGraphConfig{Name: "Cookbook", SchemaEpoch: 2, SnapshotEvery: &snapshotEvery}}
 	member := &TypeDef{
 		Name: "Step", Role: RoleDBTable, Versioned: true,
-		GraphMember: &GraphMemberConfig{Graph: "Recipe", Parent: &GraphParent{Key: "parentKey", Of: "Step"}, Order: "position", Singleton: true},
+		GraphMember: &GraphMemberConfig{
+			Graph: "Recipe", Parent: &GraphParent{Key: "parentKey", Of: "Step"}, Order: "position", Singleton: true,
+			ConflictGroups: map[string][]string{"card": {"title", "summary"}},
+		},
 		Fields: []*FieldDef{
 			{Name: "timings", TypeRef: TypeRef{Name: "Generic.JSON"}, ConflictUnit: ConflictUnitKeyed},
 			{Name: "entityKey", TypeRef: TypeRef{Name: "Identity.UUID"}, Origin: OriginVersionGraph},
@@ -227,7 +230,8 @@ func TestVersionGraphIRRoundTrip(t *testing.T) {
 		Indexes: []IndexDef{{Keys: []string{"entityKey", "ref"}, Unique: true, Origin: OriginVersionGraph}},
 	}
 	generated := &TypeDef{Name: "CookbookRef", Role: RoleDBTable, Origin: OriginVersionGraph}
-	for _, td := range []*TypeDef{root, member, generated} {
+	whole := &TypeDef{Name: "Note", Role: RoleDBTable, Versioned: true, GraphMember: &GraphMemberConfig{Graph: "Recipe", ConflictUnit: ConflictUnitMember}}
+	for _, td := range []*TypeDef{root, member, generated, whole} {
 		data, err := json.Marshal(td)
 		if err != nil {
 			t.Fatal(err)

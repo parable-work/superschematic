@@ -6041,6 +6041,23 @@
     "GraphMemberConfig": {
       "additionalProperties": false,
       "properties": {
+        "conflictGroups": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "conflictUnit": {
+          "default": "",
+          "enum": [
+            "member"
+          ],
+          "type": "string"
+        },
         "graph": {
           "type": "string"
         },

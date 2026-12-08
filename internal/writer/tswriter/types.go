@@ -599,6 +599,21 @@ func (e *emitter) graphMemberArgs(cfg *ir.GraphMemberConfig) string {
 	if cfg.Released {
 		parts = append(parts, "released: true")
 	}
+	if cfg.ConflictUnit != "" {
+		parts = append(parts, "conflictUnit: "+quote(cfg.ConflictUnit))
+	}
+	if len(cfg.ConflictGroups) > 0 {
+		names := slices.Sorted(maps.Keys(cfg.ConflictGroups))
+		groups := make([]string, 0, len(names))
+		for _, name := range names {
+			fields := make([]string, 0, len(cfg.ConflictGroups[name]))
+			for _, field := range cfg.ConflictGroups[name] {
+				fields = append(fields, quote(field))
+			}
+			groups = append(groups, fmt.Sprintf("%s: [%s]", name, strings.Join(fields, ", ")))
+		}
+		parts = append(parts, "conflictGroups: { "+strings.Join(groups, ", ")+" }")
+	}
 	return "{ " + strings.Join(parts, ", ") + " }"
 }
 

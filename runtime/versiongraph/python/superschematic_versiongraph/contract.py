@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Literal, TypedDict, Union
 
 __all__ = [
     "Unit",
+    "EntityUnit",
     "ElementClass",
     "ValueClass",
     "ParentEdge",
@@ -68,6 +69,9 @@ __all__ = [
 
 Unit = Literal["atomic", "keyed", "jsonSchema"]
 """How a content column merges."""
+
+EntityUnit = Literal["entity"]
+"""A kind's ``unit``: the whole entity as one conflict unit."""
 
 ElementClass = Literal[
     "string",
@@ -201,6 +205,15 @@ class KindDescriptor(_KindDescriptorRequired, total=False):
     """At most one live row. Default false."""
     units: Dict[str, Unit]
     """A conflict unit per content column; atomic when absent."""
+    unit: EntityUnit
+    """With "entity", the whole entity is one conflict unit: two different
+    edits of it conflict at path "", as an edit against a delete does.
+    Absent, each column or group is a unit. Such a kind names no group and no
+    keyed or jsonSchema column."""
+    groups: Dict[str, List[str]]
+    """Groups of content columns that merge as one unit each, by name: a
+    group conflicts at /<group>. A group's name is no column of the kind, and
+    each of its columns is atomic and in no other group."""
     excluded: List[str]
     """Columns that are not content."""
 
@@ -318,18 +331,23 @@ class _ConflictRequired(TypedDict):
     kind: str
     entityKey: str
     path: str
-    """A JSON Pointer into the row."""
+    """A JSON Pointer into the row, or /<group> for a group of columns."""
 
 
 class Conflict(_ConflictRequired, total=False):
-    """A unit both sides changed differently, or an edit against a delete
-    (path ""). ``base``, ``ours`` and ``theirs`` are the unit's values, absent
-    where the unit is absent; for path "" they are whole rows, absent on a
-    deleted side."""
+    """A unit both sides changed differently: a column, an entry of a keyed
+    or jsonSchema column, a group of columns (/<group>), or the whole entity
+    (path ""), for an edit against a delete and for two edits of an entity
+    whose kind is one unit. ``base``, ``ours`` and ``theirs`` are the unit's
+    values, absent where the unit is absent; a group's is the object of its
+    columns, and for path "" they are whole rows, absent on a deleted side."""
 
     base: Any
     ours: Any
     theirs: Any
+    columns: List[str]
+    """The columns of a group, or of an entity that is one unit, that ours
+    and theirs hold differently."""
     oursAuthor: Any
     theirsAuthor: Any
 

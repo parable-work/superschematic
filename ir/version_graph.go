@@ -26,6 +26,12 @@ const (
 	ConflictUnitExcluded = "excluded"
 )
 
+// ConflictUnitMember is the conflict unit of a graph member
+// (GraphMemberConfig.ConflictUnit) whose whole row is one unit: two
+// different edits of one entity are one conflict, settled by taking a
+// side.
+const ConflictUnitMember = "member"
+
 // VersionGraphConfig is the @versionGraph declaration of a graph root: the
 // stable identity every member row and every generated graph table
 // references. The root itself is never overlaid and is in no commit.
@@ -100,6 +106,18 @@ type GraphMemberConfig struct {
 	// a table of their own, <Member>Released, which a release rewrites
 	// (D139). The loader adds the table; see [TypeDef.ReleasedOf].
 	Released bool `json:"released,omitempty" yaml:"released,omitempty"`
+
+	// ConflictUnit is [ConflictUnitMember] when the member's whole row is
+	// one conflict unit. Empty means each field, or each group of
+	// ConflictGroups, is a unit of its own.
+	ConflictUnit string `json:"conflictUnit,omitempty" yaml:"conflictUnit,omitempty"`
+
+	// ConflictGroups names groups of the member's content fields that
+	// merge as one unit each: two sides that change a group differently,
+	// in whichever of its fields, are one conflict, at the path /<group>.
+	// A group's name is no field of the member, and a field is in at most
+	// one group.
+	ConflictGroups map[string][]string `json:"conflictGroups,omitempty" yaml:"conflictGroups,omitempty"`
 }
 
 // GraphParent is the containment edge of a graph member: the field Key

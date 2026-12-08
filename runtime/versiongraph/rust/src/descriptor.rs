@@ -76,6 +76,13 @@ struct KindDescriptor {
     singleton: bool,
     #[serde(default)]
     units: BTreeMap<String, Unit>,
+    /// `entity` makes the whole entity one conflict unit; absent, each
+    /// column or group is one.
+    #[serde(default, deserialize_with = "present")]
+    unit: Option<EntityUnit>,
+    /// Named groups of content columns, each one conflict unit.
+    #[serde(default)]
+    groups: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     excluded: Vec<String>,
     /// What the kind's history keeps, for a storage adapter. Every kind
@@ -116,6 +123,13 @@ where
 struct ParentDescriptor {
     key: String,
     kind: String,
+}
+
+/// A kind's `unit` member: the whole entity as one conflict unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum EntityUnit {
+    Entity,
 }
 
 /// How a content column merges.
@@ -260,7 +274,15 @@ pub struct Kind {
     /// rather than integers. False without an order column.
     pub order_is_key: bool,
     pub singleton: bool,
+    /// Whether the whole entity is one conflict unit: two different edits
+    /// of it conflict at path `""`, as an edit against a delete does.
+    pub entity_unit: bool,
     units: BTreeMap<String, Unit>,
+    /// The kind's groups of content columns, by name, each one conflict
+    /// unit at path `/<group>`; a group's columns are sorted by name.
+    groups: BTreeMap<String, Vec<String>>,
+    /// The group each grouped column is in.
+    group_of: BTreeMap<String, String>,
     excluded: BTreeSet<String>,
     columns: BTreeMap<String, ValueClass>,
     /// The content columns the descriptor declares, in column order.
@@ -296,6 +318,15 @@ impl Kind {
     /// says otherwise.
     pub fn unit(&self, column: &str) -> Unit {
         self.units.get(column).copied().unwrap_or(Unit::Atomic)
+    }
+
+    /// The group a content column is in, with the group's columns sorted
+    /// by name; `None` for a column that is a unit of its own.
+    pub fn group(&self, column: &str) -> Option<(&str, &[String])> {
+        let name = self.group_of.get(column)?;
+        self.groups
+            .get_key_value(name)
+            .map(|(name, columns)| (name.as_str(), columns.as_slice()))
     }
 }
 
@@ -444,6 +475,7 @@ fn check_kind(raw: KindDescriptor, index: &HashMap<String, usize>) -> Result<Kin
         .chain(raw.parent.as_ref().map(|p| ("parent key", p.key.as_str())))
         .chain(raw.order.as_deref().map(|c| ("order", c)))
         .chain(raw.units.keys().map(|c| ("unit", c.as_str())))
+        .chain(raw.groups.values().flatten().map(|c| ("group", c.as_str())))
         .chain(raw.excluded.iter().map(|c| ("excluded", c.as_str())));
     for (role, column) in named {
         if !raw.columns.contains_key(column) {
@@ -482,7 +514,10 @@ fn check_kind(raw: KindDescriptor, index: &HashMap<String, usize>) -> Result<Kin
         order: raw.order,
         order_is_key: false,
         singleton: raw.singleton,
+        entity_unit: raw.unit == Some(EntityUnit::Entity),
         units: raw.units,
+        groups: raw.groups,
+        group_of: BTreeMap::new(),
         excluded,
         columns: raw.columns,
         content: Vec::new(),
@@ -551,8 +586,79 @@ fn check_kind(raw: KindDescriptor, index: &HashMap<String, usize>) -> Result<Kin
             )));
         }
     }
+    check_groups(&mut kind)?;
     check_history(&kind, &history)?;
     Ok(kind)
+}
+
+/// A group is a named set of content columns that merge as one unit, at
+/// path `/<group>`: its name is no column of the kind, so the path names
+/// one unit; each of its columns is content, atomic, and in no other
+/// group. A kind whose whole entity is one unit has no smaller unit, so it
+/// names no group and no keyed or JSON Schema column.
+fn check_groups(kind: &mut Kind) -> Result<(), Error> {
+    let name = kind.name.clone();
+    if kind.entity_unit {
+        if let Some(group) = kind.groups.keys().next() {
+            return Err(Error::descriptor(format!(
+                "descriptor: kind {name:?} is one conflict unit (unit \"entity\") and declares the group {group:?}; an entity that is one unit has no smaller one"
+            )));
+        }
+        if let Some((column, unit)) = kind.units.iter().find(|(_, unit)| **unit != Unit::Atomic) {
+            return Err(Error::descriptor(format!(
+                "descriptor: kind {name:?} is one conflict unit (unit \"entity\") and gives the {} conflict unit to {column:?}; an entity that is one unit has no smaller one",
+                unit.name()
+            )));
+        }
+    }
+    let mut group_of: BTreeMap<String, String> = BTreeMap::new();
+    for (group, columns) in &kind.groups {
+        if group.is_empty() {
+            return Err(Error::descriptor(format!(
+                "descriptor: kind {name:?} has a group with an empty name"
+            )));
+        }
+        if kind.columns.contains_key(group) {
+            return Err(Error::descriptor(format!(
+                "descriptor: kind {name:?} names a group {group:?}, which is one of its columns; the path /{group} would name the column's unit too"
+            )));
+        }
+        if columns.is_empty() {
+            return Err(Error::descriptor(format!(
+                "descriptor: kind {name:?} group {group:?} has no columns"
+            )));
+        }
+        for column in columns {
+            if !kind.is_content(column) {
+                return Err(Error::descriptor(format!(
+                    "descriptor: kind {name:?} group {group:?} holds {column:?}, which is a role or excluded column"
+                )));
+            }
+            let unit = kind.unit(column);
+            if unit != Unit::Atomic {
+                return Err(Error::descriptor(format!(
+                    "descriptor: kind {name:?} group {group:?} holds {column:?}, which has the {} conflict unit; a grouped column merges with its group",
+                    unit.name()
+                )));
+            }
+            if let Some(other) = group_of.insert(column.clone(), group.clone()) {
+                return Err(Error::descriptor(if other == *group {
+                    format!(
+                        "descriptor: kind {name:?} group {group:?} holds {column:?} more than once"
+                    )
+                } else {
+                    format!(
+                        "descriptor: kind {name:?} holds {column:?} in both group {other:?} and group {group:?}"
+                    )
+                }));
+            }
+        }
+    }
+    for columns in kind.groups.values_mut() {
+        columns.sort();
+    }
+    kind.group_of = group_of;
+    Ok(())
 }
 
 /// The role columns a history image is found and read by: the kind's

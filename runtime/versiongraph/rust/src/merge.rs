@@ -42,13 +42,17 @@ fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, 
 }
 
 /// One unresolved conflict. `path` is a JSON Pointer into the row: `""` is
-/// the whole entity (an edit against a delete), `/<column>` an atomic column,
-/// `/<column>/<key>` a key of a keyed column, and a JSON Schema column's units
-/// are `/<column>/properties/<name>/...`, `/<column>/required/<name>` (a
-/// boolean membership) and `/<column>/<keyword>`. `base`, `ours` and `theirs`
-/// are the unit's values, each left out when the unit is absent on that side.
-/// A declared content column a row lacks is null, not absent, so a unit is
-/// absent only in an add's base or as a key or property a JSON value lacks.
+/// the whole entity (an edit against a delete, or two different edits of an
+/// entity whose kind is one unit), `/<column>` an atomic column, `/<group>`
+/// a group of columns, `/<column>/<key>` a key of a keyed column, and a JSON
+/// Schema column's units are `/<column>/properties/<name>/...`,
+/// `/<column>/required/<name>` (a boolean membership) and
+/// `/<column>/<keyword>`. `base`, `ours` and `theirs` are the unit's values,
+/// each left out when the unit is absent on that side; a group's value is
+/// the object of its columns. A declared content column a row lacks is null,
+/// not absent, so a unit is absent only in an add's base or as a key or
+/// property a JSON value lacks. `columns` lists the columns of a group, or
+/// of an entity that is one unit, that ours and theirs hold differently.
 #[derive(Debug, Clone, Serialize)]
 pub struct Conflict {
     pub kind: String,
@@ -61,6 +65,8 @@ pub struct Conflict {
     pub ours: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theirs: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<String>>,
     #[serde(rename = "oursAuthor", skip_serializing_if = "Option::is_none")]
     pub ours_author: Option<Value>,
     #[serde(rename = "theirsAuthor", skip_serializing_if = "Option::is_none")]
@@ -144,6 +150,9 @@ impl Resolutions {
         unused.first().copied()
     }
 }
+
+/// A row's content: its content columns' values, by column.
+type Content = BTreeMap<String, Value>;
 
 /// One side's state of one entity.
 #[derive(Clone, Copy)]
@@ -319,7 +328,7 @@ impl EntityMerge<'_> {
             return Ok(Merged::State(o));
         }
         let (Some(ours), Some(theirs)) = (o.live(), t.live()) else {
-            return self.edit_against_delete(b, o, t);
+            return self.whole_entity(b, o, t, None);
         };
         // Each side's content holds a declared content column its row lacks
         // as null, so absent and null are one value in every unit. An add has
@@ -330,9 +339,28 @@ impl EntityMerge<'_> {
             ours.content(kind),
             theirs.content(kind),
         );
+        if kind.entity_unit {
+            // The whole entity is one unit, so two different edits of it
+            // conflict as an edit against a delete does.
+            let differing: BTreeSet<&String> = oc.keys().chain(tc.keys()).collect();
+            let differing = differing
+                .into_iter()
+                .filter(|column| oc.get(*column) != tc.get(*column))
+                .cloned()
+                .collect();
+            return self.whole_entity(b, o, t, Some(differing));
+        }
         let columns: BTreeSet<&String> = bc.keys().chain(oc.keys()).chain(tc.keys()).collect();
         let mut content: BTreeMap<String, Value> = BTreeMap::new();
+        let mut grouped: BTreeSet<&str> = BTreeSet::new();
         for column in columns {
+            if let Some((group, members)) = kind.group(column) {
+                if grouped.insert(group) {
+                    let sides = (base.map(|_| &bc), &oc, &tc);
+                    self.group(group, members, sides, &mut content)?;
+                }
+                continue;
+            }
             let path = pointer("", column);
             let (vb, vo, vt) = (bc.get(column), oc.get(column), tc.get(column));
             let value = match kind.unit(column) {
@@ -378,13 +406,16 @@ impl EntityMerge<'_> {
         Ok(Merged::Row(row))
     }
 
-    /// One side edited the entity and the other deleted it. The conflict is
-    /// the whole entity (path `""`), settled only by taking a side.
-    fn edit_against_delete<'a>(
+    /// One side edited the entity and the other deleted it, or both edited
+    /// an entity whose kind is one unit. The conflict is the whole entity
+    /// (path `""`), settled only by taking a side. `columns` are the
+    /// content columns two edits hold differently.
+    fn whole_entity<'a>(
         &mut self,
         b: State<'a>,
         o: State<'a>,
         t: State<'a>,
+        columns: Option<Vec<String>>,
     ) -> Result<Merged<'a>, Error> {
         let (name, key) = (&self.kind.name, self.key);
         if let Some(resolution) = self.resolutions.take(name, key, "") {
@@ -395,9 +426,71 @@ impl EntityMerge<'_> {
             }));
         }
         let full = |state: State| state.live().map(|row| Value::Object(row.value.clone()));
-        self.conflicts
-            .push(self.conflict(String::new(), full(b), full(o), full(t)));
+        let mut conflict = self.conflict(String::new(), full(b), full(o), full(t));
+        conflict.columns = columns;
+        self.conflicts.push(conflict);
         Ok(Merged::State(o))
+    }
+
+    /// A group of columns: one unit at `/<group>`, whose value on a side is
+    /// the object of its columns' values there, and which is absent only in
+    /// an add's base. Equal changes agree, a one-sided change wins, and two
+    /// different changes conflict unless a resolution names the path. A
+    /// resolution's value is an object of each of the group's columns. The
+    /// settled columns are written into `content`.
+    fn group(
+        &mut self,
+        group: &str,
+        members: &[String],
+        (bc, oc, tc): (Option<&Content>, &Content, &Content),
+        content: &mut Content,
+    ) -> Result<(), Error> {
+        let side = |content: &Content| {
+            let values = members.iter().map(|column| {
+                let value = content.get(column).cloned().unwrap_or(Value::Null);
+                (column.clone(), value)
+            });
+            Value::Object(values.collect())
+        };
+        let (vb, vo, vt) = (bc.map(side), side(oc), side(tc));
+        let path = pointer("", group);
+        let settled = if let Some(value) = three_way(vb.as_ref(), Some(&vo), Some(&vt)) {
+            value.cloned()
+        } else if let Some(resolution) = self.resolutions.take(&self.kind.name, self.key, &path) {
+            match (resolution.take, &resolution.value) {
+                (Some(Take::Base), _) => vb,
+                (Some(Take::Ours), _) => Some(vo),
+                (Some(Take::Theirs), _) => Some(vt),
+                (None, Some(Value::Object(given)))
+                    if given.len() == members.len()
+                        && given.keys().all(|column| members.contains(column)) =>
+                {
+                    Some(Value::Object(given.clone()))
+                }
+                (None, _) => {
+                    return Err(Error::resolution(format!(
+                        "the resolution of {} {:?} at path {path:?} gives a value that is not an object of each of the group's columns ({})",
+                        self.kind.name,
+                        self.key,
+                        members.join(", ")
+                    )))
+                }
+            }
+        } else {
+            let differing = members
+                .iter()
+                .filter(|column| oc.get(*column) != tc.get(*column))
+                .cloned()
+                .collect();
+            let mut conflict = self.conflict(path, vb, Some(vo), Some(vt));
+            conflict.columns = Some(differing);
+            self.conflicts.push(conflict);
+            return Ok(());
+        };
+        if let Some(Value::Object(values)) = settled {
+            content.extend(values);
+        }
+        Ok(())
     }
 
     fn conflict(
@@ -414,6 +507,7 @@ impl EntityMerge<'_> {
             base,
             ours,
             theirs,
+            columns: None,
             ours_author: None,
             theirs_author: None,
         }

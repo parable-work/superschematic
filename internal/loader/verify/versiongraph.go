@@ -2,6 +2,8 @@ package verify
 
 import (
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -235,6 +237,81 @@ func checkGraphMember(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 		order := fieldNamed(td, cfg.Order)
 		if order == nil || (order.TypeRef.Name != "Generic.Int64" && order.TypeRef.Name != "string") || order.TypeRef.IsArray || order.TypeRef.IsMap {
 			r.errorf(td.Owner, "%s: @graphMember order %q must name a Generic.Int64 field or a string field", td.Name, cfg.Order)
+		}
+	}
+	checkConflictGrouping(schema, td, root, columns, r)
+}
+
+// conflictGroupPattern matches a conflict group's name: an identifier, as
+// a field's is, since a conflict names the group where it names a field
+// (/<group>).
+var conflictGroupPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
+
+// checkConflictGrouping validates a member's conflictUnit and
+// conflictGroups. A member that is one unit has no smaller one: no group,
+// and no field merged by its keys. A group is named as no field or column
+// of the member, so its path names one unit, and holds content fields
+// that each merge whole and are in no other group.
+func checkConflictGrouping(schema *ir.Schema, td, root *ir.TypeDef, columns map[string]string, r *Result) {
+	cfg := td.GraphMember
+	whole := false
+	switch cfg.ConflictUnit {
+	case "":
+	case ir.ConflictUnitMember:
+		whole = true
+		if len(cfg.ConflictGroups) > 0 {
+			r.errorf(td.Owner, "%s: @graphMember conflictUnit %q makes the whole member one unit, which has no conflictGroups", td.Name, cfg.ConflictUnit)
+		}
+		for _, fd := range td.Fields {
+			if fd.ConflictUnit == ir.ConflictUnitKeyed || fd.ConflictUnit == ir.ConflictUnitJSONSchema {
+				r.errorf(td.Owner, "%s.%s: @conflictUnit(%q) merges the field by its entries, and @graphMember conflictUnit %q makes the whole member one unit", td.Name, fd.Name, fd.ConflictUnit, cfg.ConflictUnit)
+			}
+		}
+	default:
+		r.errorf(td.Owner, "%s: @graphMember conflictUnit %q is not a unit (%s)", td.Name, cfg.ConflictUnit, ir.ConflictUnitMember)
+	}
+	if whole {
+		return
+	}
+	groups := make([]string, 0, len(cfg.ConflictGroups))
+	for name := range cfg.ConflictGroups {
+		groups = append(groups, name)
+	}
+	sort.Strings(groups)
+	grouped := map[string]string{}
+	for _, group := range groups {
+		_, isColumn := columns[group]
+		switch {
+		case !conflictGroupPattern.MatchString(group):
+			r.errorf(td.Owner, "%s: @graphMember conflictGroups name %q must be an identifier", td.Name, group)
+		case fieldNamed(td, group) != nil || isColumn || slices.Contains(versiongraph.MemberFields, group) || slices.Contains(memberColumns, group):
+			r.errorf(td.Owner, "%s: @graphMember conflictGroups names a group %s, which is a field or a column of %s; a conflict names a group where it names a field", td.Name, group, td.Name)
+		}
+		fields := cfg.ConflictGroups[group]
+		if len(fields) == 0 {
+			r.errorf(td.Owner, "%s: @graphMember conflictGroups %s lists no fields", td.Name, group)
+		}
+		for _, name := range fields {
+			fd := fieldNamed(td, name)
+			switch {
+			case fd == nil:
+				r.errorf(td.Owner, "%s: @graphMember conflictGroups %s names %q, which is not a field of %s", td.Name, group, name, td.Name)
+				continue
+			case !versiongraph.ReleasedContent(fd, root.Name):
+				r.errorf(td.Owner, "%s: @graphMember conflictGroups %s names %s, which is not content: a group holds fields a merge compares", td.Name, group, name)
+				continue
+			case fd.ConflictUnit == ir.ConflictUnitKeyed || fd.ConflictUnit == ir.ConflictUnitJSONSchema:
+				r.errorf(td.Owner, "%s: @graphMember conflictGroups %s names %s, which @conflictUnit(%q) merges by its entries; a grouped field merges with its group", td.Name, group, name, fd.ConflictUnit)
+			}
+			if other, ok := grouped[name]; ok {
+				if other == group {
+					r.errorf(td.Owner, "%s: @graphMember conflictGroups %s names %s more than once", td.Name, group, name)
+				} else {
+					r.errorf(td.Owner, "%s: @graphMember conflictGroups names %s in both %s and %s; a field is in at most one group", td.Name, name, other, group)
+				}
+				continue
+			}
+			grouped[name] = group
 		}
 	}
 }

@@ -75,7 +75,8 @@ const (
 
 // Resolution settles the conflict at Path of one entity, by taking one
 // input's value (Take) or by giving the value (Value, where JSON null is a
-// value). A whole-entity conflict (Path "") takes a side.
+// value). A group's conflict (Path /<group>) is given the object of each of
+// the group's columns. A whole-entity conflict (Path "") takes a side.
 type Resolution struct {
 	Kind      string          `json:"kind"`
 	EntityKey string          `json:"entityKey"`
@@ -93,9 +94,14 @@ type MergeRequest struct {
 	Resolutions []Resolution    `json:"resolutions,omitempty"`
 }
 
-// Conflict is one unit both sides changed differently, or an edit against a
-// delete (Path ""). Base, Ours and Theirs are the unit's values, nil where
-// the unit is absent on that side.
+// Conflict is one unit both sides changed differently: a column
+// (/<column>), an entry of a keyed or JSON Schema column, a group of columns
+// (/<group>), or the whole entity (Path ""), for an edit against a delete
+// and for two edits of an entity whose kind is one unit. Base, Ours and
+// Theirs are the unit's values, nil where the unit is absent on that side: a
+// group's is the object of its columns, the whole entity's its row. Columns
+// lists the columns of a group, or of an entity that is one unit, that ours
+// and theirs hold differently; it is nil for every other conflict.
 type Conflict struct {
 	Kind         string          `json:"kind"`
 	EntityKey    string          `json:"entityKey"`
@@ -103,6 +109,7 @@ type Conflict struct {
 	Base         json.RawMessage `json:"base,omitempty"`
 	Ours         json.RawMessage `json:"ours,omitempty"`
 	Theirs       json.RawMessage `json:"theirs,omitempty"`
+	Columns      []string        `json:"columns,omitempty"`
 	OursAuthor   json.RawMessage `json:"oursAuthor,omitempty"`
 	TheirsAuthor json.RawMessage `json:"theirsAuthor,omitempty"`
 }

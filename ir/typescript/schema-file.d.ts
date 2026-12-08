@@ -561,6 +561,8 @@ export interface FilterField {
 }
 
 export interface GraphMemberConfig {
+  conflictGroups?: { [key: string]: string[] };
+  conflictUnit?: 'member';
   graph: string;
   order?: string;
   parent?: GraphParent;

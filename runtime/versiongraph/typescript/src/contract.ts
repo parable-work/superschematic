@@ -36,6 +36,9 @@ export type ElementClass =
  */
 export type ValueClass = ElementClass | `${ElementClass}[]` | `${ElementClass}[][]`;
 
+/** A kind's `unit`: the whole entity as one conflict unit. */
+export type EntityUnit = "entity";
+
 /** A kind's containment edge. */
 export interface ParentEdge {
   /** The column holding the parent row's entity key (a string, or null for none). */
@@ -97,6 +100,19 @@ export interface KindDescriptor {
   singleton?: boolean;
   /** A conflict unit per content column; atomic when absent. */
   units?: Record<string, Unit>;
+  /**
+   * "entity" makes the whole entity one conflict unit: two different edits
+   * of it conflict at path "", as an edit against a delete does. Absent,
+   * each column or group is a unit. Such a kind names no group and no
+   * keyed or jsonSchema column.
+   */
+  unit?: EntityUnit;
+  /**
+   * Groups of content columns that merge as one unit each, by name: a
+   * group conflicts at /<group>. A group's name is no column of the kind,
+   * and each of its columns is atomic and in no other group.
+   */
+  groups?: Record<string, string[]>;
   /** Columns that are not content. */
   excluded?: string[];
   /** What the kind's history keeps. */
@@ -198,18 +214,23 @@ export interface MergeInput {
 }
 
 /**
- * A unit both sides changed differently, or an edit against a delete (path
- * ""). `base`, `ours` and `theirs` are the unit's values, absent where the
- * unit is absent; for path "" they are whole rows, absent on a deleted side.
+ * A unit both sides changed differently: a column, an entry of a keyed or
+ * jsonSchema column, a group of columns (/<group>), or the whole entity
+ * (path ""), for an edit against a delete and for two edits of an entity
+ * whose kind is one unit. `base`, `ours` and `theirs` are the unit's values,
+ * absent where the unit is absent; a group's is the object of its columns,
+ * and for path "" they are whole rows, absent on a deleted side.
  */
 export interface Conflict {
   kind: string;
   entityKey: string;
-  /** A JSON Pointer into the row. */
+  /** A JSON Pointer into the row, or /<group> for a group of columns. */
   path: string;
   base?: unknown;
   ours?: unknown;
   theirs?: unknown;
+  /** The columns of a group, or of an entity that is one unit, that ours and theirs hold differently. */
+  columns?: string[];
   oursAuthor?: unknown;
   theirsAuthor?: unknown;
 }

@@ -591,7 +591,8 @@ func (w *walker) versionGraphScalars(d decoratorRef, out *ir.VersionGraphConfig,
 }
 
 // graphMemberFromDecorator reads @graphMember({ graph, parent?, order?,
-// singleton?, released? }). graph and parent.of name schema classes as values. The
+// singleton?, released?, conflictUnit?, conflictGroups? }). graph and
+// parent.of name schema classes as values. The
 // object literal is walked here rather than evaluated whole, so each bad
 // property is reported at its value; see the registration in
 // registry/core_decorators.go for why the decorator has no Apply.
@@ -640,6 +641,20 @@ func (w *walker) graphMemberFromDecorator(d decoratorRef) (*ir.GraphMemberConfig
 				return errorAtNode(value, "@graphMember released must be a boolean literal")
 			}
 			out.Released = b
+		case "conflictUnit":
+			v, serr := w.evaluateExpression(value)
+			if serr != nil {
+				return serr
+			}
+			s, ok := v.(string)
+			if !ok {
+				return errorAtNode(value, "@graphMember conflictUnit must be the string literal %q", ir.ConflictUnitMember)
+			}
+			out.ConflictUnit = s
+		case "conflictGroups":
+			groups, serr := w.conflictGroups(value)
+			out.ConflictGroups = groups
+			return serr
 		default:
 			return errorAtNode(value, "@graphMember config has unknown key %q", key)
 		}
@@ -650,6 +665,42 @@ func (w *walker) graphMemberFromDecorator(d decoratorRef) (*ir.GraphMemberConfig
 	}
 	if out.Graph == "" {
 		return nil, errorAtNode(d.node, "@graphMember requires graph, the @versionGraph root class")
+	}
+	return out, nil
+}
+
+// conflictGroups reads the conflictGroups: { <group>: [<field>, ...] }
+// object of @graphMember.
+func (w *walker) conflictGroups(node *astNode) (map[string][]string, *SchemaError) {
+	if node.Kind != kindObjectLiteralExpression {
+		return nil, errorAtNode(node, "@graphMember conflictGroups must be an object literal of field name lists, one per group")
+	}
+	out := map[string][]string{}
+	serr := w.eachProperty(node, func(group string, value *astNode) *SchemaError {
+		v, serr := w.evaluateExpression(value)
+		if serr != nil {
+			return serr
+		}
+		list, ok := v.([]any)
+		if !ok {
+			return errorAtNode(value, "@graphMember conflictGroups %s must be a list of string literals naming fields", group)
+		}
+		fields := make([]string, 0, len(list))
+		for _, item := range list {
+			name, ok := item.(string)
+			if !ok {
+				return errorAtNode(value, "@graphMember conflictGroups %s must be a list of string literals naming fields", group)
+			}
+			fields = append(fields, name)
+		}
+		if _, ok := out[group]; ok {
+			return errorAtNode(value, "@graphMember conflictGroups names the group %s twice", group)
+		}
+		out[group] = fields
+		return nil
+	})
+	if serr != nil {
+		return nil, serr
 	}
 	return out, nil
 }

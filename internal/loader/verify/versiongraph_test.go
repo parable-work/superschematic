@@ -489,6 +489,108 @@ func TestVersionGraphDeclarations(t *testing.T) {
 				addHalfvec(s, "Step", ir.ConflictUnitExcluded)
 			},
 		},
+		// Grouped conflict units (#1041): a member that is one unit, and a
+		// member's groups of fields.
+		{
+			name:   "a member that is one unit",
+			mutate: func(s *ir.Schema) { s.Types["Ingredient"].GraphMember.ConflictUnit = ir.ConflictUnitMember },
+		},
+		{
+			name:   "a member unit that is not one",
+			mutate: func(s *ir.Schema) { s.Types["Ingredient"].GraphMember.ConflictUnit = "row" },
+			want:   `Ingredient: @graphMember conflictUnit "row" is not a unit (member)`,
+		},
+		{
+			name:   "a member that is one unit with a field merged by its keys",
+			mutate: func(s *ir.Schema) { s.Types["Step"].GraphMember.ConflictUnit = ir.ConflictUnitMember },
+			want:   `Step.timings: @conflictUnit("keyed") merges the field by its entries, and @graphMember conflictUnit "member" makes the whole member one unit`,
+		},
+		{
+			name: "a member that is one unit with groups",
+			mutate: func(s *ir.Schema) {
+				s.Types["Ingredient"].GraphMember.ConflictUnit = ir.ConflictUnitMember
+				s.Types["Ingredient"].GraphMember.ConflictGroups = map[string][]string{"place": {"stepKey"}}
+			},
+			want: `Ingredient: @graphMember conflictUnit "member" makes the whole member one unit, which has no conflictGroups`,
+		},
+		{
+			name: "a group of content fields",
+			mutate: func(s *ir.Schema) {
+				addField(s, "Step", "title")
+				s.Types["Step"].GraphMember.ConflictGroups = map[string][]string{"card": {"position", "title"}}
+			},
+		},
+		{
+			name: "a group named as a field",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].GraphMember.ConflictGroups = map[string][]string{"timings": {"position"}}
+			},
+			want: "Step: @graphMember conflictGroups names a group timings, which is a field or a column of Step",
+		},
+		{
+			name: "a group named as a column",
+			mutate: func(s *ir.Schema) {
+				s.Types["Ingredient"].GraphMember.ConflictGroups = map[string][]string{"step_key": {"stepKey"}}
+			},
+			want: `Ingredient: @graphMember conflictGroups name "step_key" must be an identifier`,
+		},
+		{
+			name: "a group named as a field the graph adds",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].GraphMember.ConflictGroups = map[string][]string{"entityKey": {"position"}}
+			},
+			want: "Step: @graphMember conflictGroups names a group entityKey, which is a field or a column of Step",
+		},
+		{
+			name: "a group with no fields",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].GraphMember.ConflictGroups = map[string][]string{"card": {}}
+			},
+			want: "Step: @graphMember conflictGroups card lists no fields",
+		},
+		{
+			name: "a group of a field the member lacks",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].GraphMember.ConflictGroups = map[string][]string{"card": {"position", "title"}}
+			},
+			want: `Step: @graphMember conflictGroups card names "title", which is not a field of Step`,
+		},
+		{
+			name: "a group of a field that is not content",
+			mutate: func(s *ir.Schema) {
+				s.Types["Ingredient"].GraphMember.ConflictGroups = map[string][]string{"amount": {"stepKey", "quantity"}}
+			},
+			want: "Ingredient: @graphMember conflictGroups amount names quantity, which is not content",
+		},
+		{
+			name: "a group of the relation to the root",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].GraphMember.ConflictGroups = map[string][]string{"card": {"position", "recipe"}}
+			},
+			want: "Step: @graphMember conflictGroups card names recipe, which is not content",
+		},
+		{
+			name: "a group of a field merged by its keys",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].GraphMember.ConflictGroups = map[string][]string{"card": {"position", "timings"}}
+			},
+			want: `Step: @graphMember conflictGroups card names timings, which @conflictUnit("keyed") merges by its entries`,
+		},
+		{
+			name: "a field in two groups",
+			mutate: func(s *ir.Schema) {
+				addField(s, "Step", "title")
+				s.Types["Step"].GraphMember.ConflictGroups = map[string][]string{"card": {"position", "title"}, "place": {"position"}}
+			},
+			want: "Step: @graphMember conflictGroups names position in both card and place",
+		},
+		{
+			name: "a field twice in a group",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].GraphMember.ConflictGroups = map[string][]string{"card": {"position", "position"}}
+			},
+			want: "Step: @graphMember conflictGroups card names position more than once",
+		},
 		{
 			name:   "a conflict unit off a member",
 			mutate: func(s *ir.Schema) { s.Types["Recipe"].Fields[1].ConflictUnit = ir.ConflictUnitAtomic },
@@ -514,6 +616,12 @@ func TestVersionGraphDeclarations(t *testing.T) {
 }
 
 func int64Ptr(n int64) *int64 { return &n }
+
+// addField gives a type a required string field.
+func addField(s *ir.Schema, typeName, name string) {
+	td := s.Types[typeName]
+	td.Fields = append(td.Fields, &ir.FieldDef{Name: name, TypeRef: ir.TypeRef{Name: "string"}, Required: true})
+}
 
 // addHalfvec gives a type of the graph a @halfvec embedding of 3
 // dimensions, with the conflict unit given.

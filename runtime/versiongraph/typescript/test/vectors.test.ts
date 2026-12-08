@@ -57,6 +57,7 @@ import {
   type Resolution,
   type RootTable,
   type Side,
+  type EntityUnit,
   type Take,
   type TakeResolution,
   type Tree,
@@ -169,6 +170,7 @@ const tree = (value: Tree): Tree =>
   Object.fromEntries(Object.entries(value).map(([kind, rows]) => [kind, rows.map(row)]));
 
 const unit = literal<Unit>("Unit", { atomic: true, keyed: true, jsonSchema: true });
+const entityUnit = literal<EntityUnit>("EntityUnit", { entity: true });
 const findingCode = literal<FindingCode>("FindingCode", {
   absent_parent: true,
   duplicate_entity_key: true,
@@ -260,6 +262,8 @@ const kindDescriptor = decoder<KindDescriptor>("KindDescriptor", {
   order: opt(same),
   singleton: opt(same),
   units: opt(record(unit)),
+  unit: opt(entityUnit),
+  groups: opt(record<string[]>(same)),
   excluded: opt(same),
   history: req(kindHistory),
   columns: req(record(valueClass)),
@@ -319,6 +323,7 @@ const conflict = decoder<Conflict>("Conflict", {
   base: opt(same),
   ours: opt(same),
   theirs: opt(same),
+  columns: opt(same),
   oursAuthor: opt(same),
   theirsAuthor: opt(same),
 });

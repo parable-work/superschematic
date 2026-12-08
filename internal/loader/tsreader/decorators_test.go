@@ -338,6 +338,47 @@ export abstract class Cover {
 			},
 		},
 		{
+			name: "version graph conflict grouping errors",
+			kind: "DB",
+			source: `import { Identity } from "superscalar";
+import { Relation, graphMember, key, versionGraph, versioned } from "@superschematic/db";
+@versionGraph
+export abstract class Recipe {
+  @key
+  id: Identity.UUID;
+}
+@versioned
+// @ts-expect-error conflictUnit is not a string
+@graphMember({ graph: Recipe, conflictUnit: true })
+export abstract class Step {
+  @key
+  id: Identity.UUID;
+  recipe: Relation<Recipe>;
+}
+@versioned
+// @ts-expect-error conflictGroups is not an object
+@graphMember({ graph: Recipe, conflictGroups: ["title"] })
+export abstract class Note {
+  @key
+  id: Identity.UUID;
+  recipe: Relation<Recipe>;
+}
+@versioned
+// @ts-expect-error a group is not a list of field names
+@graphMember({ graph: Recipe, conflictGroups: { card: "title" } })
+export abstract class Cover {
+  @key
+  id: Identity.UUID;
+  recipe: Relation<Recipe>;
+}
+`,
+			want: []string{
+				`a.schema.ts:10:45: @graphMember conflictUnit must be the string literal "member"`,
+				"a.schema.ts:18:47: @graphMember conflictGroups must be an object literal of field name lists, one per group",
+				"a.schema.ts:26:55: @graphMember conflictGroups card must be a list of string literals naming fields",
+			},
+		},
+		{
 			name: "version graph snapshot interval errors",
 			kind: "DB",
 			source: `import { Identity } from "superscalar";
