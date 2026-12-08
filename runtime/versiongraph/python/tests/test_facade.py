@@ -5,7 +5,11 @@ facade's graph is built here over the fixture's descriptor, with the
 ingredient's step_key as a writable to-one relation to the step, keyed by
 the step's entity key, and plain mappings as its typed values. It also holds
 the facade's arrange, order_keys and entity_history to the engine's, over the
-fixture's part, the kind ordered by a string key."""
+fixture's part, the kind ordered by a string key, with each history entry's
+row; a branch at an older commit; and a merge's conflicts and resolutions,
+which name each unit by field: a field whose column has another name, the
+fixture's group of a tasting's score and verdict, and a note, which is one
+unit."""
 
 import json
 from dataclasses import dataclass, field
@@ -16,11 +20,15 @@ from support import DESCRIPTOR, Scratch, hyphenated, requires_database
 
 from superschematic_versiongraph import VersionGraphError
 from superschematic_versiongraph.contract import Finding
+from superschematic_versiongraph.exactjson import JsonNumber, loads
 from superschematic_versiongraph.facade import (
     Column,
+    Conflict,
     FacadeGraph,
     FacadeKind,
     NoActorError,
+    Resolution,
+    TypedConflict,
     TypedKindEdits,
     VersionGraphFacade,
     error_code,
@@ -34,6 +42,8 @@ class Tree:
     step: List[Dict[str, Any]] = field(default_factory=list)
     ingredient: List[Dict[str, Any]] = field(default_factory=list)
     part: List[Dict[str, Any]] = field(default_factory=list)
+    note: List[Dict[str, Any]] = field(default_factory=list)
+    tasting: List[Dict[str, Any]] = field(default_factory=list)
     content_hash: str = ""
     findings: List[Finding] = field(default_factory=list)
 
@@ -43,6 +53,8 @@ class Edits:
     step: TypedKindEdits[Dict[str, Any]] = field(default_factory=TypedKindEdits)
     ingredient: TypedKindEdits[Dict[str, Any]] = field(default_factory=TypedKindEdits)
     part: TypedKindEdits[Dict[str, Any]] = field(default_factory=TypedKindEdits)
+    note: TypedKindEdits[Dict[str, Any]] = field(default_factory=TypedKindEdits)
+    tasting: TypedKindEdits[Dict[str, Any]] = field(default_factory=TypedKindEdits)
 
 
 GRAPH = FacadeGraph(
@@ -85,12 +97,45 @@ GRAPH = FacadeGraph(
             ),
             json.loads,
         ),
+        FacadeKind(
+            "note",
+            "note",
+            (
+                Column("recipe_id", "recipe", relation_key="id"),
+                Column("reply_to", "replyTo", write=True),
+                Column("body", "body", write=True),
+                Column("entity_key", "entityKey", write=True),
+            ),
+            json.loads,
+        ),
+        FacadeKind(
+            "tasting",
+            "tasting",
+            (
+                Column("taster", "taster", write=True),
+                Column("salty", "salty", write=True),
+                Column("score", "score", write=True),
+                Column("servings", "servings", write=True),
+                Column("tasted_on", "tastedOn", write=True),
+                Column("tasted_at", "tastedAt", write=True),
+                Column("served_at", "servedAt", write=True),
+                Column("rested", "rested", write=True),
+                Column("verdict", "verdict", write=True),
+                Column("remarks", "remarks", write=True),
+                Column("tags", "tags", write=True),
+                Column("helpers", "helpers", write=True),
+                Column("bites", "bites", write=True),
+                Column("entity_key", "entityKey", write=True),
+            ),
+            json.loads,
+        ),
     ),
     tree=Tree,
 )
 
 ACTOR = "5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90"
 ROOT = "00000000-0000-4000-8000-000000000001"
+OTHER_ROOT = "00000000-0000-4000-8000-000000000002"
 
 
 class Unreachable:
@@ -124,6 +169,87 @@ def test_the_facades_order_keys_are_the_cores() -> None:
     with pytest.raises(VersionGraphError) as refused:
         graph.order_keys("W", "V", 1)
     assert error_code(refused.value) == "no_order_key"
+
+
+def test_a_conflict_is_named_by_field_and_a_resolution_read_by_field_or_column() -> None:
+    # The conversions need no client. The ingredient's step_key is the field
+    # step, a to-one relation keyed by entityKey.
+    graph: VersionGraphFacade[Tree, Edits] = VersionGraphFacade(GRAPH, Unreachable())
+    conflict = graph._conflict
+    resolution = graph._resolution
+
+    # A column's unit is named by its field, and its values are the
+    # column's; a unit under a column keeps the rest of its path.
+    assert conflict(Conflict("ingredient", "K", "/step_key", '"A"', '"B"', None, '"Ann"', '"Bo"')) == TypedConflict(
+        "ingredient", "K", "/step", '"A"', '"B"', None, None, '"Ann"', '"Bo"'
+    )
+    assert conflict(Conflict("step", "K", "/timings/a~1b~0c", ours="1.50")).path == "/timings/a~1b~0c"
+    assert conflict(Conflict("part", "K", "/parent_key")).path == "/parentKey"
+    # A group's value is keyed by field, a to-one relation as the object
+    # that holds its key, and a number keeps its digits; fields are its
+    # columns' fields.
+    group = conflict(
+        Conflict(
+            "ingredient",
+            "K",
+            "/use",
+            base='{"quantity":1.50,"step_key":"A"}',
+            ours='{"quantity":12345678901234567890.25,"step_key":null}',
+            columns=["quantity", "step_key"],
+        )
+    )
+    assert (group.path, group.fields, group.theirs) == ("/use", ["quantity", "step"], None)
+    assert group.base == '{"quantity":1.50,"step":{"entityKey":"A"}}'
+    assert group.ours == '{"quantity":12345678901234567890.25,"step":null}'
+    # A whole entity's row is keyed by field as a tree's row is: its to-one
+    # relations are left out, and a column the kind does not name is kept.
+    whole = conflict(
+        Conflict(
+            "ingredient",
+            "K",
+            "",
+            ours='{"_version":2,"entity_key":"K","quantity":"500 g","step_key":"A"}',
+            columns=["quantity", "step_key"],
+        )
+    )
+    assert (whole.path, whole.fields) == ("", ["quantity", "step"])
+    assert whole.ours == '{"_version":2,"entityKey":"K","quantity":"500 g"}'
+    # A conflict of a kind the graph does not name is returned as it is.
+    assert conflict(Conflict("stew", "K", "/step_key", columns=["a"])) == TypedConflict("stew", "K", "/step_key", fields=["a"])
+
+    # A resolution's path is read by field, and by column; a unit under a
+    # column keeps the rest of its path, and the whole entity is "".
+    by_field = Resolution("ingredient", "K", "/step", take="ours")
+    by_column = Resolution("ingredient", "K", "/step_key", take="ours")
+    assert resolution(by_field) == by_column and resolution(by_column) == by_column
+    assert resolution(Resolution("part", "K", "/parentKey/a~1b", value="1.50")) == Resolution(
+        "part", "K", "/parent_key/a~1b", value="1.50"
+    )
+    assert resolution(Resolution("ingredient", "K", "", take="theirs")) == Resolution("ingredient", "K", "", take="theirs")
+    # A group's value is keyed by column: each member by its field, or by
+    # its column already.
+    assert resolution(
+        Resolution("ingredient", "K", "/use", value='{"quantity":1.50,"step":{"entityKey":"A"}}')
+    ) == Resolution("ingredient", "K", "/use", value='{"quantity":1.50,"step_key":"A"}')
+    assert resolution(Resolution("ingredient", "K", "/use", value='{"quantity":1.50,"step_key":"A"}')).value == (
+        '{"quantity":1.50,"step_key":"A"}'
+    )
+    assert resolution(Resolution("ingredient", "K", "/use", value='{"step":null}')).value == '{"step_key":null}'
+    assert resolution(Resolution("ingredient", "K", "/use", take="base")) == Resolution("ingredient", "K", "/use", take="base")
+    assert resolution(Resolution("stew", "K", "/step", take="ours")) == Resolution("stew", "K", "/step", take="ours")
+
+    # A path's first token is escaped as a JSON Pointer's is.
+    odd = FacadeGraph(
+        descriptor=DESCRIPTOR,
+        schema_epoch=1,
+        snapshot_every=3,
+        history_actor_setting="superschematic.history_actor_id",
+        kinds=(FacadeKind("step", "step", (Column("a/b", "c~d"),), json.loads),),
+        tree=Tree,
+    )
+    escaped: VersionGraphFacade[Tree, Edits] = VersionGraphFacade(odd, Unreachable())
+    assert escaped._conflict(Conflict("step", "K", "/a~1b/x~0y")).path == "/c~0d/x~0y"
+    assert escaped._resolution(Resolution("step", "K", "/c~0d/x~0y", take="ours")).path == "/a~1b/x~0y"
 
 
 @requires_database
@@ -218,9 +344,10 @@ def test_the_facade_arranges_a_parents_children(scratch_schema: Callable[[str], 
 @requires_database
 def test_the_facade_lists_an_entitys_history(scratch_schema: Callable[[str], Scratch]) -> None:
     # The commits of the root's primary line that changed a part, newest
-    # first, each the engine's commit with what it did to the part. The kind
-    # is named as the descriptor names it; a change set's own commit, and a
-    # commit that changed another part, are not in it.
+    # first, each the engine's commit with what it did to the part and the
+    # part as of the commit. The kind is named as the descriptor names it; a
+    # change set's own commit, and a commit that changed another part, are
+    # not in it.
     scratch = scratch_schema("vg_facade_py")
     connection = scratch.connect()
     connection.execute("INSERT INTO recipe (id, title, created_by) VALUES (%s::uuid, 'Bread', %s::uuid)", [ROOT, ACTOR])
@@ -253,3 +380,214 @@ def test_the_facade_lists_an_entitys_history(scratch_schema: Callable[[str], Scr
     ]
     assert graph.entity_history(ROOT, "step", mix) == []
     assert graph.entity_history(ACTOR, "part", mix) == []
+
+    # Each entry holds the part as of its commit, typed as a tree's row is:
+    # the row the commit's tree holds.
+    assert [c.row["heading"] for c in history] == ["Mix well", "Mix"]
+    for entry, commit in ((history[1], added), (history[0], edited)):
+        assert [entry.row] == [p for p in graph.materialize(commit.id).part if p["entityKey"] == mix]
+    # A commit that deleted the part lists without a row.
+    drop = graph.branch(main.id, "drop")
+    dropped = graph.save(drop.id, drop.version, Edits(part=TypedKindEdits(delete=[mix])))
+    graph.commit(drop.id, dropped.ref.version)
+    assert graph.merge(drop.id, main.id, line[0].version).commit is not None
+    assert [(c.operation, c.row is None) for c in graph.entity_history(ROOT, "part", mix)] == [
+        ("DELETE", True),
+        ("UPDATE", False),
+        ("ADD", False),
+    ]
+
+
+def code(operation: Callable[[], Any]) -> str:
+    """The code of the error an operation fails with, "" when it does not."""
+    try:
+        operation()
+    except Exception as error:  # noqa: BLE001 - the caller names the code it wants
+        return error_code(error)
+    return ""
+
+
+@requires_database
+def test_the_facade_branches_a_change_set_at_an_older_commit(scratch_schema: Callable[[str], Scratch]) -> None:
+    # branch takes a base commit: a change set that starts at an older
+    # commit of its root composes to that commit's tree, and its merge is
+    # three-way against it, so a change the line made since stays.
+    scratch = scratch_schema("vg_facade_py")
+    connection = scratch.connect()
+    connection.execute(
+        "INSERT INTO recipe (id, title, created_by) VALUES (%s::uuid, 'Bread', %s::uuid), (%s::uuid, 'Rolls', %s::uuid)",
+        [ROOT, ACTOR, OTHER_ROOT, ACTOR],
+    )
+    graph: VersionGraphFacade[Tree, Edits] = VersionGraphFacade(GRAPH, psycopg_client(connection), actor=ACTOR)
+
+    def change(line: List[Any], name: str, base: Any, steps: List[Dict[str, Any]]) -> Any:
+        # Merges a change set's steps into a primary line: the change set
+        # as branched, the steps as saved, and the commit the merge wrote.
+        draft = graph.branch(line[0].id, name, base)
+        saved = graph.save(draft.id, draft.version, Edits(step=TypedKindEdits(upsert=steps)))
+        graph.commit(draft.id, saved.ref.version)
+        merged = graph.merge(draft.id, line[0].id, line[0].version)
+        assert merged.commit is not None
+        line[0] = merged.ref
+        return draft, saved.saved.step, merged.commit
+
+    main = [graph.create_primary(ROOT, "main")]
+    _, seeded, first = change(
+        main,
+        "seed",
+        None,
+        [{"position": 1, "instruction": "Mix", "timings": {}}, {"position": 2, "instruction": "Bake", "timings": {}}],
+    )
+    mix, bake = [s["entityKey"] for s in seeded]
+    well, _, _ = change(main, "mix well", None, [{"entityKey": mix, "position": 1, "instruction": "Mix well", "timings": {}}])
+    assert well.base == first.id
+
+    old = graph.branch(main[0].id, "older copy", first.id)
+    assert (old.parent, old.base, old.head) == (main[0].id, first.id, None)
+    assert [s["instruction"] for s in graph.compose(old.id).step] == ["Mix", "Bake"]
+    # The base reads hyphenated as it reads canonical.
+    hot, _, third = change(
+        main, "bake hot", hyphenated(first.id), [{"entityKey": bake, "position": 2, "instruction": "Bake hot", "timings": {}}]
+    )
+    assert hot.base == first.id
+    assert [s["instruction"] for s in graph.materialize(third.id).step] == ["Mix well", "Bake hot"]
+
+    # A base that does not exist, and one of another root, are refused.
+    assert code(lambda: graph.branch(main[0].id, "nowhere", "00000000-0000-4000-8000-0000000000ff")) == "not_found"
+    other = [graph.create_primary(OTHER_ROOT, "main")]
+    _, _, foreign = change(other, "seed", None, [{"position": 1, "instruction": "Shape", "timings": {}}])
+    assert code(lambda: graph.branch(main[0].id, "another root's", foreign.id)) == "root_mismatch"
+
+
+@requires_database
+def test_the_facade_names_a_conflicts_unit_by_field_and_takes_its_resolution_by_field(
+    scratch_schema: Callable[[str], Scratch],
+) -> None:
+    # A conflict names its unit by the typed value's field, as an edit and a
+    # tree's row do, and a resolution keyed by that name is applied: a field
+    # whose column has another name (parentKey, the column parent_key), a
+    # group of fields (rating), and a kind that is one unit (note).
+    scratch = scratch_schema("vg_facade_py")
+    connection = scratch.connect()
+    connection.execute("INSERT INTO recipe (id, title, created_by) VALUES (%s::uuid, 'Bread', %s::uuid)", [ROOT, ACTOR])
+    graph: VersionGraphFacade[Tree, Edits] = VersionGraphFacade(GRAPH, psycopg_client(connection), actor=ACTOR)
+    main = graph.create_primary(ROOT, "main")
+    tasting = {
+        "taster": ACTOR,
+        "salty": True,
+        "score": 4.5,
+        "servings": 4,
+        "tastedOn": "2026-09-01",
+        "tastedAt": "2026-09-01T10:00:00Z",
+        "servedAt": "18:30:00",
+        "rested": "1h30m0s",
+        "verdict": "again",
+        "remarks": {},
+        "tags": [],
+        "helpers": [],
+        "bites": [],
+    }
+    seed = graph.branch(main.id, "seed")
+    seeded = graph.save(
+        seed.id,
+        seed.version,
+        Edits(
+            part=TypedKindEdits(
+                upsert=[{"rank": "F", "heading": "Dough"}, {"rank": "V", "heading": "Crust"}, {"rank": "k", "heading": "Knead"}]
+            ),
+            note=TypedKindEdits(upsert=[{"replyTo": None, "body": "More salt"}]),
+            tasting=TypedKindEdits(upsert=[tasting]),
+        ),
+    )
+    dough, crust, knead = [p["entityKey"] for p in seeded.saved.part]
+    note_key = seeded.saved.note[0]["entityKey"]
+    tasting_key = seeded.saved.tasting[0]["entityKey"]
+    graph.commit(seed.id, seeded.ref.version)
+    main = graph.merge(seed.id, main.id, main.version).ref
+
+    def kneaded(parent: Any) -> TypedKindEdits[Dict[str, Any]]:
+        return TypedKindEdits(upsert=[{"entityKey": knead, "parentKey": parent, "rank": "k", "heading": "Knead"}])
+
+    # Two change sets of one base, which change the same three units.
+    sides = []
+    for name, parent, body, rating_change in (
+        ("ours", dough, "Less salt", {"score": 5}),
+        ("theirs", crust, "No salt", {"verdict": "tweak"}),
+    ):
+        draft = graph.branch(main.id, name)
+        saved = graph.save(
+            draft.id,
+            draft.version,
+            Edits(
+                part=kneaded(parent),
+                note=TypedKindEdits(upsert=[{"entityKey": note_key, "replyTo": None, "body": body}]),
+                tasting=TypedKindEdits(upsert=[dict(tasting, entityKey=tasting_key, **rating_change)]),
+            ),
+        )
+        graph.commit(draft.id, saved.ref.version)
+        sides.append(draft)
+    main = graph.merge(sides[0].id, main.id, main.version).ref
+
+    conflicted = graph.merge(sides[1].id, main.id, main.version)
+    assert conflicted.commit is None
+    assert [(c.kind, c.entity_key, c.path, c.fields) for c in conflicted.conflicts] == [
+        ("note", note_key, "", ["body"]),
+        ("part", knead, "/parentKey", None),
+        ("tasting", tasting_key, "/rating", ["score", "verdict"]),
+    ]
+    note, part, rating = conflicted.conflicts
+    # The whole entity's rows are keyed by field, as a tree's row is, and
+    # hold no to-one relation.
+    rows = [json.loads(side) for side in (note.base, note.ours, note.theirs) if side is not None]
+    assert [(row["entityKey"], row["replyTo"], row["body"]) for row in rows] == [
+        (note_key, None, "More salt"),
+        (note_key, None, "Less salt"),
+        (note_key, None, "No salt"),
+    ]
+    assert all(name not in row for row in rows for name in ("entity_key", "reply_to", "recipe_id", "recipe"))
+    # A column's value is the column's, and a group's the object of its
+    # fields, each number as written.
+    assert [side and json.loads(side) for side in (part.base, part.ours, part.theirs)] == [None, dough, crust]
+    assert [side and json.loads(side) for side in (rating.base, rating.ours, rating.theirs)] == [
+        {"score": 4.5, "verdict": "again"},
+        {"score": 5, "verdict": "again"},
+        {"score": 4.5, "verdict": "tweak"},
+    ]
+    assert rating.base is not None and loads(rating.base)["score"] == JsonNumber("4.5")
+
+    # A resolution names a conflict's unit, not a field inside it.
+    by_score = [Resolution("tasting", tasting_key, "/score", take="ours")]
+    assert code(lambda: graph.merge(sides[1].id, main.id, main.version, by_score)) == "unmatched_resolution"
+    # Each resolution is keyed as its conflict was reported; the column's
+    # name is read too, as the engine's conflicts name it.
+    partial = graph.merge(sides[1].id, main.id, main.version, [Resolution("part", knead, "/parent_key", take="ours")])
+    assert [c.path for c in partial.conflicts] == ["", "/rating"]
+    merged = graph.merge(
+        sides[1].id,
+        main.id,
+        main.version,
+        [
+            Resolution("note", note_key, note.path, take="theirs"),
+            Resolution("part", knead, part.path, take="theirs"),
+            Resolution("tasting", tasting_key, rating.path, value=json.dumps({"score": 5, "verdict": "tweak"})),
+        ],
+    )
+    assert merged.conflicts == [] and merged.commit is not None
+    tree = graph.materialize(merged.commit.id)
+    assert [n["body"] for n in tree.note] == ["No salt"]
+    assert [p["parentKey"] for p in tree.part if p["entityKey"] == knead] == [crust]
+    assert [(t["score"], t["verdict"]) for t in tree.tasting] == [(5, "tweak")]
+
+    # A rebase names its conflicts as a merge does, and takes its
+    # resolutions the same way.
+    late = graph.branch(merged.ref.id, "late")
+    saved = graph.save(late.id, late.version, Edits(part=kneaded(dough)))
+    quick = graph.branch(merged.ref.id, "quick")
+    moved = graph.save(quick.id, quick.version, Edits(part=kneaded(None)))
+    graph.commit(quick.id, moved.ref.version)
+    graph.merge(quick.id, merged.ref.id, merged.ref.version)
+    behind = graph.rebase(late.id, saved.ref.version)
+    assert [(c.kind, c.path) for c in behind.conflicts] == [("part", "/parentKey")]
+    caught_up = graph.rebase(late.id, saved.ref.version, [Resolution("part", knead, "/parentKey", take="ours")])
+    assert caught_up.conflicts == []
+    assert [p["parentKey"] for p in graph.compose(late.id).part if p["entityKey"] == knead] == [dough]

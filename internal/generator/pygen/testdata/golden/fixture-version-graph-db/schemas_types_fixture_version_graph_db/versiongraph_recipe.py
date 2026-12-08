@@ -117,6 +117,7 @@ RECIPE_GRAPH_DESCRIPTOR = """{
         "key": "reply_to",
         "kind": "note"
       },
+      "unit": "entity",
       "excluded": [
         "recipe_id"
       ],
@@ -224,6 +225,12 @@ RECIPE_GRAPH_DESCRIPTOR = """{
       "root": "recipe_id",
       "tombstone": "deleted_on_ref",
       "version": "_version",
+      "groups": {
+        "rating": [
+          "score",
+          "verdict"
+        ]
+      },
       "excluded": [
         "recipe_id"
       ],
@@ -333,6 +340,23 @@ RecipeSaveResult = _facade.TypedSaveResult[RecipeTree]
 
 # A root's release pointer and the tree of the commit it names.
 RecipeReleased = _facade.TypedReleased[RecipeTree]
+
+# An entity's row of the Recipe graph: a row of one of its kinds, typed
+# as a tree's row of the kind is.
+RecipeEntityRow = _typing.Union[
+    Cover,
+    Ingredient,
+    Note,
+    Part,
+    Step,
+    Tasting,
+    Utensil,
+]
+
+# One commit that changed an entity, what it did to it, and the entity's row
+# as of the commit, typed as the commit's tree holds it: None for a DELETE,
+# and for a row version history no longer holds.
+RecipeEntityChange = _facade.TypedEntityChange[RecipeEntityRow]
 
 _RECIPE_GRAPH = _facade.FacadeGraph(
     descriptor=RECIPE_GRAPH_DESCRIPTOR,
@@ -479,8 +503,20 @@ class RecipeGraph(_facade.VersionGraphFacade[RecipeTree, RecipeEdits]):
     version and fails with VersionConflictError when the ref has moved on.
     Refs, commits and release pointers come back as the engine's, with ids
     in their canonical form; a typed row read back leaves its to-one
-    relations empty.
+    relations empty. A merge's conflicts and resolutions name each unit by
+    the model's field, by its JSON name, as an edit and a tree's row do: a
+    field, a group of fields the graph declares, or the whole entity.
     """
 
     def __init__(self, client: _facade.Client, *, actor: str = "", walk_ceiling: int = 0) -> None:
         super().__init__(_RECIPE_GRAPH, client, actor=actor, walk_ceiling=walk_ceiling)
+
+    def entity_history(self, root: str, kind: str, key: str) -> _typing.List[RecipeEntityChange]:
+        """
+        Lists the commits of root's primary line that changed the entity key
+        of kind, named as the descriptor names it, newest first, each with
+        what it did to the entity (ADD, UPDATE or DELETE) and the entity's
+        row as of the commit, the kind's model as the commit's tree holds
+        it; a DELETE has none.
+        """
+        return super().entity_history(root, kind, key)

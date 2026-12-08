@@ -3358,8 +3358,9 @@ fn land(
 /// with what it did, and not a commit that changed another entity alone. It
 /// takes each id hyphenated or canonical, walks at most the engine's
 /// ceiling of commits a line, lists a second primary line's commits after
-/// the first's, and refuses what it cannot read before it begins a
-/// transaction. A typed facade's kind reaches it through the facade base's
+/// the first's, holds each entry's row as of its commit, but for a delete
+/// and a row version history no longer holds, and refuses what it cannot
+/// read before it begins a transaction. A typed facade's kind reaches it through the facade base's
 /// `text`, and each operation comes back through `parse`.
 #[test]
 fn entity_history_lists_the_commits_of_the_primary_line_that_changed_an_entity() {
@@ -3483,6 +3484,38 @@ fn entity_history_lists_the_commits_of_the_primary_line_that_changed_an_entity()
     let mut of_both = of_the_line;
     of_both.push((again.id, Operation::Add));
     assert_eq!(history(&engine, BREAD, "1"), of_both);
+
+    // Each entry but a delete's holds the entity's row as of its commit,
+    // and an entry whose row version history no longer holds has none.
+    let headings = || -> Vec<Option<Value>> {
+        engine
+            .run_on(&storage, |e| e.entity_history(BREAD, &kind, "1"))
+            .expect("the entity's history")
+            .into_iter()
+            .map(|change| change.row.map(|row| row["heading"].clone()))
+            .collect()
+    };
+    assert_eq!(
+        headings(),
+        [
+            None,
+            Some(json!("Mix well")),
+            Some(json!("Mix")),
+            Some(json!("Mix again"))
+        ]
+    );
+    ready(storage.client().connection())
+        .expect("one poll")
+        .execute(
+            "DELETE FROM \"graph_member_history\" WHERE kind = 'part' AND json_extract(data, '$.heading') = 'Mix well'",
+            [],
+        )
+        .expect("drop the row version's images");
+    assert_eq!(
+        headings(),
+        [None, None, Some(json!("Mix")), Some(json!("Mix again"))],
+        "a row version history no longer holds"
+    );
 
     // The engine has no storage of its own, so an operation that reaches
     // its transaction fails for that, and one refused before it does not.

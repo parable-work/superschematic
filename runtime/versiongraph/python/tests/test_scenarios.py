@@ -73,6 +73,7 @@ MEMBERS = {
         "name",
         "ref",
         "from",
+        "base",
         "to",
         "source",
         "target",
@@ -122,7 +123,7 @@ MEMBERS = {
     "refExpect": {"version", "sealed", "name", "parent", "base", "head"},
     "commitExpect": {"ref", "parent", "message", "sequence", "schemaEpoch", "contentHash", "contentHashOf"},
     "releaseExpect": {"commit", "version"},
-    "entityChangeExpect": {"commit", "operation"},
+    "entityChangeExpect": {"commit", "operation", "row"},
 }
 
 # The engine's snake_case names of the members a scenario names in camelCase.
@@ -831,7 +832,12 @@ class Runner:
                 if op == "createPrimary":
                     ref = engine.create_primary(actor, text(step.get("root")), text(step.get("name")))
                 else:
-                    ref = engine.branch(actor, self.ref_id(text(step.get("from"))), text(step.get("name")))
+                    ref = engine.branch(
+                        actor,
+                        self.ref_id(text(step.get("from"))),
+                        text(step.get("name")),
+                        self.commit_id(text(step.get("base"))) if "base" in step else None,
+                    )
                 if as_:
                     self.refs[as_] = ref
             elif op == "save":
@@ -988,6 +994,18 @@ class Runner:
                 want_changes.append((text(w.get("commit")), text(w.get("operation"))))
             if got_changes != want_changes:
                 raise self.fail(f"entity history {got_changes}, want {want_changes}")
+            # An entry that lists a row is compared with the entry's by its
+            # listed columns, and one whose row is null has none.
+            for i, (change, value) in enumerate(zip(entity_history, x["entityHistory"])):
+                if "row" not in value:
+                    continue
+                if value["row"] is None:
+                    if change.row is not None:
+                        raise self.fail(f"entity history[{i}] has the row {change.row}, and the step expects none")
+                    continue
+                if change.row is None:
+                    raise self.fail(f"entity history[{i}] has no row, want {dumps(value['row'])}")
+                self.check_list(f"entity history[{i}] row", [loads(change.row)], [value["row"]])
         if x.get("rows") is not None:
             parsed = [loads(row) for row in rows]
             if op != "sql":

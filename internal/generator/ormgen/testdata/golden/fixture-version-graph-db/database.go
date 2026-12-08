@@ -3,12 +3,14 @@
 package orm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	versiongraph "github.com/parable-work/superschematic/runtime/versiongraph/go"
 	"github.com/parable-work/superschematic/runtime/versiongraph/go/canonical"
 	"github.com/parable-work/superschematic/runtime/versiongraph/go/engine"
 	"github.com/parable-work/superschematic/runtime/versiongraph/go/postgres"
@@ -1069,4 +1072,200 @@ func graphOptional(value any) any {
 		return nil
 	}
 	return value
+}
+
+// graphField is one column of a kind's canonical rows and the field of
+// the typed value that holds it, by the schema's name, which is the
+// field's JSON name. relationKey is set for a to-one relation: the field
+// holds an object whose member of that name is the column's value.
+type graphField struct {
+	column      string
+	field       string
+	relationKey string
+}
+
+// graphFields are every column of one kind's rows.
+type graphFields []graphField
+
+// ofColumn is the field that holds column, or nil.
+func (f graphFields) ofColumn(column string) *graphField {
+	for i := range f {
+		if f[i].column == column {
+			return &f[i]
+		}
+	}
+	return nil
+}
+
+// named is the field name names: a field's name, else a column's, as the
+// engine's conflicts name a unit; nil for neither.
+func (f graphFields) named(name string) *graphField {
+	for i := range f {
+		if f[i].field == name {
+			return &f[i]
+		}
+	}
+	return f.ofColumn(name)
+}
+
+// conflict is a conflict the engine returned, named by field as a tree's
+// row is: its path's column, and the members of a group's value and of a
+// whole entity's row, with the fields of the columns it lists. A unit
+// under a column (a key of a keyed column, say) keeps its own names.
+func (f graphFields) conflict(conflict versiongraph.Conflict) (versiongraph.Conflict, []string) {
+	if f == nil {
+		return conflict, conflict.Columns
+	}
+	token, rest := graphSplitPath(conflict.Path)
+	if field := f.ofColumn(token); conflict.Path != "" && field != nil {
+		conflict.Path = graphJoinPath(field.field, rest)
+	} else {
+		// The whole entity (""), or a group: the value is an object of columns.
+		conflict.Base = f.byField(conflict.Base)
+		conflict.Ours = f.byField(conflict.Ours)
+		conflict.Theirs = f.byField(conflict.Theirs)
+	}
+	var fields []string
+	if conflict.Columns != nil {
+		fields = make([]string, 0, len(conflict.Columns))
+	}
+	for _, column := range conflict.Columns {
+		if field := f.ofColumn(column); field != nil {
+			column = field.field
+		}
+		fields = append(fields, column)
+	}
+	return conflict, fields
+}
+
+// resolution is the resolution the engine takes for a typed one: its
+// path's field as the column that holds it, and a group's value keyed by
+// column. A path that names a column already, as the engine's conflicts
+// do, is kept.
+func (f graphFields) resolution(resolution versiongraph.Resolution) versiongraph.Resolution {
+	if f == nil || resolution.Path == "" {
+		return resolution
+	}
+	token, rest := graphSplitPath(resolution.Path)
+	if field := f.named(token); field != nil {
+		resolution.Path = graphJoinPath(field.column, rest)
+	} else {
+		resolution.Value = f.byColumn(resolution.Value)
+	}
+	return resolution
+}
+
+// byField is an object of the kind's columns keyed by field, as a tree's
+// row is: a to-one relation as the object that holds its key. Its members
+// keep their order and their values their text, so a number keeps its
+// digits. A value that is no object is returned as it is.
+func (f graphFields) byField(raw json.RawMessage) json.RawMessage {
+	members, ok := graphObject(raw)
+	if !ok {
+		return raw
+	}
+	for i, member := range members {
+		field := f.ofColumn(member.name)
+		if field == nil {
+			continue
+		}
+		members[i].name = field.field
+		if field.relationKey != "" && string(member.value) != "null" {
+			members[i].value = graphEncodeObject([]graphMember{{name: field.relationKey, value: member.value}})
+		}
+	}
+	return graphEncodeObject(members)
+}
+
+// byColumn is byField's inverse: an object keyed by field, or by column
+// already, keyed by column.
+func (f graphFields) byColumn(raw json.RawMessage) json.RawMessage {
+	members, ok := graphObject(raw)
+	if !ok {
+		return raw
+	}
+	for i, member := range members {
+		field := f.named(member.name)
+		if field == nil {
+			continue
+		}
+		members[i].name = field.column
+		if field.relationKey == "" {
+			continue
+		}
+		if related, ok := graphObject(member.value); ok {
+			members[i].value = json.RawMessage("null")
+			for _, held := range related {
+				if held.name == field.relationKey {
+					members[i].value = held.value
+				}
+			}
+		}
+	}
+	return graphEncodeObject(members)
+}
+
+// graphMember is one member of a JSON object, its value as written.
+type graphMember struct {
+	name  string
+	value json.RawMessage
+}
+
+// graphObject reads the members of a JSON object in order, each value as
+// written; false for a value that is no object.
+func graphObject(raw json.RawMessage) ([]graphMember, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, false
+	}
+	members := []graphMember{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, ok := token.(string)
+		if err != nil || !ok {
+			return nil, false
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, false
+		}
+		members = append(members, graphMember{name: name, value: value})
+	}
+	return members, true
+}
+
+// graphEncodeObject writes members as a JSON object.
+func graphEncodeObject(members []graphMember) json.RawMessage {
+	var out bytes.Buffer
+	out.WriteByte('{')
+	for i, member := range members {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		name, _ := json.Marshal(member.name)
+		out.Write(name)
+		out.WriteByte(':')
+		out.Write(member.value)
+	}
+	out.WriteByte('}')
+	return out.Bytes()
+}
+
+// graphSplitPath is a unit path's first reference token, unescaped (RFC
+// 6901), and the rest of the path; "" for the whole entity.
+func graphSplitPath(path string) (string, string) {
+	if !strings.HasPrefix(path, "/") {
+		return "", ""
+	}
+	token, rest := path[1:], ""
+	if end := strings.IndexByte(token, '/'); end >= 0 {
+		token, rest = token[:end], token[end:]
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~"), rest
+}
+
+// graphJoinPath is the unit path of a first reference token and the rest
+// of a path.
+func graphJoinPath(token, rest string) string {
+	return "/" + strings.ReplaceAll(strings.ReplaceAll(token, "~", "~0"), "/", "~1") + rest
 }

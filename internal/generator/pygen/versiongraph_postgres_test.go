@@ -16,7 +16,7 @@ import (
 
 // TestVersionGraphFacadeOnPostgres generates fixture-version-graph-db's
 // Python types package, whose versiongraph_recipe.py is the Recipe graph's
-// typed facade over the version graph's Python engine, and runs two pytest
+// typed facade over the version graph's Python engine, and runs five pytest
 // tests that import it against the Postgres
 // SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL names, in the Python
 // package's uv environment (runtime/versiongraph/python), which holds the
@@ -28,8 +28,14 @@ import (
 // Tasting, whose columns hold a value of every class a descriptor names,
 // commits it and reads it back from the save and from the commit: each
 // field comes back as the typed value of its canonical form. The second
-// merges, resolves a conflict, diffs, releases and rolls back, rebases and
-// sweeps through the facade.
+// arranges a kind ordered by a string key. The third merges, resolves a
+// conflict, diffs, releases and rolls back, rebases and sweeps through the
+// facade. The fourth branches a change set at an older commit and reads an
+// entity's history with each entry's row. The fifth holds a merge's
+// conflicts and resolutions to the models' field names: a field whose
+// column has another name (Part.parentKey, the column parent_key), the
+// group rating of a Tasting's score and verdict, and a Note, which is one
+// unit.
 func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the generated facade in -short mode")
@@ -76,12 +82,19 @@ func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the generated facade's tests: %v\n%s", err, out)
 	}
-	for _, name := range []string{"test_facade_keeps_every_class", "test_facade_arranges_a_kind_ordered_by_a_string_key", "test_facade_merges_releases_rebases_and_sweeps"} {
+	names := []string{
+		"test_facade_keeps_every_class",
+		"test_facade_arranges_a_kind_ordered_by_a_string_key",
+		"test_facade_merges_releases_rebases_and_sweeps",
+		"test_facade_branches_at_a_base_and_lists_an_entitys_rows",
+		"test_facade_names_a_conflicts_unit_by_field",
+	}
+	for _, name := range names {
 		if !strings.Contains(string(out), name+" PASSED") {
 			t.Fatalf("the generated package did not pass %s:\n%s", name, out)
 		}
 	}
-	t.Logf("the generated package passed its three facade tests against Postgres")
+	t.Logf("the generated package passed its %d facade tests against Postgres", len(names))
 }
 
 // versionGraphFacadeTest is the pytest file that imports the generated
@@ -95,7 +108,7 @@ import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
-from MODULE.types import Part, Step, Tasting
+from MODULE.types import Note, Part, Step, Tasting
 from MODULE.versiongraph_recipe import RecipeEdits, RecipeGraph
 from superschematic_versiongraph.facade import (
     CommitOptions,
@@ -112,6 +125,7 @@ DSN = os.environ["SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL"]
 COOK = "5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90"
 JANITOR = "3c9a7e21-6b4d-4f8a-9e2c-5d1b7a3f6e08"
 BREAD = "00000000-0000-4000-8000-00000000b0b0"
+ROLLS = "00000000-0000-4000-8000-00000000c0c0"
 
 
 @pytest.fixture
@@ -360,4 +374,162 @@ def test_facade_merges_releases_rebases_and_sweeps(graph):
         "(SELECT id FROM recipe_ref WHERE name = 'dropped') ORDER BY _version DESC LIMIT 1"
     ).fetchone()
     assert row == ("DELETE", JANITOR)
+
+
+def model(cls, **values):
+    return cls.model_validate_json(json.dumps(values))
+
+
+def parts(*values):
+    return RecipeEdits(part=TypedKindEdits(upsert=list(values)))
+
+
+def test_facade_branches_at_a_base_and_lists_an_entitys_rows(graph):
+    """branch takes a base commit (a change set that starts at an older
+    commit of its root), and an entity's history holds its row as of each
+    commit, as the commit's tree holds it."""
+    g, sql = graph
+    main = g.create_primary(BREAD, "main").id
+    first = land(g, main, "write", parts(model(Part, heading="Mix", rank="F"), model(Part, heading="Bake", rank="V"))).commit
+    mix, bake = (p.entity_key for p in g.materialize(first.id).part)
+    second = land(g, main, "mix well", parts(model(Part, entityKey=mix, heading="Mix well", rank="F"))).commit
+
+    # A change set at the older commit composes to that commit's tree, and
+    # its merge is three-way against it: the line's later change stays.
+    old = g.branch(main, "older copy", first.id)
+    assert (old.parent, old.base, old.head) == (main, first.id, None)
+    assert [p.heading for p in g.compose(old.id).part] == ["Mix", "Bake"]
+    saved = g.save(old.id, old.version, parts(model(Part, entityKey=bake, heading="Bake hot", rank="V")))
+    g.commit(old.id, saved.ref.version)
+    third = g.merge(old.id, main, version(g, main)).commit
+    assert [p.heading for p in g.materialize(third.id).part] == ["Mix well", "Bake hot"]
+    # Without a base, a change set starts at the head.
+    assert g.branch(main, "at head").base == third.id
+    with pytest.raises(Exception) as missing:
+        g.branch(main, "nowhere", "00000000-0000-4000-8000-0000000000ff")
+    assert error_code(missing.value) == "not_found"
+    sql.execute("INSERT INTO recipe (id, title, created_by) VALUES (%s::uuid, 'Rolls', %s::uuid)", [ROLLS, COOK])
+    rolls = g.create_primary(ROLLS, "main").id
+    foreign = land(g, rolls, "shape", parts(model(Part, heading="Shape", rank="F"))).commit
+    with pytest.raises(Exception) as other:
+        g.branch(main, "another root's", foreign.id)
+    assert error_code(other.value) == "root_mismatch"
+
+    # Each entry of the history holds the part as of its commit, a Part as
+    # the commit's tree holds it.
+    history = g.entity_history(BREAD, "part", mix)
+    assert [(change.commit.id, change.operation) for change in history] == [(second.id, "UPDATE"), (first.id, "ADD")]
+    assert [(type(change.row), change.row.heading) for change in history] == [(Part, "Mix well"), (Part, "Mix")]
+    for change, commit in zip(history, (second, first)):
+        assert [change.row] == [p for p in g.materialize(commit.id).part if p.entity_key == mix]
+    # A commit that deleted the part lists without a row.
+    drop = g.branch(main, "drop")
+    dropped = g.save(drop.id, drop.version, RecipeEdits(part=TypedKindEdits(delete=[mix])))
+    g.commit(drop.id, dropped.ref.version)
+    g.merge(drop.id, main, version(g, main))
+    assert [(change.operation, change.row is None) for change in g.entity_history(BREAD, "part", mix)] == [
+        ("DELETE", True),
+        ("UPDATE", False),
+        ("ADD", False),
+    ]
+
+
+def test_facade_names_a_conflicts_unit_by_field(graph):
+    """A conflict names its unit by the model's field, by its JSON name, as
+    an edit and a tree's row do, and a resolution keyed by that name is
+    applied: a field whose column has another name (parentKey, the column
+    parent_key), a group of fields (rating), and a kind that is one unit
+    (Note)."""
+    g, _ = graph
+    main = g.create_primary(BREAD, "main").id
+    tasting = {
+        "taster": base62("0e7d4b1a-3c2f-4a6e-8b9d-1f2e3d4c5b6a"),
+        "salty": True,
+        "score": 4.5,
+        "servings": 4,
+        "tastedOn": "2026-09-01",
+        "tastedAt": "2026-09-01T10:00:00Z",
+        "servedAt": "18:30:00",
+        "rested": "1h30m0s",
+        "verdict": "again",
+        "remarks": {},
+        "tags": [],
+        "helpers": [],
+        "bites": [],
+    }
+    seed = parts(model(Part, heading="Dough", rank="F"), model(Part, heading="Crust", rank="V"), model(Part, heading="Knead", rank="k"))
+    seed.note = TypedKindEdits(upsert=[model(Note, body="More salt")])
+    seed.tasting = TypedKindEdits(upsert=[model(Tasting, **tasting)])
+    seeded = g.materialize(land(g, main, "seed", seed).commit.id)
+    dough, crust, knead = (p.entity_key for p in seeded.part)
+    note_key = seeded.note[0].entity_key
+    tasting_key = seeded.tasting[0].entity_key
+
+    # Two change sets of one base, which change the same three units.
+    sides = []
+    for name, parent, body, rating_change in (
+        ("ours", dough, "Less salt", {"score": 5.0}),
+        ("theirs", crust, "No salt", {"verdict": "tweak"}),
+    ):
+        draft = g.branch(main, name)
+        edits = parts(model(Part, entityKey=knead, parentKey=parent, heading="Knead", rank="k"))
+        edits.note = TypedKindEdits(upsert=[model(Note, entityKey=note_key, body=body)])
+        edits.tasting = TypedKindEdits(upsert=[model(Tasting, **dict(tasting, entityKey=tasting_key, **rating_change))])
+        saved = g.save(draft.id, draft.version, edits)
+        g.commit(draft.id, saved.ref.version)
+        sides.append(draft.id)
+    g.merge(sides[0], main, version(g, main))
+
+    conflicted = g.merge(sides[1], main, version(g, main))
+    assert conflicted.commit is None
+    assert [(c.kind, c.entity_key, c.path, c.fields) for c in conflicted.conflicts] == [
+        ("note", note_key, "", ["body"]),
+        ("part", knead, "/parentKey", None),
+        ("tasting", tasting_key, "/rating", ["score", "verdict"]),
+    ]
+    note, part, rating = conflicted.conflicts
+    # The whole entity's rows are keyed by field as a tree's row is, with
+    # no to-one relation, so the kind's model reads them: ours is the row
+    # the target composes to.
+    assert [Note.model_validate_json(side).body for side in (note.base, note.ours, note.theirs)] == [
+        "More salt",
+        "Less salt",
+        "No salt",
+    ]
+    assert Note.model_validate_json(note.ours) == g.compose(main).note[0]
+    ours = json.loads(note.ours)
+    assert (ours["entityKey"], ours["replyTo"], ours["deletedOnRef"]) == (note_key, None, False)
+    assert not {"entity_key", "reply_to", "deleted_on_ref", "recipe_id", "recipe", "ref_id", "ref"} & set(ours)
+    # A column's value is the column's, and a group's the object of its
+    # fields.
+    assert [side and json.loads(side) for side in (part.base, part.ours, part.theirs)] == [None, dough, crust]
+    assert [json.loads(side) for side in (rating.base, rating.ours, rating.theirs)] == [
+        {"score": 4.5, "verdict": "again"},
+        {"score": 5, "verdict": "again"},
+        {"score": 4.5, "verdict": "tweak"},
+    ]
+
+    # A resolution names a conflict's unit, not a field inside it.
+    with pytest.raises(Exception) as inside:
+        g.merge(sides[1], main, version(g, main), [Resolution("tasting", tasting_key, "/score", take="ours")])
+    assert error_code(inside.value) == "unmatched_resolution"
+    # Each resolution is keyed as its conflict was reported; the column's
+    # name is read too, as the engine's conflicts name it.
+    partial = g.merge(sides[1], main, version(g, main), [Resolution("part", knead, "/parent_key", take="ours")])
+    assert [c.path for c in partial.conflicts] == ["", "/rating"]
+    merged = g.merge(
+        sides[1],
+        main,
+        version(g, main),
+        [
+            Resolution("note", note_key, note.path, take="theirs"),
+            Resolution("part", knead, part.path, take="theirs"),
+            Resolution("tasting", tasting_key, rating.path, value=json.dumps({"score": 5, "verdict": "tweak"})),
+        ],
+    )
+    assert merged.conflicts == [] and merged.commit is not None
+    tree = g.materialize(merged.commit.id)
+    assert [n.body for n in tree.note] == ["No salt"]
+    assert [p.parent_key for p in tree.part if p.entity_key == knead] == [crust]
+    assert [(t.score, t.verdict) for t in tree.tasting] == [(5, "tweak")]
 `

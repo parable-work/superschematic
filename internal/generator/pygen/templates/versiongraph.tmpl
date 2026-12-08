@@ -69,6 +69,19 @@ class {{$g.Name}}Edits:
 # A root's release pointer and the tree of the commit it names.
 {{$g.Name}}Released = _facade.TypedReleased[{{$g.Name}}Tree]
 
+# An entity's row of the {{$g.Name}} graph: a row of one of its kinds, typed
+# as a tree's row of the kind is.
+{{$g.Name}}EntityRow = _typing.Union[
+{{- range $g.Kinds}}
+    {{.TypeName}},
+{{- end}}
+]
+
+# One commit that changed an entity, what it did to it, and the entity's row
+# as of the commit, typed as the commit's tree holds it: None for a DELETE,
+# and for a row version history no longer holds.
+{{$g.Name}}EntityChange = _facade.TypedEntityChange[{{$g.Name}}EntityRow]
+
 _{{$g.ConstPrefix}}_GRAPH = _facade.FacadeGraph(
     descriptor={{$g.ConstPrefix}}_GRAPH_DESCRIPTOR,
     schema_epoch={{$g.ConstPrefix}}_GRAPH_SCHEMA_EPOCH,
@@ -104,8 +117,20 @@ class {{$g.Name}}Graph(_facade.VersionGraphFacade[{{$g.Name}}Tree, {{$g.Name}}Ed
     version and fails with VersionConflictError when the ref has moved on.
     Refs, commits and release pointers come back as the engine's, with ids
     in their canonical form; a typed row read back leaves its to-one
-    relations empty.
+    relations empty. A merge's conflicts and resolutions name each unit by
+    the model's field, by its JSON name, as an edit and a tree's row do: a
+    field, a group of fields the graph declares, or the whole entity.
     """
 
     def __init__(self, client: _facade.Client, *, actor: str = "", walk_ceiling: int = 0) -> None:
         super().__init__(_{{$g.ConstPrefix}}_GRAPH, client, actor=actor, walk_ceiling=walk_ceiling)
+
+    def entity_history(self, root: str, kind: str, key: str) -> _typing.List[{{$g.Name}}EntityChange]:
+        """
+        Lists the commits of root's primary line that changed the entity key
+        of kind, named as the descriptor names it, newest first, each with
+        what it did to the entity (ADD, UPDATE or DELETE) and the entity's
+        row as of the commit, the kind's model as the commit's tree holds
+        it; a DELETE has none.
+        """
+        return super().entity_history(root, kind, key)

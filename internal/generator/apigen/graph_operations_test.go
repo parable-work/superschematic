@@ -118,6 +118,17 @@ func TestOpenAPIGraphOperations(t *testing.T) {
 			t.Errorf("the document has no component %s", name)
 		}
 	}
+	// A branch's base commit, a conflict's fields and an entity change's
+	// row are optional members of their types.
+	for component, property := range map[string]string{"RecipeGraphBranchInput": "base", "RecipeGraphConflict": "fields", "RecipeGraphEntityChange": "row"} {
+		schema := doc.Components.Schemas[component]
+		if jsonPath(map[string]any(schema), "properties", property) == nil {
+			t.Errorf("the component %s has no property %s: %v", component, property, schema["properties"])
+		}
+		if required, _ := schema["required"].([]any); slices.Contains(required, any(property)) {
+			t.Errorf("the component %s requires %s", component, property)
+		}
+	}
 
 	var catalog struct {
 		Permissions []struct {

@@ -218,12 +218,15 @@ pub struct TreeResult {
     pub findings: Vec<Finding>,
 }
 
-/// One commit that changed an entity, and what it did to it: `operation`
-/// is `ADD`, `UPDATE` or `DELETE`.
+/// One commit that changed an entity, what it did to it (`operation` is
+/// `ADD`, `UPDATE` or `DELETE`), and the entity's canonical row as of the
+/// commit, as the commit's tree holds it: `None` for a `DELETE`, and for a
+/// row version history no longer holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityChange {
     pub commit: Commit,
     pub operation: String,
+    pub row: Option<Value>,
 }
 
 /// A root's release pointer and the tree of the commit it names.
@@ -482,7 +485,25 @@ impl Engine {
 
     /// Creates a change set of `from_ref` whose base is `from_ref`'s head.
     pub async fn branch(&self, actor: &str, from_ref: &str, name: &str) -> Result<Ref, Error> {
-        self.on(&*self.storage).branch(actor, from_ref, name).await
+        self.branch_at(actor, from_ref, name, None).await
+    }
+
+    /// Creates a change set of `from_ref` whose base is the commit `base`
+    /// names: a commit of `from_ref`'s root, so a change set can start at an
+    /// older commit and merge three ways against it. No base, or an empty
+    /// one, is `from_ref`'s head, as [`Engine::branch`] takes it. A base
+    /// that does not exist is [`Error::NotFound`]; another root's is
+    /// [`Error::RootMismatch`].
+    pub async fn branch_at(
+        &self,
+        actor: &str,
+        from_ref: &str,
+        name: &str,
+        base: Option<&str>,
+    ) -> Result<Ref, Error> {
+        self.on(&*self.storage)
+            .branch_at(actor, from_ref, name, base)
+            .await
     }
 
     /// Applies edits to a change set at `version`. It refuses a sealed ref,
@@ -794,8 +815,12 @@ impl Engine {
 
     /// Lists the commits of `root`'s primary line that changed the entity
     /// `key` of `kind`, newest first, each with what it did to the entity
-    /// (D138). It reads the line's commits and the entity's patches among
-    /// them, and no tree. A root with several primary lines lists each
+    /// (D138) and, but for a `DELETE`, the entity's row as of the commit:
+    /// the row version the commit's patch pins, read from history as the
+    /// engine's epoch reads it, which is the row the commit's tree holds; an
+    /// entry whose row version history no longer holds has none. It reads
+    /// the line's commits, the entity's patches among them and those row
+    /// versions, and no tree. A root with several primary lines lists each
     /// line's in the order the lines were created; one with none, or an
     /// entity no commit changed, lists nothing. It walks at most the
     /// engine's ceiling of commits a line.
@@ -952,6 +977,43 @@ impl Engine {
             version,
             tombstone,
         })
+    }
+
+    /// The entity's row as of `commit`, for an entity's history: the image
+    /// of the row version the commit's `patch` pins, among `images` by row
+    /// id and version, as the engine's epoch reads it. A `DELETE` has none,
+    /// and neither has a row version history no longer holds. A commit from
+    /// a newer epoch than the engine's is [`Error::SchemaEpoch`].
+    fn entity_row(
+        &self,
+        kind: &str,
+        commit: &Commit,
+        patch: &Patch,
+        images: &HashMap<(String, i64), Value>,
+    ) -> Result<Option<Value>, Error> {
+        if patch.operation == "DELETE" {
+            return Ok(None);
+        }
+        let Some(image) = images.get(&(patch.entity_id.clone(), patch.entity_version)) else {
+            return Ok(None);
+        };
+        if commit.schema_epoch > self.schema_epoch {
+            return Err(Error::SchemaEpoch(format!(
+                "commit {} has epoch {}, this graph {}",
+                commit.id, commit.schema_epoch, self.schema_epoch
+            )));
+        }
+        if !self.transforms_between(commit.schema_epoch, self.schema_epoch) {
+            return Ok(Some(image.clone()));
+        }
+        let tree = Tree::from([(kind.to_owned(), vec![image.clone()])]);
+        let mut upgraded =
+            self.core
+                .upgrade(&self.epochs, commit.schema_epoch, self.schema_epoch, &tree)?;
+        let row = upgraded
+            .remove(kind)
+            .and_then(|rows| rows.into_iter().next());
+        Ok(Some(row.unwrap_or_else(|| image.clone())))
     }
 
     /// Maps each kind's rows by entity key.
@@ -1692,18 +1754,43 @@ impl<'a> EngineOn<'a> {
 
     /// [`Engine::branch`], over the borrowed storage.
     pub async fn branch(self, actor: &str, from_ref: &str, name: &str) -> Result<Ref, Error> {
+        self.branch_at(actor, from_ref, name, None).await
+    }
+
+    /// [`Engine::branch_at`], over the borrowed storage.
+    pub async fn branch_at(
+        self,
+        actor: &str,
+        from_ref: &str,
+        name: &str,
+        base: Option<&str>,
+    ) -> Result<Ref, Error> {
         let actor = actor_id(actor)?;
         let from_ref = id("ref", from_ref)?;
+        let at = base
+            .filter(|base| !base.is_empty())
+            .map(|base| id("commit", base))
+            .transpose()?;
         let mut tx = self.storage.begin().await?;
         let result = async {
             let from = self
                 .engine
                 .read_ref(&mut *tx, &from_ref, None, false)
                 .await?;
+            let base = match at {
+                None => from.head,
+                Some(at) => {
+                    let commit = tx.read_commit(&at).await?;
+                    if commit.root != from.root {
+                        return Err(Error::RootMismatch);
+                    }
+                    Some(commit.id)
+                }
+            };
             tx.create_ref(NewRef {
                 root: from.root,
                 parent: Some(from.id),
-                base: from.head,
+                base,
                 name: name.to_owned(),
                 actor,
             })
@@ -2042,7 +2129,7 @@ impl<'a> EngineOn<'a> {
         key: &str,
     ) -> Result<Vec<EntityChange>, Error> {
         let root = id("root", root)?;
-        self.engine.kind(kind)?;
+        let roles = self.engine.kind(kind)?;
         let key = id("entity key", key)?;
         let mut tx = self.storage.begin().await?;
         let result = async {
@@ -2056,16 +2143,36 @@ impl<'a> EngineOn<'a> {
                     .ref_commits(&line.id, head, self.engine.walk_ceiling)
                     .await?;
                 let ids: Vec<String> = commits.iter().map(|c| c.id.clone()).collect();
-                let mut operations: HashMap<String, String> = tx
-                    .entity_patches(&ids, kind, &key)
-                    .await?
-                    .into_iter()
-                    .map(|p| (p.commit, p.operation))
+                let patches = tx.entity_patches(&ids, kind, &key).await?;
+                // The row versions the patches pin, read from history: each
+                // is the entity's row in its commit's tree.
+                let pins: Vec<Pin> = patches
+                    .iter()
+                    .filter(|p| p.operation != "DELETE")
+                    .map(|p| Pin {
+                        id: p.entity_id.clone(),
+                        version: p.entity_version,
+                    })
                     .collect();
-                for commit in commits {
-                    if let Some(operation) = operations.remove(&commit.id) {
-                        changes.push(EntityChange { commit, operation });
+                let mut images: HashMap<(String, i64), Value> = HashMap::new();
+                if !pins.is_empty() {
+                    for image in tx.images(kind, &pins).await? {
+                        let r = self.engine.read_row(roles, &image)?;
+                        images.insert((r.id, r.version), image);
                     }
+                }
+                let mut by_commit: HashMap<String, Patch> =
+                    patches.into_iter().map(|p| (p.commit.clone(), p)).collect();
+                for commit in commits {
+                    let Some(patch) = by_commit.remove(&commit.id) else {
+                        continue;
+                    };
+                    let row = self.engine.entity_row(kind, &commit, &patch, &images)?;
+                    changes.push(EntityChange {
+                        commit,
+                        operation: patch.operation,
+                        row,
+                    });
                 }
             }
             Ok(changes)

@@ -206,7 +206,8 @@
         "parent": {
           "key": "replyTo",
           "of": "Note"
-        }
+        },
+        "conflictUnit": "member"
       }
     },
     "Part": {
@@ -606,7 +607,13 @@
       ],
       "versioned": true,
       "graphMember": {
-        "graph": "Recipe"
+        "graph": "Recipe",
+        "conflictGroups": {
+          "rating": [
+            "score",
+            "verdict"
+          ]
+        }
       }
     },
     "Utensil": {

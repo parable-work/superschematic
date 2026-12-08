@@ -58,10 +58,15 @@ pub struct Resolution {
     pub value: Option<Value>,
 }
 
-/// One unit both sides of a merge changed differently, or an edit against a
-/// delete (path `""`). `base`, `ours` and `theirs` are the unit's canonical
-/// values, `None` where the unit is absent on that side; the authors are
-/// each side's author column.
+/// One unit both sides of a merge changed differently: a column
+/// (`/<column>`), an entry of a keyed or JSON Schema column, a group of
+/// columns (`/<group>`), or the whole entity (path `""`), for an edit
+/// against a delete and for two edits of an entity whose kind is one unit.
+/// `base`, `ours` and `theirs` are the unit's canonical values, `None` where
+/// the unit is absent on that side: a group's is the object of its columns,
+/// the whole entity's its row. `columns` lists the columns of a group, or of
+/// an entity that is one unit, that ours and theirs hold differently. The
+/// authors are each side's author column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Conflict {
     pub kind: String,
@@ -86,6 +91,8 @@ pub struct Conflict {
         skip_serializing_if = "Option::is_none"
     )]
     pub theirs: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<String>>,
     #[serde(
         rename = "oursAuthor",
         default,

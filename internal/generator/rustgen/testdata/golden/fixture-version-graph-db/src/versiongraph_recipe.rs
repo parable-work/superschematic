@@ -110,6 +110,7 @@ pub const RECIPE_GRAPH_DESCRIPTOR: &str = r#"{
         "key": "reply_to",
         "kind": "note"
       },
+      "unit": "entity",
       "excluded": [
         "recipe_id"
       ],
@@ -217,6 +218,12 @@ pub const RECIPE_GRAPH_DESCRIPTOR: &str = r#"{
       "root": "recipe_id",
       "tombstone": "deleted_on_ref",
       "version": "_version",
+      "groups": {
+        "rating": [
+          "score",
+          "verdict"
+        ]
+      },
       "excluded": [
         "recipe_id"
       ],
@@ -303,6 +310,18 @@ const RECIPE_COVER_READS: &[Column] = &[
     Column::field("_version", "_version"),
 ];
 
+/// Every column of a canonical cover row a field holds, each with its
+/// field: what names a conflict's unit by field.
+const RECIPE_COVER_COLUMNS: &[Column] = &[
+    Column::field("id", "id"),
+    Column::relation("recipe_id", "recipe"),
+    Column::field("photo_url", "photoUrl"),
+    Column::field("entity_key", "entityKey"),
+    Column::relation("ref_id", "ref"),
+    Column::field("deleted_on_ref", "deletedOnRef"),
+    Column::field("_version", "_version"),
+];
+
 /// The columns a typed ingredient upsert writes, each from its field.
 const RECIPE_INGREDIENT_WRITES: &[Column] = &[
     Column::field("step_key", "stepKey"),
@@ -319,6 +338,20 @@ const RECIPE_INGREDIENT_READS: &[Column] = &[
     Column::field("quantity", "quantity"),
     Column::field("substitutes", "substitutes"),
     Column::field("entity_key", "entityKey"),
+    Column::field("deleted_on_ref", "deletedOnRef"),
+    Column::field("_version", "_version"),
+];
+
+/// Every column of a canonical ingredient row a field holds, each with its
+/// field: what names a conflict's unit by field.
+const RECIPE_INGREDIENT_COLUMNS: &[Column] = &[
+    Column::field("id", "id"),
+    Column::relation("recipe_id", "recipe"),
+    Column::field("step_key", "stepKey"),
+    Column::field("quantity", "quantity"),
+    Column::field("substitutes", "substitutes"),
+    Column::field("entity_key", "entityKey"),
+    Column::relation("ref_id", "ref"),
     Column::field("deleted_on_ref", "deletedOnRef"),
     Column::field("_version", "_version"),
 ];
@@ -341,6 +374,19 @@ const RECIPE_NOTE_READS: &[Column] = &[
     Column::field("_version", "_version"),
 ];
 
+/// Every column of a canonical note row a field holds, each with its
+/// field: what names a conflict's unit by field.
+const RECIPE_NOTE_COLUMNS: &[Column] = &[
+    Column::field("id", "id"),
+    Column::relation("recipe_id", "recipe"),
+    Column::field("reply_to", "replyTo"),
+    Column::field("body", "body"),
+    Column::field("entity_key", "entityKey"),
+    Column::relation("ref_id", "ref"),
+    Column::field("deleted_on_ref", "deletedOnRef"),
+    Column::field("_version", "_version"),
+];
+
 /// The columns a typed part upsert writes, each from its field.
 const RECIPE_PART_WRITES: &[Column] = &[
     Column::field("parent_key", "parentKey"),
@@ -357,6 +403,20 @@ const RECIPE_PART_READS: &[Column] = &[
     Column::field("rank", "rank"),
     Column::field("heading", "heading"),
     Column::field("entity_key", "entityKey"),
+    Column::field("deleted_on_ref", "deletedOnRef"),
+    Column::field("_version", "_version"),
+];
+
+/// Every column of a canonical part row a field holds, each with its
+/// field: what names a conflict's unit by field.
+const RECIPE_PART_COLUMNS: &[Column] = &[
+    Column::field("id", "id"),
+    Column::relation("recipe_id", "recipe"),
+    Column::field("parent_key", "parentKey"),
+    Column::field("rank", "rank"),
+    Column::field("heading", "heading"),
+    Column::field("entity_key", "entityKey"),
+    Column::relation("ref_id", "ref"),
     Column::field("deleted_on_ref", "deletedOnRef"),
     Column::field("_version", "_version"),
 ];
@@ -383,6 +443,25 @@ const RECIPE_STEP_READS: &[Column] = &[
     Column::field("updated_at", "updatedAt"),
     Column::field("updated_by", "updatedBy"),
     Column::field("entity_key", "entityKey"),
+    Column::field("deleted_on_ref", "deletedOnRef"),
+    Column::field("_version", "_version"),
+];
+
+/// Every column of a canonical step row a field holds, each with its
+/// field: what names a conflict's unit by field.
+const RECIPE_STEP_COLUMNS: &[Column] = &[
+    Column::field("id", "id"),
+    Column::relation("recipe_id", "recipe"),
+    Column::field("position", "position"),
+    Column::field("instruction", "instruction"),
+    Column::field("timings", "timings"),
+    Column::field("scratch", "scratch"),
+    Column::field("created_at", "createdAt"),
+    Column::field("created_by", "createdBy"),
+    Column::field("updated_at", "updatedAt"),
+    Column::field("updated_by", "updatedBy"),
+    Column::field("entity_key", "entityKey"),
+    Column::relation("ref_id", "ref"),
     Column::field("deleted_on_ref", "deletedOnRef"),
     Column::field("_version", "_version"),
 ];
@@ -427,6 +506,30 @@ const RECIPE_TASTING_READS: &[Column] = &[
     Column::field("_version", "_version"),
 ];
 
+/// Every column of a canonical tasting row a field holds, each with its
+/// field: what names a conflict's unit by field.
+const RECIPE_TASTING_COLUMNS: &[Column] = &[
+    Column::field("id", "id"),
+    Column::relation("recipe_id", "recipe"),
+    Column::field("taster", "taster"),
+    Column::field("salty", "salty"),
+    Column::field("score", "score"),
+    Column::field("servings", "servings"),
+    Column::field("tasted_on", "tastedOn"),
+    Column::field("tasted_at", "tastedAt"),
+    Column::field("served_at", "servedAt"),
+    Column::field("rested", "rested"),
+    Column::field("verdict", "verdict"),
+    Column::field("remarks", "remarks"),
+    Column::field("tags", "tags"),
+    Column::field("helpers", "helpers"),
+    Column::field("bites", "bites"),
+    Column::field("entity_key", "entityKey"),
+    Column::relation("ref_id", "ref"),
+    Column::field("deleted_on_ref", "deletedOnRef"),
+    Column::field("_version", "_version"),
+];
+
 /// The columns a typed utensil upsert writes, each from its field.
 const RECIPE_UTENSIL_WRITES: &[Column] = &[
     Column::field("name", "name"),
@@ -439,6 +542,18 @@ const RECIPE_UTENSIL_READS: &[Column] = &[
     Column::field("id", "id"),
     Column::field("name", "name"),
     Column::field("entity_key", "entityKey"),
+    Column::field("deleted_on_ref", "deletedOnRef"),
+    Column::field("_version", "_version"),
+];
+
+/// Every column of a canonical utensil row a field holds, each with its
+/// field: what names a conflict's unit by field.
+const RECIPE_UTENSIL_COLUMNS: &[Column] = &[
+    Column::field("id", "id"),
+    Column::relation("recipe_id", "recipe"),
+    Column::field("name", "name"),
+    Column::field("entity_key", "entityKey"),
+    Column::relation("ref_id", "ref"),
     Column::field("deleted_on_ref", "deletedOnRef"),
     Column::field("_version", "_version"),
 ];
@@ -515,10 +630,18 @@ pub struct RecipeMergeResult {
     pub conflicts: Vec<RecipeConflict>,
 }
 
-/// One unit both sides of a merge changed differently, or an edit against a
-/// delete (path `""`). `base`, `ours` and `theirs` are the unit's canonical
-/// values, `None` where the unit is absent; the authors are each side's
-/// author column.
+/// One unit both sides of a merge changed differently. `path` names the
+/// unit by the typed value's field, by the field's JSON name, as an edit
+/// and a tree's row name it: a field (`/contentHash`), an entry of a keyed
+/// or JSON Schema field (`/timings/bake`), a group of fields the graph
+/// declares (`/rating`), or the whole entity (`""`), for an edit against a
+/// delete and for two edits of a kind that is one unit. `base`, `ours` and
+/// `theirs` are the unit's canonical values, `None` where the unit is
+/// absent: a group's is the object of its fields, and the whole entity's
+/// its row, each keyed by field, a to-one relation as the object that holds
+/// its key (`id`). `fields` lists the fields of a group, or of an entity
+/// that is one unit, that ours and theirs hold differently. The authors are
+/// each side's author column.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecipeConflict {
     pub kind: RecipeEntityKind,
@@ -527,13 +650,16 @@ pub struct RecipeConflict {
     pub base: Option<Value>,
     pub ours: Option<Value>,
     pub theirs: Option<Value>,
+    pub fields: Option<Vec<String>>,
     pub ours_author: Option<Value>,
     pub theirs_author: Option<Value>,
 }
 
 /// Settles the conflict at `path` of one entity: it takes the unit from one
 /// side (`take`), or gives its value (`value`, where `Some(Value::Null)` is
-/// a value).
+/// a value). `path` is a conflict's: it names the unit by field, and the
+/// column's name is read too. A group's value is an object of each of the
+/// group's fields; the whole entity takes a side.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecipeResolution {
     pub kind: RecipeEntityKind,
@@ -550,11 +676,41 @@ pub struct RecipeReleased {
     pub tree: RecipeTree,
 }
 
-/// One commit that changed an entity, and what it did to it.
+/// An entity's row of the Recipe graph: a row of one of its kinds, typed
+/// as a tree's row of the kind is. It serializes as its row does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecipeEntityRow {
+    Cover(Box<Cover>),
+    Ingredient(Box<Ingredient>),
+    Note(Box<Note>),
+    Part(Box<Part>),
+    Step(Box<Step>),
+    Tasting(Box<Tasting>),
+    Utensil(Box<Utensil>),
+}
+
+impl serde::Serialize for RecipeEntityRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Cover(row) => serde::Serialize::serialize(row.as_ref(), serializer),
+            Self::Ingredient(row) => serde::Serialize::serialize(row.as_ref(), serializer),
+            Self::Note(row) => serde::Serialize::serialize(row.as_ref(), serializer),
+            Self::Part(row) => serde::Serialize::serialize(row.as_ref(), serializer),
+            Self::Step(row) => serde::Serialize::serialize(row.as_ref(), serializer),
+            Self::Tasting(row) => serde::Serialize::serialize(row.as_ref(), serializer),
+            Self::Utensil(row) => serde::Serialize::serialize(row.as_ref(), serializer),
+        }
+    }
+}
+
+/// One commit that changed an entity, what it did to it, and the entity's
+/// row as of the commit, typed as the commit's tree holds it: `None` for a
+/// `DELETE`, and for a row version history no longer holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecipeEntityChange {
     pub commit: engine::Commit,
     pub operation: RecipePatchOperation,
+    pub row: Option<RecipeEntityRow>,
 }
 
 /// One entity two commits differ on. `row` is the entity's canonical row in
@@ -624,7 +780,17 @@ impl RecipeGraph {
 
     /// Creates a change set of `from_ref` whose base is `from_ref`'s head.
     pub async fn branch(&self, actor: &IdentityUUID, from_ref: &IdentityUUID, name: &str) -> Result<engine::Ref, engine::Error> {
-        self.engine.branch(&id(actor)?, &id(from_ref)?, name).await
+        self.branch_at(actor, from_ref, name, None).await
+    }
+
+    /// Creates a change set of `from_ref` whose base is the commit `base`
+    /// names: a commit of `from_ref`'s root, so a change set can start at an
+    /// older commit, and its merge is three-way against that commit. `None`
+    /// is `from_ref`'s head, as `branch` takes it. A base that does not
+    /// exist is `not_found`, and another root's `root_mismatch`.
+    pub async fn branch_at(&self, actor: &IdentityUUID, from_ref: &IdentityUUID, name: &str, base: Option<&IdentityUUID>) -> Result<engine::Ref, engine::Error> {
+        let base = base.map(id).transpose()?;
+        self.engine.branch_at(&id(actor)?, &id(from_ref)?, name, base.as_deref()).await
     }
 
     /// Applies edits to a change set at `version`: upserts, then deletes,
@@ -813,11 +979,13 @@ impl RecipeGraph {
     }
 
     /// Lists the commits of `root`'s primary line that changed the entity
-    /// `key` of `kind`, newest first, each with what it did to the entity:
-    /// the commit that added it, each that updated it, one that deleted
-    /// it. It reads the line's commits and the entity's patches among
-    /// them, and no tree. An entity no commit changed, and a root with no
-    /// primary line, list nothing.
+    /// `key` of `kind`, newest first, each with what it did to the entity
+    /// (the commit that added it, each that updated it, one that deleted
+    /// it) and the entity's row as of the commit, typed as the commit's
+    /// tree holds it; a `DELETE` has none. It reads the line's commits, the
+    /// entity's patches among them and the row versions they pin, and no
+    /// tree. An entity no commit changed, and a root with no primary line,
+    /// list nothing.
     pub async fn entity_history(&self, root: &IdentityUUID, kind: &RecipeEntityKind, key: &IdentityUUID) -> Result<Vec<RecipeEntityChange>, engine::Error> {
         let kind = facade::text("entity kind", kind)?;
         let changes = self.engine.entity_history(&id(root)?, &kind, &id(key)?).await?;
@@ -827,6 +995,7 @@ impl RecipeGraph {
                 Ok(RecipeEntityChange {
                     commit: change.commit,
                     operation: facade::parse("patch operation", &change.operation)?,
+                    row: change.row.as_ref().map(|row| entity_row(&kind, row)).transpose()?,
                 })
             })
             .collect()
@@ -936,28 +1105,65 @@ fn tree(rows: engine::Tree, content_hash: String, findings: Vec<engine::Finding>
     Ok(out)
 }
 
-/// Typed resolutions as the engine takes them.
+/// Every column of a kind's canonical row a field holds, each with its
+/// field; none for a kind the graph has none of.
+fn kind_columns(kind: &str) -> &'static [Column] {
+    match kind {
+        "cover" => RECIPE_COVER_COLUMNS,
+        "ingredient" => RECIPE_INGREDIENT_COLUMNS,
+        "note" => RECIPE_NOTE_COLUMNS,
+        "part" => RECIPE_PART_COLUMNS,
+        "step" => RECIPE_STEP_COLUMNS,
+        "tasting" => RECIPE_TASTING_COLUMNS,
+        "utensil" => RECIPE_UTENSIL_COLUMNS,
+        _ => &[],
+    }
+}
+
+/// Types an entity's canonical row of `kind`.
+fn entity_row(kind: &str, row: &Value) -> Result<RecipeEntityRow, engine::Error> {
+    Ok(match kind {
+        "cover" => RecipeEntityRow::Cover(Box::new(facade::value("cover", row, RECIPE_COVER_READS)?)),
+        "ingredient" => RecipeEntityRow::Ingredient(Box::new(facade::value("ingredient", row, RECIPE_INGREDIENT_READS)?)),
+        "note" => RecipeEntityRow::Note(Box::new(facade::value("note", row, RECIPE_NOTE_READS)?)),
+        "part" => RecipeEntityRow::Part(Box::new(facade::value("part", row, RECIPE_PART_READS)?)),
+        "step" => RecipeEntityRow::Step(Box::new(facade::value("step", row, RECIPE_STEP_READS)?)),
+        "tasting" => RecipeEntityRow::Tasting(Box::new(facade::value("tasting", row, RECIPE_TASTING_READS)?)),
+        "utensil" => RecipeEntityRow::Utensil(Box::new(facade::value("utensil", row, RECIPE_UTENSIL_READS)?)),
+        other => {
+            return Err(engine::Error::Invalid(format!("the Recipe graph has no kind {other:?}")));
+        }
+    })
+}
+
+/// Typed resolutions as the engine takes them: each path's field as the
+/// column that holds it, and a group's value keyed by column.
 fn resolved(resolutions: &[RecipeResolution]) -> Result<Vec<engine::Resolution>, engine::Error> {
     resolutions
         .iter()
         .map(|resolution| {
-            Ok(engine::Resolution {
-                kind: facade::text("entity kind", &resolution.kind)?,
+            let kind = facade::text("entity kind", &resolution.kind)?;
+            let columns = kind_columns(&kind);
+            let resolution = engine::Resolution {
+                kind,
                 entity_key: id(&resolution.entity_key)?,
                 path: resolution.path.clone(),
                 take: resolution.take,
                 value: resolution.value.clone(),
-            })
+            };
+            Ok(facade::resolution_by_column(resolution, columns))
         })
         .collect()
 }
 
-/// Types a merge's or a rebase's result.
+/// Types a merge's or a rebase's result, its conflicts named by field.
 fn merge_result(merged: engine::MergeResult) -> Result<RecipeMergeResult, engine::Error> {
     let conflicts = merged
         .conflicts
         .into_iter()
         .map(|conflict| {
+            let columns = kind_columns(&conflict.kind);
+            let conflict = facade::conflict_by_field(conflict, columns);
             Ok(RecipeConflict {
                 kind: facade::parse("entity kind", &conflict.kind)?,
                 entity_key: facade::parse("entity key", &conflict.entity_key)?,
@@ -965,6 +1171,7 @@ fn merge_result(merged: engine::MergeResult) -> Result<RecipeMergeResult, engine
                 base: conflict.base,
                 ours: conflict.ours,
                 theirs: conflict.theirs,
+                fields: conflict.columns,
                 ours_author: conflict.ours_author,
                 theirs_author: conflict.theirs_author,
             })

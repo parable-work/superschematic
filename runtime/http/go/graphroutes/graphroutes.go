@@ -21,6 +21,8 @@
 //   - a save's edits as the facade takes them, and the rows of a tree the
 //     facade returns as the API's row types hold them: each row's entity
 //     key and its content members, a to-one relation as its key;
+//   - a merge's conflicts named as those rows name their members, and the
+//     resolutions that settle them as the facade takes them;
 //   - a ref, a commit and a release pointer as the API's views hold them,
 //     from the rows of the graph's own tables the facade returns.
 //
@@ -30,10 +32,12 @@
 package graphroutes
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	scalars "github.com/parable-work/superscalar/go"
@@ -77,6 +81,25 @@ func (k *Kind) relation(member string) *Relation {
 		}
 	}
 	return nil
+}
+
+// relationOf is the relation the facade's field holds, or nil.
+func (k *Kind) relationOf(field string) *Relation {
+	for i := range k.Relations {
+		if k.Relations[i].Field == field {
+			return &k.Relations[i]
+		}
+	}
+	return nil
+}
+
+// memberOf is the row's member that holds the facade's field: a
+// relation's key member (authorId), else the field itself.
+func (k *Kind) memberOf(field string) string {
+	if relation := k.relationOf(field); relation != nil {
+		return relation.Member
+	}
+	return field
 }
 
 // Set is a version graph as a generated router serves it (D138).
@@ -270,10 +293,12 @@ func keyOf(value any, key string) any {
 	return related[key]
 }
 
-// BranchInput is the body of branch.
+// BranchInput is the body of branch. Base is the commit the change set
+// starts at, nil for the head of the ref branched.
 type BranchInput struct {
 	From *scalars.IdentityUUID `json:"from"`
 	Name string                `json:"name"`
+	Base *scalars.IdentityUUID `json:"base"`
 }
 
 // VersionInput is the body of seal and discard.
@@ -469,6 +494,182 @@ func Rows(set *Set, tree any) (Values, error) {
 		out[kind.Member] = converted
 	}
 	return out, nil
+}
+
+// Row is the row of kind a row of the facade's holds, as the API's row
+// type of the kind holds it, and nil for none: row is the facade's row
+// type, whose field of the kind is the member, matched as encoding/json
+// matches a field.
+func Row(kind *Kind, row any) (Values, error) {
+	values, err := object(row)
+	if err != nil {
+		return nil, err
+	}
+	typed, _ := member(values, kind.Member).(Values)
+	if typed == nil {
+		return nil, nil
+	}
+	return apiRow(kind, typed), nil
+}
+
+// Conflict is one conflict of a merge or a rebase: its entity's kind, its
+// unit's path, the fields the sides hold differently, and the unit's value
+// on each side as JSON, nil where it is absent.
+type Conflict struct {
+	Kind   string
+	Path   string
+	Fields []string
+	Base   json.RawMessage
+	Ours   json.RawMessage
+	Theirs json.RawMessage
+}
+
+// APIConflict is a conflict the facade returned as the API's types hold
+// it: each unit named as the row's member that holds it, so a to-one
+// relation is named as the member that holds its key (authorId). The whole
+// entity's values (path "") are its row as the API's row type lists it,
+// and a group's the object of its members. A number keeps its digits.
+func APIConflict(set *Set, conflict Conflict) Conflict {
+	kind := set.Kind(conflict.Kind)
+	if kind == nil {
+		return conflict
+	}
+	token, rest := splitPath(conflict.Path)
+	if token != "" {
+		conflict.Path = joinPath(kind.memberOf(token), rest)
+	}
+	if conflict.Fields != nil {
+		fields := make([]string, 0, len(conflict.Fields))
+		for _, field := range conflict.Fields {
+			fields = append(fields, kind.memberOf(field))
+		}
+		conflict.Fields = fields
+	}
+	// A unit that is one member's, or an entry of one, holds that member's
+	// value.
+	if token != "" && (token == "entityKey" || slices.Contains(kind.Fields, kind.memberOf(token))) {
+		return conflict
+	}
+	for _, side := range []*json.RawMessage{&conflict.Base, &conflict.Ours, &conflict.Theirs} {
+		value, ok := objectOf(*side)
+		if !ok {
+			continue
+		}
+		if token == "" {
+			*side = encode(apiRow(kind, value))
+			continue
+		}
+		renamed, related := Values{}, false
+		for field, held := range value {
+			relation := kind.relationOf(field)
+			if relation == nil {
+				renamed[field] = held
+				continue
+			}
+			related = true
+			if target, ok := held.(Values); ok {
+				held = target[relation.Key]
+			}
+			renamed[relation.Member] = held
+		}
+		if related {
+			*side = encode(renamed)
+		}
+	}
+	return conflict
+}
+
+// FacadeResolutions are the body's resolutions as the facade takes them:
+// each path naming the facade's field for the row's member a conflict
+// named, and a group's value keyed likewise.
+func FacadeResolutions(set *Set, resolutions []Resolution) []Resolution {
+	out := make([]Resolution, 0, len(resolutions))
+	for _, resolution := range resolutions {
+		out = append(out, facadeResolution(set.Kind(resolution.Kind), resolution))
+	}
+	return out
+}
+
+func facadeResolution(kind *Kind, resolution Resolution) Resolution {
+	token, rest := splitPath(resolution.Path)
+	if kind == nil || len(kind.Relations) == 0 || token == "" {
+		return resolution
+	}
+	if relation := kind.relation(token); relation != nil {
+		resolution.Path = joinPath(relation.Field, rest)
+		return resolution
+	}
+	if resolution.Value == nil || token == "entityKey" || slices.Contains(kind.Fields, token) {
+		return resolution
+	}
+	value, ok := objectOf(json.RawMessage(*resolution.Value))
+	if !ok {
+		return resolution
+	}
+	renamed, related := Values{}, false
+	for name, held := range value {
+		relation := kind.relation(name)
+		if relation == nil {
+			renamed[name] = held
+			continue
+		}
+		related = true
+		if held != nil {
+			held = Values{relation.Key: held}
+		}
+		renamed[relation.Field] = held
+	}
+	if related {
+		text := string(encode(renamed))
+		resolution.Value = &text
+	}
+	return resolution
+}
+
+// splitPath is a unit path's first reference token, unescaped (RFC 6901),
+// and the rest of the path; "" for the whole entity.
+func splitPath(path string) (string, string) {
+	if !strings.HasPrefix(path, "/") {
+		return "", ""
+	}
+	token, rest := path[1:], ""
+	if end := strings.IndexByte(token, '/'); end >= 0 {
+		token, rest = token[:end], token[end:]
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~"), rest
+}
+
+// joinPath is the unit path of a first reference token and the rest of a
+// path.
+func joinPath(token, rest string) string {
+	return "/" + strings.ReplaceAll(strings.ReplaceAll(token, "~", "~0"), "/", "~1") + rest
+}
+
+// objectOf is the JSON object text holds, its numbers as written, and
+// false for text that is no JSON object.
+func objectOf(text json.RawMessage) (Values, bool) {
+	if len(text) == 0 {
+		return nil, false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, false
+	}
+	out, ok := value.(Values)
+	return out, ok
+}
+
+// encode is the JSON text of values, which hold what JSON does.
+func encode(values Values) json.RawMessage {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(values); err != nil {
+		return nil
+	}
+	return bytes.TrimRight(out.Bytes(), "\n")
 }
 
 // Tree is a tree the facade returned as the API's tree type holds it: each

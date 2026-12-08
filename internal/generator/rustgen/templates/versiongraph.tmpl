@@ -51,6 +51,14 @@ const {{.ConstPrefix}}_READS: &[Column] = &[
     Column::field("{{.Column}}", "{{.Field}}"),
 {{- end}}
 ];
+
+/// Every column of a canonical {{.Kind}} row a field holds, each with its
+/// field: what names a conflict's unit by field.
+const {{.ConstPrefix}}_COLUMNS: &[Column] = &[
+{{- range .Columns}}
+    Column::{{if .Relation}}relation{{else}}field{{end}}("{{.Column}}", "{{.Field}}"),
+{{- end}}
+];
 {{end}}
 /// One kind's edits of a ref. `upsert` writes each value as the ref's row of
 /// its entity, found by its entity key; a value without one is a new
@@ -116,10 +124,18 @@ pub struct {{$g.Name}}MergeResult {
     pub conflicts: Vec<{{$g.Name}}Conflict>,
 }
 
-/// One unit both sides of a merge changed differently, or an edit against a
-/// delete (path `""`). `base`, `ours` and `theirs` are the unit's canonical
-/// values, `None` where the unit is absent; the authors are each side's
-/// author column.
+/// One unit both sides of a merge changed differently. `path` names the
+/// unit by the typed value's field, by the field's JSON name, as an edit
+/// and a tree's row name it: a field (`/contentHash`), an entry of a keyed
+/// or JSON Schema field (`/timings/bake`), a group of fields the graph
+/// declares (`/rating`), or the whole entity (`""`), for an edit against a
+/// delete and for two edits of a kind that is one unit. `base`, `ours` and
+/// `theirs` are the unit's canonical values, `None` where the unit is
+/// absent: a group's is the object of its fields, and the whole entity's
+/// its row, each keyed by field, a to-one relation as the object that holds
+/// its key (`id`). `fields` lists the fields of a group, or of an entity
+/// that is one unit, that ours and theirs hold differently. The authors are
+/// each side's author column.
 #[derive(Debug, Clone, PartialEq)]
 pub struct {{$g.Name}}Conflict {
     pub kind: {{$g.KindEnum}},
@@ -128,13 +144,16 @@ pub struct {{$g.Name}}Conflict {
     pub base: Option<Value>,
     pub ours: Option<Value>,
     pub theirs: Option<Value>,
+    pub fields: Option<Vec<String>>,
     pub ours_author: Option<Value>,
     pub theirs_author: Option<Value>,
 }
 
 /// Settles the conflict at `path` of one entity: it takes the unit from one
 /// side (`take`), or gives its value (`value`, where `Some(Value::Null)` is
-/// a value).
+/// a value). `path` is a conflict's: it names the unit by field, and the
+/// column's name is read too. A group's value is an object of each of the
+/// group's fields; the whole entity takes a side.
 #[derive(Debug, Clone, PartialEq)]
 pub struct {{$g.Name}}Resolution {
     pub kind: {{$g.KindEnum}},
@@ -151,11 +170,33 @@ pub struct {{$g.Name}}Released {
     pub tree: {{$g.Name}}Tree,
 }
 
-/// One commit that changed an entity, and what it did to it.
+/// An entity's row of the {{$g.Name}} graph: a row of one of its kinds, typed
+/// as a tree's row of the kind is. It serializes as its row does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum {{$g.Name}}EntityRow {
+{{- range $g.Kinds}}
+    {{.TypeName}}(Box<{{.TypeName}}>),
+{{- end}}
+}
+
+impl serde::Serialize for {{$g.Name}}EntityRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+{{- range $g.Kinds}}
+            Self::{{.TypeName}}(row) => serde::Serialize::serialize(row.as_ref(), serializer),
+{{- end}}
+        }
+    }
+}
+
+/// One commit that changed an entity, what it did to it, and the entity's
+/// row as of the commit, typed as the commit's tree holds it: `None` for a
+/// `DELETE`, and for a row version history no longer holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct {{$g.Name}}EntityChange {
     pub commit: engine::Commit,
     pub operation: {{$g.OperationEnum}},
+    pub row: Option<{{$g.Name}}EntityRow>,
 }
 
 /// One entity two commits differ on. `row` is the entity's canonical row in
@@ -225,7 +266,17 @@ impl {{$g.Name}}Graph {
 
     /// Creates a change set of `from_ref` whose base is `from_ref`'s head.
     pub async fn branch(&self, actor: &{{$g.KeyType}}, from_ref: &{{$g.KeyType}}, name: &str) -> Result<engine::Ref, engine::Error> {
-        self.engine.branch(&id(actor)?, &id(from_ref)?, name).await
+        self.branch_at(actor, from_ref, name, None).await
+    }
+
+    /// Creates a change set of `from_ref` whose base is the commit `base`
+    /// names: a commit of `from_ref`'s root, so a change set can start at an
+    /// older commit, and its merge is three-way against that commit. `None`
+    /// is `from_ref`'s head, as `branch` takes it. A base that does not
+    /// exist is `not_found`, and another root's `root_mismatch`.
+    pub async fn branch_at(&self, actor: &{{$g.KeyType}}, from_ref: &{{$g.KeyType}}, name: &str, base: Option<&{{$g.KeyType}}>) -> Result<engine::Ref, engine::Error> {
+        let base = base.map(id).transpose()?;
+        self.engine.branch_at(&id(actor)?, &id(from_ref)?, name, base.as_deref()).await
     }
 
     /// Applies edits to a change set at `version`: upserts, then deletes,
@@ -406,11 +457,13 @@ impl {{$g.Name}}Graph {
     }
 
     /// Lists the commits of `root`'s primary line that changed the entity
-    /// `key` of `kind`, newest first, each with what it did to the entity:
-    /// the commit that added it, each that updated it, one that deleted
-    /// it. It reads the line's commits and the entity's patches among
-    /// them, and no tree. An entity no commit changed, and a root with no
-    /// primary line, list nothing.
+    /// `key` of `kind`, newest first, each with what it did to the entity
+    /// (the commit that added it, each that updated it, one that deleted
+    /// it) and the entity's row as of the commit, typed as the commit's
+    /// tree holds it; a `DELETE` has none. It reads the line's commits, the
+    /// entity's patches among them and the row versions they pin, and no
+    /// tree. An entity no commit changed, and a root with no primary line,
+    /// list nothing.
     pub async fn entity_history(&self, root: &{{$g.KeyType}}, kind: &{{$g.KindEnum}}, key: &{{$g.KeyType}}) -> Result<Vec<{{$g.Name}}EntityChange>, engine::Error> {
         let kind = facade::text("entity kind", kind)?;
         let changes = self.engine.entity_history(&id(root)?, &kind, &id(key)?).await?;
@@ -420,6 +473,7 @@ impl {{$g.Name}}Graph {
                 Ok({{$g.Name}}EntityChange {
                     commit: change.commit,
                     operation: facade::parse("patch operation", &change.operation)?,
+                    row: change.row.as_ref().map(|row| entity_row(&kind, row)).transpose()?,
                 })
             })
             .collect()
@@ -501,28 +555,57 @@ fn tree(rows: engine::Tree, content_hash: String, findings: Vec<engine::Finding>
     Ok(out)
 }
 
-/// Typed resolutions as the engine takes them.
+/// Every column of a kind's canonical row a field holds, each with its
+/// field; none for a kind the graph has none of.
+fn kind_columns(kind: &str) -> &'static [Column] {
+    match kind {
+{{- range $g.Kinds}}
+        "{{.Kind}}" => {{.ConstPrefix}}_COLUMNS,
+{{- end}}
+        _ => &[],
+    }
+}
+
+/// Types an entity's canonical row of `kind`.
+fn entity_row(kind: &str, row: &Value) -> Result<{{$g.Name}}EntityRow, engine::Error> {
+    Ok(match kind {
+{{- range $g.Kinds}}
+        "{{.Kind}}" => {{$g.Name}}EntityRow::{{.TypeName}}(Box::new(facade::value("{{.Kind}}", row, {{.ConstPrefix}}_READS)?)),
+{{- end}}
+        other => {
+            return Err(engine::Error::Invalid(format!("the {{$g.Name}} graph has no kind {other:?}")));
+        }
+    })
+}
+
+/// Typed resolutions as the engine takes them: each path's field as the
+/// column that holds it, and a group's value keyed by column.
 fn resolved(resolutions: &[{{$g.Name}}Resolution]) -> Result<Vec<engine::Resolution>, engine::Error> {
     resolutions
         .iter()
         .map(|resolution| {
-            Ok(engine::Resolution {
-                kind: facade::text("entity kind", &resolution.kind)?,
+            let kind = facade::text("entity kind", &resolution.kind)?;
+            let columns = kind_columns(&kind);
+            let resolution = engine::Resolution {
+                kind,
                 entity_key: id(&resolution.entity_key)?,
                 path: resolution.path.clone(),
                 take: resolution.take,
                 value: resolution.value.clone(),
-            })
+            };
+            Ok(facade::resolution_by_column(resolution, columns))
         })
         .collect()
 }
 
-/// Types a merge's or a rebase's result.
+/// Types a merge's or a rebase's result, its conflicts named by field.
 fn merge_result(merged: engine::MergeResult) -> Result<{{$g.Name}}MergeResult, engine::Error> {
     let conflicts = merged
         .conflicts
         .into_iter()
         .map(|conflict| {
+            let columns = kind_columns(&conflict.kind);
+            let conflict = facade::conflict_by_field(conflict, columns);
             Ok({{$g.Name}}Conflict {
                 kind: facade::parse("entity kind", &conflict.kind)?,
                 entity_key: facade::parse("entity key", &conflict.entity_key)?,
@@ -530,6 +613,7 @@ fn merge_result(merged: engine::MergeResult) -> Result<{{$g.Name}}MergeResult, e
                 base: conflict.base,
                 ours: conflict.ours,
                 theirs: conflict.theirs,
+                fields: conflict.columns,
                 ours_author: conflict.ours_author,
                 theirs_author: conflict.theirs_author,
             })

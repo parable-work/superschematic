@@ -55,6 +55,9 @@ type VersionGraphKindInfo struct {
 	// Reads are the columns a canonical row gives a typed value: every
 	// column but a to-one relation's, whose target the row does not hold.
 	Reads []VersionGraphColumnInfo
+	// Columns are every column of a canonical row a field holds, a to-one
+	// relation's among them: what names a conflict's unit by field.
+	Columns []VersionGraphColumnInfo
 }
 
 // VersionGraphColumnInfo pairs a column with the field of the typed value
@@ -107,11 +110,13 @@ func versionGraphs(schema *ir.Schema, types []TypeInfo) ([]VersionGraphInfo, err
 			} else if vg.KeyType != keyType {
 				return nil, fmt.Errorf("rustgen: version graph %s: member %s's entity key is %s, another member's %s", g.Name, typ.Name, keyType, vg.KeyType)
 			}
-			writes, reads := graphColumns(schema, member)
+			writes, reads, columns := graphColumns(schema, member)
 			for _, field := range typ.Fields {
 				if field.IsVersion {
 					// The version field is the types' own, not the schema's.
-					reads = append(reads, VersionGraphColumnInfo{Column: graphdesc.VersionColumn, Field: field.Name})
+					version := VersionGraphColumnInfo{Column: graphdesc.VersionColumn, Field: field.Name}
+					reads = append(reads, version)
+					columns = append(columns, version)
 				}
 			}
 			vg.Kinds = append(vg.Kinds, VersionGraphKindInfo{
@@ -121,6 +126,7 @@ func versionGraphs(schema *ir.Schema, types []TypeInfo) ([]VersionGraphInfo, err
 				ConstPrefix: vg.ConstPrefix + "_" + strings.ToUpper(member.Kind),
 				Writes:      writes,
 				Reads:       reads,
+				Columns:     columns,
 			})
 		}
 		graphs = append(graphs, vg)
@@ -140,8 +146,9 @@ func entityKeyType(typ *TypeInfo) (string, error) {
 }
 
 // graphColumns lists the columns of a member's canonical row a typed
-// upsert writes, and the ones a typed value reads back, in field order.
-func graphColumns(schema *ir.Schema, member graphdesc.Member) (writes, reads []VersionGraphColumnInfo) {
+// upsert writes, the ones a typed value reads back, and every column a
+// field holds, in field order.
+func graphColumns(schema *ir.Schema, member graphdesc.Member) (writes, reads, columns []VersionGraphColumnInfo) {
 	for _, fd := range member.Type.Fields {
 		target := schema.Types[fd.TypeRef.Name]
 		isTable := target != nil && target.Role == ir.RoleDBTable && !target.JsonField && !fd.JsonField
@@ -151,6 +158,7 @@ func graphColumns(schema *ir.Schema, member graphdesc.Member) (writes, reads []V
 		}
 		column := graphdesc.Column(schema, fd)
 		if isTable && !fd.TypeRef.IsMap {
+			columns = append(columns, VersionGraphColumnInfo{Column: column, Field: fd.Name, Relation: true})
 			if column == member.RootColumn || column == graphdesc.RefColumn {
 				// The engine writes the ref and its root.
 				continue
@@ -160,6 +168,7 @@ func graphColumns(schema *ir.Schema, member graphdesc.Member) (writes, reads []V
 		}
 		info := VersionGraphColumnInfo{Column: column, Field: fd.Name}
 		reads = append(reads, info)
+		columns = append(columns, info)
 		if fd.Key || fd.InternalMetadata || isAuditField(fd.Name) || column == graphdesc.TombstoneColumn {
 			// The adapter mints a row id for each ref's row, and writes the
 			// version, the tombstone and the audit columns.
@@ -167,7 +176,7 @@ func graphColumns(schema *ir.Schema, member graphdesc.Member) (writes, reads []V
 		}
 		writes = append(writes, info)
 	}
-	return writes, reads
+	return writes, reads, columns
 }
 
 // isAuditField reports whether a field is one of the audit fields the

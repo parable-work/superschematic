@@ -159,7 +159,7 @@ import { pgPool } from "@superschematic/versiongraph/postgres";
 import { NotTaggedError, NoParentError } from "@superschematic/versiongraph/facade";
 import { createOrm } from "./orm";
 import { RecipeGraph, RecipeGraphDescriptor, RecipeGraphSnapshotEvery } from "./versiongraph";
-import { RecipeEntityKind, RecipePatchOperation, Verdict, type Part, type Step, type Tasting } from "./types";
+import { RecipeEntityKind, RecipePatchOperation, Verdict, type Note, type Part, type Step, type Tasting } from "./types";
 
 const dsn = process.env.SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL!;
 // A database of its own: the graph's sweep lock is an advisory lock, which
@@ -321,6 +321,130 @@ test("the facade arranges a kind ordered by a string key", async () => {
   const page = await orm.partReleased.findPage({ recipe: { title: { eq: "Bread" } }, recipeId: { eq: base62(root) } }, { sort: { field: "rank" }, limit: 2 });
   expect(page.rows.map((p) => p.heading)).toEqual(["Bake", "Mix"]);
   expect((await orm.partReleased.getOne(page.rows[0]!.id)).entityKey).toBe(bake!);
+});
+
+// A change set that starts at an older commit (#1040) merges three ways
+// against it, so what the line changed since conflicts with it. Each
+// conflict is one unit, named by the typed value's field as an edit names
+// it (#1057): a field whose column has another name (parentKey, the column
+// parent_key), a group of fields (#1041: a tasting's rating, its score and
+// its verdict) and a kind that is one unit (a note). A resolution keyed as
+// its conflict was reported is applied, and the entity's history holds its
+// row as of each commit (#1038).
+test("the facade branches at a commit, names each conflict's unit by field and lists an entity's rows", async () => {
+  const g = new RecipeGraph(pgPool(pool), { actor });
+  const root = await recipe();
+  let main = await g.createPrimary(root, "main");
+  const part = (heading: string, rank: string, more: object = {}) => ({ heading, rank, ...more }) as unknown as Part;
+  const tasting = (more: object = {}) =>
+    ({
+      taster: actor,
+      salty: true,
+      score: 4.5,
+      servings: 4,
+      tastedOn: "2026-09-01",
+      tastedAt: new Date("2026-09-01T10:00:00Z"),
+      servedAt: "18:30:00",
+      rested: "1h30m0s",
+      verdict: Verdict.Again,
+      remarks: {},
+      tags: [],
+      helpers: [],
+      bites: [],
+      ...more,
+    }) as unknown as Tasting;
+  const note = (body: string, more: object = {}) => ({ body, ...more }) as unknown as Note;
+
+  const seed = await g.branch(main.id, "seed");
+  const seeded = await g.save(seed.id, seed.version, {
+    part: { upsert: [part("Dough", "F"), part("Crust", "V"), part("Knead", "k")] },
+    note: { upsert: [note("More salt")] },
+    tasting: { upsert: [tasting()] },
+  });
+  const [dough, crust, knead] = seeded.saved.part.map((p) => p.entityKey!);
+  const noteKey = seeded.saved.note[0]!.entityKey!;
+  const tastingKey = seeded.saved.tasting[0]!.entityKey!;
+  await g.commit(seed.id, seeded.ref.version);
+  const first = await g.merge(seed.id, main.id, main.version);
+  main = first.ref;
+
+  const ours = await g.branch(main.id, "ours");
+  expect(ours.base).toBe(first.commit!.id);
+  const oursSaved = await g.save(ours.id, ours.version, {
+    part: { upsert: [part("Knead", "k", { entityKey: knead, parentKey: dough })] },
+    note: { upsert: [note("Less salt", { entityKey: noteKey })] },
+    tasting: { upsert: [tasting({ entityKey: tastingKey, score: 5 })] },
+  });
+  await g.commit(ours.id, oursSaved.ref.version);
+  const second = await g.merge(ours.id, main.id, main.version);
+  main = second.ref;
+
+  // The line's head is the second commit; the change set starts at the first.
+  const theirs = await g.branch(main.id, "theirs", first.commit!.id);
+  expect([theirs.parent, theirs.base, theirs.head]).toEqual([main.id, first.commit!.id, null]);
+  expect((await g.compose(theirs.id)).note.map((n) => n.body)).toEqual(["More salt"]);
+  const theirsSaved = await g.save(theirs.id, theirs.version, {
+    part: { upsert: [part("Knead", "k", { entityKey: knead, parentKey: crust })] },
+    note: { upsert: [note("No salt", { entityKey: noteKey })] },
+    tasting: { upsert: [tasting({ entityKey: tastingKey, verdict: Verdict.Tweak })] },
+  });
+  await g.commit(theirs.id, theirsSaved.ref.version);
+  await expect(g.branch(main.id, "nowhere", "00000000-0000-4000-8000-0000000000ff")).rejects.toMatchObject({ code: "not_found" });
+
+  const conflicted = await g.merge(theirs.id, main.id, main.version);
+  expect(conflicted.commit).toBeNull();
+  expect(conflicted.conflicts.map((c) => [c.kind, c.entityKey, c.path, c.fields])).toEqual([
+    [RecipeEntityKind.Note, noteKey, "", ["body"]],
+    [RecipeEntityKind.Part, knead, "/parentKey", undefined],
+    [RecipeEntityKind.Tasting, tastingKey, "/rating", ["score", "verdict"]],
+  ]);
+  const [whole, column, group] = conflicted.conflicts.map((c) => ({
+    base: JSON.parse(c.base!),
+    ours: JSON.parse(c.ours!),
+    theirs: JSON.parse(c.theirs!),
+  }));
+  // A whole entity's row is keyed by field, as a tree's row is.
+  expect([whole!.base, whole!.ours, whole!.theirs].map((row) => [row.entityKey, row.replyTo, row.body, row.recipe])).toEqual([
+    [noteKey, null, "More salt", { id: base62(root) }],
+    [noteKey, null, "Less salt", { id: base62(root) }],
+    [noteKey, null, "No salt", { id: base62(root) }],
+  ]);
+  expect(Object.keys(whole!.ours).filter((name) => name.includes("_") && name !== "_version")).toEqual([]);
+  expect(column).toEqual({ base: null, ours: dough, theirs: crust });
+  expect(group).toEqual({
+    base: { score: 4.5, verdict: "again" },
+    ours: { score: 5, verdict: "again" },
+    theirs: { score: 4.5, verdict: "tweak" },
+  });
+
+  // A resolution names a conflict's unit, not a field inside it.
+  await expect(
+    g.merge(theirs.id, main.id, main.version, [{ kind: RecipeEntityKind.Tasting, entityKey: tastingKey, path: "/score", take: "ours" }]),
+  ).rejects.toMatchObject({ code: "unmatched_resolution" });
+  const merged = await g.merge(
+    theirs.id,
+    main.id,
+    main.version,
+    conflicted.conflicts.map((c) =>
+      c.path === "/rating"
+        ? { kind: c.kind, entityKey: c.entityKey, path: c.path, value: JSON.stringify({ score: 5, verdict: "tweak" }) }
+        : { kind: c.kind, entityKey: c.entityKey, path: c.path, take: "theirs" as const },
+    ),
+  );
+  expect(merged.conflicts).toEqual([]);
+  const tree = await g.materialize(merged.commit!.id);
+  expect(tree.note.map((n) => n.body)).toEqual(["No salt"]);
+  expect(tree.part.find((p) => p.entityKey === knead)!.parentKey).toBe(crust!);
+  expect(tree.tasting.map((t) => [t.score, t.verdict])).toEqual([[5, Verdict.Tweak]]);
+
+  // Each commit that changed the part, with the part as that commit's tree holds it.
+  const history = await g.entityHistory(root, RecipeEntityKind.Part, knead!);
+  expect(history.map((c) => [c.commit.id, c.operation, (c.row as Part).parentKey ?? null])).toEqual([
+    [merged.commit!.id, RecipePatchOperation.Update, crust],
+    [second.commit!.id, RecipePatchOperation.Update, dough],
+    [first.commit!.id, RecipePatchOperation.Add, null],
+  ]);
+  expect(history[1]!.row).toEqual((await g.materialize(second.commit!.id)).part.find((p) => p.entityKey === knead)!);
 });
 
 // The operations D19 adds, through the typed facade: a merge's message and

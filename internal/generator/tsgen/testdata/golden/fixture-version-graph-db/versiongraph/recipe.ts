@@ -133,6 +133,7 @@ export const RecipeGraphDescriptor: Descriptor = {
         "key": "reply_to",
         "kind": "note"
       },
+      "unit": "entity",
       "excluded": [
         "recipe_id"
       ],
@@ -240,6 +241,12 @@ export const RecipeGraphDescriptor: Descriptor = {
       "root": "recipe_id",
       "tombstone": "deleted_on_ref",
       "version": "_version",
+      "groups": {
+        "rating": [
+          "score",
+          "verdict"
+        ]
+      },
       "excluded": [
         "recipe_id"
       ],

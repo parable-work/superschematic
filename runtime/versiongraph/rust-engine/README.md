@@ -11,10 +11,10 @@ canonical rows, the engine's rules and error codes, and the scenario
 format.
 
 ```
-src/engine.rs      Engine: create_primary, branch, save, arrange, commit, seal, merge,
-                   rebase, revert, release, released, materialize, compose, diff, history,
-                   entity_history, discard; EngineOn, the same over a storage it borrows;
-                   Engine::run_on and ready
+src/engine.rs      Engine: create_primary, branch, branch_at, save, arrange, commit, seal,
+                   merge, rebase, revert, release, released, materialize, compose, diff,
+                   history, entity_history, discard; EngineOn, the same over a storage it
+                   borrows; Engine::run_on and ready
 src/sweep.rs       Engine::sweep and Engine::run_sweeper
 src/storage.rs     the Storage and Tx traits an adapter implements
 src/postgres/      the Postgres adapter, its Client seam and the tokio-postgres binding
@@ -73,12 +73,37 @@ changed and the keys deleted. A root's first release, and a release of the
 commit already released, write the whole tree over the root's rows. For a
 graph with no such kind a release reads and writes what it did before.
 
+`engine.branch(actor, &main.id, name)` starts a change set at the head of
+the ref it branches. `engine.branch_at(actor, &main.id, name, Some(&commit.id))`
+starts it at a commit of the ref's root instead, so the change set
+composes to that commit's tree and its merge is three-way against it;
+`None`, or an empty base, is the head. A base that does not exist is
+`not_found`, and another root's `root_mismatch`.
+
+A merge or a rebase that leaves conflicts returns them and writes nothing.
+A `Conflict` names its unit by `path`: a column (`/instruction`), an entry
+of a keyed or JSON Schema column (`/timings/bake`), a group of columns the
+descriptor's kind declares in `groups` (`/rating`), or the whole entity
+(`""`), for an edit against a delete and for two edits of an entity whose
+kind is one unit (`"unit": "entity"`). `base`, `ours` and `theirs` are the
+unit's canonical values: a group's is the object of its columns and the
+whole entity's its row. `columns` lists the columns of a group, or of an
+entity that is one unit, that ours and theirs hold differently, and is
+`None` on any other conflict. A `Resolution` names the conflict's `path`
+and takes a side or gives the unit's value: an object of each of a group's
+columns, and a side alone for the whole entity.
+
 `engine.entity_history(root, kind, key)` lists the commits of the root's
 primary line that changed one entity, newest first, each an `EntityChange`:
-the commit and what it did, `ADD`, `UPDATE` or `DELETE` (D138). It reads
-the line's commits and the entity's patches among them
-(`Tx::primary_refs`, `Tx::entity_patches`) and no tree, takes no actor, and
-walks at most the engine's ceiling of commits a line.
+the commit, what it did, `ADD`, `UPDATE` or `DELETE` (D138), and `row`, the
+entity's canonical row as of the commit, which is the row the commit's
+tree holds. A `DELETE` has no row, and neither has an entry whose row
+version history no longer holds. It reads the line's commits, the entity's
+patches among them and the row versions those pin (`Tx::primary_refs`,
+`Tx::entity_patches`, `Tx::images`) and no tree, takes no actor, and walks
+at most the engine's ceiling of commits a line. A row of a commit from an
+older schema epoch is read through the graph's epoch steps, and a commit
+from a newer epoch than the engine's is `schema_epoch`.
 
 `engine.on(&storage)` runs the same operations over a storage the caller
 lends, which need not be `'static`: it may borrow a transaction the
@@ -94,7 +119,12 @@ borrows its arguments, so bind them before the closure.
 The generated Rust types crate of a schema that declares a graph carries a
 typed facade over this crate (`<Name>Graph` in `src/versiongraph_<name>.rs`),
 which turns typed edits into canonical rows and canonical rows into typed
-trees.
+trees. It names a conflict's unit by the typed value's field, as an edit
+and a tree's row name it (`facade::conflict_by_field`): a path's column
+(`/content_hash` reads `/contentHash`), the columns a conflict lists, and
+the members of a group's value and of a whole entity's row, a to-one
+relation as the object that holds its key. A resolution it is given names
+its unit by field or by column (`facade::resolution_by_column`).
 
 ## The Postgres adapter
 

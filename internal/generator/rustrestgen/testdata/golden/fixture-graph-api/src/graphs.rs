@@ -402,19 +402,31 @@ fn recipe_operations_graph_saved(set: &GraphSet, saved: &database_types::RecipeS
     json!({ "ref": ref_view(&saved.ref_), "saved": graph_routes::rows(set, &recipe_operations_graph_kinds(&saved.saved)) })
 }
 
-/// A merge's or a rebase's result as the API's type holds it.
-fn recipe_operations_graph_merged(merged: &database_types::RecipeMergeResult) -> Value {
+/// A merge's or a rebase's result as the API's type holds it, each
+/// conflict's unit named as the row's member that holds it.
+fn recipe_operations_graph_merged(set: &GraphSet, merged: &database_types::RecipeMergeResult) -> Value {
     let conflicts: Vec<Value> = merged
         .conflicts
         .iter()
         .map(|conflict| {
+            let kind = value_of(&conflict.kind);
+            let unit = graph_routes::unit(
+                set,
+                kind.as_str().unwrap_or_default(),
+                &conflict.path,
+                conflict.base.as_ref(),
+                conflict.ours.as_ref(),
+                conflict.theirs.as_ref(),
+                conflict.fields.as_deref(),
+            );
             json!({
-                "kind": value_of(&conflict.kind),
+                "kind": kind,
                 "entityKey": value_of(&conflict.entity_key),
-                "path": conflict.path,
-                "base": graph_routes::json_text(conflict.base.as_ref()),
-                "ours": graph_routes::json_text(conflict.ours.as_ref()),
-                "theirs": graph_routes::json_text(conflict.theirs.as_ref()),
+                "path": unit.path,
+                "base": unit.base,
+                "ours": unit.ours,
+                "theirs": unit.theirs,
+                "fields": unit.fields,
                 "oursAuthor": conflict.ours_author.clone().filter(|author| !author.is_null()),
                 "theirsAuthor": conflict.theirs_author.clone().filter(|author| !author.is_null()),
             })
@@ -427,17 +439,19 @@ fn recipe_operations_graph_merged(merged: &database_types::RecipeMergeResult) ->
     })
 }
 
-/// The body's resolutions as the facade takes them.
-fn recipe_operations_graph_resolutions(resolutions: &[graph_routes::Resolution]) -> Result<Vec<database_types::RecipeResolution>, ApiError> {
+/// The body's resolutions as the facade takes them, each unit named as
+/// the facade names the row's member a conflict named.
+fn recipe_operations_graph_resolutions(set: &GraphSet, resolutions: &[graph_routes::Resolution]) -> Result<Vec<database_types::RecipeResolution>, ApiError> {
     resolutions
         .iter()
         .map(|resolution| {
+            let (path, value) = resolution.facade(set)?;
             Ok(database_types::RecipeResolution {
                 kind: parse("a kind", &resolution.kind)?,
                 entity_key: parse("an entity key", &resolution.entity_key)?,
-                path: resolution.path.clone(),
+                path,
                 take: resolution.take.as_deref().map(|take| parse("a side", take)).transpose()?,
-                value: resolution.value_json()?,
+                value,
             })
         })
         .collect()
@@ -498,14 +512,24 @@ pub(crate) async fn recipe_entity_history(
     let root = &args.id;
     recipe_operations_graph_root(graphs, root).await?;
     let _ = &principal;
-    if set.kind(&args.kind).is_none() {
+    let Some(served) = set.kind(&args.kind) else {
         return Err(graph_routes::not_found(format!("the {} graph has no kind {}", set.graph, args.kind)));
-    }
+    };
     let kind: database_types::RecipeEntityKind = parse("a kind", &args.kind)?;
     let changes = graphs.recipe.entity_history(root, &kind, &args.key).await.map_err(refused)?;
+    // Each entry's row as the API's row type of its kind lists it; a
+    // DELETE has none.
     let changes: Vec<Value> = changes
         .iter()
-        .map(|change| json!({ "commit": commit_view(&change.commit), "operation": value_of(&change.operation) }))
+        .map(|change| {
+            let mut entry = Map::new();
+            entry.insert("commit".to_owned(), commit_view(&change.commit));
+            entry.insert("operation".to_owned(), value_of(&change.operation));
+            if let Some(row) = &change.row {
+                entry.insert("row".to_owned(), graph_routes::row(served, &value_of(row)));
+            }
+            Value::Object(entry)
+        })
         .collect();
     graph_routes::recode(Value::Array(changes))
 }
@@ -548,7 +572,17 @@ pub(crate) async fn recipe_branch(
             primary.id
         }
     };
-    let made = graphs.recipe.branch(&actor, &from, &body.name).await.map_err(refused)?;
+    // The change set starts at the commit the body's base names, a commit
+    // of the root, or at the branched ref's head without one.
+    let base: Option<types::IdentityUUID> = match &body.base {
+        Some(base) => {
+            let base: types::IdentityUUID = parse("a commit", base)?;
+            recipe_operations_graph_commit(graphs, root, &base).await?;
+            Some(base)
+        }
+        None => None,
+    };
+    let made = graphs.recipe.branch_at(&actor, &from, &body.name, base.as_ref()).await.map_err(refused)?;
     graph_routes::recode(ref_view(&made))
 }
 
@@ -691,9 +725,9 @@ pub(crate) async fn recipe_merge(
         message: body.message.unwrap_or_default(),
         tag: body.tag.unwrap_or(false),
     };
-    let resolutions = recipe_operations_graph_resolutions(&body.resolutions)?;
+    let resolutions = recipe_operations_graph_resolutions(set, &body.resolutions)?;
     let merged = graphs.recipe.merge(&actor, &source.id, &into, body.version, &resolutions, &options).await.map_err(refused)?;
-    graph_routes::recode(recipe_operations_graph_merged(&merged))
+    graph_routes::recode(recipe_operations_graph_merged(set, &merged))
 }
 
 /// recipe.rebase (`POST /api/recipes/{id}/refs/{ref}/rebase`): Recipe's rebase (D138).
@@ -709,9 +743,9 @@ pub(crate) async fn recipe_rebase(
     let body: graph_routes::RebaseInput = graph_routes::body(&args.input)?;
     let row = recipe_operations_graph_ref(graphs, principal.as_ref(), root, &args.r#ref, true).await?;
     let actor = actor(principal.as_ref())?;
-    let resolutions = recipe_operations_graph_resolutions(&body.resolutions)?;
+    let resolutions = recipe_operations_graph_resolutions(set, &body.resolutions)?;
     let rebased = graphs.recipe.rebase(&actor, &row.id, body.version, &resolutions).await.map_err(refused)?;
-    graph_routes::recode(recipe_operations_graph_merged(&rebased))
+    graph_routes::recode(recipe_operations_graph_merged(set, &rebased))
 }
 
 /// recipe.revert (`POST /api/recipes/{id}/refs/{ref}/revert`): Recipe's revert (D138).

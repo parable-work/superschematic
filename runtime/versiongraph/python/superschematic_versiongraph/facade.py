@@ -13,12 +13,16 @@ instant comes back as a datetime. A value read back has its canonical form:
 a UUID in base62, an instant in UTC, a time of day as HH:MM:SS, a duration
 in the scalar core's form. A to-one relation is written as its target's key
 and read back empty, since the row does not hold its target.
+
+A merge's conflicts and resolutions name each unit by the typed value's
+field, by its JSON name, as an edit and a tree's row do; the engine's name
+it by column.
 """
 
 import copy
 import json
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any, Callable, Dict, Generic, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
@@ -55,6 +59,9 @@ __all__ = [
     "TypedKindEdits",
     "TypedSaveResult",
     "TypedReleased",
+    "TypedConflict",
+    "TypedMergeResult",
+    "TypedEntityChange",
     "VersionGraphFacade",
     "Change",
     "Client",
@@ -161,6 +168,59 @@ class TypedReleased(Generic[TreeT]):
     tree: TreeT
 
 
+@dataclass(frozen=True)
+class TypedConflict:
+    """One unit both sides of a merge changed differently. path names the
+    unit by the typed value's field, by its JSON name, as an edit and a
+    tree's row name it: a field (/contentHash), an entry of a keyed or JSON
+    Schema field (/timings/bake), a group of fields the graph declares
+    (/rating), or the whole entity (""), for an edit against a delete and
+    for two edits of a kind that is one unit. base, ours and theirs are the
+    unit's canonical values as JSON text, None where the unit is absent. A
+    group's is the object of its fields, a to-one relation among them as the
+    object that holds its key, as an upsert takes one, so a side's value is a
+    resolution's as it stands. The whole entity's is its row keyed by field,
+    as a tree's row is: its to-one relations are left out, and the kind's
+    model reads it. fields lists the fields of a group, or of an entity that
+    is one unit, that ours and theirs hold differently, and is None for any
+    other conflict. The authors are each side's author column, as JSON
+    text."""
+
+    kind: str
+    entity_key: str
+    path: str
+    base: Optional[str] = None
+    ours: Optional[str] = None
+    theirs: Optional[str] = None
+    fields: Optional[List[str]] = None
+    ours_author: Optional[str] = None
+    theirs_author: Optional[str] = None
+
+
+@dataclass
+class TypedMergeResult:
+    """The target of a merge, or the change set a rebase moved, and the
+    commit written, with the conflicts left, each named by field. When
+    conflicts is not empty nothing was written and ref is the ref as it
+    was."""
+
+    ref: Ref
+    commit: Optional[Commit]
+    conflicts: List[TypedConflict]
+
+
+@dataclass(frozen=True)
+class TypedEntityChange(Generic[T]):
+    """One commit that changed an entity, what it did to it (operation is
+    ADD, UPDATE or DELETE), and the entity's row as of the commit, typed as
+    a tree's row of its kind is; None for a DELETE, and for a row version
+    history no longer holds."""
+
+    commit: Commit
+    operation: str
+    row: Optional[T] = None
+
+
 class VersionGraphFacade(Generic[TreeT, EditsT]):
     """A version graph's typed operations over the engine and the Postgres
     adapter: refs that hold sparse override rows of each member kind,
@@ -181,6 +241,16 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
         self._client = client
         self._actor = actor
         self._by_kind = {k.kind: k for k in graph.kinds}
+        # Each kind's columns by column name and by field name, the first
+        # of a name winning.
+        self._by_column: Dict[str, Dict[str, Column]] = {}
+        self._by_field: Dict[str, Dict[str, Column]] = {}
+        for k in graph.kinds:
+            by_column = self._by_column.setdefault(k.kind, {})
+            by_field = self._by_field.setdefault(k.kind, {})
+            for c in k.columns:
+                by_column.setdefault(c.column, c)
+                by_field.setdefault(c.field, c)
         self._columns: Dict[str, Dict[str, str]] = {
             k["kind"]: k["columns"] for k in json.loads(graph.descriptor)["kinds"]
         }
@@ -215,9 +285,13 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
         """Creates a primary line of root: a ref with no parent."""
         return self._engine.create_primary(self._actor, root, name)
 
-    def branch(self, from_ref: str, name: str) -> Ref:
-        """Creates a change set of from_ref whose base is from_ref's head."""
-        return self._engine.branch(self._actor, from_ref, name)
+    def branch(self, from_ref: str, name: str, base: Optional[str] = None) -> Ref:
+        """Creates a change set of from_ref whose base is from_ref's head, or
+        the commit base names: a commit of from_ref's root, so a change set
+        can start at an older commit, and its merge is three-way against
+        that commit. A base that does not exist is NotFoundError, and
+        another root's RootMismatchError."""
+        return self._engine.branch(self._actor, from_ref, name, base)
 
     def save(self, ref: str, version: int, edits: EditsT) -> TypedSaveResult[TreeT]:
         """Applies edits to a change set at version: upserts, then deletes,
@@ -280,23 +354,32 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
         target_version: int,
         resolutions: Sequence[Resolution] = (),
         options: CommitOptions = CommitOptions(),
-    ) -> MergeResult:
+    ) -> TypedMergeResult:
         """Merges source's head into target at target_version, against
         source's base. Without conflicts it writes the result onto target and
         commits it in the same transaction, with options' message and tag.
-        With conflicts left after resolutions it returns them and writes
-        nothing. It is the only write a primary line takes."""
-        return self._engine.merge(self._actor, source, target, target_version, resolutions, options)
+        With conflicts left after resolutions it returns them, each unit
+        named by field, and writes nothing. A resolution's path is a
+        conflict's: it names the unit by field, and the column's name is
+        read too. A group's value is an object of each of the group's
+        fields; the whole entity takes a side. It is the only write a
+        primary line takes."""
+        merged = self._engine.merge(
+            self._actor, source, target, target_version, [self._resolution(r) for r in resolutions], options
+        )
+        return self._merged(merged)
 
-    def rebase(self, draft: str, version: int, resolutions: Sequence[Resolution] = ()) -> MergeResult:
+    def rebase(self, draft: str, version: int, resolutions: Sequence[Resolution] = ()) -> TypedMergeResult:
         """Moves a change set at version onto its parent's head: it merges
         the parent's head into the change set against the change set's base,
         with its composed tree, uncommitted work included, as ours. Without
         conflicts it rewrites the change set's rows over the new base, moves
         its base and commits on it after its previous head. With conflicts
-        left after resolutions it returns them and writes nothing. A primary
-        line is NoParentError."""
-        return self._engine.rebase(self._actor, draft, version, resolutions)
+        left after resolutions it returns them, each unit named by field as
+        merge names it, and writes nothing. A primary line is
+        NoParentError."""
+        rebased = self._engine.rebase(self._actor, draft, version, [self._resolution(r) for r in resolutions])
+        return self._merged(rebased)
 
     def revert(self, ref: str, version: int, to_commit: str) -> CommitResult:
         """Writes the rows that make a change set at version compose to the
@@ -341,14 +424,24 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
         """Lists the commits a ref wrote, newest first."""
         return self._engine.history(ref)
 
-    def entity_history(self, root: str, kind: str, key: str) -> List[EntityChange]:
+    def entity_history(self, root: str, kind: str, key: str) -> List[TypedEntityChange[Any]]:
         """Lists the commits of root's primary line that changed the entity
         key of kind, named as the descriptor names it, newest first, each
-        with what it did to the entity: ADD, UPDATE or DELETE. It reads the
-        line's commits and the entity's patches among them, and no tree. A
-        root with no primary line, or an entity no commit changed, lists
-        nothing."""
-        return self._engine.entity_history(root, kind, key)
+        with what it did to the entity (ADD, UPDATE or DELETE) and the
+        entity's row as of the commit, typed as the commit's tree holds it;
+        a DELETE has none. It reads the line's commits, the entity's patches
+        among them and the row versions they pin, and no tree. A root with
+        no primary line, or an entity no commit changed, lists nothing."""
+        changes = self._engine.entity_history(root, kind, key)
+        member = self._by_kind.get(kind)
+        return [
+            TypedEntityChange(
+                change.commit,
+                change.operation,
+                self._value(member, change.row) if change.row is not None and member is not None else None,
+            )
+            for change in changes
+        ]
 
     def discard(self, ref: str, version: int) -> None:
         """Soft-deletes a ref at version, which frees its name."""
@@ -417,3 +510,113 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
         columns = loads(row)
         fields = {c.field: columns[c.column] for c in kind.columns if not c.relation_key and c.column in columns}
         return kind.parse(dumps(fields))
+
+    def _merged(self, merged: MergeResult) -> TypedMergeResult:
+        """A merge's or a rebase's result, its conflicts named by field."""
+        return TypedMergeResult(merged.ref, merged.commit, [self._conflict(c) for c in merged.conflicts])
+
+    def _conflict(self, conflict: Conflict) -> TypedConflict:
+        """A conflict the engine returned, named by field as a tree's row
+        is: its path's column, the columns it lists, and the members of a
+        group's value and of a whole entity's row. A unit under a column (a
+        key of a keyed column, say) keeps its own names."""
+        out = TypedConflict(
+            conflict.kind,
+            conflict.entity_key,
+            conflict.path,
+            conflict.base,
+            conflict.ours,
+            conflict.theirs,
+            conflict.columns,
+            conflict.ours_author,
+            conflict.theirs_author,
+        )
+        by_column = self._by_column.get(conflict.kind)
+        if by_column is None:
+            return out
+        token, rest = _split_path(conflict.path)
+        column = by_column.get(token)
+        named: Dict[str, Any] = {}
+        if column is not None:
+            named["path"] = _join_path(column.field, rest)
+        else:
+            # The whole entity (""), or a group: the value is an object of
+            # columns.
+            for side in ("base", "ours", "theirs"):
+                value = getattr(conflict, side)
+                if value is not None:
+                    named[side] = _fields_of(by_column, value, conflict.path == "")
+        if conflict.columns is not None:
+            named["fields"] = [by_column[name].field if name in by_column else name for name in conflict.columns]
+        return replace(out, **named)
+
+    def _resolution(self, resolution: Resolution) -> Resolution:
+        """The resolution the engine takes for a typed one: its path's field
+        as the column it holds, and a group's value keyed by column. A path
+        that names a column already, as the engine's conflicts do, is
+        kept."""
+        by_field = self._by_field.get(resolution.kind)
+        by_column = self._by_column.get(resolution.kind)
+        if by_field is None or by_column is None:
+            return resolution
+        token, rest = _split_path(resolution.path)
+        column = by_field.get(token) or by_column.get(token)
+        if column is not None:
+            return replace(resolution, path=_join_path(column.column, rest))
+        if resolution.value and resolution.path != "":
+            return replace(resolution, value=_columns_of(by_field, by_column, resolution.value))
+        return resolution
+
+
+def _split_path(path: str) -> Tuple[str, str]:
+    """A unit path's first reference token, unescaped (RFC 6901), and the
+    rest of the path; two empty strings for the whole entity."""
+    if not path.startswith("/"):
+        return "", ""
+    end = path.find("/", 1)
+    token = path[1:] if end < 0 else path[1:end]
+    return token.replace("~1", "/").replace("~0", "~"), "" if end < 0 else path[end:]
+
+
+def _join_path(token: str, rest: str) -> str:
+    """The unit path of a first reference token and the rest of a path."""
+    return "/" + token.replace("~", "~0").replace("/", "~1") + rest
+
+
+def _fields_of(by_column: Mapping[str, Column], text: str, row: bool) -> str:
+    """An object of a kind's columns, as JSON text, keyed by field: a
+    group's value, or with row set a whole entity's row. A to-one relation
+    is the object that holds its key, as an upsert takes one; a row leaves
+    it out, as a tree's row does. Its numbers keep their digits. Text that
+    is not an object is returned as it is."""
+    value = loads(text)
+    if not isinstance(value, dict):
+        return text
+    out: Dict[str, Any] = {}
+    for name, member in value.items():
+        column = by_column.get(name)
+        if column is None:
+            out[name] = member
+        elif not column.relation_key:
+            out[column.field] = member
+        elif not row:
+            out[column.field] = None if member is None else {column.relation_key: member}
+    return dumps(out)
+
+
+def _columns_of(by_field: Mapping[str, Column], by_column: Mapping[str, Column], text: str) -> str:
+    """_fields_of's inverse for a group's value: an object keyed by field,
+    or by column already, as JSON text keyed by column."""
+    value = loads(text)
+    if not isinstance(value, dict):
+        return text
+    out: Dict[str, Any] = {}
+    for name, member in value.items():
+        column = by_field.get(name) or by_column.get(name)
+        if column is None:
+            out[name] = member
+        elif column.relation_key and isinstance(member, dict):
+            out[column.column] = member.get(column.relation_key)
+        else:
+            out[column.column] = member
+    return dumps(out)

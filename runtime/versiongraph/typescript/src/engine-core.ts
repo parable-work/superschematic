@@ -149,10 +149,15 @@ export interface CommitResult {
 }
 
 /**
- * One unit both sides of a merge changed differently, or an edit against a
- * delete (path ""). base, ours and theirs are the unit's canonical values as
- * JSON text, absent where the unit is absent; the authors are each side's
- * author column.
+ * One unit both sides of a merge changed differently: a column
+ * (/<column>), an entry of a keyed or JSON Schema column, a group of
+ * columns (/<group>), or the whole entity (path ""), for an edit against a
+ * delete and for two edits of an entity whose kind is one unit. base, ours
+ * and theirs are the unit's canonical values as JSON text, absent where the
+ * unit is absent: a group's is the object of its columns, the whole
+ * entity's its row. columns lists the columns of a group, or of an entity
+ * that is one unit, that ours and theirs hold differently. The authors are
+ * each side's author column.
  */
 export interface Conflict {
   kind: string;
@@ -161,6 +166,7 @@ export interface Conflict {
   base?: string;
   ours?: string;
   theirs?: string;
+  columns?: string[];
   oursAuthor?: string;
   theirsAuthor?: string;
 }
@@ -208,10 +214,15 @@ export interface Change {
   row?: string;
 }
 
-/** One commit that changed an entity, and what it did to it. */
+/**
+ * One commit that changed an entity, what it did to it, and the entity's
+ * row as of the commit (JSON text), as the commit's tree holds it; absent
+ * for a DELETE, and for a row version history no longer holds.
+ */
 export interface EntityChange {
   commit: Commit;
   operation: "ADD" | "UPDATE" | "DELETE";
+  row?: string;
 }
 
 /** Configure a maintenance pass. */
@@ -528,9 +539,14 @@ export class EngineBase {
     return this.#transact(this.#ops.createPrimary(actor, root, name));
   }
 
-  /** Creates a change set of fromRef whose base is fromRef's head. */
-  async branch(actor: string, fromRef: string, name: string): Promise<Ref> {
-    return this.#transact(this.#ops.branch(actor, fromRef, name));
+  /**
+   * Creates a change set of fromRef whose base is fromRef's head, or the
+   * commit base names: a commit of fromRef's root, so a change set can
+   * start at an older commit and merge three ways against it. A base that
+   * does not exist is NotFoundError; another root's is RootMismatchError.
+   */
+  async branch(actor: string, fromRef: string, name: string, base?: string | null): Promise<Ref> {
+    return this.#transact(this.#ops.branch(actor, fromRef, name, base));
   }
 
   /**
@@ -675,11 +691,16 @@ export class EngineBase {
 
   /**
    * Lists the commits of root's primary line that changed the entity key of
-   * kind, newest first, each with what it did to the entity (D138). It
-   * reads the line's commits and the entity's patches among them, and no
-   * tree. A root with several primary lines lists each line's in the order
-   * the lines were created; one with none, or an entity no commit changed,
-   * lists nothing. It walks at most the engine's ceiling of commits a line.
+   * kind, newest first, each with what it did to the entity (D138) and,
+   * but for a DELETE, the entity's row as of the commit: the row version
+   * the commit's patch pins, read from history as the engine's epoch reads
+   * it, which is the row the commit's tree holds; an entry whose row
+   * version history no longer holds has none. It reads the line's
+   * commits, the entity's patches among them and those row versions, and
+   * no tree. A root with several primary lines lists each line's in the
+   * order the lines were created; one with none, or an entity no commit
+   * changed, lists nothing. It walks at most the engine's ceiling of
+   * commits a line.
    */
   async entityHistory(root: string, kind: string, key: string): Promise<EntityChange[]> {
     return this.#transact(this.#ops.entityHistory(root, kind, key));
@@ -815,9 +836,9 @@ export class SyncEngine {
     return this.#transact(this.#ops.createPrimary(actor, root, name));
   }
 
-  /** Engine's branch: creates a change set of fromRef whose base is fromRef's head. */
-  branch(actor: string, fromRef: string, name: string): Ref {
-    return this.#transact(this.#ops.branch(actor, fromRef, name));
+  /** Engine's branch: creates a change set of fromRef whose base is fromRef's head, or the commit base names. */
+  branch(actor: string, fromRef: string, name: string, base?: string | null): Ref {
+    return this.#transact(this.#ops.branch(actor, fromRef, name, base));
   }
 
   /** Engine's save: applies edits to a change set at version. */
@@ -899,7 +920,7 @@ export class SyncEngine {
     return this.#transact(this.#ops.history(ref));
   }
 
-  /** Engine's entityHistory: lists the commits of root's primary line that changed an entity, newest first. */
+  /** Engine's entityHistory: lists the commits of root's primary line that changed an entity, newest first, each with the entity's row as of it. */
   entityHistory(root: string, kind: string, key: string): EntityChange[] {
     return this.#transact(this.#ops.entityHistory(root, kind, key));
   }
@@ -993,12 +1014,20 @@ class Operations {
     return (tx) => tx.createRef({ root, parent: null, base: null, name, actor });
   }
 
-  branch(actor: string, fromRef: string, name: string): Body<Ref> {
+  branch(actor: string, fromRef: string, name: string, base?: string | null): Body<Ref> {
     actor = actorID(actor);
     fromRef = id("id", fromRef);
+    const at = base === undefined || base === null || base === "" ? null : id("id", base);
     return this.#transaction(function* (tx) {
       const from = yield* this.#readRef(tx, fromRef, undefined, false);
-      return yield* tx.createRef({ root: from.root, parent: from.id, base: from.head, name, actor });
+      if (at === null) {
+        return yield* tx.createRef({ root: from.root, parent: from.id, base: from.head, name, actor });
+      }
+      const commit = yield* tx.readCommit(at);
+      if (commit.root !== from.root) {
+        throw new RootMismatchError();
+      }
+      return yield* tx.createRef({ root: from.root, parent: from.id, base: commit.id, name, actor });
     });
   }
 
@@ -1324,7 +1353,7 @@ class Operations {
 
   entityHistory(root: string, kind: string, key: string): Body<EntityChange[]> {
     root = id("id", root);
-    this.#kind(kind);
+    const roles = this.#kind(kind);
     key = id("entity key", key);
     return this.#transaction(function* (tx) {
       const changes: EntityChange[] = [];
@@ -1338,12 +1367,40 @@ class Operations {
           kind,
           key,
         );
-        const operations = new Map(patches.map((p) => [p.commit, p.operation]));
-        for (const commit of commits) {
-          const operation = operations.get(commit.id);
-          if (operation !== undefined) {
-            changes.push({ commit, operation });
+        // The row versions the patches pin, read from history: each is
+        // the entity's row in its commit's tree.
+        const pinned = patches.filter((p) => p.operation !== "DELETE");
+        const images = new Map<string, string>();
+        if (pinned.length > 0) {
+          const pins = pinned.map((p) => ({ id: p.entityId, version: p.entityVersion }));
+          for (const image of yield* tx.images(kind, pins)) {
+            const r = this.#readRow(roles, image);
+            images.set(`${r.id}/${r.version}`, image);
           }
+        }
+        const byCommit = new Map(patches.map((p) => [p.commit, p]));
+        for (const commit of commits) {
+          const patch = byCommit.get(commit.id);
+          if (patch === undefined) {
+            continue;
+          }
+          if (patch.operation === "DELETE") {
+            changes.push({ commit, operation: patch.operation });
+            continue;
+          }
+          // A row version history no longer holds lists without its row.
+          const image = images.get(`${patch.entityId}/${patch.entityVersion}`);
+          if (image === undefined) {
+            changes.push({ commit, operation: patch.operation });
+            continue;
+          }
+          if (commit.schemaEpoch > this.schemaEpoch) {
+            throw new SchemaEpochError(
+              `the commit is from a newer schema epoch: commit ${commit.id} has epoch ${commit.schemaEpoch}, this graph ${this.schemaEpoch}`,
+            );
+          }
+          const row = this.#upgrade({ [kind]: [image] }, commit.schemaEpoch)[kind]?.[0] ?? image;
+          changes.push({ commit, operation: patch.operation, row });
         }
       }
       return changes;
@@ -2213,6 +2270,10 @@ function decodeConflicts(value: JsonValue): Conflict[] {
       if (unit !== undefined) {
         out[member] = stringifyJson(unit);
       }
+    }
+    const columns = conflict.get("columns");
+    if (Array.isArray(columns)) {
+      out.columns = columns as string[];
     }
     return out;
   });

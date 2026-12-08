@@ -1,6 +1,6 @@
 {
   "name": "entity_history",
-  "description": "An entity's history lists the commits of its root's primary line that changed it, newest first, each with what it did: the commit that added it, each that updated it, the one that deleted it and the one that brought it back. A commit that changed other entities alone, a change set's own commits, an entity no commit changed, another kind's entity of the same key and another root's are not in it; a root with no primary line has none.",
+  "description": "An entity's history lists the commits of its root's primary line that changed it, newest first, each with what it did: the commit that added it, each that updated it, the one that deleted it and the one that brought it back. Each entry but a delete's holds the entity's row as of its commit, which is the row the commit's tree holds. A commit that changed other entities alone, a change set's own commits, an entity no commit changed, another kind's entity of the same key and another root's are not in it; a root with no primary line has none.",
   "roots": ["Bread", "Soup", "Stew"],
   "steps": [
     {"op": "entityHistory", "root": "Stew", "kind": "part", "key": "Mix", "expect": {"entityHistory": []}},
@@ -18,7 +18,9 @@
     {"op": "commit", "ref": "write", "as": "draft1"},
     {"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Mix", "expect": {"entityHistory": []}},
     {"op": "merge", "source": "write", "target": "main", "tag": true, "as": "c1"},
-    {"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Mix", "expect": {"entityHistory": [{"commit": "c1", "operation": "ADD"}]}},
+    {"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Mix", "expect": {"entityHistory": [
+      {"commit": "c1", "operation": "ADD", "row": {"entity_key": "Mix", "parent_key": null, "rank": "F", "heading": "Mix", "deleted_on_ref": false}}
+    ]}},
 
     {"op": "branch", "from": "main", "name": "edit", "as": "edit"},
     {"op": "save", "ref": "edit", "edits": {"part": {"upsert": [
@@ -47,16 +49,22 @@
     {"op": "merge", "source": "back", "target": "main", "tag": true, "as": "c5"},
 
     {"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Mix", "expect": {"entityHistory": [
-      {"commit": "c5", "operation": "ADD"},
-      {"commit": "c4", "operation": "DELETE"},
-      {"commit": "c2", "operation": "UPDATE"},
-      {"commit": "c1", "operation": "ADD"}
+      {"commit": "c5", "operation": "ADD", "row": {"entity_key": "Mix", "rank": "V", "heading": "Mix again"}},
+      {"commit": "c4", "operation": "DELETE", "row": null},
+      {"commit": "c2", "operation": "UPDATE", "row": {"entity_key": "Mix", "rank": "F", "heading": "Mix well"}},
+      {"commit": "c1", "operation": "ADD", "row": {"entity_key": "Mix", "rank": "F", "heading": "Mix"}}
     ]}},
     {"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Bake", "expect": {"entityHistory": [
-      {"commit": "c3", "operation": "UPDATE"},
-      {"commit": "c1", "operation": "ADD"}
+      {"commit": "c3", "operation": "UPDATE", "row": {"entity_key": "Bake", "heading": "Bake hot"}},
+      {"commit": "c1", "operation": "ADD", "row": {"entity_key": "Bake", "heading": "Bake"}}
     ]}},
-    {"op": "entityHistory", "root": "Bread", "kind": "step", "key": "Mix", "expect": {"entityHistory": [{"commit": "c1", "operation": "ADD"}]}},
+    {"op": "materialize", "commit": "c2", "expect": {"tree": {
+      "part": [{"entity_key": "Mix", "heading": "Mix well"}, {"entity_key": "Bake", "heading": "Bake"}],
+      "step": [{"entity_key": "Mix", "instruction": "Mix"}]
+    }}},
+    {"op": "entityHistory", "root": "Bread", "kind": "step", "key": "Mix", "expect": {"entityHistory": [
+      {"commit": "c1", "operation": "ADD", "row": {"entity_key": "Mix", "position": 1, "instruction": "Mix", "timings": {}}}
+    ]}},
     {"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Rest", "expect": {"entityHistory": []}},
     {"op": "entityHistory", "root": "Soup", "kind": "part", "key": "Mix", "expect": {"entityHistory": []}},
 
@@ -69,8 +77,8 @@
     {"op": "merge", "source": "stock", "target": "soup", "as": "s1"},
     {"op": "entityHistory", "root": "Soup", "kind": "part", "key": "Mix", "expect": {"entityHistory": [{"commit": "s1", "operation": "ADD"}]}},
     {"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Mix", "walkCeiling": 2, "expect": {"entityHistory": [
-      {"commit": "c5", "operation": "ADD"},
-      {"commit": "c4", "operation": "DELETE"}
+      {"commit": "c5", "operation": "ADD", "row": {"heading": "Mix again"}},
+      {"commit": "c4", "operation": "DELETE", "row": null}
     ]}}
   ]
 }

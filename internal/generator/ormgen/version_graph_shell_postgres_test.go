@@ -44,13 +44,431 @@ func TestVersionGraphShellOnPostgres(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ormDir, "graph_release_test.go"), []byte(versionGraphReleaseTest), 0o644); err != nil {
 		t.Fatalf("write graph release test: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(ormDir, "graph_units_test.go"), []byte(versionGraphUnitsTest), 0o644); err != nil {
+		t.Fatalf("write graph units test: %v", err)
+	}
 	out := runORMModule(t, ormDir)
-	for _, test := range []string{"TestVersionGraphShellOnPostgres", "TestVersionGraphFacadeKeepsEveryClass", "TestVersionGraphFacadeArranges", "TestVersionGraphFacadeReleasesRebasesAndSweeps"} {
+	for _, test := range []string{"TestVersionGraphShellOnPostgres", "TestVersionGraphFacadeKeepsEveryClass", "TestVersionGraphFacadeArranges", "TestVersionGraphFacadeReleasesRebasesAndSweeps", "TestVersionGraphFacadeNamesUnitsByField", "TestVersionGraphFacadeBranchesAtACommit", "TestVersionGraphFieldNames"} {
 		if !strings.Contains(out, "--- PASS: "+test) {
 			t.Fatalf("the generated ORM module did not run %s", test)
 		}
 	}
 }
+
+// versionGraphUnitsTest holds what the facade names by field (#1057): a
+// merge's conflicts and the resolutions that settle them, over a field
+// whose column has another name (Part.parentKey, the column parent_key),
+// the fixture's group of a tasting's score and verdict (#1041) and a note,
+// which is one unit; a change set branched at an older commit (#1040); and
+// an entity's history with each entry's row (#1038).
+const versionGraphUnitsTest = `package orm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	versiongraph "github.com/parable-work/superschematic/runtime/versiongraph/go"
+	types "example.com/schemas/types/go/fixture-version-graph-db"
+)
+
+// unitsTasting is a tasting of score and verdict, with every other field
+// the same.
+func unitsTasting(t *testing.T, key *types.IdentityUUID, score float64, verdict types.Verdict) *types.Tasting {
+	t.Helper()
+	parse := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	taster, err := types.ParseIdentityUserID("0e7d4b1a-3c2f-4a6e-8b9d-1f2e3d4c5b6a")
+	parse(err)
+	tastedOn, err := types.ParseTemporalDate("2026-09-01")
+	parse(err)
+	tastedAt, err := types.ParseTemporalDateTime("2026-09-01T10:00:00Z")
+	parse(err)
+	servedAt, err := types.ParseTemporalTime("18:30:00")
+	parse(err)
+	rested, err := types.ParseTemporalDuration("1h30m")
+	parse(err)
+	return &types.Tasting{
+		EntityKey: key, Taster: taster, Salty: true, Score: score, Servings: 4,
+		TastedOn: tastedOn, TastedAt: tastedAt, ServedAt: servedAt, Rested: rested,
+		Verdict: verdict, Remarks: types.GenericJSON("{}"), Tags: []string{}, Helpers: []types.IdentityUUID{}, Bites: [][]types.GenericInt64{},
+	}
+}
+
+// unitsMembers are the members of a JSON object, each as written.
+func unitsMembers(t *testing.T, raw json.RawMessage) map[string]json.RawMessage {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	return members
+}
+
+// TestVersionGraphFacadeNamesUnitsByField: a conflict names its unit by
+// the typed value's field, by its JSON name, and a resolution keyed by
+// that name is applied; the column's name is read too.
+func TestVersionGraphFacadeNamesUnitsByField(t *testing.T) {
+	dsn := os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to run the version graph facade against Postgres")
+	}
+	db, _ := openShellDatabase(t, dsn)
+	ctx := WithUserID(context.Background(), mustShellUUID(t, "5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90"))
+	g := db.RecipeGraph()
+	recipe, err := db.Recipe.CreateOne(ctx, &types.Recipe{Title: "Loaf"})
+	if err != nil {
+		t.Fatalf("create recipe: %v", err)
+	}
+	main, err := g.CreatePrimary(ctx, *recipe.Id, "main")
+	if err != nil {
+		t.Fatalf("CreatePrimary: %v", err)
+	}
+	mainID := *main.Id
+	seed := landShell(t, ctx, g, mainID, main.Version, "seed", RecipeEdits{
+		Part: GraphEdits[types.Part]{Upsert: []*types.Part{
+			{Rank: "F", Heading: "Dough"}, {Rank: "V", Heading: "Crust"}, {Rank: "k", Heading: "Knead"},
+		}},
+		Note:    GraphEdits[types.Note]{Upsert: []*types.Note{{Body: "More salt"}}},
+		Tasting: GraphEdits[types.Tasting]{Upsert: []*types.Tasting{unitsTasting(t, nil, 4.5, types.Verdict_Again)}},
+	}, RecipeCommitOptions{})
+	dough, crust, knead := *seed.saved.Saved.Part[0].EntityKey, *seed.saved.Saved.Part[1].EntityKey, *seed.saved.Saved.Part[2].EntityKey
+	noteKey, tastingKey := seed.saved.Saved.Note[0].EntityKey, seed.saved.Saved.Tasting[0].EntityKey
+
+	// Two change sets of one base, which change the same three units.
+	side := func(name string, parent types.IdentityUUID, body string, tasting *types.Tasting) types.IdentityUUID {
+		t.Helper()
+		draft, err := g.Branch(ctx, mainID, name)
+		if err != nil {
+			t.Fatalf("Branch %s: %v", name, err)
+		}
+		saved, err := g.Save(ctx, *draft.Id, draft.Version, RecipeEdits{
+			Part:    GraphEdits[types.Part]{Upsert: []*types.Part{{EntityKey: &knead, ParentKey: &parent, Rank: "k", Heading: "Knead"}}},
+			Note:    GraphEdits[types.Note]{Upsert: []*types.Note{{EntityKey: noteKey, Body: body}}},
+			Tasting: GraphEdits[types.Tasting]{Upsert: []*types.Tasting{tasting}},
+		})
+		if err != nil {
+			t.Fatalf("save %s: %v", name, err)
+		}
+		if _, err := g.Commit(ctx, *draft.Id, saved.Ref.Version, RecipeCommitOptions{}); err != nil {
+			t.Fatalf("commit %s: %v", name, err)
+		}
+		return *draft.Id
+	}
+	ours := side("ours", dough, "Less salt", unitsTasting(t, tastingKey, 5, types.Verdict_Again))
+	theirs := side("theirs", crust, "No salt", unitsTasting(t, tastingKey, 4.5, types.Verdict_Tweak))
+	first, err := g.Merge(ctx, ours, mainID, seed.merged.Ref.Version, nil, RecipeCommitOptions{})
+	if err != nil || len(first.Conflicts) != 0 || first.Commit == nil {
+		t.Fatalf("merge ours = %+v, %v; want a clean merge", first, err)
+	}
+	version := first.Ref.Version
+
+	conflicted, err := g.Merge(ctx, theirs, mainID, version, nil, RecipeCommitOptions{})
+	if err != nil {
+		t.Fatalf("merge theirs: %v", err)
+	}
+	if conflicted.Commit != nil || len(conflicted.Conflicts) != 3 {
+		t.Fatalf("merge theirs = %+v, want three conflicts and no commit", conflicted)
+	}
+	note, part, rating := conflicted.Conflicts[0], conflicted.Conflicts[1], conflicted.Conflicts[2]
+
+	// A note is one unit: the whole entity, its rows keyed by field as the
+	// typed value's JSON is, with the fields the sides hold differently.
+	if note.Kind != types.RecipeEntityKind_Note || note.EntityKey != *noteKey || note.Path != "" || !reflect.DeepEqual(note.Fields, []string{"body"}) {
+		t.Fatalf("the note's conflict = %+v, want the whole entity and the field body", note)
+	}
+	for what, row := range map[string]struct {
+		raw  json.RawMessage
+		body string
+	}{"base": {note.Base, "More salt"}, "ours": {note.Ours, "Less salt"}, "theirs": {note.Theirs, "No salt"}} {
+		members := unitsMembers(t, row.raw)
+		for _, column := range []string{"entity_key", "reply_to", "recipe_id", "ref_id", "deleted_on_ref"} {
+			if _, ok := members[column]; ok {
+				t.Fatalf("the note's %s row names the column %s: %s", what, column, row.raw)
+			}
+		}
+		if string(members["replyTo"]) != "null" {
+			t.Fatalf("the note's %s row has replyTo %s, want null: %s", what, members["replyTo"], row.raw)
+		}
+		// A to-one relation is the object that holds its key.
+		if related := unitsMembers(t, members["recipe"]); len(related) != 1 || len(related["id"]) == 0 {
+			t.Fatalf("the note's %s row has the recipe %s, want the object that holds its id", what, members["recipe"])
+		}
+		var typed types.Note
+		if err := json.Unmarshal(row.raw, &typed); err != nil {
+			t.Fatalf("the note's %s row does not read as a Note: %v: %s", what, err, row.raw)
+		}
+		if typed.Body != row.body || typed.EntityKey == nil || *typed.EntityKey != *noteKey || typed.Recipe.Id == nil || *typed.Recipe.Id != *recipe.Id {
+			t.Fatalf("the note's %s row reads as %+v, want the note with body %q", what, typed, row.body)
+		}
+	}
+
+	// A field whose column has another name: the path names the field,
+	// and the values are the column's.
+	if part.Kind != types.RecipeEntityKind_Part || part.EntityKey != knead || part.Path != "/parentKey" || part.Fields != nil {
+		t.Fatalf("the part's conflict = %+v, want the path /parentKey and no fields", part)
+	}
+	var oursParent, theirsParent types.IdentityUUID
+	if err := json.Unmarshal(part.Ours, &oursParent); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(part.Theirs, &theirsParent); err != nil {
+		t.Fatal(err)
+	}
+	if string(part.Base) != "null" || oursParent != dough || theirsParent != crust {
+		t.Fatalf("the part's conflict holds %s, %s and %s, want null, the dough and the crust", part.Base, part.Ours, part.Theirs)
+	}
+
+	// A group of fields is one unit, its value the object of its fields.
+	if rating.Kind != types.RecipeEntityKind_Tasting || rating.EntityKey != *tastingKey || rating.Path != "/rating" || !reflect.DeepEqual(rating.Fields, []string{"score", "verdict"}) {
+		t.Fatalf("the tasting's conflict = %+v, want the group rating and its fields", rating)
+	}
+	assertShellJSON(t, "the rating's base", rating.Base, "{\"score\": 4.5, \"verdict\": \"again\"}")
+	assertShellJSON(t, "the rating's ours", rating.Ours, "{\"score\": 5, \"verdict\": \"again\"}")
+	assertShellJSON(t, "the rating's theirs", rating.Theirs, "{\"score\": 4.5, \"verdict\": \"tweak\"}")
+
+	// A resolution names a conflict's unit, not a field inside it.
+	if _, err := g.Merge(ctx, theirs, mainID, version, []RecipeResolution{{Kind: types.RecipeEntityKind_Tasting, EntityKey: *tastingKey, Path: "/score", Take: versiongraph.TakeOurs}}, RecipeCommitOptions{}); err == nil || !strings.Contains(err.Error(), "unmatched_resolution") {
+		t.Fatalf("a resolution of a field inside a group = %v, want unmatched_resolution", err)
+	}
+	// The column's name is read too, as the engine's conflicts name a unit.
+	partial, err := g.Merge(ctx, theirs, mainID, version, []RecipeResolution{{Kind: types.RecipeEntityKind_Part, EntityKey: knead, Path: "/parent_key", Take: versiongraph.TakeOurs}}, RecipeCommitOptions{})
+	if err != nil || len(partial.Conflicts) != 2 || partial.Conflicts[0].Path != "" || partial.Conflicts[1].Path != "/rating" {
+		t.Fatalf("a merge with the part resolved by its column = %+v, %v; want the note's and the rating's conflicts", partial, err)
+	}
+	// Each resolution is keyed as its conflict was reported.
+	merged, err := g.Merge(ctx, theirs, mainID, version, []RecipeResolution{
+		{Kind: note.Kind, EntityKey: note.EntityKey, Path: note.Path, Take: versiongraph.TakeTheirs},
+		{Kind: part.Kind, EntityKey: part.EntityKey, Path: part.Path, Take: versiongraph.TakeTheirs},
+		{Kind: rating.Kind, EntityKey: rating.EntityKey, Path: rating.Path, Value: json.RawMessage("{\"score\": 5, \"verdict\": \"tweak\"}")},
+	}, RecipeCommitOptions{})
+	if err != nil || len(merged.Conflicts) != 0 || merged.Commit == nil {
+		t.Fatalf("the resolved merge = %+v, %v; want a merge commit", merged, err)
+	}
+	tree, err := g.Materialize(ctx, *merged.Commit.Id)
+	if err != nil {
+		t.Fatalf("Materialize: %v", err)
+	}
+	if len(tree.Note) != 1 || tree.Note[0].Body != "No salt" {
+		t.Fatalf("the merged note = %+v, want theirs", tree.Note)
+	}
+	if len(tree.Tasting) != 1 || tree.Tasting[0].Score != 5 || tree.Tasting[0].Verdict != types.Verdict_Tweak {
+		t.Fatalf("the merged tasting = %+v, want the score 5 and the verdict tweak", tree.Tasting)
+	}
+	var kneaded *types.Part
+	for _, row := range tree.Part {
+		if *row.EntityKey == knead {
+			kneaded = row
+		}
+	}
+	if kneaded == nil || kneaded.ParentKey == nil || *kneaded.ParentKey != crust {
+		t.Fatalf("the merged Knead = %+v, want it under the crust", kneaded)
+	}
+
+	// An entity's history holds its row as of each commit, typed as the
+	// commit's tree holds it, and none for the commit that deleted it.
+	dropped := landShell(t, ctx, g, mainID, merged.Ref.Version, "drop", RecipeEdits{Part: GraphEdits[types.Part]{Delete: []types.IdentityUUID{knead}}}, RecipeCommitOptions{})
+	history, err := g.EntityHistory(ctx, *recipe.Id, types.RecipeEntityKind_Part, knead)
+	if err != nil || len(history) != 4 {
+		t.Fatalf("EntityHistory of Knead = %+v, %v; want four commits", history, err)
+	}
+	if history[0].Operation != types.RecipePatchOperation_Delete || *history[0].Commit.Id != *dropped.merged.Commit.Id || history[0].Row != nil {
+		t.Fatalf("the newest entry = %+v, want the delete with no row", history[0])
+	}
+	wantParents := []*types.IdentityUUID{&crust, &dough, nil}
+	wantCommits := []*types.RecipeCommit{merged.Commit, first.Commit, seed.merged.Commit}
+	for i, change := range history[1:] {
+		if *change.Commit.Id != *wantCommits[i].Id || change.Row == nil || change.Row.Part == nil || change.Row.Step != nil || change.Row.Note != nil {
+			t.Fatalf("entry %d = %+v, want commit %v with a part's row", i+1, change, *wantCommits[i].Id)
+		}
+		got := change.Row.Part
+		if got.Heading != "Knead" || *got.EntityKey != knead || (got.ParentKey == nil) != (wantParents[i] == nil) || (got.ParentKey != nil && *got.ParentKey != *wantParents[i]) {
+			t.Fatalf("entry %d holds the row %+v, want Knead under %v", i+1, got, wantParents[i])
+		}
+		at, err := g.Materialize(ctx, *change.Commit.Id)
+		if err != nil {
+			t.Fatalf("Materialize: %v", err)
+		}
+		var held *types.Part
+		for _, row := range at.Part {
+			if *row.EntityKey == knead {
+				held = row
+			}
+		}
+		gotJSON, _ := json.Marshal(got)
+		heldJSON, _ := json.Marshal(held)
+		if held == nil || string(gotJSON) != string(heldJSON) {
+			t.Fatalf("entry %d holds the row %s, and its commit's tree %s", i+1, gotJSON, heldJSON)
+		}
+	}
+	if history[1].Operation != types.RecipePatchOperation_Update || history[3].Operation != types.RecipePatchOperation_Add {
+		t.Fatalf("the history's operations = %v, %v; want an update and the add", history[1].Operation, history[3].Operation)
+	}
+}
+
+// TestVersionGraphFacadeBranchesAtACommit: BranchAt starts a change set at
+// an older commit of its root, which composes to that commit's tree and
+// merges three ways against it, so a change the line made since stays.
+func TestVersionGraphFacadeBranchesAtACommit(t *testing.T) {
+	dsn := os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to run the version graph facade against Postgres")
+	}
+	db, _ := openShellDatabase(t, dsn)
+	ctx := WithUserID(context.Background(), mustShellUUID(t, "5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90"))
+	g := db.RecipeGraph()
+	recipe, err := db.Recipe.CreateOne(ctx, &types.Recipe{Title: "Bagel"})
+	if err != nil {
+		t.Fatalf("create recipe: %v", err)
+	}
+	main, err := g.CreatePrimary(ctx, *recipe.Id, "main")
+	if err != nil {
+		t.Fatalf("CreatePrimary: %v", err)
+	}
+	mainID := *main.Id
+	one := landShell(t, ctx, g, mainID, main.Version, "seed", RecipeEdits{Part: GraphEdits[types.Part]{Upsert: []*types.Part{
+		{Rank: "F", Heading: "Mix"}, {Rank: "V", Heading: "Bake"},
+	}}}, RecipeCommitOptions{})
+	mix, bake := one.saved.Saved.Part[0].EntityKey, one.saved.Saved.Part[1].EntityKey
+	two := landShell(t, ctx, g, mainID, one.merged.Ref.Version, "mix well", RecipeEdits{Part: GraphEdits[types.Part]{Upsert: []*types.Part{
+		{EntityKey: mix, Rank: "F", Heading: "Mix well"},
+	}}}, RecipeCommitOptions{})
+	headings := func(tree *RecipeTree) []string {
+		var out []string
+		for _, part := range tree.Part {
+			out = append(out, part.Heading)
+		}
+		return out
+	}
+
+	// Without a base the change set starts at the line's head.
+	atHead, err := g.BranchAt(ctx, mainID, "at head", nil)
+	if err != nil || atHead.BaseCommit == nil || *atHead.BaseCommit.Id != *two.merged.Commit.Id {
+		t.Fatalf("BranchAt with no base = %+v, %v; want the line's head as its base", atHead, err)
+	}
+	old, err := g.BranchAt(ctx, mainID, "older copy", one.merged.Commit.Id)
+	if err != nil {
+		t.Fatalf("BranchAt: %v", err)
+	}
+	if old.ParentRef == nil || *old.ParentRef.Id != mainID || old.BaseCommit == nil || *old.BaseCommit.Id != *one.merged.Commit.Id || old.HeadCommit != nil {
+		t.Fatalf("BranchAt = %+v, want a change set of the line based on its first commit", old)
+	}
+	composed, err := g.Compose(ctx, *old.Id)
+	if err != nil || !reflect.DeepEqual(headings(composed), []string{"Mix", "Bake"}) || composed.ContentHash != one.merged.Commit.ContentHash {
+		t.Fatalf("the change set composes to %v, %v; want the first commit's tree", headings(composed), err)
+	}
+	saved, err := g.Save(ctx, *old.Id, old.Version, RecipeEdits{Part: GraphEdits[types.Part]{Upsert: []*types.Part{{EntityKey: bake, Rank: "V", Heading: "Bake hot"}}}})
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	committed, err := g.Commit(ctx, *old.Id, saved.Ref.Version, RecipeCommitOptions{})
+	if err != nil || committed.Commit.ParentCommit == nil || *committed.Commit.ParentCommit.Id != *one.merged.Commit.Id {
+		t.Fatalf("commit = %+v, %v; want a commit after the base", committed, err)
+	}
+	merged, err := g.Merge(ctx, *old.Id, mainID, two.merged.Ref.Version, nil, RecipeCommitOptions{})
+	if err != nil || len(merged.Conflicts) != 0 || merged.Commit == nil {
+		t.Fatalf("merge = %+v, %v; want a clean merge", merged, err)
+	}
+	tree, err := g.Materialize(ctx, *merged.Commit.Id)
+	if err != nil || !reflect.DeepEqual(headings(tree), []string{"Mix well", "Bake hot"}) {
+		t.Fatalf("the merged tree reads %v, %v; want the line's change kept beside the change set's", headings(tree), err)
+	}
+
+	// A base that does not exist, and one of another root, are refused.
+	missing := mustShellUUID(t, "00000000-0000-4000-8000-0000000000ff")
+	if _, err := g.BranchAt(ctx, mainID, "nowhere", &missing); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("BranchAt a commit that does not exist = %v, want ErrNotFound", err)
+	}
+	other, err := db.Recipe.CreateOne(ctx, &types.Recipe{Title: "Soup"})
+	if err != nil {
+		t.Fatalf("create recipe: %v", err)
+	}
+	soup, err := g.CreatePrimary(ctx, *other.Id, "main")
+	if err != nil {
+		t.Fatalf("CreatePrimary: %v", err)
+	}
+	stock := landShell(t, ctx, g, *soup.Id, soup.Version, "stock", RecipeEdits{Part: GraphEdits[types.Part]{Upsert: []*types.Part{{Rank: "F", Heading: "Boil"}}}}, RecipeCommitOptions{})
+	if _, err := g.BranchAt(ctx, mainID, "another root's", stock.merged.Commit.Id); !errors.Is(err, ErrRootMismatch) {
+		t.Fatalf("BranchAt another root's commit = %v, want ErrRootMismatch", err)
+	}
+}
+
+// TestVersionGraphFieldNames: a conflict's unit and a resolution's are
+// renamed between column and field without a database: a path's first
+// token, unescaped and escaped as a JSON Pointer's, a to-one relation as
+// the object that holds its key, and each number's digits as written.
+func TestVersionGraphFieldNames(t *testing.T) {
+	fields := graphFields{
+		{column: "author_id", field: "author", relationKey: "id"},
+		{column: "content_hash", field: "contentHash"},
+		{column: "a/b~c", field: "odd/name~"},
+		{column: "amount", field: "amount"},
+	}
+	for column, field := range map[string]string{
+		"/content_hash": "/contentHash",
+		"/author_id":    "/author",
+		"/amount/usd":   "/amount/usd",
+		"/a~1b~0c/x~1y": "/odd~1name~0/x~1y",
+		"/rating":       "/rating",
+		"":              "",
+	} {
+		named, _ := fields.conflict(versiongraph.Conflict{Path: column})
+		if named.Path != field {
+			t.Errorf("the conflict at %q is named %q, want %q", column, named.Path, field)
+		}
+		back := fields.resolution(versiongraph.Resolution{Path: field, Take: versiongraph.TakeOurs})
+		if back.Path != column {
+			t.Errorf("the resolution at %q is passed as %q, want %q", field, back.Path, column)
+		}
+		if kept := fields.resolution(versiongraph.Resolution{Path: column, Take: versiongraph.TakeOurs}); kept.Path != column {
+			t.Errorf("the resolution at the column path %q is passed as %q", column, kept.Path)
+		}
+	}
+
+	// A column's value is kept as it is; a group's and a whole entity's
+	// are keyed by field.
+	row := json.RawMessage("{\"content_hash\":\"abc\",\"author_id\":\"u1\",\"amount\":12345678901234567890.10,\"other\":null}")
+	column, _ := fields.conflict(versiongraph.Conflict{Path: "/author_id", Ours: json.RawMessage("\"u1\""), Columns: nil})
+	if string(column.Ours) != "\"u1\"" {
+		t.Errorf("a column's value = %s, want it kept", column.Ours)
+	}
+	const byField = "{\"contentHash\":\"abc\",\"author\":{\"id\":\"u1\"},\"amount\":12345678901234567890.10,\"other\":null}"
+	for _, path := range []string{"", "/group"} {
+		named, names := fields.conflict(versiongraph.Conflict{Path: path, Base: json.RawMessage("{\"author_id\":null}"), Ours: row, Columns: []string{"author_id", "content_hash", "other"}})
+		if string(named.Ours) != byField || string(named.Base) != "{\"author\":null}" || named.Theirs != nil {
+			t.Errorf("the value at %q = %s, %s and %s; want %s, a null author and none", path, named.Base, named.Ours, named.Theirs, byField)
+		}
+		if !reflect.DeepEqual(names, []string{"author", "contentHash", "other"}) {
+			t.Errorf("the fields at %q = %v", path, names)
+		}
+	}
+	// A group resolution's value is keyed by column, from fields or from
+	// columns; a column's value is kept.
+	for _, value := range []string{byField, string(row)} {
+		given := fields.resolution(versiongraph.Resolution{Path: "/group", Value: json.RawMessage(value)})
+		if string(given.Value) != string(row) {
+			t.Errorf("the group value %s is passed as %s, want %s", value, given.Value, row)
+		}
+	}
+	if given := fields.resolution(versiongraph.Resolution{Path: "/group", Value: json.RawMessage("{\"author\":{}}")}); string(given.Value) != "{\"author_id\":null}" {
+		t.Errorf("a relation with no key is passed as %s, want a null column", given.Value)
+	}
+	if given := fields.resolution(versiongraph.Resolution{Path: "/amount", Value: json.RawMessage("{\"author\":{\"id\":\"u1\"}}")}); string(given.Value) != "{\"author\":{\"id\":\"u1\"}}" {
+		t.Errorf("a column's value is passed as %s, want it kept", given.Value)
+	}
+	if given := fields.resolution(versiongraph.Resolution{Path: "/group", Value: json.RawMessage("7")}); string(given.Value) != "7" {
+		t.Errorf("a value that is no object is passed as %s, want it kept", given.Value)
+	}
+}
+`
 
 // versionGraphFacadeTest saves a typed Tasting, whose columns hold a value
 // of every class a descriptor names, through the facade, commits it and

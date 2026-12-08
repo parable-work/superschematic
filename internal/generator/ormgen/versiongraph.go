@@ -40,6 +40,23 @@ type VersionGraphKind struct {
 	// row id, the version, the ref, the root, the tombstone and the audit
 	// columns, which the engine and its adapter write.
 	Columns []VersionGraphColumn
+
+	// Fields are every column of the kind's rows with the field of the
+	// typed value that holds it, in the table's column order: what a
+	// conflict's unit and a resolution's are named by.
+	Fields []VersionGraphField
+}
+
+// VersionGraphField is one column of a kind's canonical rows and the field
+// of the typed value that holds it.
+type VersionGraphField struct {
+	Column string // column name, e.g. "step_key"
+	// Field is the schema's field name, which is the JSON name of the typed
+	// value's member, e.g. "stepKey".
+	Field string
+	// RelationKey is set for a to-one relation: the target's key field,
+	// which the typed value holds the column's value under.
+	RelationKey string
 }
 
 // VersionGraphColumn is one column of a typed upsert's canonical row, whose
@@ -101,11 +118,34 @@ func versionGraphs(schema *ir.Schema, repositories []Repository) ([]VersionGraph
 				Kind:     member.Kind,
 				TypeName: repo.TypeName,
 				Columns:  rowColumns(member, repo),
+				Fields:   rowFields(repo, byType),
 			})
 		}
 		graphs = append(graphs, vg)
 	}
 	return graphs, nil
+}
+
+// rowFields lists every column of a member's table with the field of the
+// typed value that holds it, in the table's column order.
+func rowFields(repo *Repository, byType map[string]*Repository) []VersionGraphField {
+	var fields []VersionGraphField
+	for _, col := range repo.OrderedMembers {
+		if !col.IsRelationship {
+			fields = append(fields, VersionGraphField{Column: col.Field.DBName, Field: col.Field.Name})
+			continue
+		}
+		rel := col.Relationship
+		if rel.IsArray {
+			continue
+		}
+		key := "id"
+		if target := byType[rel.TargetType]; target != nil && target.PrimaryKeyField != "" {
+			key = target.PrimaryKeyField
+		}
+		fields = append(fields, VersionGraphField{Column: rel.DBColumnName, Field: rel.FieldName, RelationKey: key})
+	}
+	return fields
 }
 
 // rowColumns lists the columns a typed upsert of a member writes, in the

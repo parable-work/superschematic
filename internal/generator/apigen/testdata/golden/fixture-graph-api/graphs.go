@@ -280,7 +280,8 @@ func (g *recipeOperationsRoutes) saveResult(saved *orm.RecipeSaveResult) (runtim
 }
 
 // mergeResult is a merge's or a rebase's result as the API's type holds
-// it: its conflicts, its ref and, unless none was written, its commit.
+// it: its conflicts, each unit named as the API's row names its members,
+// its ref and, unless none was written, its commit.
 func (g *recipeOperationsRoutes) mergeResult(ctx context.Context, merged *orm.RecipeMergeResult) (runtimegraphroutes.Values, error) {
 	out, err := g.commitResult(ctx, merged.Ref, merged.Commit)
 	if err != nil {
@@ -288,17 +289,21 @@ func (g *recipeOperationsRoutes) mergeResult(ctx context.Context, merged *orm.Re
 	}
 	conflicts := make([]runtimegraphroutes.Values, 0, len(merged.Conflicts))
 	for _, conflict := range merged.Conflicts {
-		values := runtimegraphroutes.Values{"kind": string(conflict.Kind), "entityKey": conflict.EntityKey, "path": conflict.Path}
+		named := runtimegraphroutes.APIConflict(recipeOperationsGraph, runtimegraphroutes.Conflict{Kind: string(conflict.Kind), Path: conflict.Path, Fields: conflict.Fields, Base: conflict.Base, Ours: conflict.Ours, Theirs: conflict.Theirs})
+		values := runtimegraphroutes.Values{"kind": named.Kind, "entityKey": conflict.EntityKey, "path": named.Path}
 		for name, value := range map[string]any{
-			"base":         runtimegraphroutes.JSONText(conflict.Base),
-			"ours":         runtimegraphroutes.JSONText(conflict.Ours),
-			"theirs":       runtimegraphroutes.JSONText(conflict.Theirs),
+			"base":         runtimegraphroutes.JSONText(named.Base),
+			"ours":         runtimegraphroutes.JSONText(named.Ours),
+			"theirs":       runtimegraphroutes.JSONText(named.Theirs),
 			"oursAuthor":   runtimegraphroutes.Actor(conflict.OursAuthor),
 			"theirsAuthor": runtimegraphroutes.Actor(conflict.TheirsAuthor),
 		} {
 			if value != nil {
 				values[name] = value
 			}
+		}
+		if named.Fields != nil {
+			values["fields"] = named.Fields
 		}
 		conflicts = append(conflicts, values)
 	}
@@ -311,10 +316,12 @@ func (g *recipeOperationsRoutes) tree(tree *orm.RecipeTree) (runtimegraphroutes.
 	return runtimegraphroutes.Tree(recipeOperationsGraph, tree, tree.ContentHash, tree.Findings)
 }
 
-// resolutions are the body's resolutions as the facade takes them.
+// resolutions are the body's resolutions as the facade takes them: each
+// path, which names the row's member a conflict named, as the facade's
+// field, and a group's value keyed likewise.
 func (g *recipeOperationsRoutes) resolutions(resolutions []runtimegraphroutes.Resolution) []orm.RecipeResolution {
 	out := make([]orm.RecipeResolution, 0, len(resolutions))
-	for _, resolution := range resolutions {
+	for _, resolution := range runtimegraphroutes.FacadeResolutions(recipeOperationsGraph, resolutions) {
 		out = append(out, orm.RecipeResolution{
 			Kind:      fixtureversiongraphdb.RecipeEntityKind(resolution.Kind),
 			EntityKey: resolution.EntityKey,
@@ -380,7 +387,8 @@ func (g *recipeOperationsRoutes) EntityHistory(ctx context.Context, id types.Ide
 	if err := g.root(ctx, id, false); err != nil {
 		return nil, err
 	}
-	if recipeOperationsGraph.Kind(kind) == nil {
+	served := recipeOperationsGraph.Kind(kind)
+	if served == nil {
 		return nil, runtimegraphroutes.NotFound("the Recipe graph has no kind " + kind)
 	}
 	changes, err := g.graph.EntityHistory(graphReading(ctx), id, fixtureversiongraphdb.RecipeEntityKind(kind), key)
@@ -397,7 +405,17 @@ func (g *recipeOperationsRoutes) EntityHistory(ctx context.Context, id types.Ide
 	}
 	view := make([]runtimegraphroutes.Values, 0, len(changes))
 	for i, change := range changes {
-		view = append(view, runtimegraphroutes.Values{"commit": commits[i], "operation": string(change.Operation)})
+		values := runtimegraphroutes.Values{"commit": commits[i], "operation": string(change.Operation)}
+		// The entity's row as of the commit, as the API's row type of its
+		// kind lists it; a DELETE has none.
+		row, err := runtimegraphroutes.Row(served, change.Row)
+		if err != nil {
+			return nil, err
+		}
+		if row != nil {
+			values["row"] = row
+		}
+		view = append(view, values)
 	}
 	return graphDecode[[]types.RecipeGraphEntityChange](view)
 }
@@ -442,7 +460,14 @@ func (g *recipeOperationsRoutes) Branch(ctx context.Context, id types.IdentityUU
 		}
 		from = *primary.Id
 	}
-	ref, err := g.graph.Branch(writing, from, body.Name)
+	// The change set starts at the commit the body's base names, a commit
+	// of the root, or at the branched ref's head without one.
+	if body.Base != nil {
+		if err := g.commit(ctx, id, *body.Base); err != nil {
+			return nil, err
+		}
+	}
+	ref, err := g.graph.BranchAt(writing, from, body.Name, body.Base)
 	if err != nil {
 		return nil, graphRefusal(err)
 	}

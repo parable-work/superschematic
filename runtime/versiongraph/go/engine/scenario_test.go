@@ -80,6 +80,7 @@ type step struct {
 	Name          string                    `json:"name"`
 	Ref           string                    `json:"ref"`
 	From          string                    `json:"from"`
+	Base          string                    `json:"base"`
 	To            string                    `json:"to"`
 	Source        string                    `json:"source"`
 	Target        string                    `json:"target"`
@@ -217,10 +218,13 @@ type expect struct {
 }
 
 // entityChangeExpect is one entry of an entityHistory step's result: the
-// commit, by name, and what it did to the entity.
+// commit, by name, what it did to the entity, and the entity's row as of
+// the commit. An absent Row is not checked, null is no row, and an object
+// is compared with the entry's row by its listed columns.
 type entityChangeExpect struct {
-	Commit    string `json:"commit"`
-	Operation string `json:"operation"`
+	Commit    string          `json:"commit"`
+	Operation string          `json:"operation"`
+	Row       json.RawMessage `json:"row"`
 }
 
 type releaseExpect struct {
@@ -641,7 +645,11 @@ func (r *runner) run(t *testing.T, st step) {
 		if st.Op == "createPrimary" {
 			created, err = eng.CreatePrimary(ctx, actor, st.Root, st.Name)
 		} else {
-			created, err = eng.Branch(ctx, actor, r.refID(t, st.From), st.Name)
+			base := ""
+			if st.Base != "" {
+				base = r.commitID(t, st.Base)
+			}
+			created, err = eng.BranchAt(ctx, actor, r.refID(t, st.From), st.Name, base)
 		}
 		if err == nil {
 			ref = &created
@@ -838,12 +846,33 @@ func (r *runner) run(t *testing.T, st step) {
 		if !entityAware {
 			r.fatalf(t, "expects an entity's history, and %s returns none", st.Op)
 		}
-		got := []entityChangeExpect{}
+		got, want := []entityChangeExpect{}, []entityChangeExpect{}
 		for _, change := range entityHistory {
 			got = append(got, entityChangeExpect{Commit: r.commitName(change.Commit.ID), Operation: change.Operation})
 		}
-		if !reflect.DeepEqual(got, append([]entityChangeExpect{}, *x.EntityHistory...)) {
-			r.fatalf(t, "entity history %+v, want %+v", got, *x.EntityHistory)
+		for _, entry := range *x.EntityHistory {
+			want = append(want, entityChangeExpect{Commit: entry.Commit, Operation: entry.Operation})
+		}
+		if !reflect.DeepEqual(got, want) {
+			r.fatalf(t, "entity history %+v, want %+v", got, want)
+		}
+		for i, entry := range *x.EntityHistory {
+			row := entityHistory[i].Row
+			switch {
+			case len(entry.Row) == 0:
+			case string(entry.Row) == "null":
+				if row != nil {
+					r.fatalf(t, "entity history[%d] has the row %s, and the step expects none", i, row)
+				}
+			case row == nil:
+				r.fatalf(t, "entity history[%d] has no row, want %s", i, entry.Row)
+			default:
+				var wantRow partialRow
+				if err := json.Unmarshal(entry.Row, &wantRow); err != nil {
+					r.fatalf(t, "entity history[%d] row expectation %s: %v", i, entry.Row, err)
+				}
+				r.checkList(t, fmt.Sprintf("entity history[%d] row", i), []json.RawMessage{row}, []partialRow{wantRow})
+			}
 		}
 	}
 	if x.Rows != nil {

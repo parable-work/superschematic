@@ -23,7 +23,7 @@ them all.
 | `superschematic_versiongraph/exactjson.py` | The JSON reader and writer rows travel through, which keep every number's digits. |
 | `superschematic_versiongraph/postgres.py` | `PostgresAdapter`, which builds its statements from the descriptor at run time, a kind's released table's among them, its `Client` protocol, and `psycopg_client`, the psycopg 3 binding. |
 | `superschematic_versiongraph/sqlite.py` | `SqliteAdapter`, which holds every graph in one fixed layout of tables, `sqlite_layout`, `released_layout` for the table of released rows, its `Client` protocol, `is_unique_violation`, and `sqlite_client`, the binding over the standard library's `sqlite3`. |
-| `superschematic_versiongraph/facade.py` | `VersionGraphFacade`, which each generated `<Name>Graph` extends: the engine's operations with typed trees and edits, `arrange`, `order_keys` and `entity_history` among them, and the types it returns. |
+| `superschematic_versiongraph/facade.py` | `VersionGraphFacade`, which each generated `<Name>Graph` extends: the engine's operations with typed trees and edits, `arrange`, `order_keys` and `entity_history` among them, a merge's conflicts and resolutions named by field, and the types it returns. |
 | `tests/` | Every core vector through the package, the binding's own tests, every scenario and canonical vector through the engine and each adapter, and the adapters', the sweeper's and the facade's own tests. |
 
 ## Use the core
@@ -83,6 +83,21 @@ committed = engine.commit(actor, draft.id, saved.ref.version)
   text, so a wide integer or numeric keeps its digits.
 - The named errors are exceptions with the stable `code` every language's
   engine shares; `error_code(err)` returns it, or the core's code.
+- `branch(actor, from_ref, name, base=None)` creates a change set of
+  `from_ref`. Its base is `from_ref`'s head, or the commit `base` names: a
+  commit of `from_ref`'s root, so a change set can start at an older commit
+  and merge three ways against it. A `base` that does not exist is
+  `not_found`, and another root's `root_mismatch`; `None` and `""` are
+  none.
+- A `Conflict` names its unit by `path`: a column (`/<column>`), an entry
+  of a keyed or JSON Schema column, a group of columns the descriptor
+  declares (`/<group>`), whose values are objects of the group's columns,
+  or the whole entity (`""`), whose values are rows, for an edit against a
+  delete and for two edits of a kind whose `unit` is `"entity"`. `columns`
+  lists the columns of a group, or of an entity that is one unit, that
+  ours and theirs hold differently, and is `None` for any other conflict.
+  A `Resolution` names the conflict's `path`: a group's `value` is an
+  object of each of its columns, and the whole entity takes a side.
 - A kind whose order is a string key (D137) is put in order by
   `engine.arrange(actor, ref, version, kind, parent, keys)`: `keys` are the
   entity keys of every live child of `parent` (`None` for the rows with no
@@ -96,9 +111,14 @@ committed = engine.commit(actor, draft.id, saved.ref.version)
   others, `None` for the start or the end.
 - `entity_history(root, kind, key)` lists the commits of a root's primary
   line that changed one entity, newest first, each an `EntityChange`: the
-  commit and what it did to the entity (`ADD`, `UPDATE` or `DELETE`)
-  (D138). It reads the line's commits, at most the walk ceiling of them,
-  and the entity's patches among them, and no tree. A root with several
+  commit, what it did to the entity (`ADD`, `UPDATE` or `DELETE`) and
+  `row`, the entity's canonical row as of the commit, as JSON text
+  (D138). The row is the row version the commit's patch pins, read from
+  history as the engine's epoch reads it, which is the row the commit's
+  tree holds; it is `None` for a `DELETE`, and for a row version history
+  no longer holds, which is no error. It reads the line's commits, at most
+  the walk ceiling of them, the entity's patches among them and, in one
+  read, the row versions they pin, and no tree. A root with several
   primary lines lists each line's, in the order the lines were created; a
   change set's own commits are not in it.
 - `release(actor, root, commit, version)` moves a root's release pointer
@@ -129,7 +149,27 @@ committed = engine.commit(actor, draft.id, saved.ref.version)
 The generated facade (`<module>/versiongraph_<name>.py` in a Python types
 package whose schema declares a graph) wraps the engine with typed trees
 and edits; "Use the engine from Python" in the version graphs reference
-shows it.
+shows it. It names what the engine names by column by the typed value's
+field, by its JSON name (`contentHash`, not the column `content_hash` nor
+the attribute `content_hash`), as an edit and a tree's row do:
+
+- `merge` and `rebase` return a `TypedMergeResult`, whose conflicts are
+  `TypedConflict`s. A conflict's `path` names its field
+  (`/contentHash`, `/timings/bake`), a group (`/rating`) or the whole
+  entity (`""`), and `fields` is the engine's `columns`, each as its
+  field. A column's `base`, `ours` and `theirs` are the engine's. A
+  group's are the object of its fields, each number as written, a to-one
+  relation among them as the object that holds its key, as an upsert
+  takes one. The whole entity's are its row keyed by field as a tree's
+  row is, its to-one relations left out, so the kind's model reads it
+  (`Note.model_validate_json(conflict.ours)`).
+- A `Resolution`'s `path` is a conflict's: it is read by field, and by
+  column too, so a path the engine reported still settles its conflict. A
+  group's `value` is an object keyed by field, or by column.
+- `branch(from_ref, name, base=None)` takes the engine's base commit.
+- `entity_history` returns `TypedEntityChange`s, whose `row` is the typed
+  value of the entity as of the commit, as a tree of the commit holds it
+  (the kind's model), and `None` where the engine's is.
 
 ## Use the engine on SQLite
 
@@ -229,7 +269,7 @@ vector. `tests/test_binding.py` checks the errors, that many calls do not
 grow the process, and that the core runs with the GIL released.
 `tests/test_engine.py` checks the engine's rules that need no database,
 that `order_keys` makes the core's keys and what `entity_history` reads
-of storage,
+of storage and returns of it,
 and `tests/test_scenarios.py` reads every scenario file and checks the
 scenario format's rules without one. The SQLite tests need no database
 server and run everywhere the others do, on Python 3.9 too:
@@ -263,7 +303,11 @@ the rows `write_released` writes into a kind's released table, a root's
 primary lines and an entity's patches and history,
 the psycopg client's savepoint and pool, a pass skipped while the lock is
 held, an idle draft written during a pass, a relation written as its
-target's key, and a parent's children arranged through the facade.
+target's key, a parent's children arranged through the facade, an
+entity's history with each entry's row, a change set branched at an older
+commit, and a merge's conflicts and resolutions named by field.
+`tests/test_facade.py` also checks, without a database, how the facade
+names a conflict and reads a resolution.
 
 The reference page is "Version graphs" in the docs site
 (`docs/src/content/docs/reference/version-graphs.md`).

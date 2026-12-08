@@ -13,7 +13,9 @@ the SDK, whose fetch hands the request to the app: a recipe's first branch
 makes its primary line; a change set is saved, read, arranged, committed,
 merged with a tag, released, rebased over a conflict, reverted, sealed and
 discarded; another caller's change set is not found, and the override
-permission lifts that; and each refusal is the problem of its code.
+permission lifts that; each refusal is the problem of its code; and a
+change set branched at an older commit conflicts unit by unit, each unit
+named as the row names it.
 */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -433,6 +435,124 @@ async function mcp(as: string, method: string, params?: unknown): Promise<Record
   expect(text.startsWith('event: message\ndata: ')).toBe(true);
   return JSON.parse(text.slice('event: message\ndata: '.length));
 }
+
+// A change set that starts at an older commit (#1040) merges three ways
+// against it. Each conflict is one unit, named as the row's type names it
+// (#1057): a member whose column has another name (parentKey), a group of
+// members (#1041: a tasting's rating) and a kind that is one unit (a note).
+// A resolution carries the path its conflict gave, and the entity's
+// history holds its row as of each commit (#1038).
+describe('conflict units, a base commit and the rows of an entity of fixture-graph-api', () => {
+  test('a change set branched at an older commit conflicts unit by unit, and each resolution is applied', async () => {
+    const recipe = await newRecipe('Bread');
+    const api = sdk(ANN).recipe;
+    const tasting = {
+      taster: parseIdentityUUID(ann),
+      salty: true,
+      score: 4.5,
+      servings: 4,
+      tastedOn: '2026-09-01',
+      tastedAt: '2026-09-01T10:00:00Z',
+      servedAt: '18:30:00',
+      rested: '1h30m0s',
+      verdict: 'again',
+      remarks: {},
+      tags: [],
+      helpers: [],
+      bites: [],
+    };
+    /** Saves edits on a new change set that starts at base, commits it and returns it with the rows saved. */
+    const change = async (name: string, edits: object, base?: string) => {
+      const ref = await api.branch(recipe, { name, ...(base !== undefined ? { base } : {}) });
+      const saved = await api.save(recipe, ref.id, { version: ref.version, edits });
+      await api.commit(recipe, ref.id, { version: saved.ref.version });
+      return { ref, saved: saved.saved };
+    };
+    const seed = await change('seed', {
+      part: { upsert: [{ rank: 'F', heading: 'Dough' }, { rank: 'V', heading: 'Crust' }, { rank: 'k', heading: 'Knead' }] },
+      note: { upsert: [{ body: 'More salt' }] },
+      tasting: { upsert: [tasting] },
+    });
+    const main = (await primaryOf(recipe)).id;
+    const [dough, crust, knead] = seed.saved.part.map((part: { entityKey: string }) => part.entityKey);
+    const note = seed.saved.note[0].entityKey;
+    const tasted = seed.saved.tasting[0].entityKey;
+    const first = await api.merge(recipe, seed.ref.id, { version: await versionOf(main) });
+
+    const ours = await change('ours', {
+      part: { upsert: [{ entityKey: knead, parentKey: dough, rank: 'k', heading: 'Knead' }] },
+      note: { upsert: [{ entityKey: note, body: 'Less salt' }] },
+      tasting: { upsert: [{ ...tasting, entityKey: tasted, score: 5 }] },
+    });
+    expect(ours.ref.base).toBe(first.commit.id);
+    const second = await api.merge(recipe, ours.ref.id, { version: await versionOf(main) });
+
+    // The line's head is the second commit; this change set starts at the first.
+    const theirs = await change(
+      'theirs',
+      {
+        part: { upsert: [{ entityKey: knead, parentKey: crust, rank: 'k', heading: 'Knead' }] },
+        note: { upsert: [{ entityKey: note, body: 'No salt' }] },
+        tasting: { upsert: [{ ...tasting, entityKey: tasted, verdict: 'tweak' }] },
+      },
+      first.commit.id
+    );
+    expect(theirs.ref).toMatchObject({ parent: main, base: first.commit.id });
+    // A base that is no commit of the root is not found.
+    expect(await refusal(api.branch(recipe, { name: 'nowhere', base: crypto.randomUUID() }))).toMatchObject({ status: 404, code: 'not_found' });
+
+    const conflicted = await api.merge(recipe, theirs.ref.id, { version: await versionOf(main) });
+    expect(conflicted.commit ?? null).toBeNull();
+    type Conflict = { kind: string; entityKey: string; path: string; base?: string; ours?: string; theirs?: string; fields?: string[] };
+    const conflicts: Conflict[] = conflicted.conflicts;
+    expect(conflicts.map(conflict => [conflict.kind, conflict.entityKey, conflict.path, conflict.fields ?? null])).toEqual([
+      ['note', note, '', ['body']],
+      ['part', knead, '/parentKey', null],
+      ['tasting', tasted, '/rating', ['score', 'verdict']],
+    ]);
+    const [whole, member, group] = conflicts;
+    // A whole entity's value is its row as the API lists one: its entity key and its content.
+    expect(JSON.parse(whole.ours!)).toMatchObject({ entityKey: note, body: 'Less salt' });
+    expect(JSON.parse(whole.theirs!)).toMatchObject({ entityKey: note, body: 'No salt' });
+    expect(Object.keys(JSON.parse(whole.ours!)).filter(name => !['entityKey', 'replyTo', 'body'].includes(name))).toEqual([]);
+    expect([member.base, member.ours, member.theirs].map(value => JSON.parse(value!))).toEqual([null, dough, crust]);
+    expect([group.base, group.ours, group.theirs].map(value => JSON.parse(value!))).toEqual([
+      { score: 4.5, verdict: 'again' },
+      { score: 5, verdict: 'again' },
+      { score: 4.5, verdict: 'tweak' },
+    ]);
+
+    // A resolution names a conflict's unit, not a member inside it.
+    expect(
+      await refusal(
+        api.merge(recipe, theirs.ref.id, { version: await versionOf(main), resolutions: [{ kind: 'tasting', entityKey: tasted, path: '/score', take: 'ours' }] })
+      )
+    ).toMatchObject({ status: 422, code: 'unmatched_resolution' });
+    const merged = await api.merge(recipe, theirs.ref.id, {
+      version: await versionOf(main),
+      resolutions: conflicts.map(conflict =>
+        conflict.path === '/rating'
+          ? { kind: conflict.kind, entityKey: conflict.entityKey, path: conflict.path, value: JSON.stringify({ score: 5, verdict: 'tweak' }) }
+          : { kind: conflict.kind, entityKey: conflict.entityKey, path: conflict.path, take: 'theirs' }
+      ),
+    });
+    expect(merged.conflicts).toEqual([]);
+    const tree = await api.materialize(recipe, merged.commit.id);
+    expect(tree.note.map((row: { body: string }) => row.body)).toEqual(['No salt']);
+    expect(tree.part.find((row: { entityKey: string }) => row.entityKey === knead).parentKey).toBe(crust);
+    expect(tree.tasting.map((row: { score: number; verdict: string }) => [row.score, row.verdict])).toEqual([[5, 'tweak']]);
+
+    // Each commit that changed the part, with the part as that commit's tree holds it.
+    const history = await api.entityHistory(recipe, 'part', knead);
+    expect(history.map((entry: { commit: { id: string }; operation: string; row?: { parentKey?: string | null } }) => [entry.commit.id, entry.operation, entry.row?.parentKey ?? null])).toEqual([
+      [merged.commit.id, 'UPDATE', crust],
+      [second.commit.id, 'UPDATE', dough],
+      [first.commit.id, 'ADD', null],
+    ]);
+    const at = await api.materialize(recipe, second.commit.id);
+    expect(history[1].row).toEqual(at.part.find((row: { entityKey: string }) => row.entityKey === knead));
+  });
+});
 
 describe('the MCP endpoint of fixture-graph-api', () => {
   test('the MCP tools are listed, and calling one runs the operation', async () => {

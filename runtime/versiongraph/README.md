@@ -128,6 +128,8 @@ facade (`versiongraph_<name>.go`) in the ORM package, and as
 | `order` | Optional. The column that orders siblings: an `integer` column, or a `string` column of order keys ([Order](#order)). |
 | `singleton` | Optional, default `false`. At most one live row. |
 | `units` | Optional. A conflict unit per column: `atomic` (the default), `keyed` or `jsonSchema`. `keyed` and `jsonSchema` need a `json` column. |
+| `unit` | Optional. `"entity"` makes the whole entity one conflict unit ([merge](#merge)). Such a kind names no group and no `keyed` or `jsonSchema` column. Any other value, `null` included, is refused. |
+| `groups` | Optional. Groups of columns that merge as one conflict unit each, `{"<group>": ["<column>", ...]}` ([merge](#merge)). A group's name is not empty and is no column of the kind, since its path is `/<group>`; it holds at least one column; each of its columns is content, `atomic`, and in no other group, and is listed once. |
 | `excluded` | Optional. Columns that are not content: audit columns and the graph's own columns. |
 | `history` | What the kind's history keeps (below). Required. |
 | `columns` | Every column of the kind's table, with its value class (below). Every column another member names must be here. |
@@ -341,8 +343,11 @@ A three-way merge per entity, then per unit:
   Equal changes agree. Deleted on both sides agrees.
 - An edit against a delete conflicts at path `""` (the whole entity).
 - Two different edits of a live entity, or two different adds of one entity
-  key, merge column by column. A unit changed differently on both sides
+  key, merge unit by unit. A unit changed differently on both sides
   conflicts; an add has no base, so every unit is absent in it.
+- Two different edits, or two different adds, of an entity whose kind is
+  one unit (`"unit": "entity"`) conflict at path `""`, as an edit against a
+  delete does.
 - On every side, a content column a row lacks is `null`, so absent and
   `null` are one value in every unit: a side that never set a column the
   base lacks does not conflict with a side that sets it. A `keyed` or
@@ -353,6 +358,8 @@ Units, and their paths (JSON Pointers into the row):
 | Unit | Path | Merges |
 |---|---|---|
 | `atomic` | `/<column>` | The whole value. |
+| a group | `/<group>` | The group's columns together. Its value on a side is the object of its columns' values there, `{"<column>": value, ...}`, each column the row lacks as `null`; in an add's base the group is absent. Two sides that change the group differently conflict, whichever of its columns each changed, so no merge takes one column of a group from one side and another from the other. |
+| the entity | `""` | The whole row, for a kind whose `unit` is `entity`. |
 | `keyed` | `/<column>/<key>` | Each top-level key of an object. When a side's value is not an object, the column is one unit. A `null` or absent base is an empty object. |
 | `jsonSchema` | `/<column>/...` | A JSON Schema object: each entry of `properties` is a schema node of its own, recursively (`/<column>/properties/<name>`); each name's membership in `required` is a boolean unit; every other keyword is atomic (`/<column>/<keyword>`). A `null` or absent base node is an empty object. |
 
@@ -363,20 +370,27 @@ A membership unit never conflicts. The merged `required` keeps ours' order,
 then the names only theirs added.
 
 A conflict is `{"kind", "entityKey", "path", "base"?, "ours"?, "theirs"?,
-"oursAuthor"?, "theirsAuthor"?}`. `base`, `ours` and `theirs` are the unit's
-values, each left out where the unit is absent; for path `""` they are whole
-rows as the input gave them, left out on a deleted side. A content column a
-row lacks is reported as `null`, so a unit is absent only in an add's base,
-or as a key or property a JSON value lacks. The authors are each side's `author`
-column, tombstones included.
+"columns"?, "oursAuthor"?, "theirsAuthor"?}`. `base`, `ours` and `theirs`
+are the unit's values, each left out where the unit is absent; for path
+`""` they are whole rows as the input gave them, left out on a deleted
+side. A content column a row lacks is reported as `null`, so a unit is
+absent only in an add's base, or as a key or property a JSON value lacks.
+`columns` lists the columns that ours and theirs hold differently, sorted,
+on a group's conflict and on a conflict of two edits of an entity that is
+one unit; no other conflict has it, an edit against a delete included. The
+authors are each side's `author` column, tombstones included.
 
 `resolutions` settle conflicts by unit path:
 `{"kind", "entityKey", "path", "take"}` takes the unit from `"base"`,
 `"ours"` or `"theirs"` (a unit absent there is removed), and
 `{"kind", "entityKey", "path", "value"}` gives the value (JSON `null` is a
-value). A whole-entity conflict takes a side. A resolution must match a
-conflict of this merge exactly; one that does not is refused, as are two for
-one unit. A resolved row is checked like an input row, so a resolution that
+value). A whole-entity conflict takes a side. A group's value is an object
+of each of the group's columns and no other member; any other value is
+refused as `invalid_resolution`, and taking `"base"` for a group both
+sides added leaves its columns `null`. A resolution must match a
+conflict of this merge exactly, so one that names a column of a group, or a
+column of an entity that is one unit, matches none; one that does not is
+refused, as are two for one unit. A resolved row is checked like an input row, so a resolution that
 leaves the order column missing, not an integer, or for a string order not
 an order key, is refused as `invalid_row`, and an integer outside the range
 as `order_out_of_range`. Taking `"base"` for the order of an entity both
@@ -574,7 +588,14 @@ drives the core through its
 language's binding and reaches storage only through a storage adapter,
 which holds the transaction of each operation and returns canonical rows.
 
-Every engine keeps the same rules. A primary line takes writes only from
+Every engine keeps the same rules. A branch makes a change set of a ref
+whose base is the ref's head, or the commit the caller names (#1040): a
+commit of the ref's root, read after the ref, so a change set can start at
+an older commit, compose to that commit's tree and merge three ways
+against it. A base that does not exist is `not_found` and one of another
+root `root_mismatch`; the engine does not check that the ref's head
+descends from it, as revert does not of the commit it reverts to. A
+primary line takes writes only from
 merge. A release of a graph with a kind that names a `releasedTable` also
 rewrites that kind's released rows of the root, in the release's
 transaction ([Released rows](#released-rows)). Arrange (D137) writes through a change set as save does: it composes
@@ -587,7 +608,13 @@ operation of its patch of the entity (`ADD`, `UPDATE` or `DELETE`): the
 engine reads the root's primary lines from the adapter (`PrimaryRefs`: its
 refs with no parent that are not discarded, in the order they were
 created), each line's commits as History does, at most the walk ceiling of
-them, and the entity's patches among those commits (`EntityPatches`). It
+them, and the entity's patches among those commits (`EntityPatches`). Each
+entry but a `DELETE`'s holds the entity's row as of its commit (#1038):
+the row version the commit's patch pins, read from history (`Images`, one
+read a line, and none for a line whose patches pin no row) and through
+every epoch step above the commit's epoch, which is the row the commit's
+tree holds. An entry whose row version history no longer holds has no row,
+and a commit of a newer epoch than the engine's is `schema_epoch`. It
 reads no tree, takes no actor, and lists nothing for a root with no
 primary line or an entity no commit of one changed. A root's release pointer names a tagged commit and is fenced by its
 version (0 for the first release); a release writes no member rows. A
@@ -1085,7 +1112,7 @@ sweep runs.
 | `op` | Arguments | Runs |
 |---|---|---|
 | `createPrimary` | `root`, `name` | CreatePrimary |
-| `branch` | `from`, `name` | Branch |
+| `branch` | `from`, `name`, `base` (a commit; absent for the head of `from`) | Branch |
 | `save` | `ref`, `edits`: `{"<kind>": {"upsert": [row], "delete": [key], "unset": [key]}}` | Save |
 | `arrange` | `ref`, `kind`, `parent` (an entity key; absent for the rows with no parent), `keys` (entity keys, in the order wanted) | Arrange |
 | `commit` | `ref`, `message`, `tag` | Commit |
@@ -1133,9 +1160,9 @@ succeed.
 | `commit` | The commit written, `null` for none: `ref`, `parent` by name, `message`, `sequence` (`null` untagged), `schemaEpoch`, `contentHash` or `contentHashOf` (the hash a named commit recorded). |
 | `saved`, `tree` | Save's or Arrange's rows, or a read's tree: every kind with rows, each kind's rows in order, and each row's listed columns (a listed `null` also matches an absent column). |
 | `contentHash`, `contentHashOf` | A read's content hash. |
-| `findings`, `conflicts`, `changes` | Compose's findings, a merge's conflicts, a diff's changes: in order, each with its listed members. A merge left conflicts only when the step lists them. |
+| `findings`, `conflicts`, `changes` | Compose's findings, a merge's conflicts, a diff's changes: in order, each with its listed members, a listed member compared whole (a conflict's `columns`, say). A merge left conflicts only when the step lists them. |
 | `commits` | History's commits, by name, newest first. |
-| `entityHistory` | EntityHistory's entries, in order and exactly: each `{"commit", "operation"}`, the commit by name. |
+| `entityHistory` | EntityHistory's entries, in order and exactly: each `{"commit", "operation", "row"?}`, the commit by name. A listed `row` is compared with the entry's by its listed columns, as a tree's row is, and a `null` one says the entry has none; an entry that lists none is not checked for one. |
 | `rows`, `patches`, `snapshot` | The listed rows, patches or snapshot entries, in order, each with its listed members; a patch is `{kind, entityKey, operation, entityVersion}` and a snapshot entry `{kind, entityKey, entityVersion}`. An `sql` step's rows are the statement's, in the order it returns them, each an object of its columns read as text, so the statement casts what it selects (a history image's actor, say, mapped to a name with `CASE`); on SQLite, where a column keeps its type, a column that is not text or `NULL` is refused. |
 | `release` | The release pointer a release or released step returns: `commit` by name and `version`. |
 | `report` | A sweep's report, with its listed members: `skipped`, `abandoned`, `collectedRefs`, `collectedRows` and `pruned` (by kind, nonzero counts only) and `snapshots`. |

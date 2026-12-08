@@ -12,7 +12,7 @@ from superschematic_versiongraph import errors
 from superschematic_versiongraph.canonical import CanonicalError
 from superschematic_versiongraph.engine import CommitOptions, Engine, KindEdits, SweepOptions, order_keys
 from superschematic_versiongraph.exactjson import JsonNumber, dumps, json_equal, loads
-from superschematic_versiongraph.storage import Commit, Patch, Ref
+from superschematic_versiongraph.storage import Commit, Patch, Pin, Ref
 
 # The codes runtime/versiongraph/README.md ("Engine and storage") lists, which
 # every language's engine shares.
@@ -91,8 +91,11 @@ def test_bad_arguments_are_refused_before_a_transaction() -> None:
 
 class Lines:
     """Storage that holds a root's two primary lines, one with no head and
-    one of three commits, and one entity's patches, and records each read
-    the engine makes of it. It has no other read, so a tree is not read."""
+    one of three commits, one entity's patches and the history images named
+    in held, and records each read the engine makes of it. It has no other
+    read, so a tree is not read."""
+
+    held: Sequence[str] = ()
 
     def __init__(self) -> None:
         self.reads: List[Any] = []
@@ -114,29 +117,57 @@ class Lines:
 
     def entity_patches(self, commits: Sequence[str], kind: str, entity_key: str) -> List[Patch]:
         self.reads.append(("entity_patches", list(commits), kind, entity_key))
-        held = [Patch("C1", kind, entity_key, "Row", 1, "ADD"), Patch("C3", kind, entity_key, "Row", 3, "DELETE")]
-        return [p for p in held if p.commit in commits]
+        patches = [
+            Patch("C1", kind, entity_key, "Row", 1, "ADD"),
+            Patch("C2", kind, entity_key, "Row", 2, "UPDATE"),
+            Patch("C3", kind, entity_key, "Row", 3, "DELETE"),
+        ]
+        return [p for p in patches if p.commit in commits]
+
+    def images(self, kind: str, pins: Sequence[Pin]) -> List[str]:
+        self.reads.append(("images", kind, [(pin.id, pin.version) for pin in pins]))
+        return list(self.held)
 
 
-def test_an_entitys_history_reads_each_lines_commits_and_the_entitys_patches_and_no_tree() -> None:
+def test_an_entitys_history_reads_each_lines_commits_the_entitys_patches_and_their_rows_and_no_tree() -> None:
     # The root and the key read hyphenated and reach storage canonical; the
     # line with no head is passed over; the commits come back in the line's
-    # order, newest first, each with its patch's operation, and one that did
-    # not change the entity is left out.
+    # order, newest first, each with its patch's operation.
     storage = Lines()
-    engine = Engine(DESCRIPTOR, storage).with_walk_ceiling(7)
+    # History holds the row version the ADD pins, and no longer the
+    # UPDATE's.
+    added = '{"id":"Row","entity_key":"z","_version":1,"deleted_on_ref":false,"heading":"Mix","rank":1.50}'
+    storage.held = [added]
+    engine = Engine(DESCRIPTOR, storage, schema_epoch=1).with_walk_ceiling(7)
     history = engine.entity_history("00000000-0000-0000-0000-000000000001", "part", "00000000-0000-0000-0000-00000000003d")
-    assert [(change.commit.id, change.commit.ref, change.operation) for change in history] == [
-        ("C3", "Main", "DELETE"),
-        ("C1", "Main", "ADD"),
+    # Each entry holds the row version its patch pins, as history holds it:
+    # a DELETE has none, and neither has a version history no longer holds,
+    # which is no error.
+    assert [(change.commit.id, change.commit.ref, change.operation, change.row) for change in history] == [
+        ("C3", "Main", "DELETE", None),
+        ("C2", "Main", "UPDATE", None),
+        ("C1", "Main", "ADD", added),
     ]
+    # One read of the images, of the versions the patches other than the
+    # DELETE pin.
     assert storage.reads == [
         ("primary_refs", "1"),
         ("ref_commits", "Main", "C3", 7),
         ("entity_patches", ["C3", "C2", "C1"], "part", "z"),
+        ("images", "part", [("Row", 1), ("Row", 2)]),
     ]
-    # The ceiling bounds the commits of a line the history reads.
-    assert [c.commit.id for c in engine.with_walk_ceiling(2).entity_history("1", "part", "z")] == ["C3"]
+    # The ceiling bounds the commits of a line the history reads, and a
+    # line whose patches pin no row version reads no image.
+    storage.reads.clear()
+    assert [c.commit.id for c in engine.with_walk_ceiling(1).entity_history("1", "part", "z")] == ["C3"]
+    assert [read[0] for read in storage.reads] == ["primary_refs", "ref_commits", "entity_patches"]
+    # A commit from a newer schema epoch than the engine's is refused, for
+    # an entry that has its row.
+    older = Engine(DESCRIPTOR, storage)
+    with pytest.raises(errors.SchemaEpochError, match="commit C1 has epoch 1, this graph 0"):
+        older.entity_history("1", "part", "z")
+    storage.held = []
+    assert [c.row for c in older.entity_history("1", "part", "z")] == [None, None, None]
 
 
 def test_order_keys_are_the_cores() -> None:

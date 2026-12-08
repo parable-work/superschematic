@@ -132,7 +132,7 @@ type Row = Readonly<Record<string, unknown>>;
 export interface GraphFacade {
   withActor(actor: string): GraphFacade;
   createPrimary(root: string, name: string): Promise<unknown>;
-  branch(fromRef: string, name: string): Promise<unknown>;
+  branch(fromRef: string, name: string, base?: string | null): Promise<unknown>;
   save(ref: string, version: number, edits: never): Promise<{ readonly ref: unknown; readonly saved: unknown }>;
   arrange(ref: string, version: number, kind: never, parent: string | null | undefined, keys: readonly string[]): Promise<{ readonly ref: unknown; readonly saved: unknown }>;
   commit(ref: string, version: number, options?: { message?: string; tag?: boolean }): Promise<unknown>;
@@ -391,12 +391,101 @@ function editsOf(set: GraphSet, edits: unknown): Values {
   return out;
 }
 
-/** The resolutions the facade takes for the body's: each with the side it takes or the value it gives. */
-function resolutionsOf(resolutions: unknown): Values[] {
+/** A unit path's first reference token, unescaped, and the rest of the path; "" for the whole entity. */
+function splitPath(path: unknown): [string, string] {
+  if (typeof path !== 'string' || !path.startsWith('/')) return ['', ''];
+  const end = path.indexOf('/', 1);
+  const token = end < 0 ? path.slice(1) : path.slice(1, end);
+  return [token.replaceAll('~1', '/').replaceAll('~0', '~'), end < 0 ? '' : path.slice(end)];
+}
+
+/** The unit path of a first reference token and the rest of a path. */
+function joinPath(token: string, rest: string): string {
+  return `/${token.replaceAll('~', '~0').replaceAll('/', '~1')}${rest}`;
+}
+
+/** A JSON object's members, or undefined for text that is no JSON object. */
+function objectOf(text: unknown): Row | undefined {
+  if (typeof text !== 'string') return undefined;
+  try {
+    const value: unknown = JSON.parse(text);
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Row) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A conflict the facade returned, as the API's types hold it: each unit
+ * named as the row's member that holds it, so a to-one relation is named
+ * as the member that holds its key (authorId). The whole entity's values
+ * (path "") are its row as the API's row type lists it, and a group's the
+ * object of its members.
+ */
+function conflictOf(set: GraphSet, conflict: unknown): unknown {
+  if (conflict === null || typeof conflict !== 'object') return conflict;
+  const members = conflict as Row;
+  const kind = set.kinds.find(candidate => candidate.kind === members.kind);
+  if (!kind) return conflict;
+  const member = (field: string): string => kind.relations?.find(relation => relation.field === field)?.member ?? field;
+  const out: Values = { ...members };
+  const [token, rest] = splitPath(members.path);
+  if (token !== '') out.path = joinPath(member(token), rest);
+  if (Array.isArray(members.fields)) out.fields = (members.fields as readonly string[]).map(member);
+  // A unit that is one member's, or an entry of one, holds that member's value.
+  if (token !== '' && (token === 'entityKey' || kind.fields.includes(member(token)))) return out;
+  for (const side of ['base', 'ours', 'theirs'] as const) {
+    const value = objectOf(members[side]);
+    if (value === undefined) continue;
+    if (token === '') {
+      out[side] = JSON.stringify(apiRow(kind, value));
+      continue;
+    }
+    if (!kind.relations?.some(relation => Object.hasOwn(value, relation.field))) continue;
+    const renamed: Values = {};
+    for (const [field, held] of Object.entries(value)) {
+      const relation = kind.relations.find(candidate => candidate.field === field);
+      renamed[relation?.member ?? field] = relation && held !== null && typeof held === 'object' ? ((held as Row)[relation.key] ?? null) : held;
+    }
+    out[side] = JSON.stringify(renamed);
+  }
+  return out;
+}
+
+/** A merge's or a rebase's result the facade returned, its conflicts as the API's types hold them. */
+function mergedOf(set: GraphSet, merged: unknown): unknown {
+  if (merged === null || typeof merged !== 'object') return merged;
+  const members = merged as Row;
+  return { ...members, conflicts: Array.isArray(members.conflicts) ? members.conflicts.map(conflict => conflictOf(set, conflict)) : [] };
+}
+
+/**
+ * The resolutions the facade takes for the body's: each with the side it
+ * takes or the value it gives, its path naming the facade's field for the
+ * row's member a conflict named, and a group's value keyed likewise.
+ */
+function resolutionsOf(set: GraphSet, resolutions: unknown): Values[] {
   return (given<readonly Row[]>(resolutions) ?? []).map(resolution => {
     const out: Values = { kind: resolution.kind, entityKey: resolution.entityKey, path: resolution.path };
     if (given(resolution.take) !== undefined) out.take = resolution.take;
     if (given(resolution.value) !== undefined) out.value = resolution.value;
+    const kind = set.kinds.find(candidate => candidate.kind === resolution.kind);
+    const [token, rest] = splitPath(resolution.path);
+    if (!kind?.relations || token === '') return out;
+    const relation = kind.relations.find(candidate => candidate.member === token);
+    if (relation) {
+      out.path = joinPath(relation.field, rest);
+      return out;
+    }
+    const value = token === 'entityKey' || kind.fields.includes(token) ? undefined : objectOf(out.value);
+    if (value !== undefined && kind.relations.some(candidate => Object.hasOwn(value, candidate.member))) {
+      const renamed: Values = {};
+      for (const [member, held] of Object.entries(value)) {
+        const named = kind.relations.find(candidate => candidate.member === member);
+        renamed[named?.field ?? member] = named && held !== null ? { [named.key]: held } : held;
+      }
+      out.value = JSON.stringify(renamed);
+    }
     return out;
   });
 }
@@ -417,7 +506,9 @@ function primaryOf(orm: object, set: GraphSet, root: string): Promise<Row | null
  * Branch (D138): a change set of the ref the body's from names, a ref of
  * the root, or of the root's primary line without one. A root with no
  * primary line gets one first, named main, as the caller; when another
- * request made it meanwhile, that one is branched.
+ * request made it meanwhile, that one is branched. The change set starts
+ * at the commit the body's base names, a commit of the root, or at the
+ * branched ref's head without one.
  */
 export function graphBranch(orm: object, graph: GraphFacade, operation: GraphOperation, ctx: RequestContext, request: GraphRequest): Promise<unknown> {
   return answered(async () => {
@@ -441,7 +532,9 @@ export function graphBranch(orm: object, graph: GraphFacade, operation: GraphOpe
       }
       from = idOf(primary.id, "primary line's id");
     }
-    return facade.branch(from, idOf(body.name, 'name'));
+    const base = given<string>(body.base);
+    if (base === undefined) return facade.branch(from, idOf(body.name, 'name'));
+    return facade.branch(from, idOf(body.name, 'name'), await commitOf(orm, set, root, base));
   });
 }
 
@@ -521,7 +614,11 @@ export function graphMerge(orm: object, graph: GraphFacade, operation: GraphOper
     }
     const target = await refOf(orm, operation, ctx, root, into, false);
     if (given(target.parentRefId) !== undefined) await refOf(orm, operation, ctx, root, into, true);
-    return facade.merge(idOf(source.id, 'ref'), into, body.version as number, resolutionsOf(body.resolutions) as never, commitOptions(body));
+    const set = operation.graph;
+    return mergedOf(
+      set,
+      await facade.merge(idOf(source.id, 'ref'), into, body.version as number, resolutionsOf(set, body.resolutions) as never, commitOptions(body))
+    );
   });
 }
 
@@ -531,7 +628,8 @@ export function graphRebase(orm: object, graph: GraphFacade, operation: GraphOpe
     const root = await rootOf(orm, operation.graph, request);
     const ref = await pathRef(orm, operation, ctx, request, root, true);
     const body = bodyOf(operation, request);
-    return writing(graph, ctx).rebase(idOf(ref.id, 'ref'), body.version as number, resolutionsOf(body.resolutions) as never);
+    const set = operation.graph;
+    return mergedOf(set, await writing(graph, ctx).rebase(idOf(ref.id, 'ref'), body.version as number, resolutionsOf(set, body.resolutions) as never));
   });
 }
 
@@ -625,13 +723,22 @@ export function graphDiff(orm: object, graph: GraphFacade, operation: GraphOpera
   });
 }
 
-/** Entity history (D138): the commits of the root's primary line that changed one entity, newest first; 404 for a kind the graph has none of. */
+/**
+ * Entity history (D138): the commits of the root's primary line that
+ * changed one entity, newest first, each with the entity's row as of it,
+ * as the API's row type lists it; 404 for a kind the graph has none of.
+ */
 export function graphEntityHistory(orm: object, graph: GraphFacade, operation: GraphOperation, _ctx: RequestContext, request: GraphRequest): Promise<unknown> {
   return answered(async () => {
     const set = operation.graph;
     const root = await rootOf(orm, set, request);
     const kind = set.kinds.find(candidate => candidate.kind === request.path.kind);
     if (!kind) throw notFound(`the ${set.graph} graph has no kind ${String(request.path.kind)}`);
-    return graph.entityHistory(root, kind.kind as never, idOf(request.path.key, 'key'));
+    const changes = await graph.entityHistory(root, kind.kind as never, idOf(request.path.key, 'key'));
+    if (!Array.isArray(changes)) return changes;
+    return changes.map((change: Row) => {
+      const { row, ...rest } = change;
+      return row === undefined || row === null ? rest : { ...rest, row: apiRow(kind, row) };
+    });
   });
 }

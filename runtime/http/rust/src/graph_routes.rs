@@ -22,7 +22,11 @@
 //!   ([`BranchInput`] and the rest);
 //! - a save's edits as the facade takes them, and the rows of a tree the
 //!   facade returns as the API's row types hold them: each row's entity key
-//!   and its content members, a to-one relation as its key.
+//!   and its content members, a to-one relation as its key;
+//! - a conflict's unit as the API's types hold it ([`unit`]), named as the
+//!   row's member that holds it, and a resolution's the other way round
+//!   ([`Resolution::facade`]); and the row of an entry of an entity's
+//!   history ([`row`]).
 //!
 //! It names neither the database's types nor the version-graph engine, so
 //! the runtime stays free of them: the generated code passes what it read
@@ -67,6 +71,18 @@ pub struct Kind {
 impl Kind {
     fn relation(&self, member: &str) -> Option<&Relation> {
         self.relations.iter().find(|r| r.member == member)
+    }
+
+    /// The relation the facade's field `field` holds.
+    fn relation_of(&self, field: &str) -> Option<&Relation> {
+        self.relations.iter().find(|r| r.field == field)
+    }
+
+    /// The row's member that holds the facade's field `field`: a to-one
+    /// relation's is the member that holds its key, and any other field's
+    /// has the field's name.
+    fn member_of<'a>(&'a self, field: &'a str) -> &'a str {
+        self.relation_of(field).map_or(field, |r| &r.member)
     }
 }
 
@@ -198,12 +214,16 @@ pub fn holds(principal: Option<&Principal>, permission: &str) -> bool {
     })
 }
 
-/// The body of branch.
+/// The body of branch: the ref to branch, the root's primary line without
+/// one, the change set's name, and the commit it starts at, the branched
+/// ref's head without one.
 #[derive(Debug, Default, Deserialize)]
 pub struct BranchInput {
     #[serde(default)]
     pub from: Option<String>,
     pub name: String,
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 /// The body of seal and discard.
@@ -271,6 +291,43 @@ impl Resolution {
                 })
             })
             .transpose()
+    }
+
+    /// The resolution's path and its value as the facade takes them: the
+    /// path names the facade's field for the row's member a conflict named
+    /// (`/authorId` is `/author`), and a group's value is keyed likewise,
+    /// each relation's key as the object that holds it. A unit that is one
+    /// member's, the whole entity's (`""`) and a kind the set has none of
+    /// are passed as they are.
+    pub fn facade(&self, set: &GraphSet) -> Result<(String, Option<Value>), ApiError> {
+        let value = self.value_json()?;
+        let (token, rest) = split_path(&self.path);
+        let Some(kind) = set.kind(&self.kind).filter(|_| !token.is_empty()) else {
+            return Ok((self.path.clone(), value));
+        };
+        if let Some(relation) = kind.relation(&token) {
+            return Ok((join_path(&relation.field, rest), value));
+        }
+        if token == "entityKey" || kind.fields.contains(&token) {
+            return Ok((self.path.clone(), value));
+        }
+        let value = value.map(|value| match value {
+            Value::Object(members) => Value::Object(
+                members
+                    .into_iter()
+                    .map(|(member, held)| match kind.relation(&member) {
+                        Some(relation) if !held.is_null() => (
+                            relation.field.clone(),
+                            json!({ relation.key.clone(): held }),
+                        ),
+                        Some(relation) => (relation.field.clone(), held),
+                        None => (member, held),
+                    })
+                    .collect(),
+            ),
+            other => other,
+        });
+        Ok((self.path.clone(), value))
     }
 }
 
@@ -460,6 +517,112 @@ pub fn json_text(value: Option<&Value>) -> Option<String> {
     value.map(Value::to_string)
 }
 
+/// The row of an entry of an entity's history, a typed value of the
+/// facade's as its serde JSON, as the API's row type of `kind` lists it:
+/// its entity key and its content members.
+pub fn row(kind: &Kind, value: &Value) -> Value {
+    api_row(kind, value)
+}
+
+/// A unit path's first reference token, unescaped as RFC 6901 escapes it,
+/// and the rest of the path; both empty for the whole entity (`""`).
+fn split_path(path: &str) -> (String, &str) {
+    let Some(tokens) = path.strip_prefix('/') else {
+        return (String::new(), "");
+    };
+    let (token, rest) = match tokens.find('/') {
+        Some(end) => tokens.split_at(end),
+        None => (tokens, ""),
+    };
+    (token.replace("~1", "/").replace("~0", "~"), rest)
+}
+
+/// The unit path of a first reference token and the rest of a path.
+fn join_path(token: &str, rest: &str) -> String {
+    format!("/{}{rest}", token.replace('~', "~0").replace('/', "~1"))
+}
+
+/// A conflict's unit as the API's types hold it: its path, each side's
+/// value as JSON text, `None` where the unit is absent, and the members a
+/// group's or a whole entity's conflict lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unit {
+    pub path: String,
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+    pub fields: Option<Vec<String>>,
+}
+
+/// The unit of a conflict the facade returned, of the kind the descriptor
+/// names `kind`, as the API's types hold it: named as the row's member that
+/// holds it, so a to-one relation is named as the member that holds its
+/// key (`/author` is `/authorId`), in the path and among `fields`. A unit
+/// that is one member's, or an entry of one, holds that member's value. The
+/// whole entity's values (path `""`) are its row as the API's row type
+/// lists it, and a group's the object of its members, each relation as its
+/// key. A kind the set has none of is passed as it is.
+pub fn unit(
+    set: &GraphSet,
+    kind: &str,
+    path: &str,
+    base: Option<&Value>,
+    ours: Option<&Value>,
+    theirs: Option<&Value>,
+    fields: Option<&[String]>,
+) -> Unit {
+    let Some(kind) = set.kind(kind) else {
+        return Unit {
+            path: path.to_owned(),
+            base: json_text(base),
+            ours: json_text(ours),
+            theirs: json_text(theirs),
+            fields: fields.map(<[String]>::to_vec),
+        };
+    };
+    let (token, rest) = split_path(path);
+    let whole = token.is_empty();
+    let member = kind.member_of(&token);
+    let own = !whole && (member == "entityKey" || kind.fields.iter().any(|f| f == member));
+    let side = |value: Option<&Value>| -> Option<String> {
+        let value = value?;
+        let held = match value {
+            Value::Object(_) if whole => api_row(kind, value),
+            Value::Object(members) if !own => Value::Object(
+                members
+                    .iter()
+                    .map(|(field, held)| match kind.relation_of(field) {
+                        Some(relation) if held.is_object() => (
+                            relation.member.clone(),
+                            held.get(&relation.key).cloned().unwrap_or(Value::Null),
+                        ),
+                        Some(relation) => (relation.member.clone(), held.clone()),
+                        None => (field.clone(), held.clone()),
+                    })
+                    .collect(),
+            ),
+            _ => return Some(value.to_string()),
+        };
+        Some(held.to_string())
+    };
+    Unit {
+        path: if whole {
+            path.to_owned()
+        } else {
+            join_path(member, rest)
+        },
+        base: side(base),
+        ours: side(ours),
+        theirs: side(theirs),
+        fields: fields.map(|fields| {
+            fields
+                .iter()
+                .map(|field| kind.member_of(field).to_owned())
+                .collect()
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,5 +693,178 @@ mod tests {
             tree(&set(), &kinds, "h", json!([])),
             json!({"lineItem": [{"entityKey": "k1", "text": "a", "authorId": "u1"}], "note": [], "contentHash": "h", "findings": []})
         );
+    }
+
+    /// A side's JSON text, read back.
+    fn read(text: &Option<String>) -> Option<Value> {
+        text.as_deref()
+            .map(|text| serde_json::from_str(text).expect("a side's JSON text"))
+    }
+
+    #[test]
+    fn a_conflicts_unit_is_named_as_the_rows_member_that_holds_it() {
+        let set = set();
+        // A member whose value is the unit's: a to-one relation is named as
+        // the member that holds its key, and so is an entry under it.
+        let own = unit(
+            &set,
+            "line_item",
+            "/author",
+            Some(&json!("u1")),
+            Some(&Value::Null),
+            None,
+            None,
+        );
+        assert_eq!(
+            own,
+            Unit {
+                path: "/authorId".to_owned(),
+                base: Some("\"u1\"".to_owned()),
+                ours: Some("null".to_owned()),
+                theirs: None,
+                fields: None,
+            }
+        );
+        let entry = unit(
+            &set,
+            "line_item",
+            "/text/a~1b",
+            Some(&json!({"author": {"id": "u1"}})),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(entry.path, "/text/a~1b");
+        assert_eq!(read(&entry.base), Some(json!({"author": {"id": "u1"}})));
+        // A group's value is the object of its members.
+        let fields = ["author".to_owned(), "text".to_owned()];
+        let group = unit(
+            &set,
+            "line_item",
+            "/credit",
+            None,
+            Some(&json!({"author": {"id": "u2"}, "text": "a"})),
+            Some(&json!({"author": null, "text": "b"})),
+            Some(&fields),
+        );
+        assert_eq!(group.path, "/credit");
+        assert_eq!(group.base, None);
+        assert_eq!(
+            read(&group.ours),
+            Some(json!({"authorId": "u2", "text": "a"}))
+        );
+        assert_eq!(
+            read(&group.theirs),
+            Some(json!({"authorId": null, "text": "b"}))
+        );
+        assert_eq!(
+            group.fields,
+            Some(vec!["authorId".to_owned(), "text".to_owned()])
+        );
+        // The whole entity's is its row, as the API's row type lists it.
+        let row = json!({"id": "r1", "entityKey": "k1", "text": "a", "author": {"id": "u1"}, "ref": {"id": "main"}, "_version": 3});
+        let whole = unit(
+            &set,
+            "line_item",
+            "",
+            Some(&row),
+            None,
+            Some(&row),
+            Some(&fields[1..]),
+        );
+        assert_eq!(whole.path, "");
+        assert_eq!(
+            read(&whole.base),
+            Some(json!({"entityKey": "k1", "text": "a", "authorId": "u1"}))
+        );
+        assert_eq!((whole.ours.as_ref(), &whole.theirs), (None, &whole.base));
+        assert_eq!(whole.fields, Some(vec!["text".to_owned()]));
+        // A kind the set has none of is passed as it is.
+        let unknown = unit(
+            &set,
+            "crumb",
+            "/author",
+            Some(&json!({"author": 1})),
+            None,
+            None,
+            Some(&fields[..1]),
+        );
+        assert_eq!(
+            (unknown.path.as_str(), read(&unknown.base), unknown.fields),
+            (
+                "/author",
+                Some(json!({"author": 1})),
+                Some(vec!["author".to_owned()])
+            )
+        );
+        assert_eq!(
+            super::row(set.kind("line_item").expect("the kind"), &row),
+            json!({"entityKey": "k1", "text": "a", "authorId": "u1"})
+        );
+    }
+
+    #[test]
+    fn a_resolution_is_read_as_its_conflict_was_named() {
+        let set = set();
+        let resolution = |kind: &str, path: &str, value: Option<Value>| Resolution {
+            kind: kind.to_owned(),
+            entity_key: "k1".to_owned(),
+            path: path.to_owned(),
+            take: None,
+            value: value.map(|value| value.to_string()),
+        };
+        let facade = |kind: &str, path: &str, value: Option<Value>| {
+            resolution(kind, path, value)
+                .facade(&set)
+                .expect("a resolution")
+        };
+        assert_eq!(
+            facade("line_item", "/authorId", Some(json!("u2"))),
+            ("/author".to_owned(), Some(json!("u2")))
+        );
+        assert_eq!(
+            facade("line_item", "/authorId/a~1b", None),
+            ("/author/a~1b".to_owned(), None)
+        );
+        // A member's own value is passed as it is, an object among them.
+        assert_eq!(
+            facade("line_item", "/text", Some(json!({"authorId": "u2"}))),
+            ("/text".to_owned(), Some(json!({"authorId": "u2"})))
+        );
+        // A group's value is keyed by the facade's fields.
+        assert_eq!(
+            facade(
+                "line_item",
+                "/credit",
+                Some(json!({"authorId": "u2", "text": "a"}))
+            ),
+            (
+                "/credit".to_owned(),
+                Some(json!({"author": {"id": "u2"}, "text": "a"}))
+            )
+        );
+        assert_eq!(
+            facade("line_item", "/credit", Some(json!({"authorId": null}))),
+            ("/credit".to_owned(), Some(json!({"author": null})))
+        );
+        // The whole entity's, and a kind the set has none of.
+        assert_eq!(
+            facade("line_item", "", Some(json!({"authorId": "u2"}))),
+            (String::new(), Some(json!({"authorId": "u2"})))
+        );
+        assert_eq!(
+            facade("crumb", "/authorId", None),
+            ("/authorId".to_owned(), None)
+        );
+        let invalid = Resolution {
+            value: Some("{".to_owned()),
+            ..resolution("line_item", "/credit", None)
+        }
+        .facade(&set)
+        .expect_err("a value that is no JSON");
+        assert_eq!(invalid.code, "invalid_resolution");
+        let body: BranchInput =
+            serde_json::from_value(json!({"name": "older", "base": "c1"})).expect("a body");
+        assert_eq!((body.from, body.base.as_deref()), (None, Some("c1")));
     }
 }

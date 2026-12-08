@@ -80,11 +80,13 @@ the core.
 | Decorator | Meaning |
 | --- | --- |
 | `@versionGraph({ name?, schemaEpoch?, snapshotEvery?, enqueueOnCommit?, enqueueOnRelease? })` | Marks the root. `enqueueOnCommit` and `enqueueOnRelease` each name a `@queue` class ([Queues](#queues-on-a-commit-and-on-a-release)). The root is never overlaid and is in no commit. `name` prefixes the generated types (PascalCase) and tables (snake_case) and defaults to the root's name. `schemaEpoch`, default 0, is recorded on every commit. `snapshotEvery`, default 64, is how many commits past the nearest snapshot on its chain a commit is snapshotted at ([Snapshots](#snapshots)). |
-| `@graphMember({ graph, parent?, order?, singleton?, released? })` | Marks an entity kind of the graph. `graph` is the root class. |
+| `@graphMember({ graph, parent?, order?, singleton?, released?, conflictUnit?, conflictGroups? })` | Marks an entity kind of the graph. `graph` is the root class. |
 | `parent: { key, of }` | Containment: the UUID field `key` holds the parent row's entity key, and `of` is a member of the same graph, the member itself included. Deleting a parent removes its descendants. |
 | `order` | The field that orders siblings: a `Generic.Int64`, or a `string` that holds an order key ([Order keys](#order-keys)). |
 | `singleton: true` | At most one live row of the kind per ref. |
 | `released: true` | Keeps the rows of each root's released tree of the kind in a table of their own, `<Member>Released` ([Released rows](#released-rows)). |
+| `conflictUnit: "member"` | The member's whole row is one merge unit ([Conflict units](#conflict-units)). |
+| `conflictGroups: { name: [fields] }` | Groups of the member's fields that are one merge unit each ([Conflict units](#conflict-units)). |
 | `@conflictUnit(strategy)` | On a member's field: its merge unit. The strategies are below. |
 
 Verification refuses:
@@ -117,6 +119,13 @@ Verification refuses:
 - `@conflictUnit` outside a member, an unknown strategy, and `keyed` or
   `jsonSchema` on a field that is not one JSON object (`Generic.JSON` or a
   `@jsonField` type);
+- a `conflictUnit` other than `"member"`, and one on a member that has
+  `conflictGroups` or a `keyed` or `jsonSchema` field, since a member that
+  is one unit has no smaller one; a group whose name is not an identifier
+  or is a field or a column of the member, since a conflict names a group
+  where it names a field; a group with no fields; and a group's field that
+  the member lacks, that is not content, that is `keyed` or `jsonSchema`,
+  or that another group, or the same one, already lists;
 - a member that excludes content from history with
   `@versioned({ exclude })`: it may exclude only its audit fields and
   nullable fields with `@conflictUnit("excluded")`. Revert and Merge
@@ -320,6 +329,46 @@ The audit fields (`createdAt`, `createdBy`, `updatedAt`, `updatedBy`) are
 excluded without a decorator, as is the member's relation to its root.
 `updatedBy` names a row's author, and a conflict reports each side's.
 
+A merge reports one conflict a unit, so a member whose fields are each a
+unit reports one for each field both sides changed. Two declarations on
+`@graphMember` make a unit of several fields:
+
+```ts
+// A section's content and what is derived from it change together.
+@versioned
+@graphMember({ graph: Document, order: "position", conflictGroups: { body: ["content", "contentHash", "title", "text"] } })
+export abstract class Section {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  document: Relation<Document>;
+  position: Generic.Int64;
+  content: Generic.JSON;
+  contentHash: string;
+  title: string;
+  text: string;
+}
+
+// A comment is settled as a whole.
+@versioned
+@graphMember({ graph: Document, conflictUnit: "member" })
+export abstract class Comment {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  document: Relation<Document>;
+  body: string;
+  resolved: boolean;
+}
+```
+
+| Declaration | Merges | A conflict |
+| --- | --- | --- |
+| `conflictGroups: { body: [...] }` | The group's fields together. Two sides that change the group differently conflict, whichever of its fields each changed, so no merge takes `content` from one side and `contentHash` from the other. A change to the group on one side merges with a change outside it on the other. | One, at the path `/body`. Its `base`, `ours` and `theirs` are objects of the group's fields, and it lists the fields the two sides hold differently. A resolution names `/body`, and takes a side or gives each of the group's fields. |
+| `conflictUnit: "member"` | The whole row. Two different edits of one entity conflict. | One, at the path `""`, as an edit against a delete is. Its values are each side's row, and it lists the fields the two sides hold differently. A resolution takes a side. |
+
+A group's name is yours: an identifier that is no field of the member. A
+field is in at most one group, and a `keyed` or `jsonSchema` field is in
+none.
+
 ## What the loader adds
 
 After verification the loader expands each graph into ordinary types, as
@@ -355,7 +404,7 @@ take one JSON document and return one:
 | Operation | Input | Output |
 | --- | --- | --- |
 | `compose` | `{descriptor, base, overlay}` | `{tree, findings}`: the overlay's rows laid over the base by entity key; a tombstone removes the entity and its descendants. |
-| `merge` | `{descriptor, base, ours, theirs, resolutions?}` | `{merged, conflicts, entities}`: a three-way merge per entity, then per conflict unit. |
+| `merge` | `{descriptor, base, ours, theirs, resolutions?}` | `{merged, conflicts, entities}`: a three-way merge per entity, then per conflict unit: a column, an entry of a `keyed` or `jsonSchema` column, a group of columns, or the whole entity. |
 | `diff` | `{descriptor, from, to}` | `{changes}`: each entity's `ADD`, `UPDATE` or `DELETE`, with `to`'s row. |
 | `content_hash` | `{descriptor, tree}` | `{contentHash}`: SHA-256 over the canonical JSON of each kind's content columns, less each declared one that is `null`, which hashes as one a row lacks, rows sorted by entity key. |
 | `validate` | `{descriptor, tree}` | `{findings}`: duplicate entity keys, the singleton rule, absent parents, parent cycles, integer orders outside the integers a JavaScript number holds exactly. |
@@ -423,7 +472,10 @@ history keeps, as the sql generator's triggers and prune function hold it:
 and `actor`, the column a delete's image names its actor in (`deleted_by`,
 else `updated_by`; absent when the kind has neither or excludes it). An
 adapter that writes history itself reads it; the Postgres adapters leave
-it to the triggers:
+it to the triggers. A kind's `units` name the columns merged by their
+entries, `"unit": "entity"` says that its whole row is one conflict unit
+(`conflictUnit: "member"`), and `groups` lists its `conflictGroups`, each
+as its columns:
 
 ```json
 {
@@ -521,6 +573,19 @@ history, discard and sweep, with the walk ceiling, the schema-epoch check
 and the named errors. It reads and writes canonical rows only, takes every
 id as a UUID in its canonical form (base62) or hyphenated, and takes an
 actor for every write.
+
+A branch starts a change set at the head of the ref it branches, or at a
+commit you name: any commit of the ref's root. A change set that starts at
+an older commit composes to that commit's tree, and its merge is three-way
+against it, which is what an edit of a copy taken at that commit needs: a
+change the line made since stays, and an entity both changed conflicts
+with the old commit's value as the base. A base that does not exist is
+`not_found`, and another root's `root_mismatch`.
+
+An entity's history lists the commits of its root's primary line that
+changed it, newest first, each with what it did and, but for a delete, the
+entity's row as of that commit: the row version the commit pinned, read
+from history, which is the row the commit's tree holds. It reads no tree.
 
 It reaches storage only through the interface in package `storage`: read
 and lock refs, read a ref's rows, upsert and remove a member row, read
@@ -832,12 +897,13 @@ released, err := g.Released(ctx, *recipe.Id)                    // the pointer a
 | --- | --- |
 | `CreatePrimary(ctx, root, name)` | Creates a primary line of `root`. |
 | `Branch(ctx, fromRef, name)` | Creates a change set of `fromRef` whose base is `fromRef`'s head commit. |
+| `BranchAt(ctx, fromRef, name, base)` | Creates a change set of `fromRef` whose base is the commit `base` points to, a commit of the ref's root, or `fromRef`'s head when `base` is nil. `ErrNotFound` for a commit that does not exist, `ErrRootMismatch` for another root's. |
 | `Save(ctx, ref, version, RecipeEdits)` | On a change set, applies each kind's `GraphEdits[T]`: `Upsert` writes each row as the ref's override of its entity, found by `EntityKey` (a row without one is a new entity, whose key the database generates). Every ref holds its own row of an entity, so the row's id is never the caller's: Save ignores it and the table's default generates it, whether the `@key` is `AutoGenerate<Identity.UUID>` or a plain `Identity.UUID`. `Delete` writes a row that deletes the entity on the ref; `Unset` removes the ref's own row, so the ref reads the entity through its base again. A sealed ref refuses it with `ErrRefSealed`, a primary line with `ErrPrimaryMergeOnly`. A row the core would refuse in a tree, such as one whose order column holds no order key, is the core's `invalid_row`, and the save writes nothing. |
 | `Arrange(ctx, ref, version, kind, parent, keys)` | On a change set, puts one parent's children of `kind` in the order `keys` gives ([Order keys](#order-keys)): the longest run already in order keeps its keys, and each other child's new key is written as the ref's row of it. `parent` is a pointer, nil for the rows with no parent. It returns what `Save` returns, the ref and the rows written, and moves the ref's `_version` also when nothing moved. The core's `invalid_arrangement` and `order_not_a_key` come back as a `*versiongraph.Error` with that `Code`. `ErrRefSealed` on a sealed ref, `ErrPrimaryMergeOnly` on a primary line. |
 | `OrderKeys(before, after, count)` | `count` order keys that sort strictly between `before` and `after`, the start and the end when empty. No transaction and no user. |
 | `Commit(ctx, ref, version, RecipeCommitOptions)` | Composes a change set, checks the tree with `validate`, diffs it against the ref's last commit (or its base), and writes a commit with one patch per changed entity pinning the winning row's `(id, _version)`. Moves the ref's head. `Message` is stored; `Tag` takes the root's next `sequence`, which makes the commit a published version. `ErrNothingToCommit` when nothing changed; an `*InvalidTreeError` (`ErrInvalidTree`) lists what `validate` found; `ErrPrimaryMergeOnly` on a primary line. |
 | `Seal(ctx, ref, version)` | Commits a change set when it has changes and sets `sealedAt`. The ref then refuses writes. `ErrPrimaryMergeOnly` on a primary line. |
-| `Merge(ctx, source, target, targetVersion, resolutions, RecipeCommitOptions)` | Merges the source's head commit into the target against the source's base. Without conflicts it writes the result onto the target and commits in the same transaction, with the options' message and tag. It is the only write a primary line takes. With conflicts left after `resolutions` it returns them as `[]RecipeConflict` (kind, entity key, unit path, the base, ours and theirs values, and each side's author) and writes nothing. A `RecipeResolution` takes a side (`versiongraph.Take`) or gives a value for one conflict's path. |
+| `Merge(ctx, source, target, targetVersion, resolutions, RecipeCommitOptions)` | Merges the source's head commit into the target against the source's base. Without conflicts it writes the result onto the target and commits in the same transaction, with the options' message and tag. It is the only write a primary line takes. With conflicts left after `resolutions` it returns them as `[]RecipeConflict` (kind, entity key, unit path, the base, ours and theirs values, the fields that differ in a group or a whole entity, and each side's author) and writes nothing. A `RecipeResolution` takes a side (`versiongraph.Take`) or gives a value for one conflict's path. |
 | `Rebase(ctx, draft, version, resolutions)` | Catches a change set up with its parent's head ([Rebase](#rebase)), returning a `RecipeMergeResult`: the moved change set and its commit, or the conflicts, with nothing written. `ErrNoParent` on a primary line. |
 | `Revert(ctx, ref, version, toCommit)` | Writes the rows that make a change set compose to `toCommit`'s tree, and commits. History is never rewritten. `ErrPrimaryMergeOnly` on a primary line. |
 | `Release(ctx, root, commit, version)` | Points the root's release at a tagged commit, fenced by the pointer's `_version` (0 for the first release), and returns the typed `RecipeRelease`. In the same transaction it rewrites the root's rows in each [released table](#released-rows). `ErrNotTagged` for an untagged commit. |
@@ -846,7 +912,7 @@ released, err := g.Released(ctx, *recipe.Id)                    // the pointer a
 | `Compose(ctx, ref)` | Reads a ref's tree: its base commit's tree with its own rows laid over it. |
 | `Diff(ctx, from, to)` | The `[]RecipeChange` between two commits' trees. |
 | `History(ctx, ref)` | The commits the ref wrote, newest first. |
-| `EntityHistory(ctx, root, kind, key)` | The commits of the root's primary line that changed one entity, newest first, as `[]RecipeEntityChange`: each commit and what it did to the entity (`ADD`, `UPDATE` or `DELETE`). It reads the line's commits and the entity's patches among them, at most the walk ceiling of commits, and no tree. An entity no commit changed lists nothing. |
+| `EntityHistory(ctx, root, kind, key)` | The commits of the root's primary line that changed one entity, newest first, as `[]RecipeEntityChange`: each commit, what it did to the entity (`ADD`, `UPDATE` or `DELETE`) and the entity's row as of the commit, a `*RecipeRow` whose member of the entity's kind is set (`Row.Step`); nil for a `DELETE`. It reads the line's commits, the entity's patches among them and the row versions they pin, at most the walk ceiling of commits, and no tree. An entity no commit changed lists nothing. |
 | `Discard(ctx, ref, version)` | Soft-deletes the ref, which frees its name. |
 | `Sweep(ctx, GraphSweepOptions)` | One maintenance pass ([Sweep](#sweep)) in a transaction of its own; returns a `GraphSweepReport`. `ErrNoActor` without an actor. |
 | `RunSweeper(ctx, interval, GraphSweepOptions, onPass)` | Runs `Sweep` at once and every `interval` until `ctx` is done, and returns `ctx`'s error. |
@@ -857,6 +923,15 @@ canonical row from each field's JSON, and a canonical row back into a typed
 value, so a field comes back in its canonical form: an instant in UTC, a
 time of day as `HH:MM:SS`. A conflict's values and a change's row are
 canonical JSON.
+
+A conflict names its unit as an edit and a tree's row do, by the schema's
+field, in every language's facade: `Path` is `/contentHash` for the column
+`content_hash`, `/timings/bake` for an entry of a keyed field, `/body` for
+a group and `""` for the whole entity, and `Fields` lists the fields that
+differ in a group or a whole entity. A group's value and a whole entity's
+row are JSON keyed by field. A resolution is keyed as its conflict was
+reported; the facade reads its path, and a group's value, by field, and by
+column too.
 
 `Materialize` stops with `ErrWalkCeiling` after `DefaultWalkCeiling`
 (4096) commits; `g.WithWalkCeiling(n)` returns a graph with another
@@ -1015,7 +1090,9 @@ The engine's methods take the Go engine's arguments in the same order,
 with the actor first on every write, and return promises. A canonical row
 is JSON text, as Go's `json.RawMessage` is, so a wide integer or numeric
 keeps its digits: a tree is `Record<string, string[]>`, and a conflict's
-values, a change's row and a resolution's `value` are JSON text. A
+values, a change's row, an entity change's row and a resolution's `value`
+are JSON text. `branch(actor, fromRef, name, base?)` takes the commit a
+change set starts at as its last argument. A
 duration argument is in milliseconds. `runSweeper(intervalMs, options,
 onPass, signal)` runs until its `AbortSignal` aborts and then rejects with
 the signal's reason. It runs no pass when the signal has already aborted,
@@ -1141,7 +1218,11 @@ const { tree } = await graph.released(recipeId);
 ```
 
 `RecipeGraph` has the Go facade's operations, from `createPrimary` to
-`runSweeper`, plus `withActor` and `withWalkCeiling`. Every write records
+`runSweeper`, plus `withActor` and `withWalkCeiling`;
+`branch(fromRef, name, base?)` is Go's `Branch` and `BranchAt`. A
+conflict's `path`, its `fields` and the members of a group's value and of
+a whole entity's row are the typed value's field names, and
+`entityHistory` gives each entry's `row` as a typed value of its kind. Every write records
 the facade's `actor` and fails with `NoActorError` without one; a sweep
 writes as its options' `actor`. It turns a typed value into a canonical
 row through the value's JSON (an instant is its ISO string) and back
@@ -1262,6 +1343,12 @@ The Rust facade differs from the Go one where the languages do:
   strings, rather than as typed rows.
 - A typed row read back through the facade leaves its to-one relations
   (the root, the ref) `None`, since a canonical row holds only their keys.
+- `branch_at(actor, from_ref, name, base)` is Go's `BranchAt`, with the
+  base as an `Option`.
+- An entity change's row is a `RecipeEntityRow`, an enum with a variant for
+  each kind (`RecipeEntityRow::Step`), and a conflict's `fields` an
+  `Option<Vec<String>>`. In a group's value and a whole entity's row a
+  to-one relation is the object that holds its key.
 - Errors are the engine's `Error`; `Error::code()` is the stable code
   (`version_conflict`, `primary_merge_only`, ...).
 
@@ -1455,6 +1542,14 @@ UUID in base62. A typed row read back leaves its to-one relations (the
 root, the ref) `None`, since a canonical row holds only their keys. There
 is no Python ORM, so refs, commits and release pointers come back as the
 engine's `Ref`, `Commit` and `Release`.
+
+`branch(from_ref, name, base=None)` takes the commit a change set starts
+at. `merge` and `rebase` return a `TypedMergeResult` whose conflicts are
+`TypedConflict`s, named by field, with `fields` for a group and a whole
+entity. A whole entity's row leaves its to-one relations out, as a typed
+row does, so the model validates it; a group's value holds one as the
+object that holds its key. `entity_history` returns
+`RecipeEntityChange`s, whose `row` is the model of the entity's kind.
 
 ```
 make versiongraph-scenarios-python   # every scenario, the SQLite adapter's tests and the SQLite vectors on SQLite; then every scenario, the canonical vectors against Postgres, the adapter's, the sweeper's and the facade's tests

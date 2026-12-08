@@ -128,3 +128,123 @@ func TestViews(t *testing.T) {
 		t.Error("RefView of no row is no error")
 	}
 }
+
+// TestConflictsAndResolutions: a conflict names its unit as the row's
+// member that holds it, with a to-one relation as the member that holds
+// its key, a group's value as the object of its members and the whole
+// entity's as its row; a resolution is read the other way round.
+func TestConflictsAndResolutions(t *testing.T) {
+	row := func(text, author string) json.RawMessage {
+		return json.RawMessage(`{"id":"r1","entityKey":"k1","text":"` + text + `","author":{"id":"` + author + `"},"ref":{"id":"main"},"_version":3}`)
+	}
+	apiRow := func(text, author string) string {
+		return `{"authorId":"` + author + `","entityKey":"k1","text":"` + text + `"}`
+	}
+	for _, c := range []struct {
+		name     string
+		in, want Conflict
+	}{
+		{
+			"a to-one relation is named as the member that holds its key",
+			Conflict{Kind: "line_item", Path: "/author", Base: json.RawMessage(`"u1"`), Ours: json.RawMessage(`"u2"`), Theirs: json.RawMessage(`"u3"`)},
+			Conflict{Kind: "line_item", Path: "/authorId", Base: json.RawMessage(`"u1"`), Ours: json.RawMessage(`"u2"`), Theirs: json.RawMessage(`"u3"`)},
+		},
+		{
+			"a member, and an entry of one, keeps its name and its value",
+			Conflict{Kind: "line_item", Path: "/text/a~1b", Ours: json.RawMessage(`{"author":{"id":"u1"}}`)},
+			Conflict{Kind: "line_item", Path: "/text/a~1b", Ours: json.RawMessage(`{"author":{"id":"u1"}}`)},
+		},
+		{
+			"a group's value is the object of its members",
+			Conflict{Kind: "line_item", Path: "/byline", Ours: json.RawMessage(`{"author":{"id":"u2"},"text":"a"}`), Theirs: json.RawMessage(`{"author":null,"text":"b"}`), Fields: []string{"author", "text"}},
+			Conflict{Kind: "line_item", Path: "/byline", Ours: json.RawMessage(`{"authorId":"u2","text":"a"}`), Theirs: json.RawMessage(`{"authorId":null,"text":"b"}`), Fields: []string{"authorId", "text"}},
+		},
+		{
+			"a group that holds no relation keeps its value as written",
+			Conflict{Kind: "note", Path: "/rating", Ours: json.RawMessage(`{"score": 4.50, "verdict": "again"}`), Fields: []string{"score"}},
+			Conflict{Kind: "note", Path: "/rating", Ours: json.RawMessage(`{"score": 4.50, "verdict": "again"}`), Fields: []string{"score"}},
+		},
+		{
+			"the whole entity's value is its row, as the API's row type lists it",
+			Conflict{Kind: "line_item", Path: "", Base: row("a", "u1"), Ours: row("b", "u1"), Fields: []string{"text"}},
+			Conflict{Kind: "line_item", Path: "", Base: json.RawMessage(apiRow("a", "u1")), Ours: json.RawMessage(apiRow("b", "u1")), Fields: []string{"text"}},
+		},
+		{
+			"a number of a whole entity's row keeps its digits",
+			Conflict{Kind: "note", Path: "", Ours: json.RawMessage(`{"entityKey":"n1","body":12345678901234567890.10,"_version":1}`)},
+			Conflict{Kind: "note", Path: "", Ours: json.RawMessage(`{"body":12345678901234567890.10,"entityKey":"n1"}`)},
+		},
+		{
+			"a kind the graph has none of is kept",
+			Conflict{Kind: "crumb", Path: "/author", Ours: json.RawMessage(`1`)},
+			Conflict{Kind: "crumb", Path: "/author", Ours: json.RawMessage(`1`)},
+		},
+	} {
+		if got := APIConflict(set, c.in); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: APIConflict = %+v (base %s, ours %s, theirs %s),\nwant %+v", c.name, got, got.Base, got.Ours, got.Theirs, c.want)
+		}
+	}
+
+	text := func(s string) *string { return &s }
+	take := "theirs"
+	got := FacadeResolutions(set, []Resolution{
+		{Kind: "line_item", Path: "/authorId", Take: &take},
+		{Kind: "line_item", Path: "/text", Value: text(`{"authorId":"u1"}`)},
+		{Kind: "line_item", Path: "/byline", Value: text(`{"authorId":"u4","text":"c"}`)},
+		{Kind: "line_item", Path: "/byline", Value: text(`{"authorId":null}`)},
+		{Kind: "line_item", Path: "/byline", Value: text(`{"score": 4.50}`)},
+		{Kind: "line_item", Path: "", Take: &take},
+		{Kind: "note", Path: "/authorId", Value: text(`{"authorId":"u1"}`)},
+	})
+	want := []Resolution{
+		{Kind: "line_item", Path: "/author", Take: &take},
+		{Kind: "line_item", Path: "/text", Value: text(`{"authorId":"u1"}`)},
+		{Kind: "line_item", Path: "/byline", Value: text(`{"author":{"id":"u4"},"text":"c"}`)},
+		{Kind: "line_item", Path: "/byline", Value: text(`{"author":null}`)},
+		{Kind: "line_item", Path: "/byline", Value: text(`{"score": 4.50}`)},
+		{Kind: "line_item", Path: "", Take: &take},
+		{Kind: "note", Path: "/authorId", Value: text(`{"authorId":"u1"}`)},
+	}
+	if !reflect.DeepEqual(got, want) {
+		for i := range got {
+			if !reflect.DeepEqual(got[i], want[i]) {
+				t.Errorf("FacadeResolutions[%d] = path %q value %v, want path %q value %v", i, got[i].Path, deref(got[i].Value), want[i].Path, deref(want[i].Value))
+			}
+		}
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return "<nil>"
+	}
+	return *s
+}
+
+// TestRow: the row a facade's row holds of a kind is the API's row of it,
+// and a row that holds none is nil.
+func TestRow(t *testing.T) {
+	type lineItem struct {
+		EntityKey string         `json:"entityKey"`
+		Text      string         `json:"text"`
+		Author    map[string]any `json:"author"`
+		Version   int            `json:"_version"`
+	}
+	type rows struct {
+		LineItem *lineItem
+		Note     *map[string]any
+	}
+	kind := set.Kind("line_item")
+	got, err := Row(kind, &rows{LineItem: &lineItem{EntityKey: "k1", Text: "a", Author: map[string]any{"id": "u1"}, Version: 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Values{"entityKey": "k1", "text": "a", "authorId": "u1"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("Row = %v, want %v", got, want)
+	}
+	for what, none := range map[string]any{"a nil row": (*rows)(nil), "a row of another kind": &rows{Note: &map[string]any{"body": "b"}}} {
+		if got, err := Row(kind, none); err != nil || got != nil {
+			t.Errorf("Row of %s = %v, %v; want none", what, got, err)
+		}
+	}
+}

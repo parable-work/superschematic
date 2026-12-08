@@ -19,8 +19,11 @@
 //! chain, and a read stops at the nearest snapshot. [`Engine::history`]
 //! lists the commits a ref wrote, and [`Engine::entity_history`] the
 //! commits of a root's primary line that changed one entity (D138), each
-//! with what it did, from the commits' patches alone. [`Engine::sweep`] and
-//! [`Engine::run_sweeper`] are the graph's maintenance.
+//! with what it did and the entity's row as of it, from the commits'
+//! patches and the row versions they pin. [`Engine::branch`] starts a
+//! change set at its parent's head, and [`Engine::branch_at`] at an older
+//! commit of its root. [`Engine::sweep`] and [`Engine::run_sweeper`] are
+//! the graph's maintenance.
 //!
 //! A kind whose descriptor names a `releasedTable` keeps the rows of each
 //! root's released tree in that table (D139): a release rewrites them in

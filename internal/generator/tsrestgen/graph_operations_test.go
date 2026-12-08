@@ -298,6 +298,7 @@ var graphCases = []string{
 	"an input the core refuses is unprocessable",
 	"a root, a ref or a commit that is not this root's is not found",
 	"a caller without the route's permission is refused by the API's auth, and a write needs a caller who is a UUID",
+	"a change set branched at an older commit conflicts unit by unit, and each resolution is applied",
 	"the MCP tools are listed, and calling one runs the operation",
 }
 

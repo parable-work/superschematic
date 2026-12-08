@@ -5,8 +5,11 @@
 // descriptor, with the ingredient's step_key as a writable to-one relation
 // to the step, keyed by the step's entity key, and the part's parent_key as
 // one to its parent part. It also holds the base's arrange and orderKeys
-// over the fixture's part, the kind a string key orders, and its
-// entityHistory.
+// over the fixture's part, the kind a string key orders, its
+// entityHistory, with each entry's row, a branch at an older commit, and a
+// merge's conflicts and resolutions, which name each unit by field: a
+// field whose column has another name, the fixture's group of a tasting's
+// score and verdict, and a note, which is one unit.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { errorCode, orderKeys, VersionGraphFacade, type Descriptor, type FacadeGraph } from "../dist/facade.js";
 import { pgPool } from "../dist/postgres.js";
@@ -33,10 +36,35 @@ interface Part {
   heading: string;
 }
 
+interface Note {
+  entityKey?: string;
+  replyTo: string | null;
+  body: string;
+}
+
+interface Tasting {
+  entityKey?: string;
+  taster: string;
+  salty: boolean;
+  score: number;
+  servings: number;
+  tastedOn: string;
+  tastedAt: string;
+  servedAt: string;
+  rested: string;
+  verdict: string;
+  remarks: unknown;
+  tags: string[];
+  helpers: string[];
+  bites: number[][];
+}
+
 interface Kinds {
   step: Step;
   ingredient: Ingredient;
   part: Part;
+  note: Note;
+  tasting: Tasting;
 }
 
 const graph: FacadeGraph<Kinds> = {
@@ -75,6 +103,35 @@ const graph: FacadeGraph<Kinds> = {
       ],
       parse: (json) => json as Part,
     },
+    note: {
+      kind: "note",
+      columns: [
+        { column: "reply_to", field: "replyTo", write: true },
+        { column: "body", field: "body", write: true },
+        { column: "entity_key", field: "entityKey", write: true },
+      ],
+      parse: (json) => json as Note,
+    },
+    tasting: {
+      kind: "tasting",
+      columns: [
+        { column: "taster", field: "taster", write: true },
+        { column: "salty", field: "salty", write: true },
+        { column: "score", field: "score", write: true },
+        { column: "servings", field: "servings", write: true },
+        { column: "tasted_on", field: "tastedOn", write: true },
+        { column: "tasted_at", field: "tastedAt", write: true },
+        { column: "served_at", field: "servedAt", write: true },
+        { column: "rested", field: "rested", write: true },
+        { column: "verdict", field: "verdict", write: true },
+        { column: "remarks", field: "remarks", write: true },
+        { column: "tags", field: "tags", write: true },
+        { column: "helpers", field: "helpers", write: true },
+        { column: "bites", field: "bites", write: true },
+        { column: "entity_key", field: "entityKey", write: true },
+      ],
+      parse: (json) => json as Tasting,
+    },
   },
 };
 
@@ -85,6 +142,8 @@ const actor = "5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90";
 const root = "00000000-0000-4000-8000-000000000001";
 const arrangedRoot = "00000000-0000-4000-8000-000000000002";
 const historyRoot = "00000000-0000-4000-8000-000000000003";
+const conflictRoot = "00000000-0000-4000-8000-000000000004";
+const baseRoot = "00000000-0000-4000-8000-000000000005";
 let scratch: Scratch | undefined;
 
 beforeAll(async () => {
@@ -93,8 +152,8 @@ beforeAll(async () => {
   }
   scratch = await scratchSchema("vg_facade_ts");
   await scratch.pool.query(
-    "INSERT INTO recipe (id, title, created_by) VALUES ($1::uuid, 'Bread', $4::uuid), ($2::uuid, 'Rolls', $4::uuid), ($3::uuid, 'Buns', $4::uuid)",
-    [root, arrangedRoot, historyRoot, actor],
+    "INSERT INTO recipe (id, title, created_by) VALUES ($1::uuid, 'Bread', $4::uuid), ($2::uuid, 'Rolls', $4::uuid), ($3::uuid, 'Buns', $4::uuid), ($5::uuid, 'Loaf', $4::uuid), ($6::uuid, 'Bagel', $4::uuid)",
+    [root, arrangedRoot, historyRoot, actor, conflictRoot, baseRoot],
   );
 });
 
@@ -213,7 +272,184 @@ test.skipIf(dsn === "")("the facade lists an entity's history on its root's prim
   ]);
   // Each commit is the commit history gives: the line wrote both.
   expect(history.map((change) => change.commit)).toEqual(await g.history(main.id));
+  // Each entry holds the entity's row as of its commit, typed as a tree's
+  // row is: the row the commit's tree holds.
+  expect(history.map((change) => (change.row as Part).heading)).toEqual(["Shape the buns", "Shape"]);
+  expect(history[1]!.row).toEqual((await g.materialize(merges[0]!.id)).part[0]!);
+  expect(history[0]!.row).toEqual((await g.materialize(merges[1]!.id)).part[0]!);
+  // A commit that deleted the entity lists without a row.
+  const drop = await g.branch(main.id, "drop");
+  const dropped = await g.save(drop.id, drop.version, { part: { delete: [key] } });
+  await g.commit(drop.id, dropped.ref.version);
+  main = (await g.merge(drop.id, main.id, main.version)).ref;
+  const after = await g.entityHistory(historyRoot, "part", key);
+  expect(after.map((change) => [change.operation, "row" in change])).toEqual([
+    ["DELETE", false],
+    ["UPDATE", true],
+    ["ADD", true],
+  ]);
   expect(await g.entityHistory(historyRoot, "step", key)).toEqual([]);
   expect(await g.entityHistory(root, "part", key)).toEqual([]);
   await expect(g.entityHistory(historyRoot, "crumb", key)).rejects.toThrow('engine: unknown kind "crumb"');
+});
+
+// branch takes a base commit: a change set that starts at an older commit
+// of its root composes to that commit's tree, and its merge is three-way
+// against it, so a change the line made since stays.
+test.skipIf(dsn === "")("the facade branches a change set at an older commit", async () => {
+  const g = new RecipeGraph(graph, pgPool(scratch!.pool), { actor });
+  let main = await g.createPrimary(baseRoot, "main");
+  const change = async (name: string, base: string | undefined, steps: Step[]) => {
+    const draft = await g.branch(main.id, name, base);
+    const saved = await g.save(draft.id, draft.version, { step: { upsert: steps } });
+    await g.commit(draft.id, saved.ref.version);
+    const merged = await g.merge(draft.id, main.id, main.version);
+    main = merged.ref;
+    return { draft, saved: saved.saved.step, commit: merged.commit! };
+  };
+  const first = await change("seed", undefined, [
+    { position: 1, instruction: "Mix", timings: {} },
+    { position: 2, instruction: "Bake", timings: {} },
+  ]);
+  const [mix, bake] = first.saved.map((step) => step.entityKey!);
+  const second = await change("mix well", undefined, [{ entityKey: mix, position: 1, instruction: "Mix well", timings: {} }]);
+  expect(second.draft.base).toBe(first.commit.id);
+
+  const old = await g.branch(main.id, "older copy", first.commit.id);
+  expect([old.parent, old.base, old.head]).toEqual([main.id, first.commit.id, null]);
+  expect((await g.compose(old.id)).step.map((step) => step.instruction)).toEqual(["Mix", "Bake"]);
+  const third = await change("bake hot", first.commit.id, [{ entityKey: bake, position: 2, instruction: "Bake hot", timings: {} }]);
+  expect(third.draft.base).toBe(first.commit.id);
+  expect((await g.materialize(third.commit.id)).step.map((step) => step.instruction)).toEqual(["Mix well", "Bake hot"]);
+
+  const code = (operation: Promise<unknown>) =>
+    operation.then(
+      () => "",
+      (err: unknown) => errorCode(err),
+    );
+  expect(await code(g.branch(main.id, "nowhere", "00000000-0000-4000-8000-0000000000ff"))).toBe("not_found");
+  expect(await code(g.branch(main.id, "another root's", await headOf(historyRoot)))).toBe("root_mismatch");
+});
+
+/** The head commit of a root's primary line, which the history test made. */
+async function headOf(of: string): Promise<string> {
+  const found = await scratch!.pool.query(
+    "SELECT head_commit_id::text AS head FROM recipe_ref WHERE root_id = $1::uuid AND parent_ref_id IS NULL",
+    [of],
+  );
+  return found.rows[0].head as string;
+}
+
+// A conflict names its unit by the typed value's field, as an edit and a
+// tree's row do, and a resolution keyed by that name is applied: a field
+// whose column has another name (parent, the column parent_key), a group
+// of fields (rating), and a kind that is one unit (note).
+test.skipIf(dsn === "")("the facade names a conflict's unit by field, and takes its resolution by field", async () => {
+  const g = new RecipeGraph(graph, pgPool(scratch!.pool), { actor });
+  let main = await g.createPrimary(conflictRoot, "main");
+  const tasting: Tasting = {
+    taster: actor,
+    salty: true,
+    score: 4.5,
+    servings: 4,
+    tastedOn: "2026-09-01",
+    tastedAt: "2026-09-01T10:00:00Z",
+    servedAt: "18:30:00",
+    rested: "1h30m0s",
+    verdict: "again",
+    remarks: {},
+    tags: [],
+    helpers: [],
+    bites: [],
+  };
+  const seed = await g.branch(main.id, "seed");
+  const seeded = await g.save(seed.id, seed.version, {
+    part: {
+      upsert: [
+        { parent: null, rank: "F", heading: "Dough" },
+        { parent: null, rank: "V", heading: "Crust" },
+        { parent: null, rank: "k", heading: "Knead" },
+      ],
+    },
+    note: { upsert: [{ replyTo: null, body: "More salt" }] },
+    tasting: { upsert: [tasting] },
+  });
+  const [dough, crust, knead] = seeded.saved.part.map((part) => part.entityKey!);
+  const noteKey = seeded.saved.note[0]!.entityKey!;
+  const tastingKey = seeded.saved.tasting[0]!.entityKey!;
+  await g.commit(seed.id, seeded.ref.version);
+  main = (await g.merge(seed.id, main.id, main.version)).ref;
+
+  // Two change sets of one base, which change the same three units.
+  const sides = [];
+  for (const side of [
+    { name: "ours", parent: dough, body: "Less salt", change: { score: 5 } },
+    { name: "theirs", parent: crust, body: "No salt", change: { verdict: "tweak" } },
+  ]) {
+    const draft = await g.branch(main.id, side.name);
+    const saved = await g.save(draft.id, draft.version, {
+      part: { upsert: [{ entityKey: knead, parent: { entityKey: side.parent! }, rank: "k", heading: "Knead" }] },
+      note: { upsert: [{ entityKey: noteKey, replyTo: null, body: side.body }] },
+      tasting: { upsert: [{ ...tasting, entityKey: tastingKey, ...side.change }] },
+    });
+    await g.commit(draft.id, saved.ref.version);
+    sides.push(draft);
+  }
+  main = (await g.merge(sides[0]!.id, main.id, main.version)).ref;
+
+  const conflicted = await g.merge(sides[1]!.id, main.id, main.version);
+  expect(conflicted.commit).toBeNull();
+  const conflicts = conflicted.conflicts.map((conflict) => ({
+    ...conflict,
+    base: conflict.base === undefined ? undefined : JSON.parse(conflict.base),
+    ours: conflict.ours === undefined ? undefined : JSON.parse(conflict.ours),
+    theirs: conflict.theirs === undefined ? undefined : JSON.parse(conflict.theirs),
+  }));
+  expect(conflicts.map((conflict) => [conflict.kind, conflict.path, conflict.fields])).toEqual([
+    ["note", "", ["body"]],
+    ["part", "/parent", undefined],
+    ["tasting", "/rating", ["score", "verdict"]],
+  ]);
+  const [note, part, rating] = conflicts;
+  // The whole entity's rows are keyed by field, as a tree's row is.
+  expect([note!.base, note!.ours, note!.theirs].map((row) => [row.entityKey, row.replyTo, row.body])).toEqual([
+    [noteKey, null, "More salt"],
+    [noteKey, null, "Less salt"],
+    [noteKey, null, "No salt"],
+  ]);
+  expect("reply_to" in note!.ours).toBe(false);
+  // A column's value is the column's, and a group's the object of its fields.
+  expect([part!.base, part!.ours, part!.theirs]).toEqual([null, dough, crust]);
+  expect([rating!.base, rating!.ours, rating!.theirs]).toEqual([
+    { score: 4.5, verdict: "again" },
+    { score: 5, verdict: "again" },
+    { score: 4.5, verdict: "tweak" },
+  ]);
+  expect(conflicted.conflicts.every((conflict) => !("columns" in conflict))).toBe(true);
+
+  const code = (operation: Promise<unknown>) =>
+    operation.then(
+      () => "",
+      (err: unknown) => errorCode(err),
+    );
+  // A resolution names a conflict's unit, not a field inside it.
+  expect(
+    await code(g.merge(sides[1]!.id, main.id, main.version, [{ kind: "tasting", entityKey: tastingKey, path: "/score", take: "ours" }])),
+  ).toBe("unmatched_resolution");
+  // Each resolution is keyed as its conflict was reported; the column's
+  // name is read too, as the engine's conflicts name it.
+  const partial = await g.merge(sides[1]!.id, main.id, main.version, [
+    { kind: "part", entityKey: knead!, path: "/parent_key", take: "ours" },
+  ]);
+  expect(partial.conflicts.map((conflict) => conflict.path)).toEqual(["", "/rating"]);
+  const merged = await g.merge(sides[1]!.id, main.id, main.version, [
+    { kind: "note", entityKey: noteKey, path: note!.path, take: "theirs" },
+    { kind: "part", entityKey: knead!, path: part!.path, take: "theirs" },
+    { kind: "tasting", entityKey: tastingKey, path: rating!.path, value: JSON.stringify({ score: 5, verdict: "tweak" }) },
+  ]);
+  expect(merged.conflicts).toEqual([]);
+  const tree = await g.materialize(merged.commit!.id);
+  expect(tree.note.map((row) => row.body)).toEqual(["No salt"]);
+  expect(tree.part.find((row) => row.entityKey === knead)!.parent).toEqual({ entityKey: crust! });
+  expect(tree.tasting.map((row) => [row.score, row.verdict])).toEqual([[5, "tweak"]]);
 });

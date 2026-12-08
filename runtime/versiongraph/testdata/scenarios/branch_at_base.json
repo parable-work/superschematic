@@ -1,0 +1,69 @@
+{
+  "name": "branch_at_base",
+  "description": "Branch takes a base commit: a change set that starts at an older commit of its root composes to that commit's tree, and its merge is three-way against it. A change the primary line made after the base stays, an entity both changed since the base conflicts with the base's value as the conflict's base, and a rebase moves the change set's base to the primary line's head. Without a base the change set starts at the head of the ref it branches. A base that does not exist, and one of another root, are refused.",
+  "roots": ["Bread", "Soup"],
+  "steps": [
+    {"op": "createPrimary", "root": "Bread", "name": "main", "as": "main"},
+    {"op": "branch", "from": "main", "name": "seed", "as": "seed"},
+    {"op": "save", "ref": "seed", "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix", "timings": {}},
+      {"entity_key": "Bake", "position": 2, "instruction": "Bake", "timings": {}}
+    ]}}},
+    {"op": "commit", "ref": "seed"},
+    {"op": "merge", "source": "seed", "target": "main", "tag": true, "as": "c1"},
+
+    {"op": "branch", "from": "main", "name": "mix well", "as": "well"},
+    {"op": "save", "ref": "well", "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix well", "timings": {}}
+    ]}}},
+    {"op": "commit", "ref": "well"},
+    {"op": "merge", "source": "well", "target": "main", "as": "c2"},
+
+    {"op": "branch", "from": "main", "name": "at head", "as": "head", "expect": {"ref": {"parent": "main", "base": "c2", "head": null}}},
+    {"op": "branch", "from": "main", "name": "older copy", "base": "c1", "as": "old", "expect": {"ref": {"parent": "main", "base": "c1", "head": null, "version": 1}}},
+    {"op": "compose", "ref": "old", "expect": {"contentHashOf": "c1", "tree": {"step": [
+      {"entity_key": "Mix", "instruction": "Mix"},
+      {"entity_key": "Bake", "instruction": "Bake"}
+    ]}}},
+    {"op": "save", "ref": "old", "edits": {"step": {"upsert": [
+      {"entity_key": "Bake", "position": 2, "instruction": "Bake hot", "timings": {}}
+    ]}}},
+    {"op": "commit", "ref": "old", "as": "oldCommit", "expect": {"commit": {"ref": "old", "parent": "c1"}}},
+    {"op": "merge", "source": "old", "target": "main", "as": "c3", "expect": {"commit": {"ref": "main", "parent": "c2"}}},
+    {"op": "materialize", "commit": "c3", "expect": {"tree": {"step": [
+      {"entity_key": "Mix", "instruction": "Mix well"},
+      {"entity_key": "Bake", "instruction": "Bake hot"}
+    ]}}},
+
+    {"op": "branch", "from": "main", "name": "by hand", "base": "c1", "as": "hand", "expect": {"ref": {"parent": "main", "base": "c1"}}},
+    {"op": "save", "ref": "hand", "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix by hand", "timings": {}}
+    ]}}},
+    {"op": "commit", "ref": "hand", "as": "handCommit"},
+    {"op": "merge", "source": "hand", "target": "main", "expect": {"commit": null, "conflicts": [
+      {"kind": "step", "entityKey": "Mix", "path": "/instruction", "base": "Mix", "ours": "Mix well", "theirs": "Mix by hand"}
+    ]}},
+    {"op": "rebase", "ref": "hand", "expect": {"commit": null, "ref": {"base": "c1"}, "conflicts": [
+      {"kind": "step", "entityKey": "Mix", "path": "/instruction", "base": "Mix", "ours": "Mix by hand", "theirs": "Mix well"}
+    ]}},
+    {"op": "rebase", "ref": "hand", "resolutions": [
+      {"kind": "step", "entityKey": "Mix", "path": "/instruction", "take": "ours"}
+    ], "as": "handRebased", "expect": {"ref": {"base": "c3", "head": "handRebased"}, "commit": {"ref": "hand", "parent": "handCommit"}}},
+    {"op": "merge", "source": "hand", "target": "main", "as": "c4"},
+    {"op": "materialize", "commit": "c4", "expect": {"tree": {"step": [
+      {"entity_key": "Mix", "instruction": "Mix by hand"},
+      {"entity_key": "Bake", "instruction": "Bake hot"}
+    ]}}},
+
+    {"op": "branch", "from": "main", "name": "nowhere", "base": "id:Missing", "expect": {"error": "not_found"}},
+    {"op": "createPrimary", "root": "Soup", "name": "main", "as": "soup"},
+    {"op": "branch", "from": "soup", "name": "stock", "as": "stock"},
+    {"op": "save", "ref": "stock", "edits": {"step": {"upsert": [
+      {"entity_key": "Boil", "position": 1, "instruction": "Boil", "timings": {}}
+    ]}}},
+    {"op": "commit", "ref": "stock"},
+    {"op": "merge", "source": "stock", "target": "soup", "as": "s1"},
+    {"op": "branch", "from": "main", "name": "another root's", "base": "s1", "expect": {"error": "root_mismatch"}},
+    {"op": "branch", "from": "main", "name": "", "base": "c1", "actor": "", "expect": {"error": "no_actor"}}
+  ]
+}

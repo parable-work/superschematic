@@ -17,7 +17,7 @@ import (
 
 // TestVersionGraphFacadeOnPostgres generates fixture-version-graph-db's
 // Rust types crate, whose src/versiongraph_recipe.rs is the Recipe graph's
-// typed facade over the version graph's Rust engine, and runs two tests in
+// typed facade over the version graph's Rust engine, and runs its tests in
 // it against the Postgres SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL
 // names. Each test creates a database of its own there and drops it after:
 // the graph's sweep lock is an advisory lock, which Postgres keys to the
@@ -27,7 +27,12 @@ import (
 // value of every class a descriptor names, commits it and reads it back
 // from the save and from the commit: each field comes back as the typed
 // value of its canonical form. The second merges, resolves a typed
-// conflict, diffs, releases, rebases and sweeps through the facade.
+// conflict, diffs, releases, rebases and sweeps through the facade. Another
+// branches a change set at an older commit and reads an entity's history
+// with each entry's typed row, and the last holds a merge's conflicts to
+// the typed value's field names: a field whose column has another name, a
+// group of fields and a kind that is one unit, each settled by a
+// resolution keyed as its conflict was.
 //
 // The crate is built with its postgres feature, so the test that arranges
 // parts, which releases them, reads part_released through the generated
@@ -111,12 +116,18 @@ tokio-postgres = "0.7.18"
 	if err != nil {
 		t.Fatalf("the generated facade's tests: %v\n%s", err, out)
 	}
-	for _, test := range []string{"facade_keeps_every_class", "facade_arranges_a_kind_ordered_by_a_string_key", "facade_merges_releases_rebases_and_sweeps"} {
+	for _, test := range []string{
+		"facade_keeps_every_class",
+		"facade_arranges_a_kind_ordered_by_a_string_key",
+		"facade_merges_releases_rebases_and_sweeps",
+		"facade_branches_at_a_base_commit_and_lists_an_entitys_rows",
+		"facade_names_a_conflicts_unit_by_field",
+	} {
 		if !strings.Contains(string(out), "test "+test+" ... ok") {
 			t.Fatalf("the generated crate did not run %s:\n%s", test, out)
 		}
 	}
-	t.Logf("the generated crate ran its three facade tests against Postgres")
+	t.Logf("the generated crate ran its five facade tests against Postgres")
 }
 
 // versionGraphFacadeTest is the generated crate's tests/facade.rs; CRATE is
@@ -510,5 +521,245 @@ async fn facade_merges_releases_rebases_and_sweeps() {
         .expect("read the collected row's history");
     let (operation, actor): (String, String) = (row.get(0), row.get(1));
     assert_eq!((operation.as_str(), actor), ("DELETE", janitor().to_uuid().to_string()));
+}
+
+/// The code a refused operation fails with.
+fn code<T: std::fmt::Debug>(result: Result<T, superschematic_versiongraph_engine::Error>) -> String {
+    result.expect_err("a refusal").code().unwrap_or_default().to_owned()
+}
+
+/// A change set that starts at an older commit of its root (branch_at)
+/// composes to that commit's tree and merges three ways against it, and an
+/// entity's history holds the entity's row as of each commit, typed as the
+/// commit's tree holds it.
+#[tokio::test]
+async fn facade_branches_at_a_base_commit_and_lists_an_entitys_rows() {
+    let (graph, sql, root, _database) = graph("base").await;
+    let main = graph.create_primary(&cook(), &root, "main").await.expect("create_primary");
+    let main_id = uuid(&main.id);
+    let seeded = land(&graph, &main_id, "seed", steps(vec![step(1, "Mix", None), step(2, "Bake", None)]), CommitOptions::default()).await;
+    let c1 = seeded.commit.expect("a commit");
+    let first = graph.materialize(&uuid(&c1.id)).await.expect("materialize").step;
+    let (mix, bake) = (first[0].entity_key.expect("a key"), first[1].entity_key.expect("a key"));
+    let c2 = land(&graph, &main_id, "mix well", steps(vec![step(1, "Mix well", Some(mix))]), CommitOptions::default())
+        .await
+        .commit
+        .expect("a commit");
+
+    // branch starts at the line's head, and branch_at at the commit named.
+    let at_head = graph.branch(&cook(), &main_id, "at head").await.expect("branch");
+    assert_eq!(at_head.base.as_deref(), Some(c2.id.as_str()));
+    let old = graph.branch_at(&cook(), &main_id, "older copy", Some(&uuid(&c1.id))).await.expect("branch at a base");
+    assert_eq!(
+        (old.parent.as_deref(), old.base.as_deref(), old.head.as_deref()),
+        (Some(main.id.as_str()), Some(c1.id.as_str()), None)
+    );
+    let unbased = graph.branch_at(&cook(), &main_id, "no base", None).await.expect("branch at no base");
+    assert_eq!(unbased.base.as_deref(), Some(c2.id.as_str()));
+    let instructions = |tree: RecipeTree| -> Vec<String> { tree.step.into_iter().map(|s| s.instruction).collect() };
+    assert_eq!(instructions(graph.compose(&uuid(&old.id)).await.expect("compose")), ["Mix", "Bake"]);
+    // Its merge is three-way against its base: the line's change since stays.
+    let saved = graph.save(&cook(), &uuid(&old.id), old.version, &steps(vec![step(2, "Bake hot", Some(bake))])).await.expect("save");
+    graph.commit(&cook(), &uuid(&old.id), saved.ref_.version, &CommitOptions::default()).await.expect("commit");
+    let merged = graph
+        .merge(&cook(), &uuid(&old.id), &main_id, current_version(&graph, &main_id).await, &[], &CommitOptions::default())
+        .await
+        .expect("merge");
+    assert!(merged.conflicts.is_empty(), "{merged:?}");
+    let c3 = merged.commit.expect("a commit");
+    assert_eq!(instructions(graph.materialize(&uuid(&c3.id)).await.expect("materialize")), ["Mix well", "Bake hot"]);
+
+    // A base that does not exist, and one of another root, are refused.
+    let missing = graph.branch_at(&cook(), &main_id, "nowhere", Some(&uuid("00000000-0000-4000-8000-0000000000ff"))).await;
+    assert_eq!(code(missing), "not_found");
+    let other = IdentityUUID::new_v4();
+    sql.execute(
+        "INSERT INTO recipe (id, title, created_by) VALUES ($1::text::uuid, 'Soup', $2::text::uuid)",
+        &[&other.to_uuid().to_string(), &cook().to_uuid().to_string()],
+    )
+    .await
+    .expect("insert another recipe");
+    let soup = graph.create_primary(&cook(), &other, "main").await.expect("create_primary");
+    let boiled = land(&graph, &uuid(&soup.id), "stock", steps(vec![step(1, "Boil", None)]), CommitOptions::default()).await;
+    let elsewhere = graph.branch_at(&cook(), &main_id, "another root's", Some(&uuid(&boiled.commit.expect("a commit").id))).await;
+    assert_eq!(code(elsewhere), "root_mismatch");
+
+    // An entity's history: each entry's row is the row its commit's tree
+    // holds, and a commit that deleted the entity lists without one.
+    let history = graph.entity_history(&root, &RecipeEntityKind::Step, &mix).await.expect("entity history");
+    let listed: Vec<(&str, RecipePatchOperation)> = history.iter().map(|change| (change.commit.id.as_str(), change.operation)).collect();
+    assert_eq!(listed, [(c2.id.as_str(), RecipePatchOperation::Update), (c1.id.as_str(), RecipePatchOperation::Add)]);
+    let row = |change: &RecipeEntityChange| -> Step {
+        match &change.row {
+            Some(RecipeEntityRow::Step(step)) => step.as_ref().clone(),
+            other => panic!("the entry's row is {other:?}, not a step"),
+        }
+    };
+    assert_eq!((row(&history[0]).instruction.as_str(), row(&history[1]).instruction.as_str()), ("Mix well", "Mix"));
+    assert_eq!(row(&history[1]), first[0]);
+    assert_eq!(row(&history[0]), graph.materialize(&uuid(&c2.id)).await.expect("materialize").step[0]);
+    // A row serializes as the typed value it holds does.
+    assert_eq!(serde_json::to_value(&history[0].row).expect("serialize"), serde_json::to_value(row(&history[0])).expect("serialize"));
+    let dropped = RecipeEdits {
+        step: RecipeKindEdits { delete: vec![mix], ..RecipeKindEdits::default() },
+        ..RecipeEdits::default()
+    };
+    land(&graph, &main_id, "drop", dropped, CommitOptions::default()).await;
+    let after = graph.entity_history(&root, &RecipeEntityKind::Step, &mix).await.expect("entity history");
+    let rows: Vec<(RecipePatchOperation, bool)> = after.iter().map(|change| (change.operation, change.row.is_some())).collect();
+    assert_eq!(
+        rows,
+        [(RecipePatchOperation::Delete, false), (RecipePatchOperation::Update, true), (RecipePatchOperation::Add, true)]
+    );
+}
+
+fn tasting(score: f64, verdict: Verdict, entity_key: Option<IdentityUUID>) -> Tasting {
+    Tasting {
+        id: None,
+        recipe: None,
+        taster: cook(),
+        salty: true,
+        score,
+        servings: 4,
+        tasted_on: "2026-09-01".to_owned(),
+        tasted_at: serde_json::from_value(json!("2026-09-01T10:00:00Z")).expect("a date-time"),
+        served_at: "18:30:00".to_owned(),
+        rested: "1h30m0s".to_owned(),
+        verdict,
+        remarks: json!({}),
+        tags: Vec::new(),
+        helpers: Vec::new(),
+        bites: Vec::new(),
+        entity_key,
+        r#ref: None,
+        deleted_on_ref: false,
+        version: 0,
+    }
+}
+
+fn note(body: &str, entity_key: Option<IdentityUUID>) -> Note {
+    Note { id: None, recipe: None, reply_to: None, body: body.to_owned(), entity_key, r#ref: None, deleted_on_ref: false, version: 0 }
+}
+
+/// A conflict names its unit by the typed value's field, by the field's
+/// JSON name, as an edit and a tree's row do, and a resolution keyed by
+/// that name is applied: a field whose column has another name (parentKey,
+/// the column parent_key), a group of fields (rating, of a tasting's score
+/// and verdict), and a kind that is one unit (note).
+#[tokio::test]
+async fn facade_names_a_conflicts_unit_by_field() {
+    let (graph, _sql, root, _database) = graph("units").await;
+    let main = graph.create_primary(&cook(), &root, "main").await.expect("create_primary");
+    let main_id = uuid(&main.id);
+    let seed = RecipeEdits {
+        part: RecipeKindEdits { upsert: vec![part("Dough", "F"), part("Crust", "V"), part("Knead", "k")], ..RecipeKindEdits::default() },
+        note: RecipeKindEdits { upsert: vec![note("More salt", None)], ..RecipeKindEdits::default() },
+        tasting: RecipeKindEdits { upsert: vec![tasting(4.5, Verdict::Again, None)], ..RecipeKindEdits::default() },
+        ..RecipeEdits::default()
+    };
+    let seeded = land(&graph, &main_id, "seed", seed, CommitOptions::default()).await.commit.expect("a commit");
+    let tree = graph.materialize(&uuid(&seeded.id)).await.expect("materialize");
+    let key_of = |heading: &str| tree.part.iter().find(|p| p.heading == heading).and_then(|p| p.entity_key).expect("a part's key");
+    let (dough, crust, knead) = (key_of("Dough"), key_of("Crust"), key_of("Knead"));
+    let note_key = tree.note[0].entity_key.expect("a key");
+    let tasting_key = tree.tasting[0].entity_key.expect("a key");
+
+    // Two change sets of one base, which change the same three units.
+    let mut sides = Vec::new();
+    for (name, parent, body, score, verdict) in
+        [("ours", dough, "Less salt", 5.0, Verdict::Again), ("theirs", crust, "No salt", 4.5, Verdict::Tweak)]
+    {
+        let draft = graph.branch(&cook(), &main_id, name).await.expect("branch");
+        let mut moved = part("Knead", "k");
+        moved.entity_key = Some(knead);
+        moved.parent_key = Some(parent);
+        let edits = RecipeEdits {
+            part: RecipeKindEdits { upsert: vec![moved], ..RecipeKindEdits::default() },
+            note: RecipeKindEdits { upsert: vec![note(body, Some(note_key))], ..RecipeKindEdits::default() },
+            tasting: RecipeKindEdits { upsert: vec![tasting(score, verdict, Some(tasting_key))], ..RecipeKindEdits::default() },
+            ..RecipeEdits::default()
+        };
+        let saved = graph.save(&cook(), &uuid(&draft.id), draft.version, &edits).await.expect("save");
+        graph.commit(&cook(), &uuid(&draft.id), saved.ref_.version, &CommitOptions::default()).await.expect("commit");
+        sides.push(uuid(&draft.id));
+    }
+    let (ours, theirs) = (sides[0], sides[1]);
+    let merge = |resolutions: Vec<RecipeResolution>| {
+        let graph = &graph;
+        async move {
+            let version = current_version(graph, &main_id).await;
+            graph.merge(&cook(), &theirs, &main_id, version, &resolutions, &CommitOptions::default()).await
+        }
+    };
+    graph
+        .merge(&cook(), &ours, &main_id, current_version(&graph, &main_id).await, &[], &CommitOptions::default())
+        .await
+        .expect("merge ours");
+
+    let conflicted = merge(Vec::new()).await.expect("merge theirs");
+    assert!(conflicted.commit.is_none(), "{conflicted:?}");
+    let fields = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect::<Vec<String>>());
+    let named: Vec<(RecipeEntityKind, &str, Option<Vec<String>>)> =
+        conflicted.conflicts.iter().map(|conflict| (conflict.kind, conflict.path.as_str(), conflict.fields.clone())).collect();
+    assert_eq!(
+        named,
+        [
+            (RecipeEntityKind::Note, "", fields(&["body"])),
+            (RecipeEntityKind::Part, "/parentKey", None),
+            (RecipeEntityKind::Tasting, "/rating", fields(&["score", "verdict"])),
+        ]
+    );
+    let (of_note, of_part, of_rating) = (&conflicted.conflicts[0], &conflicted.conflicts[1], &conflicted.conflicts[2]);
+    // The whole entity's rows are keyed by field, as a typed value's JSON
+    // is, a to-one relation as the object that holds its key.
+    let sides_of = |conflict: &RecipeConflict| [conflict.base.clone(), conflict.ours.clone(), conflict.theirs.clone()];
+    for (row, body) in sides_of(of_note).iter().zip(["More salt", "Less salt", "No salt"]) {
+        let row = row.as_ref().expect("a side's row");
+        assert_eq!(
+            (&row["entityKey"], &row["replyTo"], &row["body"], &row["recipe"]),
+            (&json!(note_key.to_string()), &Value::Null, &json!(body), &json!({"id": root.to_string()})),
+            "{row}"
+        );
+        for column in ["entity_key", "reply_to", "recipe_id", "ref_id", "deleted_on_ref"] {
+            assert!(row.get(column).is_none(), "the note's row is keyed by column {column}: {row}");
+        }
+        assert!(row["ref"]["id"].is_string() && row["deletedOnRef"] == json!(false), "{row}");
+    }
+    // A field's value is its column's, and a group's the object of its
+    // fields, each number as written.
+    assert_eq!(sides_of(of_part), [Some(Value::Null), Some(json!(dough.to_string())), Some(json!(crust.to_string()))]);
+    let texts: Vec<String> = sides_of(of_rating).iter().map(|side| side.as_ref().expect("a side's group").to_string()).collect();
+    assert_eq!(
+        texts,
+        [r#"{"score":4.5,"verdict":"again"}"#, r#"{"score":5,"verdict":"again"}"#, r#"{"score":4.5,"verdict":"tweak"}"#]
+    );
+
+    let resolution = |kind: RecipeEntityKind, entity_key: IdentityUUID, path: &str, take: Option<Take>, value: Option<Value>| RecipeResolution {
+        kind,
+        entity_key,
+        path: path.to_owned(),
+        take,
+        value,
+    };
+    // A resolution names a conflict's unit, not a field inside it.
+    let inside = merge(vec![resolution(RecipeEntityKind::Tasting, tasting_key, "/score", Some(Take::Ours), None)]).await;
+    assert_eq!(code(inside), "unmatched_resolution");
+    // The column's name is read too, as the engine's conflicts name it.
+    let partial = merge(vec![resolution(RecipeEntityKind::Part, knead, "/parent_key", Some(Take::Ours), None)]).await.expect("merge with one resolution");
+    let left: Vec<&str> = partial.conflicts.iter().map(|conflict| conflict.path.as_str()).collect();
+    assert_eq!(left, ["", "/rating"]);
+    // Each resolution is keyed as its conflict was reported.
+    let settled = merge(vec![
+        resolution(RecipeEntityKind::Note, note_key, &of_note.path, Some(Take::Theirs), None),
+        resolution(RecipeEntityKind::Part, knead, &of_part.path, Some(Take::Theirs), None),
+        resolution(RecipeEntityKind::Tasting, tasting_key, &of_rating.path, None, Some(json!({"score": 5, "verdict": "tweak"}))),
+    ])
+    .await
+    .expect("merge with every resolution");
+    assert!(settled.conflicts.is_empty(), "{settled:?}");
+    let tree = graph.materialize(&uuid(&settled.commit.expect("a commit").id)).await.expect("materialize");
+    assert_eq!(tree.note[0].body, "No salt");
+    assert_eq!(tree.part.iter().find(|p| p.entity_key == Some(knead)).expect("the part").parent_key, Some(crust));
+    assert_eq!((tree.tasting[0].score, tree.tasting[0].verdict), (5.0, Verdict::Tweak));
 }
 `

@@ -82,7 +82,7 @@ export abstract class Ingredient {
 
 // A cook's note, threaded under another note.
 @versioned
-@graphMember({ graph: Recipe, parent: { key: "replyTo", of: Note } })
+@graphMember({ graph: Recipe, parent: { key: "replyTo", of: Note }, conflictUnit: "member" })
 export abstract class Note {
   @key
   id: AutoGenerate<Identity.UUID>;
@@ -138,7 +138,7 @@ export enum Verdict {
 // A tasting of the recipe. Its columns hold a value of every class a
 // descriptor names.
 @versioned
-@graphMember({ graph: Recipe })
+@graphMember({ graph: Recipe, conflictGroups: { rating: ["score", "verdict"] } })
 export abstract class Tasting {
   @key
   id: AutoGenerate<Identity.UUID>;

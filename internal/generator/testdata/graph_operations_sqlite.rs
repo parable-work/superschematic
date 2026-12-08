@@ -671,3 +671,301 @@ async fn graph_operations_and_mcp_run_on_sqlite() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+/// A request the server answers 200, and its data.
+async fn ok(router: &Router, method: Method, path: &str, body: Option<Value>) -> Value {
+    let (status, mut answer) = send(router, method.clone(), path, ANN, body).await;
+    assert_eq!(status, StatusCode::OK, "{method} {path}: {answer}");
+    answer["data"].take()
+}
+
+/// A change set of the recipe's primary line, named `name`, which starts at
+/// `base` when it is a commit, with `edits` saved and committed: its id.
+async fn change_set(router: &Router, recipe: &str, name: &str, base: Option<&str>, edits: Value) -> String {
+    let mut body = json!({ "name": name });
+    if let Some(base) = base {
+        body["base"] = json!(base);
+    }
+    let made = ok(router, Method::POST, &format!("/recipes/{recipe}/refs"), Some(body)).await;
+    let id = made["id"].as_str().expect("a ref id").to_owned();
+    let saved = ok(
+        router,
+        Method::PUT,
+        &format!("/recipes/{recipe}/refs/{id}/edits"),
+        Some(json!({ "version": made["version"], "edits": edits })),
+    )
+    .await;
+    ok(
+        router,
+        Method::POST,
+        &format!("/recipes/{recipe}/refs/{id}/commit"),
+        Some(json!({ "version": saved["ref"]["version"] })),
+    )
+    .await;
+    id
+}
+
+/// Merges a change set into the recipe's primary line with `resolutions`,
+/// and returns the merge's result.
+async fn merge(router: &Router, db: &Arc<Database>, recipe: &str, id: &str, resolutions: Value) -> Value {
+    let (main, _) = primary_of(db, recipe);
+    ok(
+        router,
+        Method::POST,
+        &format!("/recipes/{recipe}/refs/{id}/merge"),
+        Some(json!({ "version": ref_version(db, &main), "resolutions": resolutions })),
+    )
+    .await
+}
+
+/// A merge that leaves no conflict: its commit's id.
+async fn land(router: &Router, db: &Arc<Database>, recipe: &str, id: &str) -> String {
+    let merged = merge(router, db, recipe, id, json!([])).await;
+    assert_eq!(merged["conflicts"], json!([]), "the merge of {id}: {merged}");
+    merged["commit"]["id"].as_str().expect("a commit id").to_owned()
+}
+
+/// A tasting's row of a taster (an id as the API holds one, base62), a
+/// score and a verdict, with every other member the same.
+fn tasting(taster: &str, key: Option<&str>, score: f64, verdict: &str) -> Value {
+    let mut row = json!({
+        "taster": taster,
+        "salty": true,
+        "score": score,
+        "servings": 4,
+        "tastedOn": "2026-09-01",
+        "tastedAt": "2026-09-01T10:00:00Z",
+        "servedAt": "18:30:00",
+        "rested": "1h30m",
+        "verdict": verdict,
+        "remarks": {},
+        "tags": [],
+        "helpers": [],
+        "bites": [],
+    });
+    if let Some(key) = key {
+        row["entityKey"] = json!(key);
+    }
+    row
+}
+
+/// A side of a conflict, read from its JSON text.
+fn side(conflict: &Value, name: &str) -> Value {
+    let text = conflict[name]
+        .as_str()
+        .unwrap_or_else(|| panic!("the conflict has no {name}: {conflict}"));
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("the conflict's {name}: {e}: {text}"))
+}
+
+/// A conflict names its unit as the row's member that holds it (a member
+/// whose column has another name, a group of members, and a kind that is
+/// one unit) and a resolution keyed by that name settles it; a branch
+/// starts at the commit its base names; and an entity's history holds the
+/// entity's row as of each commit, as the commit's tree lists it.
+#[tokio::test]
+async fn conflict_units_a_branch_at_a_base_and_an_entitys_rows_run_on_sqlite() {
+    let (db, path) = open_db();
+    let handlers = Handlers {
+        recipe: Arc::new(Recipes),
+        authenticator: Arc::new(Bearer),
+    };
+    let router = build_router(Implementations::new(handlers, Arc::clone(&db)));
+    let recipe = new_recipe(&db, "Loaf");
+
+    let seed = change_set(
+        &router,
+        &recipe,
+        "seed",
+        None,
+        json!({
+            "part": { "upsert": [
+                { "rank": "F", "heading": "Dough" },
+                { "rank": "V", "heading": "Crust" },
+                { "rank": "k", "heading": "Knead" }
+            ] },
+            "note": { "upsert": [{ "body": "More salt" }] },
+            "tasting": { "upsert": [tasting(&recipe, None, 4.5, "again")] }
+        }),
+    )
+    .await;
+    let seeded = land(&router, &db, &recipe, &seed).await;
+    let (main, _) = primary_of(&db, &recipe);
+    let tree = ok(&router, Method::GET, &format!("/recipes/{recipe}/commits/{seeded}"), None).await;
+    let key = |kind: &str, i: usize| tree[kind][i]["entityKey"].as_str().expect("an entity key").to_owned();
+    let (dough, crust, knead) = (key("part", 0), key("part", 1), key("part", 2));
+    let (note_key, tasting_key) = (key("note", 0), key("tasting", 0));
+    assert_eq!(tree["part"][2]["heading"], "Knead");
+
+    // Two change sets of one base, which change the same three units.
+    let mut sides = Vec::new();
+    for (name, parent, body, score, verdict) in [
+        ("ours", &dough, "Less salt", 5.0, "again"),
+        ("theirs", &crust, "No salt", 4.5, "tweak"),
+    ] {
+        let edits = json!({
+            "part": { "upsert": [{ "entityKey": knead, "parentKey": parent, "rank": "k", "heading": "Knead" }] },
+            "note": { "upsert": [{ "entityKey": note_key, "body": body }] },
+            "tasting": { "upsert": [tasting(&recipe, Some(&tasting_key), score, verdict)] }
+        });
+        sides.push(change_set(&router, &recipe, name, None, edits).await);
+    }
+    let first = land(&router, &db, &recipe, &sides[0]).await;
+    let version = ref_version(&db, &main);
+
+    let conflicted = merge(&router, &db, &recipe, &sides[1], json!([])).await;
+    assert!(conflicted["commit"].is_null(), "{conflicted}");
+    let conflicts = conflicted["conflicts"].as_array().expect("conflicts");
+    let named: Vec<(&Value, &Value, &Value, &Value)> = conflicts
+        .iter()
+        .map(|conflict| (&conflict["kind"], &conflict["entityKey"], &conflict["path"], &conflict["fields"]))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (&json!("note"), &json!(note_key), &json!(""), &json!(["body"])),
+            (&json!("part"), &json!(knead), &json!("/parentKey"), &Value::Null),
+            (&json!("tasting"), &json!(tasting_key), &json!("/rating"), &json!(["score", "verdict"])),
+        ],
+        "{conflicted}"
+    );
+    let (of_note, of_part, of_rating) = (&conflicts[0], &conflicts[1], &conflicts[2]);
+    // The whole entity's sides are its row, as a tree lists it.
+    for (name, body) in [("base", "More salt"), ("ours", "Less salt"), ("theirs", "No salt")] {
+        assert_eq!(
+            side(of_note, name),
+            json!({ "entityKey": note_key, "replyTo": null, "body": body }),
+            "the note's {name}"
+        );
+    }
+    // A member's sides are its values, and a group's the object of its
+    // members.
+    assert_eq!(
+        [side(of_part, "base"), side(of_part, "ours"), side(of_part, "theirs")],
+        [Value::Null, json!(dough), json!(crust)]
+    );
+    for (name, score, verdict) in [("base", 4.5, "again"), ("ours", 5.0, "again"), ("theirs", 4.5, "tweak")] {
+        let rating = side(of_rating, name);
+        assert_eq!(rating.as_object().map(serde_json::Map::len), Some(2), "the rating's {name}: {rating}");
+        assert_eq!((rating["score"].as_f64(), &rating["verdict"]), (Some(score), &json!(verdict)), "the rating's {name}");
+    }
+    assert_eq!(ref_version(&db, &main), version, "the conflicted merge moved the primary line");
+
+    // A resolution names a conflict's unit, not a member inside it.
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        &format!("/recipes/{recipe}/refs/{}/merge", sides[1]),
+        ANN,
+        Some(json!({
+            "version": version,
+            "resolutions": [{ "kind": "tasting", "entityKey": tasting_key, "path": "/score", "take": "ours" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "a resolution inside a group: {body}");
+    assert_eq!(body["code"], "unmatched_resolution");
+    // Each resolution is keyed as its conflict was reported.
+    let merged = merge(
+        &router,
+        &db,
+        &recipe,
+        &sides[1],
+        json!([
+            { "kind": "note", "entityKey": note_key, "path": of_note["path"], "take": "theirs" },
+            { "kind": "part", "entityKey": knead, "path": of_part["path"], "take": "theirs" },
+            { "kind": "tasting", "entityKey": tasting_key, "path": of_rating["path"], "value": "{\"score\": 5, \"verdict\": \"tweak\"}" }
+        ]),
+    )
+    .await;
+    assert_eq!(merged["conflicts"], json!([]), "{merged}");
+    let settled = merged["commit"]["id"].as_str().expect("a commit id").to_owned();
+    let tree = ok(&router, Method::GET, &format!("/recipes/{recipe}/commits/{settled}"), None).await;
+    assert_eq!(tree["note"][0]["body"], "No salt");
+    assert_eq!((tree["tasting"][0]["score"].as_f64(), &tree["tasting"][0]["verdict"]), (Some(5.0), &json!("tweak")));
+    let part_of = |tree: &Value, key: &str| -> Value {
+        tree["part"]
+            .as_array()
+            .expect("parts")
+            .iter()
+            .find(|part| part["entityKey"] == key)
+            .cloned()
+            .unwrap_or_else(|| panic!("the tree holds no part {key}: {tree}"))
+    };
+    assert_eq!(part_of(&tree, &knead)["parentKey"], json!(crust));
+
+    // A branch at a base commit starts the change set at that commit, and
+    // its merge is three-way against it.
+    let old = change_set(
+        &router,
+        &recipe,
+        "older copy",
+        Some(&seeded),
+        json!({ "part": { "upsert": [{ "entityKey": dough, "rank": "F", "heading": "Dough ball" }] } }),
+    )
+    .await;
+    let history = ok(&router, Method::GET, &format!("/recipes/{recipe}/refs/{old}/history"), None).await;
+    assert_eq!(history[0]["parent"], json!(seeded), "the change set's commit follows its base: {history}");
+    let composed = ok(&router, Method::GET, &format!("/recipes/{recipe}/refs/{old}/tree"), None).await;
+    assert_eq!(composed["note"][0]["body"], "More salt");
+    assert!(part_of(&composed, &knead)["parentKey"].is_null(), "{composed}");
+    let after = land(&router, &db, &recipe, &old).await;
+    let tree = ok(&router, Method::GET, &format!("/recipes/{recipe}/commits/{after}"), None).await;
+    assert_eq!(part_of(&tree, &dough)["heading"], "Dough ball");
+    assert_eq!((&tree["note"][0]["body"], &part_of(&tree, &knead)["parentKey"]), (&json!("No salt"), &json!(crust)));
+    // Without a base, and with a null one, it starts at the head branched.
+    for body in [json!({ "name": "at head" }), json!({ "name": "a null base", "from": main, "base": null })] {
+        let made = ok(&router, Method::POST, &format!("/recipes/{recipe}/refs"), Some(body)).await;
+        assert_eq!(made["base"], json!(after), "{made}");
+    }
+    let made = ok(&router, Method::POST, &format!("/recipes/{recipe}/refs"), Some(json!({ "name": "older", "base": seeded }))).await;
+    assert_eq!((&made["base"], &made["parent"], &made["head"]), (&json!(seeded), &json!(main), &Value::Null));
+    // A commit that does not exist, and another root's, is not found.
+    let other = new_recipe(&db, "Rolls");
+    let stock = change_set(&router, &other, "stock", None, json!({ "note": { "upsert": [{ "body": "Rise" }] } })).await;
+    let elsewhere = land(&router, &db, &other, &stock).await;
+    let nowhere = "99999999-9999-4999-8999-999999999990";
+    for base in [nowhere, elsewhere.as_str()] {
+        let (status, body) = send(
+            &router,
+            Method::POST,
+            &format!("/recipes/{recipe}/refs"),
+            ANN,
+            Some(json!({ "name": "lost", "base": base })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "a branch at {base}: {body}");
+        assert_eq!((&body["code"], &body["detail"]), (&json!("not_found"), &json!("commit not found")));
+    }
+
+    // An entity's history holds its row as of each commit, as the commit's
+    // tree lists it, and none for the commit that deleted it.
+    let drop = change_set(&router, &recipe, "drop", None, json!({ "part": { "delete": [knead] } })).await;
+    let dropped = land(&router, &db, &recipe, &drop).await;
+    let history = ok(&router, Method::GET, &format!("/recipes/{recipe}/entities/part/{knead}/history"), None).await;
+    let entries = history.as_array().expect("an entity's history");
+    let listed: Vec<(&Value, &Value)> = entries.iter().map(|entry| (&entry["commit"]["id"], &entry["operation"])).collect();
+    assert_eq!(
+        listed,
+        [
+            (&json!(dropped), &json!("DELETE")),
+            (&json!(settled), &json!("UPDATE")),
+            (&json!(first), &json!("UPDATE")),
+            (&json!(seeded), &json!("ADD")),
+        ],
+        "{history}"
+    );
+    assert!(entries[0].get("row").is_none_or(Value::is_null), "the entry of the delete: {}", entries[0]);
+    // A part's row: its members, a member it leaves out as null.
+    const MEMBERS: [&str; 4] = ["entityKey", "parentKey", "rank", "heading"];
+    let members = |row: &Value| MEMBERS.map(|name| row[name].clone());
+    for (entry, (commit, parent)) in entries[1..].iter().zip([(&settled, json!(crust)), (&first, json!(dough)), (&seeded, Value::Null)]) {
+        let row = &entry["row"];
+        assert_eq!(members(row), [json!(knead), parent, json!("k"), json!("Knead")], "the row as of {commit}");
+        let named = row.as_object().expect("a row");
+        assert!(named.keys().all(|name| MEMBERS.contains(&name.as_str())), "the row as of {commit} holds other members: {row}");
+        let at = ok(&router, Method::GET, &format!("/recipes/{recipe}/commits/{commit}"), None).await;
+        assert_eq!(members(row), members(&part_of(&at, &knead)), "the row as of {commit} and its commit's tree");
+    }
+
+    let _ = std::fs::remove_file(&path);
+}

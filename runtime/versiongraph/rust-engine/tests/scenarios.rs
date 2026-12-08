@@ -77,6 +77,8 @@ struct Step {
     #[serde(rename = "ref")]
     ref_: String,
     from: String,
+    /// A branch step's base commit, by name; none is the head of `from`.
+    base: Option<String>,
     to: String,
     source: String,
     target: String,
@@ -164,13 +166,17 @@ struct Expect {
     report: Option<PartialRow>,
 }
 
-/// One entry of an entityHistory step's result: the commit, by name, and
-/// what it did to the entity.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+/// One entry of an entityHistory step's result: the commit, by name, what
+/// it did to the entity, and the entity's row as of it. A row that is
+/// absent is not checked, `null` is an entry with no row, and an object
+/// lists the columns the entry's row is compared by.
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EntityChangeExpect {
     commit: String,
     operation: String,
+    #[serde(default, deserialize_with = "present")]
+    row: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -809,8 +815,9 @@ impl Runner {
                 let created = if st.op == "createPrimary" {
                     engine.create_primary(&actor, &st.root, &st.name).await
                 } else {
+                    let base = st.base.as_deref().map(|base| self.commit_id(base));
                     engine
-                        .branch(&actor, &self.ref_id(&st.from), &st.name)
+                        .branch_at(&actor, &self.ref_id(&st.from), &st.name, base.as_deref())
                         .await
                 };
                 created.map(|created| {
@@ -1279,15 +1286,43 @@ impl Runner {
                     st.op
                 );
             };
-            let got: Vec<EntityChangeExpect> = changes
+            // Each entry's commit, by name, and its operation, in order.
+            let got: Vec<(String, &str)> = changes
                 .iter()
-                .map(|change| EntityChangeExpect {
-                    commit: self.commit_name(&change.commit.id),
-                    operation: change.operation.clone(),
+                .map(|change| {
+                    (
+                        self.commit_name(&change.commit.id),
+                        change.operation.as_str(),
+                    )
                 })
                 .collect();
-            if got != *want {
-                fail!(self, "entity history {got:?}, want {want:?}");
+            let wanted: Vec<(String, &str)> = want
+                .iter()
+                .map(|entry| (entry.commit.clone(), entry.operation.as_str()))
+                .collect();
+            if got != wanted {
+                fail!(self, "entity history {got:?}, want {wanted:?}");
+            }
+            for (i, (change, entry)) in changes.iter().zip(want).enumerate() {
+                match (&entry.row, &change.row) {
+                    (None, _) | (Some(Value::Null), None) => {}
+                    (Some(Value::Null), Some(row)) => fail!(
+                        self,
+                        "entity history[{i}] has the row {row}, and the step expects none"
+                    ),
+                    (Some(wanted), None) => {
+                        fail!(self, "entity history[{i}] has no row, want {wanted}")
+                    }
+                    (Some(Value::Object(wanted)), Some(row)) => self.check_list(
+                        &format!("entity history[{i}] row"),
+                        std::slice::from_ref(row),
+                        std::slice::from_ref(wanted),
+                    ),
+                    (Some(wanted), Some(_)) => fail!(
+                        self,
+                        "entity history[{i}] expects the row {wanted}, which is not an object"
+                    ),
+                }
             }
         }
         if let Some(want) = &x.rows {

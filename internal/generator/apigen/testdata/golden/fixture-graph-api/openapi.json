@@ -116,6 +116,12 @@
       "RecipeGraphBranchInput": {
         "description": "The body of the Recipe graph's branch.",
         "properties": {
+          "base": {
+            "description": "The commit the change set starts at: a commit of this root, so a merge of the change set is three-way against it. Absent, the head of the ref branched.",
+            "nullable": true,
+            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          },
           "from": {
             "description": "The ref to branch: a ref of this root. Absent, the root's primary line.",
             "nullable": true,
@@ -303,7 +309,7 @@
         "description": "One unit both sides of a merge of the Recipe graph changed differently, or an edit against a delete (path \"\").",
         "properties": {
           "base": {
-            "description": "The unit's value in the merge base, as JSON text; absent where it is absent.",
+            "description": "The unit's value in the merge base, as JSON text; absent where it is absent. A group's is the object of its members, and the whole entity's its row.",
             "nullable": true,
             "type": "string"
           },
@@ -311,6 +317,14 @@
             "description": "The entity's key.",
             "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
             "type": "string"
+          },
+          "fields": {
+            "description": "The members of a group, or of a whole entity of a kind that is one unit, that the two sides hold differently.",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
           },
           "kind": {
             "$ref": "#/components/schemas/RecipeGraphKind",
@@ -328,7 +342,7 @@
             "type": "string"
           },
           "path": {
-            "description": "The unit: a column, or an entry of a keyed column; empty for the whole entity.",
+            "description": "The unit, named as the row names it: a member of the row (/title), an entry of a keyed member (/timings/bake), or a group of members the graph declares (/rating); empty for the whole entity.",
             "type": "string"
           },
           "theirs": {
@@ -548,7 +562,7 @@
         "type": "object"
       },
       "RecipeGraphEntityChange": {
-        "description": "One commit of the Recipe graph's primary line that changed an entity, and what it did to it.",
+        "description": "One commit of the Recipe graph's primary line that changed an entity, what it did to it, and the entity's row as of it.",
         "properties": {
           "commit": {
             "$ref": "#/components/schemas/RecipeGraphCommit",
@@ -557,6 +571,10 @@
           "operation": {
             "$ref": "#/components/schemas/RecipeGraphChangeOperation",
             "description": "What the commit did to the entity."
+          },
+          "row": {
+            "description": "The entity's row as of the commit, as a tree of the commit holds it: the row type of the entity's kind, with its entity key and its content members. Absent for a DELETE.",
+            "nullable": true
           }
         },
         "required": [
@@ -1117,11 +1135,11 @@
             "description": "The entity's kind."
           },
           "path": {
-            "description": "The conflict's path.",
+            "description": "The conflict's path, as the conflict gave it.",
             "type": "string"
           },
           "take": {
-            "description": "The side to take the unit from; one of take and value.",
+            "description": "The side to take the unit from; one of take and value. The whole entity takes a side.",
             "oneOf": [
               {
                 "$ref": "#/components/schemas/RecipeGraphTake"
@@ -1136,7 +1154,7 @@
             ]
           },
           "value": {
-            "description": "The unit's value, as JSON text (\"null\" is a value); one of take and value.",
+            "description": "The unit's value, as JSON text (\"null\" is a value); one of take and value. A group's is an object of each of its members.",
             "nullable": true,
             "type": "string"
           }
@@ -2133,7 +2151,7 @@
     },
     "/api/recipes/{id}/entities/{kind}/{key}/history": {
       "get": {
-        "description": "Lists the commits of the root's primary line that changed one entity, newest first, each with what it did to it.",
+        "description": "Lists the commits of the root's primary line that changed one entity, newest first, each with what it did to it and the entity's row as of it.",
         "operationId": "RecipeEntityHistoryHandler",
         "parameters": [
           {
@@ -2244,7 +2262,7 @@
         ],
         "x-superschematic-docs": {
           "capability": "recipe.graph.entity-history",
-          "description": "Lists the commits of the root's primary line that changed one entity, newest first, each with what it did to it.",
+          "description": "Lists the commits of the root's primary line that changed one entity, newest first, each with what it did to it and the entity's row as of it.",
           "lifecycle": "active",
           "mappingStatus": "mapped",
           "replay": {
@@ -2259,7 +2277,7 @@
     },
     "/api/recipes/{id}/refs": {
       "post": {
-        "description": "Creates a change set of the ref from names, or of the root's primary line without one, which it creates, named main, for a root that has none.",
+        "description": "Creates a change set of the ref from names, or of the root's primary line without one, which it creates, named main, for a root that has none. The change set starts at the commit base names, or at the branched ref's head without one.",
         "operationId": "RecipeBranchHandler",
         "parameters": [
           {
@@ -2368,7 +2386,7 @@
         ],
         "x-superschematic-docs": {
           "capability": "recipe.graph.branch",
-          "description": "Creates a change set of the ref from names, or of the root's primary line without one, which it creates, named main, for a root that has none.",
+          "description": "Creates a change set of the ref from names, or of the root's primary line without one, which it creates, named main, for a root that has none. The change set starts at the commit base names, or at the branched ref's head without one.",
           "lifecycle": "active",
           "mappingStatus": "mapped",
           "title": "Recipe graph: branch",

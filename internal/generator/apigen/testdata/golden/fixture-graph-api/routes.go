@@ -183,7 +183,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 				runtimesession.RequirePermissions("recipes.write"),
 			},
 		},
-		// Lists the commits of the root's primary line that changed one entity, newest first, each with what it did to it.
+		// Lists the commits of the root's primary line that changed one entity, newest first, each with what it did to it and the entity's row as of it.
 		{
 			Method:  "GET",
 			Path:    "/recipes/{id}/entities/{kind}/{key}/history",
@@ -192,7 +192,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 				runtimesession.RequirePermissions("recipes.write"),
 			},
 		},
-		// Creates a change set of the ref from names, or of the root's primary line without one, which it creates, named main, for a root that has none.
+		// Creates a change set of the ref from names, or of the root's primary line without one, which it creates, named main, for a root that has none. The change set starts at the commit base names, or at the branched ref's head without one.
 		{
 			Method:  "POST",
 			Path:    "/recipes/{id}/refs",
@@ -487,7 +487,7 @@ func createRecipeDiffHandler(impl *recipeOperationsRoutes) gohttp.HandlerFunc {
 
 // createRecipeEntityHistoryHandler creates a handler for GET /api/recipes/{id}/entities/{kind}/{key}/history
 //
-// Lists the commits of the root's primary line that changed one entity, newest first, each with what it did to it.
+// Lists the commits of the root's primary line that changed one entity, newest first, each with what it did to it and the entity's row as of it.
 //
 // It runs Recipe's entityHistory, an operation of a version graph of
 // fixture-version-graph-db (D138), through the method of graphs.go that serves it:
@@ -557,7 +557,7 @@ func createRecipeEntityHistoryHandler(impl *recipeOperationsRoutes) gohttp.Handl
 
 // createRecipeBranchHandler creates a handler for POST /api/recipes/{id}/refs
 //
-// Creates a change set of the ref from names, or of the root's primary line without one, which it creates, named main, for a root that has none.
+// Creates a change set of the ref from names, or of the root's primary line without one, which it creates, named main, for a root that has none. The change set starts at the commit base names, or at the branched ref's head without one.
 //
 // It runs Recipe's branch, an operation of a version graph of
 // fixture-version-graph-db (D138), through the method of graphs.go that serves it:

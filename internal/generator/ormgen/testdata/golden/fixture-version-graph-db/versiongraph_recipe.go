@@ -109,6 +109,7 @@ const RecipeGraphDescriptor = `{
         "key": "reply_to",
         "kind": "note"
       },
+      "unit": "entity",
       "excluded": [
         "recipe_id"
       ],
@@ -216,6 +217,12 @@ const RecipeGraphDescriptor = `{
       "root": "recipe_id",
       "tombstone": "deleted_on_ref",
       "version": "_version",
+      "groups": {
+        "rating": [
+          "score",
+          "verdict"
+        ]
+      },
       "excluded": [
         "recipe_id"
       ],
@@ -287,6 +294,99 @@ var recipeGraphRuntime = &graphRuntime{
 	descriptor:    RecipeGraphDescriptor,
 	schemaEpoch:   RecipeGraphSchemaEpoch,
 	snapshotEvery: RecipeGraphSnapshotEvery,
+}
+
+// recipeGraphFields are each kind's columns with the field of the
+// typed value that holds each, which a conflict and a resolution name a
+// unit by.
+var recipeGraphFields = map[string]graphFields{
+	"cover": {
+		{column: "id", field: "id"},
+		{column: "recipe_id", field: "recipe", relationKey: "id"},
+		{column: "photo_url", field: "photoUrl"},
+		{column: "entity_key", field: "entityKey"},
+		{column: "ref_id", field: "ref", relationKey: "id"},
+		{column: "deleted_on_ref", field: "deletedOnRef"},
+		{column: "_version", field: "_version"},
+	},
+	"ingredient": {
+		{column: "id", field: "id"},
+		{column: "recipe_id", field: "recipe", relationKey: "id"},
+		{column: "step_key", field: "stepKey"},
+		{column: "quantity", field: "quantity"},
+		{column: "substitutes", field: "substitutes"},
+		{column: "entity_key", field: "entityKey"},
+		{column: "ref_id", field: "ref", relationKey: "id"},
+		{column: "deleted_on_ref", field: "deletedOnRef"},
+		{column: "_version", field: "_version"},
+	},
+	"note": {
+		{column: "id", field: "id"},
+		{column: "recipe_id", field: "recipe", relationKey: "id"},
+		{column: "reply_to", field: "replyTo"},
+		{column: "body", field: "body"},
+		{column: "entity_key", field: "entityKey"},
+		{column: "ref_id", field: "ref", relationKey: "id"},
+		{column: "deleted_on_ref", field: "deletedOnRef"},
+		{column: "_version", field: "_version"},
+	},
+	"part": {
+		{column: "id", field: "id"},
+		{column: "recipe_id", field: "recipe", relationKey: "id"},
+		{column: "parent_key", field: "parentKey"},
+		{column: "rank", field: "rank"},
+		{column: "heading", field: "heading"},
+		{column: "entity_key", field: "entityKey"},
+		{column: "ref_id", field: "ref", relationKey: "id"},
+		{column: "deleted_on_ref", field: "deletedOnRef"},
+		{column: "_version", field: "_version"},
+	},
+	"step": {
+		{column: "id", field: "id"},
+		{column: "recipe_id", field: "recipe", relationKey: "id"},
+		{column: "position", field: "position"},
+		{column: "instruction", field: "instruction"},
+		{column: "timings", field: "timings"},
+		{column: "scratch", field: "scratch"},
+		{column: "created_at", field: "createdAt"},
+		{column: "created_by", field: "createdBy"},
+		{column: "updated_at", field: "updatedAt"},
+		{column: "updated_by", field: "updatedBy"},
+		{column: "entity_key", field: "entityKey"},
+		{column: "ref_id", field: "ref", relationKey: "id"},
+		{column: "deleted_on_ref", field: "deletedOnRef"},
+		{column: "_version", field: "_version"},
+	},
+	"tasting": {
+		{column: "id", field: "id"},
+		{column: "recipe_id", field: "recipe", relationKey: "id"},
+		{column: "taster", field: "taster"},
+		{column: "salty", field: "salty"},
+		{column: "score", field: "score"},
+		{column: "servings", field: "servings"},
+		{column: "tasted_on", field: "tastedOn"},
+		{column: "tasted_at", field: "tastedAt"},
+		{column: "served_at", field: "servedAt"},
+		{column: "rested", field: "rested"},
+		{column: "verdict", field: "verdict"},
+		{column: "remarks", field: "remarks"},
+		{column: "tags", field: "tags"},
+		{column: "helpers", field: "helpers"},
+		{column: "bites", field: "bites"},
+		{column: "entity_key", field: "entityKey"},
+		{column: "ref_id", field: "ref", relationKey: "id"},
+		{column: "deleted_on_ref", field: "deletedOnRef"},
+		{column: "_version", field: "_version"},
+	},
+	"utensil": {
+		{column: "id", field: "id"},
+		{column: "recipe_id", field: "recipe", relationKey: "id"},
+		{column: "name", field: "name"},
+		{column: "entity_key", field: "entityKey"},
+		{column: "ref_id", field: "ref", relationKey: "id"},
+		{column: "deleted_on_ref", field: "deletedOnRef"},
+		{column: "_version", field: "_version"},
+	},
 }
 
 // RecipeGraph reads and writes the Recipe version graph through the
@@ -382,10 +482,18 @@ type RecipeMergeResult struct {
 	Conflicts []RecipeConflict
 }
 
-// RecipeConflict is one unit both sides of a merge changed differently, or
-// an edit against a delete (Path ""). Base, Ours and Theirs are the unit's
-// canonical values as JSON, nil where the unit is absent; the authors are
-// each side's author column.
+// RecipeConflict is one unit both sides of a merge changed differently.
+// Path names the unit by the typed value's field, by its JSON name, as a
+// tree's row over JSON names it: a field (/contentHash), an entry of a
+// keyed or JSON Schema field (/timings/bake), a group of fields the graph
+// declares (/rating), or the whole entity (""), for an edit against a
+// delete and for two edits of a kind that is one unit. Base, Ours and
+// Theirs are the unit's canonical values as JSON, nil where the unit is
+// absent: a group's is the object of its fields, and the whole entity's its
+// row, each keyed by field as the typed value's JSON is, a to-one relation
+// as the object that holds its key. Fields lists the fields of a group, or
+// of an entity that is one unit, that ours and theirs hold differently.
+// The authors are each side's author column.
 type RecipeConflict struct {
 	Kind         types.RecipeEntityKind
 	EntityKey    types.IdentityUUID
@@ -393,13 +501,16 @@ type RecipeConflict struct {
 	Base         json.RawMessage
 	Ours         json.RawMessage
 	Theirs       json.RawMessage
+	Fields       []string
 	OursAuthor   json.RawMessage
 	TheirsAuthor json.RawMessage
 }
 
 // RecipeResolution settles the conflict at Path of one entity: it takes
 // the unit from one side (Take), or gives its value (Value, where JSON null
-// is a value).
+// is a value). Path is a conflict's: it names the unit by field, and the
+// column's name is read too. A group's Value is an object of each of the
+// group's fields; the whole entity takes a side.
 type RecipeResolution struct {
 	Kind      types.RecipeEntityKind
 	EntityKey types.IdentityUUID
@@ -424,11 +535,26 @@ type RecipeChange struct {
 	Row       json.RawMessage
 }
 
-// RecipeEntityChange is one commit that changed an entity, and what it
-// did to it.
+// RecipeRow is one row of the Recipe graph, typed as a tree's row of
+// its kind is: the member of its kind holds it, and every other is nil.
+type RecipeRow struct {
+	Cover      *types.Cover
+	Ingredient *types.Ingredient
+	Note       *types.Note
+	Part       *types.Part
+	Step       *types.Step
+	Tasting    *types.Tasting
+	Utensil    *types.Utensil
+}
+
+// RecipeEntityChange is one commit that changed an entity, what it did
+// to it, and the entity's row as of the commit, as the commit's tree holds
+// it: Row is nil for a DELETE, and for a row version history no longer
+// holds.
 type RecipeEntityChange struct {
 	Commit    *types.RecipeCommit
 	Operation types.RecipePatchOperation
+	Row       *RecipeRow
 }
 
 // CreatePrimary creates a primary line of root: a ref with no parent.
@@ -447,9 +573,22 @@ func (g *RecipeGraph) CreatePrimary(ctx context.Context, root types.IdentityUUID
 
 // Branch creates a change set of fromRef whose base is fromRef's head.
 func (g *RecipeGraph) Branch(ctx context.Context, fromRef types.IdentityUUID, name string) (*types.RecipeRef, error) {
+	return g.BranchAt(ctx, fromRef, name, nil)
+}
+
+// BranchAt creates a change set of fromRef whose base is the commit base
+// names: a commit of fromRef's root, so a change set can start at an older
+// commit, and its merge is three-way against that commit. A nil base is
+// fromRef's head. A base that does not exist is ErrNotFound, and another
+// root's ErrRootMismatch.
+func (g *RecipeGraph) BranchAt(ctx context.Context, fromRef types.IdentityUUID, name string, base *types.IdentityUUID) (*types.RecipeRef, error) {
 	var result *types.RecipeRef
 	err := g.run(ctx, func(tx pgx.Tx, e *engine.Engine, actor string) error {
-		ref, err := e.Branch(ctx, actor, uuidText(fromRef), name)
+		at := ""
+		if base != nil {
+			at = uuidText(*base)
+		}
+		ref, err := e.BranchAt(ctx, actor, uuidText(fromRef), name, at)
 		if err != nil {
 			return err
 		}
@@ -763,11 +902,12 @@ func (g *RecipeGraph) History(ctx context.Context, ref types.IdentityUUID) ([]*t
 }
 
 // EntityHistory lists the commits of root's primary line that changed the
-// entity key of kind, newest first, each with what it did to the entity:
-// the commit that added it, each that updated it, one that deleted it. It
-// reads the line's commits and the entity's patches among them, and no
-// tree. An entity no commit changed, and a root with no primary line, list
-// nothing.
+// entity key of kind, newest first, each with what it did to the entity
+// (the commit that added it, each that updated it, one that deleted it)
+// and the entity's row as of the commit, typed as the commit's tree holds
+// it; a DELETE has none. It reads the line's commits, the entity's patches
+// among them and the row versions they pin, and no tree. An entity no
+// commit changed, and a root with no primary line, list nothing.
 func (g *RecipeGraph) EntityHistory(ctx context.Context, root types.IdentityUUID, kind types.RecipeEntityKind, key types.IdentityUUID) ([]RecipeEntityChange, error) {
 	var result []RecipeEntityChange
 	err := g.run(ctx, func(tx pgx.Tx, e *engine.Engine, _ string) error {
@@ -784,7 +924,13 @@ func (g *RecipeGraph) EntityHistory(ctx context.Context, root types.IdentityUUID
 			return err
 		}
 		for i, change := range changes {
-			result = append(result, RecipeEntityChange{Commit: commits[i], Operation: types.RecipePatchOperation(change.Operation)})
+			typed := RecipeEntityChange{Commit: commits[i], Operation: types.RecipePatchOperation(change.Operation)}
+			if change.Row != nil {
+				if typed.Row, err = g.row(string(kind), change.Row); err != nil {
+					return err
+				}
+			}
+			result = append(result, typed)
 		}
 		return nil
 	})
@@ -897,38 +1043,41 @@ func (g *RecipeGraph) commitResult(ctx context.Context, tx pgx.Tx, result *engin
 	return err
 }
 
-// resolutions are typed resolutions as the engine takes them.
+// resolutions are typed resolutions as the engine takes them: each path's
+// field as the column that holds it, and a group's value keyed by column.
 func (g *RecipeGraph) resolutions(resolutions []RecipeResolution) []versiongraph.Resolution {
 	out := make([]versiongraph.Resolution, 0, len(resolutions))
 	for _, resolution := range resolutions {
-		out = append(out, versiongraph.Resolution{
+		out = append(out, recipeGraphFields[string(resolution.Kind)].resolution(versiongraph.Resolution{
 			Kind:      string(resolution.Kind),
 			EntityKey: uuidText(resolution.EntityKey),
 			Path:      resolution.Path,
 			Take:      resolution.Take,
 			Value:     resolution.Value,
-		})
+		}))
 	}
 	return out
 }
 
-// mergeResult types a merge's or a rebase's result: its conflicts, its ref
-// and, unless none was written, its commit.
+// mergeResult types a merge's or a rebase's result: its conflicts, each
+// named by field, its ref and, unless none was written, its commit.
 func (g *RecipeGraph) mergeResult(ctx context.Context, tx pgx.Tx, merged *engine.MergeResult, out *RecipeMergeResult) error {
 	for _, conflict := range merged.Conflicts {
 		key, err := parseGraphID(conflict.EntityKey)
 		if err != nil {
 			return err
 		}
+		named, fields := recipeGraphFields[conflict.Kind].conflict(conflict)
 		out.Conflicts = append(out.Conflicts, RecipeConflict{
-			Kind:         types.RecipeEntityKind(conflict.Kind),
+			Kind:         types.RecipeEntityKind(named.Kind),
 			EntityKey:    key,
-			Path:         conflict.Path,
-			Base:         conflict.Base,
-			Ours:         conflict.Ours,
-			Theirs:       conflict.Theirs,
-			OursAuthor:   conflict.OursAuthor,
-			TheirsAuthor: conflict.TheirsAuthor,
+			Path:         named.Path,
+			Base:         named.Base,
+			Ours:         named.Ours,
+			Theirs:       named.Theirs,
+			Fields:       fields,
+			OursAuthor:   named.OursAuthor,
+			TheirsAuthor: named.TheirsAuthor,
 		})
 	}
 	return g.commitResult(ctx, tx, &engine.CommitResult{Ref: merged.Ref, Commit: merged.Commit}, &out.Ref, &out.Commit)
@@ -987,6 +1136,34 @@ func (g *RecipeGraph) tree(tree *engine.TreeResult) (*RecipeTree, error) {
 		result.Utensil = append(result.Utensil, row)
 	}
 	return result, nil
+}
+
+// row types one canonical row of kind the engine returned.
+func (g *RecipeGraph) row(kind string, raw json.RawMessage) (*RecipeRow, error) {
+	row := &RecipeRow{}
+	var err error
+	switch kind {
+	case "cover":
+		row.Cover, err = decodeCoverHistoryData(raw)
+	case "ingredient":
+		row.Ingredient, err = decodeIngredientHistoryData(raw)
+	case "note":
+		row.Note, err = decodeNoteHistoryData(raw)
+	case "part":
+		row.Part, err = decodePartHistoryData(raw)
+	case "step":
+		row.Step, err = decodeStepHistoryData(raw)
+	case "tasting":
+		row.Tasting, err = decodeTastingHistoryData(raw)
+	case "utensil":
+		row.Utensil, err = decodeUtensilHistoryData(raw)
+	default:
+		err = fmt.Errorf("version graph: the Recipe graph has no kind %s", kind)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return row, nil
 }
 
 // recipeCoverEdits adds the typed cover edits of a Save to

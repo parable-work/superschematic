@@ -58,6 +58,9 @@ func TestScenarioFormat(t *testing.T) {
 		{"no steps", formatScenario(`["Bread"]`), "a scenario has steps"},
 		{"an unknown scenario member", `{"name": "format", "description": "", "roots": ["Bread"], "backend": "postgres", "steps": [` + createPrimary + `]}`, `unknown field "backend"`},
 		{"an unknown step member", formatScenario(`["Bread"]`, `{"op": "createPrimary", "root": "Bread", "name": "main", "backend": "postgres"}`), `unknown field "backend"`},
+		{"a branch step with a base", formatScenario(`["Bread"]`, `{"op": "branch", "from": "main", "name": "old", "base": "c1"}`), ""},
+		{"an entity history entry with a row", formatScenario(`["Bread"]`, `{"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Mix", "expect": {"entityHistory": [{"commit": "c1", "operation": "ADD", "row": {"heading": "Mix"}}, {"commit": "c0", "operation": "DELETE", "row": null}]}}`), ""},
+		{"an unknown member of an entity history entry", formatScenario(`["Bread"]`, `{"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Mix", "expect": {"entityHistory": [{"commit": "c1", "operation": "ADD", "rows": []}]}}`), `unknown field "rows"`},
 	}
 	// The cases whose outcome depends on the runner's backend, for a SQLite
 	// runner.

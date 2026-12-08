@@ -63,8 +63,8 @@ export class Engine {
   createPrimary(actor: string, root: string, name: string): Promise<Ref> {
     return this.#inner.createPrimary(actor, root, name);
   }
-  branch(actor: string, fromRef: string, name: string): Promise<Ref> {
-    return this.#inner.branch(actor, fromRef, name);
+  branch(actor: string, fromRef: string, name: string, base?: string | null): Promise<Ref> {
+    return this.#inner.branch(actor, fromRef, name, base);
   }
   save(actor: string, ref: string, version: number, edits: Edits): Promise<SaveResult> {
     return this.#inner.save(actor, ref, version, edits);

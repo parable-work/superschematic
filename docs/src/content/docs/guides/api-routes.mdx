@@ -4154,7 +4154,7 @@ ref of that root and `{commit}` a commit of it.
 
 | Operation | Route | Body or query | Answers |
 | --- | --- | --- | --- |
-| `branch` | `POST /api/recipes/{id}/refs` | `{ from?, name }` | the new change set, a `RecipeGraphRef` |
+| `branch` | `POST /api/recipes/{id}/refs` | `{ from?, name, base? }` | the new change set, a `RecipeGraphRef` |
 | `save` | `PUT /api/recipes/{id}/refs/{ref}/edits` | `{ version, edits }` | `RecipeGraphSaveResult`: the ref and the rows written |
 | `arrange` | `POST /api/recipes/{id}/refs/{ref}/arrange` | `{ version, kind, parent?, keys }` | `RecipeGraphSaveResult` |
 | `commit` | `POST /api/recipes/{id}/refs/{ref}/commit` | `{ version, message?, tag? }` | `RecipeGraphCommitResult`: the ref and the commit |
@@ -4169,7 +4169,7 @@ ref of that root and `{commit}` a commit of it.
 | `released` | `GET /api/recipes/{id}/released` | | `RecipeGraphReleased`: the pointer and the released tree |
 | `materialize` | `GET /api/recipes/{id}/commits/{commit}` | | the commit's tree |
 | `diff` | `GET /api/recipes/{id}/diff` | `?from=&to=`, two commits | the entities the two trees differ on |
-| `entityHistory` | `GET /api/recipes/{id}/entities/{kind}/{key}/history` | | the commits of the primary line that changed the entity |
+| `entityHistory` | `GET /api/recipes/{id}/entities/{kind}/{key}/history` | | the commits of the primary line that changed the entity, each with the entity's row as of it |
 
 In `merge`, `{ref}` is the change set merged, `into` the ref it is merged
 into, the source's parent unless given, and `version` that ref's. Every
@@ -4185,6 +4185,12 @@ Two things here are not in D138's list of routes:
 - `branch` with no `from` branches the root's primary line, and for a root
   that has none it makes one first, named `main`, as the caller. No route
   makes a primary line on its own.
+
+`branch`'s `base` names the commit the change set starts at, a commit of
+the root: a client that edits a copy it took at an older commit branches
+there, and the merge of its change set is three-way against that commit.
+Without it the change set starts at the head of the ref branched. A commit
+that does not exist, and another root's, is 404.
 
 No route lists a root's refs. The graph's ref table is a table of the
 database, `RecipeRef`, so a list of them is a
@@ -4207,8 +4213,8 @@ OpenAPI document and in every SDK as any type of yours is.
 | `RecipeGraphStepRow` | one member's row: its `entityKey` and its content fields, the ones the facade's typed upsert writes |
 | `RecipeGraphStepRowInput`, `RecipeGraphStepRowEdits` | the row an upsert writes, its `entityKey` optional, and the member's edits: `upsert`, `delete` and `unset` |
 | `RecipeGraphEdits`, `RecipeGraphRows`, `RecipeGraphTree` | the edits, the rows and the tree, one member per kind (`step`, `ingredient`), the tree with its `contentHash` and `findings` |
-| `RecipeGraphConflict`, `RecipeGraphResolution` | a conflict, with its kind, entity key, path, `base`, `ours` and `theirs` as JSON text and both authors, and what settles one: `take` a side or give a `value` |
-| `RecipeGraphChange`, `RecipeGraphEntityChange` | one entity two commits differ on, and one commit that changed an entity |
+| `RecipeGraphConflict`, `RecipeGraphResolution` | a conflict, with its kind, entity key, path, `base`, `ours` and `theirs` as JSON text, the `fields` that differ in a group or a whole entity, and both authors, and what settles one: `take` a side or give a `value` |
+| `RecipeGraphChange`, `RecipeGraphEntityChange` | one entity two commits differ on, and one commit that changed an entity, with the entity's `row` as of it: the row type of the entity's kind, as JSON |
 | `RecipeGraphKind`, `RecipeGraphChangeOperation`, `RecipeGraphTake` | the graph's kinds, `ADD`, `UPDATE` and `DELETE`, and `base`, `ours` and `theirs` |
 | `RecipeGraph<Op>Input`, `RecipeGraphSaveResult`, `RecipeGraphCommitResult`, `RecipeGraphMergeResult`, `RecipeGraphReleased` | each operation's body and result |
 
@@ -4257,7 +4263,14 @@ the commit the path names, then calls the facade.
 
 A `merge` or a `rebase` that finds conflicts answers 200 with them in
 `conflicts`, and has written nothing: send it again with a resolution for
-each. Any other failure is a 500 that says nothing of the server.
+each. A conflict's `path` names its unit as the row's type names it: a
+member of the row (`/contentHash`, and `/authorId` for a to-one relation),
+an entry of a keyed member (`/timings/bake`), a group of members the
+member type declares with `conflictGroups` (`/body`), or `""` for the whole
+entity. A group's values are objects of its members and a whole entity's
+the row as its row type lists it, each as JSON text, and `fields` lists
+the members the two sides hold differently. A resolution carries the
+`path` its conflict gave. Any other failure is a 500 that says nothing of the server.
 
 A save that needs code of yours, such as one that parses an uploaded file
 into rows, stays an operation you write, which calls the facade.

@@ -39,6 +39,8 @@ var graphOperationCases = []string{
 	"a sealed ref refuses a save, and discard frees the name",
 	"an input the core refuses is unprocessable",
 	"a root, a ref or a commit that is not this root's is not found",
+	"a conflict names its unit as the row does, a resolution by that name settles it, and an entity's history holds its rows",
+	"a branch at a base commit starts the change set at that commit",
 	"a caller without the route's permission is refused by the API's auth, and a write needs a caller who is a UUID",
 	"the MCP tools are listed, and calling one runs the operation",
 }
@@ -550,6 +552,41 @@ func partOf(t *testing.T, tree map[string]any, key string) map[string]any {
 	return nil
 }
 
+// partRow is what a part's row holds, as a tree and an entity's history
+// list one: its entity key, its heading, its rank and its parent's key,
+// "" for none, and whether it holds those members alone.
+func partRow(t *testing.T, row any) [5]string {
+	t.Helper()
+	members, ok := row.(map[string]any)
+	if !ok {
+		t.Fatalf("%v is no row", row)
+	}
+	out := [5]string{id(t, members["entityKey"]), fmt.Sprint(members["heading"]), fmt.Sprint(members["rank"]), "", "its members alone"}
+	if members["parentKey"] != nil {
+		out[3] = id(t, members["parentKey"])
+	}
+	for name := range members {
+		if !slices.Contains([]string{"entityKey", "heading", "parentKey", "rank"}, name) {
+			out[4] = "the member " + name
+		}
+	}
+	return out
+}
+
+// jsonText is the value a conflict's member holds as JSON text.
+func jsonText(t *testing.T, conflict map[string]any, name string) any {
+	t.Helper()
+	text, ok := conflict[name].(string)
+	if !ok {
+		t.Fatalf("the conflict has no %s: %v", name, conflict)
+	}
+	var value any
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		t.Fatalf("the conflict's %s: %v", name, err)
+	}
+	return value
+}
+
 func TestGraphOperations(t *testing.T) {
 	ctx := context.Background()
 	db, schema := openDatabase(t)
@@ -842,7 +879,12 @@ func TestGraphOperations(t *testing.T) {
 	t.Run("entity history lists the commits that changed an entity", func(t *testing.T) {
 		history := annC.get("/recipes/" + recipe + "/entities/part/" + parts[0] + "/history").list(t)
 		if len(history) != 1 || member(history[0], "operation") != "ADD" || id(t, member(history[0], "commit.id")) != tagged || number(t, member(history[0], "commit.sequence")) != 1 {
-			t.Errorf("the part's history: %v", history)
+			t.Fatalf("the part's history: %v", history)
+		}
+		// The entry holds the part's row as of the commit, as the commit's
+		// tree lists it.
+		if row := member(history[0], "row"); partRow(t, row) != partRow(t, partOf(t, annC.get("/recipes/"+recipe+"/commits/"+tagged).object(t), parts[0])) || member(row, "heading") != "Intro" {
+			t.Errorf("the part's row as of the commit: %v", row)
 		}
 		refused(t, "a kind the graph has none of", annC.get("/recipes/"+recipe+"/entities/sauce/"+parts[0]+"/history"), 404, "not_found", "")
 	})
@@ -992,6 +1034,263 @@ func TestGraphOperations(t *testing.T) {
 			"revert":       annC.post("/recipes/"+stew+"/refs/"+theirsID+"/revert", map[string]any{"version": theirsVersion, "toCommit": tagged}),
 		} {
 			refused(t, what+" of another root's commit", got, 404, "not_found", "commit not found")
+		}
+	})
+
+	// loaf is a recipe of its own, whose primary line the next two cases
+	// write: its first commit, and the keys of what that commit added.
+	var loaf struct {
+		recipe, main, seeded      string
+		dough, crust, knead, note string
+	}
+	// land lands edits on the primary line of a recipe through a change
+	// set of its own, which starts at base when base is a commit, and
+	// returns the merge's commit.
+	land := func(t *testing.T, of, name string, base any, edits map[string]any) (map[string]any, string) {
+		t.Helper()
+		body := map[string]any{"name": name}
+		if base != nil {
+			body["base"] = base
+		}
+		ref := annC.post("/recipes/"+of+"/refs", body).object(t)
+		saved := annC.put("/recipes/"+of+"/refs/"+id(t, ref["id"])+"/edits", map[string]any{"version": number(t, ref["version"]), "edits": edits}).object(t)
+		annC.post("/recipes/"+of+"/refs/"+id(t, ref["id"])+"/commit", map[string]any{"version": number(t, member(saved, "ref.version"))}).object(t)
+		merged := annC.post("/recipes/"+of+"/refs/"+id(t, ref["id"])+"/merge", map[string]any{"version": versionOf(id(t, ref["parent"]))}).object(t)
+		if len(merged["conflicts"].([]any)) != 0 || merged["commit"] == nil {
+			t.Fatalf("the merge of %s: %v", name, merged)
+		}
+		return saved["saved"].(map[string]any), id(t, member(merged, "commit.id"))
+	}
+
+	t.Run("a conflict names its unit as the row does, a resolution by that name settles it, and an entity's history holds its rows", func(t *testing.T) {
+		loaf.recipe = newRecipe("Loaf")
+		// tasting is a tasting's row of a score and a verdict, with every
+		// other member the same.
+		tasting := func(key any, score float64, verdict dbtypes.Verdict) map[string]any {
+			t.Helper()
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			taster, err := dbtypes.ParseIdentityUserID(ann)
+			must(err)
+			tastedOn, err := dbtypes.ParseTemporalDate("2026-09-01")
+			must(err)
+			tastedAt, err := dbtypes.ParseTemporalDateTime("2026-09-01T10:00:00Z")
+			must(err)
+			servedAt, err := dbtypes.ParseTemporalTime("18:30:00")
+			must(err)
+			rested, err := dbtypes.ParseTemporalDuration("1h30m")
+			must(err)
+			raw, err := json.Marshal(&dbtypes.Tasting{
+				Taster: taster, Salty: true, Score: score, Servings: 4, TastedOn: tastedOn, TastedAt: tastedAt, ServedAt: servedAt, Rested: rested,
+				Verdict: verdict, Remarks: dbtypes.GenericJSON("{}"), Tags: []string{}, Helpers: []dbtypes.IdentityUUID{}, Bites: [][]dbtypes.GenericInt64{},
+			})
+			must(err)
+			var row map[string]any
+			must(json.Unmarshal(raw, &row))
+			for _, name := range []string{"id", "recipe", "ref", "deletedOnRef", "_version"} {
+				delete(row, name)
+			}
+			if key != nil {
+				row["entityKey"] = key
+			}
+			return row
+		}
+		seeded, commit := land(t, loaf.recipe, "seed", nil, map[string]any{
+			"part": map[string]any{"upsert": []any{
+				map[string]any{"rank": "F", "heading": "Dough"},
+				map[string]any{"rank": "V", "heading": "Crust"},
+				map[string]any{"rank": "k", "heading": "Knead"},
+			}},
+			"note":    map[string]any{"upsert": []any{map[string]any{"body": "More salt"}}},
+			"tasting": map[string]any{"upsert": []any{tasting(nil, 4.5, dbtypes.Verdict_Again)}},
+		})
+		loaf.main, _ = primaryOf(loaf.recipe)
+		loaf.seeded = commit
+		key := func(kind string, i int) string { return id(t, member(seeded[kind].([]any)[i], "entityKey")) }
+		loaf.dough, loaf.crust, loaf.knead, loaf.note = key("part", 0), key("part", 1), key("part", 2), key("note", 0)
+		tastingKey := key("tasting", 0)
+
+		// Two change sets of one base, which change the same three units.
+		side := func(name, parent, body string, tasting map[string]any) string {
+			t.Helper()
+			ref := annC.post("/recipes/"+loaf.recipe+"/refs", map[string]any{"name": name}).object(t)
+			saved := annC.put("/recipes/"+loaf.recipe+"/refs/"+id(t, ref["id"])+"/edits", map[string]any{"version": number(t, ref["version"]), "edits": map[string]any{
+				"part":    map[string]any{"upsert": []any{map[string]any{"entityKey": loaf.knead, "parentKey": parent, "rank": "k", "heading": "Knead"}}},
+				"note":    map[string]any{"upsert": []any{map[string]any{"entityKey": loaf.note, "body": body}}},
+				"tasting": map[string]any{"upsert": []any{tasting}},
+			}}).object(t)
+			annC.post("/recipes/"+loaf.recipe+"/refs/"+id(t, ref["id"])+"/commit", map[string]any{"version": number(t, member(saved, "ref.version"))}).object(t)
+			return id(t, ref["id"])
+		}
+		ours := side("ours", loaf.dough, "Less salt", tasting(tastingKey, 5, dbtypes.Verdict_Again))
+		theirs := side("theirs", loaf.crust, "No salt", tasting(tastingKey, 4.5, dbtypes.Verdict_Tweak))
+		first := annC.post("/recipes/"+loaf.recipe+"/refs/"+ours+"/merge", map[string]any{"version": versionOf(loaf.main)}).object(t)
+		if len(first["conflicts"].([]any)) != 0 || first["commit"] == nil {
+			t.Fatalf("the merge of ours: %v", first)
+		}
+		version := versionOf(loaf.main)
+
+		conflicted := annC.post("/recipes/"+loaf.recipe+"/refs/"+theirs+"/merge", map[string]any{"version": version}).object(t)
+		conflicts, _ := conflicted["conflicts"].([]any)
+		if len(conflicts) != 3 || conflicted["commit"] != nil {
+			t.Fatalf("the merge of theirs: %v", conflicted)
+		}
+		note, part, rating := conflicts[0].(map[string]any), conflicts[1].(map[string]any), conflicts[2].(map[string]any)
+		fields := func(conflict map[string]any) []string {
+			var out []string
+			list, _ := conflict["fields"].([]any)
+			for _, field := range list {
+				out = append(out, fmt.Sprint(field))
+			}
+			return out
+		}
+
+		// A note is one unit: the whole entity, each side its row as a
+		// tree lists it, with the members the sides hold differently.
+		if note["kind"] != "note" || id(t, note["entityKey"]) != loaf.note || note["path"] != "" || !slices.Equal(fields(note), []string{"body"}) {
+			t.Errorf("the note's conflict: %v", note)
+		}
+		for side, body := range map[string]string{"base": "More salt", "ours": "Less salt", "theirs": "No salt"} {
+			row, _ := jsonText(t, note, side).(map[string]any)
+			if row == nil || row["body"] != body || id(t, row["entityKey"]) != loaf.note || row["replyTo"] != nil {
+				t.Errorf("the note's %s: %v", side, note[side])
+			}
+			for name := range row {
+				if !slices.Contains([]string{"entityKey", "replyTo", "body"}, name) {
+					t.Errorf("the note's %s holds the member %s: %v", side, name, note[side])
+				}
+			}
+		}
+		// A member whose column has another name is named as the row
+		// names it, and its value is the member's.
+		if part["kind"] != "part" || id(t, part["entityKey"]) != loaf.knead || part["path"] != "/parentKey" || part["fields"] != nil {
+			t.Errorf("the part's conflict: %v", part)
+		}
+		if jsonText(t, part, "base") != nil || id(t, jsonText(t, part, "ours")) != loaf.dough || id(t, jsonText(t, part, "theirs")) != loaf.crust {
+			t.Errorf("the part's conflict holds %v, %v and %v", part["base"], part["ours"], part["theirs"])
+		}
+		// A group of members is one unit, its value the object of them.
+		if rating["kind"] != "tasting" || id(t, rating["entityKey"]) != tastingKey || rating["path"] != "/rating" || !slices.Equal(fields(rating), []string{"score", "verdict"}) {
+			t.Errorf("the tasting's conflict: %v", rating)
+		}
+		for side, want := range map[string][2]any{"base": {4.5, "again"}, "ours": {5.0, "again"}, "theirs": {4.5, "tweak"}} {
+			if value, _ := jsonText(t, rating, side).(map[string]any); len(value) != 2 || value["score"] != want[0] || value["verdict"] != want[1] {
+				t.Errorf("the rating's %s: %v", side, rating[side])
+			}
+		}
+		if v := versionOf(loaf.main); v != version {
+			t.Errorf("the conflicted merge moved the primary line to %d", v)
+		}
+
+		// A resolution names a conflict's unit, not a member inside it.
+		refused(t, "a resolution of a member inside a group", annC.post("/recipes/"+loaf.recipe+"/refs/"+theirs+"/merge", map[string]any{
+			"version":     version,
+			"resolutions": []any{map[string]any{"kind": "tasting", "entityKey": tastingKey, "path": "/score", "take": "ours"}},
+		}), 422, "unmatched_resolution", "")
+		// Each resolution is keyed as its conflict was reported.
+		merged := annC.post("/recipes/"+loaf.recipe+"/refs/"+theirs+"/merge", map[string]any{
+			"version": version,
+			"resolutions": []any{
+				map[string]any{"kind": "note", "entityKey": loaf.note, "path": note["path"], "take": "theirs"},
+				map[string]any{"kind": "part", "entityKey": loaf.knead, "path": part["path"], "take": "theirs"},
+				map[string]any{"kind": "tasting", "entityKey": tastingKey, "path": rating["path"], "value": "{\"score\": 5, \"verdict\": \"tweak\"}"},
+			},
+		}).object(t)
+		if len(merged["conflicts"].([]any)) != 0 || merged["commit"] == nil {
+			t.Fatalf("the resolved merge: %v", merged)
+		}
+		settled := id(t, member(merged, "commit.id"))
+		tree := annC.get("/recipes/" + loaf.recipe + "/commits/" + settled).object(t)
+		if notes, _ := tree["note"].([]any); len(notes) != 1 || member(notes[0], "body") != "No salt" {
+			t.Errorf("the merged note: %v", tree["note"])
+		}
+		if tastings, _ := tree["tasting"].([]any); len(tastings) != 1 || member(tastings[0], "score") != 5.0 || member(tastings[0], "verdict") != "tweak" {
+			t.Errorf("the merged tasting: %v", tree["tasting"])
+		}
+		if parent := partOf(t, tree, loaf.knead)["parentKey"]; parent == nil || id(t, parent) != loaf.crust {
+			t.Errorf("the merged Knead's parent: %v", parent)
+		}
+
+		// An entity's history holds its row as of each commit, as the
+		// commit's tree lists it, and none for the commit that deleted it.
+		_, dropped := land(t, loaf.recipe, "drop", nil, map[string]any{"part": map[string]any{"delete": []string{loaf.knead}}})
+		history := annC.get("/recipes/" + loaf.recipe + "/entities/part/" + loaf.knead + "/history").list(t)
+		if len(history) != 4 {
+			t.Fatalf("the part's history: %v", history)
+		}
+		if deleted := history[0].(map[string]any); deleted["operation"] != "DELETE" || id(t, member(deleted, "commit.id")) != dropped || deleted["row"] != nil {
+			t.Errorf("the entry of the delete: %v", deleted)
+		}
+		wants := []struct{ commit, operation, parent string }{
+			{settled, "UPDATE", loaf.crust}, {id(t, member(first, "commit.id")), "UPDATE", loaf.dough}, {loaf.seeded, "ADD", ""},
+		}
+		for i, want := range wants {
+			entry := history[i+1].(map[string]any)
+			if entry["operation"] != want.operation || id(t, member(entry, "commit.id")) != want.commit {
+				t.Errorf("entry %d: %v, want the %s of %s", i+1, entry, want.operation, want.commit)
+				continue
+			}
+			row := partRow(t, entry["row"])
+			if wantRow := [5]string{loaf.knead, "Knead", "k", want.parent, "its members alone"}; row != wantRow {
+				t.Errorf("entry %d holds the row %v, want %v", i+1, row, wantRow)
+			}
+			if at := partRow(t, partOf(t, annC.get("/recipes/"+loaf.recipe+"/commits/"+want.commit).object(t), loaf.knead)); row != at {
+				t.Errorf("entry %d holds the row %v, and its commit's tree %v", i+1, row, at)
+			}
+		}
+	})
+
+	t.Run("a branch at a base commit starts the change set at that commit", func(t *testing.T) {
+		if loaf.seeded == "" {
+			t.Fatal("the case before this one made no recipe")
+		}
+		head := id(t, annC.get("/recipes/" + loaf.recipe + "/refs/" + loaf.main + "/history").list(t)[0].(map[string]any)["id"])
+		// Without a base, and with a null one, the change set starts at
+		// the head of the ref branched.
+		for name, body := range map[string]map[string]any{"at head": {"name": "at head"}, "a null base": {"name": "null base", "from": loaf.main, "base": nil}} {
+			if ref := annC.post("/recipes/"+loaf.recipe+"/refs", body).object(t); id(t, ref["base"]) != head {
+				t.Errorf("%s: the change set's base is %v, want the head %s", name, ref["base"], head)
+			}
+		}
+		old := annC.post("/recipes/"+loaf.recipe+"/refs", map[string]any{"name": "older copy", "base": loaf.seeded}).object(t)
+		oldID := id(t, old["id"])
+		if id(t, old["base"]) != loaf.seeded || id(t, old["parent"]) != loaf.main || old["head"] != nil {
+			t.Fatalf("the change set: %v, want one of the primary line that starts at %s", old, loaf.seeded)
+		}
+		// It composes to the tree of its base.
+		tree := annC.get("/recipes/" + loaf.recipe + "/refs/" + oldID + "/tree").object(t)
+		if tree["contentHash"] != annC.get("/recipes/"+loaf.recipe+"/commits/"+loaf.seeded).object(t)["contentHash"] || partOf(t, tree, loaf.knead)["parentKey"] != nil || member(tree["note"].([]any)[0], "body") != "More salt" {
+			t.Errorf("the change set's tree: %v", tree)
+		}
+		// Its merge is three-way against its base: a change the line made
+		// since stays beside the change set's.
+		saved := annC.put("/recipes/"+loaf.recipe+"/refs/"+oldID+"/edits", map[string]any{"version": number(t, old["version"]), "edits": map[string]any{
+			"part": map[string]any{"upsert": []any{map[string]any{"entityKey": loaf.dough, "rank": "F", "heading": "Dough ball"}}},
+		}}).object(t)
+		committed := annC.post("/recipes/"+loaf.recipe+"/refs/"+oldID+"/commit", map[string]any{"version": number(t, member(saved, "ref.version"))}).object(t)
+		if id(t, member(committed, "commit.parent")) != loaf.seeded {
+			t.Errorf("the change set's commit: %v, want one after its base", committed["commit"])
+		}
+		merged := annC.post("/recipes/"+loaf.recipe+"/refs/"+oldID+"/merge", map[string]any{"version": versionOf(loaf.main)}).object(t)
+		if len(merged["conflicts"].([]any)) != 0 || merged["commit"] == nil {
+			t.Fatalf("the merge: %v", merged)
+		}
+		after := annC.get("/recipes/" + loaf.recipe + "/commits/" + id(t, member(merged, "commit.id"))).object(t)
+		if partOf(t, after, loaf.dough)["heading"] != "Dough ball" || member(after["note"].([]any)[0], "body") != "No salt" || len(after["part"].([]any)) != 2 {
+			t.Errorf("the merged tree: %v, want the change set's heading beside the line's changes", after)
+		}
+
+		// A commit that does not exist, and another root's, is not found,
+		// and no change set is made.
+		for what, base := range map[string]string{"a commit that does not exist": newID(), "another root's commit": tagged} {
+			refused(t, "a branch at "+what, annC.post("/recipes/"+loaf.recipe+"/refs", map[string]any{"name": "lost", "base": base}), 404, "not_found", "commit not found")
+		}
+		if again := annC.post("/recipes/"+loaf.recipe+"/refs", map[string]any{"name": "lost"}); again.status != http.StatusOK {
+			t.Errorf("a refused branch took its name: %d %s", again.status, again.raw)
 		}
 	})
 

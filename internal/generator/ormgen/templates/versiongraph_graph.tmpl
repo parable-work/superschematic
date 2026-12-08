@@ -38,6 +38,19 @@ var {{ lowerFirst .Name }}GraphRuntime = &graphRuntime{
 	snapshotEvery: {{ .Name }}GraphSnapshotEvery,
 }
 
+// {{ lowerFirst .Name }}GraphFields are each kind's columns with the field of the
+// typed value that holds each, which a conflict and a resolution name a
+// unit by.
+var {{ lowerFirst .Name }}GraphFields = map[string]graphFields{
+{{- range .Kinds }}
+	"{{ .Kind }}": {
+{{- range .Fields }}
+		{column: "{{ .Column }}", field: "{{ .Field }}"{{ if .RelationKey }}, relationKey: "{{ .RelationKey }}"{{ end }}},
+{{- end }}
+	},
+{{- end }}
+}
+
 // {{ .Name }}Graph reads and writes the {{ .Name }} version graph through the
 // version-graph engine: refs that hold sparse override rows of each member
 // kind, commits that pin the exact row versions a ref sealed, and merges
@@ -123,10 +136,18 @@ type {{ .Name }}MergeResult struct {
 	Conflicts []{{ .Name }}Conflict
 }
 
-// {{ .Name }}Conflict is one unit both sides of a merge changed differently, or
-// an edit against a delete (Path ""). Base, Ours and Theirs are the unit's
-// canonical values as JSON, nil where the unit is absent; the authors are
-// each side's author column.
+// {{ .Name }}Conflict is one unit both sides of a merge changed differently.
+// Path names the unit by the typed value's field, by its JSON name, as a
+// tree's row over JSON names it: a field (/contentHash), an entry of a
+// keyed or JSON Schema field (/timings/bake), a group of fields the graph
+// declares (/rating), or the whole entity (""), for an edit against a
+// delete and for two edits of a kind that is one unit. Base, Ours and
+// Theirs are the unit's canonical values as JSON, nil where the unit is
+// absent: a group's is the object of its fields, and the whole entity's its
+// row, each keyed by field as the typed value's JSON is, a to-one relation
+// as the object that holds its key. Fields lists the fields of a group, or
+// of an entity that is one unit, that ours and theirs hold differently.
+// The authors are each side's author column.
 type {{ .Name }}Conflict struct {
 	Kind         types.{{ .Name }}EntityKind
 	EntityKey    {{ .UUIDGoType }}
@@ -134,13 +155,16 @@ type {{ .Name }}Conflict struct {
 	Base         json.RawMessage
 	Ours         json.RawMessage
 	Theirs       json.RawMessage
+	Fields       []string
 	OursAuthor   json.RawMessage
 	TheirsAuthor json.RawMessage
 }
 
 // {{ .Name }}Resolution settles the conflict at Path of one entity: it takes
 // the unit from one side (Take), or gives its value (Value, where JSON null
-// is a value).
+// is a value). Path is a conflict's: it names the unit by field, and the
+// column's name is read too. A group's Value is an object of each of the
+// group's fields; the whole entity takes a side.
 type {{ .Name }}Resolution struct {
 	Kind      types.{{ .Name }}EntityKind
 	EntityKey {{ .UUIDGoType }}
@@ -165,11 +189,22 @@ type {{ .Name }}Change struct {
 	Row       json.RawMessage
 }
 
-// {{ .Name }}EntityChange is one commit that changed an entity, and what it
-// did to it.
+// {{ .Name }}Row is one row of the {{ .Name }} graph, typed as a tree's row of
+// its kind is: the member of its kind holds it, and every other is nil.
+type {{ .Name }}Row struct {
+{{- range .Kinds }}
+	{{ .TypeName }} *types.{{ .TypeName }}
+{{- end }}
+}
+
+// {{ .Name }}EntityChange is one commit that changed an entity, what it did
+// to it, and the entity's row as of the commit, as the commit's tree holds
+// it: Row is nil for a DELETE, and for a row version history no longer
+// holds.
 type {{ .Name }}EntityChange struct {
 	Commit    *types.{{ .CommitType }}
 	Operation types.{{ .Name }}PatchOperation
+	Row       *{{ .Name }}Row
 }
 
 // CreatePrimary creates a primary line of root: a ref with no parent.
@@ -188,9 +223,22 @@ func (g *{{ .Name }}Graph) CreatePrimary(ctx context.Context, root {{ .UUIDGoTyp
 
 // Branch creates a change set of fromRef whose base is fromRef's head.
 func (g *{{ .Name }}Graph) Branch(ctx context.Context, fromRef {{ .UUIDGoType }}, name string) (*types.{{ .RefType }}, error) {
+	return g.BranchAt(ctx, fromRef, name, nil)
+}
+
+// BranchAt creates a change set of fromRef whose base is the commit base
+// names: a commit of fromRef's root, so a change set can start at an older
+// commit, and its merge is three-way against that commit. A nil base is
+// fromRef's head. A base that does not exist is ErrNotFound, and another
+// root's ErrRootMismatch.
+func (g *{{ .Name }}Graph) BranchAt(ctx context.Context, fromRef {{ .UUIDGoType }}, name string, base *{{ .UUIDGoType }}) (*types.{{ .RefType }}, error) {
 	var result *types.{{ .RefType }}
 	err := g.run(ctx, func(tx pgx.Tx, e *engine.Engine, actor string) error {
-		ref, err := e.Branch(ctx, actor, uuidText(fromRef), name)
+		at := ""
+		if base != nil {
+			at = uuidText(*base)
+		}
+		ref, err := e.BranchAt(ctx, actor, uuidText(fromRef), name, at)
 		if err != nil {
 			return err
 		}
@@ -488,11 +536,12 @@ func (g *{{ .Name }}Graph) History(ctx context.Context, ref {{ .UUIDGoType }}) (
 }
 
 // EntityHistory lists the commits of root's primary line that changed the
-// entity key of kind, newest first, each with what it did to the entity:
-// the commit that added it, each that updated it, one that deleted it. It
-// reads the line's commits and the entity's patches among them, and no
-// tree. An entity no commit changed, and a root with no primary line, list
-// nothing.
+// entity key of kind, newest first, each with what it did to the entity
+// (the commit that added it, each that updated it, one that deleted it)
+// and the entity's row as of the commit, typed as the commit's tree holds
+// it; a DELETE has none. It reads the line's commits, the entity's patches
+// among them and the row versions they pin, and no tree. An entity no
+// commit changed, and a root with no primary line, list nothing.
 func (g *{{ .Name }}Graph) EntityHistory(ctx context.Context, root {{ .UUIDGoType }}, kind types.{{ .Name }}EntityKind, key {{ .UUIDGoType }}) ([]{{ .Name }}EntityChange, error) {
 	var result []{{ .Name }}EntityChange
 	err := g.run(ctx, func(tx pgx.Tx, e *engine.Engine, _ string) error {
@@ -509,7 +558,13 @@ func (g *{{ .Name }}Graph) EntityHistory(ctx context.Context, root {{ .UUIDGoTyp
 			return err
 		}
 		for i, change := range changes {
-			result = append(result, {{ .Name }}EntityChange{Commit: commits[i], Operation: types.{{ .Name }}PatchOperation(change.Operation)})
+			typed := {{ .Name }}EntityChange{Commit: commits[i], Operation: types.{{ .Name }}PatchOperation(change.Operation)}
+			if change.Row != nil {
+				if typed.Row, err = g.row(string(kind), change.Row); err != nil {
+					return err
+				}
+			}
+			result = append(result, typed)
 		}
 		return nil
 	})
@@ -622,38 +677,41 @@ func (g *{{ .Name }}Graph) commitResult(ctx context.Context, tx pgx.Tx, result *
 	return err
 }
 
-// resolutions are typed resolutions as the engine takes them.
+// resolutions are typed resolutions as the engine takes them: each path's
+// field as the column that holds it, and a group's value keyed by column.
 func (g *{{ .Name }}Graph) resolutions(resolutions []{{ .Name }}Resolution) []versiongraph.Resolution {
 	out := make([]versiongraph.Resolution, 0, len(resolutions))
 	for _, resolution := range resolutions {
-		out = append(out, versiongraph.Resolution{
+		out = append(out, {{ lowerFirst .Name }}GraphFields[string(resolution.Kind)].resolution(versiongraph.Resolution{
 			Kind:      string(resolution.Kind),
 			EntityKey: uuidText(resolution.EntityKey),
 			Path:      resolution.Path,
 			Take:      resolution.Take,
 			Value:     resolution.Value,
-		})
+		}))
 	}
 	return out
 }
 
-// mergeResult types a merge's or a rebase's result: its conflicts, its ref
-// and, unless none was written, its commit.
+// mergeResult types a merge's or a rebase's result: its conflicts, each
+// named by field, its ref and, unless none was written, its commit.
 func (g *{{ .Name }}Graph) mergeResult(ctx context.Context, tx pgx.Tx, merged *engine.MergeResult, out *{{ .Name }}MergeResult) error {
 	for _, conflict := range merged.Conflicts {
 		key, err := parseGraphID(conflict.EntityKey)
 		if err != nil {
 			return err
 		}
+		named, fields := {{ lowerFirst .Name }}GraphFields[conflict.Kind].conflict(conflict)
 		out.Conflicts = append(out.Conflicts, {{ .Name }}Conflict{
-			Kind:         types.{{ .Name }}EntityKind(conflict.Kind),
+			Kind:         types.{{ .Name }}EntityKind(named.Kind),
 			EntityKey:    key,
-			Path:         conflict.Path,
-			Base:         conflict.Base,
-			Ours:         conflict.Ours,
-			Theirs:       conflict.Theirs,
-			OursAuthor:   conflict.OursAuthor,
-			TheirsAuthor: conflict.TheirsAuthor,
+			Path:         named.Path,
+			Base:         named.Base,
+			Ours:         named.Ours,
+			Theirs:       named.Theirs,
+			Fields:       fields,
+			OursAuthor:   named.OursAuthor,
+			TheirsAuthor: named.TheirsAuthor,
 		})
 	}
 	return g.commitResult(ctx, tx, &engine.CommitResult{Ref: merged.Ref, Commit: merged.Commit}, &out.Ref, &out.Commit)
@@ -672,6 +730,24 @@ func (g *{{ .Name }}Graph) tree(tree *engine.TreeResult) (*{{ .Name }}Tree, erro
 	}
 {{- end }}
 	return result, nil
+}
+
+// row types one canonical row of kind the engine returned.
+func (g *{{ .Name }}Graph) row(kind string, raw json.RawMessage) (*{{ .Name }}Row, error) {
+	row := &{{ .Name }}Row{}
+	var err error
+	switch kind {
+{{- range .Kinds }}
+	case "{{ .Kind }}":
+		row.{{ .TypeName }}, err = decode{{ .TypeName }}HistoryData(raw)
+{{- end }}
+	default:
+		err = fmt.Errorf("version graph: the {{ .Name }} graph has no kind %s", kind)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return row, nil
 }
 {{- range .Kinds }}
 

@@ -174,7 +174,7 @@ func RequireServiceToolReason(set string) string {
 // descriptions say what each operation does, as its comment, its @docs
 // description and its tool's.
 var descriptions = map[string]string{
-	ir.GraphOpBranch:        "Creates a change set of the ref from names, or of the root's primary line without one, which it creates, named main, for a root that has none.",
+	ir.GraphOpBranch:        "Creates a change set of the ref from names, or of the root's primary line without one, which it creates, named main, for a root that has none. The change set starts at the commit base names, or at the branched ref's head without one.",
 	ir.GraphOpSave:          "Applies edits to a change set at version: each kind's upserts, then its deletes, then its unsets.",
 	ir.GraphOpArrange:       "Puts one parent's children of a kind in the order keys gives, on a change set at version.",
 	ir.GraphOpCommit:        "Commits a change set at version: a commit with a patch for each entity it changed.",
@@ -189,7 +189,7 @@ var descriptions = map[string]string{
 	ir.GraphOpReleased:      "Reads the root's release pointer and the tree of the commit it names.",
 	ir.GraphOpMaterialize:   "Reads a commit's tree.",
 	ir.GraphOpDiff:          "Lists the entities the trees of two commits differ on.",
-	ir.GraphOpEntityHistory: "Lists the commits of the root's primary line that changed one entity, newest first, each with what it did to it.",
+	ir.GraphOpEntityHistory: "Lists the commits of the root's primary line that changed one entity, newest first, each with what it did to it and the entity's row as of it.",
 }
 
 // Reads reports whether the graph operation op writes nothing: its route
@@ -374,6 +374,7 @@ func (b *builder) operationOf(set *ir.OperationSet, key *ir.FieldDef, op string,
 		input(
 			b.field("from", b.id, false, "The ref to branch: a ref of this root. Absent, the root's primary line."),
 			b.field("name", "string", true, "The change set's name, which no live ref of the root holds."),
+			b.field("base", b.id, false, "The commit the change set starts at: a commit of this root, so a merge of the change set is three-way against it. Absent, the head of the ref branched."),
 		)
 		out.TypeRef = b.ref()
 	case ir.GraphOpSave:
@@ -802,13 +803,16 @@ func (b *builder) commitResult() ir.TypeRef {
 // conflict is one unit both sides of a merge changed differently.
 func (b *builder) conflict() ir.TypeRef {
 	g := b.plan.Graph
+	fields := b.field("fields", "string", false, "The members of a group, or of a whole entity of a kind that is one unit, that the two sides hold differently.")
+	fields.TypeRef.IsArray = true
 	return b.addType(b.name("Conflict"), fmt.Sprintf("One unit both sides of a merge of the %s graph changed differently, or an edit against a delete (path \"\").", g), ir.RoleEmbeddedStruct,
 		b.fieldOf("kind", b.kindEnum(), true, "The entity's kind."),
 		b.field("entityKey", b.id, true, "The entity's key."),
-		b.field("path", "string", true, "The unit: a column, or an entry of a keyed column; empty for the whole entity."),
-		b.field("base", "string", false, "The unit's value in the merge base, as JSON text; absent where it is absent."),
+		b.field("path", "string", true, "The unit, named as the row names it: a member of the row (/title), an entry of a keyed member (/timings/bake), or a group of members the graph declares (/rating); empty for the whole entity."),
+		b.field("base", "string", false, "The unit's value in the merge base, as JSON text; absent where it is absent. A group's is the object of its members, and the whole entity's its row."),
 		b.field("ours", "string", false, "The unit's value on the side merged into, as JSON text; absent where it is absent."),
 		b.field("theirs", "string", false, "The unit's value on the side merged, as JSON text; absent where it is absent."),
+		fields,
 		b.field("oursAuthor", b.actor, false, "Who wrote our side's row, when the kind names its author."),
 		b.field("theirsAuthor", b.actor, false, "Who wrote their side's row, when the kind names its author."),
 	)
@@ -821,9 +825,9 @@ func (b *builder) resolution() ir.TypeRef {
 	return b.addType(b.name("Resolution"), fmt.Sprintf("Settles the conflict at path of one entity of the %s graph: take the unit from one side, or give its value.", g), ir.RoleAPIInput,
 		b.fieldOf("kind", b.kindEnum(), true, "The entity's kind."),
 		b.field("entityKey", b.id, true, "The entity's key."),
-		b.field("path", "string", true, "The conflict's path."),
-		b.fieldOf("take", take, false, "The side to take the unit from; one of take and value."),
-		b.field("value", "string", false, "The unit's value, as JSON text (\"null\" is a value); one of take and value."),
+		b.field("path", "string", true, "The conflict's path, as the conflict gave it."),
+		b.fieldOf("take", take, false, "The side to take the unit from; one of take and value. The whole entity takes a side."),
+		b.field("value", "string", false, "The unit's value, as JSON text (\"null\" is a value); one of take and value. A group's is an object of each of its members."),
 	)
 }
 
@@ -858,9 +862,11 @@ func (b *builder) change() ir.TypeRef {
 // entityChange is one commit that changed an entity.
 func (b *builder) entityChange() ir.TypeRef {
 	g := b.plan.Graph
-	return b.addType(b.name("EntityChange"), fmt.Sprintf("One commit of the %s graph's primary line that changed an entity, and what it did to it.", g), ir.RoleEmbeddedStruct,
+	b.useScalar(jsonScalar)
+	return b.addType(b.name("EntityChange"), fmt.Sprintf("One commit of the %s graph's primary line that changed an entity, what it did to it, and the entity's row as of it.", g), ir.RoleEmbeddedStruct,
 		b.fieldOf("commit", b.commit(), true, "The commit."),
 		b.fieldOf("operation", b.operationEnum(), true, "What the commit did to the entity."),
+		b.field("row", jsonScalar, false, "The entity's row as of the commit, as a tree of the commit holds it: the row type of the entity's kind, with its entity key and its content members. Absent for a DELETE."),
 	)
 }
 

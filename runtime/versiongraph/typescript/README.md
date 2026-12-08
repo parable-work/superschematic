@@ -90,14 +90,40 @@ graph's tree does and returns typed rows, and as
 `orderKeys(before, after, count)`, a method and a function of the entry,
 on the core every facade shares.
 
+`branch(actor, fromRef, name, base?)` makes a change set of `fromRef`
+whose base is `fromRef`'s head, or the commit `base` names (#1040): a
+commit of the ref's root, so a change set can start at an older commit and
+merge three ways against it. A base that does not exist is `not_found`,
+and another root's `root_mismatch`. The facade's is
+`branch(fromRef, name, base?)`.
+
 `entityHistory(root, kind, key)` lists the commits of the root's primary
-line that changed one entity, newest first, each as `{ commit, operation }`
-with the operation `ADD`, `UPDATE` or `DELETE` (D138). It reads the line's
-commits (`refCommits`, up to the walk ceiling) and the entity's patches
-among them (the storage's `primaryRefs` and `entityPatches`), and no tree.
-A root with several primary lines lists each line's in the order the lines
-were created. The facade has it too, naming the kind as the descriptor
-does.
+line that changed one entity, newest first, each as
+`{ commit, operation, row? }` with the operation `ADD`, `UPDATE` or
+`DELETE` (D138). `row` is the entity's canonical row as of the commit, the
+row the commit's tree holds (#1038): the row version the commit's patch
+pins, read from history; a `DELETE` has none, and neither has an entry
+whose row version history no longer holds. It reads the line's commits
+(`refCommits`, up to the walk ceiling), the entity's patches among them
+(the storage's `primaryRefs` and `entityPatches`) and those row versions
+(`images`), and no tree. A root with several primary lines lists each
+line's in the order the lines were created. The facade has it too, naming
+the kind as the descriptor does, with each row typed as a tree's row of
+the kind is.
+
+A merge's and a rebase's conflicts are the core's
+(`runtime/versiongraph/README.md`, "merge"): one a unit, where a unit is a
+column, an entry of a keyed or JSON Schema column, a group of columns the
+descriptor declares (`/<group>`, its values objects of the group's
+columns), or the whole entity (`""`) for a kind that is one unit; a group's
+and a whole entity's list the `columns` that differ (#1041). The engine
+names each by column. The facade names each by the typed value's field, as
+its edits and its trees do (#1057): `path` is `/contentHash` for the column
+`content_hash`, the engine's `columns` are `fields`, and a group's value
+and a whole entity's row are keyed by field, a to-one relation as the
+object that holds its key. A resolution is keyed as its conflict was
+reported: the facade reads its path, and a group's value, by field, and by
+column too.
 
 `release` also keeps the released rows of each kind whose descriptor names
 a `releasedTable` (D139; `runtime/versiongraph/README.md`, "Released

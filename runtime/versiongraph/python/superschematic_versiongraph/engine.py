@@ -19,15 +19,17 @@ VersionConflictError when the ref has moved on.
 
 A primary line (a ref with no parent) takes writes only from merge: work
 happens on a change set, which rebase catches up with its parent's head and
-merge brings back. A root's release pointer names one tagged commit, which
+merge brings back. branch starts one at its parent's head, or at an older
+commit of the root. A root's release pointer names one tagged commit, which
 release moves and released reads. For a kind whose descriptor names a
 releasedTable (D139), release also rewrites the root's rows in that table,
 in its transaction, from the diff between the tree released before and the
 new one. A commit is snapshotted, its full pin set stored, when it is tagged,
 released, or snapshot_every commits past the nearest snapshot on its chain,
 and materialize stops at the nearest snapshot. entity_history lists the
-commits of a root's primary line that changed one entity (D138). sweep and
-run_sweeper are the graph's maintenance.
+commits of a root's primary line that changed one entity, each with the
+entity's row as of it (D138). sweep and run_sweeper are the graph's
+maintenance.
 
 A kind whose order is a string key (D137) is put in order by arrange, which
 keeps the longest run of a parent's children already in order and writes new
@@ -168,10 +170,16 @@ class CommitResult:
 
 @dataclass(frozen=True)
 class Conflict:
-    """One unit both sides of a merge changed differently, or an edit against
-    a delete (path ""). base, ours and theirs are the unit's canonical values
-    as JSON text, None where the unit is absent; the authors are each side's
-    author column, as JSON text."""
+    """One unit both sides of a merge changed differently: a column
+    (/<column>), an entry of a keyed or JSON Schema column, a group of
+    columns (/<group>), or the whole entity (path ""), for an edit against a
+    delete and for two edits of an entity whose kind is one unit. base, ours
+    and theirs are the unit's canonical values as JSON text, None where the
+    unit is absent: a group's is the object of its columns, the whole
+    entity's its row. columns lists the columns of a group, or of an entity
+    that is one unit, that ours and theirs hold differently, and is None for
+    any other conflict. The authors are each side's author column, as JSON
+    text."""
 
     kind: str
     entity_key: str
@@ -181,6 +189,7 @@ class Conflict:
     theirs: Optional[str] = None
     ours_author: Optional[str] = None
     theirs_author: Optional[str] = None
+    columns: Optional[List[str]] = None
 
 
 @dataclass(frozen=True)
@@ -239,11 +248,14 @@ class Change:
 
 @dataclass(frozen=True)
 class EntityChange:
-    """One commit that changed an entity, and what it did to it: operation
-    is ADD, UPDATE or DELETE."""
+    """One commit that changed an entity, what it did to it (operation is
+    ADD, UPDATE or DELETE), and the entity's row as of the commit (JSON
+    text), as the commit's tree holds it; None for a DELETE, and for a row
+    version history no longer holds."""
 
     commit: Commit
     operation: str
+    row: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -447,14 +459,24 @@ class Engine:
         root = _id("id", root)
         return self._storage.transact(lambda tx: tx.create_ref(NewRef(root, None, None, name, actor)))
 
-    def branch(self, actor: str, from_ref: str, name: str) -> Ref:
-        """Creates a change set of from_ref whose base is from_ref's head."""
+    def branch(self, actor: str, from_ref: str, name: str, base: Optional[str] = None) -> Ref:
+        """Creates a change set of from_ref whose base is from_ref's head, or
+        the commit base names: a commit of from_ref's root, so a change set
+        can start at an older commit and merge three ways against it. A base
+        of None, or an empty one, is none. A base that does not exist is
+        NotFoundError; another root's is RootMismatchError."""
         actor = _actor_id(actor)
         from_ref = _id("id", from_ref)
+        at = _id("id", base) if base else None
 
         def run(tx: Tx) -> Ref:
             source = self._read_ref(tx, from_ref, None, False)
-            return tx.create_ref(NewRef(source.root, source.id, source.head, name, actor))
+            if at is None:
+                return tx.create_ref(NewRef(source.root, source.id, source.head, name, actor))
+            commit = tx.read_commit(at)
+            if commit.root != source.root:
+                raise RootMismatchError()
+            return tx.create_ref(NewRef(source.root, source.id, commit.id, name, actor))
 
         return self._storage.transact(run)
 
@@ -789,13 +811,17 @@ class Engine:
     def entity_history(self, root: str, kind: str, key: str) -> List[EntityChange]:
         """Lists the commits of root's primary line that changed the entity
         key of kind, newest first, each with what it did to the entity
-        (D138). It reads the line's commits and the entity's patches among
-        them, and no tree. A root with several primary lines lists each
+        (D138) and, but for a DELETE, the entity's row as of the commit: the
+        row version the commit's patch pins, read from history as the
+        engine's epoch reads it, which is the row the commit's tree holds; an
+        entry whose row version history no longer holds has none. It reads
+        the line's commits, the entity's patches among them and those row
+        versions, and no tree. A root with several primary lines lists each
         line's in the order the lines were created; one with none, or an
         entity no commit changed, lists nothing. It walks at most the
         engine's ceiling of commits a line."""
         root = _id("id", root)
-        self._kind(kind)
+        roles = self._kind(kind)
         key = _id("entity key", key)
 
         def run(tx: Tx) -> List[EntityChange]:
@@ -804,8 +830,35 @@ class Engine:
                 if line.head is None:
                     continue
                 commits = tx.ref_commits(line.id, line.head, self._walk_ceiling)
-                operations = {p.commit: p.operation for p in tx.entity_patches([c.id for c in commits], kind, key)}
-                changes.extend(EntityChange(c, operations[c.id]) for c in commits if c.id in operations)
+                patches = tx.entity_patches([c.id for c in commits], kind, key)
+                # The row versions the patches pin, read from history: each
+                # is the entity's row in its commit's tree.
+                pins = [Pin(p.entity_id, p.entity_version) for p in patches if p.operation != "DELETE"]
+                images: Dict[Tuple[str, int], str] = {}
+                if pins:
+                    for image in tx.images(kind, pins):
+                        r = self._read_row(roles, image)
+                        images[(r.id, r.version)] = image
+                by_commit = {p.commit: p for p in patches}
+                for commit in commits:
+                    patch = by_commit.get(commit.id)
+                    if patch is None:
+                        continue
+                    # A DELETE has no row, and neither has a row version
+                    # history no longer holds.
+                    held = None
+                    if patch.operation != "DELETE":
+                        held = images.get((patch.entity_id, patch.entity_version))
+                    if held is None:
+                        changes.append(EntityChange(commit, patch.operation))
+                        continue
+                    if commit.schema_epoch > self._schema_epoch:
+                        raise SchemaEpochError(
+                            f"the commit is from a newer schema epoch: commit {commit.id} has epoch "
+                            f"{commit.schema_epoch}, this graph {self._schema_epoch}"
+                        )
+                    rows = self._upgrade({kind: [held]}, commit.schema_epoch).get(kind)
+                    changes.append(EntityChange(commit, patch.operation, rows[0] if rows else held))
             return changes
 
         return self._storage.transact(run)
@@ -1550,7 +1603,7 @@ def _decode_findings(value: Any) -> List[Finding]:
 def _decode_conflicts(value: Any) -> List[Conflict]:
     conflicts: List[Conflict] = []
     for item in value:
-        units = {
+        units: Dict[str, Any] = {
             member: dumps(item[source])
             for member, source in (
                 ("base", "base"),
@@ -1561,6 +1614,9 @@ def _decode_conflicts(value: Any) -> List[Conflict]:
             )
             if source in item
         }
+        columns = item.get("columns")
+        if isinstance(columns, list):
+            units["columns"] = [str(column) for column in columns]
         conflicts.append(Conflict(item["kind"], item["entityKey"], item["path"], **units))
     return conflicts
 

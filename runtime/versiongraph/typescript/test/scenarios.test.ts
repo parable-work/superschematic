@@ -90,6 +90,7 @@ const members = {
     "name",
     "ref",
     "from",
+    "base",
     "to",
     "source",
     "target",
@@ -136,7 +137,7 @@ const members = {
     "release",
     "report",
   ],
-  entityChangeExpect: ["commit", "operation"],
+  entityChangeExpect: ["commit", "operation", "row"],
   refExpect: ["version", "sealed", "name", "parent", "base", "head"],
   commitExpect: ["ref", "parent", "message", "sequence", "schemaEpoch", "contentHash", "contentHashOf"],
   releaseExpect: ["commit", "version"],
@@ -858,7 +859,12 @@ class Runner {
           const created =
             op === "createPrimary"
               ? await engine.createPrimary(actor, str(step.get("root")), str(step.get("name")))
-              : await engine.branch(actor, this.refID(str(step.get("from"))), str(step.get("name")));
+              : await engine.branch(
+                  actor,
+                  this.refID(str(step.get("from"))),
+                  str(step.get("name")),
+                  step.has("base") ? this.commitID(str(step.get("base"))) : undefined,
+                );
           ref = created;
           if (as !== "") {
             this.refs.set(as, created);
@@ -1082,6 +1088,8 @@ class Runner {
     }
     // An entity's history is compared exactly, in order: each entry's
     // commit by name and its operation, and an empty list matches no entry.
+    // An entry that lists a row is compared with the entry's by its listed
+    // columns, and one whose row is null has none.
     const wantEntityHistory = x.get("entityHistory");
     if (wantEntityHistory !== undefined && wantEntityHistory !== null) {
       if (!Array.isArray(wantEntityHistory)) {
@@ -1095,6 +1103,24 @@ class Runner {
       if (JSON.stringify(got) !== JSON.stringify(want)) {
         this.fail(`entity history ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
       }
+      wantEntityHistory.forEach((value, i) => {
+        const entry = value as JsonObject;
+        if (!entry.has("row")) {
+          return;
+        }
+        const row = entityHistory[i]!.row;
+        const wantRow = entry.get("row")!;
+        if (wantRow === null) {
+          if (row !== undefined) {
+            this.fail(`entity history[${i}] has the row ${row}, and the step expects none`);
+          }
+          return;
+        }
+        if (row === undefined) {
+          this.fail(`entity history[${i}] has no row, want ${stringifyJson(wantRow)}`);
+        }
+        this.checkList(`entity history[${i}] row`, [parseJson(row)], [wantRow]);
+      });
     }
     const wantRows = x.get("rows");
     if (wantRows !== undefined && wantRows !== null) {

@@ -866,19 +866,31 @@ fn {{ .Fn }}_saved(set: &GraphSet, saved: &database_types::{{ .Graph }}SaveResul
     json!({ "ref": ref_view(&saved.ref_), "saved": graph_routes::rows(set, &{{ .Fn }}_kinds(&saved.saved)) })
 }
 
-/// A merge's or a rebase's result as the API's type holds it.
-fn {{ .Fn }}_merged(merged: &database_types::{{ .Graph }}MergeResult) -> Value {
+/// A merge's or a rebase's result as the API's type holds it, each
+/// conflict's unit named as the row's member that holds it.
+fn {{ .Fn }}_merged(set: &GraphSet, merged: &database_types::{{ .Graph }}MergeResult) -> Value {
     let conflicts: Vec<Value> = merged
         .conflicts
         .iter()
         .map(|conflict| {
+            let kind = value_of(&conflict.kind);
+            let unit = graph_routes::unit(
+                set,
+                kind.as_str().unwrap_or_default(),
+                &conflict.path,
+                conflict.base.as_ref(),
+                conflict.ours.as_ref(),
+                conflict.theirs.as_ref(),
+                conflict.fields.as_deref(),
+            );
             json!({
-                "kind": value_of(&conflict.kind),
+                "kind": kind,
                 "entityKey": value_of(&conflict.entity_key),
-                "path": conflict.path,
-                "base": graph_routes::json_text(conflict.base.as_ref()),
-                "ours": graph_routes::json_text(conflict.ours.as_ref()),
-                "theirs": graph_routes::json_text(conflict.theirs.as_ref()),
+                "path": unit.path,
+                "base": unit.base,
+                "ours": unit.ours,
+                "theirs": unit.theirs,
+                "fields": unit.fields,
                 "oursAuthor": conflict.ours_author.clone().filter(|author| !author.is_null()),
                 "theirsAuthor": conflict.theirs_author.clone().filter(|author| !author.is_null()),
             })
@@ -891,17 +903,19 @@ fn {{ .Fn }}_merged(merged: &database_types::{{ .Graph }}MergeResult) -> Value {
     })
 }
 
-/// The body's resolutions as the facade takes them.
-fn {{ .Fn }}_resolutions(resolutions: &[graph_routes::Resolution]) -> Result<Vec<database_types::{{ .Graph }}Resolution>, ApiError> {
+/// The body's resolutions as the facade takes them, each unit named as
+/// the facade names the row's member a conflict named.
+fn {{ .Fn }}_resolutions(set: &GraphSet, resolutions: &[graph_routes::Resolution]) -> Result<Vec<database_types::{{ .Graph }}Resolution>, ApiError> {
     resolutions
         .iter()
         .map(|resolution| {
+            let (path, value) = resolution.facade(set)?;
             Ok(database_types::{{ .Graph }}Resolution {
                 kind: parse("a kind", &resolution.kind)?,
                 entity_key: parse("an entity key", &resolution.entity_key)?,
-                path: resolution.path.clone(),
+                path,
                 take: resolution.take.as_deref().map(|take| parse("a side", take)).transpose()?,
-                value: resolution.value_json()?,
+                value,
             })
         })
         .collect()
@@ -956,7 +970,17 @@ pub(crate) async fn {{ .SnakeName }}(
             primary.id
         }
     };
-    let made = graphs.{{ $set.Field }}.branch(&actor, &from, &body.name).await.map_err(refused)?;
+    // The change set starts at the commit the body's base names, a commit
+    // of the root, or at the branched ref's head without one.
+    let base: Option<types::IdentityUUID> = match &body.base {
+        Some(base) => {
+            let base: types::IdentityUUID = parse("a commit", base)?;
+            {{ $set.Fn }}_commit(graphs, {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &base).await?;
+            Some(base)
+        }
+        None => None,
+    };
+    let made = graphs.{{ $set.Field }}.branch_at(&actor, &from, &body.name, base.as_ref()).await.map_err(refused)?;
     graph_routes::recode(ref_view(&made))
 {{- else if eq $op "save" }}
     let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
@@ -1019,15 +1043,15 @@ pub(crate) async fn {{ .SnakeName }}(
         message: body.message.unwrap_or_default(),
         tag: body.tag.unwrap_or(false),
     };
-    let resolutions = {{ $set.Fn }}_resolutions(&body.resolutions)?;
+    let resolutions = {{ $set.Fn }}_resolutions(set, &body.resolutions)?;
     let merged = graphs.{{ $set.Field }}.merge(&actor, &source.id, &into, body.version, &resolutions, &options).await.map_err(refused)?;
-    graph_routes::recode({{ $set.Fn }}_merged(&merged))
+    graph_routes::recode({{ $set.Fn }}_merged(set, &merged))
 {{- else if eq $op "rebase" }}
     let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
     let actor = actor(principal.as_ref())?;
-    let resolutions = {{ $set.Fn }}_resolutions(&body.resolutions)?;
+    let resolutions = {{ $set.Fn }}_resolutions(set, &body.resolutions)?;
     let rebased = graphs.{{ $set.Field }}.rebase(&actor, &row.id, body.version, &resolutions).await.map_err(refused)?;
-    graph_routes::recode({{ $set.Fn }}_merged(&rebased))
+    graph_routes::recode({{ $set.Fn }}_merged(set, &rebased))
 {{- else if eq $op "revert" }}
     let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
     let to_commit: types::IdentityUUID = parse("a commit", &body.to_commit)?;
@@ -1087,14 +1111,24 @@ pub(crate) async fn {{ .SnakeName }}(
     graph_routes::recode(Value::Array(changes))
 {{- else if eq $op "entityHistory" }}
     let _ = &principal;
-    if set.kind(&args.{{ $g.KindField }}).is_none() {
+    let Some(served) = set.kind(&args.{{ $g.KindField }}) else {
         return Err(graph_routes::not_found(format!("the {} graph has no kind {}", set.graph, args.{{ $g.KindField }})));
-    }
+    };
     let kind: database_types::{{ $g.Graph }}EntityKind = parse("a kind", &args.{{ $g.KindField }})?;
     let changes = graphs.{{ $set.Field }}.entity_history(root, &kind, &args.{{ $g.KeyField }}).await.map_err(refused)?;
+    // Each entry's row as the API's row type of its kind lists it; a
+    // DELETE has none.
     let changes: Vec<Value> = changes
         .iter()
-        .map(|change| json!({ "commit": commit_view(&change.commit), "operation": value_of(&change.operation) }))
+        .map(|change| {
+            let mut entry = Map::new();
+            entry.insert("commit".to_owned(), commit_view(&change.commit));
+            entry.insert("operation".to_owned(), value_of(&change.operation));
+            if let Some(row) = &change.row {
+                entry.insert("row".to_owned(), graph_routes::row(served, &value_of(row)));
+            }
+            Value::Object(entry)
+        })
         .collect();
     graph_routes::recode(Value::Array(changes))
 {{- end }}

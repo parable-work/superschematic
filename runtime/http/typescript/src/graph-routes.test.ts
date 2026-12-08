@@ -349,6 +349,25 @@ describe('branch', () => {
     expect(calls).toEqual([{ actor: BOB, method: 'branch', args: ['draft', 'feature'] }]);
   });
 
+  test('a branch at the commit the body names, a commit of the root', async () => {
+    const { orm } = database();
+    const { graph, calls } = facade();
+    await graphBranch(orm, graph, operation('branch'), context(BOB), request({}, { name: 'older', base: 'c1' }));
+    await graphBranch(orm, graph, operation('branch'), context(BOB), request({}, { from: 'draft', name: 'head', base: null }));
+    expect(calls).toEqual([
+      { actor: BOB, method: 'branch', args: ['main', 'older', 'c1'] },
+      { actor: BOB, method: 'branch', args: ['draft', 'head'] },
+    ]);
+    // A commit that does not exist, and another root's, is the 404 before the facade is called.
+    for (const base of ['c0', 'c9']) {
+      expect(await refused(graphBranch(orm, graph, operation('branch'), context(BOB), request({}, { name: 'lost', base })))).toMatchObject({
+        status: 404,
+        detail: 'commit not found',
+      });
+    }
+    expect(calls).toHaveLength(2);
+  });
+
   test('a root with no primary line gets one named main first, as the caller', async () => {
     const refs: Row[] = [];
     const { orm } = repositories({ recipe: [{ id: ROOT }], recipeRef: refs, recipeCommit: [] });
@@ -520,6 +539,60 @@ describe('the other operations', () => {
     ]);
     // A primary line has no parent to merge into.
     expect(await refused(graphMerge(orm, graph, operation('merge'), context(BOB), request({ ref: 'main' }, { version: 1 })))).toMatchObject({ status: 409, code: 'no_parent' });
+  });
+
+  test("a conflict names its unit as the row's member that holds it, and a resolution is read the same way", async () => {
+    const { orm } = database();
+    const text = (value: unknown) => JSON.stringify(value);
+    const row = (quantity: number, sku: string) => ({ id: 'r1', entityKey: 'l1', quantity, product: { sku }, ref: { id: 'main' }, _version: 3 });
+    const conflicts = [
+      // A member whose value is the unit's: a to-one relation is named as the member that holds its key.
+      { kind: 'line_item', entityKey: 'l1', path: '/product', base: '"p1"', ours: '"p2"', theirs: '"p3"' },
+      { kind: 'step', entityKey: 's1', path: '/instruction', base: '"a"', ours: '"b"', theirs: '"c"' },
+      // A group's value is the object of its members.
+      { kind: 'line_item', entityKey: 'l2', path: '/pricing', ours: text({ product: { sku: 'p2' }, quantity: 1 }), theirs: text({ product: null, quantity: 2 }), fields: ['product', 'quantity'] },
+      // The whole entity's is its row, as the API's row type lists it.
+      { kind: 'line_item', entityKey: 'l3', path: '', base: text(row(1, 'p1')), ours: text(row(2, 'p1')), fields: ['quantity'] },
+    ];
+    const { graph, calls } = facade({ merge: () => ({ ref: { id: 'main', version: 7 }, commit: null, conflicts }), rebase: () => ({ ref: { id: 'draft', version: 2 }, commit: null, conflicts: [conflicts[0]] }) });
+    const resolutions = [
+      { kind: 'line_item', entityKey: 'l1', path: '/productId', take: 'theirs' },
+      { kind: 'step', entityKey: 's1', path: '/instruction', value: '"x"' },
+      { kind: 'line_item', entityKey: 'l2', path: '/pricing', value: text({ productId: 'p4', quantity: 3 }) },
+      { kind: 'line_item', entityKey: 'l3', path: '', take: 'ours' },
+    ];
+    const merged = (await graphMerge(orm, graph, operation('merge'), context(BOB), request({ ref: 'draft' }, { version: 7, resolutions }))) as { conflicts: Row[] };
+    expect(merged.conflicts).toEqual([
+      { kind: 'line_item', entityKey: 'l1', path: '/productId', base: '"p1"', ours: '"p2"', theirs: '"p3"' },
+      conflicts[1]!,
+      { kind: 'line_item', entityKey: 'l2', path: '/pricing', ours: text({ productId: 'p2', quantity: 1 }), theirs: text({ productId: null, quantity: 2 }), fields: ['productId', 'quantity'] },
+      { kind: 'line_item', entityKey: 'l3', path: '', base: text({ entityKey: 'l1', quantity: 1, productId: 'p1' }), ours: text({ entityKey: 'l1', quantity: 2, productId: 'p1' }), fields: ['quantity'] },
+    ]);
+    const rebased = (await graphRebase(orm, graph, operation('rebase'), context(ANN), request({ ref: 'draft' }, { version: 2, resolutions: [resolutions[0]] }))) as { conflicts: Row[] };
+    expect(rebased.conflicts.map(conflict => conflict.path)).toEqual(['/productId']);
+    expect(calls.map(call => call.args[call.method === 'merge' ? 3 : 2])).toEqual([
+      [
+        { kind: 'line_item', entityKey: 'l1', path: '/product', take: 'theirs' },
+        { kind: 'step', entityKey: 's1', path: '/instruction', value: '"x"' },
+        { kind: 'line_item', entityKey: 'l2', path: '/pricing', value: text({ product: { sku: 'p4' }, quantity: 3 }) },
+        { kind: 'line_item', entityKey: 'l3', path: '', take: 'ours' },
+      ],
+      [{ kind: 'line_item', entityKey: 'l1', path: '/product', take: 'theirs' }],
+    ]);
+  });
+
+  test("an entity's history holds each commit's row as the API's row type lists it", async () => {
+    const { orm } = database();
+    const { graph } = facade({
+      entityHistory: () => [
+        { commit: { id: 'c2' }, operation: 'DELETE' },
+        { commit: { id: 'c1' }, operation: 'ADD', row: { id: 'r1', entityKey: 'l1', quantity: 2, product: { sku: 'p1' }, _version: 1 } },
+      ],
+    });
+    expect(await graphEntityHistory(orm, graph, operation('entityHistory'), context(ANN), request({ kind: 'line_item', key: 'l1' }))).toEqual([
+      { commit: { id: 'c2' }, operation: 'DELETE' },
+      { commit: { id: 'c1' }, operation: 'ADD', row: { entityKey: 'l1', quantity: 2, productId: 'p1' } },
+    ]);
   });
 
   test("a rebase's resolutions, a diff's commits and an entity's history", async () => {

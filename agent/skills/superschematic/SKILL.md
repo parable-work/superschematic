@@ -443,11 +443,15 @@ path for when the store is unavailable.
   which races.
 - **Drafts, branches and releases of a document are a version graph.**
   `@versionGraph` on the root, `@graphMember({ graph, parent?, order?,
-  released? })` on each member table, a string `order` field for order
-  keys (D137), `released: true` for a table of the released rows (D139),
-  and `@graphOperations(Root)` on an empty API class to serve the graph's
-  operations as routes, SDK methods and MCP tools (D138, TypeScript, Go
-  and Rust servers). Docs: `reference/version-graphs/`.
+  released?, conflictUnit?, conflictGroups? })` on each member table, a
+  string `order` field for order keys (D137), `released: true` for a table
+  of the released rows (D139), `conflictGroups` or `conflictUnit: "member"`
+  for fields that conflict as one unit, and `@graphOperations(Root)` on an
+  empty API class to serve the graph's operations as routes, SDK methods
+  and MCP tools (D138, TypeScript, Go and Rust servers). A conflict names
+  its unit by field, and its resolution carries that path; `branch` takes
+  a `base` commit for an edit of an older copy. Docs:
+  `reference/version-graphs/`.
 - **Reads that may lag go to a replica in Go.** `ConnectWithPools(primary,
   replica)`, then `ReadOnly()` or `ReadOnlyTransaction` (D150); a
   `@projection` whose rows a write withdraws takes `replica: false`. The

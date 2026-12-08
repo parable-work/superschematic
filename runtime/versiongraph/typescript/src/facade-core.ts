@@ -21,10 +21,14 @@ import {
   orderKeys as coreOrderKeys,
   type Change,
   type CommitOptions,
+  type Conflict,
+  type MergeResult,
+  type Resolution,
   type SweepOptions,
   type SweepReport,
   type TreeResult,
 } from "./engine-core.js";
+import { isJsonObject, parseJson, stringifyJson, type JsonObject, type JsonValue } from "./json.js";
 import { PostgresAdapter, type Client } from "./postgres.js";
 import type { Commit, Ref, Release } from "./storage.js";
 
@@ -105,10 +109,18 @@ export type TypedTree<Kinds> = { [K in keyof Kinds]: Kinds[K][] } & {
 };
 
 /**
- * One unit both sides of a merge changed differently, or an edit against a
- * delete (path ""). base, ours and theirs are the unit's canonical values as
- * JSON text, absent where the unit is absent; the authors are each side's
- * author column.
+ * One unit both sides of a merge changed differently. path names the unit
+ * by the typed value's field, as an edit and a tree's row name it: a field
+ * (/contentHash), an entry of a keyed or JSON Schema field
+ * (/timings/bake), a group of fields the graph declares (/rating), or the
+ * whole entity (""), for an edit against a delete and for two edits of a
+ * kind that is one unit. base, ours and theirs are the unit's canonical
+ * values as JSON text, absent where the unit is absent: a group's is the
+ * object of its fields, and the whole entity's its row, each keyed by field
+ * as a tree's row is, a to-one relation as the object that holds its key.
+ * fields lists the fields of a group, or of an entity that is one unit,
+ * that ours and theirs hold differently. The authors are each side's author
+ * column.
  */
 export interface TypedConflict<KindName extends string> {
   kind: KindName;
@@ -117,13 +129,17 @@ export interface TypedConflict<KindName extends string> {
   base?: string;
   ours?: string;
   theirs?: string;
+  fields?: string[];
   oursAuthor?: string;
   theirsAuthor?: string;
 }
 
 /**
  * Settles the conflict at path of one entity: take the unit from one side,
- * or give its value as JSON text ("null" is a value).
+ * or give its value as JSON text ("null" is a value). path is a conflict's:
+ * it names the unit by field, and the column's name is read too. A group's
+ * value is an object of each of the group's fields; the whole entity takes
+ * a side.
  */
 export type TypedResolution<KindName extends string> =
   | { kind: KindName; entityKey: string; path: string; take: Take; value?: undefined }
@@ -137,10 +153,16 @@ export interface TypedChange<KindName extends string, Operation extends string> 
   row?: string;
 }
 
-/** One commit that changed an entity, and what it did to it: its operation is ADD, UPDATE or DELETE. */
-export interface TypedEntityChange<Operation extends string> {
+/**
+ * One commit that changed an entity, what it did to it (ADD, UPDATE or
+ * DELETE), and the entity's row as of the commit, typed as a tree's row of
+ * its kind is; absent for a DELETE, and for a row version history no longer
+ * holds.
+ */
+export interface TypedEntityChange<Operation extends string, Row = unknown> {
   commit: Commit;
   operation: Operation;
+  row?: Row;
 }
 
 /**
@@ -272,9 +294,15 @@ export abstract class VersionGraphFacadeBase<
     return (await this.#run()).createPrimary(this.#actor, root, name);
   }
 
-  /** Creates a change set of fromRef whose base is fromRef's head. */
-  async branch(fromRef: string, name: string): Promise<Ref> {
-    return (await this.#run()).branch(this.#actor, fromRef, name);
+  /**
+   * Creates a change set of fromRef whose base is fromRef's head, or the
+   * commit base names: a commit of fromRef's root, so a change set can
+   * start at an older commit, and its merge is three-way against that
+   * commit. A base that does not exist is NotFoundError, and another
+   * root's RootMismatchError.
+   */
+  async branch(fromRef: string, name: string, base?: string | null): Promise<Ref> {
+    return (await this.#run()).branch(this.#actor, fromRef, name, base);
   }
 
   /**
@@ -374,8 +402,15 @@ export abstract class VersionGraphFacadeBase<
     resolutions: readonly TypedResolution<KindName>[] = [],
     options: CommitOptions = {},
   ): Promise<TypedMergeResult<KindName>> {
-    const merged = await (await this.#run()).merge(this.#actor, source, target, targetVersion, resolutions, options);
-    return merged as TypedMergeResult<KindName>;
+    const merged = await (await this.#run()).merge(
+      this.#actor,
+      source,
+      target,
+      targetVersion,
+      resolutions.map((resolution) => this.#resolution(resolution)),
+      options,
+    );
+    return this.#merged(merged);
   }
 
   /**
@@ -392,8 +427,13 @@ export abstract class VersionGraphFacadeBase<
     version: number,
     resolutions: readonly TypedResolution<KindName>[] = [],
   ): Promise<TypedMergeResult<KindName>> {
-    const rebased = await (await this.#run()).rebase(this.#actor, draft, version, resolutions);
-    return rebased as TypedMergeResult<KindName>;
+    const rebased = await (await this.#run()).rebase(
+      this.#actor,
+      draft,
+      version,
+      resolutions.map((resolution) => this.#resolution(resolution)),
+    );
+    return this.#merged(rebased);
   }
 
   /**
@@ -453,14 +493,30 @@ export abstract class VersionGraphFacadeBase<
 
   /**
    * Lists the commits of root's primary line that changed the entity key of
-   * kind, newest first, each with what it did to the entity: ADD, UPDATE or
-   * DELETE. It reads the line's commits and the entity's patches among
-   * them, and no tree. A root with no primary line, or an entity no commit
-   * changed, lists nothing.
+   * kind, newest first, each with what it did to the entity (ADD, UPDATE or
+   * DELETE) and the entity's row as of the commit, typed as the commit's
+   * tree holds it; a DELETE has none. It reads the line's commits, the
+   * entity's patches among them and the row versions they pin, and no
+   * tree. A root with no primary line, or an entity no commit changed,
+   * lists nothing.
    */
-  async entityHistory(root: string, kind: KindName, key: string): Promise<TypedEntityChange<Operation>[]> {
+  async entityHistory(
+    root: string,
+    kind: KindName,
+    key: string,
+  ): Promise<TypedEntityChange<Operation, Kinds[keyof Kinds]>[]> {
     const changes = await (await this.#run()).entityHistory(root, kind, key);
-    return changes as unknown as TypedEntityChange<Operation>[];
+    const member = this.#byKind.get(kind)?.[1];
+    return changes.map((change) => {
+      const out = { commit: change.commit, operation: change.operation } as unknown as TypedEntityChange<
+        Operation,
+        Kinds[keyof Kinds]
+      >;
+      if (change.row !== undefined && member !== undefined) {
+        out.row = this.#value(member, change.row) as Kinds[keyof Kinds];
+      }
+      return out;
+    });
   }
 
   /** Soft-deletes a ref at version, which frees its name. */
@@ -556,4 +612,121 @@ export abstract class VersionGraphFacadeBase<
     }
     return kind.parse(fields);
   }
+
+  /** A merge's or a rebase's result, its conflicts named by field. */
+  #merged(merged: MergeResult): TypedMergeResult<KindName> {
+    return { ref: merged.ref, commit: merged.commit, conflicts: merged.conflicts.map((conflict) => this.#conflict(conflict)) };
+  }
+
+  /**
+   * A conflict the engine returned, named by field as a tree's row is: its
+   * path's column, the columns it lists, and the members of a group's
+   * value and of a whole entity's row. A unit under a column (a key of a
+   * keyed column, say) keeps its own names.
+   */
+  #conflict(conflict: Conflict): TypedConflict<KindName> {
+    const kind = this.#byKind.get(conflict.kind)?.[1];
+    const out = { ...conflict, kind: conflict.kind as KindName } as TypedConflict<KindName> & { columns?: string[] };
+    delete out.columns;
+    if (kind === undefined) {
+      return out;
+    }
+    const [token, rest] = splitPath(conflict.path);
+    const column = kind.columns.find((c) => c.column === token);
+    if (column !== undefined) {
+      out.path = joinPath(column.field, rest);
+    } else {
+      // The whole entity (""), or a group: the value is an object of columns.
+      for (const side of ["base", "ours", "theirs"] as const) {
+        const value = conflict[side];
+        if (value !== undefined) {
+          out[side] = fieldsOf(kind, value);
+        }
+      }
+    }
+    if (conflict.columns !== undefined) {
+      out.fields = conflict.columns.map((name) => kind.columns.find((c) => c.column === name)?.field ?? name);
+    }
+    return out;
+  }
+
+  /**
+   * The resolution the engine takes for a typed one: its path's field as
+   * the column it holds, and a group's value keyed by column. A path that
+   * names a column already, as the engine's conflicts do, is kept.
+   */
+  #resolution(resolution: TypedResolution<KindName>): Resolution {
+    const kind = this.#byKind.get(resolution.kind)?.[1];
+    if (kind === undefined) {
+      return resolution;
+    }
+    const [token, rest] = splitPath(resolution.path);
+    const column = kind.columns.find((c) => c.field === token) ?? kind.columns.find((c) => c.column === token);
+    if (column !== undefined) {
+      return { ...resolution, path: joinPath(column.column, rest) };
+    }
+    if (resolution.value !== undefined && resolution.path !== "") {
+      return { ...resolution, value: columnsOf(kind, resolution.value) };
+    }
+    return resolution;
+  }
+}
+
+/** A unit path's first reference token, unescaped, and the rest of the path ("" for the whole entity). */
+function splitPath(path: string): [string, string] {
+  if (!path.startsWith("/")) {
+    return ["", ""];
+  }
+  const end = path.indexOf("/", 1);
+  const token = end < 0 ? path.slice(1) : path.slice(1, end);
+  return [token.replaceAll("~1", "/").replaceAll("~0", "~"), end < 0 ? "" : path.slice(end)];
+}
+
+/** The unit path of a first reference token and the rest of a path. */
+function joinPath(token: string, rest: string): string {
+  return `/${token.replaceAll("~", "~0").replaceAll("/", "~1")}${rest}`;
+}
+
+/**
+ * An object of a kind's columns, as JSON text, keyed by field as a tree's
+ * row is: a to-one relation as the object that holds its key. Its numbers
+ * keep their digits. Text that is not an object is returned as it is.
+ */
+function fieldsOf(kind: FacadeKind<unknown>, text: string): string {
+  const value = parseJson(text);
+  if (!isJsonObject(value)) {
+    return text;
+  }
+  const out: JsonObject = new Map();
+  for (const [name, member] of value) {
+    const column = kind.columns.find((c) => c.column === name);
+    if (column === undefined) {
+      out.set(name, member);
+    } else if (column.relationKey !== undefined && member !== null) {
+      out.set(column.field, new Map<string, JsonValue>([[column.relationKey, member]]));
+    } else {
+      out.set(column.field, member);
+    }
+  }
+  return stringifyJson(out);
+}
+
+/** fieldsOf's inverse: an object keyed by field, or by column already, as JSON text keyed by column. */
+function columnsOf(kind: FacadeKind<unknown>, text: string): string {
+  const value = parseJson(text);
+  if (!isJsonObject(value)) {
+    return text;
+  }
+  const out: JsonObject = new Map();
+  for (const [name, member] of value) {
+    const column = kind.columns.find((c) => c.field === name) ?? kind.columns.find((c) => c.column === name);
+    if (column === undefined) {
+      out.set(name, member);
+    } else if (column.relationKey !== undefined && isJsonObject(member)) {
+      out.set(column.column, member.get(column.relationKey) ?? null);
+    } else {
+      out.set(column.column, member);
+    }
+  }
+  return stringifyJson(out);
 }

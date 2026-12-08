@@ -329,6 +329,15 @@ func (e *Engine) CreatePrimary(ctx context.Context, actor, root, name string) (s
 
 // Branch creates a change set of fromRef whose base is fromRef's head.
 func (e *Engine) Branch(ctx context.Context, actor, fromRef, name string) (storage.Ref, error) {
+	return e.BranchAt(ctx, actor, fromRef, name, "")
+}
+
+// BranchAt creates a change set of fromRef whose base is the commit base
+// names: a commit of fromRef's root, so a change set can start at an older
+// commit and merge three ways against it. An empty base is fromRef's head.
+// A base that does not exist is ErrNotFound; another root's is
+// ErrRootMismatch.
+func (e *Engine) BranchAt(ctx context.Context, actor, fromRef, name, base string) (storage.Ref, error) {
 	actor, err := actorID(actor)
 	if err != nil {
 		return storage.Ref{}, err
@@ -336,13 +345,29 @@ func (e *Engine) Branch(ctx context.Context, actor, fromRef, name string) (stora
 	if err := ids(&fromRef); err != nil {
 		return storage.Ref{}, err
 	}
+	if base != "" {
+		if err := ids(&base); err != nil {
+			return storage.Ref{}, err
+		}
+	}
 	var ref storage.Ref
 	err = e.transact(ctx, func(ctx context.Context, tx storage.Tx) error {
 		from, err := e.readRef(ctx, tx, fromRef, nil, false)
 		if err != nil {
 			return err
 		}
-		ref, err = tx.CreateRef(ctx, storage.NewRef{Root: from.Root, Parent: from.ID, Base: from.Head, Name: name, Actor: actor})
+		at := from.Head
+		if base != "" {
+			commit, err := tx.ReadCommit(ctx, base)
+			if err != nil {
+				return err
+			}
+			if commit.Root != from.Root {
+				return ErrRootMismatch
+			}
+			at = commit.ID
+		}
+		ref, err = tx.CreateRef(ctx, storage.NewRef{Root: from.Root, Parent: from.ID, Base: at, Name: name, Actor: actor})
 		return err
 	})
 	return ref, err
@@ -954,28 +979,35 @@ func (e *Engine) History(ctx context.Context, ref string) ([]storage.Commit, err
 	return commits, err
 }
 
-// EntityChange is one commit that changed an entity, and what it did to
-// it: Operation is ADD, UPDATE or DELETE.
+// EntityChange is one commit that changed an entity, what it did to it
+// (Operation is ADD, UPDATE or DELETE), and the entity's row as of the
+// commit, as the commit's tree holds it: Row is nil for a DELETE, and for a
+// row version history no longer holds.
 type EntityChange struct {
 	Commit    storage.Commit
 	Operation string
+	Row       json.RawMessage
 }
 
 // EntityHistory lists the commits of root's primary line that changed the
 // entity key of kind, newest first, each with what it did to the entity
-// (D138). It reads the line's commits and the entity's patches among them,
-// and no tree. A root with several primary lines lists each line's in the
-// order the lines were created; one with none, or an entity no commit
-// changed, lists nothing. It walks at most the engine's ceiling of commits
-// a line.
+// (D138) and, but for a DELETE, the entity's row as of the commit: the row
+// version the commit's patch pins, read from history as the engine's epoch
+// reads it, which is the row the commit's tree holds; an entry whose row
+// version history no longer holds has none. It reads the line's commits,
+// the entity's patches among them and those row versions, and no tree. A
+// root with several primary lines lists each line's in the order the lines
+// were created; one with none, or an entity no commit changed, lists
+// nothing. It walks at most the engine's ceiling of commits a line.
 func (e *Engine) EntityHistory(ctx context.Context, root, kind, key string) ([]EntityChange, error) {
 	if err := ids(&root); err != nil {
 		return nil, err
 	}
-	if _, err := e.kind(kind); err != nil {
+	roles, err := e.kind(kind)
+	if err != nil {
 		return nil, err
 	}
-	key, err := id("entity key", key)
+	key, err = id("entity key", key)
 	if err != nil {
 		return nil, err
 	}
@@ -1001,14 +1033,53 @@ func (e *Engine) EntityHistory(ctx context.Context, root, kind, key string) ([]E
 			if err != nil {
 				return err
 			}
-			operations := make(map[string]string, len(patches))
+			// The row versions the patches pin, read from history: each is
+			// the entity's row in its commit's tree.
+			var pins []storage.Pin
+			byCommit := make(map[string]storage.Patch, len(patches))
 			for _, p := range patches {
-				operations[p.Commit] = p.Operation
+				byCommit[p.Commit] = p
+				if p.Operation != "DELETE" {
+					pins = append(pins, storage.Pin{ID: p.EntityID, Version: p.EntityVersion})
+				}
+			}
+			images := make(map[storage.Pin]json.RawMessage, len(pins))
+			if len(pins) > 0 {
+				read, err := tx.Images(ctx, kind, pins)
+				if err != nil {
+					return err
+				}
+				for _, image := range read {
+					r, err := e.readRow(roles, image)
+					if err != nil {
+						return err
+					}
+					images[storage.Pin{ID: r.id, Version: r.version}] = image
+				}
 			}
 			for _, c := range commits {
-				if operation, ok := operations[c.ID]; ok {
-					changes = append(changes, EntityChange{Commit: c, Operation: operation})
+				patch, ok := byCommit[c.ID]
+				if !ok {
+					continue
 				}
+				change := EntityChange{Commit: c, Operation: patch.Operation}
+				// A DELETE has no row, and neither has a row version history
+				// no longer holds.
+				image, held := images[storage.Pin{ID: patch.EntityID, Version: patch.EntityVersion}]
+				if patch.Operation != "DELETE" && held {
+					if c.SchemaEpoch > e.schemaEpoch {
+						return fmt.Errorf("%w: commit %s has epoch %d, this graph %d", ErrSchemaEpoch, c.ID, c.SchemaEpoch, e.schemaEpoch)
+					}
+					tree, err := e.upgrade(Tree{kind: {image}}, c.SchemaEpoch)
+					if err != nil {
+						return err
+					}
+					change.Row = image
+					if rows := tree[kind]; len(rows) > 0 {
+						change.Row = rows[0]
+					}
+				}
+				changes = append(changes, change)
 			}
 		}
 		return nil
