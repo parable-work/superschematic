@@ -720,6 +720,18 @@ func (r *TicketSQLiteRepository) CreateOne(ctx context.Context, input *TicketCre
 // back. It returns ErrNotFound when no live row holds id, and any other
 // refusal of the core's as the *rules.Refusal it is.
 func (r *TicketSQLiteRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *TicketUpdate) (*types.Ticket, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Ticket row by ID through the
+// behaviors' core only if its current _version matches expectedVersion.
+// It returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *TicketSQLiteRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *TicketUpdate) (*types.Ticket, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *TicketSQLiteRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *TicketUpdate, expectedVersion *int64) (*types.Ticket, error) {
 	if update == nil {
 		update = &TicketUpdate{}
 	}
@@ -744,7 +756,7 @@ func (r *TicketSQLiteRepository) UpdateOne(ctx context.Context, id types.Identit
 		if columns, err = ticketSQLite.coreColumns(columns); err != nil {
 			return err
 		}
-		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), "Ticket", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
+		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), "Ticket", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
 			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out, err = (&TicketSQLiteRepository{db: r.db, tx: tx}).GetOne(ctx, id, nil)
@@ -757,6 +769,18 @@ func (r *TicketSQLiteRepository) UpdateOne(ctx context.Context, id types.Identit
 // (D103), in a transaction. It returns ErrNotFound when no live row holds id, and any other
 // refusal of the core's as the *rules.Refusal it is.
 func (r *TicketSQLiteRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion deletes a single Ticket row by ID through the
+// behaviors' core only if its current _version matches expectedVersion.
+// It returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *TicketSQLiteRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *TicketSQLiteRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	key, err := ticketSQLite.keyArg(id)
 	if err != nil {
 		return err
@@ -765,7 +789,7 @@ func (r *TicketSQLiteRepository) DeleteOne(ctx context.Context, id types.Identit
 		return err
 	}
 	return r.inTx(ctx, func(tx *sql.Tx) error {
-		opts := &rules.ExecuteOptions{}
+		opts := &rules.ExecuteOptions{ExpectedVersion: expectedVersion}
 		if err := rules.RunDelete(ctx, sqliteRulesHost(tx), "Ticket", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return sqliteBehaviorError(err, "Ticket", id)
 		}
@@ -1466,8 +1490,9 @@ func (r *TicketSQLiteRepository) UpdateMany(ctx context.Context, filter *TicketF
 	return n, nil
 }
 
-// deletedBy is the acting user a delete stamps, and ErrNoUserInContext
-// without one on a table that stamps it.
+// deletedBy is the acting user a delete stamps, or nil, and
+// ErrNoUserInContext without one on a table whose delete is soft or
+// stamps it, as on Postgres.
 func (r *TicketSQLiteRepository) deletedBy(ctx context.Context) (any, error) {
 	return nil, nil
 }

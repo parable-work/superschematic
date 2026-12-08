@@ -349,6 +349,30 @@ func (r *ApiCredentialSQLiteRepository) Reencrypt(ctx context.Context, batch int
 	return apiCredentialSQLite.reencrypt(ctx, r.q(), r.keyring(), apiCredentialSQLite.st.stale, batch)
 }
 
+// resealed is row, which an upsert left with status, with each encrypted
+// field want sets that row holds another value of set by UpdateOne, sealed
+// under the row's key, and UpsertUpdated; or row and status as they are
+// when it holds each already, as on Postgres (D89). A row the upsert
+// inserted holds the input's already.
+func (r *ApiCredentialSQLiteRepository) resealed(ctx context.Context, row *types.ApiCredential, status UpsertStatus, want *ApiCredentialUpdate) (*types.ApiCredential, UpsertStatus, error) {
+	if status == UpsertInserted || want == nil {
+		return row, status, nil
+	}
+	change := &ApiCredentialUpdate{}
+	changed := false
+	if want.Secret != nil && row.Secret != *want.Secret {
+		change.Secret, changed = want.Secret, true
+	}
+	if !changed {
+		return row, status, nil
+	}
+	updated, err := r.UpdateOne(ctx, row.Id, change)
+	if err != nil {
+		return nil, status, err
+	}
+	return updated, UpsertUpdated, nil
+}
+
 // GetOne retrieves a single ApiCredential by ID
 func (r *ApiCredentialSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *ApiCredentialGetOptions) (*types.ApiCredential, error) {
 	key, err := apiCredentialSQLite.keyArg(id)
@@ -816,8 +840,9 @@ func (r *ApiCredentialSQLiteRepository) UpdateMany(ctx context.Context, filter *
 	return n, nil
 }
 
-// deletedBy is the acting user a delete stamps, and ErrNoUserInContext
-// without one on a table that stamps it.
+// deletedBy is the acting user a delete stamps, or nil, and
+// ErrNoUserInContext without one on a table whose delete is soft or
+// stamps it, as on Postgres.
 func (r *ApiCredentialSQLiteRepository) deletedBy(ctx context.Context) (any, error) {
 	return nil, nil
 }
@@ -904,23 +929,12 @@ func (r *ApiCredentialSQLiteRepository) UpsertOneResult(ctx context.Context, inp
 			return err
 		}
 		row, status := rows[0], upserted.status
-		if status != UpsertInserted && sealing != nil && apiCredentialSetsEncrypted(sealing) != "" {
-			encUpdate := &ApiCredentialUpdate{}
-			changed := !onlyIfChanged
-			if sealing.Secret != nil {
-				encUpdate.Secret = sealing.Secret
-				if row.Secret != *sealing.Secret {
-					changed = true
-				}
-			}
-			if changed {
-				in := &ApiCredentialSQLiteRepository{db: r.db, tx: q.(*sql.Tx)}
-				updated, err := in.UpdateOne(ctx, row.Id, encUpdate)
-				if err != nil {
-					return err
-				}
-				row, status = updated, UpsertUpdated
-			}
+		// Each encrypted field the update sets that the row holds another
+		// value of, resealed under the row's key; one it holds already is
+		// left as it is, as on Postgres (D89).
+		in := &ApiCredentialSQLiteRepository{db: r.db, tx: q.(*sql.Tx)}
+		if row, status, err = in.resealed(ctx, row, status, sealing); err != nil {
+			return err
 		}
 		out = UpsertResult[*types.ApiCredential]{Row: row, Status: status}
 		return nil
@@ -994,23 +1008,18 @@ func (r *ApiCredentialSQLiteRepository) UpsertMany(ctx context.Context, inputs [
 		}
 		for i, row := range rows {
 			status := upserted[i].status
-			if updatesEncrypted && status != UpsertInserted {
-				encUpdate := &ApiCredentialUpdate{}
-				changed := !opts.OnlyIfChanged
+			if updatesEncrypted {
+				// Each encrypted field the input would have set that the row
+				// holds another value of, resealed under the row's key, as on
+				// Postgres (D89).
+				want := &ApiCredentialUpdate{}
 				if update.Secret {
 					val := inputs[i].Secret
-					encUpdate.Secret = &val
-					if row.Secret != val {
-						changed = true
-					}
+					want.Secret = &val
 				}
-				if changed {
-					in := &ApiCredentialSQLiteRepository{db: r.db, tx: q.(*sql.Tx)}
-					updated, err := in.UpdateOne(ctx, row.Id, encUpdate)
-					if err != nil {
-						return err
-					}
-					row, status = updated, UpsertUpdated
+				in := &ApiCredentialSQLiteRepository{db: r.db, tx: q.(*sql.Tx)}
+				if row, status, err = in.resealed(ctx, row, status, want); err != nil {
+					return err
 				}
 			}
 			out = append(out, UpsertResult[*types.ApiCredential]{Row: row, Status: status})

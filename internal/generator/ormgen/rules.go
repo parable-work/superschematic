@@ -808,6 +808,13 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout.Table, reg *registry.Registry, names map[string]string, stateEnums map[string]behaviortypes.Enum) error {
 	td := schema.Types[repo.TypeName]
 	repo.HasBehaviors = true
+	// A sealed encrypted field's optional insert falls back to reflect on
+	// a table that composes behaviors (computeImportNeeds ran before).
+	for i := range repo.Fields {
+		if insertNeedsReflect(repo, &repo.Fields[i]) {
+			repo.NeedsReflect = true
+		}
+	}
 	if table.Deadlines != nil {
 		repo.DeadlineQueue = table.Deadlines.Queue
 		repo.NoUpsert = true

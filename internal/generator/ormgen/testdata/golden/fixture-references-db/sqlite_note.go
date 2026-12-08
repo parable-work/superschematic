@@ -1245,8 +1245,9 @@ func (r *NoteSQLiteRepository) UpdateMany(ctx context.Context, filter *NoteFilte
 	return n, nil
 }
 
-// deletedBy is the acting user a delete stamps, and ErrNoUserInContext
-// without one on a table that stamps it.
+// deletedBy is the acting user a delete stamps, or nil, and
+// ErrNoUserInContext without one on a table whose delete is soft or
+// stamps it, as on Postgres.
 func (r *NoteSQLiteRepository) deletedBy(ctx context.Context) (any, error) {
 	return nil, nil
 }

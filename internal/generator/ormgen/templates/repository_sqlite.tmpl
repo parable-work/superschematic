@@ -716,6 +716,12 @@ func (r *{{ $repo }}) record(input *types.{{ .TypeName }}) (sqliteRecord, error)
 	if err != nil {
 		return nil, err
 	}
+	return r.sealedRecord(sealed, vals)
+}
+
+// sealedRecord is sealed's members, with each encrypted member's envelope
+// vals holds{{ if .HasBlindIndexFields }}, and its @blindIndex token beside it{{ end }}, in place of its value.
+func (r *{{ $repo }}) sealedRecord(sealed *types.{{ .TypeName }}, vals {{ lowerFirst .TypeName }}SealedValues) (sqliteRecord, error) {
 	record, err := sqliteMembersOf(sealed)
 	if err != nil {
 		return nil, err
@@ -799,6 +805,46 @@ func (r *{{ $repo }}) Reencrypt(ctx context.Context, batch int) (int, error) {
 	{{- end }}
 	return {{ $v }}.reencrypt(ctx, r.q(), r.keyring(), {{ $v }}.st.stale, batch)
 }
+{{- if not .NoUpsert }}
+
+// resealed is row, which an upsert left with status, with each encrypted
+// field want sets that row holds another value of set by UpdateOne, sealed
+// under the row's key, and UpsertUpdated; or row and status as they are
+// when it holds each already, as on Postgres (D89). A row the upsert
+// inserted holds the input's already.
+func (r *{{ $repo }}) resealed(ctx context.Context, row *types.{{ .TypeName }}, status UpsertStatus, want *{{ .TypeName }}Update) (*types.{{ .TypeName }}, UpsertStatus, error) {
+	if status == UpsertInserted || want == nil {
+		return row, status, nil
+	}
+	change := &{{ .TypeName }}Update{}
+	changed := false
+	{{- range .EncryptedFields }}
+	{{- if .DerefValue }}
+	if want.{{ toGoName .Name }} != nil && (row.{{ toGoName .Name }} == nil || {{ if .IsTypedEncrypted }}!encryptedValuesEqual(*row.{{ toGoName .Name }}, *want.{{ toGoName .Name }}){{ else }}*row.{{ toGoName .Name }} != *want.{{ toGoName .Name }}{{ end }}) {
+		change.{{ toGoName .Name }}, changed = want.{{ toGoName .Name }}, true
+	}
+	if want.{{ toGoName .Name }}SetNull && row.{{ toGoName .Name }} != nil {
+		change.{{ toGoName .Name }}SetNull, changed = true, true
+	}
+	{{- else }}
+	if want.{{ toGoName .Name }} != nil && {{ if .IsTypedEncrypted }}!encryptedValuesEqual(row.{{ toGoName .Name }}, *want.{{ toGoName .Name }}){{ else }}row.{{ toGoName .Name }} != *want.{{ toGoName .Name }}{{ end }} {
+		change.{{ toGoName .Name }}, changed = want.{{ toGoName .Name }}, true
+	}
+	{{- end }}
+	{{- end }}
+	if !changed {
+		return row, status, nil
+	}
+	{{- if .HasField "updatedBy" }}
+	change.UpdatedBy = want.UpdatedBy
+	{{- end }}
+	updated, err := r.UpdateOne(ctx, {{ if .PrimaryKeyIsPointer }}*{{ end }}row.{{ toGoName .PrimaryKeyField }}, change)
+	if err != nil {
+		return nil, status, err
+	}
+	return updated, UpsertUpdated, nil
+}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if .SQLite.Relations }}
@@ -2354,13 +2400,16 @@ func (r *{{ $repo }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	return n, nil
 }
 
-// deletedBy is the acting user a delete stamps, and ErrNoUserInContext
-// without one on a table that stamps it.
+// deletedBy is the acting user a delete stamps, or nil, and
+// ErrNoUserInContext without one on a table whose delete is soft or
+// stamps it, as on Postgres.
 func (r *{{ $repo }}) deletedBy(ctx context.Context) (any, error) {
-	{{- if .HasDeletedBy }}
+	{{- if or .HasSoftDelete .HasDeletedBy }}
 	if !HasUserID(ctx) {
 		return nil, ErrNoUserInContext
 	}
+	{{- end }}
+	{{- if .HasDeletedBy }}
 	return {{ $v }}.arg(GetUserID(ctx), {{ .SQLite.DeletedByColumn }})
 	{{- else }}
 	return nil, nil
@@ -2573,31 +2622,12 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 		}
 		row, status := rows[0], upserted.status
 		{{- if .EncryptedFields }}
-		if status != UpsertInserted && sealing != nil && {{ lowerFirst .TypeName }}SetsEncrypted(sealing) != "" {
-			encUpdate := &{{ .TypeName }}Update{}
-			changed := !onlyIfChanged
-			{{- range .EncryptedFields }}
-			if sealing.{{ toGoName .Name }} != nil {
-				encUpdate.{{ toGoName .Name }} = sealing.{{ toGoName .Name }}
-				{{- if .DerefValue }}
-				if row.{{ toGoName .Name }} == nil || {{ if .IsTypedEncrypted }}!encryptedValuesEqual(*row.{{ toGoName .Name }}, *sealing.{{ toGoName .Name }}){{ else }}*row.{{ toGoName .Name }} != *sealing.{{ toGoName .Name }}{{ end }} {
-					changed = true
-				}
-				{{- else }}
-				if {{ if .IsTypedEncrypted }}!encryptedValuesEqual(row.{{ toGoName .Name }}, *sealing.{{ toGoName .Name }}){{ else }}row.{{ toGoName .Name }} != *sealing.{{ toGoName .Name }}{{ end }} {
-					changed = true
-				}
-				{{- end }}
-			}
-			{{- end }}
-			if changed {
-				in := &{{ $repo }}{db: r.db, tx: q.(*sql.Tx)}
-				updated, err := in.UpdateOne(ctx, {{ if .PrimaryKeyIsPointer }}*{{ end }}row.{{ toGoName .PrimaryKeyField }}, encUpdate)
-				if err != nil {
-					return err
-				}
-				row, status = updated, UpsertUpdated
-			}
+		// Each encrypted field the update sets that the row holds another
+		// value of, resealed under the row's key; one it holds already is
+		// left as it is, as on Postgres (D89).
+		in := &{{ $repo }}{db: r.db, tx: q.(*sql.Tx)}
+		if row, status, err = in.resealed(ctx, row, status, sealing); err != nil {
+			return err
 		}
 		{{- end }}
 		out = UpsertResult[*types.{{ .TypeName }}]{Row: row, Status: status}
@@ -2709,40 +2739,29 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 		for i, row := range rows {
 			status := upserted[i].status
 			{{- if .EncryptedFields }}
-			if updatesEncrypted && status != UpsertInserted {
-				encUpdate := &{{ .TypeName }}Update{}
-				changed := !opts.OnlyIfChanged
+			if updatesEncrypted {
+				// Each encrypted field the input would have set that the row
+				// holds another value of, resealed under the row's key, as on
+				// Postgres (D89).
+				want := &{{ .TypeName }}Update{}
 				{{- range .EncryptedFields }}
 				if update.{{ toGoName .Name }} {
 					{{- if .DerefValue }}
 					if inputs[i].{{ toGoName .Name }} == nil {
-						encUpdate.{{ toGoName .Name }}SetNull = true
-						if row.{{ toGoName .Name }} != nil {
-							changed = true
-						}
+						want.{{ toGoName .Name }}SetNull = true
 					} else {
 						val := *inputs[i].{{ toGoName .Name }}
-						encUpdate.{{ toGoName .Name }} = &val
-						if row.{{ toGoName .Name }} == nil || {{ if .IsTypedEncrypted }}!encryptedValuesEqual(*row.{{ toGoName .Name }}, val){{ else }}*row.{{ toGoName .Name }} != val{{ end }} {
-							changed = true
-						}
+						want.{{ toGoName .Name }} = &val
 					}
 					{{- else }}
 					val := inputs[i].{{ toGoName .Name }}
-					encUpdate.{{ toGoName .Name }} = &val
-					if {{ if .IsTypedEncrypted }}!encryptedValuesEqual(row.{{ toGoName .Name }}, val){{ else }}row.{{ toGoName .Name }} != val{{ end }} {
-						changed = true
-					}
+					want.{{ toGoName .Name }} = &val
 					{{- end }}
 				}
 				{{- end }}
-				if changed {
-					in := &{{ $repo }}{db: r.db, tx: q.(*sql.Tx)}
-					updated, err := in.UpdateOne(ctx, {{ if .PrimaryKeyIsPointer }}*{{ end }}row.{{ toGoName .PrimaryKeyField }}, encUpdate)
-					if err != nil {
-						return err
-					}
-					row, status = updated, UpsertUpdated
+				in := &{{ $repo }}{db: r.db, tx: q.(*sql.Tx)}
+				if row, status, err = in.resealed(ctx, row, status, want); err != nil {
+					return err
 				}
 			}
 			{{- end }}
@@ -3558,12 +3577,20 @@ func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}{{
 		if err := r.stampCreate(ctx, row); err != nil {
 			return err
 		}
-		{{- if .EncryptedFields }}
+		{{- if .UseSealedValues }}
+		// The key, generated when unset, and each encrypted field's
+		// envelope{{ if .HasBlindIndexFields }} and @blindIndex token{{ end }}, sealed under it, which the
+		// core writes beside the row (D85, #661).
+		row, sealedVals, err := seal{{ .TypeName }}Values(r.keyring(), row)
+		if err != nil {
+			return fmt.Errorf("create {{ .TypeName }}: %w", err)
+		}
+		{{- else if .EncryptedFields }}
 		if row, err = r.seal(row); err != nil {
 			return fmt.Errorf("create {{ .TypeName }}: %w", err)
 		}
 		{{- end }}
-		columns, err := pg.createColumns(row)
+		columns, err := pg.createColumns(row{{ if .UseSealedValues }}, sealedVals{{ end }})
 		if err != nil {
 			return err
 		}
@@ -3617,9 +3644,19 @@ func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}{{
 // back. It returns ErrNotFound when no live row holds id, and any other
 // refusal of the core's as the *rules.Refusal it is.
 func (r *{{ $repo }}) UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
-	{{- if .FenceCAS }}
-	return r.behaviorUpdateOne(ctx, id, update, "", "", 0)
+	{{- if or .HasIfVersion .FenceCAS }}
+	return r.behaviorUpdateOne(ctx, id, update{{ if .HasIfVersion }}, nil{{ end }}{{ if .FenceCAS }}, "", "", 0{{ end }})
 }
+{{- if .HasIfVersion }}
+
+// UpdateOneIfVersion updates a single {{ .TypeName }} row by ID through the
+// behaviors' core only if its current _version matches expectedVersion.
+// It returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *{{ $repo }}) UpdateOneIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion{{ if .FenceCAS }}, "", "", 0{{ end }})
+}
+{{- end }}
 {{- range .FenceCAS }}
 
 // UpdateOneIf{{ .GoField }} updates a single {{ $r.TypeName }} row by ID through the behaviors'
@@ -3631,11 +3668,11 @@ func (r *{{ $repo }}) UpdateOneIf{{ .GoField }}(ctx context.Context, id {{ $r.Pr
 	if update.{{ .GoField }} != nil {
 		return nil, fmt.Errorf("update {{ $r.TypeName }}: UpdateOneIf{{ .GoField }} advances {{ .Field }} itself; leave {{ .GoField }} unset in update")
 	}
-	return r.behaviorUpdateOne(ctx, id, update, {{ printf "%q" .ColumnName }}, {{ goRawString .SQLiteReadSQL }}, int64(expected))
+	return r.behaviorUpdateOne(ctx, id, update{{ if $r.HasIfVersion }}, nil{{ end }}, {{ printf "%q" .ColumnName }}, {{ goRawString .SQLiteReadSQL }}, int64(expected))
 }
 {{- end }}
 
-func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, fenceCol, fenceReadSQL string, expectedFence int64) (*types.{{ .TypeName }}, error) {
+func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update{{ if .HasIfVersion }}, expectedVersion *int64{{ end }}{{ if .FenceCAS }}, fenceCol, fenceReadSQL string, expectedFence int64{{ end }}) (*types.{{ .TypeName }}, error) {
 	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
@@ -3643,7 +3680,13 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 	if update == nil {
 		update = &{{ .TypeName }}Update{}
 	}
-	{{- if .EncryptedFields }}
+	{{- if .UseSealedValues }}
+	// Each encrypted field the update sets, sealed for the row (D85, #661).
+	sealedVals, err := seal{{ .TypeName }}UpdateValues(r.keyring(), id, update)
+	if err != nil {
+		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	{{- else if .EncryptedFields }}
 	if sealedUpdate, err := r.sealUpdate(id, update); err != nil {
 		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
 	} else {
@@ -3660,7 +3703,7 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 	}
 	{{- end }}
 	var out *types.{{ .TypeName }}
-	err {{ if not $.HeldByAccess }}:{{ end }}= r.inTx(ctx, func(tx *sql.Tx) error {
+	err {{ if not (or $.HeldByAccess .UseSealedValues) }}:{{ end }}= r.inTx(ctx, func(tx *sql.Tx) error {
 		{{- if .FenceCAS }}
 		if fenceCol != "" {
 			fenceKey, err := {{ $v }}.keyArg(id)
@@ -3697,7 +3740,7 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 		{{- if .HasCoreIDLists }}
 		listOps := pg.coreListOps(update)
 		{{- end }}
-		columns, err := pg.updateColumns(ctx, update)
+		columns, err := pg.updateColumns(ctx, update{{ if .UseSealedValues }}, sealedVals{{ end }})
 		if err != nil {
 			return err
 		}
@@ -3720,7 +3763,7 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 		{{- if .HasField "updatedAt" }}
 		// updated_at takes the database's clock, as UpdateOne's statement stamps it.
 		{{- end }}
-		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ if .HasCoreIDLists }}, ListOps: listOps{{ end }}{{ if .HasField "updatedAt" }}, NowColumns: []string{ {{- printf "%q" (.FieldColumn "updatedAt") -}} }{{ end }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}}); err != nil {
+		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ if .HasCoreIDLists }}, ListOps: listOps{{ end }}{{ if .HasField "updatedAt" }}, NowColumns: []string{ {{- printf "%q" (.FieldColumn "updatedAt") -}} }{{ end }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}{{ if .HasIfVersion }}, ExpectedVersion: expectedVersion{{ end }}}); err != nil {
 			return sqliteBehaviorError(err, {{ printf "%q" .TypeName }}, id)
 		}
 		out, err = (&{{ $repo }}{db: r.db, tx: tx}).GetOne(ctx, id, nil)
@@ -3734,6 +3777,20 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 // deleted{{ end }}. It returns ErrNotFound when no live row holds id, and any other
 // refusal of the core's as the *rules.Refusal it is.
 func (r *{{ $repo }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) error {
+	{{- if .HasIfVersion }}
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion deletes a single {{ .TypeName }} row by ID through the
+// behaviors' core only if its current _version matches expectedVersion.
+// It returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *{{ $repo }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *{{ $repo }}) behaviorDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion *int64) error {
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
@@ -3752,7 +3809,7 @@ func (r *{{ $repo }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 	}
 	{{- end }}
 	return r.inTx(ctx, func(tx *sql.Tx) error {
-		opts := &rules.ExecuteOptions{ {{- if .Preconditions }}Preconditions: behaviorPreconditions(ctx){{ end -}} }
+		opts := &rules.ExecuteOptions{ {{- if .Preconditions }}Preconditions: behaviorPreconditions(ctx){{ if .HasIfVersion }}, {{ end }}{{ end }}{{ if .HasIfVersion }}ExpectedVersion: expectedVersion{{ end -}} }
 		{{- if .HasSoftDelete }}
 		stamps := map[string]any{ {{- printf "%q" .DeletedAtCol }}: time.Now()}
 		{{- if .HasDeletedBy }}
@@ -3906,9 +3963,18 @@ func (r *{{ $repo }}) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input
 	if err := r.stampCreate(ctx, row); err != nil {
 		return none, err
 	}
-	{{- if .EncryptedFields }}
-	if row, err = r.seal(row); err != nil {
-		return none, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
+	{{- if .UseSealedValues }}
+	// The key, generated when unset, and each encrypted field's envelope{{ if .HasBlindIndexFields }}
+	// and @blindIndex token{{ end }}, sealed under it, which the insert writes beside the
+	// row (D85, #661).
+	row, sealedVals, sealErr := seal{{ .TypeName }}Values(r.keyring(), row)
+	if sealErr != nil {
+		return none, fmt.Errorf("upsert {{ .TypeName }}: %w", sealErr)
+	}
+	{{- else if .EncryptedFields }}
+	row, sealErr := r.seal(row)
+	if sealErr != nil {
+		return none, fmt.Errorf("upsert {{ .TypeName }}: %w", sealErr)
 	}
 	{{- end }}
 	{{ if .OwnedFields }}owned{{ else }}_{{ end }}, err := rules.PrepareCreate(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, pg.coreOwn(row), behaviorCaller(ctx), &rules.CreateOptions{ID: pg.createKey(row){{ if .Preconditions }}, ExecuteOptions: rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx)}{{ end }}})
@@ -3920,7 +3986,11 @@ func (r *{{ $repo }}) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input
 		return none, err
 	}
 	{{- end }}
+	{{- if .UseSealedValues }}
+	record, err := r.sealedRecord(row, sealedVals)
+	{{- else }}
 	record, err := sqliteMembersOf(row)
+	{{- end }}
 	if err != nil {
 		return none, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
 	}
@@ -3957,22 +4027,48 @@ func (r *{{ $repo }}) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input
 		if err != nil {
 			return none, err
 		}
-		if len(sets) == 0 {
+		if len(sets) == 0{{ if .EncryptedFields }} && {{ lowerFirst .TypeName }}SetsEncrypted(update) == ""{{ end }} {
 			return UpsertResult[*types.{{ .TypeName }}]{Row: held, Status: UpsertUnchanged}, nil
 		}
 		id := {{ if .PrimaryKeyIsPointer }}*{{ end }}held.{{ toGoName .PrimaryKeyField }}
 		if onlyIfChanged {
+			{{- if .EncryptedFields }}
+			// The row as it is, with each encrypted field update sets to
+			// another value than it holds resealed, as on Postgres (D89).
+			unchanged := func() (UpsertResult[*types.{{ .TypeName }}], error) {
+				row, status, err := in.resealed(ctx, held, UpsertUnchanged, update)
+				if err != nil {
+					return none, err
+				}
+				return UpsertResult[*types.{{ .TypeName }}]{Row: row, Status: status}, nil
+			}
+			{{- end }}
 			keyArg, err := {{ $v }}.keyArg(id)
 			if err != nil {
 				return none, err
 			}
 			cmpArgs := []any{keyArg}
+			{{- if .EncryptedFields }}
+			// An encrypted column, whose envelope differs each time it is
+			// sealed, is no column the statement compares: resealed
+			// compares its value.
+			plain := *update
+			{{- range .EncryptedFields }}
+			plain.{{ toGoName .Name }} = nil
+			{{- end }}
+			_, compare, next, err := in.sets(&plain, &cmpArgs)
+			{{- else }}
 			_, compare, next, err := in.sets(update, &cmpArgs)
+			{{- end }}
 			if err != nil {
 				return none, err
 			}
 			if len(compare) == 0 {
+				{{- if .EncryptedFields }}
+				return unchanged()
+				{{- else }}
 				return UpsertResult[*types.{{ .TypeName }}]{Row: held, Status: UpsertUnchanged}, nil
+				{{- end }}
 			}
 			{{- if .TenantScoped }}
 			checkQuery := {{ $v }}.st.getOne + " AND " + fmt.Sprintf("(%s) IS DISTINCT FROM (%s)", strings.Join(compare, ", "), strings.Join(next, ", "))
@@ -3989,7 +4085,11 @@ func (r *{{ $repo }}) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input
 				return none, err
 			}
 			if len(changedRows) == 0 {
+				{{- if .EncryptedFields }}
+				return unchanged()
+				{{- else }}
 				return UpsertResult[*types.{{ .TypeName }}]{Row: held, Status: UpsertUnchanged}, nil
+				{{- end }}
 			}
 		}
 		updated, err := in.UpdateOne(ctx, id, update)
