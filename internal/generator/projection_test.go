@@ -98,6 +98,29 @@ func TestRunPlacesProjectionMigrationsFromOutputsSQL(t *testing.T) {
 	if _, err := Run(schema, cfg, Options{OutputRoot: t.TempDir(), ServicePath: service, Naming: naming.Default()}); err == nil || !strings.Contains(err.Error(), "viewOwner") {
 		t.Fatalf("an unsafe view owner generated: %v", err)
 	}
+	overrideService := t.TempDir()
+	cfg.Outputs = map[string]any{
+		"types": map[string]any{"go": map[string]any{"enabled": true}},
+		"sql":   map[string]any{"migrationsDir": "db/migrations-override", "viewOwner": "default_view_owner", "viewOwners": map[string]any{"app": "pool_view_owner"}},
+	}
+	if _, err := Run(schema, cfg, Options{OutputRoot: t.TempDir(), ServicePath: overrideService, Naming: naming.Default()}); err != nil {
+		t.Fatalf("per-pool viewOwners failed: %v", err)
+	}
+	overrideUp, err := os.ReadFile(filepath.Join(overrideService, "db", "migrations-override", projectionMigration+".up.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(overrideUp), "SET ROLE pool_view_owner;") {
+		t.Errorf("the up migration did not apply the pool override:\n%s", overrideUp)
+	}
+	cfg.Outputs = map[string]any{"sql": map[string]any{"viewOwners": map[string]any{"app": "Owner; DROP ROLE x"}}}
+	if _, err := Run(schema, cfg, Options{OutputRoot: t.TempDir(), ServicePath: service, Naming: naming.Default()}); err == nil || !strings.Contains(err.Error(), "viewOwners") {
+		t.Fatalf("an unsafe pool view owner generated: %v", err)
+	}
+	cfg.Outputs = map[string]any{"sql": map[string]any{"viewOwners": map[string]any{"App; DROP": "pool_view_owner"}}}
+	if _, err := Run(schema, cfg, Options{OutputRoot: t.TempDir(), ServicePath: service, Naming: naming.Default()}); err == nil || !strings.Contains(err.Error(), "App; DROP") {
+		t.Fatalf("an unsafe pool name in viewOwners generated: %v", err)
+	}
 	cfg.Outputs = map[string]any{"sql": map[string]any{"sourceSchema": "Ledger; DROP SCHEMA x"}}
 	if _, err := Run(schema, cfg, Options{OutputRoot: t.TempDir(), ServicePath: service, Naming: naming.Default()}); err == nil || !strings.Contains(err.Error(), "sourceSchema") {
 		t.Fatalf("an unsafe source schema generated: %v", err)

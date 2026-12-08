@@ -150,6 +150,11 @@ type SQLOutputConfig struct {
 	// (SET ROLE around the view DDL). Empty creates them as the runner.
 	ViewOwner string `json:"viewOwner,omitempty"`
 
+	// ViewOwners maps a projection pool schema name to the Postgres role the
+	// migrations create that pool's views as, overriding ViewOwner for that
+	// pool. Pools absent from the map fall back to ViewOwner.
+	ViewOwners map[string]string `json:"viewOwners,omitempty"`
+
 	// SourceSchema is the Postgres schema that holds the tables the views
 	// read; the views select schema.table. Empty leaves the tables
 	// unqualified.
@@ -731,6 +736,14 @@ func (o *Outputs) SQLViewOwner() string {
 		return ""
 	}
 	return o.SQL.ViewOwner
+}
+
+// SQLViewOwners returns a copy of outputs.sql.viewOwners (nil when unset).
+func (o *Outputs) SQLViewOwners() map[string]string {
+	if o == nil || o.SQL == nil || len(o.SQL.ViewOwners) == 0 {
+		return nil
+	}
+	return maps.Clone(o.SQL.ViewOwners)
 }
 
 // SQLSourceSchema returns outputs.sql.sourceSchema ("" when unset).

@@ -23,6 +23,7 @@ func SQLOptions(cfg *schemaconfig.SchemaConfig, outputs *registry.Outputs, deps 
 		SchemaName:          cfg.Name,
 		Dependencies:        deps,
 		ViewOwner:           outputs.SQLViewOwner(),
+		ViewOwners:          outputs.SQLViewOwners(),
 		SourceSchema:        outputs.SQLSourceSchema(),
 		MetadataKeyPrefix:   n.MetadataKeyPrefix,
 		HistoryActorSetting: n.HistoryActorSetting,

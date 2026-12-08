@@ -196,6 +196,10 @@ export type SqlOutputConfig = {
    */
   readonly viewOwner?: string;
   /**
+   * Per-pool Postgres view owner overrides, keyed by projection pool schema name. When a projection's pool appears here, its migration switches to that role instead of viewOwner. Pools absent from the map fall back to viewOwner.
+   */
+  readonly viewOwners?: Readonly<Record<string, string>>;
+  /**
    * The Postgres schema that holds the tables the views read: each view selects <sourceSchema>.<table> for its source table and every joined table, so it does not depend on the migration runner's search_path. Unset leaves the tables unqualified.
    */
   readonly sourceSchema?: string;

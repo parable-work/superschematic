@@ -494,6 +494,12 @@ type Options struct {
 	// the migration runner. It must be a plain lowercase identifier.
 	ViewOwner string
 
+	// ViewOwners maps a projection's pool schema name to the Postgres role
+	// its migrations create the view as, overriding ViewOwner for that pool.
+	// Pools absent from the map fall back to ViewOwner. Keys and values must
+	// be plain lowercase identifiers.
+	ViewOwners map[string]string
+
 	// SourceSchema is the Postgres schema that holds the tables the
 	// projection views read: the source table and every joined table are
 	// selected as schema.table, so a view does not depend on the migration
@@ -818,13 +824,32 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	if opts.ViewOwner != "" {
-		if !plainIdentifierPattern.MatchString(opts.ViewOwner) {
-			return nil, fmt.Errorf("outputs.sql.viewOwner %q must be a lowercase Postgres role name", opts.ViewOwner)
+	if opts.ViewOwner != "" && !plainIdentifierPattern.MatchString(opts.ViewOwner) {
+		return nil, fmt.Errorf("outputs.sql.viewOwner %q must be a lowercase Postgres role name", opts.ViewOwner)
+	}
+	if len(opts.ViewOwners) > 0 {
+		for _, pool := range slices.Sorted(maps.Keys(opts.ViewOwners)) {
+			if !plainIdentifierPattern.MatchString(pool) {
+				return nil, fmt.Errorf("outputs.sql.viewOwners pool %q must be a lowercase Postgres schema name", pool)
+			}
+			owner := opts.ViewOwners[pool]
+			if !plainIdentifierPattern.MatchString(owner) {
+				return nil, fmt.Errorf("outputs.sql.viewOwners[%q] %q must be a lowercase Postgres role name", pool, owner)
+			}
 		}
+	}
+	if opts.ViewOwner != "" || len(opts.ViewOwners) > 0 {
 		for i := range projections {
-			projections[i].ViewOwner = opts.ViewOwner
-			projections[i].QuotedViewOwner = sqlutil.QuoteIdentifier(opts.ViewOwner)
+			viewOwner := opts.ViewOwner
+			if projections[i].Pool != "" {
+				if poolOwner, ok := opts.ViewOwners[projections[i].Pool]; ok {
+					viewOwner = poolOwner
+				}
+			}
+			if viewOwner != "" {
+				projections[i].ViewOwner = viewOwner
+				projections[i].QuotedViewOwner = sqlutil.QuoteIdentifier(viewOwner)
+			}
 		}
 	}
 	if opts.SourceSchema != "" && !plainIdentifierPattern.MatchString(opts.SourceSchema) {

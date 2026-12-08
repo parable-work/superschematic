@@ -846,6 +846,47 @@ func TestProjectionViewOwnerRendersSetRole(t *testing.T) {
 	if plain.Projections[0].QuotedViewOwner != "" {
 		t.Fatal("an unset view owner must not render a role")
 	}
+
+	// Per-pool viewOwners overrides ViewOwner for matching pools and falls back
+	// to ViewOwner for pools absent from the map.
+	if _, err := Generate(schema, Options{SchemaName: "fixture-projection", ViewOwners: map[string]string{"app; DROP": "app_view_owner"}}); err == nil {
+		t.Fatal("an unsafe pool key in ViewOwners generated")
+	}
+	if _, err := Generate(schema, Options{SchemaName: "fixture-projection", ViewOwners: map[string]string{"app": "owner; DROP ROLE x"}}); err == nil {
+		t.Fatal("an unsafe role value in ViewOwners generated")
+	}
+	poolOverride, err := Generate(schema, Options{
+		SchemaName: "fixture-projection",
+		ViewOwner:  "default_view_owner",
+		ViewOwners: map[string]string{"app": "app_override_owner"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if poolOverride.Projections[0].ViewOwner != "app_override_owner" || poolOverride.Projections[0].QuotedViewOwner != "app_override_owner" {
+		t.Fatalf("pool override view owner = %q, want app_override_owner", poolOverride.Projections[0].ViewOwner)
+	}
+	poolFallback, err := Generate(schema, Options{
+		SchemaName: "fixture-projection",
+		ViewOwner:  "default_view_owner",
+		ViewOwners: map[string]string{"other": "other_owner"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if poolFallback.Projections[0].ViewOwner != "default_view_owner" {
+		t.Fatalf("pool fallback view owner = %q, want default_view_owner", poolFallback.Projections[0].ViewOwner)
+	}
+	poolOnly, err := Generate(schema, Options{
+		SchemaName: "fixture-projection",
+		ViewOwners: map[string]string{"app": "app_only_owner"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if poolOnly.Projections[0].ViewOwner != "app_only_owner" {
+		t.Fatalf("pool-only view owner = %q, want app_only_owner", poolOnly.Projections[0].ViewOwner)
+	}
 }
 
 // TestProjectionSourceSchemaQualifiesTables checks outputs.sql.sourceSchema:

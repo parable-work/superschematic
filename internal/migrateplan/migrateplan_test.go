@@ -490,6 +490,21 @@ func TestSQLConfigViewOwnerSourceSchemaAndSidecars(t *testing.T) {
 	assert.Contains(t, string(resp.Plan), `FROM shop.\"order\"`)
 	assert.Contains(t, string(resp.Plan), `SET LOCAL ROLE shop_view_owner`)
 	assert.Contains(t, string(resp.Plan), `Portland`)
+
+	// Per-pool viewOwners overrides viewOwner for the matching pool in migrateplan.
+	overrideBody := `{
+		"version": 1,
+		"dialect": "postgres",
+		"documents": [` + projDoc + `],
+		"from": null,
+		"sql": {"viewOwner": "shop_view_owner", "viewOwners": {"analytics": "analytics_view_owner"}, "sourceSchema": "shop"},
+		"compositeDefaults": {"Address": {"city": "Portland"}}
+	}`
+	overrideReq, err := ReadRequest(strings.NewReader(overrideBody))
+	require.NoError(t, err)
+	overrideResp, err := Answer(overrideReq, Env{Registry: reg})
+	require.NoError(t, err)
+	assert.Contains(t, string(overrideResp.Plan), `SET LOCAL ROLE analytics_view_owner`)
 }
 
 // TestCrossServiceDependencies verifies resolving cross-service dependency

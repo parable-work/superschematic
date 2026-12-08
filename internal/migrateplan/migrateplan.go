@@ -52,6 +52,7 @@ const queriesDatabaseEnv = "SUPERSCHEMATIC_QUERIES_DATABASE_URL"
 // source schema qualification, and search options.
 type SQLConfig struct {
 	ViewOwner    string                    `json:"viewOwner,omitempty"`
+	ViewOwners   map[string]string         `json:"viewOwners,omitempty"`
 	SourceSchema string                    `json:"sourceSchema,omitempty"`
 	Search       *registry.SQLSearchConfig `json:"search,omitempty"`
 }
@@ -461,6 +462,7 @@ func (env Env) sqlOutputs() *registry.Outputs {
 	return &registry.Outputs{
 		SQL: &registry.SQLOutputConfig{
 			ViewOwner:    env.SQL.ViewOwner,
+			ViewOwners:   env.SQL.ViewOwners,
 			SourceSchema: env.SQL.SourceSchema,
 			Search:       env.SQL.Search,
 		},
