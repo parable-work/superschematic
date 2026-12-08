@@ -106,7 +106,6 @@ func checkTableOperations(schema *ir.Schema, in Input, r *Result) {
 	reg := in.registry()
 	for _, m := range ops {
 		checkTableOperation(schema, db, in, reg, m.set, m.op, r)
-		refuseSQLiteMergeRoutes(schema, in, dbName, m.set.Name+"."+m.op.Name, m.op, r)
 	}
 	// Each operation the loader filled documents itself (D111).
 	documentTableOperations(schema, in.registry().ToolInvocationPolicy())
