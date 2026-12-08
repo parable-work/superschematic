@@ -5914,6 +5914,15 @@ left. `holds_state` and `payments_state` are columns, so a Reactions
 rule hears `Holds.state` turn `committed` and `Payments.state` turn
 `paid`.
 
+A row types `holdsState` and `paymentsState` by their states, or null: a
+union of their literals in TypeScript, a pointer to the types package's
+enum in Go and an `Option` of it in Rust, which their filters take too.
+The enum is named for the table, the use and the field:
+`CheckoutHoldsState` and `CheckoutPaymentsState` for a `Checkout`, as
+Pool's is `AccountPoolAvailability`. An operation's result that carries
+the state, such as `recordPaymentEvent`'s, types it by the same literals
+in TypeScript and as a string in Go and Rust.
+
 Two claims for the last unit, or two bookings of one slot, do not both
 hold it. A take locks each supply row it reads, `Supply/<table>/<key>`,
 in key order. On Postgres the lock is a transaction's advisory lock. On

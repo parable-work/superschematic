@@ -811,10 +811,11 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			})
 		}
 		var behaviors *ormBehaviors
-		// The owned fields a behavior narrows to a named enum (a Workflow's
+		// The owned fields a behavior narrows to an enum (a Workflow's
 		// state, a Reconcile's observed state, a Pool member's
-		// availability) are that enum on the row and its filter (D104), as
-		// TypeScript's repositories type them as its literals.
+		// availability, Payments' and Holds' state) are that enum on the row
+		// and its filter (D104), as TypeScript's repositories type them as
+		// its literals.
 		stateFields := map[string]string{}
 		if layout != nil && layout.Types[t.Type] != nil {
 			l := layout.Types[t.Type]
@@ -860,10 +861,15 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				typed.Uses = ormUses(typed, ops)
 				info.OperationStructs = append(info.OperationStructs, ops.Structs...)
 				info.OperationEnums = append(info.OperationEnums, ops.Enums...)
-				for field, enum := range fieldEnums[t.Type] {
-					if slices.ContainsFunc(ops.Enums, func(e behaviortypes.Enum) bool { return e.Name == enum.Name }) {
-						stateFields[field] = enum.Name
+				// An enum the narrowing writes in place (Payments' and
+				// Holds' state) is no operation's, so orm.rs declares it
+				// beside them.
+				for _, field := range behaviortypes.SortedKeys(fieldEnums[t.Type]) {
+					enum := fieldEnums[t.Type][field]
+					if !slices.ContainsFunc(info.OperationEnums, func(e behaviortypes.Enum) bool { return e.Name == enum.Name }) {
+						info.OperationEnums = append(info.OperationEnums, enum)
 					}
+					stateFields[field] = enum.Name
 				}
 			}
 		}

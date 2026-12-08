@@ -67,34 +67,94 @@ var outRow = types.Account{PoolAvailability: &out}
 var outFilter = AccountFilter{PoolAvailability: &StateFilter[AccountPoolAvailability]{Eq: &out}}
 `
 
+// paymentsStateCheck checks fixture-payments-db's ORM: Payments' state,
+// an enum its narrowing writes in place, is named for the use's base and
+// the field, OrderPaymentsState and RefundPaymentsState, one of Payments'
+// states or nil, on the row and its filter.
+const paymentsStateCheck = `package orm
+
+import types "example.com/schemas/types/go/fixture-payments-db"
+
+var paid = OrderPaymentsStatePaid
+
+var paidRow = types.Order{Title: "tea", PaymentsState: &paid}
+
+var paidFilter = OrderFilter{PaymentsState: &StateFilter[OrderPaymentsState]{Eq: &paid}}
+
+var refundedFilter = RefundFilter{PaymentsState: &StateFilter[RefundPaymentsState]{In: []RefundPaymentsState{RefundPaymentsStateRefunded, RefundPaymentsStatePartiallyRefunded}}}
+
+func paymentsState(row *types.Order) string {
+	if row.PaymentsState == nil {
+		return ""
+	}
+	return string(*row.PaymentsState)
+}
+`
+
+// paymentsStateMisuse are refused on fixture-payments-db's ORM: a string
+// is no state, a filter of paymentsState takes its states, and one
+// table's Payments state is not another's.
+var paymentsStateMisuse = map[string]string{
+	"a string as the row's paymentsState": `var paidText = "paid"
+var _ = types.Order{PaymentsState: &paidText}`,
+	"a string filter of paymentsState": `var _ = OrderFilter{PaymentsState: &StringFilter{}}`,
+	"a refund's state as an order's": `var refunded = types.RefundPaymentsStateRefunded
+var _ = types.Order{PaymentsState: &refunded}`,
+}
+
+// commerceStateCheck checks fixture-commerce-db's ORM: Holds' state, an
+// enum its narrowing writes in place, is CheckoutHoldsState, one of Holds'
+// states or nil, on the row and its filter.
+const commerceStateCheck = `package orm
+
+import types "example.com/schemas/types/go/fixture-commerce-db"
+
+var committed = CheckoutHoldsStateCommitted
+
+var committedRow = types.Checkout{Title: "basket", HoldsState: &committed}
+
+var committedFilter = CheckoutFilter{HoldsState: &StateFilter[CheckoutHoldsState]{Ne: &committed}}
+`
+
 // TestAnOwnedFieldABehaviorNarrowsToStatesIsItsEnum generates the Go
 // types and ORM of fixture-seats-db and fixture-pool-db and builds them
 // with checks of their own: an owned field whose behavior narrows it to a
 // named enum of states (D104), a Reconcile's observed and a Pool member's
-// availability as a Workflow's status before them, is that enum on the
-// types package's struct, a pointer while it is optional, and on
-// <Type>Filter, which query.go aliases with its values; TypeScript's
-// repositories type it as the states' literals (tsgen's seatsCheck). A
-// string in its place is refused.
+// availability as a Workflow's status before them, and Payments' and
+// Holds' state, is that enum on the types package's struct, a pointer
+// while it is optional, and on <Type>Filter, which query.go aliases with
+// its values; TypeScript's repositories type it as the states' literals
+// (tsgen's seatsCheck). A string in its place is refused.
 func TestAnOwnedFieldABehaviorNarrowsToStatesIsItsEnum(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
 	}
 	for _, tc := range []struct {
 		fixture string
+		typ     string
 		check   string
 		want    map[string][]string
 		misuse  map[string]string
 	}{
-		{seatsFixture, seatsStateCheck, map[string][]string{
+		{seatsFixture, "Sandbox", seatsStateCheck, map[string][]string{
 			"types/behaviors.go": {"type SandboxObservedState string", `SandboxObservedStateUnreachable SandboxObservedState = "unreachable"`, "type SandboxStatusState string"},
 			"types/types.go":     {"Observed *SandboxObservedState", "Status SandboxStatusState"},
 			"orm/query.go":       {"type SandboxObservedState = types.SandboxObservedState", "Observed             *StateFilter[SandboxObservedState]"},
 		}, seatsStateMisuse},
-		{poolFixture, poolStateCheck, map[string][]string{
+		{poolFixture, "Account", poolStateCheck, map[string][]string{
 			"types/behaviors.go": {"type AccountPoolAvailability string"},
 			"types/types.go":     {"PoolAvailability *AccountPoolAvailability"},
 			"orm/query.go":       {"type AccountPoolAvailability = types.AccountPoolAvailability", "PoolAvailability *StateFilter[AccountPoolAvailability]"},
+		}, nil},
+		{paymentsFixture, "Order", paymentsStateCheck, map[string][]string{
+			"types/behaviors.go": {"type OrderPaymentsState string", `OrderPaymentsStatePartiallyRefunded OrderPaymentsState = "partiallyRefunded"`, "type RefundPaymentsState string"},
+			"types/types.go":     {"PaymentsState *OrderPaymentsState", "PaymentsState *RefundPaymentsState", "PaymentsCurrency string"},
+			"orm/query.go":       {"type OrderPaymentsState = types.OrderPaymentsState", "PaymentsState *StateFilter[OrderPaymentsState]", "PaymentsState *StateFilter[RefundPaymentsState]"},
+		}, paymentsStateMisuse},
+		{commerceFixture, "Checkout", commerceStateCheck, map[string][]string{
+			"types/behaviors.go": {"type CheckoutHoldsState string", `CheckoutHoldsStateNone CheckoutHoldsState = "none"`},
+			"types/types.go":     {"HoldsState *CheckoutHoldsState"},
+			"orm/query.go":       {"type CheckoutHoldsState = types.CheckoutHoldsState", "HoldsState *StateFilter[CheckoutHoldsState]"},
 		}, nil},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
@@ -159,7 +219,7 @@ func TestAnOwnedFieldABehaviorNarrowsToStatesIsItsEnum(t *testing.T) {
 			}
 			for what, statement := range tc.misuse {
 				misuse := filepath.Join(ormDir, "state_misuse.go")
-				source := "package orm\n\nimport types \"" + typesModule + "\"\n\nvar _ types.Sandbox\n\n" + statement + "\n"
+				source := "package orm\n\nimport types \"" + typesModule + "\"\n\nvar _ types." + tc.typ + "\n\n" + statement + "\n"
 				if err := os.WriteFile(misuse, []byte(source), 0o644); err != nil {
 					t.Fatal(err)
 				}

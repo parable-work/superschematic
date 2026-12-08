@@ -4,7 +4,6 @@ package orm
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -732,7 +731,7 @@ func (r *CheckoutRepository) GetOne(ctx context.Context, id types.IdentityUUID, 
 	// Create temporary variables for nullable fields that need pointer scanning
 
 	var tempLines []byte
-	var tempHoldsState sql.NullString
+	var tempHoldsState *types.CheckoutHoldsState
 	var tempHoldsTotal []byte
 	var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -787,8 +786,9 @@ func (r *CheckoutRepository) GetOne(ctx context.Context, id types.IdentityUUID, 
 					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field lines: %w", err)
 				}
 			}
-			if selectedHoldsState && tempHoldsState.Valid {
-				result.HoldsState = tempHoldsState.String
+			if selectedHoldsState && tempHoldsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.HoldsState = tempHoldsState
 			}
 			if len(tempHoldsTotal) > 0 {
 				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
@@ -836,8 +836,9 @@ func (r *CheckoutRepository) GetOne(ctx context.Context, id types.IdentityUUID, 
 					return nil, fmt.Errorf("failed to decode JSON field lines: %w", err)
 				}
 			}
-			if tempHoldsState.Valid {
-				result.HoldsState = tempHoldsState.String
+			if tempHoldsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.HoldsState = tempHoldsState
 			}
 			if len(tempHoldsTotal) > 0 {
 				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
@@ -958,7 +959,7 @@ func (r *CheckoutRepository) getManyByIDs(ctx context.Context, uniqueIDs []types
 		// Create temporary variables for nullable fields that need pointer scanning
 
 		var tempLines []byte
-		var tempHoldsState sql.NullString
+		var tempHoldsState *types.CheckoutHoldsState
 		var tempHoldsTotal []byte
 		var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -997,8 +998,8 @@ func (r *CheckoutRepository) getManyByIDs(ctx context.Context, uniqueIDs []types
 				return nil, fmt.Errorf("failed to decode JSON field lines: %w", err)
 			}
 		}
-		if tempHoldsState.Valid {
-			entity.HoldsState = tempHoldsState.String
+		if tempHoldsState != nil {
+			entity.HoldsState = tempHoldsState
 		}
 		if len(tempHoldsTotal) > 0 {
 			if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &entity.HoldsTotal); err != nil {
@@ -1103,7 +1104,7 @@ func (r *CheckoutRepository) FindOne(ctx context.Context, filter *CheckoutFilter
 	// Create temporary variables for nullable fields that need pointer scanning
 
 	var tempLines []byte
-	var tempHoldsState sql.NullString
+	var tempHoldsState *types.CheckoutHoldsState
 	var tempHoldsTotal []byte
 	var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -1158,8 +1159,9 @@ func (r *CheckoutRepository) FindOne(ctx context.Context, filter *CheckoutFilter
 					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field lines: %w", err)
 				}
 			}
-			if selectedHoldsState && tempHoldsState.Valid {
-				result.HoldsState = tempHoldsState.String
+			if selectedHoldsState && tempHoldsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.HoldsState = tempHoldsState
 			}
 			if len(tempHoldsTotal) > 0 {
 				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
@@ -1214,8 +1216,9 @@ func (r *CheckoutRepository) FindOne(ctx context.Context, filter *CheckoutFilter
 					return nil, fmt.Errorf("failed to decode JSON field lines: %w", err)
 				}
 			}
-			if tempHoldsState.Valid {
-				result.HoldsState = tempHoldsState.String
+			if tempHoldsState != nil {
+				// Complex type: nullable complex types are pointers, assign directly
+				result.HoldsState = tempHoldsState
 			}
 			if len(tempHoldsTotal) > 0 {
 				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
@@ -1450,7 +1453,7 @@ func (r *CheckoutRepository) findRows(ctx context.Context, method, query string,
 		// Create temporary variables for nullable fields that need pointer scanning (per-row)
 
 		var tempLines []byte
-		var tempHoldsState sql.NullString
+		var tempHoldsState *types.CheckoutHoldsState
 		var tempHoldsTotal []byte
 		var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -1504,8 +1507,9 @@ func (r *CheckoutRepository) findRows(ctx context.Context, method, query string,
 				jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field lines: %w", err)
 			}
 		}
-		if selectedHoldsState && tempHoldsState.Valid {
-			result.HoldsState = tempHoldsState.String
+		if selectedHoldsState && tempHoldsState != nil {
+			// Complex type: nullable complex types are pointers, assign directly
+			result.HoldsState = tempHoldsState
 		}
 		if len(tempHoldsTotal) > 0 {
 			if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
@@ -1819,7 +1823,7 @@ func (r *CheckoutRepository) scanReturned(row pgx.Row, extra ...any) (*types.Che
 	// Create temporary variables for nullable fields that need pointer scanning
 
 	var tempLines []byte
-	var tempHoldsState sql.NullString
+	var tempHoldsState *types.CheckoutHoldsState
 	var tempHoldsTotal []byte
 	var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -1861,8 +1865,9 @@ func (r *CheckoutRepository) scanReturned(row pgx.Row, extra ...any) (*types.Che
 			return nil, fmt.Errorf("failed to decode JSON field lines: %w", err)
 		}
 	}
-	if tempHoldsState.Valid {
-		result.HoldsState = tempHoldsState.String
+	if tempHoldsState != nil {
+		// Complex type: nullable complex types are pointers, assign directly
+		result.HoldsState = tempHoldsState
 	}
 	if len(tempHoldsTotal) > 0 {
 		if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {

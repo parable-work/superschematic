@@ -972,6 +972,19 @@ type InventoryPage struct {
 // Filters and Update Structs
 // ========================================
 
+// CheckoutHoldsState is a state of Checkout's Holds.
+type CheckoutHoldsState = types.CheckoutHoldsState
+
+// The values of CheckoutHoldsState.
+const (
+	CheckoutHoldsStateNone      = types.CheckoutHoldsStateNone
+	CheckoutHoldsStatePending   = types.CheckoutHoldsStatePending
+	CheckoutHoldsStateHeld      = types.CheckoutHoldsStateHeld
+	CheckoutHoldsStateCommitted = types.CheckoutHoldsStateCommitted
+	CheckoutHoldsStateReleased  = types.CheckoutHoldsStateReleased
+	CheckoutHoldsStateReturned  = types.CheckoutHoldsStateReturned
+)
+
 // CheckoutStatusState is a state of Checkout's status Workflow.
 type CheckoutStatusState = types.CheckoutStatusState
 
@@ -989,7 +1002,7 @@ const (
 type CheckoutFilter struct {
 	Id              *UUIDFilter
 	Title           *StringFilter
-	HoldsState      *StringFilter
+	HoldsState      *StateFilter[CheckoutHoldsState]
 	HoldsTotal      *StringFilter
 	Status          *StateFilter[CheckoutStatusState]
 	StatusEnteredAt *DateTimeFilter
@@ -1129,10 +1142,14 @@ func (f *CheckoutFilter) conditions(args *[]interface{}, paramOffset int) []stri
 		conditions = appendFilterNull(conditions, f.Title.IsNull, `checkout.title IS NULL`, `checkout.title IS NOT NULL`)
 	}
 	if f.HoldsState != nil {
-		conditions = appendFilterValue(conditions, args, &paramNum, `checkout.holds_state = $%d`, f.HoldsState.Eq)
-		conditions = appendFilterValue(conditions, args, &paramNum, `checkout.holds_state IS DISTINCT FROM $%d`, f.HoldsState.Ne)
-		conditions = appendFilterIn(conditions, args, &paramNum, `checkout.holds_state IN (%s)`, f.HoldsState.In)
-		conditions = appendFilterIn(conditions, args, &paramNum, `(checkout.holds_state IN (%s)) IS NOT TRUE`, f.HoldsState.NotIn)
+		if f.HoldsState.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `checkout.holds_state = $%d`, string(*f.HoldsState.Eq))
+		}
+		if f.HoldsState.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `checkout.holds_state IS DISTINCT FROM $%d`, string(*f.HoldsState.Ne))
+		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `checkout.holds_state IN (%s)`, f.HoldsState.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `(checkout.holds_state IN (%s)) IS NOT TRUE`, f.HoldsState.NotIn)
 		if f.HoldsState.ILike != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `checkout.holds_state ILIKE $%d`, "%"+*f.HoldsState.ILike+"%")
 		}

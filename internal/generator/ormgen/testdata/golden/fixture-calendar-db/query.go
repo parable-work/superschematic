@@ -942,6 +942,19 @@ type DeskPage struct {
 // Filters and Update Structs
 // ========================================
 
+// BookingHoldsState is a state of Booking's Holds.
+type BookingHoldsState = types.BookingHoldsState
+
+// The values of BookingHoldsState.
+const (
+	BookingHoldsStateNone      = types.BookingHoldsStateNone
+	BookingHoldsStatePending   = types.BookingHoldsStatePending
+	BookingHoldsStateHeld      = types.BookingHoldsStateHeld
+	BookingHoldsStateCommitted = types.BookingHoldsStateCommitted
+	BookingHoldsStateReleased  = types.BookingHoldsStateReleased
+	BookingHoldsStateReturned  = types.BookingHoldsStateReturned
+)
+
 // BookingStatusState is a state of Booking's status Workflow.
 type BookingStatusState = types.BookingStatusState
 
@@ -960,7 +973,7 @@ type BookingFilter struct {
 	Title           *StringFilter
 	SlotStart       *DateTimeFilter
 	SlotEnd         *DateTimeFilter
-	HoldsState      *StringFilter
+	HoldsState      *StateFilter[BookingHoldsState]
 	HoldsTotal      *StringFilter
 	Status          *StateFilter[BookingStatusState]
 	StatusEnteredAt *DateTimeFilter
@@ -1133,10 +1146,14 @@ func (f *BookingFilter) conditions(args *[]interface{}, paramOffset int) []strin
 		conditions = appendFilterNull(conditions, f.SlotEnd.IsNull, `booking.slot_end IS NULL`, `booking.slot_end IS NOT NULL`)
 	}
 	if f.HoldsState != nil {
-		conditions = appendFilterValue(conditions, args, &paramNum, `booking.holds_state = $%d`, f.HoldsState.Eq)
-		conditions = appendFilterValue(conditions, args, &paramNum, `booking.holds_state IS DISTINCT FROM $%d`, f.HoldsState.Ne)
-		conditions = appendFilterIn(conditions, args, &paramNum, `booking.holds_state IN (%s)`, f.HoldsState.In)
-		conditions = appendFilterIn(conditions, args, &paramNum, `(booking.holds_state IN (%s)) IS NOT TRUE`, f.HoldsState.NotIn)
+		if f.HoldsState.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `booking.holds_state = $%d`, string(*f.HoldsState.Eq))
+		}
+		if f.HoldsState.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `booking.holds_state IS DISTINCT FROM $%d`, string(*f.HoldsState.Ne))
+		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `booking.holds_state IN (%s)`, f.HoldsState.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `(booking.holds_state IN (%s)) IS NOT TRUE`, f.HoldsState.NotIn)
 		if f.HoldsState.ILike != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `booking.holds_state ILIKE $%d`, "%"+*f.HoldsState.ILike+"%")
 		}

@@ -3,6 +3,7 @@ package typegen
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
@@ -17,8 +18,12 @@ import (
 // a Reconcile of its status Workflow, is a *SandboxObservedState of the
 // Workflow's states, nil before the first observation, beside status, a
 // SandboxStatusState; fixture-pool-db's Account.poolAvailability is a
-// *AccountPoolAvailability. A Workflow's states are read from its config
-// without the registry, and no other field is narrowed then.
+// *AccountPoolAvailability. Payments' and Holds' state, an enum their
+// narrowing writes in place, is named for the use's base and the field:
+// fixture-payments-db's Order.paymentsState is a *OrderPaymentsState and
+// fixture-commerce-db's Checkout.holdsState a *CheckoutHoldsState. A
+// Workflow's states are read from its config without the registry, and no
+// other field is narrowed then.
 func TestAnOwnedFieldABehaviorNarrowsIsItsEnum(t *testing.T) {
 	for _, tc := range []struct {
 		fixture string
@@ -32,6 +37,13 @@ func TestAnOwnedFieldABehaviorNarrowsIsItsEnum(t *testing.T) {
 		}},
 		{"fixture-pool-db", "Account", map[string]string{"poolAvailability": "*AccountPoolAvailability"}, map[string][]string{
 			"AccountPoolAvailability": {"open", "near", "out"},
+		}},
+		{"fixture-payments-db", "Order", map[string]string{"paymentsState": "*OrderPaymentsState", "paymentsCurrency": "string", "status": "OrderStatusState"}, map[string][]string{
+			"OrderPaymentsState":  {"unpaid", "pending", "authorized", "paid", "partiallyRefunded", "refunded"},
+			"RefundPaymentsState": {"unpaid", "pending", "authorized", "paid", "partiallyRefunded", "refunded"},
+		}},
+		{"fixture-commerce-db", "Checkout", map[string]string{"holdsState": "*CheckoutHoldsState"}, map[string][]string{
+			"CheckoutHoldsState": {"none", "pending", "held", "committed", "released", "returned"},
 		}},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
@@ -72,7 +84,7 @@ func TestAnOwnedFieldABehaviorNarrowsIsItsEnum(t *testing.T) {
 				t.Fatalf("generate %s without the registry: %v", tc.fixture, err)
 			}
 			for _, e := range bare.StateEnums {
-				if e.Name == "SandboxObservedState" || e.Name == "AccountPoolAvailability" {
+				if !strings.HasSuffix(e.Name, "StatusState") {
 					t.Errorf("without the registry the module declares %s", e.Name)
 				}
 			}
