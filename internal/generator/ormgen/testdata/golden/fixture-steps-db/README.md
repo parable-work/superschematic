@@ -86,9 +86,10 @@ update as `UpdateOne` does, so each use's guards hold it, Constants' and
 StateRules' among them (D104): its statement locks the row and writes
 nothing of it, and the row is read back by the key's columns, so an upsert
 whose update sets a field on a key over an expression is refused.
-`UpdateMany` and `DeleteMany` do not go through the core, and a table whose
-fields are behaviors has no `UpdateOneIfVersion` or `DeleteOneIfVersion`:
-its version is the fence every write through the core holds. A refusal of
+`UpdateMany` and `DeleteMany` do not go through the core.
+`UpdateOneIfVersion` and `DeleteOneIfVersion` do, as `UpdateOne` and
+`DeleteOne` do, and the core refuses a row at another version with
+`ErrVersionConflict`. A refusal of
 the core's is a `*rules.Refusal`, and one of an operation on a key no live
 row holds wraps `ErrNotFound` too. A raw SQL write of an owned column (`Tx.Exec`) is never
 refused. The module requires `github.com/parable-work/superschematic/runtime/rules/go`,

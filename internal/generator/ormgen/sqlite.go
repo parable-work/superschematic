@@ -454,11 +454,6 @@ func sqliteRefusal(repo *Repository) string {
 		return "it is @versioned with a history kept for some days (retentionDays), which SQLite has no prune of"
 	case len(repo.VectorFields) > 0:
 		return "it has a vector column, which SQLite has no storage for"
-	case repo.UseSealedValues() && repo.HasBehaviors:
-		// The SQLite repository seals typed Encrypted<T> envelopes and
-		// @blindIndex tokens beside the row (#661, D180); the behaviors'
-		// core writes a row whose sealed fields it carries in the row alone.
-		return "it composes behaviors and has a typed Encrypted<T> or @blindIndex field, which the behaviors' core does not seal on SQLite yet"
 	case repo.Released:
 		return "it holds a version graph's released rows, which the version graph keeps on Postgres alone"
 	}

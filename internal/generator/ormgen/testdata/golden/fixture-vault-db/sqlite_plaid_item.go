@@ -464,6 +464,33 @@ func (r *PlaidItemSQLiteRepository) Reencrypt(ctx context.Context, batch int) (i
 	return plaidItemSQLite.reencrypt(ctx, r.q(), r.keyring(), plaidItemSQLite.st.stale, batch)
 }
 
+// resealed is row, which an upsert left with status, with each encrypted
+// field want sets that row holds another value of set by UpdateOne, sealed
+// under the row's key, and UpsertUpdated; or row and status as they are
+// when it holds each already, as on Postgres (D89). A row the upsert
+// inserted holds the input's already.
+func (r *PlaidItemSQLiteRepository) resealed(ctx context.Context, row *types.PlaidItem, status UpsertStatus, want *PlaidItemUpdate) (*types.PlaidItem, UpsertStatus, error) {
+	if status == UpsertInserted || want == nil {
+		return row, status, nil
+	}
+	change := &PlaidItemUpdate{}
+	changed := false
+	if want.AccessToken != nil && row.AccessToken != *want.AccessToken {
+		change.AccessToken, changed = want.AccessToken, true
+	}
+	if want.WebhookSecret != nil && row.WebhookSecret != *want.WebhookSecret {
+		change.WebhookSecret, changed = want.WebhookSecret, true
+	}
+	if !changed {
+		return row, status, nil
+	}
+	updated, err := r.UpdateOne(ctx, *row.Id, change)
+	if err != nil {
+		return nil, status, err
+	}
+	return updated, UpsertUpdated, nil
+}
+
 // GetOne retrieves a single PlaidItem by ID
 func (r *PlaidItemSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *PlaidItemGetOptions) (*types.PlaidItem, error) {
 	key, err := plaidItemSQLite.keyArg(id)
@@ -940,9 +967,13 @@ func (r *PlaidItemSQLiteRepository) UpdateMany(ctx context.Context, filter *Plai
 	return n, nil
 }
 
-// deletedBy is the acting user a delete stamps, and ErrNoUserInContext
-// without one on a table that stamps it.
+// deletedBy is the acting user a delete stamps, or nil, and
+// ErrNoUserInContext without one on a table whose delete is soft or
+// stamps it, as on Postgres.
 func (r *PlaidItemSQLiteRepository) deletedBy(ctx context.Context) (any, error) {
+	if !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
+	}
 	return nil, nil
 }
 
@@ -1038,29 +1069,12 @@ func (r *PlaidItemSQLiteRepository) UpsertOneResult(ctx context.Context, input *
 			return err
 		}
 		row, status := rows[0], upserted.status
-		if status != UpsertInserted && sealing != nil && plaidItemSetsEncrypted(sealing) != "" {
-			encUpdate := &PlaidItemUpdate{}
-			changed := !onlyIfChanged
-			if sealing.AccessToken != nil {
-				encUpdate.AccessToken = sealing.AccessToken
-				if row.AccessToken != *sealing.AccessToken {
-					changed = true
-				}
-			}
-			if sealing.WebhookSecret != nil {
-				encUpdate.WebhookSecret = sealing.WebhookSecret
-				if row.WebhookSecret != *sealing.WebhookSecret {
-					changed = true
-				}
-			}
-			if changed {
-				in := &PlaidItemSQLiteRepository{db: r.db, tx: q.(*sql.Tx)}
-				updated, err := in.UpdateOne(ctx, *row.Id, encUpdate)
-				if err != nil {
-					return err
-				}
-				row, status = updated, UpsertUpdated
-			}
+		// Each encrypted field the update sets that the row holds another
+		// value of, resealed under the row's key; one it holds already is
+		// left as it is, as on Postgres (D89).
+		in := &PlaidItemSQLiteRepository{db: r.db, tx: q.(*sql.Tx)}
+		if row, status, err = in.resealed(ctx, row, status, sealing); err != nil {
+			return err
 		}
 		out = UpsertResult[*types.PlaidItem]{Row: row, Status: status}
 		return nil
@@ -1145,30 +1159,22 @@ func (r *PlaidItemSQLiteRepository) UpsertMany(ctx context.Context, inputs []*ty
 		}
 		for i, row := range rows {
 			status := upserted[i].status
-			if updatesEncrypted && status != UpsertInserted {
-				encUpdate := &PlaidItemUpdate{}
-				changed := !opts.OnlyIfChanged
+			if updatesEncrypted {
+				// Each encrypted field the input would have set that the row
+				// holds another value of, resealed under the row's key, as on
+				// Postgres (D89).
+				want := &PlaidItemUpdate{}
 				if update.AccessToken {
 					val := inputs[i].AccessToken
-					encUpdate.AccessToken = &val
-					if row.AccessToken != val {
-						changed = true
-					}
+					want.AccessToken = &val
 				}
 				if update.WebhookSecret {
 					val := inputs[i].WebhookSecret
-					encUpdate.WebhookSecret = &val
-					if row.WebhookSecret != val {
-						changed = true
-					}
+					want.WebhookSecret = &val
 				}
-				if changed {
-					in := &PlaidItemSQLiteRepository{db: r.db, tx: q.(*sql.Tx)}
-					updated, err := in.UpdateOne(ctx, *row.Id, encUpdate)
-					if err != nil {
-						return err
-					}
-					row, status = updated, UpsertUpdated
+				in := &PlaidItemSQLiteRepository{db: r.db, tx: q.(*sql.Tx)}
+				if row, status, err = in.resealed(ctx, row, status, want); err != nil {
+					return err
 				}
 			}
 			out = append(out, UpsertResult[*types.PlaidItem]{Row: row, Status: status})

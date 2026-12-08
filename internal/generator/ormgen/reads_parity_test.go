@@ -939,7 +939,8 @@ func TestSQLiteManyToMany(t *testing.T) {
 	if _, err := raw.Exec(string(ddl)); err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	// A soft delete stamps its acting user, on SQLite as on Postgres.
+	ctx := WithUserID(context.Background(), types.NewUUID())
 	db, err := OpenSQLite(ctx, raw)
 	if err != nil {
 		t.Fatal(err)

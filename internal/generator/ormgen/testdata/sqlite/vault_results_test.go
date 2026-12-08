@@ -53,6 +53,8 @@ func vaultAnswer(value any, err error) any {
 		return "encrypted write: " + write.Write + " " + write.Field
 	case errors.Is(err, ErrNotFound):
 		return "not found"
+	case errors.Is(err, ErrNoUserInContext):
+		return "no user"
 	}
 	return "error: " + err.Error()
 }
@@ -224,6 +226,24 @@ func vaultScript(t *testing.T, f vaultFixture) []vaultCall {
 	} else {
 		record("upsert the first item's token again, only if changed", nil, err)
 	}
+	// Without only if changed, an upsert that sets an encrypted field to
+	// the value the row holds leaves its envelope as it is, and the row
+	// unchanged when it sets no other field (D89).
+	sealedBefore := envelope("plaid_item", "access_token", first.Id)
+	upserted, err = items.UpsertOneResult(ctx, &types.PlaidItem{ItemId: "item-1", Institution: "First Bank", AccessToken: "ignored"}, PlaidItemUniqueByItemId, &PlaidItemUpdate{AccessToken: ptrOf("access-1c")}, nil)
+	if err == nil {
+		record("upsert the first item's token again", []any{string(upserted.Status), upserted.Row.AccessToken}, nil)
+	} else {
+		record("upsert the first item's token again", nil, err)
+	}
+	record("the upsert left the first item's envelope as it was", envelope("plaid_item", "access_token", first.Id) == sealedBefore, nil)
+	upserted, err = items.UpsertOneResult(ctx, &types.PlaidItem{ItemId: "item-1", Institution: "First Bank", AccessToken: "ignored"}, PlaidItemUniqueByItemId, &PlaidItemUpdate{Institution: ptrOf("First Bank"), AccessToken: ptrOf("access-1c")}, nil)
+	if err == nil {
+		record("upsert the first item's institution and token", []any{string(upserted.Status), upserted.Row.Institution, upserted.Row.AccessToken}, nil)
+	} else {
+		record("upsert the first item's institution and token", nil, err)
+	}
+	record("the upsert of another field left the first item's envelope as it was", envelope("plaid_item", "access_token", first.Id) == sealedBefore, nil)
 	upserted, err = items.UpsertOneResult(ctx, &types.PlaidItem{ItemId: "item-4", Institution: "Fourth Bank", AccessToken: "access-4"}, PlaidItemUniqueByItemId, &PlaidItemUpdate{AccessToken: ptrOf("ignored")}, nil)
 	if err == nil {
 		record("upsert a new item", []any{string(upserted.Status), upserted.Row.AccessToken}, nil)
@@ -257,6 +277,18 @@ func vaultScript(t *testing.T, f vaultFixture) []vaultCall {
 	} else {
 		record("upsert many again, only if changed", nil, err)
 	}
+	sealedBefore = envelope("plaid_item", "access_token", many[0].Id)
+	results, err = items.UpsertMany(ctx, sync("access-2b"), PlaidItemUniqueByItemId, PlaidItemFields{AccessToken: true}, nil)
+	if err == nil {
+		var held []string
+		for _, r := range results {
+			held = append(held, string(r.Status)+" "+r.Row.ItemId+"="+r.Row.AccessToken)
+		}
+		record("upsert many again", held, nil)
+	} else {
+		record("upsert many again", nil, err)
+	}
+	record("upsert many left the second item's envelope as it was", envelope("plaid_item", "access_token", many[0].Id) == sealedBefore, nil)
 
 	// A rotation puts the new key first and keeps the old one: every row
 	// opens, a write seals under the new key, and Reencrypt reseals the
@@ -283,7 +315,11 @@ func vaultScript(t *testing.T, f vaultFixture) []vaultCall {
 	_, err = f.open("").GetPlaidItemRepository().Reencrypt(ctx, 0)
 	record("reencrypt with no keys", nil, err)
 
-	// A soft delete stamps who made it, so it acts as a user.
+	// A soft delete acts as a user, with or without a deletedBy to stamp.
+	err = next.GetPlaidItemRepository().DeleteOne(ctx, *many[0].Id)
+	record("delete the second item with no user", nil, err)
+	n, err = next.GetPlaidItemRepository().DeleteMany(ctx, &PlaidItemFilter{ItemId: &StringFilter{Eq: ptrOf("item-2")}})
+	record("delete the items with no user", n, err)
 	user, err := types.ParseIdentityUUID("00000000-0000-4000-8000-0000000000a1")
 	if err != nil {
 		t.Fatal(err)
@@ -336,45 +372,53 @@ func TestVaultOnSQLiteAndPostgres(t *testing.T) {
 		}
 	}
 	want := map[string]any{
-		"the created item's plaintext":                                   []string{"access-1", "whsec-1"},
-		"the file holds the first item's access token":                   "old key",
-		"the file holds the first item's webhook secret":                 "old key",
-		"the items CreateMany made":                                      []string{"access-2", "access-3", "whsec-3"},
-		"the file holds the second item's access token":                  "old key",
-		"the credential's secret":                                        "pa-voyage",
-		"the file holds the credential's secret":                         "old key",
-		"get the first item":                                             []string{"access-1", "whsec-1"},
-		"get the items by their keys":                                    []string{"access-1", "access-2"},
-		"find the items":                                                 []string{"item-1=access-1", "item-2=access-2", "item-3=access-3"},
-		"page the items":                                                 []string{"access-1", "access-2"},
-		"get the first item with no keys":                                "no keys",
-		"get the first item with another key":                            "unknown key",
-		"find the items' ids with no keys":                               []string{"item-1=", "item-2=", "item-3="},
-		"update the first item's access token":                           "access-1b",
-		"the first item's access token, read back":                       "access-1b",
-		"clear the third item's webhook secret":                          "",
-		"the file holds the third item's webhook secret":                 "NULL",
-		"UpdateMany of an encrypted field":                               "encrypted write: UpdateMany accessToken",
-		"UpdateMany of another field":                                    1,
-		"upsert the first item":                                          []any{"updated", "item-1", "access-1c", true},
-		"the file holds the upserted token":                              "old key",
-		"upsert the first item's token again, only if changed":           []any{"unchanged", "access-1c"},
-		"upsert a new item":                                              []any{"inserted", "access-4"},
-		"upsert many":                                                    []string{"updated item-2=access-2b", "inserted item-9=access-9"},
-		"the file holds the second item's resealed token":                "old key",
-		"upsert many again, only if changed":                             []string{"unchanged item-2=access-2b", "unchanged item-9=access-9"},
-		"find the items after the rotation":                              []string{"item-1=access-1c", "item-2=access-2b", "item-3=access-3", "item-4=access-4", "item-9=access-9"},
-		"the file holds the token written after the rotation":            "new key",
-		"reencrypt the items":                                            4,
-		"the file holds the first item's token after reencrypt":          "new key",
-		"the file holds the first item's webhook secret after reencrypt": "new key",
-		"reencrypt the items again":                                      0,
-		"reencrypt the credentials":                                      1,
-		"find the items with the new key alone":                          []string{"item-1=access-1c", "item-2=access-2b", "item-3=access-3b", "item-4=access-4", "item-9=access-9"},
-		"find the items with the old key alone":                          "unknown key",
-		"reencrypt with no keys":                                         "no keys",
-		"delete the second item":                                         nil,
-		"find the items after the delete":                                []string{"item-1=access-1c", "item-3=access-3b", "item-4=access-4", "item-9=access-9"},
+		"the created item's plaintext":                                         []string{"access-1", "whsec-1"},
+		"the file holds the first item's access token":                         "old key",
+		"the file holds the first item's webhook secret":                       "old key",
+		"the items CreateMany made":                                            []string{"access-2", "access-3", "whsec-3"},
+		"the file holds the second item's access token":                        "old key",
+		"the credential's secret":                                              "pa-voyage",
+		"the file holds the credential's secret":                               "old key",
+		"get the first item":                                                   []string{"access-1", "whsec-1"},
+		"get the items by their keys":                                          []string{"access-1", "access-2"},
+		"find the items":                                                       []string{"item-1=access-1", "item-2=access-2", "item-3=access-3"},
+		"page the items":                                                       []string{"access-1", "access-2"},
+		"get the first item with no keys":                                      "no keys",
+		"get the first item with another key":                                  "unknown key",
+		"find the items' ids with no keys":                                     []string{"item-1=", "item-2=", "item-3="},
+		"update the first item's access token":                                 "access-1b",
+		"the first item's access token, read back":                             "access-1b",
+		"clear the third item's webhook secret":                                "",
+		"the file holds the third item's webhook secret":                       "NULL",
+		"UpdateMany of an encrypted field":                                     "encrypted write: UpdateMany accessToken",
+		"UpdateMany of another field":                                          1,
+		"upsert the first item":                                                []any{"updated", "item-1", "access-1c", true},
+		"the file holds the upserted token":                                    "old key",
+		"upsert the first item's token again, only if changed":                 []any{"unchanged", "access-1c"},
+		"upsert the first item's token again":                                  []any{"unchanged", "access-1c"},
+		"the upsert left the first item's envelope as it was":                  true,
+		"upsert the first item's institution and token":                        []any{"updated", "First Bank", "access-1c"},
+		"the upsert of another field left the first item's envelope as it was": true,
+		"upsert a new item":                                                    []any{"inserted", "access-4"},
+		"upsert many":                                                          []string{"updated item-2=access-2b", "inserted item-9=access-9"},
+		"the file holds the second item's resealed token":                      "old key",
+		"upsert many again, only if changed":                                   []string{"unchanged item-2=access-2b", "unchanged item-9=access-9"},
+		"upsert many again":                                                    []string{"unchanged item-2=access-2b", "unchanged item-9=access-9"},
+		"upsert many left the second item's envelope as it was":                true,
+		"find the items after the rotation":                                    []string{"item-1=access-1c", "item-2=access-2b", "item-3=access-3", "item-4=access-4", "item-9=access-9"},
+		"the file holds the token written after the rotation":                  "new key",
+		"reencrypt the items":                                                  4,
+		"the file holds the first item's token after reencrypt":                "new key",
+		"the file holds the first item's webhook secret after reencrypt":       "new key",
+		"reencrypt the items again":                                            0,
+		"reencrypt the credentials":                                            1,
+		"find the items with the new key alone":                                []string{"item-1=access-1c", "item-2=access-2b", "item-3=access-3b", "item-4=access-4", "item-9=access-9"},
+		"find the items with the old key alone":                                "unknown key",
+		"reencrypt with no keys":                                               "no keys",
+		"delete the second item with no user":                                  "no user",
+		"delete the items with no user":                                        "no user",
+		"delete the second item":                                               nil,
+		"find the items after the delete":                                      []string{"item-1=access-1c", "item-3=access-3b", "item-4=access-4", "item-9=access-9"},
 	}
 	for _, call := range onSQLite {
 		if w, ok := want[call.name]; ok && !reflect.DeepEqual(call.answer, w) {
