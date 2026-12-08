@@ -169,7 +169,7 @@ func CheckScaffoldDependencies(schema *ir.Schema, cfg *schemaconfig.SchemaConfig
 		if _, err := os.Stat(manifest); err != nil {
 			return nil
 		}
-		site, err := sitegen.Of(r.Schema, r.Options.Naming, r.siteSDKs)
+		site, err := sitegen.Of(r.Schema, r.Options.Naming, r.siteSDKs, nil)
 		if err != nil {
 			return nil
 		}

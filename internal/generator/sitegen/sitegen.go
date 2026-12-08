@@ -7,7 +7,8 @@
 // each API the site calls with its public base URL and a client of its
 // generated TypeScript SDK at that address. When the package is missing,
 // it scaffolds a minimal site there once, type-checked and built with
-// `bun build` (D101).
+// `bun build` (D101), which reads each API with a @subscribable operation
+// through the live client beside its SDK (#698).
 //
 // The config module imports each API's SDK: the SDKs validate through
 // superscalar, whose browser build a bundler takes through the `browser`
@@ -64,6 +65,14 @@ type API struct {
 
 	// Client is the SDK's root class, `ShopApiSDK`; empty with Package.
 	Client string
+
+	// Live is the class of the live client beside the SDK (#698),
+	// `ShopApiLive`, which the build writes for an API with a
+	// @subscribable operation, and Reads those operations as the live
+	// client names them, `product.listProducts`. A scaffold sets them
+	// (LiveReads); both are empty for an API with none, or with no SDK.
+	Live  string
+	Reads []string
 }
 
 // HasSDK reports whether the API's config generates a TypeScript SDK.
@@ -73,6 +82,19 @@ func (a API) HasSDK() bool { return a.Package != "" }
 // generates a TypeScript SDK. The generator reads it from the API's
 // config; a nil SDKs takes every API to have one.
 type SDKs func(service string) bool
+
+// LiveReads returns the @subscribable operations of the API service named
+// service, `<namespace>.<operation>` as its SDK's live client names them,
+// sorted, or none when it has none or its schema cannot be read. Only a
+// scaffold asks, once, since reading an API's schema may load it.
+type LiveReads func(service string) []string
+
+// LiveClassName is the class of the live client beside the TypeScript SDK
+// of the API service named service (#698): its SDK's class, `ShopApiSDK`,
+// with Live in place of SDK.
+func LiveClassName(service string) string {
+	return strings.TrimSuffix(sdkgen.ClassName(service), "SDK") + "Live"
+}
 
 // Site is what the generator writes for one Site service.
 type Site struct {
@@ -88,6 +110,20 @@ type Site struct {
 
 	// APIs are the APIs it calls, sorted by service.
 	APIs []API
+
+	// liveReads reads the live reads of each API a scaffold names.
+	liveReads LiveReads
+}
+
+// LiveAPI returns the first API the site calls that has a live client,
+// which the scaffold reads it through, or nil.
+func (s *Site) LiveAPI() *API {
+	for i := range s.APIs {
+		if s.APIs[i].Live != "" {
+			return &s.APIs[i]
+		}
+	}
+	return nil
 }
 
 // Dependencies are what the site's package depends on for the packages
@@ -115,8 +151,10 @@ func (s *Site) SDKPackages() []string {
 }
 
 // Of reads what the generator writes for the Site schema s, with an SDK
-// client for each API it calls whose config generates a TypeScript SDK.
-func Of(s *ir.Schema, n naming.Naming, sdks SDKs) (*Site, error) {
+// client for each API it calls whose config generates a TypeScript SDK. A
+// scaffold reads each such API through its live client when reads names a
+// @subscribable operation of it; a nil reads names none.
+func Of(s *ir.Schema, n naming.Naming, sdks SDKs, reads LiveReads) (*Site, error) {
 	if s == nil || s.Kind != ir.SchemaKindSite {
 		return nil, errors.New("sitegen: not a Site schema")
 	}
@@ -131,6 +169,8 @@ func Of(s *ir.Schema, n naming.Naming, sdks SDKs) (*Site, error) {
 		Service: s.Name,
 		Package: PackageName(n, s.Name),
 		Config:  cfg.WithDefaults(),
+
+		liveReads: reads,
 	}
 	seen := map[string]string{}
 	for _, call := range s.Calls {
@@ -218,9 +258,20 @@ func (s *Site) Write(dir string) (scaffolded bool, err error) {
 // type-checks the site, then bundles index.html and its script with `bun
 // build` (BuildScript, D101), and whose dev script serves them with Bun's
 // dev server, which reloads them on an edit, on PORT, as stack dev runs a
-// site's dev server (D82); a script that lists the APIs it calls; and a
-// .gitignore for the build's output.
+// site's dev server (D82); a script that lists the APIs it calls, and
+// opens the live client of each that has one (#698), naming the
+// operations it reads; and a .gitignore for the build's output.
 func (s *Site) scaffold(dir string) error {
+	if s.liveReads != nil {
+		for i, api := range s.APIs {
+			if !api.HasSDK() {
+				continue
+			}
+			if reads := s.liveReads(api.Service); len(reads) > 0 {
+				s.APIs[i].Live, s.APIs[i].Reads = LiveClassName(api.Service), reads
+			}
+		}
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
 		return fmt.Errorf("sitegen: create site package %s: %w", dir, err)
 	}
@@ -266,6 +317,7 @@ func writeIfChanged(path string, content []byte) error {
 
 var funcs = template.FuncMap{
 	"tsQuote":         tsutil.Quote,
+	"join":            strings.Join,
 	"configPath":      func() string { return ir.SiteConfigPath },
 	"tsVersion":       func() string { return TypeScriptVersion },
 	"configFile":      func() string { return strings.TrimSuffix(ConfigFile, ".ts") },
@@ -454,13 +506,50 @@ var indexTemplate = template.Must(template.New("index.html").Funcs(funcs).Parse(
 var mainTemplate = template.Must(template.New("main.ts").Funcs(funcs).Parse(`// The {{ .Service }} site. superschematic scaffolded this file once; it is yours
 // to change. loadApis() reads the address of each API the site calls from
 // the config each environment serves at {{ configPath }}.
+{{- with .LiveAPI }}
+//
+// An API with a @subscribable operation is read through the live client
+// beside its SDK (#698), which needs no UI library. A read is a query of
+// the client's store: two readers of one operation and its arguments share
+// one stream and one result, the server sends a new result on each change
+// to the tables it watches, and query.getSnapshot() is its state, loading,
+// a result or an error. The client's write(operation, args, { optimistic })
+// may show a change before the server answers, and takes it back if the
+// server refuses it. react.ts, beside live.ts, binds the client to React.
+{{- end }}
 import { loadApis } from '../{{ configFile }}';
+{{- range .APIs }}{{ if .Live }}
+import { {{ .Live }} } from {{ tsQuote (printf "%s/live" .Package) }};
+{{- end }}{{ end }}
 
 const app = document.getElementById('app');
 
 loadApis().then(
   apis => {
     if (!app) return;
+{{- with .LiveAPI }}
+    // The live client of each API with a @subscribable operation. Read one
+    // with its arguments, and show each state it reaches:
+    //
+    //   const query = live.{{ .Property }}.{{ index .Reads 0 }}(...);
+    //   const stop = query.subscribe(() => show(query.getSnapshot()));
+    //
+    // A user signed in reads through a client with their session token,
+    // apis.{{ .Property }}.client({ auth: { token } }).
+    const live = {
+{{- range $.APIs }}{{ if .Live }}
+      // {{ .Service }}: {{ join .Reads ", " }}
+      {{ .Property }}: new {{ .Live }}(apis.{{ .Property }}.client()),
+{{- end }}{{ end }}
+    };
+    app.replaceChildren(
+      ...Object.entries(apis).map(([name, api]) => {
+        const item = document.createElement('p');
+        item.textContent = ` + "`" + `${api.service}: ${api.baseUrl}${name in live ? ', read live' : ''}` + "`" + `;
+        return item;
+      })
+    );
+{{- else }}
     app.replaceChildren(
       ...Object.values(apis).map(api => {
         const item = document.createElement('p');
@@ -468,6 +557,7 @@ loadApis().then(
         return item;
       })
     );
+{{- end }}
   },
   (error: unknown) => {
     if (app) app.textContent = error instanceof Error ? error.message : String(error);
