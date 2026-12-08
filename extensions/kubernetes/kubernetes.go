@@ -1,9 +1,10 @@
 // Package kubernetes is the kubernetes target of the stack model
 // (docs/stack-model.md, section 21): servers as Deployments behind
-// ClusterIP Services in one namespace of a Kubernetes cluster, each with a
-// ServiceAccount of its own, admitted to one another by NetworkPolicies
-// derived from the stack's calls, and identified to one another by
-// projected service account tokens the callee verifies against the
+// ClusterIP Services in one namespace of a Kubernetes cluster, jobs as
+// CronJobs, workers and derivers as Deployments with no Service, each
+// with a ServiceAccount of its own, admitted to the servers they call by
+// NetworkPolicies derived from the stack's calls, and identified to them
+// by projected service account tokens the callee verifies against the
 // cluster's own keys (D37, section 9.2). It is the platform the GKE and
 // hosted Kubernetes targets of section 6.8 share; their databases and the
 // rest of what they place are later registrations.
@@ -50,8 +51,19 @@ const (
 	// Deployment runs servers as Deployments behind Services.
 	Deployment = "kubernetes.deployment"
 
-	// HTTPConnector connects a server to one it calls.
-	HTTPConnector = "kubernetes.deployment-deployment"
+	// CronJob runs jobs as CronJobs; Worker runs workers, and Deriver
+	// derivers, as Deployments with no Service.
+	CronJob = "kubernetes.cronjob"
+	Worker  = "kubernetes.worker"
+	Deriver = "kubernetes.deriver"
+
+	// HTTPConnector connects a server to one it calls; JobHTTPConnector,
+	// WorkerHTTPConnector and DeriverHTTPConnector connect a job, a worker
+	// and a deriver, whose calls are their API's, as a server's are.
+	HTTPConnector        = "kubernetes.deployment-deployment"
+	JobHTTPConnector     = "kubernetes.cronjob-deployment"
+	WorkerHTTPConnector  = "kubernetes.worker-deployment"
+	DeriverHTTPConnector = "kubernetes.deriver-deployment"
 
 	// Provisioner is the provisioner the target names. The pulumi
 	// extension registers it.
@@ -72,6 +84,7 @@ const ProviderVersion = "4.35.1"
 // apiVersion and a kind each. Each is pinned in schemas/.
 const (
 	TypeDeployment     = "kubernetes:apps/v1:Deployment"
+	TypeCronJob        = "kubernetes:batch/v1:CronJob"
 	TypeService        = "kubernetes:core/v1:Service"
 	TypeServiceAccount = "kubernetes:core/v1:ServiceAccount"
 	TypeSecret         = "kubernetes:core/v1:Secret"
@@ -137,9 +150,23 @@ const deploymentSettings = `{
   "additionalProperties": false
 }`
 
-// onlyServers is why the target places no deployable of a kind but a
-// server (section 21.5).
-const onlyServers = "the kubernetes target places servers only so far (docs/stack-model.md, section 21.5, #634): its databases, jobs, workers, buckets, memory stores, sites and apps are later registrations"
+// podSettings is the schema of the settings of a job, a worker or a
+// deriver: a server's but replicas, since a job runs one pod a run and a
+// worker's or a deriver's instances are the core's settings
+// (ir.ResolvedWorker, ir.ResolvedDeriver).
+const podSettings = `{
+  "type": "object",
+  "properties": {
+    "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
+    "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}}
+  },
+  "additionalProperties": false
+}`
+
+// notYet is why the target places no deployable of a kind but a server, a
+// job, a worker or a deriver (section 21.5).
+const notYet = "the kubernetes target places servers, jobs, workers and derivers only so far (docs/stack-model.md, section 21.5, #634): its databases, buckets, memory stores, sites and apps are later registrations"
 
 // values are an environment's kubernetes values, defaults applied.
 type values struct {
@@ -175,30 +202,37 @@ type Extension struct{}
 // Name is the extension's name.
 func (Extension) Name() string { return Name }
 
-// Register adds the kubernetes target, its server platform and http
-// connector, and the pinned schema of every resource type they emit. The
+// Register adds the kubernetes target, its server, job, worker and deriver
+// platforms and their http connectors, and the pinned schema of every
+// resource type they emit. The
 // target names no deploy seam yet, so an environment resolves and renders
 // its program but `stack deploy` refuses it; the cluster's operator
 // creates the namespace and the Secrets a stack's secret fields read
 // (section 21.5).
 func (Extension) Register(r *registry.Registry) error {
-	if err := r.RegisterPlatform(registry.PlatformSpec{
-		Name:      Deployment,
-		Extension: Name,
-		Provider:  Provider,
-		Kind:      ir.DeployableServer,
-		Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
-		Settings:  json.RawMessage(deploymentSettings),
-		NameOf:    deploymentName,
-		AddressOf: deploymentAddress,
-		Lower:     lowerDeployment,
-	}); err != nil {
-		return err
+	languages := []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust}
+	noAddress := func(registry.PlatformContext) any { return nil }
+	for _, spec := range []registry.PlatformSpec{
+		{Name: Deployment, Kind: ir.DeployableServer, Settings: json.RawMessage(deploymentSettings), AddressOf: deploymentAddress, Lower: lowerDeployment},
+		{Name: CronJob, Kind: ir.DeployableJob, Settings: json.RawMessage(podSettings), AddressOf: noAddress, Lower: lowerCronJob},
+		{Name: Worker, Kind: ir.DeployableWorker, Settings: json.RawMessage(podSettings), AddressOf: noAddress, Lower: lowerWorker},
+		{Name: Deriver, Kind: ir.DeployableDeriver, Settings: json.RawMessage(podSettings), AddressOf: noAddress, Lower: lowerDeriver},
+	} {
+		spec.Extension, spec.Provider, spec.Languages, spec.NameOf = Name, Provider, languages, deploymentName
+		if err := r.RegisterPlatform(spec); err != nil {
+			return err
+		}
 	}
-	if err := r.RegisterConnector(registry.ConnectorSpec{
-		Name: HTTPConnector, Extension: Name, Edge: ir.EdgeHTTP, From: Deployment, To: Deployment, Connect: connectHTTP,
-	}); err != nil {
-		return err
+	for _, spec := range []registry.ConnectorSpec{
+		{Name: HTTPConnector, From: Deployment},
+		{Name: JobHTTPConnector, From: CronJob},
+		{Name: WorkerHTTPConnector, From: Worker},
+		{Name: DeriverHTTPConnector, From: Deriver},
+	} {
+		spec.Extension, spec.Edge, spec.To, spec.Connect = Name, ir.EdgeHTTP, Deployment, connectHTTP
+		if err := r.RegisterConnector(spec); err != nil {
+			return err
+		}
 	}
 	types, err := schemas.ResourceTypes(ProviderVersion)
 	if err != nil {
@@ -206,15 +240,19 @@ func (Extension) Register(r *registry.Registry) error {
 	}
 	unplaced := map[ir.DeployableKind]string{}
 	for _, kind := range []ir.DeployableKind{
-		ir.DeployableDatabase, ir.DeployableJob, ir.DeployableSite, ir.DeployableBucket,
-		ir.DeployableWorker, ir.DeployableDeriver, ir.DeployableMemoryStore, ir.DeployableApp,
+		ir.DeployableDatabase, ir.DeployableSite, ir.DeployableBucket, ir.DeployableMemoryStore, ir.DeployableApp,
 	} {
-		unplaced[kind] = onlyServers
+		unplaced[kind] = notYet
 	}
 	return r.RegisterTarget(registry.TargetSpec{
-		Name:          Target,
-		Extension:     Name,
-		Platforms:     map[ir.DeployableKind]string{ir.DeployableServer: Deployment},
+		Name:      Target,
+		Extension: Name,
+		Platforms: map[ir.DeployableKind]string{
+			ir.DeployableServer:  Deployment,
+			ir.DeployableJob:     CronJob,
+			ir.DeployableWorker:  Worker,
+			ir.DeployableDeriver: Deriver,
+		},
 		Unplaced:      unplaced,
 		Values:        json.RawMessage(targetValues),
 		Provisioner:   Provisioner,

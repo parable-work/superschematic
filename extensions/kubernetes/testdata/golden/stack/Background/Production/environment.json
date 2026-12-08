@@ -1,0 +1,2074 @@
+{
+  "version": 1,
+  "stack": "Background",
+  "environment": "Production",
+  "target": "kubernetes",
+  "provisioner": "pulumi",
+  "values": {
+    "imageRepository": "ghcr.io/acme",
+    "namespace": "background",
+    "serviceAccountIssuer": "https://kubernetes.default.svc.cluster.local"
+  },
+  "deployables": [
+    {
+      "name": "catalog-api",
+      "kind": "server",
+      "platform": "kubernetes.deployment",
+      "services": [
+        {
+          "name": "catalog-api",
+          "kind": "API"
+        }
+      ],
+      "language": "GO",
+      "artifact": "image",
+      "resourceName": "catalog-api",
+      "address": "http://catalog-api.background.svc.cluster.local",
+      "bindings": [
+        {
+          "field": "CATALOG_API_CALLERS",
+          "source": "derived",
+          "value": {
+            "issuers": [
+              {
+                "algorithms": [
+                  "RS256",
+                  "ES256"
+                ],
+                "audience": "http://catalog-api.background.svc.cluster.local",
+                "callers": [
+                  {
+                    "deployable": "orders-api",
+                    "serves": [
+                      "orders-api"
+                    ],
+                    "subject": "system:serviceaccount:background:orders-api"
+                  },
+                  {
+                    "deployable": "orders-api-fulfil-orders",
+                    "serves": [
+                      "orders-api"
+                    ],
+                    "subject": "system:serviceaccount:background:orders-api-fulfil-orders"
+                  },
+                  {
+                    "deployable": "orders-api-reindex",
+                    "serves": [
+                      "orders-api"
+                    ],
+                    "subject": "system:serviceaccount:background:orders-api-reindex"
+                  },
+                  {
+                    "deployable": "orders-api-ship-orders",
+                    "serves": [
+                      "orders-api"
+                    ],
+                    "subject": "system:serviceaccount:background:orders-api-ship-orders"
+                  },
+                  {
+                    "deployable": "orders-api-triage-orders",
+                    "serves": [
+                      "orders-api"
+                    ],
+                    "subject": "system:serviceaccount:background:orders-api-triage-orders"
+                  }
+                ],
+                "issuer": "https://kubernetes.default.svc.cluster.local",
+                "jwksBearerTokenFile": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+                "jwksCaFile": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+                "jwksUrl": "https://kubernetes.default.svc/openid/v1/jwks",
+                "maxLifetimeSeconds": 600
+              }
+            ]
+          },
+          "callersOf": "catalog-api",
+          "edges": [
+            "http:orders-api->catalog-api",
+            "http:orders-api-fulfil-orders->catalog-api",
+            "http:orders-api-reindex->catalog-api",
+            "http:orders-api-ship-orders->catalog-api",
+            "http:orders-api-triage-orders->catalog-api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "orders-api",
+      "kind": "server",
+      "platform": "kubernetes.deployment",
+      "services": [
+        {
+          "name": "orders-api",
+          "kind": "API"
+        }
+      ],
+      "calls": [
+        {
+          "name": "catalog-api",
+          "kind": "API"
+        }
+      ],
+      "language": "TYPESCRIPT",
+      "artifact": "image",
+      "resourceName": "orders-api",
+      "address": "http://orders-api.background.svc.cluster.local",
+      "bindings": [
+        {
+          "field": "CATALOG_API_SERVICE",
+          "source": "derived",
+          "value": {
+            "credential": {
+              "source": "token-file",
+              "tokenFile": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+            },
+            "url": "http://catalog-api.background.svc.cluster.local"
+          },
+          "edge": "http:orders-api->catalog-api"
+        },
+        {
+          "field": "LOG_LEVEL",
+          "source": "literal",
+          "value": "info",
+          "default": true
+        },
+        {
+          "field": "ORDERS_DB_DATABASE",
+          "source": "derived",
+          "value": {
+            "url": "postgres://orders-db.test:5432/orders_db"
+          },
+          "edge": "sql:orders-api->orders-db"
+        },
+        {
+          "field": "STRIPE_KEY",
+          "source": "secret",
+          "secret": "PaymentsSecrets.STRIPE_KEY"
+        }
+      ]
+    },
+    {
+      "name": "orders-api-fulfil-orders",
+      "kind": "worker",
+      "platform": "kubernetes.worker",
+      "services": [
+        {
+          "name": "orders-api",
+          "kind": "API"
+        }
+      ],
+      "calls": [
+        {
+          "name": "catalog-api",
+          "kind": "API"
+        }
+      ],
+      "language": "TYPESCRIPT",
+      "artifact": "image",
+      "worker": {
+        "api": "orders-api",
+        "name": "FulfilOrders",
+        "queue": "OrderPlaced",
+        "database": "orders-db",
+        "instances": 3,
+        "concurrency": 4,
+        "graceSeconds": 8
+      },
+      "settings": {
+        "memory": "1Gi"
+      },
+      "resourceName": "orders-api-fulfil-orders",
+      "bindings": [
+        {
+          "field": "CATALOG_API_SERVICE",
+          "source": "derived",
+          "value": {
+            "credential": {
+              "source": "token-file",
+              "tokenFile": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+            },
+            "url": "http://catalog-api.background.svc.cluster.local"
+          },
+          "edge": "http:orders-api-fulfil-orders->catalog-api"
+        },
+        {
+          "field": "LOG_LEVEL",
+          "source": "literal",
+          "value": "info",
+          "default": true
+        },
+        {
+          "field": "ORDERS_DB_DATABASE",
+          "source": "derived",
+          "value": {
+            "url": "postgres://orders-db.test:5432/orders_db"
+          },
+          "edge": "sql:orders-api-fulfil-orders->orders-db"
+        },
+        {
+          "field": "STRIPE_KEY",
+          "source": "secret",
+          "secret": "PaymentsSecrets.STRIPE_KEY"
+        }
+      ]
+    },
+    {
+      "name": "orders-api-reindex",
+      "kind": "job",
+      "platform": "kubernetes.cronjob",
+      "services": [
+        {
+          "name": "orders-api",
+          "kind": "API"
+        }
+      ],
+      "calls": [
+        {
+          "name": "catalog-api",
+          "kind": "API"
+        }
+      ],
+      "language": "TYPESCRIPT",
+      "artifact": "image",
+      "job": {
+        "api": "orders-api",
+        "name": "Reindex",
+        "timeZone": "UTC",
+        "timeoutSeconds": 600
+      },
+      "resourceName": "orders-api-reindex",
+      "bindings": [
+        {
+          "field": "CATALOG_API_SERVICE",
+          "source": "derived",
+          "value": {
+            "credential": {
+              "source": "token-file",
+              "tokenFile": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+            },
+            "url": "http://catalog-api.background.svc.cluster.local"
+          },
+          "edge": "http:orders-api-reindex->catalog-api"
+        },
+        {
+          "field": "LOG_LEVEL",
+          "source": "literal",
+          "value": "info",
+          "default": true
+        },
+        {
+          "field": "ORDERS_DB_DATABASE",
+          "source": "derived",
+          "value": {
+            "url": "postgres://orders-db.test:5432/orders_db"
+          },
+          "edge": "sql:orders-api-reindex->orders-db"
+        },
+        {
+          "field": "STRIPE_KEY",
+          "source": "secret",
+          "secret": "PaymentsSecrets.STRIPE_KEY"
+        }
+      ]
+    },
+    {
+      "name": "orders-api-ship-orders",
+      "kind": "job",
+      "platform": "kubernetes.cronjob",
+      "services": [
+        {
+          "name": "orders-api",
+          "kind": "API"
+        }
+      ],
+      "calls": [
+        {
+          "name": "catalog-api",
+          "kind": "API"
+        }
+      ],
+      "language": "TYPESCRIPT",
+      "artifact": "image",
+      "job": {
+        "api": "orders-api",
+        "name": "ShipOrders",
+        "schedule": "*/15 * * * *",
+        "timeZone": "America/New_York",
+        "timeoutSeconds": 300,
+        "retries": 1
+      },
+      "settings": {
+        "cpu": "2",
+        "serviceAccountAnnotations": {
+          "iam.gke.io/gcp-service-account": "ship@acme-prod.iam.gserviceaccount.com"
+        }
+      },
+      "resourceName": "orders-api-ship-orders",
+      "bindings": [
+        {
+          "field": "CATALOG_API_SERVICE",
+          "source": "derived",
+          "value": {
+            "credential": {
+              "source": "token-file",
+              "tokenFile": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+            },
+            "url": "http://catalog-api.background.svc.cluster.local"
+          },
+          "edge": "http:orders-api-ship-orders->catalog-api"
+        },
+        {
+          "field": "LOG_LEVEL",
+          "source": "literal",
+          "value": "info",
+          "default": true
+        },
+        {
+          "field": "ORDERS_DB_DATABASE",
+          "source": "derived",
+          "value": {
+            "url": "postgres://orders-db.test:5432/orders_db"
+          },
+          "edge": "sql:orders-api-ship-orders->orders-db"
+        },
+        {
+          "field": "STRIPE_KEY",
+          "source": "secret",
+          "secret": "PaymentsSecrets.STRIPE_KEY"
+        }
+      ]
+    },
+    {
+      "name": "orders-api-triage-orders",
+      "kind": "deriver",
+      "platform": "kubernetes.deriver",
+      "services": [
+        {
+          "name": "orders-api",
+          "kind": "API"
+        }
+      ],
+      "calls": [
+        {
+          "name": "catalog-api",
+          "kind": "API"
+        }
+      ],
+      "language": "TYPESCRIPT",
+      "artifact": "image",
+      "deriver": {
+        "api": "orders-api",
+        "name": "TriageOrders",
+        "database": "orders-db",
+        "schemas": [
+          "Order"
+        ],
+        "instances": 1,
+        "concurrency": 3,
+        "batchSize": 50,
+        "dailyCostCapMicros": 5000000
+      },
+      "resourceName": "orders-api-triage-orders",
+      "bindings": [
+        {
+          "field": "CATALOG_API_SERVICE",
+          "source": "derived",
+          "value": {
+            "credential": {
+              "source": "token-file",
+              "tokenFile": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+            },
+            "url": "http://catalog-api.background.svc.cluster.local"
+          },
+          "edge": "http:orders-api-triage-orders->catalog-api"
+        },
+        {
+          "field": "LOG_LEVEL",
+          "source": "literal",
+          "value": "info",
+          "default": true
+        },
+        {
+          "field": "ORDERS_DB_DATABASE",
+          "source": "derived",
+          "value": {
+            "url": "postgres://orders-db.test:5432/orders_db"
+          },
+          "edge": "sql:orders-api-triage-orders->orders-db"
+        },
+        {
+          "field": "STRIPE_KEY",
+          "source": "secret",
+          "secret": "PaymentsSecrets.STRIPE_KEY"
+        }
+      ]
+    },
+    {
+      "name": "orders-db",
+      "kind": "database",
+      "platform": "k8stest.postgres",
+      "services": [
+        {
+          "name": "orders-db",
+          "kind": "DB"
+        }
+      ],
+      "dialect": "postgres",
+      "resourceName": "orders-db",
+      "address": "orders-db.test:5432"
+    }
+  ],
+  "edges": [
+    {
+      "id": "http:orders-api->catalog-api",
+      "kind": "http",
+      "from": "orders-api",
+      "to": "catalog-api",
+      "service": {
+        "name": "catalog-api",
+        "kind": "API"
+      },
+      "connector": "kubernetes.deployment-deployment",
+      "field": "CATALOG_API_SERVICE"
+    },
+    {
+      "id": "http:orders-api-fulfil-orders->catalog-api",
+      "kind": "http",
+      "from": "orders-api-fulfil-orders",
+      "to": "catalog-api",
+      "service": {
+        "name": "catalog-api",
+        "kind": "API"
+      },
+      "connector": "kubernetes.worker-deployment",
+      "field": "CATALOG_API_SERVICE"
+    },
+    {
+      "id": "http:orders-api-reindex->catalog-api",
+      "kind": "http",
+      "from": "orders-api-reindex",
+      "to": "catalog-api",
+      "service": {
+        "name": "catalog-api",
+        "kind": "API"
+      },
+      "connector": "kubernetes.cronjob-deployment",
+      "field": "CATALOG_API_SERVICE"
+    },
+    {
+      "id": "http:orders-api-ship-orders->catalog-api",
+      "kind": "http",
+      "from": "orders-api-ship-orders",
+      "to": "catalog-api",
+      "service": {
+        "name": "catalog-api",
+        "kind": "API"
+      },
+      "connector": "kubernetes.cronjob-deployment",
+      "field": "CATALOG_API_SERVICE"
+    },
+    {
+      "id": "http:orders-api-triage-orders->catalog-api",
+      "kind": "http",
+      "from": "orders-api-triage-orders",
+      "to": "catalog-api",
+      "service": {
+        "name": "catalog-api",
+        "kind": "API"
+      },
+      "connector": "kubernetes.deriver-deployment",
+      "field": "CATALOG_API_SERVICE"
+    },
+    {
+      "id": "sql:orders-api->orders-db",
+      "kind": "sql",
+      "from": "orders-api",
+      "to": "orders-db",
+      "service": {
+        "name": "orders-db",
+        "kind": "DB"
+      },
+      "connector": "k8stest.deployment-postgres",
+      "field": "ORDERS_DB_DATABASE"
+    },
+    {
+      "id": "sql:orders-api-fulfil-orders->orders-db",
+      "kind": "sql",
+      "from": "orders-api-fulfil-orders",
+      "to": "orders-db",
+      "service": {
+        "name": "orders-db",
+        "kind": "DB"
+      },
+      "connector": "k8stest.worker-postgres",
+      "field": "ORDERS_DB_DATABASE"
+    },
+    {
+      "id": "sql:orders-api-reindex->orders-db",
+      "kind": "sql",
+      "from": "orders-api-reindex",
+      "to": "orders-db",
+      "service": {
+        "name": "orders-db",
+        "kind": "DB"
+      },
+      "connector": "k8stest.cronjob-postgres",
+      "field": "ORDERS_DB_DATABASE"
+    },
+    {
+      "id": "sql:orders-api-ship-orders->orders-db",
+      "kind": "sql",
+      "from": "orders-api-ship-orders",
+      "to": "orders-db",
+      "service": {
+        "name": "orders-db",
+        "kind": "DB"
+      },
+      "connector": "k8stest.cronjob-postgres",
+      "field": "ORDERS_DB_DATABASE"
+    },
+    {
+      "id": "sql:orders-api-triage-orders->orders-db",
+      "kind": "sql",
+      "from": "orders-api-triage-orders",
+      "to": "orders-db",
+      "service": {
+        "name": "orders-db",
+        "kind": "DB"
+      },
+      "connector": "k8stest.deriver-postgres",
+      "field": "ORDERS_DB_DATABASE"
+    }
+  ],
+  "secrets": [
+    {
+      "id": "PaymentsSecrets.STRIPE_KEY",
+      "type": "PaymentsSecrets",
+      "field": "STRIPE_KEY",
+      "readers": [
+        "orders-api",
+        "orders-api-fulfil-orders",
+        "orders-api-reindex",
+        "orders-api-ship-orders",
+        "orders-api-triage-orders"
+      ]
+    }
+  ],
+  "resources": {
+    "resources": [
+      {
+        "id": "catalog-api.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "catalog-api",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "catalog-api",
+            "namespace": "background"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "catalog-api.deployment",
+        "type": "kubernetes:apps/v1:Deployment",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "catalog-api",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "catalog-api",
+            "namespace": "background"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "catalog-api"
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": "catalog-api",
+                  "app.kubernetes.io/part-of": "background"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": true,
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "PORT",
+                        "value": "8080"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS",
+                        "value": "1"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_ALGORITHMS",
+                        "value": "RS256,ES256"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_AUDIENCE",
+                        "value": "http://catalog-api.background.svc.cluster.local"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS",
+                        "value": "5"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_DEPLOYABLE",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_SERVES",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_SUBJECT",
+                        "value": "system:serviceaccount:background:orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_1_DEPLOYABLE",
+                        "value": "orders-api-fulfil-orders"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_1_SERVES",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_1_SUBJECT",
+                        "value": "system:serviceaccount:background:orders-api-fulfil-orders"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_2_DEPLOYABLE",
+                        "value": "orders-api-reindex"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_2_SERVES",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_2_SUBJECT",
+                        "value": "system:serviceaccount:background:orders-api-reindex"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_3_DEPLOYABLE",
+                        "value": "orders-api-ship-orders"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_3_SERVES",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_3_SUBJECT",
+                        "value": "system:serviceaccount:background:orders-api-ship-orders"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_4_DEPLOYABLE",
+                        "value": "orders-api-triage-orders"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_4_SERVES",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_4_SUBJECT",
+                        "value": "system:serviceaccount:background:orders-api-triage-orders"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_ISSUER",
+                        "value": "https://kubernetes.default.svc.cluster.local"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_JWKS_BEARER_TOKEN_FILE",
+                        "value": "/var/run/secrets/kubernetes.io/serviceaccount/token"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_JWKS_CA_FILE",
+                        "value": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_JWKS_URL",
+                        "value": "https://kubernetes.default.svc/openid/v1/jwks"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS",
+                        "value": "600"
+                      }
+                    ],
+                    "image": "ghcr.io/acme/background/catalog-api",
+                    "livenessProbe": {
+                      "failureThreshold": 3,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 15,
+                      "timeoutSeconds": 4
+                    },
+                    "name": "server",
+                    "ports": [
+                      {
+                        "containerPort": 8080,
+                        "name": "http",
+                        "protocol": "TCP"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "failureThreshold": 2,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "resources": {
+                      "limits": {
+                        "memory": "512Mi"
+                      },
+                      "requests": {
+                        "cpu": "500m",
+                        "memory": "512Mi"
+                      }
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 24,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    }
+                  }
+                ],
+                "serviceAccountName": {
+                  "$output": {
+                    "resource": "catalog-api.account",
+                    "name": "metadata.name"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "dependsOn": [
+          "catalog-api.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "catalog-api.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "catalog-api",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "catalog-api-ingress",
+            "namespace": "background"
+          },
+          "spec": {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "catalog-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "catalog-api.service",
+        "type": "kubernetes:core/v1:Service",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "catalog-api",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "catalog-api",
+            "namespace": "background"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "protocol": "TCP",
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "app.kubernetes.io/name": "catalog-api"
+            },
+            "type": "ClusterIP"
+          }
+        },
+        "phase": "rollout",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "orders-api-fulfil-orders.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-fulfil-orders",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-fulfil-orders",
+            "namespace": "background"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api-fulfil-orders"
+        ]
+      },
+      {
+        "id": "orders-api-fulfil-orders.calls.catalog-api",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-fulfil-orders-calls-catalog-api",
+            "namespace": "background"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/name": "orders-api-fulfil-orders"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "port": 8080,
+                    "protocol": "TCP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "catalog-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "http:orders-api-fulfil-orders->catalog-api"
+        ]
+      },
+      {
+        "id": "orders-api-fulfil-orders.deployment",
+        "type": "kubernetes:apps/v1:Deployment",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-fulfil-orders",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-fulfil-orders",
+            "namespace": "background"
+          },
+          "spec": {
+            "replicas": 3,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "orders-api-fulfil-orders"
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": "orders-api-fulfil-orders",
+                  "app.kubernetes.io/part-of": "background"
+                }
+              },
+              "spec": {
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "CATALOG_API_SERVICE_CREDENTIAL_SOURCE",
+                        "value": "token-file"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE",
+                        "value": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_URL",
+                        "value": "http://catalog-api.background.svc.cluster.local"
+                      },
+                      {
+                        "name": "LOG_LEVEL",
+                        "value": "info"
+                      },
+                      {
+                        "name": "ORDERS_DB_DATABASE_URL",
+                        "value": "postgres://orders-db.test:5432/orders_db"
+                      },
+                      {
+                        "name": "STRIPE_KEY",
+                        "valueFrom": {
+                          "secretKeyRef": {
+                            "key": "value",
+                            "name": "background-payments-secrets-stripe-key"
+                          }
+                        }
+                      },
+                      {
+                        "name": "WORKER_CONCURRENCY",
+                        "value": "4"
+                      }
+                    ],
+                    "image": "ghcr.io/acme/background/orders-api-fulfil-orders",
+                    "name": "worker",
+                    "resources": {
+                      "limits": {
+                        "memory": "1Gi"
+                      },
+                      "requests": {
+                        "cpu": "500m",
+                        "memory": "1Gi"
+                      }
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/var/run/secrets/superschematic.dev/calls/catalog-api",
+                        "name": "calls-catalog-api",
+                        "readOnly": true
+                      }
+                    ]
+                  }
+                ],
+                "serviceAccountName": {
+                  "$output": {
+                    "resource": "orders-api-fulfil-orders.account",
+                    "name": "metadata.name"
+                  }
+                },
+                "terminationGracePeriodSeconds": 18,
+                "volumes": [
+                  {
+                    "name": "calls-catalog-api",
+                    "projected": {
+                      "sources": [
+                        {
+                          "serviceAccountToken": {
+                            "audience": "http://catalog-api.background.svc.cluster.local",
+                            "expirationSeconds": 600,
+                            "path": "token"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "dependsOn": [
+          "orders-api-fulfil-orders.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "orders-api-fulfil-orders"
+        ]
+      },
+      {
+        "id": "orders-api-fulfil-orders.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-fulfil-orders",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-fulfil-orders-ingress",
+            "namespace": "background"
+          },
+          "spec": {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "orders-api-fulfil-orders"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api-fulfil-orders"
+        ]
+      },
+      {
+        "id": "orders-api-reindex.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-reindex",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-reindex",
+            "namespace": "background"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api-reindex"
+        ]
+      },
+      {
+        "id": "orders-api-reindex.calls.catalog-api",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-reindex-calls-catalog-api",
+            "namespace": "background"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/name": "orders-api-reindex"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "port": 8080,
+                    "protocol": "TCP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "catalog-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "http:orders-api-reindex->catalog-api"
+        ]
+      },
+      {
+        "id": "orders-api-reindex.cronjob",
+        "type": "kubernetes:batch/v1:CronJob",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-reindex",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-reindex",
+            "namespace": "background"
+          },
+          "spec": {
+            "concurrencyPolicy": "Allow",
+            "jobTemplate": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": "orders-api-reindex",
+                  "app.kubernetes.io/part-of": "background"
+                }
+              },
+              "spec": {
+                "backoffLimit": 0,
+                "template": {
+                  "metadata": {
+                    "labels": {
+                      "app.kubernetes.io/managed-by": "superschematic",
+                      "app.kubernetes.io/name": "orders-api-reindex",
+                      "app.kubernetes.io/part-of": "background"
+                    }
+                  },
+                  "spec": {
+                    "activeDeadlineSeconds": 600,
+                    "containers": [
+                      {
+                        "env": [
+                          {
+                            "name": "CATALOG_API_SERVICE_CREDENTIAL_SOURCE",
+                            "value": "token-file"
+                          },
+                          {
+                            "name": "CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE",
+                            "value": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+                          },
+                          {
+                            "name": "CATALOG_API_SERVICE_URL",
+                            "value": "http://catalog-api.background.svc.cluster.local"
+                          },
+                          {
+                            "name": "LOG_LEVEL",
+                            "value": "info"
+                          },
+                          {
+                            "name": "ORDERS_DB_DATABASE_URL",
+                            "value": "postgres://orders-db.test:5432/orders_db"
+                          },
+                          {
+                            "name": "STRIPE_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "value",
+                                "name": "background-payments-secrets-stripe-key"
+                              }
+                            }
+                          }
+                        ],
+                        "image": "ghcr.io/acme/background/orders-api-reindex",
+                        "name": "job",
+                        "resources": {
+                          "limits": {
+                            "memory": "512Mi"
+                          },
+                          "requests": {
+                            "cpu": "500m",
+                            "memory": "512Mi"
+                          }
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/run/secrets/superschematic.dev/calls/catalog-api",
+                            "name": "calls-catalog-api",
+                            "readOnly": true
+                          }
+                        ]
+                      }
+                    ],
+                    "restartPolicy": "Never",
+                    "serviceAccountName": {
+                      "$output": {
+                        "resource": "orders-api-reindex.account",
+                        "name": "metadata.name"
+                      }
+                    },
+                    "volumes": [
+                      {
+                        "name": "calls-catalog-api",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "http://catalog-api.background.svc.cluster.local",
+                                "expirationSeconds": 600,
+                                "path": "token"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "schedule": "0 0 31 2 *",
+            "suspend": true,
+            "timeZone": "UTC"
+          }
+        },
+        "dependsOn": [
+          "orders-api-reindex.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "orders-api-reindex"
+        ]
+      },
+      {
+        "id": "orders-api-reindex.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-reindex",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-reindex-ingress",
+            "namespace": "background"
+          },
+          "spec": {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "orders-api-reindex"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api-reindex"
+        ]
+      },
+      {
+        "id": "orders-api-ship-orders.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "annotations": {
+              "iam.gke.io/gcp-service-account": "ship@acme-prod.iam.gserviceaccount.com"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-ship-orders",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-ship-orders",
+            "namespace": "background"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api-ship-orders"
+        ]
+      },
+      {
+        "id": "orders-api-ship-orders.calls.catalog-api",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-ship-orders-calls-catalog-api",
+            "namespace": "background"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/name": "orders-api-ship-orders"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "port": 8080,
+                    "protocol": "TCP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "catalog-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "http:orders-api-ship-orders->catalog-api"
+        ]
+      },
+      {
+        "id": "orders-api-ship-orders.cronjob",
+        "type": "kubernetes:batch/v1:CronJob",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-ship-orders",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-ship-orders",
+            "namespace": "background"
+          },
+          "spec": {
+            "concurrencyPolicy": "Allow",
+            "jobTemplate": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": "orders-api-ship-orders",
+                  "app.kubernetes.io/part-of": "background"
+                }
+              },
+              "spec": {
+                "backoffLimit": 1,
+                "template": {
+                  "metadata": {
+                    "labels": {
+                      "app.kubernetes.io/managed-by": "superschematic",
+                      "app.kubernetes.io/name": "orders-api-ship-orders",
+                      "app.kubernetes.io/part-of": "background"
+                    }
+                  },
+                  "spec": {
+                    "activeDeadlineSeconds": 300,
+                    "containers": [
+                      {
+                        "env": [
+                          {
+                            "name": "CATALOG_API_SERVICE_CREDENTIAL_SOURCE",
+                            "value": "token-file"
+                          },
+                          {
+                            "name": "CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE",
+                            "value": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+                          },
+                          {
+                            "name": "CATALOG_API_SERVICE_URL",
+                            "value": "http://catalog-api.background.svc.cluster.local"
+                          },
+                          {
+                            "name": "LOG_LEVEL",
+                            "value": "info"
+                          },
+                          {
+                            "name": "ORDERS_DB_DATABASE_URL",
+                            "value": "postgres://orders-db.test:5432/orders_db"
+                          },
+                          {
+                            "name": "STRIPE_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "value",
+                                "name": "background-payments-secrets-stripe-key"
+                              }
+                            }
+                          }
+                        ],
+                        "image": "ghcr.io/acme/background/orders-api-ship-orders",
+                        "name": "job",
+                        "resources": {
+                          "limits": {
+                            "memory": "512Mi"
+                          },
+                          "requests": {
+                            "cpu": "2",
+                            "memory": "512Mi"
+                          }
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/run/secrets/superschematic.dev/calls/catalog-api",
+                            "name": "calls-catalog-api",
+                            "readOnly": true
+                          }
+                        ]
+                      }
+                    ],
+                    "restartPolicy": "Never",
+                    "serviceAccountName": {
+                      "$output": {
+                        "resource": "orders-api-ship-orders.account",
+                        "name": "metadata.name"
+                      }
+                    },
+                    "volumes": [
+                      {
+                        "name": "calls-catalog-api",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "http://catalog-api.background.svc.cluster.local",
+                                "expirationSeconds": 600,
+                                "path": "token"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "schedule": "*/15 * * * *",
+            "suspend": false,
+            "timeZone": "America/New_York"
+          }
+        },
+        "dependsOn": [
+          "orders-api-ship-orders.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "orders-api-ship-orders"
+        ]
+      },
+      {
+        "id": "orders-api-ship-orders.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-ship-orders",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-ship-orders-ingress",
+            "namespace": "background"
+          },
+          "spec": {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "orders-api-ship-orders"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api-ship-orders"
+        ]
+      },
+      {
+        "id": "orders-api-triage-orders.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-triage-orders",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-triage-orders",
+            "namespace": "background"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api-triage-orders"
+        ]
+      },
+      {
+        "id": "orders-api-triage-orders.calls.catalog-api",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-triage-orders-calls-catalog-api",
+            "namespace": "background"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/name": "orders-api-triage-orders"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "port": 8080,
+                    "protocol": "TCP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "catalog-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "http:orders-api-triage-orders->catalog-api"
+        ]
+      },
+      {
+        "id": "orders-api-triage-orders.deployment",
+        "type": "kubernetes:apps/v1:Deployment",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-triage-orders",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-triage-orders",
+            "namespace": "background"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "orders-api-triage-orders"
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": "orders-api-triage-orders",
+                  "app.kubernetes.io/part-of": "background"
+                }
+              },
+              "spec": {
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "CATALOG_API_SERVICE_CREDENTIAL_SOURCE",
+                        "value": "token-file"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE",
+                        "value": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_URL",
+                        "value": "http://catalog-api.background.svc.cluster.local"
+                      },
+                      {
+                        "name": "LOG_LEVEL",
+                        "value": "info"
+                      },
+                      {
+                        "name": "ORDERS_DB_DATABASE_URL",
+                        "value": "postgres://orders-db.test:5432/orders_db"
+                      },
+                      {
+                        "name": "STRIPE_KEY",
+                        "valueFrom": {
+                          "secretKeyRef": {
+                            "key": "value",
+                            "name": "background-payments-secrets-stripe-key"
+                          }
+                        }
+                      },
+                      {
+                        "name": "WORKER_CONCURRENCY",
+                        "value": "3"
+                      },
+                      {
+                        "name": "DERIVER_DAILY_COST_CAP_MICROS",
+                        "value": "5000000"
+                      }
+                    ],
+                    "image": "ghcr.io/acme/background/orders-api-triage-orders",
+                    "name": "deriver",
+                    "resources": {
+                      "limits": {
+                        "memory": "512Mi"
+                      },
+                      "requests": {
+                        "cpu": "500m",
+                        "memory": "512Mi"
+                      }
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/var/run/secrets/superschematic.dev/calls/catalog-api",
+                        "name": "calls-catalog-api",
+                        "readOnly": true
+                      }
+                    ]
+                  }
+                ],
+                "serviceAccountName": {
+                  "$output": {
+                    "resource": "orders-api-triage-orders.account",
+                    "name": "metadata.name"
+                  }
+                },
+                "volumes": [
+                  {
+                    "name": "calls-catalog-api",
+                    "projected": {
+                      "sources": [
+                        {
+                          "serviceAccountToken": {
+                            "audience": "http://catalog-api.background.svc.cluster.local",
+                            "expirationSeconds": 600,
+                            "path": "token"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "dependsOn": [
+          "orders-api-triage-orders.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "orders-api-triage-orders"
+        ]
+      },
+      {
+        "id": "orders-api-triage-orders.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api-triage-orders",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-triage-orders-ingress",
+            "namespace": "background"
+          },
+          "spec": {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "orders-api-triage-orders"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api-triage-orders"
+        ]
+      },
+      {
+        "id": "orders-api.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api",
+            "namespace": "background"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "orders-api.calls.catalog-api",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-calls-catalog-api",
+            "namespace": "background"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/name": "orders-api"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "port": 8080,
+                    "protocol": "TCP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "catalog-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "http:orders-api->catalog-api"
+        ]
+      },
+      {
+        "id": "orders-api.deployment",
+        "type": "kubernetes:apps/v1:Deployment",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api",
+            "namespace": "background"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "orders-api"
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": "orders-api",
+                  "app.kubernetes.io/part-of": "background"
+                }
+              },
+              "spec": {
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "PORT",
+                        "value": "8080"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_CREDENTIAL_SOURCE",
+                        "value": "token-file"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE",
+                        "value": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_URL",
+                        "value": "http://catalog-api.background.svc.cluster.local"
+                      },
+                      {
+                        "name": "LOG_LEVEL",
+                        "value": "info"
+                      },
+                      {
+                        "name": "ORDERS_DB_DATABASE_URL",
+                        "value": "postgres://orders-db.test:5432/orders_db"
+                      },
+                      {
+                        "name": "STRIPE_KEY",
+                        "valueFrom": {
+                          "secretKeyRef": {
+                            "key": "value",
+                            "name": "background-payments-secrets-stripe-key"
+                          }
+                        }
+                      }
+                    ],
+                    "image": "ghcr.io/acme/background/orders-api",
+                    "livenessProbe": {
+                      "failureThreshold": 3,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 15,
+                      "timeoutSeconds": 4
+                    },
+                    "name": "server",
+                    "ports": [
+                      {
+                        "containerPort": 8080,
+                        "name": "http",
+                        "protocol": "TCP"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "failureThreshold": 2,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "resources": {
+                      "limits": {
+                        "memory": "512Mi"
+                      },
+                      "requests": {
+                        "cpu": "500m",
+                        "memory": "512Mi"
+                      }
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 24,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/var/run/secrets/superschematic.dev/calls/catalog-api",
+                        "name": "calls-catalog-api",
+                        "readOnly": true
+                      }
+                    ]
+                  }
+                ],
+                "serviceAccountName": {
+                  "$output": {
+                    "resource": "orders-api.account",
+                    "name": "metadata.name"
+                  }
+                },
+                "volumes": [
+                  {
+                    "name": "calls-catalog-api",
+                    "projected": {
+                      "sources": [
+                        {
+                          "serviceAccountToken": {
+                            "audience": "http://catalog-api.background.svc.cluster.local",
+                            "expirationSeconds": 600,
+                            "path": "token"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "dependsOn": [
+          "orders-api.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "orders-api.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api-ingress",
+            "namespace": "background"
+          },
+          "spec": {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "orders-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "orders-api.service",
+        "type": "kubernetes:core/v1:Service",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api",
+              "app.kubernetes.io/part-of": "background"
+            },
+            "name": "orders-api",
+            "namespace": "background"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "protocol": "TCP",
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "app.kubernetes.io/name": "orders-api"
+            },
+            "type": "ClusterIP"
+          }
+        },
+        "phase": "rollout",
+        "owners": [
+          "orders-api"
+        ]
+      }
+    ]
+  },
+  "deployOrder": [
+    {
+      "step": "infrastructure",
+      "resources": [
+        "catalog-api.account",
+        "catalog-api.ingress",
+        "orders-api-fulfil-orders.account",
+        "orders-api-fulfil-orders.calls.catalog-api",
+        "orders-api-fulfil-orders.ingress",
+        "orders-api-reindex.account",
+        "orders-api-reindex.calls.catalog-api",
+        "orders-api-reindex.ingress",
+        "orders-api-ship-orders.account",
+        "orders-api-ship-orders.calls.catalog-api",
+        "orders-api-ship-orders.ingress",
+        "orders-api-triage-orders.account",
+        "orders-api-triage-orders.calls.catalog-api",
+        "orders-api-triage-orders.ingress",
+        "orders-api.account",
+        "orders-api.calls.catalog-api",
+        "orders-api.ingress"
+      ]
+    },
+    {
+      "step": "migrate",
+      "migration": "expand",
+      "deployables": [
+        "orders-db"
+      ]
+    },
+    {
+      "step": "rollout",
+      "wave": 1,
+      "deployables": [
+        "catalog-api"
+      ],
+      "resources": [
+        "catalog-api.deployment",
+        "catalog-api.service"
+      ]
+    },
+    {
+      "step": "rollout",
+      "wave": 2,
+      "deployables": [
+        "orders-api",
+        "orders-api-fulfil-orders",
+        "orders-api-reindex",
+        "orders-api-ship-orders",
+        "orders-api-triage-orders"
+      ],
+      "resources": [
+        "orders-api-fulfil-orders.deployment",
+        "orders-api-reindex.cronjob",
+        "orders-api-ship-orders.cronjob",
+        "orders-api-triage-orders.deployment",
+        "orders-api.deployment",
+        "orders-api.service"
+      ]
+    },
+    {
+      "step": "migrate",
+      "migration": "contract",
+      "deployables": [
+        "orders-db"
+      ]
+    }
+  ]
+}

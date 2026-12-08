@@ -346,7 +346,7 @@ func TestRefusals(t *testing.T) {
 		services []stack.Service
 		want     string
 	}{
-		{"a database", nil, stacktest.AcmeShop(), "places servers only so far"},
+		{"a database", nil, stacktest.AcmeShop(), "places servers, jobs, workers and derivers only so far"},
 		{"a domain", func(s *ir.Stack) { s.Environments[0].Domain = "mesh.acme.dev" }, meshServices(), "is exposed under the domain mesh.acme.dev"},
 		{"no issuer", func(s *ir.Stack) { delete(s.Environments[0].Values, "serviceAccountIssuer") }, meshServices(), "serviceAccountIssuer"},
 	} {
@@ -378,7 +378,7 @@ func TestThePinIsTheProviderVersion(t *testing.T) {
 	if pin.Version != kubernetes.ProviderVersion || !pin.Native {
 		t.Errorf("pin = %s native %v, want %s native", pin.Version, pin.Native, kubernetes.ProviderVersion)
 	}
-	for _, token := range []string{kubernetes.TypeDeployment, kubernetes.TypeService, kubernetes.TypeServiceAccount, kubernetes.TypeSecret, kubernetes.TypeNetworkPolicy} {
+	for _, token := range []string{kubernetes.TypeDeployment, kubernetes.TypeCronJob, kubernetes.TypeService, kubernetes.TypeServiceAccount, kubernetes.TypeSecret, kubernetes.TypeNetworkPolicy} {
 		if _, err := schemas.Load(token); err != nil {
 			t.Errorf("%s: %v", token, err)
 		}

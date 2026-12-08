@@ -11,6 +11,7 @@
   ],
   "types": [
     "kubernetes:apps/v1:Deployment",
+    "kubernetes:batch/v1:CronJob",
     "kubernetes:core/v1:Secret",
     "kubernetes:core/v1:Service",
     "kubernetes:core/v1:ServiceAccount",

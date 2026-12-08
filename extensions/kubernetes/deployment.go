@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -76,9 +77,9 @@ const (
 	managedBy      = "superschematic"
 )
 
-// deploymentName names a server's Deployment, Service, ServiceAccount and
-// pods after the deployable: `shop-api`, or `shop-api-pr` and the pr under
-// a parameter.
+// deploymentName names a deployable's resources, its Deployment or
+// CronJob, its Service, ServiceAccount and pods, after the deployable:
+// `shop-api`, or `shop-api-pr` and the pr under a parameter.
 func deploymentName(ctx registry.PlatformContext) any {
 	return suffixed(ctx.Environment, kebab(ctx.Deployable.Name), "-")
 }
@@ -105,8 +106,8 @@ func labels(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]a
 	}
 }
 
-// imageRepository is the registry path of a server's image, which the
-// deploy pins to a digest (section 11.2): `<imageRepository>/<stack>/<server>`.
+// imageRepository is the registry path of a deployable's image, which the
+// deploy pins to a digest (section 11.2): `<imageRepository>/<stack>/<deployable>`.
 func imageRepository(v values, stack, deployable string) string {
 	return v.imageRepository + "/" + kebab(stack) + "/" + kebab(deployable)
 }
@@ -119,47 +120,103 @@ func secretName(stack, secret string) string {
 	return kebab(stack) + "-" + kebab(secret)
 }
 
-// lowerDeployment lowers a server to:
+// lowerDeployment lowers a server to what lowerPod makes of it, a
+// ServiceAccount and its pods' template, and:
 //
-//   - a ServiceAccount named after it, the identity its pods run as and
-//     the subject of the projected tokens it sends its callees, annotated
-//     as its settings say (a cloud's workload identity binds it there);
-//   - a Deployment of its image, with its config as environment
-//     variables, each secret field read from the Secret of its name, each
-//     derived secret member from a Secret of its own (secretMemberNodes),
-//     and a projected service account token, audience the callee, for
-//     each server it calls (tokenVolumes), which the token-file
-//     credential its edge derives reads;
+//   - a Deployment of the pods, whose container listens on containerPort
+//     with the entrypoint's health checks as its probes;
 //   - a Service in front of its pods: ClusterIP, or LoadBalancer for an
 //     exposed server, which takes traffic from outside the cluster;
 //   - a NetworkPolicy that admits no peer to its pods, or every peer for
 //     an exposed server; each http edge to it adds one that admits its
 //     caller (connectHTTP).
 //
-// A server whose name is no DNS label, that joins a private network, or
-// that is exposed under a domain, which needs a host and a certificate,
+// A server exposed under a domain, which needs a host and a certificate,
 // is unrealizable here.
 func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
 	v := valuesOf(env)
-	if base := kebab(d.Name); !dnsLabel(base) {
-		return registry.Lowered{}, registry.Unrealizable("server %s: its name on kubernetes, %s, is no DNS label of at most %d characters that begins with a letter; rename the deployable", d.Name, base, labelMax)
-	}
-	if len(d.Networks) > 0 {
-		return registry.Lowered{}, registry.Unrealizable("server %s joins a private network, which the kubernetes target does not attach yet (#634)", d.Name)
-	}
 	if d.Exposed && env.Domain != "" {
 		return registry.Lowered{}, registry.Unrealizable("server %s is exposed under the domain %s, whose host, certificate and records the kubernetes target does not make yet (#634); expose it without a domain, through its LoadBalancer Service", d.Name, env.Domain)
 	}
-	meta := func(name any) map[string]any {
-		return map[string]any{"name": name, "namespace": v.namespace, "labels": labels(env, d)}
+	out, p, err := lowerPod(ctx, []any{map[string]any{"name": "PORT", "value": fmt.Sprint(containerPort)}})
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	add := func(res ...*ir.Resource) { out.Resources = append(out.Resources, res...) }
+	p.container["ports"] = []any{map[string]any{"name": "http", "containerPort": containerPort, "protocol": "TCP"}}
+	p.container["startupProbe"] = probe(readinessPath, startupPeriod, startupFailures)
+	p.container["readinessProbe"] = probe(readinessPath, readinessPeriod, readyFailures)
+	p.container["livenessProbe"] = probe(livenessPath, livenessPeriod, livenessFailures)
+	replicas := any(defaultReplicas)
+	if n, ok := d.Settings["replicas"]; ok {
+		replicas = n
+	}
+	add(deploymentNode(env, v, d, replicas, p))
+
+	serviceType := "ClusterIP"
+	if d.Exposed {
+		serviceType = "LoadBalancer"
+	}
+	add(&ir.Resource{ID: d.Name + ".service", Type: TypeService, Properties: map[string]any{
+		"metadata": metadata(env, v, d, d.ResourceName),
+		"spec": map[string]any{
+			"type":     serviceType,
+			"selector": selector(d),
+			"ports":    []any{map[string]any{"name": "http", "port": servicePort, "targetPort": "http", "protocol": "TCP"}},
+		},
+	}})
+	add(ingressPolicy(env, v, d, d.Exposed))
+	return out, nil
+}
+
+// pod is what lowerPod makes of a deployable's pods: their template's
+// metadata, their spec, and their one container, which each platform
+// completes.
+type pod struct {
+	metadata  map[string]any
+	spec      map[string]any
+	container map[string]any
+}
+
+// template is the pods' template, as a Deployment's or a Job's spec holds
+// it.
+func (p pod) template() map[string]any {
+	return map[string]any{"metadata": p.metadata, "spec": p.spec}
+}
+
+// lowerPod lowers what every deployable that runs an image takes, a
+// server, a job, a worker or a deriver alike:
+//
+//   - a ServiceAccount named after it, the identity its pods run as and
+//     the subject of the projected tokens it sends the servers it calls,
+//     annotated as its settings say (a cloud's workload identity binds it
+//     there);
+//   - its pods' template: its image, with env, then its config as
+//     environment variables, each secret field read from the Secret of
+//     its name, each derived secret member from a Secret of its own
+//     (secretMemberNode), and a projected service account token,
+//     audience the callee, for each server it calls (tokenVolumes), which
+//     the token-file credential its edge derives reads.
+//
+// A deployable whose name is no DNS label, or that joins a private
+// network, is unrealizable here.
+func lowerPod(ctx registry.PlatformContext, env []any) (registry.Lowered, pod, error) {
+	d := ctx.Deployable
+	stackEnv := ctx.Environment
+	v := valuesOf(stackEnv)
+	if base := kebab(d.Name); !dnsLabel(base) {
+		return registry.Lowered{}, pod{}, registry.Unrealizable("%s %s: its name on kubernetes, %s, is no DNS label of at most %d characters that begins with a letter; rename the deployable", d.Kind, d.Name, base, labelMax)
+	}
+	if len(d.Networks) > 0 {
+		return registry.Lowered{}, pod{}, registry.Unrealizable("%s %s joins a private network, which the kubernetes target does not attach yet (#634)", d.Kind, d.Name)
 	}
 	var out registry.Lowered
 	add := func(res ...*ir.Resource) { out.Resources = append(out.Resources, res...) }
 
 	account := d.Name + ".account"
-	accountMeta := meta(d.ResourceName)
+	accountMeta := metadata(stackEnv, v, d, d.ResourceName)
 	if annotations, ok := d.Settings["serviceAccountAnnotations"].(map[string]any); ok && len(annotations) > 0 {
 		accountMeta["annotations"] = annotations
 	}
@@ -167,7 +224,7 @@ func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
 		"metadata": accountMeta,
 	}})
 
-	envs := []any{map[string]any{"name": "PORT", "value": fmt.Sprint(containerPort)}}
+	envs := slices.Clone(env)
 	podAnnotations := map[string]any{}
 	verifiesCallers := false
 	for _, b := range d.Bindings {
@@ -175,27 +232,27 @@ func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
 		case ir.BindingLiteral, ir.BindingPeer:
 			value, err := envValue(b.Value)
 			if err != nil {
-				return registry.Lowered{}, fmt.Errorf("binding %s: %w", b.Field, err)
+				return registry.Lowered{}, pod{}, fmt.Errorf("binding %s: %w", b.Field, err)
 			}
 			envs = append(envs, map[string]any{"name": b.Field, "value": value})
 		case ir.BindingParameter:
 			envs = append(envs, map[string]any{"name": b.Field, "value": ir.Parameter(b.Parameter)})
 		case ir.BindingSecret:
 			envs = append(envs, map[string]any{"name": b.Field, "valueFrom": map[string]any{
-				"secretKeyRef": map[string]any{"name": secretName(env.Stack, b.Secret), "key": secretKey},
+				"secretKeyRef": map[string]any{"name": secretName(stackEnv.Stack, b.Secret), "key": secretKey},
 			}})
 		case ir.BindingDerived:
 			verifiesCallers = verifiesCallers || b.CallersOf != ""
 			vars, err := ir.DerivedVariables(b.Field, b.Value)
 			if err != nil {
-				return registry.Lowered{}, fmt.Errorf("binding %s: %w", b.Field, err)
+				return registry.Lowered{}, pod{}, fmt.Errorf("binding %s: %w", b.Field, err)
 			}
 			for _, variable := range vars {
 				if !variable.Secret {
 					envs = append(envs, map[string]any{"name": variable.Name, "value": variable.Value})
 					continue
 				}
-				node, ref := secretMemberNode(env, v, d, variable)
+				node, ref := secretMemberNode(stackEnv, v, d, variable)
 				add(node)
 				envs = append(envs, map[string]any{"name": variable.Name, "valueFrom": map[string]any{"secretKeyRef": ref}})
 				// A new value rolls the pods out, since a pod reads its
@@ -203,15 +260,13 @@ func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
 				podAnnotations["superschematic.dev/secret."+strings.ToLower(variable.Name)] = ir.Output{Resource: node.ID, Name: "metadata.resourceVersion"}
 			}
 		default:
-			return registry.Lowered{}, fmt.Errorf("binding %s has source %q", b.Field, b.Source)
+			return registry.Lowered{}, pod{}, fmt.Errorf("binding %s has source %q", b.Field, b.Source)
 		}
 	}
 
 	container := map[string]any{
-		"name":  "server",
-		"image": imageRepository(v, env.Stack, d.Name),
-		"ports": []any{map[string]any{"name": "http", "containerPort": containerPort, "protocol": "TCP"}},
-		"env":   envs,
+		"name":  string(d.Kind),
+		"image": imageRepository(v, stackEnv.Stack, d.Name),
 		"resources": map[string]any{
 			"requests": map[string]any{
 				"cpu":    settingString(d.Settings, "cpu", defaultCPU),
@@ -219,11 +274,11 @@ func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
 			},
 			"limits": map[string]any{"memory": settingString(d.Settings, "memory", defaultMemory)},
 		},
-		"startupProbe":   probe(readinessPath, startupPeriod, startupFailures),
-		"readinessProbe": probe(readinessPath, readinessPeriod, readyFailures),
-		"livenessProbe":  probe(livenessPath, livenessPeriod, livenessFailures),
 	}
-	podSpec := map[string]any{
+	if len(envs) > 0 {
+		container["env"] = envs
+	}
+	spec := map[string]any{
 		"serviceAccountName": ir.Output{Resource: account, Name: "metadata.name"},
 		"containers":         []any{container},
 	}
@@ -231,59 +286,57 @@ func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
 		// The callee fetches the cluster's keys with the pod's own token,
 		// under the cluster's CA, both of which the kubelet mounts only
 		// while this is on (section 21.4).
-		podSpec["automountServiceAccountToken"] = true
+		spec["automountServiceAccountToken"] = true
 	}
 	volumes, mounts, err := tokenVolumes(d)
 	if err != nil {
-		return registry.Lowered{}, err
+		return registry.Lowered{}, pod{}, err
 	}
 	if len(volumes) > 0 {
-		podSpec["volumes"] = volumes
+		spec["volumes"] = volumes
 		container["volumeMounts"] = mounts
 	}
-	template := map[string]any{"labels": labels(env, d)}
+	meta := map[string]any{"labels": labels(stackEnv, d)}
 	if len(podAnnotations) > 0 {
-		template["annotations"] = podAnnotations
+		meta["annotations"] = podAnnotations
 	}
-	replicas := any(defaultReplicas)
-	if n, ok := d.Settings["replicas"]; ok {
-		replicas = n
-	}
-	add(&ir.Resource{ID: d.Name + ".deployment", Type: TypeDeployment, Properties: map[string]any{
-		"metadata": meta(d.ResourceName),
+	return out, pod{metadata: meta, spec: spec, container: container}, nil
+}
+
+// metadata is the metadata of a resource a deployable owns: its name, the
+// environment's namespace and the deployable's labels.
+func metadata(env registry.StackEnvironment, v values, d ir.ResolvedDeployable, name any) map[string]any {
+	return map[string]any{"name": name, "namespace": v.namespace, "labels": labels(env, d)}
+}
+
+// deploymentNode is a deployable's Deployment of replicas of its pods.
+func deploymentNode(env registry.StackEnvironment, v values, d ir.ResolvedDeployable, replicas any, p pod) *ir.Resource {
+	return &ir.Resource{ID: d.Name + ".deployment", Type: TypeDeployment, Properties: map[string]any{
+		"metadata": metadata(env, v, d, d.ResourceName),
 		"spec": map[string]any{
 			"replicas": replicas,
 			"selector": map[string]any{"matchLabels": selector(d)},
-			"template": map[string]any{"metadata": template, "spec": podSpec},
+			"template": p.template(),
 		},
-	}})
+	}}
+}
 
-	serviceType := "ClusterIP"
-	if d.Exposed {
-		serviceType = "LoadBalancer"
-	}
-	add(&ir.Resource{ID: d.Name + ".service", Type: TypeService, Properties: map[string]any{
-		"metadata": meta(d.ResourceName),
-		"spec": map[string]any{
-			"type":     serviceType,
-			"selector": selector(d),
-			"ports":    []any{map[string]any{"name": "http", "port": servicePort, "targetPort": "http", "protocol": "TCP"}},
-		},
-	}})
-
+// ingressPolicy is a deployable's own NetworkPolicy, which admits no peer
+// to its pods, or every peer when admitAll, for an exposed server. One
+// rule with no peer admits every peer, outside the cluster too. It is
+// infrastructure, so it is in place before the pods roll out.
+func ingressPolicy(env registry.StackEnvironment, v values, d ir.ResolvedDeployable, admitAll bool) *ir.Resource {
 	policy := map[string]any{
 		"podSelector": map[string]any{"matchLabels": selector(d)},
 		"policyTypes": []any{"Ingress"},
 	}
-	if d.Exposed {
-		// One rule with no peer admits every peer, outside the cluster too.
+	if admitAll {
 		policy["ingress"] = []any{map[string]any{}}
 	}
-	add(&ir.Resource{ID: d.Name + ".ingress", Type: TypeNetworkPolicy, Phase: ir.PhaseInfrastructure, Properties: map[string]any{
-		"metadata": meta(join(d.ResourceName, "-ingress")),
+	return &ir.Resource{ID: d.Name + ".ingress", Type: TypeNetworkPolicy, Phase: ir.PhaseInfrastructure, Properties: map[string]any{
+		"metadata": metadata(env, v, d, join(d.ResourceName, "-ingress")),
 		"spec":     policy,
-	}})
-	return out, nil
+	}}
 }
 
 // probe is an HTTP probe of the entrypoint's health check at path on the
