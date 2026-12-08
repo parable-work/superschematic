@@ -2,15 +2,16 @@
 //
 // The form and record models of fixture-ui-api, typed from its schema
 // (#699): a form per input type and per operation's arguments, a record
-// per result type, and the sources of the choices of a value that names an
-// item of another list (RefersTo, D61). A form validates through the types
+// per result type, the sources of the choices of a value that names an
+// item of another list (RefersTo, D61), and the resources its table
+// operations serve (D106). A form validates through the types
 // package's validators, which the SDK's methods run, and submits through
 // the SDK. runtime.ts reads and writes the models; react.tsx renders them.
 import type { FixtureUiApiSDK } from '@schemas/fixture-ui-api-sdk';
-import type { Address, AddressInput, AvatarInput, Order, OrderInput, OrderLine, OrderLineInput, Product, Profile } from '@schemas/fixture-ui-api-types';
-import { validateAvatarInput, validateOrderInput } from '@schemas/fixture-ui-api-types';
+import type { Address, AddressInput, AvatarInput, Capabilities, CurrentUser, Order, OrderInput, OrderLine, OrderLineInput, Product, Profile, RoleRef, SessionUser, TicketInput, TicketPatch, TicketView } from '@schemas/fixture-ui-api-types';
+import { validateAvatarInput, validateOrderInput, validateTicketInput, validateTicketPatch } from '@schemas/fixture-ui-api-types';
 import { defineOperation, toChoices } from './runtime';
-import type { ChoiceSource, FormModel, OperationValue, Option, RecordModel } from './runtime';
+import type { ChoiceSource, FormModel, OperationValue, Option, PermissionSource, RecordModel, ResourceModel } from './runtime';
 
 /** The members of Extra, each by the value its JSON holds and its label. */
 export const ExtraOptions: readonly Option[] = [
@@ -93,6 +94,73 @@ export const AvatarInputForm: FormModel<AvatarInput> = {
   ],
 };
 
+/** The form of TicketInput. */
+export const TicketInputForm: FormModel<TicketInput> = {
+  type: 'TicketInput',
+  validate: validateTicketInput,
+  fields: [
+    { kind: 'value', name: 'title', label: 'Title', required: true, control: 'text', read: 'text', rules: { minLength: 3, maxLength: 80 }, choosable: true },
+    { kind: 'value', name: 'priority', label: 'Priority', required: true, control: 'number', read: 'integer', rules: { step: '1', min: 1, max: 5 }, choosable: true },
+    { kind: 'value', name: 'open', label: 'Open', required: true, control: 'checkbox', read: 'boolean', rules: {} },
+  ],
+};
+
+/** The form of TicketPatch. */
+export const TicketPatchForm: FormModel<TicketPatch> = {
+  type: 'TicketPatch',
+  validate: validateTicketPatch,
+  fields: [
+    { kind: 'value', name: 'title', label: 'Title', required: false, control: 'text', read: 'text', rules: { minLength: 3, maxLength: 80 }, choosable: true },
+    { kind: 'value', name: 'priority', label: 'Priority', required: false, control: 'number', read: 'integer', rules: { step: '1', min: 1, max: 5 }, choosable: true },
+    { kind: 'value', name: 'open', label: 'Open', required: false, control: 'checkbox', read: 'boolean', rules: {} },
+  ],
+};
+
+/** The record of Capabilities. */
+export const CapabilitiesRecord: RecordModel<Capabilities> = {
+  type: 'Capabilities',
+  noun: 'Capabilities',
+  summary: ['operations'],
+  fields: [
+    { name: 'operations', label: 'Operations', optional: false, shape: { kind: 'map', elem: { kind: 'boolean' } } },
+  ],
+};
+
+/** The record of CurrentUser. */
+export const CurrentUserRecord: RecordModel<CurrentUser> = {
+  type: 'CurrentUser',
+  noun: 'Current user',
+  summary: ['user', 'roles', 'permissions'],
+  fields: [
+    { name: 'user', label: 'User', optional: false, shape: { kind: 'object', record: () => SessionUserRecord } },
+    { name: 'roles', label: 'Roles', optional: false, shape: { kind: 'list', elem: { kind: 'object', record: () => RoleRefRecord } } },
+    { name: 'permissions', label: 'Permissions', optional: false, shape: { kind: 'list', elem: { kind: 'text' } } },
+  ],
+};
+
+/** The record of SessionUser. */
+export const SessionUserRecord: RecordModel<SessionUser> = {
+  type: 'SessionUser',
+  noun: 'Session user',
+  summary: ['id', 'login', 'name'],
+  fields: [
+    { name: 'id', label: 'Id', optional: false, shape: { kind: 'text' } },
+    { name: 'login', label: 'Login', optional: false, shape: { kind: 'text' } },
+    { name: 'name', label: 'Name', optional: false, shape: { kind: 'text' } },
+  ],
+};
+
+/** The record of RoleRef. */
+export const RoleRefRecord: RecordModel<RoleRef> = {
+  type: 'RoleRef',
+  noun: 'Role ref',
+  summary: ['id', 'name'],
+  fields: [
+    { name: 'id', label: 'Id', optional: false, shape: { kind: 'text' } },
+    { name: 'name', label: 'Name', optional: false, shape: { kind: 'text' } },
+  ],
+};
+
 /** The record of Order. */
 export const OrderRecord: RecordModel<Order> = {
   type: 'Order',
@@ -160,6 +228,43 @@ export const ProfileRecord: RecordModel<Profile> = {
   ],
 };
 
+/** The record of TicketView. */
+export const TicketViewRecord: RecordModel<TicketView> = {
+  type: 'TicketView',
+  noun: 'Ticket',
+  title: 'title',
+  summary: ['title', 'priority', 'open'],
+  fields: [
+    { name: 'id', label: 'Id', optional: false, shape: { kind: 'text' } },
+    { name: 'title', label: 'Title', optional: false, shape: { kind: 'text' } },
+    { name: 'priority', label: 'Priority', optional: false, shape: { kind: 'number' } },
+    { name: 'open', label: 'Open', optional: false, shape: { kind: 'boolean' } },
+    { name: 'watcherIds', label: 'Watchers', optional: true, shape: { kind: 'list', elem: { kind: 'text' } } },
+  ],
+};
+
+/** Capabilities: the form of account.capabilities. */
+export const accountCapabilitiesOperation = defineOperation({
+  operation: 'account.capabilities',
+  title: 'Capabilities',
+  method: 'GET',
+  permissions: [],
+  fields: [],
+  record: () => CapabilitiesRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.capabilities(signal),
+});
+
+/** Me: the form of account.me. */
+export const accountMeOperation = defineOperation({
+  operation: 'account.me',
+  title: 'Me',
+  method: 'GET',
+  permissions: [],
+  fields: [],
+  record: () => CurrentUserRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.me(signal),
+});
+
 /** Cancel order: the form of order.cancelOrder. */
 export const orderCancelOrderOperation = defineOperation({
   operation: 'order.cancelOrder',
@@ -225,28 +330,181 @@ export const profileUploadAvatarOperation = defineOperation({
   submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.profile.uploadAvatar(v.input as never, v.files as never, signal),
 });
 
+/** Create ticket: the form of ticket.createTicket. */
+export const ticketCreateTicketOperation = defineOperation({
+  operation: 'ticket.createTicket',
+  title: 'Create ticket',
+  method: 'POST',
+  permissions: ['tickets.write'],
+  fields: [],
+  input: TicketInputForm,
+  record: () => TicketViewRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.ticket.createTicket(v.input as never, signal),
+});
+
+/** Delete ticket: the form of ticket.deleteTicket. */
+export const ticketDeleteTicketOperation = defineOperation({
+  operation: 'ticket.deleteTicket',
+  title: 'Delete ticket',
+  method: 'DELETE',
+  permissions: ['tickets.delete'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => TicketViewRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.ticket.deleteTicket(v.args.id as never, signal),
+});
+
+/** Get ticket: the form of ticket.getTicket. */
+export const ticketGetTicketOperation = defineOperation({
+  operation: 'ticket.getTicket',
+  title: 'Get ticket',
+  method: 'GET',
+  permissions: ['tickets.read'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => TicketViewRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.ticket.getTicket(v.args.id as never, signal),
+});
+
+/** List tickets: the form of ticket.listTickets. */
+export const ticketListTicketsOperation = defineOperation({
+  operation: 'ticket.listTickets',
+  title: 'List tickets',
+  method: 'GET',
+  permissions: ['tickets.read'],
+  fields: [
+    { kind: 'value', name: 'q', label: 'Search', required: false, location: 'query', control: 'search', read: 'text', rules: { maxLength: 50 } },
+  ],
+  record: () => TicketViewRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.ticket.listTickets({ ...v.query, q: v.args.q } as never, signal),
+});
+
+/** Unwatch ticket: the form of ticket.unwatchTicket. */
+export const ticketUnwatchTicketOperation = defineOperation({
+  operation: 'ticket.unwatchTicket',
+  title: 'Unwatch ticket',
+  method: 'DELETE',
+  permissions: ['tickets.read'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => TicketViewRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.ticket.unwatchTicket(v.args.id as never, signal),
+});
+
+/** Update ticket: the form of ticket.updateTicket. */
+export const ticketUpdateTicketOperation = defineOperation({
+  operation: 'ticket.updateTicket',
+  title: 'Update ticket',
+  method: 'PATCH',
+  permissions: ['tickets.write'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  input: TicketPatchForm,
+  record: () => TicketViewRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.ticket.updateTicket(v.args.id as never, v.input as never, signal),
+});
+
+/** Watch ticket: the form of ticket.watchTicket. */
+export const ticketWatchTicketOperation = defineOperation({
+  operation: 'ticket.watchTicket',
+  title: 'Watch ticket',
+  method: 'PUT',
+  permissions: ['tickets.read'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => TicketViewRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.ticket.watchTicket(v.args.id as never, signal),
+});
+
+/**
+ * The caller's permissions, as GET auth/me answers them: a resource's views
+ * show an action only to a caller who holds the permissions its route
+ * requires. The server still checks every call.
+ */
+export const callerPermissions: PermissionSource<FixtureUiApiSDK> = {
+  operation: accountMeOperation.operation,
+  load: (sdk: FixtureUiApiSDK, signal?: AbortSignal) => accountMeOperation.submit(sdk, { args: {}, files: {} }, signal).then(me => me.permissions),
+};
+
+/** The Ticket table, as its table operations serve it: a list, a detail, create and edit forms, and actions. */
+export const ticketResource: ResourceModel<FixtureUiApiSDK> = {
+  table: 'Ticket',
+  noun: 'Ticket',
+  key: 'id',
+  parents: [],
+  list: {
+    operation: ticketListTicketsOperation,
+    page: { defaultLimit: 2, maxLimit: 10 },
+    sort: { param: 'sort', fields: ['title', 'priority'], default: 'title' },
+    filter: {
+      param: 'filter',
+      fields: [
+        { name: 'priority', label: 'Priority', kind: 'int', operators: ['eq', 'ne', 'in', 'notIn', 'gt', 'gte', 'lt', 'lte'] },
+        { name: 'open', label: 'Open', kind: 'bool', operators: ['eq', 'ne', 'in', 'notIn'] },
+        { name: 'title', label: 'Title', kind: 'string', operators: ['eq', 'ne', 'in', 'notIn', 'contains'] },
+      ],
+    },
+    search: 'q',
+  },
+  read: ticketGetTicketOperation,
+  create: ticketCreateTicketOperation,
+  update: ticketUpdateTicketOperation,
+  actions: [
+    { operation: ticketDeleteTicketOperation, kind: 'delete', scope: 'item' },
+    { operation: ticketWatchTicketOperation, kind: 'add', scope: 'item' },
+    { operation: ticketUnwatchTicketOperation, kind: 'remove', scope: 'item' },
+  ],
+  permissions: callerPermissions,
+};
+
 /** Each form, by its type. */
 export const forms = {
   OrderLineInput: OrderLineInputForm,
   AddressInput: AddressInputForm,
   OrderInput: OrderInputForm,
   AvatarInput: AvatarInputForm,
+  TicketInput: TicketInputForm,
+  TicketPatch: TicketPatchForm,
 } as const;
 
 /** Each record, by its type. */
 export const records = {
+  Capabilities: CapabilitiesRecord,
+  CurrentUser: CurrentUserRecord,
+  SessionUser: SessionUserRecord,
+  RoleRef: RoleRefRecord,
   Order: OrderRecord,
   OrderLine: OrderLineRecord,
   Address: AddressRecord,
   Product: ProductRecord,
   Profile: ProfileRecord,
+  TicketView: TicketViewRecord,
 } as const;
 
 /** Each operation's form, by its tool name. */
 export const operations = {
+  'account.capabilities': accountCapabilitiesOperation,
+  'account.me': accountMeOperation,
   'order.cancelOrder': orderCancelOrderOperation,
   'order.placeOrder': orderPlaceOrderOperation,
   'product.getProduct': productGetProductOperation,
   'product.listProducts': productListProductsOperation,
   'profile.uploadAvatar': profileUploadAvatarOperation,
+  'ticket.createTicket': ticketCreateTicketOperation,
+  'ticket.deleteTicket': ticketDeleteTicketOperation,
+  'ticket.getTicket': ticketGetTicketOperation,
+  'ticket.listTickets': ticketListTicketsOperation,
+  'ticket.unwatchTicket': ticketUnwatchTicketOperation,
+  'ticket.updateTicket': ticketUpdateTicketOperation,
+  'ticket.watchTicket': ticketWatchTicketOperation,
+} as const;
+
+/** Each resource, by its table. */
+export const resources = {
+  Ticket: ticketResource,
 } as const;

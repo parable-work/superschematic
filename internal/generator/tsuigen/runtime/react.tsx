@@ -5,14 +5,28 @@
 // enum's members, file fields, money, the choices of a value that names an
 // item of another list, and the errors of each field by its path, as the
 // SDK's validators and the server's 400 key them. A record's display and a
-// table of records. The components hold no style: each element has a
-// class name, sf-<part>, for a site's own CSS. A site imports the ones it
-// wants and writes the rest.
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState } from 'react';
+// table of records. A resource's list, detail, create and edit views, and
+// its actions' buttons, each shown only to a caller who may take it. The
+// components hold no style: each element has a class name, sf-<part>, for
+// a site's own CSS. A site imports the ones it wants and writes the rest.
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
+  allows,
   errorsOf,
+  hasErrors,
+  itemArgs,
+  itemState,
+  keyOf,
+  listValue,
   messagesAt,
+  needsForm,
+  nextPage,
+  pageOf,
+  previousPage,
+  refine,
+  sortBy,
+  sortOf,
   newOperationState,
   newState,
   pathOf,
@@ -23,6 +37,7 @@ import {
   stateOf,
   titleOf,
   validateState,
+  newListState,
 } from './runtime';
 import type {
   Choice,
@@ -33,13 +48,23 @@ import type {
   FileField,
   FormModel,
   FormRead,
+  FilterEntry,
+  FilterField,
+  FilterOperator,
   FormState,
   GroupField,
+  ItemsPage,
+  ListModel,
+  ListState,
   ObjectField,
   ObjectRowsField,
   OperationModel,
+  PermissionSource,
+  PermissionsState,
   RecordField,
   RecordModel,
+  ResourceAction,
+  ResourceModel,
   Shape,
   ValueField,
   ValueRowsField,
@@ -54,14 +79,19 @@ import type {
 export interface UIContextValue {
   readonly client?: unknown;
   readonly choices?: { readonly [pathOrName: string]: readonly Choice[] };
+  /**
+   * The caller's permissions, when the site holds them already: a
+   * resource's views then ask GET auth/me for none of their own.
+   */
+  readonly permissions?: readonly string[];
 }
 
 const UIContext = createContext<UIContextValue>({});
 
-/** Gives the components below it a client of the API's SDK, and the app's choices. */
+/** Gives the components below it a client of the API's SDK, the app's choices, and the caller's permissions. */
 export function UIProvider(props: UIContextValue & { readonly children?: ReactNode }): ReactNode {
-  const { client, choices, children } = props;
-  const value = useMemo(() => ({ client, choices }), [client, choices]);
+  const { client, choices, permissions, children } = props;
+  const value = useMemo(() => ({ client, choices, permissions }), [client, choices, permissions]);
   return <UIContext.Provider value={value}>{children}</UIContext.Provider>;
 }
 
@@ -625,11 +655,13 @@ export function OperationForm<Client, Result>(props: {
   readonly initial?: FormState;
   readonly submitLabel?: string;
   readonly onDone?: (result: Result) => void;
+  /** Arguments the form holds from initial and shows no control for: an item's key, the parents a view is given. */
+  readonly hidden?: readonly string[];
 }): ReactNode {
-  const { op, client, initial, submitLabel, onDone } = props;
+  const { op, client, initial, submitLabel, onDone, hidden } = props;
   const { state, setState, errors, submit, submitted } = useOperation(op, client, initial);
   const busy = submitted.status === 'submitting';
-  const fields = op.input === undefined ? op.fields : [...op.fields, ...op.input.fields];
+  const fields = (op.input === undefined ? op.fields : [...op.fields, ...op.input.fields]).filter(field => !hidden?.includes(field.name));
   return (
     <form
       className="sf-operation"
@@ -642,6 +674,7 @@ export function OperationForm<Client, Result>(props: {
       }}
     >
       <ErrorList errors={errors} path="" />
+      {hidden?.map(name => <ErrorList key={name} errors={errors} path={name} />)}
       <Fields fields={fields} state={state} onChange={setState} errors={errors} disabled={busy} />
       {submitted.status === 'error' ? (
         <p className="sf-errors" role="alert">
@@ -813,5 +846,567 @@ export function RecordTable<T>(props: {
         })}
       </tbody>
     </table>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Resources
+//
+// The views of a resource a table's operations serve (D106): a list with
+// its search, filters, sort and pager; an item's detail; the create and
+// edit forms; and the buttons of its actions. Each is a component of its
+// own, with no router: a site places them on its pages and moves between
+// them through the callbacks (onSelect, onCreate, onEdit, onDone). Each
+// takes the SDK's client as a prop or from a UIProvider above, and shows
+// an action only to a caller who may take it, by the permissions GET
+// auth/me answers; the server still checks every call.
+
+/**
+ * The caller's permissions: a UIProvider's, else the ones source loads
+ * through the client, held for the component. Unknown with neither, which
+ * shows every action; a failed load holds none.
+ */
+export function usePermissions(source?: PermissionSource, client?: unknown): PermissionsState {
+  const ui = useUI();
+  const given = ui.permissions;
+  const from = client ?? ui.client;
+  const held = useMemo(() => (given === undefined ? undefined : new Set(given)), [given]);
+  const [loaded, setLoaded] = useState<PermissionsState>({ status: 'loading' });
+  useEffect(() => {
+    if (held !== undefined || source === undefined || from === undefined) {
+      return;
+    }
+    const controller = new AbortController();
+    setLoaded({ status: 'loading' });
+    source.load(from, controller.signal).then(
+      permissions => {
+        if (!controller.signal.aborted) setLoaded({ status: 'held', permissions: new Set(permissions) });
+      },
+      () => {
+        if (!controller.signal.aborted) setLoaded({ status: 'held', permissions: new Set() });
+      }
+    );
+    return () => controller.abort();
+  }, [held, source, from]);
+  if (held !== undefined) {
+    return { status: 'held', permissions: held };
+  }
+  if (source === undefined || from === undefined) {
+    return { status: 'unknown' };
+  }
+  return loaded;
+}
+
+/** Where a list's page stands: the page it shows while the next loads, the filters' errors, or the call's failure. */
+export type ListLoad =
+  | { readonly status: 'idle' }
+  | { readonly status: 'loading'; readonly page?: ItemsPage }
+  | { readonly status: 'success'; readonly page: ItemsPage }
+  | { readonly status: 'invalid'; readonly errors: FieldErrors; readonly page?: ItemsPage }
+  | { readonly status: 'error'; readonly error: unknown; readonly page?: ItemsPage };
+
+/**
+ * A list's controls and its page, held for a component: the page loads
+ * through the client whenever the state or args change, and again on
+ * reload. initialPage shows a page the site loaded already, and asks for
+ * none until the state changes.
+ */
+export function useList<Client>(
+  list: ListModel<Client>,
+  options: { readonly client?: Client; readonly args?: { readonly [name: string]: unknown }; readonly initialState?: ListState; readonly initialPage?: ItemsPage } = {}
+) {
+  const { client, args, initialState, initialPage } = options;
+  const [state, setState] = useState<ListState>(() => initialState ?? newListState());
+  const [load, setLoad] = useState<ListLoad>(() => (initialPage !== undefined ? { status: 'success', page: initialPage } : { status: 'idle' }));
+  const [version, setVersion] = useState(0);
+  const read = useMemo(() => listValue(list, state, args), [list, state, args]);
+  const key = JSON.stringify(read.value);
+  const skip = useRef(initialPage !== undefined);
+  useEffect(() => {
+    if (skip.current) {
+      skip.current = false;
+      return;
+    }
+    if (hasErrors(read.errors)) {
+      setLoad(previous => ({ status: 'invalid', errors: read.errors, page: 'page' in previous ? previous.page : undefined }));
+      return;
+    }
+    if (client === undefined) {
+      return;
+    }
+    const controller = new AbortController();
+    setLoad(previous => ({ status: 'loading', page: 'page' in previous ? previous.page : undefined }));
+    list.operation.submit(client, read.value, controller.signal).then(
+      result => {
+        if (!controller.signal.aborted) setLoad({ status: 'success', page: pageOf(result) });
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          const errors = errorsOf(error);
+          setLoad(previous => {
+            const page = 'page' in previous ? previous.page : undefined;
+            return errors !== undefined ? { status: 'invalid', errors, page } : { status: 'error', error, page };
+          });
+        }
+      }
+    );
+    return () => controller.abort();
+    // key holds read.value's contents.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, list, key, version]);
+  const reload = useCallback(() => setVersion(v => v + 1), []);
+  return { state, setState, load, reload };
+}
+
+/** How a filter's control names each operator. */
+export const FILTER_OPERATOR_LABELS: { readonly [operator in FilterOperator]: string } = {
+  eq: 'is',
+  ne: 'is not',
+  in: 'is one of',
+  notIn: 'is none of',
+  gt: 'is more than',
+  gte: 'is at least',
+  lt: 'is less than',
+  lte: 'is at most',
+  contains: 'contains',
+  isNull: 'is empty',
+};
+
+/** The input type of one value of a filter's field. */
+function filterInputType(field: FilterField): string {
+  switch (field.kind) {
+    case 'int':
+    case 'float':
+      return 'number';
+    case 'date':
+      return 'date';
+    case 'datetime':
+      return 'datetime-local';
+    default:
+      return 'text';
+  }
+}
+
+/** The value control of one filter: a select of yes and no, of an enum's members, checkboxes of them, or an input. */
+function FilterValue(props: { readonly field: FilterField; readonly entry: FilterEntry; readonly onChange: (entry: FilterEntry) => void; readonly id: string }): ReactNode {
+  const { field, entry, onChange, id } = props;
+  const text = typeof entry.value === 'string' ? entry.value : entry.value.join(',');
+  const many = entry.operator === 'in' || entry.operator === 'notIn';
+  const yesNo = entry.operator === 'isNull' || (field.kind === 'bool' && !many);
+  const label = `${field.label}: value`;
+  if (yesNo) {
+    return (
+      <select className="sf-control" id={id} aria-label={label} value={text} onChange={event => onChange({ ...entry, value: event.target.value })}>
+        <option value="">—</option>
+        <option value="true">Yes</option>
+        <option value="false">No</option>
+      </select>
+    );
+  }
+  if (field.options !== undefined && many) {
+    const checked = new Set(typeof entry.value === 'string' ? entry.value.split(',').filter(v => v !== '') : entry.value);
+    return (
+      <span className="sf-group">
+        {field.options.map(option => (
+          <label key={option.value} className="sf-option">
+            <input
+              type="checkbox"
+              value={option.value}
+              checked={checked.has(option.value)}
+              onChange={event => onChange({ ...entry, value: field.options!.map(o => o.value).filter(v => (v === option.value ? event.target.checked : checked.has(v))) })}
+            />
+            {option.label}
+          </label>
+        ))}
+      </span>
+    );
+  }
+  if (field.options !== undefined) {
+    return <ChoiceSelect choices={field.options} value={text} onChange={value => onChange({ ...entry, value: String(value ?? '') })} common={{ id, name: field.name, className: 'sf-control' }} required={false} />;
+  }
+  return (
+    <input
+      className="sf-control"
+      id={id}
+      aria-label={label}
+      type={many ? 'text' : filterInputType(field)}
+      placeholder={many ? 'Values, separated by commas' : undefined}
+      value={text}
+      onChange={event => onChange({ ...entry, value: event.target.value })}
+    />
+  );
+}
+
+/** A list's filters: per field, its operator and its value, with each value's error. */
+export function FilterControls(props: {
+  readonly list: ListModel;
+  readonly filters: ListState['filters'];
+  readonly onChange: (filters: ListState['filters']) => void;
+  readonly errors?: FieldErrors;
+}): ReactNode {
+  const { list, filters, onChange, errors } = props;
+  const id = useId();
+  if (list.filter === undefined) {
+    return null;
+  }
+  const param = list.filter.param;
+  return (
+    <div className="sf-filters">
+      {list.filter.fields.map(field => {
+        const entry: FilterEntry = filters[field.name] ?? { operator: field.operators[0] ?? 'eq', value: '' };
+        return (
+          <fieldset className="sf-filter" key={field.name} data-field={field.name}>
+            <legend>{field.label}</legend>
+            <select
+              className="sf-control sf-operator"
+              aria-label={`${field.label}: how to compare`}
+              value={entry.operator}
+              onChange={event => onChange({ ...filters, [field.name]: { ...entry, operator: event.target.value as FilterOperator } })}
+            >
+              {field.operators.map(operator => (
+                <option key={operator} value={operator}>
+                  {FILTER_OPERATOR_LABELS[operator]}
+                </option>
+              ))}
+            </select>
+            <FilterValue field={field} entry={entry} id={`${id}-${field.name}`} onChange={next => onChange({ ...filters, [field.name]: next })} />
+            <ErrorList errors={errors} path={`${param}.${field.name}`} />
+          </fieldset>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A list's pager: Previous, back to the page before, and Next, on to the page after. */
+export function Pager(props: { readonly state: ListState; readonly next: string | null; readonly onChange: (state: ListState) => void; readonly disabled?: boolean }): ReactNode {
+  const { state, next, onChange, disabled } = props;
+  return (
+    <nav className="sf-pager" aria-label="Pages">
+      <button type="button" className="sf-previous" disabled={disabled || state.earlier.length === 0} onClick={() => onChange(previousPage(state))}>
+        Previous
+      </button>
+      <button type="button" className="sf-next" disabled={disabled || next === null} onClick={() => next !== null && onChange(nextPage(state, next))}>
+        Next
+      </button>
+    </nav>
+  );
+}
+
+/**
+ * An action's button. An action that needs no more than an item's key and
+ * the view's parents calls its operation on a click, a delete only on a
+ * second, which confirms it; any other opens its form, the key and parents
+ * held. onDone hears its result.
+ */
+export function ActionButton<Client>(props: {
+  readonly resource: ResourceModel<Client>;
+  readonly action: ResourceAction<Client>;
+  readonly item?: unknown;
+  readonly args?: { readonly [name: string]: unknown };
+  readonly client?: Client;
+  readonly disabled?: boolean;
+  readonly onDone?: (action: ResourceAction<Client>, result: unknown) => void;
+}): ReactNode {
+  const { resource, action, item, args, onDone, disabled } = props;
+  const ui = useUI();
+  const client = (props.client ?? ui.client) as Client;
+  const [stage, setStage] = useState<'idle' | 'confirming' | 'form' | 'busy'>('idle');
+  const [failure, setFailure] = useState<string | undefined>(undefined);
+  const op = action.operation;
+  const given = action.scope === 'item' && resource.key !== undefined ? [...resource.parents, resource.key] : [...resource.parents];
+  const values = action.scope === 'item' ? itemArgs(resource, item, args) : { ...(args ?? {}) };
+  const done = (result: unknown) => {
+    setStage('idle');
+    onDone?.(action, result);
+  };
+  if (needsForm(op, given)) {
+    return (
+      <span className={`sf-action sf-action-${action.kind}`}>
+        <button type="button" className="sf-action-open" aria-expanded={stage === 'form'} disabled={disabled} onClick={() => setStage(stage === 'form' ? 'idle' : 'form')}>
+          {op.title}
+        </button>
+        {stage === 'form' ? <OperationForm op={op} client={client} initial={itemState(op, item, values)} hidden={given} onDone={done} /> : null}
+      </span>
+    );
+  }
+  const call = () => {
+    setStage('busy');
+    setFailure(undefined);
+    op.submit(client, { args: values, files: {} }).then(done, (error: unknown) => {
+      setStage('idle');
+      setFailure(error instanceof Error ? error.message : 'The request failed.');
+    });
+  };
+  const confirming = stage === 'confirming';
+  return (
+    <span className={`sf-action sf-action-${action.kind}`}>
+      <button
+        type="button"
+        className={confirming ? 'sf-action-confirm' : 'sf-action-call'}
+        disabled={disabled || stage === 'busy'}
+        onClick={() => (action.kind === 'delete' && !confirming ? setStage('confirming') : call())}
+      >
+        {confirming ? `Confirm: ${op.title}` : op.title}
+      </button>
+      {confirming ? (
+        <button type="button" className="sf-action-cancel" onClick={() => setStage('idle')}>
+          Cancel
+        </button>
+      ) : null}
+      {failure !== undefined ? (
+        <span className="sf-errors" role="alert">
+          {failure}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** The actions of a scope a caller may take, each a button; none while the permissions load and the action needs one. */
+function Actions<Client>(props: {
+  readonly resource: ResourceModel<Client>;
+  readonly scope: 'item' | 'table';
+  readonly permissions: PermissionsState;
+  readonly item?: unknown;
+  readonly args?: { readonly [name: string]: unknown };
+  readonly client?: Client;
+  readonly onDone?: (action: ResourceAction<Client>, result: unknown) => void;
+}): ReactNode {
+  const { resource, scope, permissions, item, args, client, onDone } = props;
+  const shown = resource.actions.filter(action => action.scope === scope && allows(permissions, action.operation));
+  if (shown.length === 0) {
+    return null;
+  }
+  return (
+    <span className="sf-actions">
+      {shown.map(action => (
+        <ActionButton key={action.operation.operation} resource={resource} action={action} item={item} args={args} client={client} onDone={onDone} />
+      ))}
+    </span>
+  );
+}
+
+/**
+ * A resource's list: its search box, its filters, a table of its items
+ * whose sortable columns sort it, each item's actions, and its pager.
+ * onSelect hears an item chosen, onCreate the New button, onAction an
+ * action's result, after which the page loads again. args are the parents
+ * a nested resource's list is given.
+ */
+export function ResourceList<Client>(props: {
+  readonly resource: ResourceModel<Client>;
+  readonly client?: Client;
+  readonly args?: { readonly [name: string]: unknown };
+  readonly onSelect?: (item: unknown) => void;
+  readonly onCreate?: () => void;
+  readonly onAction?: (action: ResourceAction<Client>, result: unknown) => void;
+  readonly initialState?: ListState;
+  readonly initialPage?: ItemsPage;
+}): ReactNode {
+  const { resource, args, onSelect, onCreate, onAction, initialState, initialPage } = props;
+  const ui = useUI();
+  const client = (props.client ?? ui.client) as Client | undefined;
+  const list = resource.list;
+  const permissions = usePermissions(resource.permissions, client);
+  const { state, setState, load, reload } = useList<Client>(list ?? EMPTY_LIST, { client: list !== undefined ? client : undefined, args, initialState, initialPage });
+  if (list === undefined) {
+    return null;
+  }
+  const record = list.operation.record?.();
+  const page = 'page' in load ? load.page : undefined;
+  const errors = load.status === 'invalid' ? load.errors : undefined;
+  const noun = resource.noun.toLowerCase();
+  const done = (action: ResourceAction<Client>, result: unknown) => {
+    reload();
+    onAction?.(action, result);
+  };
+  const itemActions = resource.actions.some(action => action.scope === 'item' && allows(permissions, action.operation));
+  return (
+    <section className="sf-resource sf-resource-list" data-resource={resource.table}>
+      <div className="sf-toolbar">
+        {list.search !== undefined ? (
+          <input
+            className="sf-control sf-search"
+            type="search"
+            aria-label={`Search ${noun}`}
+            value={state.search}
+            onChange={event => setState(refine(state, { search: event.target.value }))}
+          />
+        ) : null}
+        {resource.create !== undefined && onCreate !== undefined && allows(permissions, resource.create) ? (
+          <button type="button" className="sf-create" onClick={onCreate}>
+            {`New ${noun}`}
+          </button>
+        ) : null}
+        <Actions resource={resource} scope="table" permissions={permissions} args={args} client={client} onDone={done} />
+      </div>
+      <FilterControls list={list} filters={state.filters} errors={errors} onChange={filters => setState(refine(state, { filters }))} />
+      <ErrorList errors={errors} path="" />
+      {load.status === 'error' ? (
+        <p className="sf-errors" role="alert">
+          {load.error instanceof Error ? load.error.message : 'The list could not be loaded.'}
+        </p>
+      ) : null}
+      {load.status === 'loading' ? <p className="sf-loading">Loading…</p> : null}
+      {record !== undefined ? (
+        <RecordTable
+          model={record}
+          rows={page?.items ?? []}
+          sort={sortOf(list, state)}
+          sortable={list.sort?.fields}
+          onSort={list.sort !== undefined ? field => setState(sortBy(list, state, field)) : undefined}
+          onSelect={onSelect !== undefined ? row => onSelect(row) : undefined}
+          actions={
+            itemActions
+              ? row => <Actions resource={resource} scope="item" permissions={permissions} item={row} args={args} client={client} onDone={done} />
+              : undefined
+          }
+        />
+      ) : null}
+      {list.page !== undefined ? <Pager state={state} next={page?.next ?? null} onChange={setState} disabled={load.status === 'loading'} /> : null}
+    </section>
+  );
+}
+
+const EMPTY_LIST: ListModel = {
+  operation: { operation: '', title: '', method: 'GET', permissions: [], fields: [], submit: () => Promise.resolve([]) },
+};
+
+/** Where an item's detail stands while its read loads. */
+type ItemLoad = { readonly status: 'loading' } | { readonly status: 'success'; readonly item: unknown } | { readonly status: 'error'; readonly error: unknown };
+
+/**
+ * An item's detail: its record, an Edit button for a caller who may edit
+ * it, and its actions. item shows an item the site holds already, such as
+ * a list's row; else id is the key the resource's read loads it by.
+ * onAction hears an action's result; an action that answers the item, as
+ * an add or a remove does, shows the item it answers.
+ */
+export function ResourceDetail<Client>(props: {
+  readonly resource: ResourceModel<Client>;
+  readonly client?: Client;
+  readonly item?: unknown;
+  readonly id?: unknown;
+  readonly args?: { readonly [name: string]: unknown };
+  readonly onEdit?: (item: unknown) => void;
+  readonly onAction?: (action: ResourceAction<Client>, result: unknown) => void;
+}): ReactNode {
+  const { resource, item, id, args, onEdit, onAction } = props;
+  const ui = useUI();
+  const client = (props.client ?? ui.client) as Client | undefined;
+  const permissions = usePermissions(resource.permissions, client);
+  const [load, setLoad] = useState<ItemLoad>(() => (item !== undefined ? { status: 'success', item } : { status: 'loading' }));
+  const read = resource.read;
+  useEffect(() => {
+    if (item !== undefined) {
+      setLoad({ status: 'success', item });
+      return;
+    }
+    if (read === undefined || client === undefined || resource.key === undefined) {
+      return;
+    }
+    const controller = new AbortController();
+    setLoad({ status: 'loading' });
+    read.submit(client, { args: { ...(args ?? {}), [resource.key]: id }, files: {} }, controller.signal).then(
+      found => {
+        if (!controller.signal.aborted) setLoad({ status: 'success', item: found });
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) setLoad({ status: 'error', error });
+      }
+    );
+    return () => controller.abort();
+    // args are the parents, which name the same item while id does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, read, item, id]);
+  const record = (read ?? resource.list?.operation)?.record?.();
+  if (item === undefined && read === undefined) {
+    return null;
+  }
+  if (load.status === 'loading') {
+    return <p className="sf-loading">Loading…</p>;
+  }
+  if (load.status === 'error') {
+    return (
+      <p className="sf-errors" role="alert">
+        {load.error instanceof Error ? load.error.message : `The ${resource.noun.toLowerCase()} could not be loaded.`}
+      </p>
+    );
+  }
+  const shown = load.item;
+  const done = (action: ResourceAction<Client>, result: unknown) => {
+    if (action.kind !== 'delete' && result !== null && typeof result === 'object' && keyOf(resource, result) === keyOf(resource, shown)) {
+      setLoad({ status: 'success', item: result });
+    }
+    onAction?.(action, result);
+  };
+  return (
+    <section className="sf-resource sf-resource-detail" data-resource={resource.table}>
+      {record !== undefined ? <RecordView model={record} value={shown} heading /> : null}
+      <div className="sf-toolbar">
+        {resource.update !== undefined && onEdit !== undefined && allows(permissions, resource.update) ? (
+          <button type="button" className="sf-edit" onClick={() => onEdit(shown)}>
+            Edit
+          </button>
+        ) : null}
+        <Actions resource={resource} scope="item" permissions={permissions} item={shown} args={args} client={client} onDone={done} />
+      </div>
+    </section>
+  );
+}
+
+/**
+ * A resource's new form, for a caller who may create one: its create's
+ * form, the parents a view is given held. onDone hears the item created.
+ */
+export function ResourceCreate<Client>(props: {
+  readonly resource: ResourceModel<Client>;
+  readonly client?: Client;
+  readonly args?: { readonly [name: string]: unknown };
+  readonly onDone?: (item: unknown) => void;
+}): ReactNode {
+  const { resource, args, onDone } = props;
+  const ui = useUI();
+  const client = (props.client ?? ui.client) as Client;
+  const permissions = usePermissions(resource.permissions, client);
+  const create = resource.create;
+  const initial = useMemo(() => (create !== undefined ? itemState(create, undefined, args) : undefined), [create, args]);
+  if (create === undefined || !allows(permissions, create)) {
+    return null;
+  }
+  return (
+    <section className="sf-resource sf-resource-create" data-resource={resource.table}>
+      <OperationForm op={create} client={client} initial={initial} hidden={resource.parents} submitLabel={`Create ${resource.noun.toLowerCase()}`} onDone={onDone} />
+    </section>
+  );
+}
+
+/**
+ * An item's edit form, for a caller who may edit it: the resource's
+ * update's form, filled from item, its key and the parents held. onDone
+ * hears the item as it is after the edit.
+ */
+export function ResourceEdit<Client>(props: {
+  readonly resource: ResourceModel<Client>;
+  readonly item: unknown;
+  readonly client?: Client;
+  readonly args?: { readonly [name: string]: unknown };
+  readonly onDone?: (item: unknown) => void;
+}): ReactNode {
+  const { resource, item, args, onDone } = props;
+  const ui = useUI();
+  const client = (props.client ?? ui.client) as Client;
+  const permissions = usePermissions(resource.permissions, client);
+  const update = resource.update;
+  const initial = useMemo(() => (update !== undefined ? itemState(update, item, itemArgs(resource, item, args)) : undefined), [update, item, resource, args]);
+  if (update === undefined || !allows(permissions, update)) {
+    return null;
+  }
+  const hidden = resource.key !== undefined ? [...resource.parents, resource.key] : resource.parents;
+  return (
+    <section className="sf-resource sf-resource-edit" data-resource={resource.table}>
+      <OperationForm op={update} client={client} initial={initial} hidden={hidden} submitLabel="Save" onDone={onDone} />
+    </section>
   );
 }

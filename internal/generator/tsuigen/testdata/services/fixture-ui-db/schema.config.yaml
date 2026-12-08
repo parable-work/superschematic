@@ -1,0 +1,8 @@
+# The database of the form and record models' fixture (#699): its users
+# sign in through fixture-ui-api's session routes, and its tickets are the
+# table fixture-ui-api's @tableOperations serve.
+name: fixture-ui-db
+kind: DB
+outputs:
+  types:
+    typescript: { enabled: true }

@@ -12,6 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsuigen"
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -36,6 +37,11 @@ func TestTheSDKsUIWritesTheFormAndRecordModels(t *testing.T) {
 			Clock:      codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
 			Stage:      registry.StageAll,
 			SkipFormat: true,
+			// Its database, beside it, whose table its @tableOperations
+			// serve.
+			LoadDependency: func(name string) (*ir.Schema, error) {
+				return loader.LoadService(filepath.Join("tsuigen", "testdata", "services", name))
+			},
 		}); err != nil {
 			t.Fatalf("run: %v", err)
 		}

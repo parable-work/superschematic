@@ -1,9 +1,14 @@
 # The form and record models' fixture (#699): a shop whose inputs hold a
 # field of every kind a form renders, whose results show a value of every
 # shape a record shows, and whose references a paged, searched list
-# offers.
+# offers. Its tickets are a table of its database, fixture-ui-db, which
+# its @tableOperations serve, and its callers sign in as fixture-ui-db's
+# users, whose permissions GET auth/me answers.
 name: fixture-ui-api
 kind: API
+authDb: fixture-ui-db
+dependencies:
+  - { name: fixture-ui-db, kind: DB }
 outputs:
   types:
     typescript: { enabled: true }

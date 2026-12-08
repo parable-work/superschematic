@@ -10,9 +10,15 @@
 # field's currency, a date-time, its lines as a table and its address as a
 # record; its note is secret, so its record has none. Cancelling an order
 # takes its id in the path and a reason in the body; uploading an avatar
-# takes an image as a file.
+# takes an image as a file. A ticket is a row of fixture-ui-db's table,
+# which the TicketOperations list a page at a time (searched, sorted and
+# filtered), read, create, update, delete, and watch and unwatch for the
+# caller; Account serves GET auth/me alone.
 name: fixture-ui-api
 kind: API
+imports:
+  - package: "@schemas/fixture-ui-db"
+    types: [Ticket]
 scalars:
   Identity.UUID:
     name: Identity.UUID
@@ -251,6 +257,67 @@ types:
       - name: caption
         typeRef: { name: string }
         validateMaxLength: 80
+  # A ticket as the API shows it.
+  TicketView:
+    name: TicketView
+    role: APIView
+    source: { target: fixture-ui-db.Ticket }
+    display:
+      noun: Ticket
+      titleField: title
+      summaryFields: [title, priority, open]
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: title
+        typeRef: { name: string }
+        required: true
+        validateMaxLength: 80
+      - name: priority
+        typeRef: { name: Generic.Int64 }
+        required: true
+      - name: open
+        typeRef: { name: boolean }
+        required: true
+      - name: watcherIds
+        title: Watchers
+        typeRef: { name: Identity.UUID, isArray: true }
+  # A new ticket.
+  TicketInput:
+    name: TicketInput
+    role: APIInput
+    source: { target: fixture-ui-db.Ticket }
+    fields:
+      - name: title
+        typeRef: { name: string }
+        required: true
+        validateMinLength: 3
+        validateMaxLength: 80
+      - name: priority
+        typeRef: { name: Generic.Int64 }
+        required: true
+        validateMin: 1
+        validateMax: 5
+      - name: open
+        typeRef: { name: boolean }
+        required: true
+  # The members of a ticket an edit sets.
+  TicketPatch:
+    name: TicketPatch
+    role: APIInput
+    source: { target: fixture-ui-db.Ticket }
+    fields:
+      - name: title
+        typeRef: { name: string }
+        validateMinLength: 3
+        validateMaxLength: 80
+      - name: priority
+        typeRef: { name: Generic.Int64 }
+        validateMin: 1
+        validateMax: 5
+      - name: open
+        typeRef: { name: boolean }
   Profile:
     name: Profile
     role: APIView
@@ -338,4 +405,111 @@ operationSets:
         arguments:
           - name: input
             typeRef: { name: AvatarInput }
+            required: true
+  - name: Account
+    userSessions: { noLogin: true }
+    operations: []
+  - name: TicketOperations
+    operations:
+      # The tickets, by title, two to a page unless the caller asks for up
+      # to ten, searched by q, sorted by title or priority, and filtered by
+      # priority, whether open, and title.
+      - name: listTickets
+        typeRef: { name: TicketView, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: tickets
+        permissions: [tickets.read]
+        tableOperation: {}
+        page: { defaultLimit: 2, maxLimit: 10, defaultSort: title }
+        filter:
+          argument: filter
+          fields:
+            - { name: priority }
+            - { name: open }
+            - { name: title }
+        arguments:
+          - name: q
+            typeRef: { name: string }
+            isQuery: true
+            search: true
+            validateMaxLength: 50
+          - name: sort
+            typeRef: { name: string }
+            isQuery: true
+            sort: [title, priority]
+      # One ticket.
+      - name: getTicket
+        typeRef: { name: TicketView }
+        required: true
+        httpMethod: GET
+        restPath: "tickets/{id}"
+        permissions: [tickets.read]
+        tableOperation: {}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+      # Open a ticket.
+      - name: createTicket
+        typeRef: { name: TicketView }
+        required: true
+        httpMethod: POST
+        restPath: tickets
+        permissions: [tickets.write]
+        tableOperation: {}
+        arguments:
+          - name: input
+            typeRef: { name: TicketInput }
+            required: true
+      # Change a ticket.
+      - name: updateTicket
+        typeRef: { name: TicketView }
+        required: true
+        httpMethod: PATCH
+        restPath: "tickets/{id}"
+        permissions: [tickets.write]
+        tableOperation: {}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+          - name: input
+            typeRef: { name: TicketPatch }
+            required: true
+      # Delete a ticket.
+      - name: deleteTicket
+        typeRef: { name: TicketView }
+        required: true
+        httpMethod: DELETE
+        restPath: "tickets/{id}"
+        permissions: [tickets.delete]
+        tableOperation: {}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+      # Watch a ticket: the caller joins its watchers.
+      - name: watchTicket
+        typeRef: { name: TicketView }
+        required: true
+        httpMethod: PUT
+        restPath: "tickets/{id}/watchers"
+        permissions: [tickets.read]
+        tableOperation: { member: watcherIds, of: caller }
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+      # Stop watching a ticket.
+      - name: unwatchTicket
+        typeRef: { name: TicketView }
+        required: true
+        httpMethod: DELETE
+        restPath: "tickets/{id}/watchers"
+        permissions: [tickets.read]
+        tableOperation: { member: watcherIds, of: caller }
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
             required: true

@@ -1,8 +1,11 @@
 // Package tsuigen writes the form and record models of an API, typed from
 // its schema, and React's components over them, as a TypeScript package
 // beside the API's TypeScript SDK (#699): a form model per input type and
-// per operation's other arguments, a record model per result type, and
-// where a reference's choices come from (RefersTo, D61).
+// per operation's other arguments, a record model per result type, where a
+// reference's choices come from (RefersTo, D61), and a resource model per
+// table the API's @tableOperations serve (D106): its list, its detail, its
+// create and edit forms and its actions, with the caller's permissions
+// from GET auth/me.
 //
 // A model holds no UI library: its fields, their controls, labels and
 // rules, its validation through the types package's validators, which the
@@ -10,7 +13,8 @@
 // label, control, rule and display shape is uimodel's, the core's shared
 // reading of a schema that the Topcoat extension renders as Rust; this
 // package only writes it as TypeScript. runtime.ts reads and writes a
-// form's controls; react.tsx renders the models for React.
+// form's controls and a list's; react.tsx renders the models for React,
+// the resources' views among them, as components with no router.
 //
 // The package hangs off the API's config, outputs.sdk.typescript.ui, and
 // is written to ui/typescript/<api> as <scope>/<api>-ui, a member of the
@@ -69,6 +73,12 @@ type Package struct {
 	Records []*Record
 	// Operations are the operation models, by their tool names.
 	Operations []*Operation
+	// Resources are the resources the API's @tableOperations serve, in
+	// the order the schema first names each.
+	Resources []*Resource
+	// Permissions is the operation model of GET auth/me, which answers
+	// the caller's permissions, empty when the API serves none.
+	Permissions string
 }
 
 // Enum is the options of one enum: <Enum>Options.
@@ -93,6 +103,7 @@ func Generate(opts Options) (*Package, error) {
 		records:  map[string]*Record{},
 		consts:   map[string]string{},
 		notified: map[string]bool{},
+		modeled:  map[*ir.FieldDef]modeled{},
 	}
 	g.formBuilder = uimodel.NewForms(g.schemas, g.note)
 	g.recordBuilder = uimodel.NewRecords(g.schemas)
@@ -105,6 +116,10 @@ func Generate(opts Options) (*Package, error) {
 		Author:       opts.SDK.Author,
 	}
 	if err := g.operations(); err != nil {
+		return nil, err
+	}
+	g.permissions()
+	if err := g.resources(); err != nil {
 		return nil, err
 	}
 	for _, rec := range g.recordBuilder.All() {
@@ -148,6 +163,15 @@ type generator struct {
 	// consts are the TypeScript names taken, by what took them.
 	consts   map[string]string
 	notified map[string]bool
+	// modeled are the operations that have a model, by their
+	// declarations.
+	modeled map[*ir.FieldDef]modeled
+}
+
+// modeled is an operation's model and its SDK method.
+type modeled struct {
+	op *Operation
+	ep sdkgen.EndpointInfo
 }
 
 func (g *generator) note(text string) {

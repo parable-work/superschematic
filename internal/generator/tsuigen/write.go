@@ -126,8 +126,9 @@ var modelsTemplate = template.Must(template.New(ModelsFile).Funcs(funcs).Parse(`
 //
 // The form and record models of {{ .Service }}, typed from its schema
 // (#699): a form per input type and per operation's arguments, a record
-// per result type, and the sources of the choices of a value that names an
-// item of another list (RefersTo, D61). A form validates through the types
+// per result type, the sources of the choices of a value that names an
+// item of another list (RefersTo, D61), and the resources its table
+// operations serve (D106). A form validates through the types
 // package's validators, which the SDK's methods run, and submits through
 // the SDK. runtime.ts reads and writes the models; react.tsx renders them.
 {{- if .Choices }}
@@ -142,7 +143,7 @@ import type { {{ join . ", " }} } from {{ quote $.TypesPackage }};
 import { {{ join . ", " }} } from {{ quote $.TypesPackage }};
 {{- end }}
 import { {{ if .Operations }}defineOperation{{ if .HasChoices }}, {{ end }}{{ end }}{{ if .HasChoices }}toChoices{{ end }} } from './runtime';
-import type { {{ if .HasChoices }}ChoiceSource, {{ end }}FormModel, {{ if .Operations }}OperationValue, {{ end }}Option, RecordModel } from './runtime';
+import type { {{ if .HasChoices }}ChoiceSource, {{ end }}FormModel, {{ if .Operations }}OperationValue, {{ end }}Option, {{ if .Permissions }}PermissionSource, {{ end }}RecordModel{{ if .Resources }}, ResourceModel{{ end }} } from './runtime';
 {{- range .Enums }}
 
 /** The members of {{ .Name }}, each by the value its JSON holds and its label. */
@@ -213,6 +214,46 @@ export const {{ .Const }} = defineOperation({
   submit: {{ .Submit }},
 });
 {{- end }}
+{{- if .Permissions }}
+
+/**
+ * The caller's permissions, as GET auth/me answers them: a resource's views
+ * show an action only to a caller who holds the permissions its route
+ * requires. The server still checks every call.
+ */
+export const callerPermissions: PermissionSource<{{ .SDKClass }}> = {
+  operation: {{ .Permissions }}.operation,
+  load: (sdk: {{ .SDKClass }}, signal?: AbortSignal) => {{ .Permissions }}.submit(sdk, { args: {}, files: {} }, signal).then(me => me.permissions),
+};
+{{- end }}
+{{- range .Resources }}
+
+/** The {{ .Table }} table, as its table operations serve it: a list, a detail, create and edit forms, and actions. */
+export const {{ .Const }}: ResourceModel<{{ $.SDKClass }}> = {
+  table: {{ quote .Table }},
+  noun: {{ quote .Noun }},
+{{- if .Key }}
+  key: {{ quote .Key }},
+{{- end }}
+  parents: {{ stringListLiteral .Parents }},
+{{- if .List }}
+  list: {{ .ListLiteral "  " }},
+{{- end }}
+{{- if .Read }}
+  read: {{ .Read }},
+{{- end }}
+{{- if .Create }}
+  create: {{ .Create }},
+{{- end }}
+{{- if .Update }}
+  update: {{ .Update }},
+{{- end }}
+  actions: {{ fieldLines "  " .ActionLiterals }},
+{{- if $.Permissions }}
+  permissions: callerPermissions,
+{{- end }}
+};
+{{- end }}
 
 /** Each form, by its type. */
 export const forms = {
@@ -232,6 +273,13 @@ export const records = {
 export const operations = {
 {{- range .Operations }}
   {{ quote .Tool }}: {{ .Const }},
+{{- end }}
+} as const;
+
+/** Each resource, by its table. */
+export const resources = {
+{{- range .Resources }}
+  {{ property .Table }}: {{ .Const }},
 {{- end }}
 } as const;
 `))

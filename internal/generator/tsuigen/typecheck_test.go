@@ -22,13 +22,15 @@ const (
 )
 
 // TestTheGoldenPackageTypeChecksAndRenders writes fixture-ui-api's types
-// package, its SDK and its form and record models into one Bun workspace,
+// package and its database's, its SDK and its form and record models into
+// one Bun workspace,
 // as a build does, and checks that the models' package is what the golden
 // pins; then runs tsc --noEmit on it, React's components with them, against
 // the SDK and @types/react, and runs test_ui_models.tsx in it with bun: the
 // models read and validate a form through the types package's validators,
 // submit through the SDK, map a 400's errors to their paths, and React's
-// components render a form, its errors and a record.
+// components render a form, its errors and a record, and a resource's
+// list, detail, create and edit views.
 func TestTheGoldenPackageTypeChecksAndRenders(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the TypeScript check in -short mode")
@@ -44,16 +46,24 @@ func TestTheGoldenPackageTypeChecksAndRenders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tsOutput, err := tsgen.Generate(f.schema, tsgen.Options{SchemaName: fixtureService, Clock: fixtureClock, Registry: registry.New(naming.Default())})
-	if err != nil {
-		t.Fatalf("tsgen.Generate: %v", err)
-	}
-	typesDir := filepath.Join(root, "types", "typescript", fixtureService)
-	if err := tsgen.SetScalarLibSpec(tsOutput, paths, typesDir); err != nil {
-		t.Fatal(err)
-	}
-	if err := tsgen.WriteTypes(tsOutput, typesDir); err != nil {
-		t.Fatal(err)
+	// The types packages of the API and of its database, whose table's
+	// @source views the API's re-exports.
+	for _, name := range []string{fixtureDatabase, fixtureService} {
+		schema, deps := f.schema, f.deps
+		if name == fixtureDatabase {
+			schema, deps = f.deps[fixtureDatabase], nil
+		}
+		tsOutput, err := tsgen.Generate(schema, tsgen.Options{SchemaName: name, Clock: fixtureClock, Registry: registry.New(naming.Default()), Dependencies: deps})
+		if err != nil {
+			t.Fatalf("tsgen.Generate %s: %v", name, err)
+		}
+		typesDir := filepath.Join(root, "types", "typescript", name)
+		if err := tsgen.SetScalarLibSpec(tsOutput, paths, typesDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := tsgen.WriteTypes(tsOutput, typesDir); err != nil {
+			t.Fatal(err)
+		}
 	}
 	sdkDir := filepath.Join(root, "sdk", "typescript", fixtureService)
 	if err := sdkgen.WriteSDKWithTools(f.sdk, f.api, sdkDir, fixtureClock); err != nil {
