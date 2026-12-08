@@ -1255,10 +1255,12 @@ and `fixture-rollups-json`, whose type rolls up its tasks, with the core
 binary, and their TypeScript twins in the tsreader fixtures load to the
 same IR.
 
-`Reactions` declares a config and nothing else: the engine's runner
-applies its rules after a change commits (D16, amended), and a rule's
-links, rollups and states are checked by the engine, which sees the
-type's Workflow, Links and Rollups configs. `make cli-smoke` loads
+`Reactions` declares a config and nothing else: the behaviors' core
+applies its rules to each write of a row, which the table's change queue
+hands it after the commit and the API's behavior worker runs (D16,
+amended; D103), and the core checks a rule's relations, fields and
+states when the schema is defined, since it sees the type's Workflow and
+relations. `make cli-smoke` loads
 `fixture-reactions-json`, whose projects start, finish and fail their
 parent, and its TypeScript twin loads to the same IR.
 
@@ -1281,8 +1283,8 @@ loader does not check: the behaviors' core refuses a state the Workflow
 lacks, a field whose JSON Schema format is not `date-time`, and a deadline that
 names a state on a type without `Workflow`, which a declaration's
 `requires` cannot say, since a field deadline needs none, when the
-schema is defined. The engine's runner fires its deadlines (D16,
-amended). `make cli-smoke` loads `fixture-timers-json`, whose support
+schema is defined. The core arms its deadlines, and the API's behavior
+worker runs each one as it falls due (D16, amended; D53, D103). `make cli-smoke` loads `fixture-timers-json`, whose support
 requests are escalated or resolved when nobody moves them in time, and
 its TypeScript twin loads to the same IR.
 
@@ -1309,9 +1311,11 @@ the meter, and each `releaseLeases` table one that implements `Lease`.
 The members only a table takes (each config's `status`, Retries'
 `backoff`, `retryInto`, `then`, `giveUpAfterMs`, `window` and `keyField`,
 Presence's `ttlByState`, Budget's resets but `daily`, its `window` and
-`observePermission`) are the core's alone, and the members only the
-engine's runner reads (`sweepMs`), Lease's `directOn` and Retries'
-`resultField` are refused on a table.
+`observePermission`) are the core's alone. Lease's and Presence's
+`sweepMs`, how often a sweep ran before the behavior worker ran each
+row's deadline as it falls due, and Lease's `directOn` are refused on a
+table. Retries' `resultField` names an own field, which a kept attempt's
+result is written to through an update of the row (#588).
 
 `Seats` and `Reconcile` (D104) are checked by the loader alone, in the
 core's words (`verify/behaviors_seats.go`, `behaviors_reconcile.go`): a
