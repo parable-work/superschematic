@@ -7,7 +7,7 @@
 // Operations declared @manualRouteRegistration are not part of these
 // interfaces: the service supplies them through RouterOptions.manualRoutes.
 
-import type { OperationResult, RequestContext } from '@superschematic/http-runtime';
+import type { OperationResult, RequestContext, ResponseHeaders } from '@superschematic/http-runtime';
 import type {
   Point,
   Shade,
@@ -36,4 +36,13 @@ export interface DrawingImplementation {
 /** Every implementation the router needs, keyed by operation class. */
 export interface Implementations {
   drawing: DrawingImplementation;
+  /**
+   * Names headers every route of the router adds to its answer (#1051): a
+   * success, a file, a manual route's response and a refusal alike. The
+   * router calls it for each request before every other step and sets what
+   * it returns on ctx.responseHeaders, where an operation may add to it.
+   * A router built with RouterOptions.responseHeaders calls that one in
+   * its place.
+   */
+  responseHeaders?: ResponseHeaders;
 }

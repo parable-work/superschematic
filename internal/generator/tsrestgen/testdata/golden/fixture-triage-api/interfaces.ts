@@ -10,7 +10,7 @@
 // returns a Page, {items, next}, next null after the last page:
 // pageFromRows builds one from up to limit + 1 rows.
 
-import type { OperationResult, Page, PageRequest, RequestContext } from '@superschematic/http-runtime';
+import type { OperationResult, Page, PageRequest, RequestContext, ResponseHeaders } from '@superschematic/http-runtime';
 import type {
   ContactView,
 } from '@schemas/fixture-triage-api-types/types';
@@ -32,4 +32,13 @@ export interface ContactImplementation {
 /** Every implementation the router needs, keyed by operation class. */
 export interface Implementations {
   contact: ContactImplementation;
+  /**
+   * Names headers every route of the router adds to its answer (#1051): a
+   * success, a file, a manual route's response and a refusal alike. The
+   * router calls it for each request before every other step and sets what
+   * it returns on ctx.responseHeaders, where an operation may add to it.
+   * A router built with RouterOptions.responseHeaders calls that one in
+   * its place.
+   */
+  responseHeaders?: ResponseHeaders;
 }

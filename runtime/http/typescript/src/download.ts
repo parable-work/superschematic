@@ -11,10 +11,10 @@ RFC 8187). A stream body is sent as the implementation writes it.
 Every file answer says X-Content-Type-Options: nosniff. A sandboxed one
 adds Content-Security-Policy: sandbox, with the tokens the schema lists,
 and Cross-Origin-Resource-Policy: same-origin. A policy the
-implementation names beside it, in the file's headers, keeps its other
-directives, after the sandbox, and loses any sandbox directive of its own
-(sandboxedPolicy): the sandbox is the schema's alone. Cache-Control is the
-schema's, no-store without one.
+implementation names beside it, in the file's headers or the request
+context's, keeps its other directives, after the sandbox, and loses any
+sandbox directive of its own (sandboxedPolicy): the sandbox is the
+schema's alone. Cache-Control is the schema's, no-store without one.
 
 With an entity tag or a last-modified time, a GET or a HEAD whose
 If-None-Match names the tag, or, when it sends no If-None-Match, whose
@@ -242,15 +242,24 @@ export function sandboxedPolicy(sandbox: string, policy: string | null | undefin
 /**
  * The response of a FileDownload result: the file, its media type, its
  * name and its validators, or a 304 when request's validators match them.
- * Without a request no answer is conditional.
+ * Without a request no answer is conditional. context holds the headers
+ * the request's context adds to the answer (RequestContext.responseHeaders):
+ * a sandboxed answer takes its Content-Security-Policy's directives when
+ * the file names no policy, as it takes the file's (sandboxedPolicy).
  */
-export function downloadResponse(result: unknown, download: OperationDownload, requestId: string, request?: DownloadRequest): Response {
+export function downloadResponse(
+  result: unknown,
+  download: OperationDownload,
+  requestId: string,
+  request?: DownloadRequest,
+  context?: Headers
+): Response {
   if (typeof result !== 'object' || result === null || !('body' in result)) {
     throw new TypeError(`a FileDownload result is { body, filename? }, not ${result === null ? 'null' : typeof result}`);
   }
   const file = result as FileDownload;
   try {
-    return fileResponse(file, download, requestId, request);
+    return fileResponse(file, download, requestId, request, context);
   } catch (error) {
     cancelBody(file.body);
     throw error;
@@ -261,7 +270,13 @@ function cancelBody(body: FileDownload['body']): void {
   if (body instanceof ReadableStream) void body.cancel().catch(() => undefined);
 }
 
-function fileResponse(file: FileDownload, download: OperationDownload, requestId: string, request: DownloadRequest | undefined): Response {
+function fileResponse(
+  file: FileDownload,
+  download: OperationDownload,
+  requestId: string,
+  request: DownloadRequest | undefined,
+  context: Headers | undefined
+): Response {
   let contentType = download.contentType;
   if (file.contentType !== undefined && file.contentType !== '') {
     if (file.contentType !== download.contentType && !(download.contentTypes ?? []).includes(file.contentType)) {
@@ -282,9 +297,10 @@ function fileResponse(file: FileDownload, download: OperationDownload, requestId
   headers.set('x-content-type-options', 'nosniff');
   const sandbox = sandboxPolicy(download.sandbox);
   if (sandbox !== undefined) {
-    // The file's policy keeps its other directives; the sandbox is the
-    // schema's.
-    headers.set('content-security-policy', sandboxedPolicy(sandbox, headers.get('content-security-policy')));
+    // The file's policy, or the context's when the file names none, keeps
+    // its other directives; the sandbox is the schema's.
+    const named = headers.get('content-security-policy') ?? context?.get('content-security-policy');
+    headers.set('content-security-policy', sandboxedPolicy(sandbox, named));
     headers.set('cross-origin-resource-policy', 'same-origin');
   }
   if (etag !== undefined) headers.set('etag', etag);

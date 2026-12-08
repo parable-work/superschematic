@@ -10,7 +10,7 @@
 // body and filename, which the router answers in place of the envelope,
 // and may return its contentType, etag and lastModified (D141).
 
-import type { FileDownload, OperationResult, RequestContext } from '@superschematic/http-runtime';
+import type { FileDownload, OperationResult, RequestContext, ResponseHeaders } from '@superschematic/http-runtime';
 import type {
   IdentityUUID,
 } from 'superscalar/scalars';
@@ -79,4 +79,13 @@ export interface StatementsImplementation {
 /** Every implementation the router needs, keyed by operation class. */
 export interface Implementations {
   statements: StatementsImplementation;
+  /**
+   * Names headers every route of the router adds to its answer (#1051): a
+   * success, a file, a manual route's response and a refusal alike. The
+   * router calls it for each request before every other step and sets what
+   * it returns on ctx.responseHeaders, where an operation may add to it.
+   * A router built with RouterOptions.responseHeaders calls that one in
+   * its place.
+   */
+  responseHeaders?: ResponseHeaders;
 }

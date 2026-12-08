@@ -224,7 +224,7 @@ func TestGenerateUserRoutes(t *testing.T) {
 		"const runtime = identityRouterOptions(options);",
 		"const cors = identityCorsRoutes(router, runtime.identity);",
 		"for (const spec of Object.values(operationSpecs)) cors(spec);",
-		"options: RouterOptions<E>): Hono<E>",
+		"routerOptions: RouterOptions<E>): Hono<E>",
 		"routes: routesOf(operationSpecs)",
 	} {
 		if !strings.Contains(router, want) {

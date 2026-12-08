@@ -243,7 +243,7 @@ func TestGenerateTableOperations(t *testing.T) {
 			t.Errorf("router.ts does not import %s: %+v", validator, output.ValidatorImports)
 		}
 	}
-	if got, want := output.InterfaceRuntimeTypes(), []string{"OperationResult", "RequestContext"}; !slices.Equal(got, want) {
+	if got, want := output.InterfaceRuntimeTypes(), []string{"OperationResult", "RequestContext", "ResponseHeaders"}; !slices.Equal(got, want) {
 		t.Errorf("interfaces.ts imports %v from the runtime, want %v: no implemented operation pages or filters", got, want)
 	}
 	if output.ImplementsPages() || len(output.FilteredEndpoints()) != 0 || !output.ReadsFilters() || !output.HasPages || !output.HasSortedPages || !output.HasFilters {

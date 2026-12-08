@@ -357,7 +357,11 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the graph operations run through (D138).
  * Throws without the facade of each version graph in options.graphs (D138).
  */
-export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
+  // Each answer carries the headers its implementation names (#1051),
+  // unless the options name them.
+  const options: RouterOptions<E> =
+    implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the graph operations of fixture-graph-api (D138)');
   }

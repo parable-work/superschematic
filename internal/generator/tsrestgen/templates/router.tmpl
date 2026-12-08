@@ -741,7 +741,13 @@ export const identityOAuth: OAuthOptions = {{ .Identity.OAuth }};
 {{ $runtime := "options" -}}
 {{ if .Identity -}}
 {{ $runtime = "runtime" -}}
-export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+export function buildRouter<E extends Env = Env>(implementations: Implementations, {{ if .NamesResponseHeaders }}routerOptions{{ else }}options{{ end }}: RouterOptions<E>): Hono<E> {
+{{- if .NamesResponseHeaders }}
+  // Each answer carries the headers its implementation names (#1051),
+  // unless the options name them.
+  const options: RouterOptions<E> =
+    implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
+{{- end }}
 {{- if and .HasBehaviorPermissions (not .SubscriptionsSSEEnabled) }}
   const runtime = { ...identityRouterOptions(options), behaviorPermissions, subscriptionsSse: options.subscriptionsSse ?? false };
 {{- else if .HasBehaviorPermissions }}
@@ -758,7 +764,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   const identityRuntime = options.wrapAuthenticate ? { ...runtime, authenticate: identityAuthenticator(runtime.identity) } : runtime;
 {{- end }}
 {{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage .HasModeration -}}
-export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+export function buildRouter<E extends Env = Env>(implementations: Implementations, {{ if .NamesResponseHeaders }}routerOptions{{ else }}options{{ end }}: RouterOptions<E>): Hono<E> {
+{{- if .NamesResponseHeaders }}
+  // Each answer carries the headers its implementation names (#1051),
+  // unless the options name them.
+  const options: RouterOptions<E> =
+    implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
+{{- end }}
 {{- if and .HasBehaviorPermissions (not .SubscriptionsSSEEnabled) }}
 {{- $runtime = "runtime" }}
   const runtime = { ...options, ...(options.permissionMatcher ? { behaviorPermissions } : {}), subscriptionsSse: options.subscriptionsSse ?? false };
@@ -770,7 +782,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   const runtime = { ...options, subscriptionsSse: options.subscriptionsSse ?? false };
 {{- end }}
 {{- else -}}
-export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E> = {}): Hono<E> {
+export function buildRouter<E extends Env = Env>(implementations: Implementations, {{ if .NamesResponseHeaders }}routerOptions{{ else }}options{{ end }}: RouterOptions<E> = {}): Hono<E> {
+{{- if .NamesResponseHeaders }}
+  // Each answer carries the headers its implementation names (#1051),
+  // unless the options name them.
+  const options: RouterOptions<E> =
+    implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
+{{- end }}
 {{- if and .HasBehaviorPermissions (not .SubscriptionsSSEEnabled) }}
 {{- $runtime = "runtime" }}
   const runtime = { ...options, ...(options.permissionMatcher ? { behaviorPermissions } : {}), subscriptionsSse: options.subscriptionsSse ?? false };

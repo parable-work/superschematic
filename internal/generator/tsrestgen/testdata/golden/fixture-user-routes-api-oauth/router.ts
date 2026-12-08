@@ -538,7 +538,11 @@ export const identityOAuth: OAuthOptions = { accessTokenTtlSeconds: 900, refresh
  * The user model's operations are mounted with the identity runtime's handlers.
  * Throws without options.identity, or with options.authenticate beside it.
  */
-export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
+  // Each answer carries the headers its implementation names (#1051),
+  // unless the options name them.
+  const options: RouterOptions<E> =
+    implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
   const runtime = identityRouterOptions(options);
   // Identity routes always require an identity user principal, even when
   // options.wrapAuthenticate adds grants, teams, or provider caller keys

@@ -16,7 +16,7 @@ import {
   type ConformanceSink,
 } from './conformance.js';
 import { OperationResult, envelopeResponse, requestIdOf } from './envelope.js';
-import type { OperationSpec, RequestContext } from './operation.js';
+import type { OperationSpec, RequestContext, ResponseHeaders } from './operation.js';
 import { decodeJsonParam, decodeParams } from './params.js';
 import {
   HttpProblem,
@@ -142,6 +142,12 @@ it declares @bodyLimit, and one whose result is a FileDownload answers the
 file (download.ts). A streaming request, or a response no FileDownload
 describes, is a manual route.
 
+A route adds the headers of its request's ctx.responseHeaders to whatever
+it answers, a refusal as a success, where the answer does not carry the
+header itself (#1051). RouterRuntimeOptions.responseHeaders names such
+headers for every route mounted with the options, before every step above,
+the client-version refusal and the webhook verifier among them.
+
 Each mount also records its route's check (D98), which checkRoute runs: the
 same steps, on a router of their own that no client reaches, but the rate
 limit, which counts the runs alone; then the decoding, and no
@@ -243,7 +249,22 @@ export interface RouterRuntimeOptions {
    * returned immediately without prompting or mutating.
    */
   operationChecks?: Readonly<Record<string, OperationPrecheck>>;
+  /**
+   * Names headers every route mounted with these options adds to its
+   * answer (#1051), such as the newest version of a client. It is called
+   * for each request before every other step, so each answer carries what
+   * it names: a success, a file, a manual route's response, and a refusal,
+   * whether of a client under its minimum, a rate limit, the body limit or
+   * the permission gate. What it returns is set on ctx.responseHeaders,
+   * where a later step may add to it or change it. It reads the request's
+   * headers and not its body, which the route has yet to read. One that
+   * throws is the route's failure, a 500 or what onError makes of it. A
+   * generated router takes it from Implementations.responseHeaders.
+   */
+  responseHeaders?: ResponseHeaders;
 }
+
+export type { ResponseHeaders } from './operation.js';
 
 export interface MountOptions {
   /** Mount at this path instead of the spec's (a compatibility alias). */
@@ -424,7 +445,55 @@ export function requestContextOf<E extends Env>(
     ...(runtime?.permissionMatcher ? { permissionMatcher: runtime.permissionMatcher } : {}),
     ...(runtime?.behaviorPermissions?.length ? { behaviorPermissions: runtime.behaviorPermissions } : {}),
     ...(waitUntil ? { waitUntil } : {}),
+    responseHeaders: new Headers(),
   };
+}
+
+/** Sets each header of named on headers; a Set-Cookie is added beside the ones there. */
+function setHeaders(headers: Headers, named: Headers | Readonly<Record<string, string>>): void {
+  const source = named instanceof Headers ? named : new Headers({ ...named });
+  for (const cookie of source.getSetCookie()) headers.append('set-cookie', cookie);
+  source.forEach((value, name) => {
+    if (name !== 'set-cookie') headers.set(name, value);
+  });
+}
+
+/**
+ * The headers that describe an answer's body, which are the answer's alone:
+ * a response the runtime gives its Content-Type as it is sent does not
+ * hold the header yet, and the context's would stand in for it.
+ */
+const BODY_HEADERS: ReadonlySet<string> = new Set(['content-type', 'content-length', 'content-encoding', 'transfer-encoding']);
+
+/**
+ * response with the headers a request's context adds to its answer
+ * (RequestContext.responseHeaders, #1051): each one the answer does not
+ * carry itself, but those that describe its body, and every Set-Cookie. A
+ * response whose headers cannot change, as one a fetch answered, is
+ * answered as a copy that holds them.
+ */
+function withResponseHeaders(response: Response, added: Headers | undefined): Response {
+  if (!added) return response;
+  const missing = new Headers();
+  for (const cookie of added.getSetCookie()) missing.append('set-cookie', cookie);
+  added.forEach((value, name) => {
+    if (name !== 'set-cookie' && !BODY_HEADERS.has(name) && !response.headers.has(name)) missing.set(name, value);
+  });
+  if ([...missing.keys()].length === 0) return response;
+  try {
+    setHeaders(response.headers, missing);
+    return response;
+  } catch {
+    // The headers are immutable: nothing was set.
+  }
+  try {
+    const copy = new Response(response.body, response);
+    setHeaders(copy.headers, missing);
+    return copy;
+  } catch {
+    // A response no copy stands in for, as a protocol switch, goes as it is.
+    return response;
+  }
 }
 
 /** The store every mount without an explicit one shares, keyed by the options object it was mounted with. */
@@ -772,9 +841,11 @@ function listOfListsResult(data: unknown): unknown {
   return Array.isArray(data) ? data.map((row: unknown) => row ?? []) : data;
 }
 
-function successResponse(result: unknown, requestId: string, spec: OperationSpec, request?: Request): Response {
+function successResponse(result: unknown, requestId: string, spec: OperationSpec, request?: Request, context?: Headers): Response {
   if (result instanceof Response) return result;
-  if (spec.download) return downloadResponse(result, spec.download, requestId, request);
+  // A sandboxed file answer merges the context's Content-Security-Policy
+  // into its own; the route adds the context's other headers (runRoute).
+  if (spec.download) return downloadResponse(result, spec.download, requestId, request, context);
   const shape = spec.outputIsArrayOfArrays ? listOfListsResult : (data: unknown) => data;
   if (result instanceof OperationResult) {
     return envelopeResponse(shape(result.data), requestId, result.status, result.headers);
@@ -848,7 +919,17 @@ async function runRoute<E extends Env>(
       await next();
     };
   const middleware: MiddlewareHandler[] = [];
-  const { minClientVersions } = options;
+  const { minClientVersions, responseHeaders } = options;
+  if (responseHeaders) {
+    // Before every other step, so each refusal carries them too (#1051).
+    // It reads no body, so the verifier still takes its copy unread.
+    middleware.push(
+      refusing(async ctx => {
+        const named = await responseHeaders(ctx);
+        if (named) setHeaders(ctx.responseHeaders, named);
+      })
+    );
+  }
   if (minClientVersions) {
     // Reads one header, so it runs before the verifier takes its copy of
     // the request (D143).
@@ -893,8 +974,9 @@ async function runRoute<E extends Env>(
   }
   const idempotent = spec.idempotent;
   const idempotencyStore = options.idempotencyStore;
+  let response: Response;
   try {
-    return await through(c, middleware, async () => {
+    response = await through(c, middleware, async () => {
       const ctx = contextOf();
       const respond = async (): Promise<Response> => {
         try {
@@ -932,8 +1014,12 @@ async function runRoute<E extends Env>(
     });
   } catch (error) {
     deadline.abort();
-    return failureResponse(error, contextOf(), options);
+    response = await failureResponse(error, contextOf(), options);
   }
+  // What the request's context adds to the answer, whatever the answer is
+  // (#1051): outside the idempotency step, so a stored answer holds none
+  // of it and its replay carries this request's.
+  return withResponseHeaders(response, built?.responseHeaders);
 }
 
 /**
@@ -1078,7 +1164,7 @@ export function mountOperation<E extends Env>(
           onError: options.onError,
         });
       }
-      return successResponse(await withCaller(ctx.principal, () => handler(ctx, request)), ctx.requestId, spec, ctx.raw);
+      return successResponse(await withCaller(ctx.principal, () => handler(ctx, request)), ctx.requestId, spec, ctx.raw, ctx.responseHeaders);
     })
   );
   const precheck = mount.check ?? options.operationChecks?.[spec.name] ?? handler.check;

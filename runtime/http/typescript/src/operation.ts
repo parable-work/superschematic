@@ -583,9 +583,38 @@ export interface RequestContext {
   /** Catalog of permissions named by the API's operations and behaviors, when any. */
   readonly behaviorPermissions?: readonly string[];
   /**
+   * Headers the route adds to its answer, whatever it answers: the
+   * envelope, a problem, a file or a manual route's response (#1051). It is
+   * empty unless RouterRuntimeOptions.responseHeaders names some, and
+   * whatever runs for the request may set more: the authenticator, the
+   * implementation, onError.
+   *
+   * The answer's own headers win: one the answer carries is kept, so the
+   * route's X-Request-Id, a file's nosniff and an OperationResult's headers
+   * stand, and the headers that describe its body are never taken from
+   * here: Content-Type, Content-Length, Content-Encoding and
+   * Transfer-Encoding. Set-Cookie is added beside the answer's. A
+   * sandboxed file answer keeps its sandbox and takes the other directives
+   * of a Content-Security-Policy set here (sandboxedPolicy), unless the
+   * file names a policy of its own.
+   */
+  readonly responseHeaders: Headers;
+  /**
    * Registers background work that should outlive the HTTP response (for example,
    * Cloudflare Workers `ExecutionContext.waitUntil` for detached durable streams
    * on `@manualRouteRegistration` routes, #793). Absent when the host provides none.
    */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
+
+/** What a ResponseHeaders names: headers by name, or none. */
+export type NamedResponseHeaders = Headers | Readonly<Record<string, string>> | undefined | void;
+
+/**
+ * Names the headers a request's answer carries beside its own (#1051):
+ * RouterRuntimeOptions.responseHeaders, and the responseHeaders of a
+ * generated API's Implementations. The route calls it for each request
+ * before every other step and sets what it returns on
+ * ctx.responseHeaders.
+ */
+export type ResponseHeaders = (ctx: RequestContext) => NamedResponseHeaders | Promise<NamedResponseHeaders>;

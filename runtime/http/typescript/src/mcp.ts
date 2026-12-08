@@ -1697,6 +1697,7 @@ export function createRouterMcpBridge<E extends Env = any>(
       query: parsedUrl.searchParams,
       principal: context.principal,
       serviceCaller: null,
+      responseHeaders: new Headers(),
     };
     const set = buildRouterToolSet(
       options.app,

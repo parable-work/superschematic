@@ -16,7 +16,8 @@ and keeps their wire contract:
 Its entry points:
 
 - `@superschematic/http-runtime`, with no framework import:
-  `RequestContext`, `HttpProblem` and the problem envelope, the success
+  `RequestContext`, whose `responseHeaders` a route adds to whatever it
+  answers (#1051), `HttpProblem` and the problem envelope, the success
   envelope and `OperationResult` for a non-200 status, path, query and
   body parameter decoding from `ParamSpec`s (`Identity.UUID` and
   `Temporal.DateTime` go through superscalar; primitives stay local), the
@@ -170,6 +171,14 @@ Its entry points:
   service's handler decrypts or reads the body itself. `notFoundHandler` and `errorHandler` cover the
   application root, and `disconnectSignal` aborts when the client leaves on
   `@hono/node-server`. `@timeout` answers 504, as the Go runtime does.
+  Each route adds the headers of its request's `ctx.responseHeaders` to
+  what it answers, a refusal as a success, where the answer does not
+  carry the header itself (#1051). `RouterRuntimeOptions.responseHeaders`
+  names such headers for every route: the adapter calls it for each
+  request before every other step and sets what it returns on the
+  context. A sandboxed file answer keeps its sandbox and takes the other
+  directives of a `Content-Security-Policy` named in the file's headers,
+  or on the context (`sandboxedPolicy`, #1047).
 - `@superschematic/http-runtime/openapi`, what a generated router mounts
   beside its operations (D81): `mountOpenAPI` serves the document the
   package embeds at `GET /api/openapi.json`, with the running version and

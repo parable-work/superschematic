@@ -15,7 +15,7 @@
 // a request that filters by none. An item is kept when it matches every
 // member.
 
-import type { EqualsFilter, OperationResult, OrderedFilter, Page, PageRequest, RequestContext, TextFilter } from '@superschematic/http-runtime';
+import type { EqualsFilter, OperationResult, OrderedFilter, Page, PageRequest, RequestContext, ResponseHeaders, TextFilter } from '@superschematic/http-runtime';
 import type {
   GenericDecimal,
   IdentityUUID,
@@ -139,4 +139,13 @@ export interface CatalogImplementation {
 /** Every implementation the router needs, keyed by operation class. */
 export interface Implementations {
   catalog: CatalogImplementation;
+  /**
+   * Names headers every route of the router adds to its answer (#1051): a
+   * success, a file, a manual route's response and a refusal alike. The
+   * router calls it for each request before every other step and sets what
+   * it returns on ctx.responseHeaders, where an operation may add to it.
+   * A router built with RouterOptions.responseHeaders calls that one in
+   * its place.
+   */
+  responseHeaders?: ResponseHeaders;
 }

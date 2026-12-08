@@ -847,7 +847,9 @@ directive of the implementation's policy, whatever its case, so
 and allows nothing more. A policy with commas is a list of policies: the
 sandbox joins the first, and the others follow as policies of their own.
 On a route with no `sandbox` the implementation's policy is sent as it is
-written.
+written. A TypeScript route merges a policy set on
+[`ctx.responseHeaders`](#response-headers) the same way, when the file
+names none.
 
 The implementation may return validators beside the body, and the route
 then answers a request that already holds the file with 304:
@@ -4463,6 +4465,59 @@ object in place of the Go interfaces.
 [Serve and call it from TypeScript](/superschematic/first-project/typescript-api/)
 walks one, and the [TypeScript page](/superschematic/install/typescript/#serve-a-generated-api)
 lists what it refuses.
+
+### Response headers
+
+Each method takes the request's context after its arguments, and the
+context's `responseHeaders` is a `Headers` the route adds to what it
+answers, whatever that is: the envelope, a problem, a file, a
+`@manualRouteRegistration` route's response.
+
+```ts
+async getOrder(args: GetOrderArgs, ctx: RequestContext): Promise<Order> {
+  const order = await deps.orders.read(args.number);
+  ctx.responseHeaders.set("Server-Timing", `db;dur=${order.readMs}`);
+  return order;
+}
+```
+
+To send a header on every answer of the API, such as the newest version
+of a client, so that an older one can tell its user, name it once:
+`Implementations` takes `responseHeaders` beside the operation classes'
+implementations.
+
+```ts
+export const create: Constructor = deps => ({
+  order: orderImplementation(deps),
+  responseHeaders: () => ({ "X-Latest-Client": deps.config.LATEST_CLIENT }),
+});
+```
+
+The router calls it for each request before every other step, with the
+request's context, and sets what it returns on `ctx.responseHeaders`. So
+every route's answer carries the header, a refusal as a success: a client
+[too old for the API](#a-client-too-old-for-the-api), a rate limit, a body
+over its limit, a caller the route does not admit, a problem the
+implementation throws, a replay of a [call that runs once](#a-call-that-runs-once).
+It reads the request's headers, not its body, which the route has not
+read yet; it may return a promise, or nothing for a request it adds
+nothing to. An authenticator and an operation that run later see what it
+set, and may change it. One that throws fails the route with a 500.
+
+| What both name | What the answer carries |
+| --- | --- |
+| a header the answer carries itself: `X-Request-Id`, a file's `X-Content-Type-Options`, an `OperationResult`'s headers | the answer's |
+| `Content-Type`, `Content-Length`, `Content-Encoding`, `Transfer-Encoding` | the answer's: they describe its body |
+| `Set-Cookie` | both |
+| `Content-Security-Policy` on a [sandboxed file](#a-file-a-page-shows) | the sandbox, then the context's other directives, unless the file names a policy of its own |
+
+The headers are those of the routes the router mounts for the schema's
+operations. What a server answers elsewhere carries none of them: the
+OpenAPI document and its page, the MCP endpoint's own answers, a path no
+route takes, and a server's `/healthz` and `/readyz`. A router built by
+hand takes the same function as `RouterOptions.responseHeaders`, which is
+then called in the implementation's place. The Go and Rust servers have
+no equivalent yet.
 
 ## The Rust server
 

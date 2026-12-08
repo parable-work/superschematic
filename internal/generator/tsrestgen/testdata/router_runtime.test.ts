@@ -34,7 +34,15 @@ const tenant = { id: '00000000-0000-4000-8000-000000000001', name: 'Acme', userC
 
 function app(
   manual?: (c: { text: (s: string) => Response }, ctx: { requestId: string; principal: unknown }) => Response,
-  overrides: { rateLimits?: Record<string, number>; timeouts?: Record<string, number>; slowGet?: boolean; frozenClock?: boolean } = {}
+  overrides: {
+    rateLimits?: Record<string, number>;
+    timeouts?: Record<string, number>;
+    slowGet?: boolean;
+    frozenClock?: boolean;
+    /** Implementations.responseHeaders (#1051), and RouterOptions.responseHeaders, which is called in its place. */
+    responseHeaders?: (ctx: { headers: Headers }) => Record<string, string> | undefined;
+    optionHeaders?: () => Record<string, string>;
+  } = {}
 ) {
   const root = new Hono();
   const implementations = {
@@ -51,6 +59,7 @@ function app(
       },
       updateSecret: async (args: { id: string; secret: string }) => ({ ...tenant, id: args.id, name: args.secret }),
     },
+    ...(overrides.responseHeaders ? { responseHeaders: overrides.responseHeaders } : {}),
   };
   root.route(
     '/',
@@ -61,6 +70,7 @@ function app(
       timeouts: overrides.timeouts,
       // A frozen clock keeps the bucket from refilling mid-test.
       rateLimit: overrides.frozenClock ? { now: () => 0 } : undefined,
+      ...(overrides.optionHeaders ? { responseHeaders: overrides.optionHeaders } : {}),
     })
   );
   root.notFound(notFoundHandler());
@@ -210,6 +220,34 @@ describe('generated fixture-api router', () => {
     const missing = await app().request('/api/tenant/custom-handler', { method: 'POST' });
     expect(missing.status).toBe(501);
     expect(await missing.json()).toMatchObject({ status: 501, code: 'not_implemented' });
+  });
+
+  test("the headers its implementation names are on every route's answer, a refusal as a success (#1051)", async () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const latest = (ctx: { headers: Headers }) => (ctx.headers.get('x-quiet') ? undefined : { 'X-Latest-Client': 'cli/2.4.0' });
+    const router = app((c, ctx) => c.text(`manual ${ctx.requestId}`), { responseHeaders: latest });
+    const found = `/api/tenants/${id}?includeArchived=false`;
+    const answers: [Promise<Response> | Response, number][] = [
+      [router.request(found, { headers: { 'x-user': 'reader' } }), 200],
+      [router.request(`/api/tenants/${id}?includeArchived=true`, { headers: { 'x-user': 'reader' } }), 410],
+      [router.request(found), 401],
+      [router.request('/api/tenants', { method: 'POST', headers: { 'x-user': 'reader', 'content-type': 'application/json' }, body: '{"name":"x"}' }), 403],
+      [router.request('/api/tenants/not-a-uuid', { headers: { 'x-user': 'reader' } }), 400],
+      [router.request('/api/tenant/custom-handler', { method: 'POST' }), 200],
+    ];
+    for (const [answer, status] of answers) {
+      const response = await answer;
+      expect([response.status, response.headers.get('x-latest-client')]).toEqual([status, 'cli/2.4.0']);
+    }
+    // It names none for a request, and the answer carries none.
+    const quiet = await router.request(found, { headers: { 'x-user': 'reader', 'x-quiet': '1' } });
+    expect([quiet.status, quiet.headers.has('x-latest-client')]).toEqual([200, false]);
+    // An implementation that names none answers as before.
+    expect((await app().request(found, { headers: { 'x-user': 'reader' } })).headers.has('x-latest-client')).toBe(false);
+    // The options' own is called in the implementation's place.
+    const both = app(undefined, { responseHeaders: latest, optionHeaders: () => ({ 'X-Served-By': 'edge' }) });
+    const served = await both.request(found, { headers: { 'x-user': 'reader' } });
+    expect([served.status, served.headers.get('x-served-by'), served.headers.has('x-latest-client')]).toEqual([200, 'edge', false]);
   });
 
   test('unknown paths answer the problem envelope', async () => {

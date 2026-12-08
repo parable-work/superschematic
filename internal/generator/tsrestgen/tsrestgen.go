@@ -1289,12 +1289,31 @@ func (o *APIOutput) FilterTypeNames() []string {
 	return slices.Sorted(maps.Keys(names))
 }
 
+// ResponseHeadersProperty is the member of Implementations that names the
+// headers every route of the router adds to its answer (#1051).
+const ResponseHeadersProperty = "responseHeaders"
+
+// NamesResponseHeaders reports whether Implementations holds the
+// responseHeaders member, which buildRouter hands the runtime as
+// RouterRuntimeOptions.responseHeaders (#1051): every API but one with an
+// operation class whose own member has that name, ResponseHeaders, which
+// keeps the member for its implementation.
+func (o *APIOutput) NamesResponseHeaders() bool {
+	return !slices.ContainsFunc(o.Namespaces, func(namespace NamespaceInfo) bool {
+		return namespace.Property == ResponseHeadersProperty
+	})
+}
+
 // InterfaceRuntimeTypes are the types interfaces.ts imports from the
 // runtime's main entry, sorted: the result and the context of every
-// method, a download's file (D81), a page and its request (D60), and the
-// filters of the shapes the filtered endpoints' fields have (D106).
+// method, the headers Implementations may name for every answer (#1051), a
+// download's file (D81), a page and its request (D60), and the filters of
+// the shapes the filtered endpoints' fields have (D106).
 func (o *APIOutput) InterfaceRuntimeTypes() []string {
 	types := map[string]struct{}{"OperationResult": {}, "RequestContext": {}}
+	if o.NamesResponseHeaders() {
+		types["ResponseHeaders"] = struct{}{}
+	}
 	if o.HasDownloads {
 		types["FileDownload"] = struct{}{}
 	}

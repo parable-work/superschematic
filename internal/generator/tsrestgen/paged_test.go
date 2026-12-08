@@ -215,7 +215,7 @@ func TestGeneratePagedFilterShape(t *testing.T) {
 			}
 		}
 	}
-	if got, want := output.InterfaceRuntimeTypes(), []string{"EqualsFilter", "OperationResult", "OrderedFilter", "Page", "PageRequest", "RequestContext", "TextFilter"}; !slices.Equal(got, want) {
+	if got, want := output.InterfaceRuntimeTypes(), []string{"EqualsFilter", "OperationResult", "OrderedFilter", "Page", "PageRequest", "RequestContext", "ResponseHeaders", "TextFilter"}; !slices.Equal(got, want) {
 		t.Errorf("interfaces.ts imports %v from the runtime, want %v", got, want)
 	}
 	if got, want := output.OperationTableType(), "OperationSpec & { readonly filter?: FilterSpec; readonly page?: PageSpec }"; got != want {

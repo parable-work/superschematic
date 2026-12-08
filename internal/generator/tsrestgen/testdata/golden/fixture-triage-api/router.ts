@@ -128,7 +128,11 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 }
 
 /** Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application. */
-export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
+  // Each answer carries the headers its implementation names (#1051),
+  // unless the options name them.
+  const options: RouterOptions<E> =
+    implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
   if (!options.inbound) {
     throw new Error('RouterOptions.inbound is required: it runs the triage operations of fixture-triage-api (#746), Deps.inbound');
   }
