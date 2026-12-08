@@ -50,6 +50,9 @@ reqwest = { version = "0.13.2", default-features = false, features = ["native-tl
 # password-hash crate's PHC reader, since the runtime reads a PHC string in
 # the one form every identity runtime writes.
 argon2 = { version = "0.5.3", default-features = false, optional = true }
+# The identity feature's check of a login against its field's pattern
+# (#1035), compiled as the schema runtime compiles a pattern.
+regex = { version = "1.12", optional = true }
 # The site CORS layer (D55, D57) and the identity feature's.
 tower-layer = { version = "0.3.3", optional = true }
 tower-service = { version = "0.3.3", optional = true }
@@ -115,7 +118,7 @@ http-client = ["dep:reqwest", "tokio/time"]
 # roles and the session and administration routes, over an identity store. The store runs
 # its SQL through a client the service binds; the two features below add
 # the default bindings. A password hash runs on tokio's blocking pool.
-identity = ["dep:argon2", "tokio/rt", "tokio/sync"]
+identity = ["dep:argon2", "dep:regex", "tokio/rt", "tokio/sync"]
 # The identity store's Postgres client, over tokio-postgres.
 identity-postgres = ["identity", "dep:tokio-postgres"]
 # The identity store's SQLite client, over rusqlite.

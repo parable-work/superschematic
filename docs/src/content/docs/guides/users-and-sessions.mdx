@@ -45,6 +45,37 @@ The rules, which the build checks in every schema form:
 
 A schema without the traits builds exactly as before.
 
+### Hold the login to a rule
+
+`Validate` on the login field holds every login the runtime writes
+(#1035). This one admits addresses at one domain:
+
+```ts
+@unique
+email: Validate<Contact.Email, { pattern: "@example\\.com$" }>;
+```
+
+- `register`, `createUser`, `superschematic identity bootstrap` and a
+  change of a user's login parse the login with its scalar, then hold the
+  result to the field's `minLength`, `maxLength` and `pattern`. A login a
+  rule refuses is 400 with the reason under `errors.login`, as one the
+  scalar refuses is, and no user is written. The rule reads the scalar's
+  parse, so a `Contact.Email` is trimmed and lowercase when the pattern
+  sees it.
+- The login's column carries the same rule as its `CHECK`
+  ([Columns](/superschematic/guides/database-tables/#columns)), so a write
+  that goes around the runtime is held too. Postgres checks a pattern it
+  reads as the validators do. SQLite checks no pattern, so there the
+  runtime's check is the only one.
+- A sign-in looks a login up and is not held to the rule: a user whose
+  login an earlier schema took still signs in.
+
+Adding a rule to a table that has users is a migration of a check
+([Defaults and checks](/superschematic/reference/migrations/#defaults-and-checks)):
+the plan drops the column's old check in `expand` and adds the new one in
+`contract`, where its validation fails, naming the constraint, while a
+user's login is outside the rule. Change or remove those logins first.
+
 ## What the build adds
 
 Beside a `User` table, the build adds four tables the core owns, and the

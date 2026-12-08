@@ -4060,5 +4060,304 @@
       "login": "Carol+Tickets@example.org",
       "address": "carol+tickets@example.org"
     }
+  ],
+  "loginRules": [
+    {
+      "name": "no rules take any login",
+      "rules": null,
+      "login": "ada@elsewhere.test",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "empty rules take any login",
+      "rules": {},
+      "login": "ada@elsewhere.test",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "a pattern takes a login it matches",
+      "rules": {
+        "pattern": "@example\\.com$",
+        "patternJavaScript": {
+          "source": "@example\\.com$",
+          "flags": "u"
+        }
+      },
+      "login": "ada@example.com",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "a pattern refuses a login at another domain",
+      "rules": {
+        "pattern": "@example\\.com$",
+        "patternJavaScript": {
+          "source": "@example\\.com$",
+          "flags": "u"
+        }
+      },
+      "login": "ada@elsewhere.test",
+      "want": {
+        "refusal": "the login does not match the pattern its schema declares"
+      }
+    },
+    {
+      "name": "a pattern matches anywhere unless it anchors itself",
+      "rules": {
+        "pattern": "@example\\.com",
+        "patternJavaScript": {
+          "source": "@example\\.com",
+          "flags": "u"
+        }
+      },
+      "login": "ada@example.com.elsewhere.test",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "an anchored pattern refuses a login with more before it",
+      "rules": {
+        "pattern": "^[^@]+@example\\.com$",
+        "patternJavaScript": {
+          "source": "^[^@]+@example\\.com$",
+          "flags": "u"
+        }
+      },
+      "login": "ada@b@example.com",
+      "want": {
+        "refusal": "the login does not match the pattern its schema declares"
+      }
+    },
+    {
+      "name": "a pattern that opens with (?i) ignores case",
+      "rules": {
+        "pattern": "(?i)^[a-z]+@example\\.com$",
+        "patternJavaScript": {
+          "source": "^[a-z]+@example\\.com$",
+          "flags": "iu"
+        }
+      },
+      "login": "Ada@Example.COM",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "a dot takes a line separator, as RE2 reads it",
+      "rules": {
+        "pattern": "^a.b$",
+        "patternJavaScript": {
+          "source": "^a[^\\n]b$",
+          "flags": "u"
+        }
+      },
+      "login": "a\u2028b",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "a dot refuses a newline",
+      "rules": {
+        "pattern": "^a.b$",
+        "patternJavaScript": {
+          "source": "^a[^\\n]b$",
+          "flags": "u"
+        }
+      },
+      "login": "a\nb",
+      "want": {
+        "refusal": "the login does not match the pattern its schema declares"
+      }
+    },
+    {
+      "name": "a pattern may hold a backtick",
+      "rules": {
+        "pattern": "^[a-z`]+$",
+        "patternJavaScript": {
+          "source": "^[a-z`]+$",
+          "flags": "u"
+        }
+      },
+      "login": "a`b",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "a login of the minimum length",
+      "rules": {
+        "minLength": 3,
+        "maxLength": 4
+      },
+      "login": "abc",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "a login below the minimum length",
+      "rules": {
+        "minLength": 3,
+        "maxLength": 4
+      },
+      "login": "ab",
+      "want": {
+        "refusal": "the login must be at least 3 characters"
+      }
+    },
+    {
+      "name": "a login above the maximum length",
+      "rules": {
+        "minLength": 3,
+        "maxLength": 4
+      },
+      "login": "abcde",
+      "want": {
+        "refusal": "the login must be at most 4 characters"
+      }
+    },
+    {
+      "name": "a length counts code points",
+      "rules": {
+        "minLength": 3,
+        "maxLength": 4
+      },
+      "login": "😀😀😀😀",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "five code points are above a maximum of four",
+      "rules": {
+        "minLength": 3,
+        "maxLength": 4
+      },
+      "login": "😀😀😀😀😀",
+      "want": {
+        "refusal": "the login must be at most 4 characters"
+      }
+    },
+    {
+      "name": "the minimum is checked before the pattern",
+      "rules": {
+        "minLength": 3,
+        "maxLength": 8,
+        "pattern": "^[a-z][a-z0-9-]*$",
+        "patternJavaScript": {
+          "source": "^[a-z][a-z0-9-]*$",
+          "flags": "u"
+        }
+      },
+      "login": "A",
+      "want": {
+        "refusal": "the login must be at least 3 characters"
+      }
+    },
+    {
+      "name": "the maximum is checked before the pattern",
+      "rules": {
+        "minLength": 3,
+        "maxLength": 8,
+        "pattern": "^[a-z][a-z0-9-]*$",
+        "patternJavaScript": {
+          "source": "^[a-z][a-z0-9-]*$",
+          "flags": "u"
+        }
+      },
+      "login": "ABCDEFGHI",
+      "want": {
+        "refusal": "the login must be at most 8 characters"
+      }
+    },
+    {
+      "name": "the pattern is checked last",
+      "rules": {
+        "minLength": 3,
+        "maxLength": 8,
+        "pattern": "^[a-z][a-z0-9-]*$",
+        "patternJavaScript": {
+          "source": "^[a-z][a-z0-9-]*$",
+          "flags": "u"
+        }
+      },
+      "login": "Abc",
+      "want": {
+        "refusal": "the login does not match the pattern its schema declares"
+      }
+    },
+    {
+      "name": "every rule passes",
+      "rules": {
+        "minLength": 3,
+        "maxLength": 8,
+        "pattern": "^[a-z][a-z0-9-]*$",
+        "patternJavaScript": {
+          "source": "^[a-z][a-z0-9-]*$",
+          "flags": "u"
+        }
+      },
+      "login": "ada-1",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "a minimum of zero takes the empty login",
+      "rules": {
+        "minLength": 0
+      },
+      "login": "",
+      "want": {
+        "refusal": null
+      }
+    },
+    {
+      "name": "a pattern without its JavaScript form is refused",
+      "rules": {
+        "pattern": "^a$"
+      },
+      "login": "a",
+      "want": null
+    },
+    {
+      "name": "a JavaScript form without its pattern is refused",
+      "rules": {
+        "patternJavaScript": {
+          "source": "^a$",
+          "flags": "u"
+        }
+      },
+      "login": "a",
+      "want": null
+    },
+    {
+      "name": "a minimum above the maximum is refused",
+      "rules": {
+        "minLength": 5,
+        "maxLength": 4
+      },
+      "login": "abcd",
+      "want": null
+    },
+    {
+      "name": "a pattern that does not compile is refused",
+      "rules": {
+        "pattern": "(",
+        "patternJavaScript": {
+          "source": "(",
+          "flags": "u"
+        }
+      },
+      "login": "a",
+      "want": null
+    }
   ]
 }

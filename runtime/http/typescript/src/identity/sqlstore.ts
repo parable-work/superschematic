@@ -1,6 +1,7 @@
 import { backend } from 'superscalar/backend';
 import { VALID_SCALARS } from 'superscalar/scalars';
 import { parseIdentityDescriptor, type IdentityDescriptor } from './descriptor.js';
+import { compileLoginRules, type LoginRuleCheck } from './loginrules.js';
 import { SqlOAuthStore } from './oauthstore.js';
 import { compareCodePoints } from './permissions.js';
 import { quoteIdentifier as quote } from '../sql-text.js';
@@ -300,6 +301,8 @@ export class SqlIdentityStore implements IdentityStore {
   private readonly loginScalar: string;
   private readonly nameScalar: string;
   private readonly nameIsLogin: boolean;
+  /** The login field's Validate rules (#1035): a login the store writes is held to them. */
+  private readonly loginRule: LoginRuleCheck;
   private readonly t: Names;
   private readonly oauthStore: SqlOAuthStore | undefined;
 
@@ -318,6 +321,7 @@ export class SqlIdentityStore implements IdentityStore {
     this.loginScalar = d.user.loginScalar;
     this.nameScalar = d.user.nameScalar;
     this.nameIsLogin = d.user.columns.name === d.user.columns.login;
+    this.loginRule = compileLoginRules(d.user.loginRules);
     const { user: u, session: s, credential: c, apiKey: k, role: r, roleGrant: g, roleProposal: p, channelIdentity: ci, tenancy: tn } = d;
     this.t = {
       user: quote(u.table),
@@ -435,6 +439,18 @@ export class SqlIdentityStore implements IdentityStore {
     } catch (error) {
       throw new IdentityStoreError('invalid_login', `the login is not a ${this.loginScalar}: ${(error as Error).message}`, { cause: error });
     }
+  }
+
+  /**
+   * parseLogin for a login the store is about to write, a new user's or a
+   * changed one: the parse must also pass the login field's Validate rules
+   * (#1035).
+   */
+  private parseNewLogin(login: string): string {
+    const parsed = this.parseLogin(login);
+    const reason = this.loginRule(parsed);
+    if (reason !== null) throw new IdentityStoreError('invalid_login', reason, { cause: new Error(reason) });
+    return parsed;
   }
 
   /** Normalises a stored login for equality checks, falling back to trim/lowercase if a legacy row is non-conforming. */
@@ -577,7 +593,7 @@ export class SqlIdentityStore implements IdentityStore {
   createUser(user: NewUser): Promise<StoredUser> {
     let login: string;
     try {
-      login = this.parseLogin(user.login);
+      login = this.parseNewLogin(user.login);
     } catch (error) {
       return Promise.reject(error);
     }
@@ -1295,7 +1311,7 @@ export class SqlIdentityStore implements IdentityStore {
   changeLogin(userId: string, newLogin: string, trust: LoginIdentityTrust, at: Date): Promise<StoredUser> {
     let parsed: string;
     try {
-      parsed = this.parseLogin(newLogin);
+      parsed = this.parseNewLogin(newLogin);
     } catch (error) {
       return Promise.reject(error);
     }

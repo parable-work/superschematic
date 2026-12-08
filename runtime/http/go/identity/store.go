@@ -53,13 +53,18 @@ const (
 	RoleProposalStatusDenied   = "denied"
 )
 
-// InvalidLoginError is a login the login scalar does not parse.
+// InvalidLoginError is a login the login scalar does not parse, or one the
+// login field's Validate rules refuse (#1035): Scalar is then empty and Err
+// says which rule.
 type InvalidLoginError struct {
 	Scalar string
 	Err    error
 }
 
 func (e *InvalidLoginError) Error() string {
+	if e.Scalar == "" {
+		return "identity: " + e.Err.Error()
+	}
 	return "identity: the login is not a " + e.Scalar + ": " + e.Err.Error()
 }
 

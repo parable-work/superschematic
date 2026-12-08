@@ -62,6 +62,9 @@ type SQLStore struct {
 	identityKey                                          keyCodec
 	loginScalar, nameScalar                              string
 	nameIsLogin                                          bool
+	// loginRules are the login field's Validate rules (#1035), nil for
+	// none: a login the store writes is held to them.
+	loginRules *CompiledLoginRules
 
 	t names
 }
@@ -117,7 +120,12 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 	if !superscalar.KnownScalar(d.User.LoginScalar) {
 		return nil, fmt.Errorf("identity: the login scalar %q is not one superscalar knows", d.User.LoginScalar)
 	}
+	loginRules, err := CompileLoginRules(d.User.LoginRules)
+	if err != nil {
+		return nil, fmt.Errorf("identity: descriptor: %w", err)
+	}
 	s := &SQLStore{
+		loginRules:  loginRules,
 		db:          db,
 		dialect:     dialect,
 		desc:        d,
@@ -274,6 +282,20 @@ func (s *SQLStore) parseLogin(login string) (string, error) {
 	parsed, err := superscalar.Parse(s.loginScalar, login)
 	if err != nil {
 		return "", &InvalidLoginError{Scalar: s.loginScalar, Err: err}
+	}
+	return parsed, nil
+}
+
+// parseNewLogin is parseLogin for a login the store is about to write, a
+// new user's or a changed one: the parse must also pass the login field's
+// Validate rules (#1035).
+func (s *SQLStore) parseNewLogin(login string) (string, error) {
+	parsed, err := s.parseLogin(login)
+	if err != nil {
+		return "", err
+	}
+	if reason := s.loginRules.Refusal(parsed); reason != "" {
+		return "", &InvalidLoginError{Err: errors.New(reason)}
 	}
 	return parsed, nil
 }
@@ -771,7 +793,7 @@ func (s *SQLStore) ApproveUser(ctx context.Context, userID string) error {
 // scalar parses it, or the login when the name is empty or is the login's
 // column.
 func (s *SQLStore) userValues(nu NewUser) (login, name string, err error) {
-	if login, err = s.parseLogin(nu.Login); err != nil {
+	if login, err = s.parseNewLogin(nu.Login); err != nil {
 		return "", "", err
 	}
 	name = nu.Name
@@ -919,7 +941,7 @@ func (s *SQLStore) LoginIdentity(ctx context.Context, userID, trust string, at t
 
 // ChangeLogin implements LoginIdentityStore (#815).
 func (s *SQLStore) ChangeLogin(ctx context.Context, userID, newLogin, trust string, at time.Time) (User, error) {
-	parsed, err := s.parseLogin(newLogin)
+	parsed, err := s.parseNewLogin(newLogin)
 	if err != nil {
 		return User{}, err
 	}

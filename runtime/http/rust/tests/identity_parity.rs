@@ -18,7 +18,7 @@ use superschematic_http_runtime::identity::{
     api_key_from_bytes, capabilities_of, check_cross_origin, check_password, effective_permissions,
     extract_credential, hash_password_with_salt, hash_token, login_address, narrow_permissions,
     token_from_bytes, uncovered, uncovered_user, valid_permission, verify_password, Argon2Params,
-    Config, CredentialOutcome, Route, TOKEN_BYTES,
+    CompiledLoginRules, Config, CredentialOutcome, LoginRules, Route, TOKEN_BYTES,
 };
 
 const VECTORS: &str = "../testdata/identity_parity.json";
@@ -44,6 +44,25 @@ struct ParityFile {
     key_permissions: Vec<NarrowCase>,
     capabilities: CapabilitiesTable,
     login_addresses: Vec<LoginAddressCase>,
+    login_rules: Vec<LoginRulesCase>,
+}
+
+/// `loginRules` (#1035): what the descriptor's `user.loginRules` say of
+/// `login`. `want` is null when the runtime refuses the rules; otherwise
+/// its `refusal` is why they refuse the login, or null when they take it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginRulesCase {
+    name: String,
+    rules: Option<LoginRules>,
+    login: String,
+    want: Option<LoginRulesWant>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginRulesWant {
+    refusal: Option<String>,
 }
 
 /// `loginAddresses` (#815): the address of the email channel identity a
@@ -540,5 +559,19 @@ fn login_addresses() {
     unique("loginAddresses", cases.iter().map(|c| c.name.as_str()));
     for c in &cases {
         assert_eq!(login_address(&c.login), c.address, "{}", c.name);
+    }
+}
+
+#[test]
+fn login_rules() {
+    let cases = vectors().login_rules;
+    unique("loginRules", cases.iter().map(|c| c.name.as_str()));
+    for c in &cases {
+        let got = CompiledLoginRules::compile(c.rules.as_ref())
+            .ok()
+            .map(|rules| LoginRulesWant {
+                refusal: rules.refusal(&c.login),
+            });
+        assert_eq!(got, c.want, "{}", c.name);
     }
 }

@@ -25,7 +25,7 @@ export type IdentityStoreErrorKind =
   | 'no_role_proposals'
   /** The proposer attempted to approve their own role proposal (#625). */
   | 'self_approval'
-  /** The login scalar does not parse the login. */
+  /** The login scalar does not parse the login, or the login field's Validate rules refuse it (#1035). */
   | 'invalid_login'
   /** The name scalar does not parse a display name the store would write. */
   | 'invalid_name'

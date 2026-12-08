@@ -1,6 +1,7 @@
 package identitydesc_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/identitydesc"
 	"github.com/parable-work/superschematic/internal/generator/identitydesc/identitytest"
+	"github.com/parable-work/superschematic/internal/generator/patterndialect"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/loader/identity"
 	"github.com/parable-work/superschematic/internal/loader/tenancy"
@@ -796,5 +798,146 @@ func TestIdentityAPIKeyOAuthAndProposalNamingOverrides(t *testing.T) {
 			t.Errorf("DDL missing %s:\n%s", want, createSQL)
 			break
 		}
+	}
+}
+
+// loginField is the field the schema's User trait names as its login.
+func loginField(t *testing.T, schema *ir.Schema) *ir.FieldDef {
+	t.Helper()
+	user := schema.UserTable()
+	for _, fd := range user.Fields {
+		if fd.Name == user.User.Login {
+			return fd
+		}
+	}
+	t.Fatalf("%s has no login field %s", user.Name, user.User.Login)
+	return nil
+}
+
+// TestLoginRulesAndTheLoginColumnsCheck: a Validate on the login field is
+// the descriptor's user.loginRules, which the stores hold a login to, and
+// the login column's CHECK, as any validated column's (#1035): one rule in
+// both places. A login without one has neither member nor pattern.
+func TestLoginRulesAndTheLoginColumnsCheck(t *testing.T) {
+	const pattern = `^[^@]+@example\.com$`
+	schema := identitytest.Schema(t, identitytest.Options{Roles: true, Name: "displayName"})
+	if d := describe(t, schema); d.User.LoginRules != nil || strings.Contains(encode(t, d), "loginRules") {
+		t.Fatalf("a login with no Validate has loginRules %+v", d.User.LoginRules)
+	}
+
+	login := loginField(t, schema)
+	minLength, maxLength := 12, 64
+	login.ValidatePattern, login.ValidateMinLength, login.ValidateMaxLength = pattern, &minLength, &maxLength
+	rules := describe(t, schema).User.LoginRules
+	if rules == nil || rules.Pattern != pattern || rules.MinLength == nil || *rules.MinLength != 12 || rules.MaxLength == nil || *rules.MaxLength != 64 {
+		t.Fatalf("loginRules = %+v, want the field's pattern and lengths", rules)
+	}
+	if js := rules.PatternJavaScript; js == nil || js.Source != pattern || js.Flags != "u" {
+		t.Fatalf("patternJavaScript = %+v, want the pattern as a RegExp with the u flag", js)
+	}
+	if text := encode(t, describe(t, schema)); !strings.Contains(text, `"nameScalar": "string",
+    "loginRules": {
+      "minLength": 12,
+      "maxLength": 64,
+      "pattern": "^[^@]+@example\\.com$",
+      "patternJavaScript": {
+        "source": "^[^@]+@example\\.com$",
+        "flags": "u"
+      }
+    }
+  },`) {
+		t.Fatalf("the descriptor's user:\n%s", text)
+	}
+
+	ddl, err := sqlgen.Generate(schema, sqlgen.Options{SchemaName: identitytest.Service})
+	if err != nil {
+		t.Fatal(err)
+	}
+	column := describe(t, schema).User.Columns.Login
+	var found bool
+	for _, table := range ddl.Tables {
+		if table.Name != describe(t, schema).User.Table {
+			continue
+		}
+		for _, check := range table.Checks {
+			if check.Column != column {
+				continue
+			}
+			found = true
+			spec := check.Spec
+			if spec.Pattern != pattern || spec.MinLength == nil || *spec.MinLength != 12 || spec.MaxLength == nil || *spec.MaxLength != 64 {
+				t.Errorf("the login column's CHECK is %s, want the field's pattern and lengths", check.Expression)
+			}
+			if !strings.Contains(check.Expression, column+` ~ '`+pattern+`'`) {
+				t.Errorf("the login column's CHECK %s does not hold the pattern", check.Expression)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the login column %s has no CHECK", column)
+	}
+}
+
+// TestLoginRulesPatterns: the JavaScript form is the build's translation of
+// the pattern, flags and all, and a backtick in a pattern is written as its
+// escape, so the descriptor sits in the Go types' raw string.
+func TestLoginRulesPatterns(t *testing.T) {
+	schema := identitytest.Schema(t, identitytest.Options{})
+	login := loginField(t, schema)
+
+	login.ValidatePattern = `(?i)^a.b@example\.com$`
+	rules := describe(t, schema).User.LoginRules
+	if js := rules.PatternJavaScript; js == nil || js.Source != `^a[^\n]b@example\.com$` || js.Flags != "iu" {
+		t.Fatalf("patternJavaScript = %+v, want RE2's reading written for a RegExp", js)
+	}
+
+	login.ValidatePattern = "^[a-z`]+$"
+	d := describe(t, schema)
+	text := encode(t, d)
+	if strings.Contains(text, "`") || !strings.Contains(text, `"pattern": "^[a-z\u0060]+$"`) {
+		t.Fatalf("the descriptor holds a backtick, or not its escape:\n%s", text)
+	}
+	var read struct {
+		User struct {
+			LoginRules identitydesc.LoginRules `json:"loginRules"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal([]byte(text), &read); err != nil || read.User.LoginRules.Pattern != login.ValidatePattern {
+		t.Fatalf("the descriptor reads back as %q, %v; want the pattern", read.User.LoginRules.Pattern, err)
+	}
+}
+
+// TestLoginRulesVectorsHoldTheBuildsJavaScript: each loginRules case of
+// the identity parity vectors, which the Go runtime writes with the
+// JavaScript form of each pattern written out, holds the form the build
+// writes for that pattern, so the three stores are compared on what a
+// build gives them.
+func TestLoginRulesVectorsHoldTheBuildsJavaScript(t *testing.T) {
+	data, err := os.ReadFile(filepath.FromSlash("../../../runtime/http/testdata/identity_parity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		LoginRules []struct {
+			Name  string                   `json:"name"`
+			Rules *identitydesc.LoginRules `json:"rules"`
+		} `json:"loginRules"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, c := range file.LoginRules {
+		if c.Rules == nil || c.Rules.Pattern == "" || c.Rules.PatternJavaScript == nil {
+			continue
+		}
+		checked++
+		source, flags := patterndialect.JavaScript(c.Rules.Pattern)
+		if js := c.Rules.PatternJavaScript; js.Source != source || js.Flags != flags {
+			t.Errorf("%s: patternJavaScript is %q with flags %q; the build writes %q with %q for %s", c.Name, js.Source, js.Flags, source, flags, c.Rules.Pattern)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("the vectors hold no loginRules case with a pattern")
 	}
 }

@@ -2578,6 +2578,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "postgres-native-tls",
+ "regex",
  "reqwest",
  "ring",
  "serde",

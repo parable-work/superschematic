@@ -2477,6 +2477,7 @@ dependencies = [
  "libc",
  "native-tls",
  "postgres-native-tls",
+ "regex",
  "reqwest",
  "ring",
  "rusqlite",

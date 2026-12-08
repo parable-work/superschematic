@@ -68,6 +68,7 @@ The descriptor is version 1.
 | `user.keyScalar` | The key field's type as the schema names it: a scalar's canonical name, such as `Identity.UUID`, or a builtin type, such as `string`. A principal's id is a value of it. |
 | `user.loginScalar` | The login field's scalar, such as `Contact.Email` or `Identity.Slug`. |
 | `user.nameScalar` | The name field's type, a scalar's canonical name such as `Identity.Name` or a builtin type such as `string`; the login's when the name is the login. A store parses a display name it writes with it, when it is a scalar, so a name outside the column's bounds is refused before the write. |
+| `user.loginRules` | Absent unless the login field declares a `Validate` (#1035). Its members, each absent when the field does not set it: `minLength` and `maxLength`, a login's length in characters, counted as code points; `pattern`, the field's pattern as the schema writes it, RE2 syntax, which the Go and Rust stores compile; and `patternJavaScript`, `{ "source", "flags" }`, the same pattern as a RegExp that matches what RE2 matches, which the TypeScript store compiles. `pattern` and `patternJavaScript` are present together. A store holds the scalar's parse of a login to the rules before it writes one, a new user's or a changed login, in the order `minLength`, `maxLength`, `pattern`, and refuses it as it refuses one the scalar does not parse. It holds no login it only looks up to them. A store refuses a descriptor whose rules it cannot compile. `identity_parity.json`'s `loginRules` hold the three stores to one answer. |
 | `session.table` | The `Session` table the loader adds: one row per session. |
 | `session.columns` | `id`, the row's key. `user`, the session's user. `tokenHash`, unique: the lowercase hexadecimal SHA-256 of the session's token (`Crypto.SHA256`); the token itself is never stored. `createdAt` and `expiresAt`. `lastSeenAt`, nullable: when a request last used the session. `revokedAt`, null until logout or a revocation ends the session. |
 | `credential.table` | The `UserCredential` table the loader adds: a user's password, apart from the user row. |
@@ -87,8 +88,10 @@ The descriptor is version 1.
 | `roleProposal` | Absent unless the `UserRole` table declares `review` (#625). When present, names the `UserRoleProposal` table the loader adds beside `UserRoleGrant`. |
 | `roleProposal.columns` | `id`, the row's key. `kind` (`updateRole` or `grantRole`). `status` (`pending`, `approved` or `denied`). `role`, the role. `user`, nullable (set for `grantRole`). `roleName` and `permissions`, nullable (set for `updateRole`). `proposedBy` and `proposedAt`. `decidedBy` and `decidedAt`, nullable. |
 
-The members are always in this order, and every member but `role`,
-`roleGrant` and `roleProposal` is present; a store also reads a descriptor
+The members are always in this order, and every member but
+`user.loginRules`, `role`, `roleGrant` and `roleProposal` is present; a
+backtick in a pattern is written as its JSON escape, so the document sits
+in the Go types' raw string. A store also reads a descriptor
 without `apiKey`, which a build before D114 wrote, and one without `oauth`,
 which a build before #695 wrote. Every name is non-empty.
 

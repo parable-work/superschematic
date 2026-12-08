@@ -5,6 +5,7 @@
 
 use serde::Deserialize;
 
+use super::login_rules::CompiledLoginRules;
 use super::store::StoreError;
 
 /// The descriptor format a store reads.
@@ -90,6 +91,37 @@ pub struct DescriptorUser {
     pub login_scalar: String,
     /// The name field's type, such as `Identity.Name` or `string`.
     pub name_scalar: String,
+    /// The login field's own `Validate` rules (#1035). Absent when the
+    /// field declares none, and in a descriptor written before them.
+    #[serde(default)]
+    pub login_rules: Option<LoginRules>,
+}
+
+/// The `Validate` rules the schema's login field declares (#1035): the
+/// length of a login in characters and the pattern it matches. A store
+/// holds the scalar's parse of a login to them before it writes one.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoginRules {
+    #[serde(default)]
+    pub min_length: Option<u32>,
+    #[serde(default)]
+    pub max_length: Option<u32>,
+    /// The schema's pattern, RE2 syntax.
+    #[serde(default)]
+    pub pattern: Option<String>,
+    /// `pattern` as the TypeScript store compiles it. This store reads
+    /// `pattern`.
+    #[serde(default)]
+    pub pattern_java_script: Option<JavaScriptPattern>,
+}
+
+/// The source and the flags of a RegExp.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JavaScriptPattern {
+    pub source: String,
+    pub flags: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -373,6 +405,8 @@ impl Descriptor {
                 "roleProposal requires role and roleGrant".to_owned(),
             ));
         }
+        CompiledLoginRules::compile(descriptor.user.login_rules.as_ref())
+            .map_err(StoreError::Descriptor)?;
         let mut names = descriptor.names();
         names.sort_by_key(|(member, _)| *member);
         for (member, name) in names {

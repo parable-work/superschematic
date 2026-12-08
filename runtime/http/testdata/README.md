@@ -285,6 +285,22 @@ a store writes for a user whose login is `login`, the login trimmed of
 white space and in lower case, or none when `address` is null: a login
 with no `@` has no identity.
 
+### loginRules
+
+`{name, rules, login, want}` (#1035). `rules` is a descriptor's
+`user.loginRules`, or null for none, and `login` the scalar's parse of a
+login a store is about to write. `want` null means the runtime refuses
+the rules themselves: a pattern without its `patternJavaScript` or the
+other way round, a minimum above the maximum, a pattern that does not
+compile. Otherwise `want.refusal` is why the rules refuse the login, the
+first of `minLength`, `maxLength` and `pattern` it breaks, or null when
+they take it. A length counts code points, and a pattern matches anywhere
+unless it anchors itself. The Go and Rust runtimes compile `pattern` and
+the TypeScript runtime `patternJavaScript`, which each case writes out as
+the build writes it: identitydesc's
+`TestLoginRulesVectorsHoldTheBuildsJavaScript` holds them to the build's
+translator.
+
 ## The identity runtimes beyond the vectors
 
 What the vectors cannot hold, which the runtimes keep the same:

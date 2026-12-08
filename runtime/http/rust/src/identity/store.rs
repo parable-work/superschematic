@@ -37,7 +37,9 @@ pub enum StoreError {
     NotPending,
     /// A proposer tried to approve their own role proposal (#625).
     SelfApproval,
-    /// A login the login scalar does not parse, with the scalar's reason.
+    /// A login the login scalar does not parse, with the scalar's reason,
+    /// or one the login field's `Validate` rules refuse (#1035): `scalar`
+    /// is then empty and `reason` says which rule.
     InvalidLogin { scalar: String, reason: String },
     /// A display name the name scalar does not parse, with its reason.
     InvalidName { scalar: String, reason: String },
@@ -74,6 +76,9 @@ impl fmt::Display for StoreError {
             StoreError::NotPending => f.write_str("identity: not pending"),
             StoreError::SelfApproval => {
                 f.write_str("identity: the proposer cannot approve their own role proposal")
+            }
+            StoreError::InvalidLogin { scalar, reason } if scalar.is_empty() => {
+                write!(f, "identity: {reason}")
             }
             StoreError::InvalidLogin { scalar, reason } => {
                 write!(f, "identity: the login is not a {scalar}: {reason}")

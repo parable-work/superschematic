@@ -1688,3 +1688,102 @@ ALTER TABLE "auth_role_proposals" RENAME COLUMN "proposed_by_id" TO "proposer_id
         .revoked_at
         .is_some());
 }
+
+/// The fixture's descriptor with a login pattern that admits one domain
+/// (#1035).
+fn one_domain() -> String {
+    descriptor(|d| {
+        d["user"]["loginRules"] = serde_json::json!({
+            "pattern": r"@example\.com$",
+            "patternJavaScript": { "source": r"@example\.com$", "flags": "u" },
+        });
+    })
+}
+
+/// A new user's login and a changed one are held to the descriptor's
+/// `user.loginRules`, as the scalar parses them, and a login the store only
+/// looks up is not, so a user whose login an earlier schema took is still
+/// found. identity_parity.json's `loginRules` hold the rules' own answers.
+#[tokio::test]
+async fn a_written_login_is_held_to_its_rules() {
+    for db in databases().await {
+        eprintln!("login rules on {}", db.name);
+        let plain = db.store(&descriptor(|_| {}));
+        let old = create_user(&plain, "old@elsewhere.test", "").await;
+
+        let s = db.store(&one_domain());
+        let refused = s.create_user(new_user("eve@elsewhere.test", "")).await;
+        match &refused {
+            Err(StoreError::InvalidLogin { scalar, reason }) => {
+                assert!(scalar.is_empty(), "the rules' refusal names {scalar}");
+                assert!(reason.contains("does not match the pattern"), "{reason}");
+            }
+            other => panic!("a login at another domain: {other:?}"),
+        }
+        assert_eq!(
+            outcome(&plain.find_login("eve@elsewhere.test").await),
+            "not found",
+            "a refused login left a user behind"
+        );
+        let ada = create_user(&s, "  Ada@Example.COM ", "").await;
+        assert_eq!(ada.login, "ada@example.com");
+
+        let at0 = at(Duration::ZERO);
+        let away = s
+            .change_login(&ada.id, "ada@elsewhere.test", Default::default(), at0)
+            .await;
+        assert_eq!(outcome(&away), "invalid login");
+        let renamed = s
+            .change_login(&ada.id, "lovelace@example.com", Default::default(), at0)
+            .await
+            .expect("a change to a login the pattern takes");
+        assert_eq!(renamed.login, "lovelace@example.com");
+
+        let found = s
+            .find_login("old@elsewhere.test")
+            .await
+            .expect("a login an earlier schema took");
+        assert_eq!(found.user.id, old.id);
+        db.close().await;
+    }
+}
+
+/// A descriptor is read with its login rules, and refused for rules a
+/// store could not hold a login to.
+#[test]
+fn a_descriptor_with_login_rules() {
+    let read = Descriptor::parse(&one_domain()).expect("the descriptor with a pattern");
+    let rules = read.user.login_rules.expect("its login rules");
+    assert_eq!(rules.pattern.as_deref(), Some(r"@example\.com$"));
+    let plain = Descriptor::parse(&descriptor(|_| {})).unwrap();
+    assert!(plain.user.login_rules.is_none());
+    for (name, rules) in [
+        (
+            "a pattern without its JavaScript form",
+            serde_json::json!({ "pattern": "^a$" }),
+        ),
+        (
+            "a JavaScript form without its pattern",
+            serde_json::json!({ "patternJavaScript": { "source": "^a$", "flags": "u" } }),
+        ),
+        (
+            "a pattern that does not compile",
+            serde_json::json!({ "pattern": "(", "patternJavaScript": { "source": "(", "flags": "u" } }),
+        ),
+        (
+            "a length below zero",
+            serde_json::json!({ "minLength": -1 }),
+        ),
+        (
+            "a minimum above the maximum",
+            serde_json::json!({ "minLength": 5, "maxLength": 4 }),
+        ),
+        (
+            "a member no store knows",
+            serde_json::json!({ "format": "email" }),
+        ),
+    ] {
+        let text = descriptor(|d| d["user"]["loginRules"] = rules.clone());
+        assert!(Descriptor::parse(&text).is_err(), "{name} is read");
+    }
+}

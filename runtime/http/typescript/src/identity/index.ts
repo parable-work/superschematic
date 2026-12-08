@@ -102,6 +102,8 @@ export type { IdentityRoute } from './permissions.js';
 export { DESCRIPTOR_VERSION, IdentityDescriptorError, parseIdentityDescriptor } from './descriptor.js';
 export { quoteIdentifier } from '../sql-text.js';
 export type { IdentityDescriptor } from './descriptor.js';
+export { compileLoginRules } from './loginrules.js';
+export type { LoginRuleCheck, LoginRules } from './loginrules.js';
 export { IdentityStoreError, isStoreError } from './store.js';
 export type {
   ApiKeyRecord,

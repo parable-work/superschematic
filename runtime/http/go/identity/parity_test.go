@@ -53,6 +53,22 @@ type parityFile struct {
 	KeyPermissions       []narrowCase       `json:"keyPermissions"`
 	Capabilities         capabilitiesTable  `json:"capabilities"`
 	LoginAddresses       []loginAddressCase `json:"loginAddresses"`
+	LoginRules           []loginRulesCase   `json:"loginRules"`
+}
+
+// loginRulesCase (#1035): what the descriptor's user.loginRules say of
+// login, the scalar's parse of one. want is null when the runtime refuses
+// the rules themselves; otherwise its refusal is why the rules refuse the
+// login, or null when they take it.
+type loginRulesCase struct {
+	Name  string               `json:"name"`
+	Rules *identity.LoginRules `json:"rules"`
+	Login string               `json:"login"`
+	Want  *loginRulesWant      `json:"want"`
+}
+
+type loginRulesWant struct {
+	Refusal *string `json:"refusal"`
 }
 
 // loginAddressCase (#815): the email channel identity a store writes for
@@ -412,6 +428,11 @@ func TestParityVectors(t *testing.T) {
 			check(t, c.Name, loginAddress(c.Login), c.Address)
 		}
 	})
+	t.Run("loginRules", func(t *testing.T) {
+		for _, c := range unique(t, file.LoginRules, func(c loginRulesCase) string { return c.Name }) {
+			check(t, c.Name, loginRules(c.Rules, c.Login), c.Want)
+		}
+	})
 }
 
 const oauthParityPath = "../../testdata/oauth_parity.json"
@@ -653,7 +674,66 @@ func parityCorpus(t *testing.T) parityFile {
 		KeyPermissions:       narrowCorpus(),
 		Capabilities:         capabilitiesCorpus(),
 		LoginAddresses:       loginAddressCorpus(),
+		LoginRules:           loginRulesCorpus(),
 	}
+}
+
+// loginRules is what the runtime says of login under rules: nil when it
+// refuses the rules.
+func loginRules(rules *identity.LoginRules, login string) *loginRulesWant {
+	compiled, err := identity.CompileLoginRules(rules)
+	if err != nil {
+		return nil
+	}
+	want := &loginRulesWant{}
+	if reason := compiled.Refusal(login); reason != "" {
+		want.Refusal = &reason
+	}
+	return want
+}
+
+// loginRulesCorpus: each pattern's patternJavaScript is what the build's
+// translator writes for it, which identitydesc's
+// TestLoginRulesVectorsHoldTheBuildsJavaScript holds.
+func loginRulesCorpus() []loginRulesCase {
+	n := func(v int) *int { return &v }
+	pattern := func(re2, source, flags string) *identity.LoginRules {
+		return &identity.LoginRules{Pattern: re2, PatternJavaScript: &identity.JavaScriptPattern{Source: source, Flags: flags}}
+	}
+	domain := pattern(`@example\.com$`, `@example\.com$`, "u")
+	bounded := &identity.LoginRules{MinLength: n(3), MaxLength: n(4)}
+	all := pattern(`^[a-z][a-z0-9-]*$`, `^[a-z][a-z0-9-]*$`, "u")
+	all.MinLength, all.MaxLength = n(3), n(8)
+	cases := []loginRulesCase{
+		{Name: "no rules take any login", Login: "ada@elsewhere.test"},
+		{Name: "empty rules take any login", Rules: &identity.LoginRules{}, Login: "ada@elsewhere.test"},
+		{Name: "a pattern takes a login it matches", Rules: domain, Login: "ada@example.com"},
+		{Name: "a pattern refuses a login at another domain", Rules: domain, Login: "ada@elsewhere.test"},
+		{Name: "a pattern matches anywhere unless it anchors itself", Rules: pattern(`@example\.com`, `@example\.com`, "u"), Login: "ada@example.com.elsewhere.test"},
+		{Name: "an anchored pattern refuses a login with more before it", Rules: pattern(`^[^@]+@example\.com$`, `^[^@]+@example\.com$`, "u"), Login: "ada@b@example.com"},
+		{Name: "a pattern that opens with (?i) ignores case", Rules: pattern(`(?i)^[a-z]+@example\.com$`, `^[a-z]+@example\.com$`, "iu"), Login: "Ada@Example.COM"},
+		{Name: "a dot takes a line separator, as RE2 reads it", Rules: pattern(`^a.b$`, `^a[^\n]b$`, "u"), Login: "a\u2028b"},
+		{Name: "a dot refuses a newline", Rules: pattern(`^a.b$`, `^a[^\n]b$`, "u"), Login: "a\nb"},
+		{Name: "a pattern may hold a backtick", Rules: pattern("^[a-z`]+$", "^[a-z`]+$", "u"), Login: "a`b"},
+		{Name: "a login of the minimum length", Rules: bounded, Login: "abc"},
+		{Name: "a login below the minimum length", Rules: bounded, Login: "ab"},
+		{Name: "a login above the maximum length", Rules: bounded, Login: "abcde"},
+		{Name: "a length counts code points", Rules: bounded, Login: "\U0001F600\U0001F600\U0001F600\U0001F600"},
+		{Name: "five code points are above a maximum of four", Rules: bounded, Login: "\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600"},
+		{Name: "the minimum is checked before the pattern", Rules: all, Login: "A"},
+		{Name: "the maximum is checked before the pattern", Rules: all, Login: "ABCDEFGHI"},
+		{Name: "the pattern is checked last", Rules: all, Login: "Abc"},
+		{Name: "every rule passes", Rules: all, Login: "ada-1"},
+		{Name: "a minimum of zero takes the empty login", Rules: &identity.LoginRules{MinLength: n(0)}, Login: ""},
+		{Name: "a pattern without its JavaScript form is refused", Rules: &identity.LoginRules{Pattern: `^a$`}, Login: "a"},
+		{Name: "a JavaScript form without its pattern is refused", Rules: &identity.LoginRules{PatternJavaScript: &identity.JavaScriptPattern{Source: "^a$", Flags: "u"}}, Login: "a"},
+		{Name: "a minimum above the maximum is refused", Rules: &identity.LoginRules{MinLength: n(5), MaxLength: n(4)}, Login: "abcd"},
+		{Name: "a pattern that does not compile is refused", Rules: pattern(`(`, `(`, "u"), Login: "a"},
+	}
+	for i := range cases {
+		cases[i].Want = loginRules(cases[i].Rules, cases[i].Login)
+	}
+	return cases
 }
 
 func loginAddress(login string) *string {

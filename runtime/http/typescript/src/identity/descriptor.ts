@@ -6,6 +6,8 @@ writes it as identity/<schema>.json and the TypeScript types export it as
 identityDescriptor; a store reads either, the JSON text or its value.
 */
 
+import { compileLoginRules, type LoginRules } from './loginrules.js';
+
 /** The descriptor format the stores read. */
 export const DESCRIPTOR_VERSION = 1;
 
@@ -21,6 +23,8 @@ export interface IdentityDescriptor {
     readonly loginScalar: string;
     /** The name field's type, a scalar such as Identity.Name or a builtin such as string; the login's when the name is the login. */
     readonly nameScalar: string;
+    /** The login field's own Validate rules (#1035). Absent when the field declares none, and in a descriptor written before them. */
+    readonly loginRules?: LoginRules;
   };
   readonly session: {
     readonly table: string;
@@ -208,15 +212,23 @@ export class IdentityDescriptorError extends Error {
   }
 }
 
-// Each member's shape: a required name, an optional name (for backward-compatible v1 extensions), an optional nested object, or an object of members.
-type Shape = 'name' | 'optionalName' | { readonly optional: true; readonly members: { readonly [member: string]: Shape } } | { readonly [member: string]: Shape };
+// Each member's shape: a required name, an optional name (for backward-compatible v1 extensions), the login's rules, an optional nested object, or an object of members.
+type Shape = 'name' | 'optionalName' | 'loginRules' | { readonly optional: true; readonly members: { readonly [member: string]: Shape } } | { readonly [member: string]: Shape };
 
 const optionalObject = (members: { readonly [member: string]: Shape }): Shape => ({ optional: true, members });
 
 const columns = (...names: string[]): Record<string, Shape> => Object.fromEntries(names.map(name => [name, 'name' as const]));
 
 const SHAPE: Record<string, Shape> = {
-  user: { type: 'name', table: 'name', columns: columns('key', 'login', 'name'), keyScalar: 'name', loginScalar: 'name', nameScalar: 'name' },
+  user: {
+    type: 'name',
+    table: 'name',
+    columns: columns('key', 'login', 'name'),
+    keyScalar: 'name',
+    loginScalar: 'name',
+    nameScalar: 'name',
+    loginRules: 'loginRules',
+  },
   session: { table: 'name', columns: columns('id', 'user', 'tokenHash', 'createdAt', 'expiresAt', 'lastSeenAt', 'revokedAt') },
   credential: { table: 'name', columns: columns('id', 'user', 'passwordHash', 'passwordChangedAt', 'disabledAt', 'pendingAt') },
   apiKey: {
@@ -275,6 +287,14 @@ function isOptionalShape(shape: Shape): shape is { readonly optional: true; read
 
 function check(value: unknown, shape: Shape, path: string): void {
   if (shape === 'optionalName' && value === undefined) return;
+  if (shape === 'loginRules') {
+    try {
+      compileLoginRules(value);
+    } catch (error) {
+      throw new IdentityDescriptorError((error as Error).message);
+    }
+    return;
+  }
   if (shape === 'name' || shape === 'optionalName') {
     if (typeof value !== 'string') throw new IdentityDescriptorError(`${path} must be a string`);
     if (value === '') throw new IdentityDescriptorError(`${path} is empty`);

@@ -82,6 +82,10 @@ type DescriptorUser struct {
 	KeyScalar   string `json:"keyScalar"`
 	LoginScalar string `json:"loginScalar"`
 	NameScalar  string `json:"nameScalar"`
+	// LoginRules are the login field's own Validate rules (#1035). Nil
+	// when the field declares none, and in a descriptor written before
+	// them.
+	LoginRules *LoginRules `json:"loginRules,omitempty"`
 }
 
 // DescriptorSession is the Session table the loader adds.
@@ -299,6 +303,9 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 	}
 	if d.RoleProposal != nil && d.Role == nil {
 		return Descriptor{}, errors.New("identity: descriptor: roleProposal requires role and roleGrant")
+	}
+	if _, err := CompileLoginRules(d.User.LoginRules); err != nil {
+		return Descriptor{}, fmt.Errorf("identity: descriptor: %w", err)
 	}
 	names := map[string]string{
 		"user.type": d.User.Type, "user.table": d.User.Table,

@@ -26,6 +26,7 @@ pub use client::TokioPostgres;
 pub use client::{Client, ClientError, Conn, Dialect, SqlValue};
 
 use super::descriptor::{quote, Descriptor};
+use super::login_rules::CompiledLoginRules;
 use super::scalars::{KeyCodec, Scalars};
 use super::store::{
     login_address, ApiKey, ApiKeyRecord, LoginIdentity, LoginIdentityTrust, LoginRecord, NewApiKey,
@@ -53,6 +54,9 @@ pub struct SqlStore {
     proposal_key: KeyCodec,
     identity_key: KeyCodec,
     name_is_login: bool,
+    /// The login field's `Validate` rules (#1035): a login the store writes
+    /// is held to them.
+    login_rules: CompiledLoginRules,
     t: Names,
     oauth: Option<oauth::OAuthNames>,
 }
@@ -294,6 +298,8 @@ impl SqlStore {
                 "the login scalar {login_scalar:?} is not one the scalar catalog has"
             )));
         }
+        let login_rules = CompiledLoginRules::compile(descriptor.user.login_rules.as_ref())
+            .map_err(StoreError::Descriptor)?;
         let (u, s, c) = (
             &descriptor.user,
             &descriptor.session,
@@ -402,6 +408,7 @@ impl SqlStore {
             proposal_key: KeyCodec::new(SESSION_KEY_SCALAR, scalars.as_ref()),
             identity_key: KeyCodec::new(SESSION_KEY_SCALAR, scalars.as_ref()),
             name_is_login: u.columns.name == u.columns.login,
+            login_rules,
             scalars,
             t,
             oauth,
@@ -517,6 +524,20 @@ impl SqlStore {
             None => Err(StoreError::Descriptor(format!(
                 "the login scalar {scalar:?} is not one the scalar catalog has"
             ))),
+        }
+    }
+
+    /// `parse_login` for a login the store is about to write, a new user's
+    /// or a changed one: the parse must also pass the login field's
+    /// `Validate` rules (#1035).
+    fn parse_new_login(&self, login: &str) -> Result<String, StoreError> {
+        let parsed = self.parse_login(login)?;
+        match self.login_rules.refusal(&parsed) {
+            Some(reason) => Err(StoreError::InvalidLogin {
+                scalar: String::new(),
+                reason,
+            }),
+            None => Ok(parsed),
         }
     }
 
@@ -1832,7 +1853,7 @@ impl Store for SqlStore {
         new: NewUser,
         grants: NewUserGrants,
     ) -> Result<User, StoreError> {
-        let login = self.parse_login(&new.login)?;
+        let login = self.parse_new_login(&new.login)?;
         let name = if new.name.is_empty() || self.name_is_login {
             login.clone()
         } else {
@@ -2159,7 +2180,7 @@ impl Store for SqlStore {
         trust: LoginIdentityTrust,
         at: SystemTime,
     ) -> Result<User, StoreError> {
-        let parsed = self.parse_login(new_login)?;
+        let parsed = self.parse_new_login(new_login)?;
         let key = self.user_key(user_id)?;
         let mut tx = self.begin().await?;
         let result = self

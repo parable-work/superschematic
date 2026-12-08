@@ -16,6 +16,7 @@ import (
 	"fmt"
 
 	"github.com/parable-work/superschematic/internal/generator/graphdesc"
+	"github.com/parable-work/superschematic/internal/generator/patterndialect"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -116,6 +117,32 @@ type User struct {
 	// with before it writes one. It is the login's when the name is the
 	// login.
 	NameScalar string `json:"nameScalar"`
+	// LoginRules are the login field's own Validate rules (#1035), which a
+	// store holds a login to before it writes one. Nil when the field
+	// declares none.
+	LoginRules *LoginRules `json:"loginRules,omitempty"`
+}
+
+// LoginRules are the login field's Validate rules that a text value takes:
+// its length in characters and its pattern. Each is absent when the field
+// does not set it. They hold the scalar's parse of a login, the value the
+// column stores.
+type LoginRules struct {
+	MinLength *int `json:"minLength,omitempty"`
+	MaxLength *int `json:"maxLength,omitempty"`
+	// Pattern is the pattern as the schema writes it, RE2 syntax, which
+	// the Go and Rust stores compile.
+	Pattern string `json:"pattern,omitempty"`
+	// PatternJavaScript is Pattern as a RegExp that matches what RE2
+	// matches (patterndialect), which the TypeScript store compiles: that
+	// runtime holds no translator of its own.
+	PatternJavaScript *JavaScriptPattern `json:"patternJavaScript,omitempty"`
+}
+
+// JavaScriptPattern is the source and the flags of a RegExp.
+type JavaScriptPattern struct {
+	Source string `json:"source"`
+	Flags  string `json:"flags"`
 }
 
 // UserColumns are the user table's columns the runtime reads. Name is the
@@ -328,7 +355,9 @@ type OAuthTokenColumns struct {
 }
 
 // JSON is the descriptor as written to identity/<schema>.json and into the
-// types' constants: two-space indented, with a trailing newline.
+// types' constants: two-space indented, with a trailing newline. A
+// backtick, which a login pattern can hold, is written as its escape, so
+// the document sits in the Go types' raw string as it is.
 func (d Descriptor) JSON() ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -337,8 +366,11 @@ func (d Descriptor) JSON() ([]byte, error) {
 	if err := enc.Encode(d); err != nil {
 		return nil, fmt.Errorf("identitydesc: encode the descriptor: %w", err)
 	}
-	return buf.Bytes(), nil
+	return bytes.ReplaceAll(buf.Bytes(), []byte("`"), []byte(backtickEscape)), nil
 }
+
+// backtickEscape is a backtick as a JSON string holds it escaped.
+const backtickEscape = `\u` + "0060"
 
 // Describe returns schema's identity descriptor, and false when the schema
 // has no User table. It reads the expanded schema, in which the loader has
@@ -356,6 +388,27 @@ func Describe(schema *ir.Schema) (Descriptor, bool, error) {
 		return Descriptor{}, false, fmt.Errorf("identitydesc: %w", err)
 	}
 	return d, true, nil
+}
+
+// loginRules are the login field's text rules, or nil when it sets none.
+func loginRules(login *ir.FieldDef) *LoginRules {
+	if login.ValidateMinLength == nil && login.ValidateMaxLength == nil && login.ValidatePattern == "" {
+		return nil
+	}
+	rules := &LoginRules{Pattern: login.ValidatePattern}
+	if n := login.ValidateMinLength; n != nil {
+		v := *n
+		rules.MinLength = &v
+	}
+	if n := login.ValidateMaxLength; n != nil {
+		v := *n
+		rules.MaxLength = &v
+	}
+	if rules.Pattern != "" {
+		source, flags := patterndialect.JavaScript(rules.Pattern)
+		rules.PatternJavaScript = &JavaScriptPattern{Source: source, Flags: flags}
+	}
+	return rules
 }
 
 func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, error) {
@@ -379,6 +432,7 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 		return Descriptor{}, user.err
 	}
 	d.User.KeyScalar, d.User.LoginScalar, d.User.NameScalar = key.TypeRef.Name, login.TypeRef.Name, name.TypeRef.Name
+	d.User.LoginRules = loginRules(login)
 
 	sessionTable, err := added(schema, ir.IdentitySessionTable)
 	if err != nil {
