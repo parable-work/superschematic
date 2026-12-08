@@ -40,7 +40,7 @@ func TestTargetChangeTriggers(t *testing.T) {
 	for _, want := range []string{
 		`IF NOT (OLD."ends_on" IS DISTINCT FROM NEW."ends_on") THEN`,
 		`INSERT INTO "filing_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")`,
-		`SELECT h."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object(`,
+		`SELECT h."id", 'update', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object(`,
 		`FROM "filing" h`,
 		`WHERE h."contract_id" = NEW."id";`,
 		pgDefinerTail,

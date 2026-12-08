@@ -219,7 +219,7 @@ BEGIN
   END IF;
   EXECUTE $fn$CREATE OR REPLACE FUNCTION "filing_changes"() RETURNS trigger AS $$
 DECLARE
-  written timestamptz := clock_timestamp();
+  written pg_catalog.timestamptz := pg_catalog.clock_timestamp();
 BEGIN
   -- Writes a message of FilingChange for each write of a row of filing
   -- its behaviors hear, whoever makes it (D103).
@@ -232,13 +232,13 @@ BEGIN
   END IF;
   IF TG_OP = 'INSERT' THEN
     INSERT INTO "filing_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'insert', floor(extract(epoch FROM written) * 1000)::bigint, NULL, jsonb_build_object('title', NEW."title", 'holiday_calendar', NEW."holiday_calendar", 'contract_id', NEW."contract_id", 'recurrence_recurrence', NEW."recurrence_recurrence", 'recurrence_next_due_at', NEW."recurrence_next_due_at", 'recurrence_last_done_at', NEW."recurrence_last_done_at"), written, written);
+    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, NULL, pg_catalog.jsonb_build_object('title', NEW."title", 'holiday_calendar', NEW."holiday_calendar", 'contract_id', NEW."contract_id", 'recurrence_recurrence', NEW."recurrence_recurrence", 'recurrence_next_due_at', NEW."recurrence_next_due_at", 'recurrence_last_done_at', NEW."recurrence_last_done_at"), written, written);
   ELSIF TG_OP = 'UPDATE' THEN
     INSERT INTO "filing_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('title', OLD."title", 'holiday_calendar', OLD."holiday_calendar", 'contract_id', OLD."contract_id", 'recurrence_recurrence', OLD."recurrence_recurrence", 'recurrence_next_due_at', OLD."recurrence_next_due_at", 'recurrence_last_done_at', OLD."recurrence_last_done_at"), jsonb_build_object('title', NEW."title", 'holiday_calendar', NEW."holiday_calendar", 'contract_id', NEW."contract_id", 'recurrence_recurrence', NEW."recurrence_recurrence", 'recurrence_next_due_at', NEW."recurrence_next_due_at", 'recurrence_last_done_at', NEW."recurrence_last_done_at"), written, written);
+    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'holiday_calendar', OLD."holiday_calendar", 'contract_id', OLD."contract_id", 'recurrence_recurrence', OLD."recurrence_recurrence", 'recurrence_next_due_at', OLD."recurrence_next_due_at", 'recurrence_last_done_at', OLD."recurrence_last_done_at"), pg_catalog.jsonb_build_object('title', NEW."title", 'holiday_calendar', NEW."holiday_calendar", 'contract_id', NEW."contract_id", 'recurrence_recurrence', NEW."recurrence_recurrence", 'recurrence_next_due_at', NEW."recurrence_next_due_at", 'recurrence_last_done_at', NEW."recurrence_last_done_at"), written, written);
   ELSE
     INSERT INTO "filing_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (OLD."id", 'delete', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('title', OLD."title", 'holiday_calendar', OLD."holiday_calendar", 'contract_id', OLD."contract_id", 'recurrence_recurrence', OLD."recurrence_recurrence", 'recurrence_next_due_at', OLD."recurrence_next_due_at", 'recurrence_last_done_at', OLD."recurrence_last_done_at"), NULL, written, written);
+    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'holiday_calendar', OLD."holiday_calendar", 'contract_id', OLD."contract_id", 'recurrence_recurrence', OLD."recurrence_recurrence", 'recurrence_next_due_at', OLD."recurrence_next_due_at", 'recurrence_last_done_at', OLD."recurrence_last_done_at"), NULL, written, written);
   END IF;
   RETURN NULL;
 END;
@@ -269,7 +269,7 @@ BEGIN
   END IF;
   EXECUTE $fn$CREATE OR REPLACE FUNCTION "contract_filing_dates"() RETURNS trigger AS $$
 DECLARE
-  written timestamptz := clock_timestamp();
+  written pg_catalog.timestamptz := pg_catalog.clock_timestamp();
 BEGIN
   -- Writes a message of FilingChange for each row of filing whose relation
   -- names the row of contract whose date its relative recurrence reads,
@@ -282,7 +282,7 @@ BEGIN
     RETURN NULL;
   END IF;
   INSERT INTO "filing_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-  SELECT h."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('title', h."title", 'holiday_calendar', h."holiday_calendar", 'contract_id', h."contract_id", 'recurrence_recurrence', h."recurrence_recurrence", 'recurrence_next_due_at', h."recurrence_next_due_at", 'recurrence_last_done_at', h."recurrence_last_done_at"), jsonb_build_object('title', h."title", 'holiday_calendar', h."holiday_calendar", 'contract_id', h."contract_id", 'recurrence_recurrence', h."recurrence_recurrence", 'recurrence_next_due_at', h."recurrence_next_due_at", 'recurrence_last_done_at', h."recurrence_last_done_at"), written, written
+  SELECT h."id", 'update', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('title', h."title", 'holiday_calendar', h."holiday_calendar", 'contract_id', h."contract_id", 'recurrence_recurrence', h."recurrence_recurrence", 'recurrence_next_due_at', h."recurrence_next_due_at", 'recurrence_last_done_at', h."recurrence_last_done_at"), pg_catalog.jsonb_build_object('title', h."title", 'holiday_calendar', h."holiday_calendar", 'contract_id', h."contract_id", 'recurrence_recurrence', h."recurrence_recurrence", 'recurrence_next_due_at', h."recurrence_next_due_at", 'recurrence_last_done_at', h."recurrence_last_done_at"), written, written
   FROM "filing" h
   WHERE h."contract_id" = NEW."id";
   RETURN NULL;

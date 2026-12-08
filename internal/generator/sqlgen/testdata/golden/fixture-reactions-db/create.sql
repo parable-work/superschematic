@@ -155,7 +155,7 @@ BEGIN
   END IF;
   EXECUTE $fn$CREATE OR REPLACE FUNCTION "project_changes"() RETURNS trigger AS $$
 DECLARE
-  written timestamptz := clock_timestamp();
+  written pg_catalog.timestamptz := pg_catalog.clock_timestamp();
 BEGIN
   -- Writes a message of ProjectChange for each write of a row of project
   -- its behaviors hear, whoever makes it (D103).
@@ -168,13 +168,13 @@ BEGIN
   END IF;
   IF TG_OP = 'INSERT' THEN
     INSERT INTO "project_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'insert', floor(extract(epoch FROM written) * 1000)::bigint, NULL, jsonb_build_object('name', NEW."name", 'headline', NEW."headline", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, NULL, pg_catalog.jsonb_build_object('name', NEW."name", 'headline', NEW."headline", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSIF TG_OP = 'UPDATE' THEN
     INSERT INTO "project_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('name', OLD."name", 'headline', OLD."headline", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), jsonb_build_object('name', NEW."name", 'headline', NEW."headline", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('name', OLD."name", 'headline', OLD."headline", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), pg_catalog.jsonb_build_object('name', NEW."name", 'headline', NEW."headline", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSE
     INSERT INTO "project_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (OLD."id", 'delete', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('name', OLD."name", 'headline', OLD."headline", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
+    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('name', OLD."name", 'headline', OLD."headline", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
   END IF;
   RETURN NULL;
 END;
@@ -201,7 +201,7 @@ BEGIN
   END IF;
   EXECUTE $fn$CREATE OR REPLACE FUNCTION "task_changes"() RETURNS trigger AS $$
 DECLARE
-  written timestamptz := clock_timestamp();
+  written pg_catalog.timestamptz := pg_catalog.clock_timestamp();
 BEGIN
   -- Writes a message of TaskChange for each write of a row of task
   -- its behaviors hear, whoever makes it (D103).
@@ -214,13 +214,13 @@ BEGIN
   END IF;
   IF TG_OP = 'INSERT' THEN
     INSERT INTO "task_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'insert', floor(extract(epoch FROM written) * 1000)::bigint, NULL, jsonb_build_object('title', NEW."title", 'priority', NEW."priority", 'project_id', NEW."project_id", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, NULL, pg_catalog.jsonb_build_object('title', NEW."title", 'priority', NEW."priority", 'project_id', NEW."project_id", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSIF TG_OP = 'UPDATE' THEN
     INSERT INTO "task_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('title', OLD."title", 'priority', OLD."priority", 'project_id', OLD."project_id", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), jsonb_build_object('title', NEW."title", 'priority', NEW."priority", 'project_id', NEW."project_id", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'priority', OLD."priority", 'project_id', OLD."project_id", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), pg_catalog.jsonb_build_object('title', NEW."title", 'priority', NEW."priority", 'project_id', NEW."project_id", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSE
     INSERT INTO "task_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (OLD."id", 'delete', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('title', OLD."title", 'priority', OLD."priority", 'project_id', OLD."project_id", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
+    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'priority', OLD."priority", 'project_id', OLD."project_id", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
   END IF;
   RETURN NULL;
 END;

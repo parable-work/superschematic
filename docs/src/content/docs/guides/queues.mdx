@@ -249,9 +249,12 @@ and sets them as the function's `search_path`, with `pg_temp` last: a
 writer's temporary table named as the queue is never the one the insert
 finds. The function refuses to run as the trigger of any table but its
 own, so no role can make it write messages for rows of a table it owns.
-Apply the DDL with a `search_path` of schemas only trusted roles may
-create in, since the function resolves every name it holds there, with
-its owner's rights. A table's change trigger
+It names each built-in it calls as `pg_catalog`'s
+(`pg_catalog.clock_timestamp()`, `pg_catalog.jsonb_build_object`), so a
+function of the same name in one of those schemas is never the one it
+runs. Apply the DDL with a `search_path` of schemas only trusted roles may
+create in, since the function resolves every other name it holds there,
+its queue and its table among them, with its owner's rights. A table's change trigger
 ([The change queue](/superschematic/guides/api-routes/#the-change-queue))
 is made the same way.
 

@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "32a3b75d3903d593914408948916f39d9465f43d6ae1bd77e2708691acb6dc13",
-  "hash": "0bc1cd57d2fccde38262a227cb7a28977b595107f1fd0473e11e1def4deb16b8",
+  "from": "f811781f15d48dc7a4b2dfc8eedaa65ba5cbed8e1c7c5d2cbbc499339e702265",
+  "hash": "e56484228c3bb5ed1e4c1ed99d44dfb0296000eae6222f2cfed56061123a32b3",
   "service": "shop-db",
   "steps": [
     {
@@ -115,13 +115,13 @@
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
-        "DO $pin$\nDECLARE\n  path text;\nBEGIN\n  -- The function runs with its owner's rights, on the schemas this\n  -- statement is applied with and pg_temp last, never on its caller's\n  -- search_path (D103).\n  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path\n  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)\n  WHERE pg_catalog.left(s.name, 7) \u003c\u003e 'pg_temp';\n  IF path IS NULL THEN\n    RAISE EXCEPTION 'the search_path names no schema to create the function in';\n  END IF;\n  EXECUTE $fn$CREATE OR REPLACE FUNCTION \"order_enqueue_orderShipments\"() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('\"order\"') THEN\n    RAISE EXCEPTION 'order_enqueue_orderShipments is the trigger function of order alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME\n      USING ERRCODE = 'insufficient_privilege';\n  END IF;\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO \"orderShipments\" (\"orderId\", note) VALUES (NEW.id, NEW.note)\n    ON CONFLICT (\"orderId\") WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';\nEND\n$pin$"
+        "DO $pin$\nDECLARE\n  path text;\nBEGIN\n  -- The function runs with its owner's rights, on the schemas this\n  -- statement is applied with and pg_temp last, never on its caller's\n  -- search_path (D103).\n  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path\n  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)\n  WHERE pg_catalog.left(s.name, 7) \u003c\u003e 'pg_temp';\n  IF path IS NULL THEN\n    RAISE EXCEPTION 'the search_path names no schema to create the function in';\n  END IF;\n  EXECUTE $fn$CREATE OR REPLACE FUNCTION \"order_enqueue_orderShipments\"() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('\"order\"') THEN\n    RAISE EXCEPTION 'order_enqueue_orderShipments is the trigger function of order alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME\n      USING ERRCODE = 'insufficient_privilege';\n  END IF;\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO \"orderShipments\" (\"orderId\", note) VALUES (NEW.id, NEW.note)\n    ON CONFLICT (\"orderId\") WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';\nEND\n$pin$"
       ],
       "subject": "function/order_enqueue_orderShipments",
       "transactional": true
     }
   ],
-  "to": "6fe8d2156ffd1d68d05bcbf0d01e312d89d0b7cdb59261a150216d513bb06c18",
+  "to": "3dbbb3bb4b602edaf57f62c8586658cf28a1a74a56373560e292b882ddf00613",
   "toModel": null,
   "version": 1
 }

@@ -279,6 +279,17 @@ func queueConflict(s QueueSpec, now string) string {
 	return target + " DO UPDATE SET " + strings.Join(set, ", ")
 }
 
+// PostgresQueueTriggerConflict is a dedupe queue's Conflict as a Postgres
+// trigger function that writes the queue holds it, its clock
+// pg_catalog.now(), so the function names no built-in its search_path
+// could shadow (D103, #587); empty for a queue that does not dedupe.
+func PostgresQueueTriggerConflict(s QueueSpec) string {
+	if !s.Dedupes() {
+		return ""
+	}
+	return queueConflict(s, "pg_catalog.now()")
+}
+
 // queuePending is true of a message of the table whose key a ready message
 // holds: in a statement that changes it, the ready message is another one.
 func queuePending(s QueueSpec) string {

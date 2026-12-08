@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "e928781460af2c244206a82709eebe88bfe533356010ff1abf11cc25ebb5ab23",
-  "hash": "a1206fc4f2157f63c62383766b366a52baf67e5494c8514bc75b4a310cf13a53",
+  "from": "54349579338565ba7c2327901cd553cf9baf7eb808747ed5454932e8f31533f9",
+  "hash": "35b766613390c2ebce1d8eb7c412cd86bc0c5fd52f2fc0b74e85ff74f8677875",
   "service": "shop-db",
   "steps": [
     {
@@ -9,13 +9,13 @@
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
-        "DO $pin$\nDECLARE\n  path text;\nBEGIN\n  -- The function runs with its owner's rights, on the schemas this\n  -- statement is applied with and pg_temp last, never on its caller's\n  -- search_path (D103).\n  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path\n  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)\n  WHERE pg_catalog.left(s.name, 7) \u003c\u003e 'pg_temp';\n  IF path IS NULL THEN\n    RAISE EXCEPTION 'the search_path names no schema to create the function in';\n  END IF;\n  EXECUTE $fn$CREATE OR REPLACE FUNCTION order_raise_order_changed() RETURNS trigger AS $$\nBEGIN\n  -- Raises order.changed after a write to order: a raise step of NoticeWork (#824).\n  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('\"order\"') THEN\n    RAISE EXCEPTION 'order_raise_order_changed is the trigger function of order alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME\n      USING ERRCODE = 'insufficient_privilege';\n  END IF;\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note OR OLD.total IS DISTINCT FROM NEW.total) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO notice_work_queue (step, event) VALUES ('raise', jsonb_build_object('id', gen_random_uuid()::text, 'table', 'Order', 'key', NEW.id::text, 'kind', 'order.changed'));\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';\nEND\n$pin$"
+        "DO $pin$\nDECLARE\n  path text;\nBEGIN\n  -- The function runs with its owner's rights, on the schemas this\n  -- statement is applied with and pg_temp last, never on its caller's\n  -- search_path (D103).\n  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path\n  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)\n  WHERE pg_catalog.left(s.name, 7) \u003c\u003e 'pg_temp';\n  IF path IS NULL THEN\n    RAISE EXCEPTION 'the search_path names no schema to create the function in';\n  END IF;\n  EXECUTE $fn$CREATE OR REPLACE FUNCTION order_raise_order_changed() RETURNS trigger AS $$\nBEGIN\n  -- Raises order.changed after a write to order: a raise step of NoticeWork (#824).\n  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('\"order\"') THEN\n    RAISE EXCEPTION 'order_raise_order_changed is the trigger function of order alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME\n      USING ERRCODE = 'insufficient_privilege';\n  END IF;\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note OR OLD.total IS DISTINCT FROM NEW.total) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO notice_work_queue (step, event) VALUES ('raise', pg_catalog.jsonb_build_object('id', pg_catalog.gen_random_uuid()::pg_catalog.text, 'table', 'Order', 'key', NEW.id::pg_catalog.text, 'kind', 'order.changed'));\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';\nEND\n$pin$"
       ],
       "subject": "function/order_raise_order_changed",
       "transactional": true
     }
   ],
-  "to": "192299ba375658bae189bf6bb63ccdb67ca5c3642d6bfc07e3f4baa1b1c63632",
+  "to": "a08bde9df0dcc361a4a4d2e08114d54e12e71ccfc43819d44634f550a5ea6221",
   "toModel": null,
   "version": 1
 }
