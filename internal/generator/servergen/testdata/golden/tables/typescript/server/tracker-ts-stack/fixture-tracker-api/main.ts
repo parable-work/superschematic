@@ -137,7 +137,7 @@ async function main(): Promise<void> {
   };
   const fixtureTrackerApiImplementations = await construct('fixture-tracker-api', 'implementation', () => fixtureTrackerApiImpl.create(fixtureTrackerApiDeps));
   const fixtureTrackerApiAuthenticate = await construct('fixture-tracker-api', 'authenticator', () => fixtureTrackerApiImpl.authenticate(fixtureTrackerApiDeps));
-  app.route('/', fixtureTrackerApiApi.buildRouter(fixtureTrackerApiImplementations, { authenticate: fixtureTrackerApiAuthenticate, orm: fixtureTrackerApiDeps.orm }));
+  app.route('/', fixtureTrackerApiApi.buildRouter(fixtureTrackerApiImplementations, { authenticate: fixtureTrackerApiAuthenticate, ...fixtureTrackerApiApi.matcherOptionsOf(fixtureTrackerApiImpl), orm: fixtureTrackerApiDeps.orm }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
 

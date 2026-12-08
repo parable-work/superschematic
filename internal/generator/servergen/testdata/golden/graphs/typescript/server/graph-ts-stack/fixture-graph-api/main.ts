@@ -142,7 +142,7 @@ async function main(): Promise<void> {
   };
   const fixtureGraphApiImplementations = await construct('fixture-graph-api', 'implementation', () => fixtureGraphApiImpl.create(fixtureGraphApiDeps));
   const fixtureGraphApiAuthenticate = await construct('fixture-graph-api', 'authenticator', () => fixtureGraphApiImpl.authenticate(fixtureGraphApiDeps));
-  app.route('/', fixtureGraphApiApi.buildRouter(fixtureGraphApiImplementations, { authenticate: fixtureGraphApiAuthenticate, orm: fixtureGraphApiDeps.orm, graphs: { recipe: fixtureGraphApiDeps.graphs.recipe } }));
+  app.route('/', fixtureGraphApiApi.buildRouter(fixtureGraphApiImplementations, { authenticate: fixtureGraphApiAuthenticate, ...fixtureGraphApiApi.matcherOptionsOf(fixtureGraphApiImpl), orm: fixtureGraphApiDeps.orm, graphs: { recipe: fixtureGraphApiDeps.graphs.recipe } }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
 

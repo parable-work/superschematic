@@ -170,7 +170,9 @@ the request context, with the bearer token already read into
 
 The router applies the same 401 and 403 rules and the same nesting.
 `buildRouter`'s `permissionMatcher` option replaces the matching rule for a
-project with its own permission vocabulary. A principal may also say its
+project with its own permission vocabulary. A stack's server passes the
+matcher its implementation exports as `permissionMatcher`, when it exports
+one. A principal may also say its
 `kind`, a user when it says none, and whom it acts for, `actingFor`
 ([Which rows a caller reaches](#which-rows-a-caller-reaches)).
 

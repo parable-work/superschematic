@@ -1727,7 +1727,8 @@ names, calls each implementation's `create(deps)`, its
 `createManualRoutes(deps)` where an operation is
 `@manualRouteRegistration`, mounts each API's router on one Hono app,
 with the service authenticator over its callers field where an operation
-has a service clause and those handlers as its `manualRoutes`, answers
+has a service clause, those handlers as its `manualRoutes`, and the
+implementation's `permissionMatcher` where it exports one, answers
 `/healthz` and `/readyz`, and drains on SIGTERM. It closes a connection
 that was idle for 10 seconds, as Bun does by default, and states that time
 in the `Keep-Alive` header of each response. The package is a member of the output

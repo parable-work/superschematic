@@ -3112,8 +3112,10 @@ refused the move to `shipped` with a 403 whose detail is the core's. The
 core matches by the default rule, a held permission covering itself and
 those nested under it (`orders` covers `orders.ship`). A Go or TypeScript
 server whose routes have a matcher of the project's own
-(`permissionMatcher`; `identity.WithMatcher`, `session.WithMatcher` or the
-API's `Config.PermissionMatcher`) has that matcher decide here too: the
+(`permissionMatcher`, which a stack's server takes from the
+implementation's `permissionMatcher` export; `identity.WithMatcher`,
+`session.WithMatcher` or the API's `Config.PermissionMatcher`) has that
+matcher decide here too: the
 handler asks it about each permission the API's catalog names and hands
 the core the ones it grants, which the core holds the caller to by name.
 So a caller the matcher admits by a rule of its own (a root permission,

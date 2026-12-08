@@ -143,7 +143,7 @@ func TestTypeScriptIdentityAuthWrappingPlan(t *testing.T) {
 		for _, want := range []string{
 			"type Authenticator",
 			"const acmeApiWrapAuthenticate = (inner: Authenticator): Authenticator => acmeApiApi.callerAuthenticator(acmeApiConfig, inner);",
-			"{ identity: acmeApiIdentity, wrapAuthenticate: acmeApiWrapAuthenticate }",
+			"{ identity: acmeApiIdentity, wrapAuthenticate: acmeApiWrapAuthenticate, ...acmeApiApi.matcherOptionsOf(acmeApiImpl) }",
 		} {
 			if !strings.Contains(src, want) {
 				t.Errorf("main.ts missing %q:\n%s", want, src)

@@ -151,7 +151,8 @@ tool, finds only rows within it.
 A run's tool calls reach the behaviors' core as a route's caller does. A
 project with its own `permissionMatcher` gives `createAgents` the same
 matcher, with the permission names its API's catalog lists as
-`behaviorPermissions`. The run then holds, for the core, each of those
+`behaviorPermissions`. A stack's server does this when the implementation
+exports `permissionMatcher`, unless `createAgentOptions` names its own. The run then holds, for the core, each of those
 names the matcher grants it, and no other. Without a matcher the core
 checks the run's own permissions by its dotted rule.
 
