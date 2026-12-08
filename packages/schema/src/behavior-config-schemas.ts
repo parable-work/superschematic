@@ -720,7 +720,7 @@ export type StateRulesConfigSchema = {
   readonly permission?: string;
   /** The rules, by a state of the type's Workflow. */
   readonly states: { readonly [key: string]: {
-    /** Who may change a field the state freezes: own fields that hold a subject, createdBy among them, and seats of the table's Seats, each as seat:<name>. A caller who is the subject one of the fields holds, or who is seated in one of the seats, before the update, changes a frozen field as a caller with the config's permission does; a field with no value names no one, and what the state requires holds for every caller. Refused in a state that freezes nothing. A table's alone: an engine type refuses it. */
+    /** Who may change a field the state freezes: own fields that hold a subject, createdBy, updatedBy and deletedBy among them, and seats of the table's Seats, each as seat:<name>. A caller who is the subject one of the fields holds, or who is seated in one of the seats, before the update, changes a frozen field as a caller with the config's permission does; a field with no value names no one, and what the state requires holds for every caller. Refused in a state that freezes nothing. A table's alone: an engine type refuses it. */
     readonly by?: readonly string[];
     /** The type's own top-level fields, by JSON key, that do not change while the instance is in the state, or all, every one of them. */
     readonly frozen?: readonly string[] | 'all';

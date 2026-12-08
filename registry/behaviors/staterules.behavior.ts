@@ -26,8 +26,8 @@ interface StateRulesConfig {
     frozen?: JsonSchema<Named[], { minItems: 1; maxItems: 64; uniqueItems: true }> | Const<"all">;
     /**
      * Who may change a field the state freezes: own fields that hold a
-     * subject, createdBy among them, and seats of the table's Seats, each as
-     * seat:<name>. A caller who is the subject one of the fields holds, or
+     * subject, createdBy, updatedBy and deletedBy among them, and seats of
+     * the table's Seats, each as seat:<name>. A caller who is the subject one of the fields holds, or
      * who is seated in one of the seats, before the update, changes a frozen
      * field as a caller with the config's permission does; a field with no
      * value names no one, and what the state requires holds for every caller.

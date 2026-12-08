@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
@@ -120,4 +121,75 @@ func mustJSON(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(out)
+}
+
+// TestLayoutHoldsTheAuditFieldsAStateRulesByNames: a StateRules state's by
+// may name updatedBy and deletedBy beside createdBy, as a Workflow
+// transition's by does (D104, #588). The layout's audit holds each audit
+// field a state's by names, in the order createdBy, updatedBy, deletedBy,
+// and the core's spec lists them after the own fields, so the core finds
+// the by the build accepts. A table whose by names none of them reads none.
+func TestLayoutHoldsTheAuditFieldsAStateRulesByNames(t *testing.T) {
+	for _, test := range []struct {
+		name, by string
+		audit    []string
+	}{
+		{"an own field alone", `["ownerId"]`, nil},
+		{"the last writer", `["updatedBy"]`, []string{"updatedBy updated_by Identity.UUID"}},
+		{"each audit subject", `["deletedBy", "updatedBy", "createdBy"]`, []string{
+			"createdBy created_by Identity.UUID", "updatedBy updated_by Identity.UUID", "deletedBy deleted_by Identity.UUID",
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Question's status names no by; its StateRules' answered
+			// state freezes prompt, by the entries given.
+			schema := strings.Replace(questionsBy(`[]`),
+				`"behaviors": [{"name": "Workflow"`,
+				`"behaviors": [{"name": "StateRules", "implements": true, "config": {"states": {"answered": {"frozen": ["prompt"], "by": `+test.by+`}}}}, {"name": "Workflow"`, 1)
+			schema = strings.Replace(schema, `, "by": []}`, `}`, 1)
+			dir := t.TempDir()
+			for rel, contents := range map[string]string{
+				"schema.config.json":        `{"name": "questions-db", "kind": "DB", "outputs": {}}`,
+				"src/questions.schema.json": schema,
+			} {
+				path := filepath.Join(dir, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reg := registry.New(naming.Default())
+			loaded, err := loader.LoadService(dir, loader.WithRegistry(reg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			layout, err := behaviorlayout.Of(loaded, reg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			question := layout.Types["Question"]
+			if question == nil {
+				t.Fatalf("the layout has no Question: %+v", layout.Types)
+			}
+			var audit []string
+			for _, c := range question.Audit {
+				audit = append(audit, c.Field+" "+c.Column+" "+c.Type)
+			}
+			if got, want := mustJSON(t, audit), mustJSON(t, test.audit); got != want {
+				t.Errorf("audit = %s, want %s", got, want)
+			}
+			want := []behaviorlayout.FieldSpec{
+				{Name: "prompt", Type: "string"},
+				{Name: "ownerId", Type: "Identity.UUID", Relation: &behaviorlayout.RelationSpec{Name: "owner", Type: "Person"}},
+			}
+			for _, c := range question.Audit {
+				want = append(want, behaviorlayout.FieldSpec{Name: c.Field, Type: c.Type})
+			}
+			if got, want := mustJSON(t, question.Spec.Fields), mustJSON(t, want); got != want {
+				t.Errorf("the spec's fields = %s, want %s", got, want)
+			}
+		})
+	}
 }

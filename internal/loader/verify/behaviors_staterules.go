@@ -90,13 +90,15 @@ func (f flow) has(state string) bool {
 // it reads is the one its status names, or the table's one Workflow; each
 // state is one of that Workflow's; each field a state requires or freezes
 // is an own field of the table; and a state's by, in a state that freezes
-// a field, names own fields that hold a subject and seats of the table's
-// Seats, as a Workflow transition's by does (byProblem), a seat that names
+// a field, names own fields that hold a subject, the audit fields
+// createdBy, updatedBy and deletedBy, and seats of the table's Seats, as a
+// Workflow transition's by does (stateRulesByProblem), a seat that names
 // no take permission warned of once per entry. What only the IR shows is
 // the build's:
-// a field a behavior owns, a relation named by its field, an audit field
-// but createdBy, which a state may require, and a field the core reads no
-// value of (unread). Each problem is `type <T>: behavior StateRules config:
+// a field a behavior owns, a relation named by its field, an audit field,
+// which a state may neither require nor freeze, though its by may name
+// createdBy, updatedBy and deletedBy (stateRulesByProblem), and a field the
+// core reads no value of (unread). Each problem is `type <T>: behavior StateRules config:
 // <reason>`, and like the core it reports the first: the status, then each
 // state in the canonical config's order, its required fields, its frozen
 // ones, then its by. A state that freezes "all" on a table with a field
@@ -177,7 +179,7 @@ func checkStateRulesConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef
 			return
 		}
 		for _, entry := range rule.By {
-			if why := byProblem(schema, td, fields.spec, entry); why != "" {
+			if why := stateRulesByProblem(schema, td, fields.spec, entry); why != "" {
 				fail("states.%s.by names %q, %s", state, entry, why)
 				return
 			}
