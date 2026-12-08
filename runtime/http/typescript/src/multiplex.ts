@@ -546,7 +546,7 @@ export class MultiplexSubscriptionSession {
       subject: subCtx.principal?.subject,
       params,
       pathParams,
-      watchParams: subscriptionWatchParams(entry.spec?.pathParams, pathParams),
+      watchParams: subscriptionWatchParams(entry.spec.pathParams, pathParams),
       phase: 'buffering',
       closed: false,
       running: false,

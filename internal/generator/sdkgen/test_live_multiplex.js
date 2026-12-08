@@ -473,9 +473,22 @@ describe.skipIf(!runtimeBuilt)("the live client against a server's multiplexed s
       maxLifetimeSeconds: 3600,
       ...(extra.mode ? { mode: extra.mode, cursorField: "id" } : {}),
     });
+    // Each operation's spec as the generated router writes it: the session
+    // names the subscription's path from it.
+    const specOf = (name, path, pathParams = [], queryParams = []) => ({
+      name,
+      namespace: "orders",
+      method: "GET",
+      path,
+      pathParams,
+      queryParams,
+      bodyParams: [],
+      auth: { public: true, required: false, permissions: [] },
+      manual: false,
+    });
     const operations = {
       "orders.getOrder": {
-        spec: {},
+        spec: specOf("getOrder", "/api/orders/{id}", [{ name: "id", kind: "string", required: true }]),
         subscribable: subscribable({ key: "id" }),
         run: async (_ctx, params) => {
           const row = await store.get(params.id);
@@ -483,9 +496,9 @@ describe.skipIf(!runtimeBuilt)("the live client against a server's multiplexed s
           return row;
         },
       },
-      "orders.listOrders": { spec: {}, subscribable: subscribable(), run: () => store.all() },
+      "orders.listOrders": { spec: specOf("listOrders", "/api/orders"), subscribable: subscribable(), run: () => store.all() },
       "orders.orderFeed": {
-        spec: {},
+        spec: specOf("orderFeed", "/api/order-feed", [], [{ name: "status", kind: "string", required: false }]),
         subscribable: subscribable({ mode: "delta" }),
         run: async (_ctx, params) => (await store.all()).filter((row) => !params.status || row.status === params.status),
       },
