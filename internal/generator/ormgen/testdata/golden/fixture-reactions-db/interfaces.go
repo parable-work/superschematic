@@ -11,6 +11,69 @@ import (
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
 )
 
+// ReadOnlyCycleRepositoryInterface is the reads of CycleRepositoryInterface (D150).
+type ReadOnlyCycleRepositoryInterface interface {
+	GetOne(ctx context.Context, id types.IdentityUUID, opts *CycleGetOptions) (*types.Cycle, error)
+	GetManyByIDs(ctx context.Context, ids []types.IdentityUUID) (map[types.IdentityUUID]*types.Cycle, error)
+	FindOne(ctx context.Context, filter *CycleFilter, opts *CycleFindOptions) (*types.Cycle, error)
+	FindMany(ctx context.Context, filter *CycleFilter, opts *CycleFindOptions) ([]*types.Cycle, int, error)
+	FindPage(ctx context.Context, filter *CycleFilter, opts *CyclePageOptions) (*CyclePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Cycle, error)
+}
+
+// CycleRepositoryInterface defines the contract for Cycle data access.
+type CycleRepositoryInterface interface {
+	GetOne(ctx context.Context, id types.IdentityUUID, opts *CycleGetOptions) (*types.Cycle, error)
+	GetManyByIDs(ctx context.Context, ids []types.IdentityUUID) (map[types.IdentityUUID]*types.Cycle, error)
+	FindOne(ctx context.Context, filter *CycleFilter, opts *CycleFindOptions) (*types.Cycle, error)
+	FindMany(ctx context.Context, filter *CycleFilter, opts *CycleFindOptions) ([]*types.Cycle, int, error)
+	FindPage(ctx context.Context, filter *CycleFilter, opts *CyclePageOptions) (*CyclePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Cycle, error)
+	CreateOne(ctx context.Context, input *CycleCreate) (*types.Cycle, error)
+	CreateMany(ctx context.Context, inputs []*CycleCreate) ([]*types.Cycle, error)
+	UpdateOne(ctx context.Context, id types.IdentityUUID, update *CycleUpdate) (*types.Cycle, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *CycleUpdate) (*types.Cycle, error)
+	UpdateMany(ctx context.Context, filter *CycleFilter, update *CycleUpdate) (int, error)
+	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
+	DeleteMany(ctx context.Context, filter *CycleFilter) (int, error)
+	Status() CycleStatusOperations
+	RunDeadline(ctx context.Context, deadline types.CycleDeadline, claim *rules.Claim) (*rules.DeadlineRun, error)
+	RunChange(ctx context.Context, change types.CycleChange, claim *rules.Claim) (*rules.ChangeRun, error)
+}
+
+// ReadOnlyIssueRepositoryInterface is the reads of IssueRepositoryInterface (D150).
+type ReadOnlyIssueRepositoryInterface interface {
+	GetOne(ctx context.Context, id types.IdentityUUID, opts *IssueGetOptions) (*types.Issue, error)
+	GetManyByIDs(ctx context.Context, ids []types.IdentityUUID) (map[types.IdentityUUID]*types.Issue, error)
+	FindOne(ctx context.Context, filter *IssueFilter, opts *IssueFindOptions) (*types.Issue, error)
+	FindMany(ctx context.Context, filter *IssueFilter, opts *IssueFindOptions) ([]*types.Issue, int, error)
+	FindPage(ctx context.Context, filter *IssueFilter, opts *IssuePageOptions) (*IssuePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Issue, error)
+}
+
+// IssueRepositoryInterface defines the contract for Issue data access.
+type IssueRepositoryInterface interface {
+	GetOne(ctx context.Context, id types.IdentityUUID, opts *IssueGetOptions) (*types.Issue, error)
+	GetManyByIDs(ctx context.Context, ids []types.IdentityUUID) (map[types.IdentityUUID]*types.Issue, error)
+	FindOne(ctx context.Context, filter *IssueFilter, opts *IssueFindOptions) (*types.Issue, error)
+	FindMany(ctx context.Context, filter *IssueFilter, opts *IssueFindOptions) ([]*types.Issue, int, error)
+	FindPage(ctx context.Context, filter *IssueFilter, opts *IssuePageOptions) (*IssuePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Issue, error)
+	CreateOne(ctx context.Context, input *IssueCreate) (*types.Issue, error)
+	CreateMany(ctx context.Context, inputs []*IssueCreate) ([]*types.Issue, error)
+	UpsertOne(ctx context.Context, input *IssueCreate, on IssueUniqueKey, update *IssueUpdate) (*types.Issue, error)
+	UpsertOneResult(ctx context.Context, input *IssueCreate, on IssueUniqueKey, update *IssueUpdate, opts *UpsertOptions) (UpsertResult[*types.Issue], error)
+	UpsertMany(ctx context.Context, inputs []*IssueCreate, on IssueUniqueKey, update IssueFields, opts *UpsertOptions) ([]UpsertResult[*types.Issue], error)
+	UpdateOne(ctx context.Context, id types.IdentityUUID, update *IssueUpdate) (*types.Issue, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *IssueUpdate) (*types.Issue, error)
+	UpdateMany(ctx context.Context, filter *IssueFilter, update *IssueUpdate) (int, error)
+	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
+	DeleteMany(ctx context.Context, filter *IssueFilter) (int, error)
+	Status() IssueStatusOperations
+}
+
 // ReadOnlyProjectRepositoryInterface is the reads of ProjectRepositoryInterface (D150).
 type ReadOnlyProjectRepositoryInterface interface {
 	GetOne(ctx context.Context, id types.IdentityUUID, opts *ProjectGetOptions) (*types.Project, error)
@@ -81,6 +144,8 @@ type TaskRepositoryInterface interface {
 // repository's reads, the raw reads and a read-only transaction. It has no
 // write, so a write through it does not compile.
 type ReadOnlyDatabaseInterface interface {
+	GetCycleReadOnlyRepository() ReadOnlyCycleRepositoryInterface
+	GetIssueReadOnlyRepository() ReadOnlyIssueRepositoryInterface
 	GetProjectReadOnlyRepository() ReadOnlyProjectRepositoryInterface
 	GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface
 	ReadOnlyTransaction(ctx context.Context, fn func(ReadOnlyTxInterface) error) error
@@ -92,6 +157,8 @@ type ReadOnlyDatabaseInterface interface {
 // ReadOnlyTxInterface is the reads of a transaction (D150): each
 // repository's reads and the raw read.
 type ReadOnlyTxInterface interface {
+	GetCycleReadOnlyRepository() ReadOnlyCycleRepositoryInterface
+	GetIssueReadOnlyRepository() ReadOnlyIssueRepositoryInterface
 	GetProjectReadOnlyRepository() ReadOnlyProjectRepositoryInterface
 	GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface
 	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
@@ -107,6 +174,10 @@ type DatabaseInterface interface {
 	ReadOnly() ReadOnlyDatabaseInterface
 	Ping(ctx context.Context) error
 	Close()
+	GetCycleRepository() CycleRepositoryInterface
+	GetCycleReadOnlyRepository() ReadOnlyCycleRepositoryInterface
+	GetIssueRepository() IssueRepositoryInterface
+	GetIssueReadOnlyRepository() ReadOnlyIssueRepositoryInterface
 	GetProjectRepository() ProjectRepositoryInterface
 	GetProjectReadOnlyRepository() ReadOnlyProjectRepositoryInterface
 	GetTaskRepository() TaskRepositoryInterface
@@ -118,6 +189,10 @@ type TxInterface interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
 	Transaction(ctx context.Context, fn func(TxInterface) error) error
+	GetCycleRepository() CycleRepositoryInterface
+	GetCycleReadOnlyRepository() ReadOnlyCycleRepositoryInterface
+	GetIssueRepository() IssueRepositoryInterface
+	GetIssueReadOnlyRepository() ReadOnlyIssueRepositoryInterface
 	GetProjectRepository() ProjectRepositoryInterface
 	GetProjectReadOnlyRepository() ReadOnlyProjectRepositoryInterface
 	GetTaskRepository() TaskRepositoryInterface
@@ -127,12 +202,16 @@ type TxInterface interface {
 // NoOpDatabase provides deterministic no-op behavior for tests and mocks.
 type NoOpDatabase struct {
 	tx      *NoOpTx
+	Cycle   *NoOpCycleRepository
+	Issue   *NoOpIssueRepository
 	Project *NoOpProjectRepository
 	Task    *NoOpTaskRepository
 }
 
 // NoOpTx provides deterministic no-op transaction repository access.
 type NoOpTx struct {
+	Cycle   *NoOpCycleRepository
+	Issue   *NoOpIssueRepository
 	Project *NoOpProjectRepository
 	Task    *NoOpTaskRepository
 }
@@ -141,6 +220,10 @@ type NoOpTx struct {
 func NewNoOpDatabase() *NoOpDatabase {
 	tx := &NoOpTx{}
 	db := &NoOpDatabase{tx: tx}
+	db.Cycle = &NoOpCycleRepository{}
+	tx.Cycle = db.Cycle
+	db.Issue = &NoOpIssueRepository{}
+	tx.Issue = db.Issue
 	db.Project = &NoOpProjectRepository{}
 	tx.Project = db.Project
 	db.Task = &NoOpTaskRepository{}
@@ -227,6 +310,219 @@ func (noOpRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
 type noOpRow struct{}
 
 func (noOpRow) Scan(_ ...any) error { return pgx.ErrNoRows }
+
+func (db *NoOpDatabase) GetCycleRepository() CycleRepositoryInterface {
+	return db.Cycle
+}
+
+func (db *NoOpDatabase) GetCycleReadOnlyRepository() ReadOnlyCycleRepositoryInterface {
+	return db.Cycle
+}
+
+func (tx *NoOpTx) GetCycleRepository() CycleRepositoryInterface {
+	return tx.Cycle
+}
+
+func (tx *NoOpTx) GetCycleReadOnlyRepository() ReadOnlyCycleRepositoryInterface {
+	return tx.Cycle
+}
+
+// NoOpCycleRepository provides deterministic no-op repository behavior.
+type NoOpCycleRepository struct{}
+
+func (r *NoOpCycleRepository) GetOne(_ context.Context, _ types.IdentityUUID, _ *CycleGetOptions) (*types.Cycle, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpCycleRepository) GetManyByIDs(_ context.Context, _ []types.IdentityUUID) (map[types.IdentityUUID]*types.Cycle, error) {
+	return map[types.IdentityUUID]*types.Cycle{}, nil
+}
+
+func (r *NoOpCycleRepository) FindOne(_ context.Context, _ *CycleFilter, _ *CycleFindOptions) (*types.Cycle, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpCycleRepository) FindMany(_ context.Context, _ *CycleFilter, _ *CycleFindOptions) ([]*types.Cycle, int, error) {
+	return []*types.Cycle{}, 0, nil
+}
+
+func (r *NoOpCycleRepository) FindPage(_ context.Context, _ *CycleFilter, _ *CyclePageOptions) (*CyclePage, error) {
+	return &CyclePage{Rows: []*types.Cycle{}}, nil
+}
+
+func (r *NoOpCycleRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Cycle, error) {
+	return []*types.Cycle{}, nil
+}
+
+func (r *NoOpCycleRepository) CreateOne(_ context.Context, input *CycleCreate) (*types.Cycle, error) {
+	return input.row(), nil
+}
+
+func (r *NoOpCycleRepository) CreateMany(_ context.Context, inputs []*CycleCreate) ([]*types.Cycle, error) {
+	rows := make([]*types.Cycle, len(inputs))
+	for i, input := range inputs {
+		rows[i] = input.row()
+	}
+	return rows, nil
+}
+
+// RunDeadline runs no deadline: the no-op repository holds no row.
+func (r *NoOpCycleRepository) RunDeadline(_ context.Context, _ types.CycleDeadline, _ *rules.Claim) (*rules.DeadlineRun, error) {
+	return &rules.DeadlineRun{Why: rules.WhyGone}, nil
+}
+
+// RunChange runs nothing: the no-op repository holds no row, so a change
+// finds its row gone, which leaves it nothing to write.
+func (r *NoOpCycleRepository) RunChange(_ context.Context, _ types.CycleChange, _ *rules.Claim) (*rules.ChangeRun, error) {
+	return &rules.ChangeRun{Ran: true, Result: &rules.Result{}}, nil
+}
+
+func (r *NoOpCycleRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, _ *CycleUpdate) (*types.Cycle, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpCycleRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *CycleUpdate) (*types.Cycle, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpCycleRepository) UpdateMany(_ context.Context, _ *CycleFilter, _ *CycleUpdate) (int, error) {
+	return 0, nil
+}
+
+func (r *NoOpCycleRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpCycleRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
+	return nil
+}
+
+func (r *NoOpCycleRepository) DeleteMany(_ context.Context, _ *CycleFilter) (int, error) {
+	return 0, nil
+}
+
+// Status returns operations of Cycle's status that find no row.
+func (r *NoOpCycleRepository) Status() CycleStatusOperations {
+	return noOpCycleStatusOperations{}
+}
+
+// noOpCycleStatusOperations answers each operation of CycleStatusOperations
+// with ErrNotFound.
+type noOpCycleStatusOperations struct{}
+
+func (noOpCycleStatusOperations) Transition(_ context.Context, _ types.IdentityUUID, _ CycleStatusTransitionParams) (*CycleStatusTransitionResult, error) {
+	var none *CycleStatusTransitionResult
+	return none, ErrNotFound
+}
+
+func (db *NoOpDatabase) GetIssueRepository() IssueRepositoryInterface {
+	return db.Issue
+}
+
+func (db *NoOpDatabase) GetIssueReadOnlyRepository() ReadOnlyIssueRepositoryInterface {
+	return db.Issue
+}
+
+func (tx *NoOpTx) GetIssueRepository() IssueRepositoryInterface {
+	return tx.Issue
+}
+
+func (tx *NoOpTx) GetIssueReadOnlyRepository() ReadOnlyIssueRepositoryInterface {
+	return tx.Issue
+}
+
+// NoOpIssueRepository provides deterministic no-op repository behavior.
+type NoOpIssueRepository struct{}
+
+func (r *NoOpIssueRepository) GetOne(_ context.Context, _ types.IdentityUUID, _ *IssueGetOptions) (*types.Issue, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpIssueRepository) GetManyByIDs(_ context.Context, _ []types.IdentityUUID) (map[types.IdentityUUID]*types.Issue, error) {
+	return map[types.IdentityUUID]*types.Issue{}, nil
+}
+
+func (r *NoOpIssueRepository) FindOne(_ context.Context, _ *IssueFilter, _ *IssueFindOptions) (*types.Issue, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpIssueRepository) FindMany(_ context.Context, _ *IssueFilter, _ *IssueFindOptions) ([]*types.Issue, int, error) {
+	return []*types.Issue{}, 0, nil
+}
+
+func (r *NoOpIssueRepository) FindPage(_ context.Context, _ *IssueFilter, _ *IssuePageOptions) (*IssuePage, error) {
+	return &IssuePage{Rows: []*types.Issue{}}, nil
+}
+
+func (r *NoOpIssueRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Issue, error) {
+	return []*types.Issue{}, nil
+}
+
+func (r *NoOpIssueRepository) CreateOne(_ context.Context, input *IssueCreate) (*types.Issue, error) {
+	return input.row(), nil
+}
+
+func (r *NoOpIssueRepository) CreateMany(_ context.Context, inputs []*IssueCreate) ([]*types.Issue, error) {
+	rows := make([]*types.Issue, len(inputs))
+	for i, input := range inputs {
+		rows[i] = input.row()
+	}
+	return rows, nil
+}
+
+func (r *NoOpIssueRepository) UpsertOne(_ context.Context, input *IssueCreate, _ IssueUniqueKey, _ *IssueUpdate) (*types.Issue, error) {
+	return input.row(), nil
+}
+
+func (r *NoOpIssueRepository) UpsertOneResult(_ context.Context, input *IssueCreate, _ IssueUniqueKey, _ *IssueUpdate, _ *UpsertOptions) (UpsertResult[*types.Issue], error) {
+	return UpsertResult[*types.Issue]{Row: input.row(), Status: UpsertInserted}, nil
+}
+
+func (r *NoOpIssueRepository) UpsertMany(_ context.Context, inputs []*IssueCreate, _ IssueUniqueKey, _ IssueFields, _ *UpsertOptions) ([]UpsertResult[*types.Issue], error) {
+	results := make([]UpsertResult[*types.Issue], len(inputs))
+	for i, input := range inputs {
+		results[i] = UpsertResult[*types.Issue]{Row: input.row(), Status: UpsertInserted}
+	}
+	return results, nil
+}
+
+func (r *NoOpIssueRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, _ *IssueUpdate) (*types.Issue, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpIssueRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *IssueUpdate) (*types.Issue, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpIssueRepository) UpdateMany(_ context.Context, _ *IssueFilter, _ *IssueUpdate) (int, error) {
+	return 0, nil
+}
+
+func (r *NoOpIssueRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpIssueRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
+	return nil
+}
+
+func (r *NoOpIssueRepository) DeleteMany(_ context.Context, _ *IssueFilter) (int, error) {
+	return 0, nil
+}
+
+// Status returns operations of Issue's status that find no row.
+func (r *NoOpIssueRepository) Status() IssueStatusOperations {
+	return noOpIssueStatusOperations{}
+}
+
+// noOpIssueStatusOperations answers each operation of IssueStatusOperations
+// with ErrNotFound.
+type noOpIssueStatusOperations struct{}
+
+func (noOpIssueStatusOperations) Transition(_ context.Context, _ types.IdentityUUID, _ IssueStatusTransitionParams) (*IssueStatusTransitionResult, error) {
+	var none *IssueStatusTransitionResult
+	return none, ErrNotFound
+}
 
 func (db *NoOpDatabase) GetProjectRepository() ProjectRepositoryInterface {
 	return db.Project
@@ -467,6 +763,14 @@ var (
 	_ TxInterface                        = (*NoOpTx)(nil)
 	_ ReadOnlyTxInterface                = (*Tx)(nil)
 	_ ReadOnlyTxInterface                = (*NoOpTx)(nil)
+	_ CycleRepositoryInterface           = (*CycleRepository)(nil)
+	_ CycleRepositoryInterface           = (*NoOpCycleRepository)(nil)
+	_ ReadOnlyCycleRepositoryInterface   = (*CycleRepository)(nil)
+	_ ReadOnlyCycleRepositoryInterface   = (*NoOpCycleRepository)(nil)
+	_ IssueRepositoryInterface           = (*IssueRepository)(nil)
+	_ IssueRepositoryInterface           = (*NoOpIssueRepository)(nil)
+	_ ReadOnlyIssueRepositoryInterface   = (*IssueRepository)(nil)
+	_ ReadOnlyIssueRepositoryInterface   = (*NoOpIssueRepository)(nil)
 	_ ProjectRepositoryInterface         = (*ProjectRepository)(nil)
 	_ ProjectRepositoryInterface         = (*NoOpProjectRepository)(nil)
 	_ ReadOnlyProjectRepositoryInterface = (*ProjectRepository)(nil)

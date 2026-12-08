@@ -5,6 +5,7 @@
     {
       "package": "@schemas/fixture-reactions-db",
       "types": [
+        "Cycle",
         "Project",
         "Task"
       ]
@@ -38,6 +39,17 @@
       "permissions": [
         "tasks.write"
       ]
+    },
+    {
+      "name": "CycleActions",
+      "comment": "A cycle's status operations (#818), for callers who hold cycles.write.",
+      "operations": [],
+      "behaviorOperations": {
+        "type": "Cycle"
+      },
+      "permissions": [
+        "cycles.write"
+      ]
     }
   ],
   "workers": [
@@ -54,6 +66,13 @@
       "concurrency": 2,
       "behaviorWorker": {
         "type": "Task"
+      }
+    },
+    {
+      "name": "CycleReactions",
+      "comment": "Runs Cycle's change queue and its deadline queue (#818): a completed\ncycle's rule hands its unfinished issues to the next cycle, and the\ndeadline it arms goes on with them past 200 a command.",
+      "behaviorWorker": {
+        "type": "Cycle"
       }
     }
   ]

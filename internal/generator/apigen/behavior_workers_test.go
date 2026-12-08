@@ -159,9 +159,10 @@ func TestTimersAPICompiles(t *testing.T) {
 
 // TestReactionsAPICompiles generates fixture-reactions-db's Go types and
 // ORM and fixture-reactions-api's Go types and API module, and builds and
-// vets the API module: two behavior workers, each of a table whose
-// behaviors arm no deadlines and whose change queue alone it runs through
-// the ORM's RunChange (D103).
+// vets the API module: three behavior workers. Project's and Task's run
+// their table's change queue alone through the ORM's RunChange (D103);
+// Cycle's runs its deadline queue too, which a rule's then.each arms to go
+// on past 200 rows (#818), through RunDeadline.
 func TestReactionsAPICompiles(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
@@ -172,7 +173,7 @@ func TestReactionsAPICompiles(t *testing.T) {
 	for _, w := range output.BehaviorWorkers() {
 		workers = append(workers, w.Name+" "+w.Behavior.Runs()+" "+strings.Join(w.Behavior.Queues, ","))
 	}
-	if want := []string{"ProjectReactions Project's changes ProjectChange", "TaskReactions Task's changes TaskChange"}; !slices.Equal(workers, want) {
+	if want := []string{"CycleReactions Cycle's deadlines and changes CycleDeadline,CycleChange", "ProjectReactions Project's changes ProjectChange", "TaskReactions Task's changes TaskChange"}; !slices.Equal(workers, want) {
 		t.Fatalf("behavior workers = %q, want %q", workers, want)
 	}
 	apiDir := writeFixtureModules(t, reactionsFixtures, api, db)
@@ -193,12 +194,14 @@ func TestReactionsAPICompiles(t *testing.T) {
 		`caller := rules.Caller{Subject: "fixture-reactions-api/TaskReactions"}`,
 		"db.GetTaskRepository().RunChange(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})",
 		`logger.Info("change ran nothing", zap.String("queue", "TaskChange")`,
+		"func CycleReactionsQueues(db *orm.Database, logger *zap.Logger) []worker.Queue {",
+		"db.GetCycleRepository().RunDeadline(",
 	} {
 		if !strings.Contains(string(behaviors), want) {
 			t.Errorf("behaviors.go holds no %q", want)
 		}
 	}
-	if strings.Contains(string(behaviors), "RunDeadline") {
-		t.Error("behaviors.go runs a deadline, and neither table arms one")
+	if strings.Count(string(behaviors), "RunDeadline(") != 1 {
+		t.Error("behaviors.go runs a deadline other than Cycle's, and only Cycle arms one")
 	}
 }

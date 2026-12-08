@@ -1,6 +1,280 @@
 {
   "database": "fixture-reactions-db",
   "types": {
+    "Cycle": {
+      "type": "Cycle",
+      "table": "cycle",
+      "key": {
+        "field": "id",
+        "column": "id",
+        "type": "Identity.UUID"
+      },
+      "version": "_version",
+      "own": [
+        {
+          "field": "name",
+          "column": "name",
+          "type": "string"
+        },
+        {
+          "field": "team",
+          "column": "team",
+          "type": "string"
+        },
+        {
+          "field": "startsAt",
+          "column": "starts_at",
+          "type": "Temporal.DateTime",
+          "convert": "epochMillis"
+        }
+      ],
+      "uses": [
+        {
+          "id": "Reactions",
+          "behavior": "Reactions",
+          "member": "reactions",
+          "fields": [],
+          "operations": []
+        },
+        {
+          "id": "status",
+          "behavior": "Workflow",
+          "anchor": "status",
+          "member": "status",
+          "fields": [
+            {
+              "name": "status",
+              "field": "status",
+              "column": "status",
+              "type": "string",
+              "value": true
+            },
+            {
+              "name": "enteredAt",
+              "field": "statusEnteredAt",
+              "column": "status_entered_at",
+              "type": "Temporal.DateTime",
+              "convert": "epochMillis"
+            }
+          ],
+          "operations": [
+            {
+              "name": "transition",
+              "writes": true
+            }
+          ]
+        }
+      ],
+      "deadlines": {
+        "queue": "CycleDeadline",
+        "table": "cycle_deadline_queue",
+        "rowKey": "row_key",
+        "use": "use_id",
+        "name": "name",
+        "at": "at",
+        "payload": "payload"
+      },
+      "changes": {
+        "queue": "CycleChange",
+        "table": "cycle_change_queue",
+        "rowKey": "row_key",
+        "write": "write",
+        "at": "at",
+        "before": "before",
+        "after": "after"
+      },
+      "spec": {
+        "name": "Cycle",
+        "uses": [
+          {
+            "behavior": "Reactions",
+            "config": {
+              "rules": [
+                {
+                  "then": {
+                    "each": {
+                      "link": "cycle",
+                      "schema": "Issue",
+                      "unfinished": true
+                    },
+                    "set": {
+                      "carried": true,
+                      "cycle": {
+                        "next": {
+                          "by": "startsAt",
+                          "within": "team"
+                        }
+                      }
+                    }
+                  },
+                  "when": {
+                    "enters": "completed"
+                  }
+                }
+              ]
+            },
+            "anchor": "type"
+          },
+          {
+            "behavior": "Workflow",
+            "config": {
+              "outcomes": {
+                "completed": "success"
+              },
+              "states": [
+                "planned",
+                "active",
+                "completed"
+              ],
+              "transitions": [
+                {
+                  "from": "planned",
+                  "to": "active"
+                },
+                {
+                  "from": "active",
+                  "to": "completed"
+                }
+              ]
+            },
+            "anchor": {
+              "field": "status"
+            }
+          }
+        ],
+        "fields": [
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "team",
+            "type": "string"
+          },
+          {
+            "name": "startsAt",
+            "type": "Temporal.DateTime",
+            "dateTime": true
+          }
+        ]
+      }
+    },
+    "Issue": {
+      "type": "Issue",
+      "table": "issue",
+      "key": {
+        "field": "id",
+        "column": "id",
+        "type": "Identity.UUID"
+      },
+      "version": "_version",
+      "own": [
+        {
+          "field": "title",
+          "column": "title",
+          "type": "string"
+        },
+        {
+          "field": "carried",
+          "column": "carried",
+          "type": "boolean"
+        },
+        {
+          "field": "cycleId",
+          "column": "cycle_id",
+          "type": "Identity.UUID"
+        }
+      ],
+      "uses": [
+        {
+          "id": "status",
+          "behavior": "Workflow",
+          "anchor": "status",
+          "member": "status",
+          "fields": [
+            {
+              "name": "status",
+              "field": "status",
+              "column": "status",
+              "type": "string",
+              "value": true
+            },
+            {
+              "name": "enteredAt",
+              "field": "statusEnteredAt",
+              "column": "status_entered_at",
+              "type": "Temporal.DateTime",
+              "convert": "epochMillis"
+            }
+          ],
+          "operations": [
+            {
+              "name": "transition",
+              "writes": true
+            }
+          ]
+        }
+      ],
+      "spec": {
+        "name": "Issue",
+        "uses": [
+          {
+            "behavior": "Workflow",
+            "config": {
+              "outcomes": {
+                "done": "success",
+                "dropped": "neutral"
+              },
+              "states": [
+                "todo",
+                "doing",
+                "done",
+                "dropped"
+              ],
+              "transitions": [
+                {
+                  "from": "todo",
+                  "to": "doing"
+                },
+                {
+                  "from": "doing",
+                  "to": "done"
+                },
+                {
+                  "from": "todo",
+                  "to": "dropped"
+                },
+                {
+                  "from": "doing",
+                  "to": "dropped"
+                }
+              ]
+            },
+            "anchor": {
+              "field": "status"
+            }
+          }
+        ],
+        "fields": [
+          {
+            "name": "title",
+            "type": "string"
+          },
+          {
+            "name": "carried",
+            "type": "boolean"
+          },
+          {
+            "name": "cycleId",
+            "type": "Identity.UUID",
+            "relation": {
+              "name": "cycle",
+              "type": "Cycle"
+            }
+          }
+        ]
+      }
+    },
     "Project": {
       "type": "Project",
       "table": "project",

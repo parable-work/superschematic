@@ -480,15 +480,16 @@ const TIMERS_WRITE_FLOOR: usize = 35;
 /// reads of rows. An adapter's replay holds its own count to this one.
 const WORKFLOW_NAMED_FLOOR: usize = 37;
 /// The steps `core-reactions-set.transcript.json` holds, of the
-/// hand-written `core-reactions-set.json`'s 60 (#818): its 21 define and
-/// publish checks, ten of them defines the core refuses, and its 43
-/// commands: the 18 creates, transitions and one update, each holding its
-/// row's version after the step, and the 25 changes its runDues ran, each a
-/// command of its own, a rule's set among them writing another type's row
-/// in the change command of the row it heard; none is a repeat. The 11
-/// left out are the opens and the reads of rows. An adapter's replay holds
-/// its own count to this one.
-const REACTIONS_SET_FLOOR: usize = 64;
+/// hand-written `core-reactions-set.json`'s 98 (#818): its 27 define and
+/// publish checks, ten of them defines the core refuses, and its 69
+/// commands: the 37 creates, transitions and one update, each holding its
+/// row's version after the step, and the 32 changes its runDues ran, each a
+/// command of its own, a rule's set among them writing another type's row,
+/// or each of the rows of another type that point at it (each), in the
+/// change command of the row it heard; none is a repeat. The 21 left out
+/// are the opens and the reads of rows. An adapter's replay holds its own
+/// count to this one.
+const REACTIONS_SET_FLOOR: usize = 96;
 
 #[test]
 fn the_checked_in_transcripts_are_what_the_writer_writes() {

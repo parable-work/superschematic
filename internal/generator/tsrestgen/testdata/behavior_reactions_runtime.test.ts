@@ -16,7 +16,11 @@ done with success (Project's allTerminal over task.project), and failed once
 one fails (anyTerminal); a task whose priority becomes urgent starts (a
 changes rule on an own field). A task that starts gives its project its
 title as the headline, and one that is done clears its own priority (#818):
-each an update through the core, which the row's change queue hears. Each
+each an update through the core, which the row's change queue hears. A
+cycle that completes hands each of its unfinished issues to the next cycle
+of its team by start and marks it carried (then.each and { next }, #818),
+200 issues a command: CycleReactions (cycleReactionsQueues) runs the rest
+from the deadline the command arms on the cycle. Each
 rule hears a write of a row whoever
 makes it, the SDK's or raw SQL's, through the table's change queue, after
 the write commits; a then whose target cannot move leaves it as it is and
@@ -37,7 +41,7 @@ const sdkDir = process.env.SDK_DIR;
 const createSQL = process.env.CREATE_SQL;
 const dsn = process.env.SUPERSCHEMATIC_RULES_TEST_DATABASE_URL;
 if (!apiDir || !sdkDir || !createSQL || !dsn) throw new Error('API_DIR, SDK_DIR, CREATE_SQL and SUPERSCHEMATIC_RULES_TEST_DATABASE_URL are required');
-const { buildRouter, projectReactionsQueues, taskReactionsQueues } = await import(`${apiDir}/index.ts`);
+const { buildRouter, cycleReactionsQueues, projectReactionsQueues, taskReactionsQueues } = await import(`${apiDir}/index.ts`);
 // The process's queue waker of the runtime the generated repositories
 // import, which bun may hold apart from the one this file imports.
 const { setProcessQueueWaker } = (await import(
@@ -45,8 +49,8 @@ const { setProcessQueueWaker } = (await import(
 )) as typeof import('@superschematic/http-runtime/postgres');
 const { FixtureReactionsApiSDK } = await import(`${sdkDir}/index.ts`);
 
-// The caller: sam may write projects and tasks.
-const SAM = 'sam:projects.write,tasks.write';
+// The caller: sam may write projects, tasks and cycles.
+const SAM = 'sam:projects.write,tasks.write,cycles.write';
 
 /**
  * Establishes the subject and the permissions the bearer credential names,
@@ -112,10 +116,14 @@ function sdk(as: string) {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Runs both workers' generated queues until done holds, asking every 100 ms for at most ten seconds, then stops them. */
+/** Runs the workers' generated queues until done holds, asking every 100 ms for at most ten seconds, then stops them. */
 async function workUntil(done: () => Promise<boolean>): Promise<void> {
   const stop = new AbortController();
-  const queues: WorkerQueue[] = [...projectReactionsQueues(pool, orm, logger as never), ...taskReactionsQueues(pool, orm, logger as never)];
+  const queues: WorkerQueue[] = [
+    ...projectReactionsQueues(pool, orm, logger as never),
+    ...taskReactionsQueues(pool, orm, logger as never),
+    ...cycleReactionsQueues(pool, orm, logger as never),
+  ];
   const running = Promise.all(queues.map(queue => runWorker(queue, { signal: stop.signal, concurrency: 2, idleMs: 100, graceMs: 2000 })));
   try {
     const deadline = Date.now() + 10_000;
@@ -294,6 +302,61 @@ describe('Reactions on fixture-reactions-api', () => {
     // itself, which moves no status.
     expect((await orm.task.getOne(t)).priority ?? null).toBeNull();
     expect((await orm.task.getOne(t)).status).toBe('done');
+  });
+
+  test('a cycle that completes hands its unfinished issues to the next cycle of its team, 200 a command and the rest from a deadline', async () => {
+    const woken: string[] = [];
+    setProcessQueueWaker({ enqueued: async queue => void woken.push(queue), settled: async () => {} });
+    try {
+      const cycle = async (name: string, team: string, day: number): Promise<string> =>
+        (await orm.cycle.createOne({ name, team, startsAt: new Date(Date.UTC(2026, 0, day)) })).id;
+      // The next cycle of core by start is Week 2, which starts before
+      // Week 3 though it was made after it; edge's cycle is another team's.
+      const first = await cycle('Week 1', 'core', 1);
+      await cycle('Week 3', 'core', 15);
+      await cycle('Week 2', 'core', 8);
+      await cycle('Edge 1', 'edge', 2);
+      const key = async (name: string): Promise<string> => (await pool.query(`SELECT id FROM cycle WHERE name = $1`, [name])).rows[0].id;
+      // 210 issues in Week 1 by raw SQL: 205 unfinished (todo or doing),
+      // 3 done and 2 dropped, which have an outcome and stay.
+      expect(
+        (
+          await pool.query(
+            `INSERT INTO issue (title, cycle_id, status, status_entered_at)
+             SELECT 'Issue ' || g, $1, CASE WHEN g <= 3 THEN 'done' WHEN g <= 5 THEN 'dropped' WHEN g % 2 = 0 THEN 'doing' ELSE 'todo' END, now()
+             FROM generate_series(1, 210) g`,
+            [await key('Week 1')]
+          )
+        ).rowCount
+      ).toBe(210);
+      const issues = async (name: string): Promise<{ n: number; carried: number }> => {
+        const { rows } = await pool.query(`SELECT count(*) AS n, count(*) FILTER (WHERE carried) AS carried FROM issue WHERE cycle_id = $1`, [await key(name)]);
+        return { n: Number(rows[0].n), carried: Number(rows[0].carried) };
+      };
+      const cyclesDrained = async (): Promise<boolean> =>
+        Number(
+          (
+            await pool.query(
+              `SELECT (SELECT count(*) FROM cycle_change_queue WHERE state IN ('ready', 'claimed')) + (SELECT count(*) FROM cycle_deadline_queue WHERE state IN ('ready', 'claimed')) AS n`
+            )
+          ).rows[0].n
+        ) === 0;
+      await orm.cycle.status.transition(first, { to: 'active' });
+      await workUntil(cyclesDrained);
+      expect(await issues('Week 2')).toEqual({ n: 0, carried: 0 });
+      woken.length = 0;
+      expect(await sdk(SAM).cycle.status.transition(first, { to: 'completed' })).toEqual({ from: 'active', to: 'completed' });
+      await workUntil(async () => (await issues('Week 2')).n === 205 && (await cyclesDrained()));
+      expect(await issues('Week 2')).toEqual({ n: 205, carried: 205 });
+      expect(await issues('Week 1')).toEqual({ n: 5, carried: 0 });
+      expect(await issues('Week 3')).toEqual({ n: 0, carried: 0 });
+      expect(await issues('Edge 1')).toEqual({ n: 0, carried: 0 });
+      // The change's command wrote 200 issues and armed the deadline that
+      // wrote the other 5.
+      expect(woken).toContain('fixture-reactions-db/CycleDeadline');
+    } finally {
+      setProcessQueueWaker(undefined);
+    }
   });
 
   test('in drain mode each worker takes a slot, drains what a raw write left, and stops of itself, and a command wakes the change queue of each row it writes', async () => {

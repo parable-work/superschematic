@@ -898,8 +898,14 @@ Most are load errors; knowing them saves a build round-trip:
   warns an API serving `Project` that declares no worker of `Task`). A
   `changes` rule cannot name a binary, vector or `Geo.Location` field. A
   rule that cannot move its target (already there, no transition, vetoed,
-  gone) leaves it as it is. Reactions has no operations, so no route or
-  SDK method comes from it.
+  gone) leaves it as it is. A `then` may `set` own fields instead of
+  moving (`then: { set: { priority: null } }`, a literal, `null` or `{
+  field: "title" }` of the heard row), on the row, the `link` row, or
+  `each: { schema; link; unfinished? }` row of another table that points
+  here, 200 a command and the rest from a deadline the worker runs; an
+  optional to-one relation may take `{ next: { by: "startsAt"; within:
+  "team" } }`, the row after the current one (#818). Reactions has no
+  operations, so no route or SDK method comes from it.
 - For fields a row keeps, freezes or only moves one way, and moves that
   wait for sign-offs, implement Constants, StateRules and Approvals on the
   table beside its Workflow field (D104), never a guard in a handler:

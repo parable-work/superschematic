@@ -21,19 +21,21 @@ const (
 // A table whose writes are heard gets its change queue: a D80 queue keyed
 // by the row's key and serialized, marked with the table's own behaviors
 // that hear its writes and the tables that hear them through a relation of
-// it (Task's, heard by Project). Reactions adds no field, no sub-table and
-// no deadline queue, and its API's workers each run their table's change
-// queue alone (D103). The expanded IR of both fixtures is held to its
-// golden.
+// it (Task's, heard by Project). Reactions adds no field and no sub-table,
+// and a deadline queue only where a rule's then names each (#818): Cycle's,
+// whose worker runs it beside the change queue; the other workers each run
+// their table's change queue alone (D103). The expanded IR of both fixtures
+// is held to its golden.
 func TestReactionsFixturesExpand(t *testing.T) {
 	db, err := LoadService(filepath.FromSlash(reactionsDBFixture))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []struct {
-		table   string
-		heardBy []string
-	}{{"Project", nil}, {"Task", []string{"Project"}}} {
+		table     string
+		heardBy   []string
+		deadlines bool
+	}{{"Project", nil, false}, {"Task", []string{"Project"}, false}, {"Cycle", nil, true}} {
 		td := db.Types[want.table]
 		if !td.Optimistic || len(td.ImplementsBehaviors()) != 1 || td.ImplementsBehaviors()[0].Name != "Reactions" || len(td.TypeBehaviors()) > 0 {
 			t.Errorf("%s = optimistic %v, implements %v, @behavior %v", want.table, td.Optimistic, td.ImplementsBehaviors(), len(td.TypeBehaviors()) > 0)
@@ -56,8 +58,8 @@ func TestReactionsFixturesExpand(t *testing.T) {
 		if wantFields := []string{"rowKey:Identity.UUID", "write:string", "at:Generic.Int64", "before:Generic.JSON", "after:Generic.JSON"}; !slices.Equal(fields, wantFields) {
 			t.Errorf("%s's change queue fields = %v, want %v", want.table, fields, wantFields)
 		}
-		if db.BehaviorQueueOf(want.table, ir.BehaviorQueueDeadlines) != nil {
-			t.Errorf("%s has a deadline queue, and Reactions arms none", want.table)
+		if got := db.BehaviorQueueOf(want.table, ir.BehaviorQueueDeadlines) != nil; got != want.deadlines {
+			t.Errorf("%s has a deadline queue: %v, want %v: Reactions arms one where a rule's then names each", want.table, got, want.deadlines)
 		}
 	}
 	compareExpanded(t, db, "fixture-reactions-db.expanded.json")
@@ -72,9 +74,15 @@ func TestReactionsFixturesExpand(t *testing.T) {
 	}{
 		{"ProjectReactions", "ProjectChange", "fixture-reactions-api-project-reactions", 0},
 		{"TaskReactions", "TaskChange", "fixture-reactions-api-task-reactions", 2},
+		{"CycleReactions", "CycleDeadline", "fixture-reactions-api-cycle-reactions", 0},
 	} {
 		worker := api.Worker(want.worker)
-		if worker == nil || worker.Queue != want.queue || !slices.Equal(worker.Queues, []string{want.queue}) || worker.Origin != ir.OriginBehavior || worker.Concurrency != want.concurrency {
+		queues := []string{want.queue}
+		if want.worker == "CycleReactions" {
+			// Its deadline queue first, then its change queue.
+			queues = append(queues, "CycleChange")
+		}
+		if worker == nil || worker.Queue != want.queue || !slices.Equal(worker.Queues, queues) || worker.Origin != ir.OriginBehavior || worker.Concurrency != want.concurrency {
 			t.Errorf("%s = %+v", want.worker, worker)
 			continue
 		}
@@ -91,6 +99,7 @@ func TestReactionsFixturesExpand(t *testing.T) {
 	want := []string{
 		"ProjectActions statusTransition project/{id}/status/transition project_status_transition",
 		"TaskActions statusTransition task/{id}/status/transition task_status_transition",
+		"CycleActions statusTransition cycle/{id}/status/transition cycle_status_transition",
 	}
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("the operations =\n%v\nwant\n%v (Reactions has none)", names, want)

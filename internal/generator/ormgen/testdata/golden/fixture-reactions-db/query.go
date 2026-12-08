@@ -459,6 +459,494 @@ func fillPageAfterNulls(stmt, pageKey, placeholder, pageKeyTenant, columns, col,
 // Type-Safe Field Selectors and Options
 // ========================================
 
+// CycleFields specifies which Cycle fields to select
+type CycleFields struct {
+	Id              bool
+	Name            bool
+	Team            bool
+	StartsAt        bool
+	Status          bool
+	StatusEnteredAt bool
+	Version         bool
+}
+
+// ToStringSlice converts CycleFields to []string for internal use.
+// Fields are returned in OrderedMembers order to match scan order.
+func (f CycleFields) ToStringSlice() []string {
+	var fields []string
+	if f.Id {
+		fields = append(fields, "id")
+	}
+	if f.Name {
+		fields = append(fields, "name")
+	}
+	if f.Team {
+		fields = append(fields, "team")
+	}
+	if f.StartsAt {
+		fields = append(fields, "starts_at")
+	}
+	if f.Status {
+		fields = append(fields, "status")
+	}
+	if f.StatusEnteredAt {
+		fields = append(fields, "status_entered_at")
+	}
+	if f.Version {
+		fields = append(fields, "_version")
+	}
+	return fields
+}
+
+// IsZero returns true if no fields are selected
+func (f CycleFields) IsZero() bool {
+	if len(f.ToStringSlice()) != 0 {
+		return false
+	}
+	return true
+}
+
+// All returns a CycleFields with all fields selected
+func (CycleFields) All() CycleFields {
+	return CycleFields{
+		Id:              true,
+		Name:            true,
+		Team:            true,
+		StartsAt:        true,
+		Status:          true,
+		StatusEnteredAt: true,
+		Version:         true,
+	}
+}
+
+// Minimal returns commonly needed fields (id and name-like fields)
+func (CycleFields) Minimal() CycleFields {
+	return CycleFields{
+		Id:   true,
+		Name: true,
+	}
+}
+
+// WithoutAudit returns all non-audit fields
+func (CycleFields) WithoutAudit() CycleFields {
+	return CycleFields{
+		Id:              true,
+		Name:            true,
+		Team:            true,
+		StartsAt:        true,
+		Status:          true,
+		StatusEnteredAt: true,
+		Version:         true,
+	}
+}
+
+// CycleOrderByField represents a field that can be used for ordering
+type CycleOrderByField string
+
+const (
+	CycleOrderById              CycleOrderByField = "id"
+	CycleOrderByName            CycleOrderByField = "name"
+	CycleOrderByTeam            CycleOrderByField = "team"
+	CycleOrderByStartsAt        CycleOrderByField = "starts_at"
+	CycleOrderByStatus          CycleOrderByField = "status"
+	CycleOrderByStatusEnteredAt CycleOrderByField = "status_entered_at"
+	CycleOrderByVersion         CycleOrderByField = "_version"
+)
+
+// CycleOrderBy specifies ordering for Cycle queries.
+// Set Field to order by a column of Cycle, or set a to-one relation
+// field to order through that relation (#664).
+type CycleOrderBy struct {
+	Field CycleOrderByField
+	Desc  bool
+}
+
+// CycleGetOptions contains options for Cycle GetOne operations
+type CycleGetOptions struct {
+	// Fields specifies which fields to select (if zero, selects all fields)
+	Fields CycleFields
+}
+
+// CycleFindOptions contains options for Cycle Find operations
+type CycleFindOptions struct {
+	// Fields specifies which fields to select (if zero, selects all fields)
+	Fields CycleFields
+	// OrderBy specifies sorting order
+	OrderBy []CycleOrderBy
+	// Limit limits the number of results (default 100)
+	Limit int
+	// Offset skips the first N results (for pagination)
+	Offset int
+	// IncludeDeleted includes soft-deleted records in results (default false)
+	IncludeDeleted bool
+	// SkipCount reads the rows without counting them first: FindMany's
+	// total is then -1 (D89).
+	SkipCount bool
+}
+
+// CycleSortField is a field FindPage orders Cycle rows by, by its
+// schema name (D60, amended): its primary key, or a column of one value of
+// text, a number or a time.
+type CycleSortField string
+
+const (
+	CycleSortById              CycleSortField = "id"
+	CycleSortByName            CycleSortField = "name"
+	CycleSortByTeam            CycleSortField = "team"
+	CycleSortByStartsAt        CycleSortField = "startsAt"
+	CycleSortByStatus          CycleSortField = "status"
+	CycleSortByStatusEnteredAt CycleSortField = "statusEnteredAt"
+)
+
+// CycleSort is the order FindPage reads Cycle rows in: Field,
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
+type CycleSort struct {
+	Field CycleSortField
+	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []CycleSort
+}
+
+// ParseCycleSort reads a sort as a page request writes it, "name",
+// "-name", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Cycle cannot be sorted by.
+func ParseCycleSort(text string) (CycleSort, error) {
+	parts := strings.Split(text, ",")
+	seen := make(map[CycleSortField]bool, len(parts))
+	terms := make([]CycleSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return CycleSort{}, fmt.Errorf("orm: Cycle sorts by id, name, team, startsAt, status and statusEnteredAt, not %q", text)
+		}
+		parsed := CycleSort{Field: CycleSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case CycleSortById, CycleSortByName, CycleSortByTeam, CycleSortByStartsAt, CycleSortByStatus, CycleSortByStatusEnteredAt:
+		default:
+			return CycleSort{}, fmt.Errorf("orm: Cycle sorts by id, name, team, startsAt, status and statusEnteredAt, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return CycleSort{}, fmt.Errorf("orm: Cycle sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
+	}
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
+}
+
+// CycleUniqueKey names a unique key of Cycle that UpsertOne and
+// UpsertMany are keyed by (D79, D89): its primary key, a @unique field, or a
+// unique @index, by its fields joined by ",".
+type CycleUniqueKey string
+
+const (
+	CycleUniqueById CycleUniqueKey = "id"
+)
+
+// CyclePageKey is the position of a Cycle row in a FindPage order: the
+// row's id, as a cursor holds it, {"id": ...}. FindPage reads the row's
+// value of its sort field from the table, so a key is the same in every order
+// and its length is the id's, whatever the row holds (D60, amended).
+type CyclePageKey struct {
+	Id types.IdentityUUID `json:"id"`
+}
+
+// arg is the key's id as the repository writes its column. A key without
+// one is ErrPageKey.
+func (k *CyclePageKey) arg() (any, error) {
+	var zeroKey types.IdentityUUID
+	if k.Id == zeroKey {
+		return nil, fmt.Errorf("%w: the Cycle key holds no id", ErrPageKey)
+	}
+	return k.Id.ToUUID(), nil
+}
+
+// cyclePageKeyOf is row's key: its id.
+func cyclePageKeyOf(row *types.Cycle) *CyclePageKey {
+	key := &CyclePageKey{}
+	if row.Id != nil {
+		key.Id = *row.Id
+	}
+	return key
+}
+
+// CyclePageOptions are FindPage's options.
+type CyclePageOptions struct {
+	// Fields specifies which fields to select, as FindMany's do; zero is an
+	// error. A page reads the id too, which Next holds.
+	Fields CycleFields
+	// Sort is the order the rows are read in.
+	Sort CycleSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []CycleSort
+	// After is the key of the last row of the page before, nil for the first page.
+	After *CyclePageKey
+	// Limit is the rows a page holds: 1 or more, 100 when 0.
+	Limit int
+	// IncludeDeleted includes soft-deleted records in results (default false)
+	IncludeDeleted bool
+}
+
+// CyclePage is a page of Cycle rows in FindPage's order: at most
+// Limit rows, and Next, the key of the last of them, when more rows follow.
+type CyclePage struct {
+	Rows []*types.Cycle
+	Next *CyclePageKey
+}
+
+// IssueFields specifies which Issue fields to select
+type IssueFields struct {
+	Id              bool
+	Title           bool
+	Carried         bool
+	Status          bool
+	StatusEnteredAt bool
+	Version         bool
+	// Cycle selects the cycle_id foreign key field
+	Cycle bool
+	// CycleNested selects fields for the related Cycle
+	CycleNested CycleFields
+	// CycleIncludeDeleted includes soft-deleted Cycle rows when hydrating cycle (#664)
+	CycleIncludeDeleted bool
+}
+
+// ToStringSlice converts IssueFields to []string for internal use.
+// Fields are returned in OrderedMembers order to match scan order.
+func (f IssueFields) ToStringSlice() []string {
+	var fields []string
+	if f.Id {
+		fields = append(fields, "id")
+	}
+	if f.Title {
+		fields = append(fields, "title")
+	}
+	if f.Carried {
+		fields = append(fields, "carried")
+	}
+	if f.Cycle {
+		fields = append(fields, "cycle_id")
+	}
+	if f.Status {
+		fields = append(fields, "status")
+	}
+	if f.StatusEnteredAt {
+		fields = append(fields, "status_entered_at")
+	}
+	if f.Version {
+		fields = append(fields, "_version")
+	}
+	return fields
+}
+
+// IsZero returns true if no fields are selected
+func (f IssueFields) IsZero() bool {
+	if len(f.ToStringSlice()) != 0 {
+		return false
+	}
+	if !f.CycleNested.IsZero() {
+		return false
+	}
+	return true
+}
+
+// All returns a IssueFields with all fields selected
+func (IssueFields) All() IssueFields {
+	return IssueFields{
+		Id:              true,
+		Title:           true,
+		Carried:         true,
+		Status:          true,
+		StatusEnteredAt: true,
+		Version:         true,
+		Cycle:           true,
+	}
+}
+
+// Minimal returns commonly needed fields (id and name-like fields)
+func (IssueFields) Minimal() IssueFields {
+	return IssueFields{
+		Id: true,
+	}
+}
+
+// WithoutAudit returns all non-audit fields
+func (IssueFields) WithoutAudit() IssueFields {
+	return IssueFields{
+		Id:              true,
+		Title:           true,
+		Carried:         true,
+		Status:          true,
+		StatusEnteredAt: true,
+		Version:         true,
+	}
+}
+
+// IssueOrderByField represents a field that can be used for ordering
+type IssueOrderByField string
+
+const (
+	IssueOrderById              IssueOrderByField = "id"
+	IssueOrderByTitle           IssueOrderByField = "title"
+	IssueOrderByCarried         IssueOrderByField = "carried"
+	IssueOrderByStatus          IssueOrderByField = "status"
+	IssueOrderByStatusEnteredAt IssueOrderByField = "status_entered_at"
+	IssueOrderByVersion         IssueOrderByField = "_version"
+)
+
+// IssueOrderBy specifies ordering for Issue queries.
+// Set Field to order by a column of Issue, or set a to-one relation
+// field to order through that relation (#664).
+type IssueOrderBy struct {
+	Field IssueOrderByField
+	Desc  bool
+	Cycle *CycleOrderBy
+}
+
+// IssueGetOptions contains options for Issue GetOne operations
+type IssueGetOptions struct {
+	// Fields specifies which fields to select (if zero, selects all fields)
+	Fields IssueFields
+}
+
+// IssueFindOptions contains options for Issue Find operations
+type IssueFindOptions struct {
+	// Fields specifies which fields to select (if zero, selects all fields)
+	Fields IssueFields
+	// OrderBy specifies sorting order
+	OrderBy []IssueOrderBy
+	// Limit limits the number of results (default 100)
+	Limit int
+	// Offset skips the first N results (for pagination)
+	Offset int
+	// IncludeDeleted includes soft-deleted records in results (default false)
+	IncludeDeleted bool
+	// SkipCount reads the rows without counting them first: FindMany's
+	// total is then -1 (D89).
+	SkipCount bool
+}
+
+// IssueSortField is a field FindPage orders Issue rows by, by its
+// schema name (D60, amended): its primary key, or a column of one value of
+// text, a number or a time.
+type IssueSortField string
+
+const (
+	IssueSortById              IssueSortField = "id"
+	IssueSortByTitle           IssueSortField = "title"
+	IssueSortByStatus          IssueSortField = "status"
+	IssueSortByStatusEnteredAt IssueSortField = "statusEnteredAt"
+)
+
+// IssueSort is the order FindPage reads Issue rows in: Field,
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
+type IssueSort struct {
+	Field IssueSortField
+	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []IssueSort
+}
+
+// ParseIssueSort reads a sort as a page request writes it, "title",
+// "-title", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Issue cannot be sorted by.
+func ParseIssueSort(text string) (IssueSort, error) {
+	parts := strings.Split(text, ",")
+	seen := make(map[IssueSortField]bool, len(parts))
+	terms := make([]IssueSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return IssueSort{}, fmt.Errorf("orm: Issue sorts by id, title, status and statusEnteredAt, not %q", text)
+		}
+		parsed := IssueSort{Field: IssueSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case IssueSortById, IssueSortByTitle, IssueSortByStatus, IssueSortByStatusEnteredAt:
+		default:
+			return IssueSort{}, fmt.Errorf("orm: Issue sorts by id, title, status and statusEnteredAt, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return IssueSort{}, fmt.Errorf("orm: Issue sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
+	}
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
+}
+
+// IssueUniqueKey names a unique key of Issue that UpsertOne and
+// UpsertMany are keyed by (D79, D89): its primary key, a @unique field, or a
+// unique @index, by its fields joined by ",".
+type IssueUniqueKey string
+
+const (
+	IssueUniqueById IssueUniqueKey = "id"
+)
+
+// IssuePageKey is the position of a Issue row in a FindPage order: the
+// row's id, as a cursor holds it, {"id": ...}. FindPage reads the row's
+// value of its sort field from the table, so a key is the same in every order
+// and its length is the id's, whatever the row holds (D60, amended).
+type IssuePageKey struct {
+	Id types.IdentityUUID `json:"id"`
+}
+
+// arg is the key's id as the repository writes its column. A key without
+// one is ErrPageKey.
+func (k *IssuePageKey) arg() (any, error) {
+	var zeroKey types.IdentityUUID
+	if k.Id == zeroKey {
+		return nil, fmt.Errorf("%w: the Issue key holds no id", ErrPageKey)
+	}
+	return k.Id.ToUUID(), nil
+}
+
+// issuePageKeyOf is row's key: its id.
+func issuePageKeyOf(row *types.Issue) *IssuePageKey {
+	key := &IssuePageKey{}
+	if row.Id != nil {
+		key.Id = *row.Id
+	}
+	return key
+}
+
+// IssuePageOptions are FindPage's options.
+type IssuePageOptions struct {
+	// Fields specifies which fields to select, as FindMany's do; zero is an
+	// error. A page reads the id too, which Next holds.
+	Fields IssueFields
+	// Sort is the order the rows are read in.
+	Sort IssueSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []IssueSort
+	// After is the key of the last row of the page before, nil for the first page.
+	After *IssuePageKey
+	// Limit is the rows a page holds: 1 or more, 100 when 0.
+	Limit int
+	// IncludeDeleted includes soft-deleted records in results (default false)
+	IncludeDeleted bool
+}
+
+// IssuePage is a page of Issue rows in FindPage's order: at most
+// Limit rows, and Next, the key of the last of them, when more rows follow.
+type IssuePage struct {
+	Rows []*types.Issue
+	Next *IssuePageKey
+}
+
 // ProjectFields specifies which Project fields to select
 type ProjectFields struct {
 	Id              bool
@@ -943,6 +1431,582 @@ type TaskPage struct {
 // ========================================
 // Filters and Update Structs
 // ========================================
+
+// CycleStatusState is a state of Cycle's status Workflow.
+type CycleStatusState = types.CycleStatusState
+
+// The values of CycleStatusState.
+const (
+	CycleStatusStatePlanned   = types.CycleStatusStatePlanned
+	CycleStatusStateActive    = types.CycleStatusStateActive
+	CycleStatusStateCompleted = types.CycleStatusStateCompleted
+)
+
+// CycleFilter provides filtering for Cycle queries
+type CycleFilter struct {
+	Id              *UUIDFilter
+	Name            *StringFilter
+	Team            *StringFilter
+	StartsAt        *DateTimeFilter
+	Status          *StateFilter[CycleStatusState]
+	StatusEnteredAt *DateTimeFilter
+	Version         *Int64Filter
+	// Issues keeps the rows that some Issue row the filter
+	// finds points at by its cycle (D108, D180): one condition, the key
+	// in the foreign keys of those rows.
+	Issues *IssueFilter
+	// ReferencedByIssueCycle filters on the presence or absence of a
+	// Issue whose cycle points at this row.
+	ReferencedByIssueCycle *ReferencedByFilter
+	// AllOf keeps the rows every one of its filters finds, beside the
+	// filter's other conditions (D99): each filter's conditions are ANDed
+	// with them, so two AnyOf groups, each in a filter of its own, must
+	// both hold. A filter of no condition adds none, and so does an empty
+	// AllOf.
+	AllOf []CycleFilter
+	// AnyOf keeps the rows any of its filters finds, each filter's
+	// conditions ANDed and the filters ORed, beside the filter's other
+	// conditions (D90). A filter of no condition keeps every row, and so
+	// does an empty AnyOf.
+	AnyOf []CycleFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *CycleFilter
+}
+
+// CycleUpdate provides fields that can be updated
+type CycleUpdate struct {
+	Name     *string
+	Team     *string
+	StartsAt *types.TemporalDateTime
+	// UpdatedBy is automatically set if not provided and user is in context
+	UpdatedBy *types.IdentityUUID
+}
+
+// NewCycleSnapshotUpdate maps every mutable field from a complete
+// Cycle value. It is intended for source-of-truth replacement flows;
+// nullable zero values clear their columns instead of leaving stale data.
+func NewCycleSnapshotUpdate(input *types.Cycle) *CycleUpdate {
+	update := &CycleUpdate{}
+	if input == nil {
+		return update
+	}
+	update.Name = &input.Name
+	update.Team = &input.Team
+	update.StartsAt = &input.StartsAt
+	return update
+}
+
+// ApplyTo writes every set and SetNull field onto row. A nil receiver or row
+// is a no-op. SetNull wins when both a value and SetNull are present.
+func (u *CycleUpdate) ApplyTo(row *types.Cycle) {
+	if u == nil || row == nil {
+		return
+	}
+	if u.Name != nil {
+		row.Name = *u.Name
+	}
+	if u.Team != nil {
+		row.Team = *u.Team
+	}
+	if u.StartsAt != nil {
+		row.StartsAt = *u.StartsAt
+	}
+}
+
+// CycleFilterConditions are the filter's conditions for a query of
+// the caller's own, each column qualified by its table: each value is
+// appended to args, its placeholder numbered after those already there.
+// FindMany's WHERE is them joined by AND. A nil filter has none.
+func CycleFilterConditions(filter *CycleFilter, args *[]any) []string {
+	return filter.conditions(args, len(*args))
+}
+
+// buildWhereClause builds a WHERE clause from a CycleFilter: its
+// conditions joined by AND, or nothing when it has none.
+func (f *CycleFilter) buildWhereClause(args *[]interface{}, paramOffset int) string {
+	conditions := f.conditions(args, paramOffset)
+	if len(conditions) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(conditions, " AND ")
+}
+
+// conditions are the filter's conditions, each value appended to args, its
+// placeholder numbered from paramOffset+1.
+func (f *CycleFilter) conditions(args *[]interface{}, paramOffset int) []string {
+	if f == nil {
+		return nil
+	}
+
+	var conditions []string
+	paramNum := paramOffset
+	if f.Id != nil {
+		if f.Id.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `cycle.id = $%d`, f.Id.Eq.ToUUID())
+		}
+		if f.Id.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `cycle.id IS DISTINCT FROM $%d`, f.Id.Ne.ToUUID())
+		}
+		if len(f.Id.In) > 0 {
+			placeholders := make([]string, len(f.Id.In))
+			for i, id := range f.Id.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, id.ToUUID())
+			}
+			conditions = append(conditions, fmt.Sprintf(`cycle.id IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.Id.NotIn) > 0 {
+			placeholders := make([]string, len(f.Id.NotIn))
+			for i, id := range f.Id.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, id.ToUUID())
+			}
+			conditions = append(conditions, fmt.Sprintf(`(cycle.id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		conditions = appendFilterNull(conditions, f.Id.IsNull, `cycle.id IS NULL`, `cycle.id IS NOT NULL`)
+	}
+	if f.Name != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle."name" = $%d`, f.Name.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle."name" IS DISTINCT FROM $%d`, f.Name.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `cycle."name" IN (%s)`, f.Name.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(cycle."name" IN (%s)) IS NOT TRUE`, f.Name.NotIn)
+		if f.Name.ILike != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `cycle."name" ILIKE $%d`, "%"+*f.Name.ILike+"%")
+		}
+		conditions = appendFilterNull(conditions, f.Name.IsNull, `cycle."name" IS NULL`, `cycle."name" IS NOT NULL`)
+	}
+	if f.Team != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.team = $%d`, f.Team.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.team IS DISTINCT FROM $%d`, f.Team.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `cycle.team IN (%s)`, f.Team.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(cycle.team IN (%s)) IS NOT TRUE`, f.Team.NotIn)
+		if f.Team.ILike != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `cycle.team ILIKE $%d`, "%"+*f.Team.ILike+"%")
+		}
+		conditions = appendFilterNull(conditions, f.Team.IsNull, `cycle.team IS NULL`, `cycle.team IS NOT NULL`)
+	}
+	if f.StartsAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.starts_at = $%d`, f.StartsAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.starts_at IS DISTINCT FROM $%d`, f.StartsAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.starts_at > $%d`, f.StartsAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.starts_at >= $%d`, f.StartsAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.starts_at < $%d`, f.StartsAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.starts_at <= $%d`, f.StartsAt.Lte)
+		if f.StartsAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `cycle.starts_at >= $%d`, `cycle.starts_at <= $%d`, f.StartsAt.Between.Start, f.StartsAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `cycle.starts_at IN (%s)`, f.StartsAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(cycle.starts_at IN (%s)) IS NOT TRUE`, f.StartsAt.NotIn)
+		conditions = appendFilterNull(conditions, f.StartsAt.IsNull, `cycle.starts_at IS NULL`, `cycle.starts_at IS NOT NULL`)
+	}
+	if f.Status != nil {
+		if f.Status.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `cycle.status = $%d`, string(*f.Status.Eq))
+		}
+		if f.Status.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `cycle.status IS DISTINCT FROM $%d`, string(*f.Status.Ne))
+		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `cycle.status IN (%s)`, f.Status.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `(cycle.status IN (%s)) IS NOT TRUE`, f.Status.NotIn)
+		if f.Status.ILike != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `cycle.status ILIKE $%d`, "%"+*f.Status.ILike+"%")
+		}
+		conditions = appendFilterNull(conditions, f.Status.IsNull, `cycle.status IS NULL`, `cycle.status IS NOT NULL`)
+	}
+	if f.StatusEnteredAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.status_entered_at = $%d`, f.StatusEnteredAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.status_entered_at IS DISTINCT FROM $%d`, f.StatusEnteredAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.status_entered_at > $%d`, f.StatusEnteredAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.status_entered_at >= $%d`, f.StatusEnteredAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.status_entered_at < $%d`, f.StatusEnteredAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle.status_entered_at <= $%d`, f.StatusEnteredAt.Lte)
+		if f.StatusEnteredAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `cycle.status_entered_at >= $%d`, `cycle.status_entered_at <= $%d`, f.StatusEnteredAt.Between.Start, f.StatusEnteredAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `cycle.status_entered_at IN (%s)`, f.StatusEnteredAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(cycle.status_entered_at IN (%s)) IS NOT TRUE`, f.StatusEnteredAt.NotIn)
+		conditions = appendFilterNull(conditions, f.StatusEnteredAt.IsNull, `cycle.status_entered_at IS NULL`, `cycle.status_entered_at IS NOT NULL`)
+	}
+	if f.Version != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle._version = $%d`, f.Version.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle._version IS DISTINCT FROM $%d`, f.Version.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle._version > $%d`, f.Version.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle._version >= $%d`, f.Version.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle._version < $%d`, f.Version.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `cycle._version <= $%d`, f.Version.Lte)
+		if f.Version.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `cycle._version >= $%d`, `cycle._version <= $%d`, f.Version.Between.Min, f.Version.Between.Max)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `cycle._version IN (%s)`, f.Version.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(cycle._version IN (%s)) IS NOT TRUE`, f.Version.NotIn)
+		conditions = appendFilterNull(conditions, f.Version.IsNull, `cycle._version IS NULL`, `cycle._version IS NOT NULL`)
+	}
+	if f.Issues != nil {
+		before := len(*args)
+		through := f.Issues.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		where := ""
+		if len(through) > 0 {
+			where = " WHERE " + strings.Join(through, " AND ")
+		}
+		conditions = append(conditions, fmt.Sprintf(`cycle.id IN (SELECT issue.cycle_id FROM issue%s)`, where))
+	}
+	if f.ReferencedByIssueCycle != nil {
+		probe := `SELECT 1 FROM issue WHERE issue.cycle_id = cycle.id`
+		if f.ReferencedByIssueCycle.Exists {
+			conditions = append(conditions, fmt.Sprintf(`EXISTS (%s)`, probe))
+		} else {
+			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (%s)`, probe))
+		}
+	}
+
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
+	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
+	// one's placeholders numbered after the last.
+	for i := range f.AllOf {
+		before := len(*args)
+		conditions = append(conditions, f.AllOf[i].conditions(args, paramNum)...)
+		paramNum += len(*args) - before
+	}
+
+	if len(f.AnyOf) > 0 {
+		start := len(*args)
+		branches := make([]string, 0, len(f.AnyOf))
+		every := false
+		for i := range f.AnyOf {
+			before := len(*args)
+			branch := f.AnyOf[i].conditions(args, paramNum)
+			paramNum += len(*args) - before
+			if len(branch) == 0 {
+				every = true
+				continue
+			}
+			branches = append(branches, "("+strings.Join(branch, " AND ")+")")
+		}
+		if every {
+			// A branch of no condition keeps every row, and so does the
+			// whole: the other branches' parameters go too. AnyOf is the
+			// last condition, so no placeholder follows theirs.
+			*args = (*args)[:start]
+		} else {
+			conditions = append(conditions, "("+strings.Join(branches, " OR ")+")")
+		}
+	}
+
+	return conditions
+}
+
+// IssueStatusState is a state of Issue's status Workflow.
+type IssueStatusState = types.IssueStatusState
+
+// The values of IssueStatusState.
+const (
+	IssueStatusStateTodo    = types.IssueStatusStateTodo
+	IssueStatusStateDoing   = types.IssueStatusStateDoing
+	IssueStatusStateDone    = types.IssueStatusStateDone
+	IssueStatusStateDropped = types.IssueStatusStateDropped
+)
+
+// IssueFilter provides filtering for Issue queries
+type IssueFilter struct {
+	Id              *UUIDFilter
+	Title           *StringFilter
+	Carried         *BoolFilter
+	Status          *StateFilter[IssueStatusState]
+	StatusEnteredAt *DateTimeFilter
+	Version         *Int64Filter
+	// CycleID allows filtering by foreign key
+	CycleID *UUIDFilter
+	// Cycle keeps the rows whose cycle is among the Cycle rows
+	// the filter finds (D90): one condition, the foreign key in the keys of
+	// those rows, so a row whose cycle is null is not kept.
+	Cycle *CycleFilter
+	// AllOf keeps the rows every one of its filters finds, beside the
+	// filter's other conditions (D99): each filter's conditions are ANDed
+	// with them, so two AnyOf groups, each in a filter of its own, must
+	// both hold. A filter of no condition adds none, and so does an empty
+	// AllOf.
+	AllOf []IssueFilter
+	// AnyOf keeps the rows any of its filters finds, each filter's
+	// conditions ANDed and the filters ORed, beside the filter's other
+	// conditions (D90). A filter of no condition keeps every row, and so
+	// does an empty AnyOf.
+	AnyOf []IssueFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *IssueFilter
+}
+
+// IssueUpdate provides fields that can be updated
+type IssueUpdate struct {
+	Title          *string
+	Carried        *bool
+	CarriedSetNull bool
+	// CycleID allows updating the foreign key for cycle
+	CycleID        *types.IdentityUUID
+	CycleIDSetNull bool
+	// UpdatedBy is automatically set if not provided and user is in context
+	UpdatedBy *types.IdentityUUID
+}
+
+// NewIssueSnapshotUpdate maps every mutable field from a complete
+// Issue value. It is intended for source-of-truth replacement flows;
+// nullable zero values clear their columns instead of leaving stale data.
+func NewIssueSnapshotUpdate(input *types.Issue) *IssueUpdate {
+	update := &IssueUpdate{}
+	if input == nil {
+		return update
+	}
+	update.Title = &input.Title
+	if input.Carried == nil {
+		update.CarriedSetNull = true
+	} else {
+		update.Carried = input.Carried
+	}
+	return update
+}
+
+// ApplyTo writes every set and SetNull field onto row. A nil receiver or row
+// is a no-op. SetNull wins when both a value and SetNull are present.
+func (u *IssueUpdate) ApplyTo(row *types.Issue) {
+	if u == nil || row == nil {
+		return
+	}
+	if u.Title != nil {
+		row.Title = *u.Title
+	}
+	if u.CarriedSetNull {
+		row.Carried = nil
+	} else if u.Carried != nil {
+		row.Carried = u.Carried
+	}
+	if u.CycleIDSetNull {
+		row.Cycle = nil
+	} else if u.CycleID != nil {
+		if row.Cycle == nil {
+			row.Cycle = &types.Cycle{}
+		}
+		row.Cycle.Id = u.CycleID
+	}
+}
+
+// IssueFilterConditions are the filter's conditions for a query of
+// the caller's own, each column qualified by its table: each value is
+// appended to args, its placeholder numbered after those already there.
+// FindMany's WHERE is them joined by AND. A nil filter has none.
+func IssueFilterConditions(filter *IssueFilter, args *[]any) []string {
+	return filter.conditions(args, len(*args))
+}
+
+// buildWhereClause builds a WHERE clause from a IssueFilter: its
+// conditions joined by AND, or nothing when it has none.
+func (f *IssueFilter) buildWhereClause(args *[]interface{}, paramOffset int) string {
+	conditions := f.conditions(args, paramOffset)
+	if len(conditions) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(conditions, " AND ")
+}
+
+// conditions are the filter's conditions, each value appended to args, its
+// placeholder numbered from paramOffset+1.
+func (f *IssueFilter) conditions(args *[]interface{}, paramOffset int) []string {
+	if f == nil {
+		return nil
+	}
+
+	var conditions []string
+	paramNum := paramOffset
+	if f.Id != nil {
+		if f.Id.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `issue.id = $%d`, f.Id.Eq.ToUUID())
+		}
+		if f.Id.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `issue.id IS DISTINCT FROM $%d`, f.Id.Ne.ToUUID())
+		}
+		if len(f.Id.In) > 0 {
+			placeholders := make([]string, len(f.Id.In))
+			for i, id := range f.Id.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, id.ToUUID())
+			}
+			conditions = append(conditions, fmt.Sprintf(`issue.id IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.Id.NotIn) > 0 {
+			placeholders := make([]string, len(f.Id.NotIn))
+			for i, id := range f.Id.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, id.ToUUID())
+			}
+			conditions = append(conditions, fmt.Sprintf(`(issue.id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		conditions = appendFilterNull(conditions, f.Id.IsNull, `issue.id IS NULL`, `issue.id IS NOT NULL`)
+	}
+	if f.Title != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue.title = $%d`, f.Title.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue.title IS DISTINCT FROM $%d`, f.Title.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `issue.title IN (%s)`, f.Title.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(issue.title IN (%s)) IS NOT TRUE`, f.Title.NotIn)
+		if f.Title.ILike != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `issue.title ILIKE $%d`, "%"+*f.Title.ILike+"%")
+		}
+		conditions = appendFilterNull(conditions, f.Title.IsNull, `issue.title IS NULL`, `issue.title IS NOT NULL`)
+	}
+	if f.Carried != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue.carried = $%d`, f.Carried.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue.carried IS DISTINCT FROM $%d`, f.Carried.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `issue.carried IN (%s)`, f.Carried.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(issue.carried IN (%s)) IS NOT TRUE`, f.Carried.NotIn)
+		conditions = appendFilterNull(conditions, f.Carried.IsNull, `issue.carried IS NULL`, `issue.carried IS NOT NULL`)
+	}
+	if f.Status != nil {
+		if f.Status.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `issue.status = $%d`, string(*f.Status.Eq))
+		}
+		if f.Status.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `issue.status IS DISTINCT FROM $%d`, string(*f.Status.Ne))
+		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `issue.status IN (%s)`, f.Status.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `(issue.status IN (%s)) IS NOT TRUE`, f.Status.NotIn)
+		if f.Status.ILike != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `issue.status ILIKE $%d`, "%"+*f.Status.ILike+"%")
+		}
+		conditions = appendFilterNull(conditions, f.Status.IsNull, `issue.status IS NULL`, `issue.status IS NOT NULL`)
+	}
+	if f.StatusEnteredAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue.status_entered_at = $%d`, f.StatusEnteredAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue.status_entered_at IS DISTINCT FROM $%d`, f.StatusEnteredAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue.status_entered_at > $%d`, f.StatusEnteredAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue.status_entered_at >= $%d`, f.StatusEnteredAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue.status_entered_at < $%d`, f.StatusEnteredAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue.status_entered_at <= $%d`, f.StatusEnteredAt.Lte)
+		if f.StatusEnteredAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `issue.status_entered_at >= $%d`, `issue.status_entered_at <= $%d`, f.StatusEnteredAt.Between.Start, f.StatusEnteredAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `issue.status_entered_at IN (%s)`, f.StatusEnteredAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(issue.status_entered_at IN (%s)) IS NOT TRUE`, f.StatusEnteredAt.NotIn)
+		conditions = appendFilterNull(conditions, f.StatusEnteredAt.IsNull, `issue.status_entered_at IS NULL`, `issue.status_entered_at IS NOT NULL`)
+	}
+	if f.Version != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue._version = $%d`, f.Version.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue._version IS DISTINCT FROM $%d`, f.Version.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue._version > $%d`, f.Version.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue._version >= $%d`, f.Version.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue._version < $%d`, f.Version.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `issue._version <= $%d`, f.Version.Lte)
+		if f.Version.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `issue._version >= $%d`, `issue._version <= $%d`, f.Version.Between.Min, f.Version.Between.Max)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `issue._version IN (%s)`, f.Version.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(issue._version IN (%s)) IS NOT TRUE`, f.Version.NotIn)
+		conditions = appendFilterNull(conditions, f.Version.IsNull, `issue._version IS NULL`, `issue._version IS NOT NULL`)
+	}
+	if f.CycleID != nil {
+		if f.CycleID.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `issue.cycle_id = $%d`, f.CycleID.Eq.ToUUID())
+		}
+		if f.CycleID.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `issue.cycle_id IS DISTINCT FROM $%d`, f.CycleID.Ne.ToUUID())
+		}
+		if len(f.CycleID.In) > 0 {
+			placeholders := make([]string, len(f.CycleID.In))
+			for i, id := range f.CycleID.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, id.ToUUID())
+			}
+			conditions = append(conditions, fmt.Sprintf(`issue.cycle_id IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.CycleID.NotIn) > 0 {
+			placeholders := make([]string, len(f.CycleID.NotIn))
+			for i, id := range f.CycleID.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, id.ToUUID())
+			}
+			conditions = append(conditions, fmt.Sprintf(`(issue.cycle_id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		conditions = appendFilterNull(conditions, f.CycleID.IsNull, `issue.cycle_id IS NULL`, `issue.cycle_id IS NOT NULL`)
+	}
+	if f.Cycle != nil {
+		before := len(*args)
+		through := f.Cycle.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		where := ""
+		if len(through) > 0 {
+			where = " WHERE " + strings.Join(through, " AND ")
+		}
+		conditions = append(conditions, fmt.Sprintf(`issue.cycle_id IN (SELECT cycle.id FROM cycle%s)`, where))
+	}
+
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
+	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
+	// one's placeholders numbered after the last.
+	for i := range f.AllOf {
+		before := len(*args)
+		conditions = append(conditions, f.AllOf[i].conditions(args, paramNum)...)
+		paramNum += len(*args) - before
+	}
+
+	if len(f.AnyOf) > 0 {
+		start := len(*args)
+		branches := make([]string, 0, len(f.AnyOf))
+		every := false
+		for i := range f.AnyOf {
+			before := len(*args)
+			branch := f.AnyOf[i].conditions(args, paramNum)
+			paramNum += len(*args) - before
+			if len(branch) == 0 {
+				every = true
+				continue
+			}
+			branches = append(branches, "("+strings.Join(branch, " AND ")+")")
+		}
+		if every {
+			// A branch of no condition keeps every row, and so does the
+			// whole: the other branches' parameters go too. AnyOf is the
+			// last condition, so no placeholder follows theirs.
+			*args = (*args)[:start]
+		} else {
+			conditions = append(conditions, "("+strings.Join(branches, " OR ")+")")
+		}
+	}
+
+	return conditions
+}
 
 // ProjectStatusState is a state of Project's status Workflow.
 type ProjectStatusState = types.ProjectStatusState

@@ -21,7 +21,12 @@ import (
 // Workflow: a task that enters doing moves its project to active, one
 // marked urgent starts, and a project is done once its tasks are all done
 // with success and failed once one fails, each heard through the tables'
-// change queues, project_change_queue and task_change_queue.
+// change queues, project_change_queue and task_change_queue. It serves
+// CycleActions behind cycles.write too and runs CycleReactions: a cycle
+// that completes hands its unfinished issues to the next cycle of its team
+// (then.each and { next }, #818), 200 a command, and the rest from the
+// deadline the command arms, so CycleReactions runs Cycle's deadline queue
+// beside its change queue.
 var reactionsFixture = behaviorFixture{api: "fixture-reactions-api", db: "fixture-reactions-db"}
 
 // reactionsDeps are fixture-reactions-api's Deps as the dispatch layer sets
@@ -39,47 +44,62 @@ func reactionsDeps(t *testing.T) (*APIOutput, DepsInfo) {
 	return output, deps
 }
 
-// TestRustReactionsWorkersRunTheirTablesChangeQueues: each behavior worker
-// of fixture-reactions-api runs its table's change queue alone (D103), the
-// tables arming no deadlines, so src/behaviors.rs holds, for each, the
-// queue opened on a pool as one its handler completes itself and the
-// handler, which runs each claimed change through the adapter's run_change
-// as the worker, and reads no deadline; the crate re-exports
-// fixture-reactions-db's Rust types, whose ProjectChange and TaskChange are
-// the queues' messages.
+// TestRustReactionsWorkersRunTheirTablesChangeQueues: ProjectReactions and
+// TaskReactions run their table's change queue alone (D103), the tables
+// arming no deadlines, so src/behaviors.rs holds, for each, the queue
+// opened on a pool as one its handler completes itself and the handler,
+// which runs each claimed change through the adapter's run_change as the
+// worker; the crate re-exports fixture-reactions-db's Rust types, whose
+// ProjectChange and TaskChange are the queues' messages. CycleReactions
+// runs Cycle's deadline queue before its change queue: Cycle's rule names
+// then.each, which arms a deadline to go on past 200 rows (#818).
 func TestRustReactionsWorkersRunTheirTablesChangeQueues(t *testing.T) {
 	output, deps := reactionsDeps(t)
 	if err := output.SetDeps(deps); err != nil {
 		t.Fatalf("set deps: %v", err)
 	}
-	if len(output.Workers) != 0 || len(output.BehaviorWorkers) != 2 {
-		t.Fatalf("workers %+v and behavior workers %+v, want ProjectReactions and TaskReactions, behavior workers alone", output.Workers, output.BehaviorWorkers)
+	if len(output.Workers) != 0 || len(output.BehaviorWorkers) != 3 {
+		t.Fatalf("workers %+v and behavior workers %+v, want CycleReactions, ProjectReactions and TaskReactions, behavior workers alone", output.Workers, output.BehaviorWorkers)
 	}
 	for i, want := range []struct {
 		name, table, stem string
+		deadlines         bool
 		heardBy           []string
 	}{
-		{"ProjectReactions", "Project", "project_reactions", nil},
-		{"TaskReactions", "Task", "task_reactions", []string{"Project"}},
+		{"CycleReactions", "Cycle", "cycle_reactions", true, nil},
+		{"ProjectReactions", "Project", "project_reactions", false, nil},
+		{"TaskReactions", "Task", "task_reactions", false, []string{"Project"}},
 	} {
 		w := output.BehaviorWorkers[i]
-		if w.Name != want.name || w.Behavior.Table != want.table || w.Behavior.DeadlineQueue != "" ||
-			!slices.Equal(w.Behavior.Hearing, []string{"Reactions"}) || !slices.Equal(w.Behavior.HeardBy, want.heardBy) {
-			t.Errorf("%s is %+v (%+v)", want.name, w, w.Behavior)
+		var queues []BehaviorQueue
+		deadline := ""
+		if want.deadlines {
+			deadline = want.table + "Deadline"
+			queues = append(queues, BehaviorQueue{
+				Queue:   deadline,
+				Const:   strings.ToUpper(want.table) + "_DEADLINE_QUEUE",
+				Kind:    ir.BehaviorQueueDeadlines,
+				Func:    want.stem + "_deadlines",
+				Handler: "run_" + want.stem + "_deadline",
+			})
 		}
-		queue := want.table + "Change"
-		if q := w.BehaviorQueues; !slices.Equal(q, []BehaviorQueue{{
-			Queue:   queue,
+		queues = append(queues, BehaviorQueue{
+			Queue:   want.table + "Change",
 			Const:   strings.ToUpper(want.table) + "_CHANGE_QUEUE",
 			Kind:    ir.BehaviorQueueChanges,
 			Func:    want.stem + "_changes",
 			Handler: "run_" + want.stem + "_change",
-		}}) {
+		})
+		if w.Name != want.name || w.Behavior.Table != want.table || w.Behavior.DeadlineQueue != deadline ||
+			!slices.Equal(w.Behavior.Hearing, []string{"Reactions"}) || !slices.Equal(w.Behavior.HeardBy, want.heardBy) {
+			t.Errorf("%s is %+v (%+v)", want.name, w, w.Behavior)
+		}
+		if q := w.BehaviorQueues; !slices.Equal(q, queues) {
 			t.Errorf("%s's queues %+v", want.name, q)
 		}
 	}
-	if !output.HasChangeQueues() || output.HasDeadlineQueues() {
-		t.Error("the workers run change queues alone")
+	if !output.HasChangeQueues() || !output.HasDeadlineQueues() {
+		t.Error("the workers run change queues, and Cycle's its deadline queue too")
 	}
 	dir := filepath.Join(t.TempDir(), "api", reactionsFixture.api)
 	if err := SetReplacePaths(output, naming.LocalPaths{HTTPRuntimeRust: "/repo/runtime/http/rust"}, dir); err != nil {
@@ -94,21 +114,17 @@ func TestRustReactionsWorkersRunTheirTablesChangeQueues(t *testing.T) {
 	}
 	behaviors := string(data)
 	for _, want := range []string{
-		"use crate::database_types::{ProjectChange, TaskChange, PROJECT_CHANGE_QUEUE, TASK_CHANGE_QUEUE};",
+		"use crate::database_types::{\n    CycleChange, CycleDeadline, ProjectChange, TaskChange, CYCLE_CHANGE_QUEUE, CYCLE_DEADLINE_QUEUE,\n    PROJECT_CHANGE_QUEUE, TASK_CHANGE_QUEUE,\n};",
 		`Caller::new("fixture-reactions-api/TaskReactions", Vec::<String>::new())`,
 		"pub fn project_reactions_changes(\n    pool: &Pool,\n) -> Result<SelfCompleting<PostgresQueue<ProjectChange>>, BoxError> {",
 		"pub async fn run_task_reactions_change(",
 		"let run = postgres::run_change(",
 		"fn change_of<M: Serialize>(message: &M) -> Result<TableChange, BoxError> {",
 		"the writes of its rows its behaviors and Project's hear",
+		"pub async fn run_cycle_reactions_deadline(",
 	} {
 		if !strings.Contains(behaviors, want) {
 			t.Errorf("src/behaviors.rs does not contain %q:\n%s", want, behaviors)
-		}
-	}
-	for _, absent := range []string{"deadline_of", "DeadlineRun", "run_deadline"} {
-		if strings.Contains(behaviors, absent) {
-			t.Errorf("src/behaviors.rs holds %s, and the workers run no deadline", absent)
 		}
 	}
 }
@@ -137,7 +153,8 @@ func TestReactionsAPICrateBuilds(t *testing.T) {
 // generated Rust SDK and with raw SQL, and runs both behavior workers'
 // queues and handlers in process (D103): the Reactions cases every
 // language's end-to-end test runs, by the same names, the two of a rule
-// that sets a field among them (#818). Its authenticator
+// that sets a field and a cycle's hand-over of its unfinished issues
+// among them (#818). Its authenticator
 // reads Bearer <subject>:<permission>,... . It skips without the database,
 // without cargo, and in -short mode.
 func TestRustReactionsOperationsAndWorkerOnPostgres(t *testing.T) {
@@ -173,13 +190,16 @@ const reactionsRoundtripTest = `//! Reactions end to end (D103): fixture-reactio
 //! which holds fixture-reactions-db's tables and their change triggers,
 //! called through the generated Rust SDK and written with raw SQL, and its
 //! behavior workers ProjectReactions and TaskReactions run in process, each
-//! its table's change queue.
+//! its table's change queue, and CycleReactions, Cycle's deadline and change
+//! queues.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use API_CRATE::behaviors::{
-    project_reactions_changes, run_project_reactions_change, run_task_reactions_change, task_reactions_changes, RULES_LAYOUT,
+    cycle_reactions_changes, cycle_reactions_deadlines, project_reactions_changes, run_cycle_reactions_change,
+    run_cycle_reactions_deadline, run_project_reactions_change, run_task_reactions_change, task_reactions_changes,
+    RULES_LAYOUT,
 };
 use API_CRATE::runtime::postgres::{deadpool_postgres, tokio_postgres, Pool};
 use API_CRATE::runtime::queue::QueueError;
@@ -323,14 +343,31 @@ impl Database {
         self.client.query_one(&text, &[&row_key]).await.unwrap().get(0)
     }
 
-    /// Waits until both change queues hold no live message: every write so
-    /// far heard and run.
+    /// Waits until the workers' queues hold no live message: every write so
+    /// far heard and run, every deadline due run.
     async fn drained(&self) {
         let started = Instant::now();
-        while self.queued("task_change_queue", None).await + self.queued("project_change_queue", None).await > 0 {
-            assert!(started.elapsed() < Duration::from_secs(10), "the change queues did not drain within 10 s");
+        loop {
+            let mut live = 0;
+            for queue in ["task_change_queue", "project_change_queue", "cycle_change_queue", "cycle_deadline_queue"] {
+                live += self.queued(queue, None).await;
+            }
+            if live == 0 {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "the queues did not drain within 10 s");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    /// How many issues a cycle holds, and how many of them are carried.
+    async fn issues(&self, cycle: &str) -> (i64, i64) {
+        let row = self
+            .client
+            .query_one("SELECT count(*), count(*) FILTER (WHERE carried) FROM issue WHERE cycle_id::text = $1", &[&cycle])
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
     }
 }
 
@@ -375,13 +412,36 @@ fn sdk(base_url: &str, token: Option<&str>) -> FixtureReactionsApiSdk {
     FixtureReactionsApiSdk::new(ClientConfig::with_base_url(base_url.to_string(), token.map(str::to_string), None)).unwrap()
 }
 
-/// ProjectReactions' and TaskReactions' change queues, each in a claim
-/// loop of its own, as their mains run them, until shutdown.
+/// ProjectReactions' and TaskReactions' change queues and CycleReactions'
+/// deadline and change queues, each in a claim loop of its own, as their
+/// mains run them, until shutdown.
 fn start_workers(pool: &Pool, shutdown: &Shutdown) -> Vec<tokio::task::JoinHandle<Result<(), QueueError>>> {
-    start_workers_with(pool, shutdown, Options { concurrency: 2, idle: Duration::from_millis(100), ..Options::default() })
+    let options = Options { concurrency: 2, idle: Duration::from_millis(100), ..Options::default() };
+    let mut workers = start_workers_with(pool, shutdown, options);
+    let (on_deadlines, on_changes) = (pool.clone(), pool.clone());
+    workers.push(tokio::spawn(run_worker(
+        cycle_reactions_deadlines(pool).unwrap(),
+        move |claimed| {
+            let pool = on_deadlines.clone();
+            async move { run_cycle_reactions_deadline(&pool, claimed).await }
+        },
+        options,
+        shutdown.clone(),
+    )));
+    workers.push(tokio::spawn(run_worker(
+        cycle_reactions_changes(pool).unwrap(),
+        move |claimed| {
+            let pool = on_changes.clone();
+            async move { run_cycle_reactions_change(&pool, claimed).await }
+        },
+        options,
+        shutdown.clone(),
+    )));
+    workers
 }
 
-/// start_workers with options of the test's own: a drain's (D145).
+/// ProjectReactions' and TaskReactions' change queues with options of the
+/// test's own: a drain's (D145).
 fn start_workers_with(pool: &Pool, shutdown: &Shutdown, options: Options) -> Vec<tokio::task::JoinHandle<Result<(), QueueError>>> {
     let (on_projects, on_tasks) = (pool.clone(), pool.clone());
     vec![
@@ -423,7 +483,7 @@ async fn reactions_run_through_the_core_and_the_workers() {
 
 async fn cases(db: Arc<Database>) {
     let base_url = serve(db.pool.clone()).await;
-    let lee = sdk(&base_url, Some("lee:projects.write,tasks.write"));
+    let lee = sdk(&base_url, Some("lee:projects.write,tasks.write,cycles.write"));
     let shutdown = Shutdown::new();
     let workers = start_workers(&db.pool, &shutdown);
 
@@ -559,6 +619,51 @@ async fn cases(db: Arc<Database>) {
     lee.task.status.transition(t9, to("done"), None).await.unwrap();
     db.wait_text("task", "priority", &t9_text, None).await;
     assert_eq!(db.status("task", &t9_text).await, "done", "a set moves no status");
+
+    println!("a cycle that completes hands its unfinished issues to the next cycle of its team, 200 a command and the rest from a deadline");
+    // A planned cycle of a team, starting on a day of January.
+    let cycle = |name: &'static str, team: &'static str, day: i64| {
+        let db = Arc::clone(&db);
+        async move {
+            let starts_at = 1_767_225_600_000i64 + (day - 1) * 86_400_000;
+            db.create("Cycle", json!({ "name": name, "team": team, "startsAt": starts_at })).await
+        }
+    };
+    // The next cycle of core by start is Week 2, which starts before Week 3
+    // though it was made after it; edge's cycle is another team's.
+    let (week1, week1_text) = cycle("Week 1", "core", 1).await;
+    let (_, week3_text) = cycle("Week 3", "core", 15).await;
+    let (_, week2_text) = cycle("Week 2", "core", 8).await;
+    let (_, edge_text) = cycle("Edge 1", "edge", 2).await;
+    // 210 issues of Week 1 by raw SQL: 205 unfinished (todo or doing), 3
+    // done and 2 dropped, which have an outcome and stay.
+    let inserted = db
+        .client
+        .execute(
+            "INSERT INTO issue (title, cycle_id, status, status_entered_at)
+             SELECT 'Issue ' || g, $1::text::uuid, CASE WHEN g <= 3 THEN 'done' WHEN g <= 5 THEN 'dropped' WHEN g % 2 = 0 THEN 'doing' ELSE 'todo' END, now()
+             FROM generate_series(1, 210) g",
+            &[&week1_text],
+        )
+        .await
+        .unwrap();
+    assert_eq!(inserted, 210);
+    lee.cycle.status.transition(week1, to("active"), None).await.unwrap();
+    db.drained().await;
+    assert_eq!(db.issues(&week2_text).await, (0, 0), "nothing moves while Week 1 is active");
+    lee.cycle.status.transition(week1, to("completed"), None).await.unwrap();
+    let started = Instant::now();
+    while db.issues(&week2_text).await.0 < 205 {
+        assert!(started.elapsed() < Duration::from_secs(10), "Week 2 holds {:?} issues after 10 s", db.issues(&week2_text).await);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    db.drained().await;
+    // The change's command wrote 200 issues and armed the deadline that
+    // wrote the other 5.
+    assert_eq!(db.issues(&week2_text).await, (205, 205), "Week 2 holds the unfinished issues, carried");
+    assert_eq!(db.issues(&week1_text).await, (5, 0), "Week 1 keeps the issues with an outcome");
+    assert_eq!(db.issues(&week3_text).await, (0, 0));
+    assert_eq!(db.issues(&edge_text).await, (0, 0));
 
     println!("in drain mode each worker takes a slot, drains what a raw write left, and stops of itself");
     let (p7, p7_text) = db.project("p7").await;

@@ -3567,8 +3567,9 @@ when its rows, or the rows that point at it, are written (D103, #818): a
 project that becomes active when a task starts, done once every task is
 done, failed once one fails, a task that starts when it is marked urgent,
 a project that takes the title of the task that started as its headline, a
-task that clears its priority once it is done. Each rule is one `when` and
-one `then`:
+task that clears its priority once it is done, a cycle that hands its
+unfinished issues to the next cycle when it completes. Each rule is one
+`when` and one `then`:
 
 ```ts
 // projects-db
@@ -3645,6 +3646,7 @@ one of:
 | a string, a number, `true` or `false` | that value: a string for a string field, a member for an enum, a number for a number field (a whole one for a `Generic.Int64`), a boolean for a boolean field |
 | `null` | no value: the field must be optional |
 | `{ field: "title" }` | the value an own field of the row whose write the rule heard holds when the rule runs, a to-one relation giving its key: the row itself for `enters` and `changes`, the row of `schema` for `allTerminal` and `anyTerminal`. The two fields hold one type, or are relations to one table, and a field that may be empty sets only an optional one |
+| `{ next: { by: "startsAt", within: "team" } }` | for an optional to-one relation: the row that follows the one it points at now, among the rows of the table it points to whose `within` field holds the same value, ordered by `by`, ties by key; no value when none follows ([Each row that points here](#each-row-that-points-here)) |
 
 A field whose value is not the text a schema writes (a relation, a time, a
 UUID, a list, a JSON field) takes `null` or a `{ field }`, not a literal.
@@ -3666,9 +3668,77 @@ points at, and a value that does not fit. It also refuses rules on the row
 itself that set one another off in a circle: a set of a field sets off
 each `changes` rule on it whose `to` is absent or the value set, or any
 when the value is a `{ field }`, and a move sets off the `enters` rule of
-its state. Setting the rows of another table that point at the row
-(`each`), and the row that follows the one a relation points at (`{ next
-}`), are the next step of #818 and are refused until then.
+its state.
+
+### Each row that points here
+
+`then: { each, set }` sets fields of each row of another table that
+points at the row through a to-one relation (#818). `each` names the
+table (`schema`), its relation to this table (`link`) and, with
+`unfinished: true`, keeps only the rows whose Workflow status has no
+outcome yet. A cycle that completes hands its unfinished issues to the
+next cycle of its team:
+
+```ts
+export abstract class Cycle implements Reactions<Cycle, {
+  rules: [{
+    when: { enters: "completed" };
+    then: {
+      each: { schema: "Issue"; link: "cycle"; unfinished: true };
+      set: { cycle: { next: { by: "startsAt"; within: "team" } }; carried: true };
+    };
+  }];
+}> {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  name: string;
+  team: string;
+  startsAt: Temporal.DateTime;
+  status: Workflow<typeof cycleFlow>;
+}
+
+export abstract class Issue {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  title: string;
+  carried?: boolean;
+  cycle?: Relation<Cycle>;
+  status: Workflow<typeof issueFlow>;
+}
+```
+
+Each row is one update through the core, as a `set` on the row is: its
+validation and guards meet it, and its change queue carries it. A row
+whose update a guard vetoes is left, and the others are written. The
+`set` names fields of the `each` table, and a `{ field }` reads the row
+whose write the rule heard. An issue that is done or dropped has an
+outcome (a terminal state, or one `finished` names), so it stays.
+
+`{ next: { by, within } }` reads the row a relation of the target points
+at now, then finds the row of that table that follows it: the same value
+in `within`, the least `by` greater than its own, ties by key. Each issue
+of the cycle gets the cycle that follows it. When no row follows, or the
+current row's `by` or `within` is empty, the relation is cleared. A
+`{ next }` also works on the row itself or the row `link` points at.
+
+One command writes at most 200 rows. When more rows remain, it arms a
+deadline on the row, due at once, and the worker goes on from the last
+row written. Before each run, the rule checks that the row is still in
+the state its `enters` named, or that the field still holds the value
+its `changes` named; a row that has moved on stops the rest. So a table
+whose rule names `each` gets a deadline queue beside its change queue,
+and its `@behaviorWorker` runs both; other Reactions tables get none.
+
+The build refuses an `each` whose table is not of the same database,
+whose `link` is not a to-one relation of it to this table, with
+`unfinished` on a table with no Workflow (or several), a `then` with
+`each` and a `transition` or a `link`, and a `set` of a field the `each`
+table lacks or of a value that does not fit. It refuses a `{ next }` on a
+field that is not a to-one relation, on a required relation (no row may
+follow), with a `by` or `within` the related table lacks, and with a `by`
+that is not a number, a string, a date or a date-time. A `then` that
+moves and sets in one, a literal time, UUID or JSON value, and rules of
+several tables that set one another off in a circle are not built yet.
 
 `status` names the Workflow field the rules read and move when the table
 has several (`status: "payment"`);
@@ -3691,7 +3761,9 @@ method or tool comes from it.
 A table whose writes a behavior hears gets a change queue in its database:
 a table that implements `Timers` or `Reactions`, and a table another
 table's Reactions names in `allTerminal` or `anyTerminal` (`Task`, which
-`Project`'s rules hear through `task.project`).
+`Project`'s rules hear through `task.project`). A Reactions table gets a
+deadline queue too only when a rule names `each`
+([Each row that points here](#each-row-that-points-here)).
 
 | | For `Task` |
 | --- | --- |

@@ -246,11 +246,48 @@ var tableArmsNoDeadlines = map[string]string{
 	"Comments": commentsStreamed,
 }
 
-// TableArmsDeadlines reports whether a table's use of the behavior name
-// arms deadlines: its declaration says so (armsDeadlines), and a table
-// leaves out none of the operations that arm them (tableArmsNoDeadlines).
-func TableArmsDeadlines(name string, armsDeadlines bool) bool {
-	return armsDeadlines && tableArmsNoDeadlines[name] == ""
+// TableArmsDeadlines reports whether a table's use of the behavior name,
+// with its config, arms deadlines: its declaration says so
+// (armsDeadlines), a table leaves out none of the operations that arm them
+// (tableArmsNoDeadlines), and the config holds what arms one where a
+// behavior's deadline is its config's (tableArmsByConfig).
+func TableArmsDeadlines(name string, armsDeadlines bool, config json.RawMessage) bool {
+	if !armsDeadlines || tableArmsNoDeadlines[name] != "" {
+		return false
+	}
+	if arms, ok := tableArmsByConfig[name]; ok {
+		return arms(config)
+	}
+	return true
+}
+
+// tableArmsByConfig are the behaviors whose use arms a deadline only when
+// its config says what it is for, each with the check of a config:
+// Reactions arms one to go on with the rows of a rule's then.each (#818),
+// so a table whose rules have none keeps no deadline queue.
+var tableArmsByConfig = map[string]func(json.RawMessage) bool{
+	"Reactions": reactionsArmsDeadlines,
+}
+
+// reactionsArmsDeadlines reports whether a Reactions config has a rule
+// whose then names each.
+func reactionsArmsDeadlines(config json.RawMessage) bool {
+	var parsed struct {
+		Rules []struct {
+			Then struct {
+				Each json.RawMessage `json:"each"`
+			} `json:"then"`
+		} `json:"rules"`
+	}
+	if json.Unmarshal(config, &parsed) != nil {
+		return false
+	}
+	for _, rule := range parsed.Rules {
+		if len(rule.Then.Each) > 0 && string(rule.Then.Each) != "null" {
+			return true
+		}
+	}
+	return false
 }
 
 // RefusedMember is a member of a behavior's config that a table's use of it

@@ -180,10 +180,12 @@ const TRANSCRIPTS: readonly { readonly file: string; readonly floor: number }[] 
   // Workflow's named states (#817): a transition to a named state moves the
   // status to its category and sets the relation in one command.
   { file: 'core-workflow-named', floor: 37 },
-  // Reactions' set (#818): a rule's update of its row's own fields, and of
-  // the row its link points at, in the change command of the row it heard,
-  // each update heard in turn from the row's own queue.
-  { file: 'core-reactions-set', floor: 64 },
+  // Reactions' set (#818): a rule's update of its row's own fields, of the
+  // row its link points at, and of each unfinished row of another type
+  // that points at it, to the next row by a field within a scope, in the
+  // change command of the row it heard, each update heard in turn from the
+  // row's own queue.
+  { file: 'core-reactions-set', floor: 96 },
   // The declarative vocabulary (D103's step 5): test.Votes, whose
   // declaration states its rules, which the transcript holds whole and the
   // core is handed (declare) before the replay.

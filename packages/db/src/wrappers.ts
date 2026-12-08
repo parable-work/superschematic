@@ -223,12 +223,21 @@ export type ReactionRuleOn<T> =
  * guard, Revisions and its change queue meet as they meet any update. A row
  * whose guards refuse the update is left as it is. Two rules with one when
  * do both, in the order the config lists them. Heard names the fields a
- * `{ field }` may read. each, the rows of another table that point at the
- * row, waits for the next step of #818.
+ * `{ field }` may read. With each, a set writes the rows of another table
+ * whose relation link points at the row, only those whose status has no
+ * outcome when unfinished, each in an update of its own; a command writes
+ * 200 of them at most and goes on with the rest in another. The build holds
+ * each's table, its link and the fields it sets to the schema.
  */
 export type ReactionThenOn<T, Heard extends string = string> =
   | { readonly transition: string; readonly link?: Extract<keyof T, string>; readonly set?: never; readonly each?: never }
   | { readonly set: ReactionSetOn<T, Heard>; readonly link?: never; readonly transition?: never; readonly each?: never }
+  | {
+      readonly each: { readonly schema: string; readonly link: string; readonly unfinished?: boolean };
+      readonly set: { readonly [field: string]: ReactionValueOn<Heard> | ReactionNextOn<unknown> };
+      readonly link?: never;
+      readonly transition?: never;
+    }
   | {
       [L in RelationNameOf<T>]: {
         readonly link: L;
@@ -240,21 +249,37 @@ export type ReactionThenOn<T, Heard extends string = string> =
 
 /**
  * The own fields of the table R a then sets, each by its name, a to-one
- * relation by the relation's (#818). The build refuses a key, an audit field
- * and a field a behavior owns, a value that does not fit the field, and null
- * for a field that is not optional.
+ * relation by the relation's (#818), which may also take `{ next }` with by
+ * and within named by the table it points at. The build refuses a key, an
+ * audit field and a field a behavior owns, a value that does not fit the
+ * field, and null or `{ next }` for a field that is not optional.
  */
 export type ReactionSetOn<R, Heard extends string = string> = {
-  readonly [F in Extract<keyof R, string>]?: ReactionValueOn<Heard>;
+  readonly [F in Extract<keyof R, string>]?: F extends RelationNameOf<R>
+    ? ReactionValueOn<Heard> | ReactionNextOn<NonNullable<R[F]>>
+    : ReactionValueOn<Heard>;
 };
 
 /**
  * What a then sets a field to (#818): a string, a number or a boolean; null,
  * which clears it; or `{ field }`, the value an own field of the row the rule
  * heard holds when the rule runs, a to-one relation by its name giving its
- * key.
+ * key. A to-one relation may also take `{ next }` (ReactionNextOn).
  */
 export type ReactionValueOn<Heard extends string = string> = string | number | boolean | null | { readonly field: Heard };
+
+/**
+ * The row of the table R a to-one relation points at that follows the one it
+ * points at now (#818): by the field by and then by key, among the rows whose
+ * field within holds what that one's holds; null when none follows. by is a
+ * number, a string, a date or a date-time, which the build checks.
+ */
+export type ReactionNextOn<R> = {
+  readonly next: {
+    readonly by: unknown extends R ? string : Extract<keyof R, string>;
+    readonly within: unknown extends R ? string : Extract<keyof R, string>;
+  };
+};
 
 /**
  * Rules that move Workflow statuses and set fields after a write commits

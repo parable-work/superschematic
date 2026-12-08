@@ -14,7 +14,7 @@ postgresQueue, both from the runtime's ./postgres entry. Delivery is at
 least once.
 */
 
-import type { ProjectChange, TaskChange } from './types';
+import type { CycleChange, CycleDeadline, ProjectChange, TaskChange } from './types';
 
 /** A field of a queue's message and the column it writes. */
 export interface QueueField {
@@ -107,6 +107,136 @@ export interface QueueDefinition<M, Enqueue = M> {
   /** The type an enqueue accepts, which no definition sets. */
   readonly enqueue?: (message: Enqueue) => void;
 }
+
+/**
+ * CycleChange: a message whose handler fails is due again after 30s, doubled
+ * for each attempt before, up to 3600s, and is dead after 5 such retries; a
+ * claim holds it for 60s unless extended. A done message is deleted as it completes.
+ *
+ * The writes of Cycle's rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).
+ */
+export const cycleChangeQueue: QueueDefinition<CycleChange> = {
+  name: "CycleChange",
+  database: "fixture-reactions-db",
+  table: "cycle_change_queue",
+  retries: 5,
+  backoffSeconds: 30,
+  maxBackoffSeconds: 3600,
+  leaseSeconds: 60,
+  retainSeconds: 0,
+  fields: [
+    { name: "rowKey", column: "row_key", uuid: true },
+    { name: "write", column: "write" },
+    { name: "at", column: "at" },
+    { name: "before", column: "before", json: true },
+    { name: "after", column: "\"after\"", json: true },
+  ],
+  statements: {
+    insert: `INSERT INTO cycle_change_queue`,
+    dueIn: `clock_timestamp() + make_interval(secs => $1)`,
+    expire: `UPDATE cycle_change_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
+  last_error = 'the claim of its last attempt expired before its handler finished', updated_at = now()
+WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
+    claim: `WITH due AS (
+  SELECT m.id FROM cycle_change_queue AS m
+  WHERE ((m.state = 'ready' AND m.due_at <= now()) OR (m.state = 'claimed' AND m.claim_expires_at <= now()))
+    AND NOT EXISTS (SELECT 1 FROM cycle_change_queue AS o WHERE o.row_key = m.row_key AND o.id <> m.id
+      AND (o.state = 'claimed' OR (m.state = 'ready' AND o.state = 'ready' AND (o.created_at, o.id) < (m.created_at, m.id))))
+  ORDER BY m.due_at, m.id
+  LIMIT $1
+  FOR UPDATE OF m SKIP LOCKED
+)
+UPDATE cycle_change_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
+  claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
+FROM due WHERE q.id = due.id
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.write, q.at, q.before, q."after", q.traceparent`,
+    complete: `DELETE FROM cycle_change_queue
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+    fail: `UPDATE cycle_change_queue SET
+  state = CASE WHEN attempts > $3 THEN 'dead' ELSE 'ready' END,
+  due_at = CASE WHEN attempts > $3 THEN due_at ELSE now() + make_interval(secs => LEAST($4 * power(2, LEAST(attempts - 1, 40)), $6)) END,
+  last_error = $5, claim_token = NULL, claim_expires_at = NULL, updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'
+RETURNING state`,
+    extend: `UPDATE cycle_change_queue SET claim_expires_at = now() + make_interval(secs => $3), updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+    release: `UPDATE cycle_change_queue SET state = 'ready', attempts = GREATEST(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+    prune: `DELETE FROM cycle_change_queue WHERE id IN (
+  SELECT id FROM cycle_change_queue
+  WHERE state = 'done' AND updated_at <= now() - make_interval(secs => $1)
+  ORDER BY updated_at
+  LIMIT $2
+  FOR UPDATE SKIP LOCKED
+)`,
+    slot: `SELECT pg_try_advisory_lock(hashtext('superschematic.drain.cycle_change_queue'), $1::int)`,
+    nextDue: `SELECT EXTRACT(EPOCH FROM min(due_at) - clock_timestamp())::float8 FROM cycle_change_queue WHERE state = 'ready' AND due_at > clock_timestamp()`,
+  },
+};
+
+/**
+ * CycleDeadline: a message whose handler fails is due again after 30s, doubled
+ * for each attempt before, up to 3600s, and is dead after 5 such retries; a
+ * claim holds it for 60s unless extended. A done message is deleted as it completes.
+ *
+ * The deadlines Cycle's behaviors arm, one message per row, use and deadline, due when it falls due (D103).
+ */
+export const cycleDeadlineQueue: QueueDefinition<CycleDeadline> = {
+  name: "CycleDeadline",
+  database: "fixture-reactions-db",
+  table: "cycle_deadline_queue",
+  retries: 5,
+  backoffSeconds: 30,
+  maxBackoffSeconds: 3600,
+  leaseSeconds: 60,
+  retainSeconds: 0,
+  fields: [
+    { name: "rowKey", column: "row_key", uuid: true },
+    { name: "useId", column: "use_id" },
+    { name: "name", column: "\"name\"" },
+    { name: "at", column: "at" },
+    { name: "payload", column: "payload", json: true },
+  ],
+  statements: {
+    insert: `INSERT INTO cycle_deadline_queue`,
+    dueIn: `clock_timestamp() + make_interval(secs => $1)`,
+    expire: `UPDATE cycle_deadline_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
+  last_error = 'the claim of its last attempt expired before its handler finished', updated_at = now()
+WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
+    claim: `WITH due AS (
+  SELECT id FROM cycle_deadline_queue
+  WHERE (state = 'ready' AND due_at <= now()) OR (state = 'claimed' AND claim_expires_at <= now())
+  ORDER BY due_at, id
+  LIMIT $1
+  FOR UPDATE SKIP LOCKED
+)
+UPDATE cycle_deadline_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
+  claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
+FROM due WHERE q.id = due.id
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload, q.traceparent`,
+    complete: `DELETE FROM cycle_deadline_queue
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+    fail: `UPDATE cycle_deadline_queue SET
+  state = CASE WHEN attempts > $3 THEN 'dead' ELSE 'ready' END,
+  due_at = CASE WHEN attempts > $3 THEN due_at ELSE now() + make_interval(secs => LEAST($4 * power(2, LEAST(attempts - 1, 40)), $6)) END,
+  last_error = $5, claim_token = NULL, claim_expires_at = NULL, updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'
+RETURNING state`,
+    extend: `UPDATE cycle_deadline_queue SET claim_expires_at = now() + make_interval(secs => $3), updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+    release: `UPDATE cycle_deadline_queue SET state = 'ready', attempts = GREATEST(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+    prune: `DELETE FROM cycle_deadline_queue WHERE id IN (
+  SELECT id FROM cycle_deadline_queue
+  WHERE state = 'done' AND updated_at <= now() - make_interval(secs => $1)
+  ORDER BY updated_at
+  LIMIT $2
+  FOR UPDATE SKIP LOCKED
+)`,
+    slot: `SELECT pg_try_advisory_lock(hashtext('superschematic.drain.cycle_deadline_queue'), $1::int)`,
+    nextDue: `SELECT EXTRACT(EPOCH FROM min(due_at) - clock_timestamp())::float8 FROM cycle_deadline_queue WHERE state = 'ready' AND due_at > clock_timestamp()`,
+  },
+};
 
 /**
  * ProjectChange: a message whose handler fails is due again after 30s, doubled

@@ -526,12 +526,29 @@ export type ReactionsConfigSchema = {
   readonly rules: ReadonlyArray<{
     /** What the rule does, one of the two: move the instance, or the instance its link points to, to a state through Workflow's transition, or set own fields of it, as an update of its own. */
     readonly then: {
+      /** With a set and no link: the targets are the instances of schema that link to this one through link, those whose status has no outcome when unfinished is true, each set in an update of its own. A command sets 200 at most and goes on with the rest in another, from a deadline on the instance that is due at once. */
+      readonly each?: {
+        /** The link of that schema that points to this type's schema. */
+        readonly link: string;
+        /** The schema of the instances to set, which links to this one. */
+        readonly schema: string;
+        /** Only the instances whose status has no outcome: not in a terminal state of their schema's Workflow, nor one its finished names. */
+        readonly unfinished?: boolean;
+      };
       /** A link of the type's Links config: the target is the instance it points to. The instance itself when absent. */
       readonly link?: string;
       /** Own fields of the target to set, by JSON key, a to-one relation by its name. The write is an update of the target: its validation, every behavior's guard, Revisions and its change queue meet it as they meet any update, and a target whose guards refuse it is left as it is. A key, an audit field and a field a behavior owns are refused. */
       readonly set?: { readonly [key: string]: string | number | boolean | null | {
         /** An own field of the instance whose write the rule heard, by JSON key, a to-one relation by its name, which gives the key it holds: the instance itself for an enters or a changes rule, the linking instance for an allTerminal or an anyTerminal rule. */
         readonly field: string;
+      } | {
+        /** For a to-one relation: the instance of its schema that follows the one it points to now, by by and then by key, among those whose within holds what that one's holds; null when none follows. */
+        readonly next: {
+          /** The field of the relation's schema the instances are ordered by. */
+          readonly by: string;
+          /** The field of the relation's schema the instances share. */
+          readonly within: string;
+        };
       } };
       /** The state to move the target to. */
       readonly transition?: string;
@@ -539,6 +556,14 @@ export type ReactionsConfigSchema = {
       readonly set: { readonly [key: string]: string | number | boolean | null | {
         /** An own field of the instance whose write the rule heard, by JSON key, a to-one relation by its name, which gives the key it holds: the instance itself for an enters or a changes rule, the linking instance for an allTerminal or an anyTerminal rule. */
         readonly field: string;
+      } | {
+        /** For a to-one relation: the instance of its schema that follows the one it points to now, by by and then by key, among those whose within holds what that one's holds; null when none follows. */
+        readonly next: {
+          /** The field of the relation's schema the instances are ordered by. */
+          readonly by: string;
+          /** The field of the relation's schema the instances share. */
+          readonly within: string;
+        };
       } };
     });
     /** What sets the rule off: one of enters, changes, allTerminal, anyTerminal, holds and revised. */

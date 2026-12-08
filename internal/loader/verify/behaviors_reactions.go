@@ -46,10 +46,28 @@ type reactionsRule struct {
 		Transition string  `json:"transition"`
 		Link       *string `json:"link"`
 		// Set holds each field a then sets (#818), its value raw: a
-		// string, a number, a boolean, null or { field }. Nil for a then
-		// that moves.
+		// string, a number, a boolean, null, { field } or { next }. Nil for
+		// a then that moves.
 		Set map[string]json.RawMessage `json:"set"`
+		// Each names the rows of another table a set writes (#818).
+		Each *reactionsEach `json:"each"`
 	} `json:"then"`
+}
+
+// reactionsEach is a then's each (#818): the table whose rows a set writes,
+// its relation to the table, and whether only the rows whose status has no
+// outcome.
+type reactionsEach struct {
+	Schema     string `json:"schema"`
+	Link       string `json:"link"`
+	Unfinished bool   `json:"unfinished"`
+}
+
+// reactionsNext is a set's { next } (#818): the fields of the relation's
+// table the rows are ordered by and share.
+type reactionsNext struct {
+	By     string `json:"by"`
+	Within string `json:"within"`
 }
 
 // reactionsFlow is a Workflow config as Reactions' checks read it.
@@ -79,8 +97,9 @@ type reactionsTerminal struct {
 // (D103's step 5), then each changes rule's field, then each holds and
 // revised rule, which wait for the core (a revised rule for its read of a
 // version graph), then each rule's read of the status, then each rule's
-// Workflow states, cross-table facts, the fields a then sets and the values
-// it gives them (#818, reactionsSet), transition reachability, and cycles
+// Workflow states, cross-table facts, a then's each (reactionsEachOf), the
+// fields a then sets and the values it gives them, { next } among them
+// (#818, reactionsSet), transition reachability, and cycles
 // among self-rules: the states their moves go round, and the rules whose
 // sets and moves set one another off in a circle. A config the
 // configSchema refuses is reported by checkTypeBehaviors and left alone
@@ -199,12 +218,29 @@ func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 				return
 			}
 		}
+		if rule.Then.Each != nil {
+			switch {
+			case rule.Then.Set == nil:
+				fail("rule %d: then.each names the rows a set writes, and the then moves: a then with each sets their fields", n)
+				return
+			case rule.Then.Link != nil:
+				fail("rule %d: then.each and then.link %s each name the rows a then writes: a then names one", n, *rule.Then.Link)
+				return
+			}
+			if why := reactionsEachOf(schema, td, rule.Then.Each); why != "" {
+				fail("rule %d: %s", n, why)
+				return
+			}
+		}
 		if rule.Then.Set != nil {
-			// A set's target is the table, or the one its link points at,
-			// and the row it reads fields of the one whose write the rule
-			// heard: the table's, or the linking table's for a terminal
-			// rule (#818).
+			// A set's target is the table, the one its link points at, or
+			// the one each names, and the row it reads fields of the one
+			// whose write the rule heard: the table's, or the linking
+			// table's for a terminal rule (#818).
 			target, heard := td, td
+			if rule.Then.Each != nil {
+				target = schema.Types[rule.Then.Each.Schema]
+			}
 			if rule.Then.Link != nil {
 				linked, why := reactionsLinkTarget(schema, td, *rule.Then.Link)
 				if why != "" {
@@ -228,7 +264,7 @@ func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 				return
 			}
 		}
-		if rule.Then.Link != nil {
+		if rule.Then.Link != nil || rule.Then.Each != nil {
 			continue
 		}
 		onOwnStatus := onStatus != nil && statusUse != nil && onStatus.UseID() == statusUse.UseID()
@@ -384,7 +420,9 @@ func reactionsNotOwn(schema *ir.Schema, reg *registry.Registry, td *ir.TypeDef, 
 // value of; a literal fits the field (reactionsLiteral); null clears a
 // field that is optional; and a { field } reads an own field of heard whose
 // type is the field's, a relation to the table the field's relation points
-// at, and which holds a value wherever the field is required.
+// at, and which holds a value wherever the field is required; and a { next }
+// sets an optional to-one relation, by and within fields of the table it
+// points at (reactionsNextOf).
 func reactionsSet(schema *ir.Schema, reg *registry.Registry, target, heard *ir.TypeDef, set map[string]json.RawMessage) string {
 	own := reactionsOwnFields(schema, target)
 	find := func(fields []reactionsOwn, name string) *reactionsOwn {
@@ -410,14 +448,20 @@ func reactionsSet(schema *ir.Schema, reg *registry.Registry, target, heard *ir.T
 		}
 		raw := bytes.TrimSpace(set[name])
 		var read struct {
-			Field *string `json:"field"`
+			Field *string        `json:"field"`
+			Next  *reactionsNext `json:"next"`
 		}
+		isObject := len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &read) == nil
 		switch {
 		case string(raw) == "null":
 			if field.field != nil && field.field.Required {
 				return fmt.Sprintf("then.set.%s is null, and %s is required: null clears an optional field", name, name)
 			}
-		case len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &read) == nil && read.Field != nil:
+		case isObject && read.Next != nil:
+			if why := reactionsNextOf(schema, target, field, name, read.Next); why != "" {
+				return why
+			}
+		case isObject && read.Field != nil:
 			if heard == nil {
 				continue
 			}
@@ -439,6 +483,105 @@ func reactionsSet(schema *ir.Schema, reg *registry.Registry, target, heard *ir.T
 		}
 	}
 	return ""
+}
+
+// reactionsNextOf is why a then cannot set field of target to { next }, the
+// whole reason, or "" (#818): the field is a to-one relation, optional, as
+// next gives null when none follows, and by and within name own fields of
+// the table it points at that the core reads, by one it orders: a number,
+// a string, a date or a date-time.
+func reactionsNextOf(schema *ir.Schema, target *ir.TypeDef, field *reactionsOwn, name string, next *reactionsNext) string {
+	if field.relation == "" {
+		return fmt.Sprintf("then.set.%s is { next }, and %s is not a to-one relation of %s: next follows the instance a relation points to", name, name, target.Name)
+	}
+	if field.field != nil && field.field.Required {
+		return fmt.Sprintf("then.set.%s is { next }, and %s is required: next gives null when no instance follows", name, name)
+	}
+	related := schema.Types[field.relation]
+	if related == nil {
+		return ""
+	}
+	theirs := reactionsOwnFields(schema, related)
+	find := func(want string) *reactionsOwn {
+		for i := range theirs {
+			if theirs[i].name == want {
+				return &theirs[i]
+			}
+		}
+		return nil
+	}
+	for _, member := range []struct{ key, name string }{{"by", next.By}, {"within", next.Within}} {
+		own := find(member.name)
+		if own == nil {
+			names := make([]string, len(theirs))
+			for i, f := range theirs {
+				names[i] = f.name
+			}
+			known := "none"
+			if len(names) > 0 {
+				known = strings.Join(names, ", ")
+			}
+			return fmt.Sprintf("then.set.%s.next.%s names %s, which is not a field of %s (%s)", name, member.key, member.name, related.Name, known)
+		}
+		if why := unread(&own.column, own.field); why != "" {
+			return fmt.Sprintf("then.set.%s.next.%s names %s, which is %s", name, member.key, member.name, why)
+		}
+		if member.key == "by" && !reactionsOrders(schema, own) {
+			what := own.column.Type
+			switch {
+			case own.relation != "":
+				what = "a relation to " + own.relation
+			case own.field != nil:
+				what = typeName(own.field.TypeRef)
+			}
+			return fmt.Sprintf("then.set.%s.next.by names %s, which holds %s: next orders by a number, a string, a date or a date-time", name, member.name, what)
+		}
+	}
+	return ""
+}
+
+// reactionsOrders reports whether next orders rows by an own field (#818):
+// one value of a number, a string, a date or a date-time, which the core
+// holds as a number or as text that sorts as it does.
+func reactionsOrders(schema *ir.Schema, own *reactionsOwn) bool {
+	fd := own.field
+	if own.relation != "" || fd == nil || fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField || schema.Enums[fd.TypeRef.Name] != nil {
+		return false
+	}
+	switch fd.TypeRef.Name {
+	case "string", "number", "Generic.Int64", "Generic.Float64", "Temporal.DateTime", "Temporal.PlainDate":
+		return true
+	}
+	return false
+}
+
+// reactionsEachOf is why a then's each cannot name its rows on td, or ""
+// (#818): its schema is a table of the database whose link is a to-one
+// relation of it that points at td, and with unfinished it composes one
+// Workflow, whose outcomes the rule reads.
+func reactionsEachOf(schema *ir.Schema, td *ir.TypeDef, each *reactionsEach) string {
+	rows := schema.Types[each.Schema]
+	if rows == nil || rows.Role != ir.RoleDBTable || rows.JsonField {
+		return fmt.Sprintf("then.each names %s, which is not a table of %s", each.Schema, schema.Name)
+	}
+	link := fieldNamedIn(rows, each.Link)
+	switch {
+	case link != nil && !link.Owned() && sqlutil.IsTableRelation(schema, link) && link.TypeRef.IsArray:
+		return fmt.Sprintf("then.each names link %s of %s, which holds a list of targets, and a rule reads the rows that point at the instance", each.Link, each.Schema)
+	case link == nil || link.Owned() || !sqlutil.IsTableRelation(schema, link) || link.TypeRef.Name != td.Name:
+		return fmt.Sprintf("then.each names link %s of %s, which has no such link to %s", each.Link, each.Schema, td.Name)
+	}
+	if !each.Unfinished {
+		return ""
+	}
+	switch workflows := workflowUses(rows); len(workflows) {
+	case 0:
+		return fmt.Sprintf("then.each names %s with unfinished, and %s does not compose Workflow, so its rows have no status", each.Schema, each.Schema)
+	case 1:
+		return ""
+	default:
+		return fmt.Sprintf("then.each names %s with unfinished, and %s has several Workflows (%s): a rule reads a table's one Workflow", each.Schema, each.Schema, strings.Join(workflows, ", "))
+	}
 }
 
 // reactionsCopies is why the value of from, an own field of the heard

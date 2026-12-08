@@ -9,6 +9,35 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- Create tables (without foreign key constraints)
 
+CREATE TABLE cycle (
+  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  "name" TEXT NOT NULL,
+  team TEXT NOT NULL,
+  starts_at TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL,
+  status_entered_at TIMESTAMPTZ,
+  _version BIGINT DEFAULT 1 NOT NULL
+);
+
+COMMENT ON TABLE cycle IS 'A cycle of a team (#818): a cycle that completes hands each of its
+unfinished issues to the next cycle of its team by start, each an update
+of the issue, and marks it carried over. A cycle with more than 200 such
+issues hands them over 200 a command, from a deadline on the cycle that
+goes on from the last issue.';
+
+CREATE TABLE issue (
+  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  title TEXT NOT NULL,
+  carried BOOLEAN,
+  cycle_id UUID,
+  status TEXT NOT NULL,
+  status_entered_at TIMESTAMPTZ,
+  _version BIGINT DEFAULT 1 NOT NULL
+);
+
+COMMENT ON TABLE issue IS 'An issue in a cycle, or in none (#818). One that is done or dropped has
+an outcome, and stays in its cycle when the cycle completes.';
+
 CREATE TABLE project (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   "name" TEXT NOT NULL,
@@ -38,6 +67,48 @@ COMMENT ON TABLE task IS 'A task of a project (D103): a task that starts moves i
 active, and one marked urgent starts. A task that starts gives its
 project its title as the headline, an update of the project, and one
 that is done clears its own priority, an update of itself (#818).';
+
+CREATE TABLE cycle_change_queue (
+  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  row_key UUID NOT NULL,
+  write TEXT NOT NULL,
+  at BIGINT NOT NULL,
+  before JSONB,
+  "after" JSONB,
+  state TEXT DEFAULT 'ready' NOT NULL,
+  attempts INTEGER DEFAULT 0 NOT NULL,
+  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  claim_expires_at TIMESTAMPTZ,
+  claim_token UUID,
+  last_error TEXT,
+  traceparent TEXT,
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_cycle_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
+);
+
+COMMENT ON TABLE cycle_change_queue IS 'The writes of Cycle''s rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).';
+
+CREATE TABLE cycle_deadline_queue (
+  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  row_key UUID NOT NULL,
+  use_id TEXT NOT NULL,
+  "name" TEXT NOT NULL,
+  at BIGINT NOT NULL,
+  payload JSONB,
+  state TEXT DEFAULT 'ready' NOT NULL,
+  attempts INTEGER DEFAULT 0 NOT NULL,
+  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  claim_expires_at TIMESTAMPTZ,
+  claim_token UUID,
+  last_error TEXT,
+  traceparent TEXT,
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_cycle_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
+);
+
+COMMENT ON TABLE cycle_deadline_queue IS 'The deadlines Cycle''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).';
 
 CREATE TABLE project_change_queue (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
@@ -83,6 +154,12 @@ COMMENT ON TABLE task_change_queue IS 'The writes of Task''s rows its behaviors 
 
 -- Add foreign key constraints
 
+ALTER TABLE issue
+  ADD CONSTRAINT fk_issue_cycle_id
+  FOREIGN KEY (cycle_id)
+  REFERENCES cycle(id)
+  ON DELETE CASCADE;
+
 ALTER TABLE task
   ADD CONSTRAINT fk_task_project_id
   FOREIGN KEY (project_id)
@@ -90,6 +167,26 @@ ALTER TABLE task
   ON DELETE CASCADE;
 
 -- Create indexes
+
+CREATE INDEX idx_cycle_change_queue_due_at ON cycle_change_queue USING BTREE (due_at) WHERE state = 'ready';
+
+CREATE INDEX idx_cycle_change_queue_claim_expires_at ON cycle_change_queue USING BTREE (claim_expires_at) WHERE state = 'claimed';
+
+CREATE INDEX idx_cycle_change_queue_updated_at ON cycle_change_queue USING BTREE (updated_at) WHERE state = 'done';
+
+CREATE INDEX idx_cycle_change_queue_ready_key ON cycle_change_queue USING BTREE (row_key) WHERE state = 'ready';
+
+CREATE UNIQUE INDEX uq_cycle_change_queue_claimed_key ON cycle_change_queue USING BTREE (row_key) WHERE state = 'claimed';
+
+CREATE INDEX idx_cycle_deadline_queue_due_at ON cycle_deadline_queue USING BTREE (due_at) WHERE state = 'ready';
+
+CREATE INDEX idx_cycle_deadline_queue_claim_expires_at ON cycle_deadline_queue USING BTREE (claim_expires_at) WHERE state = 'claimed';
+
+CREATE INDEX idx_cycle_deadline_queue_updated_at ON cycle_deadline_queue USING BTREE (updated_at) WHERE state = 'done';
+
+CREATE UNIQUE INDEX idx_cycle_deadline_queue_row_key_use_id_name ON cycle_deadline_queue USING BTREE (row_key, use_id, "name") WHERE state IN ('ready', 'claimed');
+
+CREATE INDEX idx_cycle_deadline_queue_row_key ON cycle_deadline_queue USING BTREE (row_key);
 
 CREATE INDEX idx_project_change_queue_due_at ON project_change_queue USING BTREE (due_at) WHERE state = 'ready';
 
@@ -112,6 +209,30 @@ CREATE INDEX idx_task_change_queue_ready_key ON task_change_queue USING BTREE (r
 CREATE UNIQUE INDEX uq_task_change_queue_claimed_key ON task_change_queue USING BTREE (row_key) WHERE state = 'claimed';
 
 -- Create version bump functions and triggers for optimistic entities
+
+CREATE OR REPLACE FUNCTION cycle_bump_version() RETURNS trigger AS $$
+BEGIN
+  -- BEFORE UPDATE: the stored row takes the next version.
+  NEW._version := OLD._version + 1;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_cycle_bump_version
+  BEFORE UPDATE ON cycle
+  FOR EACH ROW EXECUTE FUNCTION cycle_bump_version();
+
+CREATE OR REPLACE FUNCTION issue_bump_version() RETURNS trigger AS $$
+BEGIN
+  -- BEFORE UPDATE: the stored row takes the next version.
+  NEW._version := OLD._version + 1;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_issue_bump_version
+  BEFORE UPDATE ON issue
+  FOR EACH ROW EXECUTE FUNCTION issue_bump_version();
 
 CREATE OR REPLACE FUNCTION project_bump_version() RETURNS trigger AS $$
 BEGIN
@@ -139,6 +260,52 @@ CREATE TRIGGER trg_task_bump_version
 
 -- Create the functions and triggers that write a table's change queue: a
 -- message for each write of a row its behaviors hear, whoever writes it
+
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION "cycle_changes"() RETURNS trigger AS $$
+DECLARE
+  written timestamptz := clock_timestamp();
+BEGIN
+  -- Writes a message of CycleChange for each write of a row of cycle
+  -- its behaviors hear, whoever makes it (D103).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"cycle"') THEN
+    RAISE EXCEPTION 'cycle_changes is the trigger function of cycle alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'UPDATE' AND NOT (OLD."name" IS DISTINCT FROM NEW."name" OR OLD."team" IS DISTINCT FROM NEW."team" OR OLD."starts_at" IS DISTINCT FROM NEW."starts_at" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
+    RETURN NULL;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO "cycle_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
+    VALUES (NEW."id", 'insert', floor(extract(epoch FROM written) * 1000)::bigint, NULL, jsonb_build_object('name', NEW."name", 'team', NEW."team", 'starts_at', NEW."starts_at", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+  ELSIF TG_OP = 'UPDATE' THEN
+    INSERT INTO "cycle_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
+    VALUES (NEW."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('name', OLD."name", 'team', OLD."team", 'starts_at', OLD."starts_at", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), jsonb_build_object('name', NEW."name", 'team', NEW."team", 'starts_at', NEW."starts_at", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+  ELSE
+    INSERT INTO "cycle_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
+    VALUES (OLD."id", 'delete', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('name', OLD."name", 'team', OLD."team", 'starts_at', OLD."starts_at", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
+  END IF;
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
+
+CREATE TRIGGER trg_cycle_changes
+  AFTER INSERT OR UPDATE OR DELETE ON cycle
+  FOR EACH ROW EXECUTE FUNCTION cycle_changes();
 
 DO $pin$
 DECLARE

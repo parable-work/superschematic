@@ -1,6 +1,6 @@
 {
   "name": "core-reactions-set",
-  "description": "Reactions' set (#818, its first step): a rule's then sets own fields of the row itself, or of the row its to-one relation link points at, in one update of that row, which its validation, every behavior's guard and its change queue meet as they meet any update. A value is a string, a number, a boolean, null, which clears the field, or { field }, an own field of the row whose write the rule heard: the row itself for an enters or a changes rule, the linking row for an allTerminal or an anyTerminal rule. The row's own rules hear the write from its change queue; a set that leaves the fields as they are writes nothing; a guard's veto of the update leaves the target as it is and the rule's other effects standing. A then holds a transition or a set, one of the two. each, the rows of another table that point at the row, and { next } wait for the next step of #818 and are refused at define by name. Cases written by hand in the recorded format, since no engine ran a set. The relations are the engine's Links, which the replay reads as a table's relations. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words; what only the engine's store answers (sequence numbers, versions, timestamps, the document a define echoes) is left out.",
+  "description": "Reactions' set (#818): a rule's then sets own fields of the row itself, or of the row its to-one relation link points at, in one update of that row, which its validation, every behavior's guard and its change queue meet as they meet any update. A value is a string, a number, a boolean, null, which clears the field, { field }, an own field of the row whose write the rule heard: the row itself for an enters or a changes rule, the linking row for an allTerminal or an anyTerminal rule, or { next: { by, within } } on a relation, the row that follows the one it points at by by among those that share within. The row's own rules hear the write from its change queue; a set that leaves the fields as they are writes nothing; a guard's veto of the update leaves the target as it is and the rule's other effects standing. A then holds a transition or a set, one of the two. With each, the then sets the rows of another table that point at the row, those whose status has no outcome when unfinished, each in an update of its own. Cases written by hand in the recorded format, since no engine ran a set. The relations are the engine's Links, which the replay reads as a table's relations. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words; what only the engine's store answers (sequence numbers, versions, timestamps, the document a define echoes) is left out.",
   "source": "written by hand (#818): runtime/engine/testdata/rules/scenarios/core-reactions-set.json",
   "shared": {},
   "scenarios": [
@@ -1425,7 +1425,1152 @@
       ]
     },
     {
-      "name": "Reactions set > a define refuses a set of a field the type lacks or a behavior owns, a field of the heard row the type lacks, a then that moves and sets, each and next, which wait for the next step of #818, and rules on the row itself that set one another off",
+      "name": "Reactions set > a completed cycle hands each of its unfinished issues to the next cycle of its team by week, each in an update of its own: not a done or a dropped one, nor one of another cycle, and none follows the last",
+      "behaviors": [
+        "Workflow",
+        "Reactions"
+      ],
+      "principals": {
+        "alice": {
+          "subject": "alice",
+          "permissions": []
+        }
+      },
+      "steps": [
+        {
+          "call": "open",
+          "as": "e1",
+          "args": [
+            {
+              "path": "{{dir:1}}/engine.db",
+              "policy": "allowAll",
+              "clock": "fixed",
+              "ids": "seeded",
+              "runner": {
+                "principal": {
+                  "subject": "runner",
+                  "permissions": []
+                }
+              }
+            }
+          ],
+          "now": 1000000
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Team",
+              "types": {
+                "Team": {
+                  "name": "Team",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "name",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    }
+                  ],
+                  "behaviors": []
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Team",
+            "version": null,
+            "instanceType": "Team"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "Team"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Team",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Cycle",
+              "types": {
+                "Cycle": {
+                  "name": "Cycle",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "name",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "week",
+                      "typeRef": {
+                        "name": "Generic.Int64"
+                      },
+                      "required": true
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Links",
+                      "config": {
+                        "links": {
+                          "team": {
+                            "schema": "Team"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "Workflow",
+                      "config": {
+                        "states": [
+                          "active",
+                          "completed"
+                        ],
+                        "transitions": [
+                          {
+                            "from": "active",
+                            "to": "completed"
+                          }
+                        ],
+                        "outcomes": {
+                          "completed": "success"
+                        }
+                      }
+                    },
+                    {
+                      "name": "Reactions",
+                      "config": {
+                        "rules": [
+                          {
+                            "when": {
+                              "enters": "completed"
+                            },
+                            "then": {
+                              "each": {
+                                "schema": "Issue",
+                                "link": "cycle",
+                                "unfinished": true
+                              },
+                              "set": {
+                                "cycle": {
+                                  "next": {
+                                    "by": "week",
+                                    "within": "team"
+                                  }
+                                },
+                                "note": "carried over"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Cycle",
+            "version": null,
+            "instanceType": "Cycle"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "Cycle"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Cycle",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Issue",
+              "types": {
+                "Issue": {
+                  "name": "Issue",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "title",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "note",
+                      "typeRef": {
+                        "name": "string"
+                      }
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Links",
+                      "config": {
+                        "links": {
+                          "cycle": {
+                            "schema": "Cycle"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "Workflow",
+                      "config": {
+                        "states": [
+                          "todo",
+                          "doing",
+                          "done",
+                          "dropped"
+                        ],
+                        "transitions": [
+                          {
+                            "from": "todo",
+                            "to": "doing"
+                          },
+                          {
+                            "from": "doing",
+                            "to": "done"
+                          },
+                          {
+                            "from": "todo",
+                            "to": "dropped"
+                          }
+                        ],
+                        "outcomes": {
+                          "done": "success",
+                          "dropped": "neutral"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Issue",
+            "version": null,
+            "instanceType": "Issue"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "Issue"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Issue",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Team",
+            {
+              "name": "Core"
+            },
+            {
+              "id": "tm1"
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Team",
+            "id": "tm1",
+            "data": {
+              "name": "Core"
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Team",
+            {
+              "name": "Web"
+            },
+            {
+              "id": "tm2"
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Team",
+            "id": "tm2",
+            "data": {
+              "name": "Web"
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Cycle",
+            {
+              "name": "c1",
+              "week": 1
+            },
+            {
+              "id": "c1",
+              "behaviors": {
+                "Links": {
+                  "team": "tm1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Cycle",
+            "id": "c1",
+            "data": {
+              "name": "c1",
+              "week": 1
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "active",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "tm1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Cycle",
+            {
+              "name": "c2",
+              "week": 3
+            },
+            {
+              "id": "c2",
+              "behaviors": {
+                "Links": {
+                  "team": "tm1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Cycle",
+            "id": "c2",
+            "data": {
+              "name": "c2",
+              "week": 3
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "active",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "tm1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Cycle",
+            {
+              "name": "c3",
+              "week": 2
+            },
+            {
+              "id": "c3",
+              "behaviors": {
+                "Links": {
+                  "team": "tm1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Cycle",
+            "id": "c3",
+            "data": {
+              "name": "c3",
+              "week": 2
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "active",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "tm1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Cycle",
+            {
+              "name": "c4",
+              "week": 2
+            },
+            {
+              "id": "c4",
+              "behaviors": {
+                "Links": {
+                  "team": "tm2"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Cycle",
+            "id": "c4",
+            "data": {
+              "name": "c4",
+              "week": 2
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "active",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "tm2"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "i1"
+            },
+            {
+              "id": "i1",
+              "behaviors": {
+                "Links": {
+                  "cycle": "c1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "i1"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "i2"
+            },
+            {
+              "id": "i2",
+              "behaviors": {
+                "Links": {
+                  "cycle": "c1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i2",
+            "data": {
+              "title": "i2"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "i3"
+            },
+            {
+              "id": "i3",
+              "behaviors": {
+                "Links": {
+                  "cycle": "c1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i3",
+            "data": {
+              "title": "i3"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "i4"
+            },
+            {
+              "id": "i4",
+              "behaviors": {
+                "Links": {
+                  "cycle": "c1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i4",
+            "data": {
+              "title": "i4"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "i5"
+            },
+            {
+              "id": "i5",
+              "behaviors": {
+                "Links": {
+                  "cycle": "c2"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i5",
+            "data": {
+              "title": "i5"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c2"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i2",
+            "transition",
+            {
+              "to": "doing"
+            }
+          ],
+          "now": 1001000,
+          "expect": {
+            "from": "todo",
+            "to": "doing"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i2",
+            "transition",
+            {
+              "to": "done"
+            }
+          ],
+          "now": 1001100,
+          "expect": {
+            "from": "doing",
+            "to": "done"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i3",
+            "transition",
+            {
+              "to": "doing"
+            }
+          ],
+          "now": 1001200,
+          "expect": {
+            "from": "todo",
+            "to": "doing"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i4",
+            "transition",
+            {
+              "to": "dropped"
+            }
+          ],
+          "now": 1001300,
+          "expect": {
+            "from": "todo",
+            "to": "dropped"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Cycle",
+            "c1",
+            "transition",
+            {
+              "to": "completed"
+            }
+          ],
+          "now": 1002000,
+          "expect": {
+            "from": "active",
+            "to": "completed"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1002500,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "i1",
+              "note": "carried over"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c3"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i2"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i2",
+            "data": {
+              "title": "i2"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "done",
+                "enteredAt": 1001100
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i3"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i3",
+            "data": {
+              "title": "i3",
+              "note": "carried over"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "doing",
+                "enteredAt": 1001200
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c3"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i4"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i4",
+            "data": {
+              "title": "i4"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "dropped",
+                "enteredAt": 1001300
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i5"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i5",
+            "data": {
+              "title": "i5"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c2"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i3",
+            "transition",
+            {
+              "to": "done"
+            }
+          ],
+          "now": 1003000,
+          "expect": {
+            "from": "doing",
+            "to": "done"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Cycle",
+            "c3",
+            "transition",
+            {
+              "to": "completed"
+            }
+          ],
+          "now": 1003100,
+          "expect": {
+            "from": "active",
+            "to": "completed"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1003500,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "i1",
+              "note": "carried over"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c2"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i3"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i3",
+            "data": {
+              "title": "i3",
+              "note": "carried over"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "done",
+                "enteredAt": 1003000
+              },
+              "Links": {
+                "targets": {
+                  "cycle": {
+                    "schema": "Cycle",
+                    "id": "c3"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Cycle",
+            "c2",
+            "transition",
+            {
+              "to": "completed"
+            }
+          ],
+          "now": 1004000,
+          "expect": {
+            "from": "active",
+            "to": "completed"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1004500,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "i1",
+              "note": "carried over"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {}
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i5"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i5",
+            "data": {
+              "title": "i5",
+              "note": "carried over"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reactions set > a define refuses a set of a field the type lacks or a behavior owns, a field of the heard row the type lacks, a then that moves and sets, a then with each that moves, a next of a field that is no relation, and rules on the row itself that set one another off",
       "behaviors": [
         "Workflow",
         "Reactions"
@@ -1895,7 +3040,7 @@
           "error": {
             "class": "SchemaDocumentError",
             "code": "invalid_schema",
-            "message": "schema: /types/Task/behaviors/1: must match \"then\" schema; /types/Task/behaviors/1/config/rules/0/then/set/note: must match exactly one schema in oneOf; /types/Task/behaviors/1/config/rules/0/then/set/note: must be object; /types/Task/behaviors/1/config/rules/0/then/set/note: must be string,number,boolean,null",
+            "message": "schema: /types/Task/behaviors/1: must match \"then\" schema; /types/Task/behaviors/1/config/rules/0/then/set/note: must match exactly one schema in oneOf; /types/Task/behaviors/1/config/rules/0/then/set/note: must be object; /types/Task/behaviors/1/config/rules/0/then/set/note: must be object; /types/Task/behaviors/1/config/rules/0/then/set/note: must be string,number,boolean,null",
             "details": {
               "issues": [
                 {
@@ -1905,6 +3050,10 @@
                 {
                   "path": "/types/Task/behaviors/1/config/rules/0/then/set/note",
                   "message": "must match exactly one schema in oneOf"
+                },
+                {
+                  "path": "/types/Task/behaviors/1/config/rules/0/then/set/note",
+                  "message": "must be object"
                 },
                 {
                   "path": "/types/Task/behaviors/1/config/rules/0/then/set/note",
@@ -1984,9 +3133,7 @@
                                 "link": "task",
                                 "unfinished": true
                               },
-                              "set": {
-                                "task": null
-                              }
+                              "transition": "todo"
                             }
                           }
                         ]
@@ -2000,12 +3147,12 @@
           "error": {
             "class": "SchemaDocumentError",
             "code": "invalid_schema",
-            "message": "schema: /types/Task/behaviors/1/config: type Task: behavior Reactions config: rule 1: then.each sets the instances of another type that link to this one, which waits for the next step of #818: a then sets fields of the instance itself, or of the one its link points to",
+            "message": "schema: /types/Task/behaviors/1/config: type Task: behavior Reactions config: rule 1: then.each names the rows a set writes, and the then moves: a then with each sets their fields",
             "details": {
               "issues": [
                 {
                   "path": "/types/Task/behaviors/1/config",
-                  "message": "type Task: behavior Reactions config: rule 1: then.each sets the instances of another type that link to this one, which waits for the next step of #818: a then sets fields of the instance itself, or of the one its link points to"
+                  "message": "type Task: behavior Reactions config: rule 1: then.each names the rows a set writes, and the then moves: a then with each sets their fields"
                 }
               ]
             }
@@ -2093,12 +3240,12 @@
           "error": {
             "class": "SchemaDocumentError",
             "code": "invalid_schema",
-            "message": "schema: /types/Task/behaviors/1/config: type Task: behavior Reactions config: rule 1: then.set.note is { next }, the instance that follows the one a link points to, which waits for the next step of #818: a value is a string, a number, a boolean, null, or { field } of the instance the rule heard",
+            "message": "schema: /types/Task/behaviors/1/config: type Task: behavior Reactions config: rule 1: then.set.note is { next }, and note is not a to-one relation of Task: next follows the instance a relation points to",
             "details": {
               "issues": [
                 {
                   "path": "/types/Task/behaviors/1/config",
-                  "message": "type Task: behavior Reactions config: rule 1: then.set.note is { next }, the instance that follows the one a link points to, which waits for the next step of #818: a value is a string, a number, a boolean, null, or { field } of the instance the rule heard"
+                  "message": "type Task: behavior Reactions config: rule 1: then.set.note is { next }, and note is not a to-one relation of Task: next follows the instance a relation points to"
                 }
               ]
             }
