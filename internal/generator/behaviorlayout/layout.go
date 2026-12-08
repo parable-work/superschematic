@@ -1178,8 +1178,8 @@ func auditColumn(model *sqlutil.TableModel, name string) (Column, bool) {
 
 // auditColumns are the audit fields of the table model holds that every by
 // and an Approvals gate may read (D104): its createdBy, when it is a scalar
-// column. A Workflow transition's by may name updatedBy and deletedBy too
-// (workflowAudit); the audit times are not among them.
+// column. A Workflow transition's by and a StateRules state's by may name
+// updatedBy and deletedBy too (byAudit); the audit times are not among them.
 func auditColumns(model *sqlutil.TableModel) []Column {
 	c, ok := auditColumn(model, sqlutil.AuditCreatedBy)
 	if !ok {
@@ -1188,19 +1188,20 @@ func auditColumns(model *sqlutil.TableModel) []Column {
 	return []Column{c}
 }
 
-// workflowAudit are the audit fields, beside createdBy, that a Workflow
-// transition's by may name (D104, #588): updatedBy, whom the row's last
-// write was by, and deletedBy.
-var workflowAudit = []string{sqlutil.AuditUpdatedBy, sqlutil.AuditDeletedBy}
+// byAudit are the audit fields, beside createdBy, that a Workflow
+// transition's by and a StateRules state's by may name (D104, #588):
+// updatedBy, whom the row's last write was by, and deletedBy.
+var byAudit = []string{sqlutil.AuditUpdatedBy, sqlutil.AuditDeletedBy}
 
 // readAudit are the audit columns of the table model holds that the
 // layout's audit names (D104): auditColumns when a use of td reads
-// createdBy, then each of workflowAudit a Workflow transition's by of td
-// names, and none otherwise, so a table whose behaviors read no audit
-// field converts none in its row reads. A use reads createdBy when a
-// Workflow transition's by names it, when a StateRules state's by names it,
-// and when an Approvals gate excludes the creator (excludeCreator absent or
-// true), which creator_cannot_sign reads it for.
+// createdBy, then each of byAudit a Workflow transition's by or a
+// StateRules state's by of td names, and none otherwise, so a table whose
+// behaviors read no audit field converts none in its row reads. A use
+// reads createdBy when a Workflow transition's by names it, when a
+// StateRules state's by names it, and when an Approvals gate excludes the
+// creator (excludeCreator absent or true), which creator_cannot_sign reads
+// it for.
 func readAudit(td *ir.TypeDef, model *sqlutil.TableModel) []Column {
 	var out []Column
 	for _, ref := range td.TableBehaviors() {
@@ -1209,9 +1210,9 @@ func readAudit(td *ir.TypeDef, model *sqlutil.TableModel) []Column {
 			break
 		}
 	}
-	for _, name := range workflowAudit {
+	for _, name := range byAudit {
 		for _, ref := range td.TableBehaviors() {
-			if ref.Name != "Workflow" || !slices.Contains(workflowBy(ref), name) {
+			if !slices.Contains(byOf(ref), name) {
 				continue
 			}
 			if c, ok := auditColumn(model, name); ok {
@@ -1232,6 +1233,37 @@ func readAudit(td *ir.TypeDef, model *sqlutil.TableModel) []Column {
 			out = append(out, columnOf(sqlutil.AuditCreatedAt, c.Name, c.Def.TypeRef))
 		}
 		break
+	}
+	return out
+}
+
+// byOf are the entries ref's by names: a Workflow use's transitions'
+// (workflowBy) or a StateRules use's states' (stateRulesBy), and none for
+// another use.
+func byOf(ref ir.BehaviorRef) []string {
+	switch ref.Name {
+	case "Workflow":
+		return workflowBy(ref)
+	case "StateRules":
+		return stateRulesBy(ref)
+	}
+	return nil
+}
+
+// stateRulesBy are the entries the by of the states of ref, a StateRules
+// use, name, in no order; none for a config that does not read.
+func stateRulesBy(ref ir.BehaviorRef) []string {
+	var config struct {
+		States map[string]struct {
+			By []string `json:"by"`
+		} `json:"states"`
+	}
+	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+		return nil
+	}
+	var out []string
+	for _, rule := range config.States {
+		out = append(out, rule.By...)
 	}
 	return out
 }
@@ -1261,22 +1293,8 @@ func workflowBy(ref ir.BehaviorRef) []string {
 // config that does not read reads none; the loader refuses it.
 func readsCreatedBy(ref ir.BehaviorRef) bool {
 	switch ref.Name {
-	case "Workflow":
-		return slices.Contains(workflowBy(ref), sqlutil.AuditCreatedBy)
-	case "StateRules":
-		var config struct {
-			States map[string]struct {
-				By []string `json:"by"`
-			} `json:"states"`
-		}
-		if json.Unmarshal(ref.Config, &config) != nil {
-			return false
-		}
-		for _, rule := range config.States {
-			if slices.Contains(rule.By, sqlutil.AuditCreatedBy) {
-				return true
-			}
-		}
+	case "Workflow", "StateRules":
+		return slices.Contains(byOf(ref), sqlutil.AuditCreatedBy)
 	case "Approvals":
 		var config struct {
 			Gates map[string]struct {

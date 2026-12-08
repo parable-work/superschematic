@@ -196,27 +196,7 @@ func workflowByProblem(schema *ir.Schema, td *ir.TypeDef, fields []behaviorlayou
 	}
 	fd := sqlutil.FieldNamed(td, entry)
 	if fd != nil && sqlutil.AuditField(entry) {
-		switch entry {
-		case sqlutil.AuditCreatedBy:
-			return byProblem(schema, td, fields, entry)
-		case sqlutil.AuditUpdatedBy, sqlutil.AuditDeletedBy:
-			if sqlutil.IsTableRelation(schema, fd) {
-				// Relation-typed audit fields carry no subject string column.
-				return fmt.Sprintf("a relation: name the field that holds its key, %sId, when its target's key is a subject (D104)", entry)
-			}
-			if fd.TypeRef.IsArray || fd.TypeRef.IsMap {
-				return "a list: by names a field that holds one subject (" + subjectTypesNamed() + ")"
-			}
-			if fd.EncryptedAtRest {
-				return "which is encrypted at rest: the core reads no value of it"
-			}
-			if !slices.Contains(subjectTypes, fd.TypeRef.Name) {
-				return fmt.Sprintf("a %s field of %s: by names a field that holds a subject (%s)", fd.TypeRef.Name, td.Name, subjectTypesNamed())
-			}
-			return ""
-		default:
-			return "an audit field the writes stamp: by takes createdBy, updatedBy or deletedBy among the audit fields (D104)"
-		}
+		return auditByProblem(schema, td, fields, fd, entry)
 	}
 	if fd != nil && !fd.Owned() && sqlutil.IsTableRelation(schema, fd) && !fd.TypeRef.IsArray {
 		keyField := entry + "Id"
@@ -233,6 +213,46 @@ func workflowByProblem(schema *ir.Schema, td *ir.TypeDef, fields []behaviorlayou
 		}
 	}
 	return byProblem(schema, td, fields, entry)
+}
+
+// stateRulesByProblem extends byProblem for a StateRules state's by
+// (D104, #588): beside own subject fields, createdBy and seat:<name>, it
+// takes updatedBy and deletedBy, as a Workflow transition's by does
+// (auditByProblem). A to-one relation by its name is Workflow's alone: the
+// core's StateRules reads a by field by the name the entry gives.
+func stateRulesByProblem(schema *ir.Schema, td *ir.TypeDef, fields []behaviorlayout.Column, entry string) string {
+	if fd := sqlutil.FieldNamed(td, entry); fd != nil && sqlutil.AuditField(entry) {
+		return auditByProblem(schema, td, fields, fd, entry)
+	}
+	return byProblem(schema, td, fields, entry)
+}
+
+// auditByProblem is why entry, an audit field fd of td that a by names,
+// holds no subject the core reads, or "" when it holds one (D104): createdBy
+// as byProblem holds it; updatedBy and deletedBy, whom the row's last write
+// and its delete were by, when the field holds one subject the core reads;
+// and no audit time.
+func auditByProblem(schema *ir.Schema, td *ir.TypeDef, fields []behaviorlayout.Column, fd *ir.FieldDef, entry string) string {
+	switch entry {
+	case sqlutil.AuditCreatedBy:
+		return byProblem(schema, td, fields, entry)
+	case sqlutil.AuditUpdatedBy, sqlutil.AuditDeletedBy:
+		if sqlutil.IsTableRelation(schema, fd) {
+			// Relation-typed audit fields carry no subject string column.
+			return fmt.Sprintf("a relation: name the field that holds its key, %sId, when its target's key is a subject (D104)", entry)
+		}
+		if fd.TypeRef.IsArray || fd.TypeRef.IsMap {
+			return "a list: by names a field that holds one subject (" + subjectTypesNamed() + ")"
+		}
+		if fd.EncryptedAtRest {
+			return "which is encrypted at rest: the core reads no value of it"
+		}
+		if !slices.Contains(subjectTypes, fd.TypeRef.Name) {
+			return fmt.Sprintf("a %s field of %s: by names a field that holds a subject (%s)", fd.TypeRef.Name, td.Name, subjectTypesNamed())
+		}
+		return ""
+	}
+	return "an audit field the writes stamp: by takes createdBy, updatedBy or deletedBy among the audit fields (D104)"
 }
 
 // byProblem is why entry, an entry of a Workflow transition's by on td,

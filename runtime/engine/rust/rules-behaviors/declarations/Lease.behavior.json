@@ -488,8 +488,7 @@
       },
       "writes": true,
       "permissions": [
-        "directPermission",
-        "overridePermission"
+        "directPermission|overridePermission"
       ]
     },
     {

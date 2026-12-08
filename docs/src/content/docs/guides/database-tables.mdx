@@ -3900,10 +3900,12 @@ Task <id>'s urgent only turns true: an update may not move it from true to false
 rules: `required`, the own fields a row must hold to enter the state and
 keep while it is in it; `frozen`, the ones no update changes while the
 row is in it, or `"all"`; and `by`, own fields that hold a subject,
-`createdBy` among them, as a Workflow transition's `by` takes them
-([above](#who-may-move-a-workflow-fields-row)): the subject one of them
-holds changes a field the state freezes, as a caller with `permission`
-does.
+`createdBy`, `updatedBy` and `deletedBy` among them, and seats, as a
+Workflow transition's `by` takes them
+([above](#who-may-move-a-workflow-fields-row)), but a to-one relation only
+by its key field: the subject one of them holds changes a field the state
+freezes, as a caller with `permission` does. `updatedBy` names the row's
+last writer before the update, and a live row holds no `deletedBy`.
 
 | Write | Refusal |
 | --- | --- |

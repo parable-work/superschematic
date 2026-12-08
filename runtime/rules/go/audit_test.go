@@ -288,3 +288,107 @@ func TestAByNamesTheLastWriterAndARelation(t *testing.T) {
 		}
 	})
 }
+
+// frozenQuestionLayout is a Question as the generator lays it out when a
+// StateRules state's by names the row's last writer and who deleted it
+// (D104, #588): the audit fields updatedBy and deletedBy, which the spec
+// lists after the own fields, and StateRules before the Workflow on
+// status. draft freezes prompt but for updatedBy; paid freezes every
+// field but for deletedBy.
+func frozenQuestionLayout() *rules.Layout {
+	table := questionTable()
+	table.Audit = []rules.Column{
+		{Field: "updatedBy", Column: "updated_by", Type: "Identity.UUID"},
+		{Field: "deletedBy", Column: "deleted_by", Type: "Identity.UUID"},
+	}
+	stateRules := rules.Use{ID: "StateRules", Behavior: "StateRules", Member: "staterules", Fields: []rules.OwnedField{}, Operations: []rules.Operation{}}
+	table.Uses = append([]rules.Use{stateRules}, table.Uses...)
+	const config = `{"states":{"draft":{"frozen":["prompt"],"by":["updatedBy"]},"paid":{"frozen":"all","by":["deletedBy"]}}}`
+	table.Spec = rules.TypeSpec{
+		Name: "Question",
+		Uses: []rules.UseSpec{
+			{Behavior: "StateRules", Config: json.RawMessage(config)},
+			{Behavior: "Workflow", Config: json.RawMessage(workflowConfig), Anchor: rules.Anchor{Field: "status"}},
+		},
+		Fields: []rules.FieldSpec{
+			{Name: "prompt", Type: "string"},
+			{Name: "askedOf", Type: "Identity.UUID"},
+			{Name: "updatedBy", Type: "Identity.UUID"},
+			{Name: "deletedBy", Type: "Identity.UUID"},
+		},
+	}
+	return &rules.Layout{Types: map[string]*rules.Table{"Question": table}}
+}
+
+// A StateRules state's by that names updatedBy or deletedBy (D104, #588),
+// on the archive's core over a real database of each dialect: a row read
+// hands the core the audit fields the layout lists, and only the subject
+// the field holds before the update changes what the state freezes. The
+// stamp an update's caller encodes for its own write does not count, and a
+// field with no value names no one.
+func TestAStateRulesByNamesTheLastWriter(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		types := db.ColumnTypes()
+		uuid := "TEXT"
+		if db.Dialect == rules.DialectPostgres {
+			uuid = "UUID"
+		}
+		db.Exec(t, fmt.Sprintf(`CREATE TABLE "question" (id %[1]s PRIMARY KEY, prompt %[2]s, asked_of %[1]s, updated_by %[1]s, deleted_by %[1]s, status %[2]s, status_entered_at %[3]s, _version %[4]s)`,
+			uuid, types.Text, types.Timestamp, types.Version))
+		for _, ddl := range db.BumpVersion("question") {
+			db.Exec(t, ddl)
+		}
+		// alice wrote the draft last; no one deleted it.
+		db.Exec(t, fmt.Sprintf(`INSERT INTO "question" (id, prompt, updated_by, status) VALUES (%s, 'Which table?', %s, 'draft')`, db.P(1), db.P(2)),
+			uuidColumn, aliceColumn)
+		layout := frozenQuestionLayout()
+		ctx := context.Background()
+		alice, bob := wire(t, aliceColumn), wire(t, bobColumn)
+		update := func(subject, prompt, stamp string) error {
+			t.Helper()
+			return inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+				return rules.RunUpdate(ctx, host, "Question", uuidKey, map[string]any{"prompt": prompt}, rules.Caller{Subject: subject}, &rules.ExecuteOptions{OwnColumns: map[string]any{"updated_by": stamp}})
+			})
+		}
+		frozen := func(err error, state, by string) {
+			t.Helper()
+			refusal := refusalOf(t, err)
+			details := string(refusal.Details)
+			if refusal.Code != rules.CodeVetoed || !strings.Contains(details, `"vetoCode":"frozen_fields"`) || !strings.Contains(details, `"state":"`+state+`"`) || !strings.Contains(details, `"by":["`+by+`"]`) {
+				t.Errorf("refusal = %+v (%s), want frozen_fields in %s naming %s", *refusal, details, state, by)
+			}
+		}
+		prompt := func() string {
+			t.Helper()
+			got := db.Rows(t, fmt.Sprintf(`SELECT prompt, CAST(updated_by AS TEXT) FROM "question" WHERE id = %s`, db.P(1)), uuidColumn)
+			if len(got) != 1 {
+				t.Fatalf("the question's rows = %v, want one", got)
+			}
+			return fmt.Sprint(got[0][0]) + " by " + fmt.Sprint(got[0][1])
+		}
+
+		// bob is not the last writer, though his own write's stamp names
+		// him: by reads the row before the update.
+		frozen(update(bob, "Bob's", bobColumn), "draft", "updatedBy")
+		if got, want := prompt(), "Which table? by "+aliceColumn; got != want {
+			t.Errorf("after bob's update: %s, want %s", got, want)
+		}
+		// alice is, hyphenated in the column and base62 as her subject
+		// comes, and her write stamps her again.
+		if err := update(alice, "Alice's", aliceColumn); err != nil {
+			t.Fatalf("the last writer's update: %v", err)
+		}
+		if got, want := prompt(), "Alice's by "+aliceColumn; got != want {
+			t.Errorf("after alice's update: %s, want %s", got, want)
+		}
+		// paid freezes every field but for deletedBy, which holds no one on
+		// a live row.
+		if err := inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.RunOperation(ctx, host, "Question", uuidKey, "status", "transition", json.RawMessage(`{"to":"paid"}`), rules.Caller{Subject: alice}, nil)
+			return err
+		}); err != nil {
+			t.Fatalf("the move to paid: %v", err)
+		}
+		frozen(update(alice, "Again", aliceColumn), "paid", "deletedBy")
+	})
+}

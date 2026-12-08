@@ -51,8 +51,9 @@
 //!   subject one of its `by` fields holds in the row before the update, or
 //!   a subject seated in one of its `by` seats before the update, so a
 //!   patch that names the caller in a `by` field does not count. A `by`
-//!   field is an own field that holds a subject, the audit field
-//!   `createdBy` among them, read as Workflow's `by` reads one
+//!   field is an own field that holds a subject, the audit fields
+//!   `createdBy`, `updatedBy` and `deletedBy` among them when the type's
+//!   spec lists them (D104, #588), read as Workflow's `by` reads one
 //!   ([`crate::subjects`]); a `seat:<name>` entry names a seat of the
 //!   type's Seats (D104), read through Seats' own rule
 //!   (`seats::holds_seat`) over the occupants as the command reads them,

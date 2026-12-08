@@ -805,10 +805,10 @@ Most are load errors; knowing them saves a build round-trip:
   transition's `by` rather than writing a permission per row or a guard of
   your own: `{ from: "open"; to: "answered"; by: ["askedOf"] }`, with
   `createdBy` for the row's creator (D104). A `by` field is an own field of
-  type `string`, `Identity.UUID` or `Identity.UserID`, a to-one relation's
-  `<relation>Id`, or `createdBy`, or a seat of the table's Seats as
-  `seat:<name>` (below); never a relation by its name, `updatedBy` or a
-  list. Add
+  type `string`, `Identity.UUID` or `Identity.UserID`, a to-one relation by
+  its `<relation>Id` or its name, `createdBy`, `updatedBy` (the row's last
+  writer, read before the move) or `deletedBy`, or a seat of the table's
+  Seats as `seat:<name>` (below); never a list or an audit time. Add
   `overridePermission: "<perm>"` for moderators, who still need a
   transition's own `permission`; it is matched as any permission, so a
   parent grant (`questions` for `questions.moderate`) overrides `by` too,
@@ -926,7 +926,9 @@ Most are load errors; knowing them saves a build round-trip:
   never by its name. StateRules' `required` fields are needed to enter a
   state and kept while in it, for every caller; its `frozen` fields change
   only for a caller with `permission` or the subject a state's `by` field
-  held before the update (the entries a transition's `by` takes). An
+  held before the update (the entries a transition's `by` takes,
+  `createdBy`, `updatedBy` and `deletedBy` among them, but a relation only
+  by its `<relation>Id`). An
   Approvals gate's `resetOn` lists the fields whose change clears its
   sign-offs (`[]` keeps them; without it any update clears them unless
   `resetOnChange: false`), entering the gated state uses them, and the

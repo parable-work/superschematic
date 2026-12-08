@@ -3,7 +3,8 @@
 //! a transition into the state, an update that clears it) and what it
 //! freezes, the config's permission past a freeze; and who may change a
 //! frozen field (D104): the subject a `by` field holds, on a string field,
-//! on a UUID field in either form and on createdBy, read from the row
+//! on a UUID field in either form, on createdBy and on updatedBy and
+//! deletedBy (#588), read from the row
 //! before the update, required held for them all the same, `frozen: "all"`
 //! with by; a seat of Seats in by (D104, step 3), through an occupant row
 //! and a fromField, read before the update, the refusal naming it, and the
@@ -456,6 +457,56 @@ fn the_subject_a_by_field_holds_changes_a_frozen_field() {
     assert_eq!(
         refused(host.update(&dana(), "p1", json!({"plan": "Dana's"})))["details"]["vetoDetails"],
         json!({"state": "working", "fields": ["plan"], "by": ["reviewer", "owner"]})
+    );
+}
+
+/// A by may name the audit fields updatedBy and deletedBy beside createdBy
+/// (D104, #588), when the type's spec lists them, as a table's does when a
+/// state's by names them: the subject updatedBy holds before the update,
+/// the row's last writer, changes what the state freezes, in either form of
+/// its UUID; a patch that names the caller in updatedBy does not count; and
+/// deletedBy, which holds no one on a live row, names no one.
+#[test]
+fn a_by_on_updated_by_or_deleted_by_changes_a_frozen_field() {
+    let rules = json!({"states": {
+        "planned": {"frozen": ["plan"], "by": ["updatedBy"]},
+        "working": {"frozen": "all", "by": ["deletedBy"]}
+    }});
+    let spec = plan(rules)
+        .with_field(FieldSpec::new("updatedBy", "Identity.UUID"))
+        .with_field(FieldSpec::new("deletedBy", "Identity.UUID"));
+    let mut host = Host::new(core(), spec);
+    // dana wrote the plan last, her UUID held in base62.
+    changed(host.create(
+        &bob(),
+        "p1",
+        json!({"title": "Launch", "plan": "Draft", "owner": "bob", "updatedBy": DANA}),
+    ));
+    changed(host.update(
+        &caller(DANA_HYPHENATED, &[]),
+        "p1",
+        json!({"plan": "Second"}),
+    ));
+    let error = refused(host.update(&bob(), "p1", json!({"plan": "Bob's"})));
+    assert_eq!(
+        error["details"]["reason"],
+        "Plan p1 is planned, which freezes plan: it does not change while it is planned; only the subject updatedBy holds may change it"
+    );
+    assert_eq!(
+        error["details"]["vetoDetails"],
+        json!({"state": "planned", "fields": ["plan"], "by": ["updatedBy"]})
+    );
+    // updatedBy is read before the update.
+    assert_eq!(
+        veto_of(host.update(&bob(), "p1", json!({"updatedBy": "bob", "plan": "Bob's"}))).0,
+        "frozen_fields"
+    );
+    // working freezes every field, the audit fields among them, and
+    // deletedBy names no one.
+    changed(transition(&mut host, &bob(), "working"));
+    assert_eq!(
+        refused(host.update(&dana(), "p1", json!({"title": "Renamed"})))["details"]["vetoDetails"],
+        json!({"state": "working", "fields": ["title"], "by": ["deletedBy"]})
     );
 }
 

@@ -12,11 +12,11 @@ import (
 // the Workflow its status names, or the table's one Workflow; each state is
 // one of that Workflow's; each field a state requires or freezes is an own
 // field of the table; and a state's by, in a state that freezes a field,
-// names own fields that hold a subject, createdBy among them, as a
-// Workflow transition's by does: the core's words for these, the build's
-// for a field a behavior owns, a relation by its name, an audit field but
-// createdBy, and a field the core reads no value of (encrypted at rest, a
-// list of date-times). The first problem alone is reported: the status,
+// names own fields that hold a subject, the audit fields createdBy,
+// updatedBy and deletedBy among them, as a Workflow transition's by does:
+// the core's words for these, the build's for a field a behavior owns, a
+// relation by its name, an audit time, and a field the core reads no value
+// of (encrypted at rest, a list of date-times). The first problem alone is reported: the status,
 // then each state in the canonical config's order, its required, its
 // frozen, its by. The configSchema refuses an empty by, in the registry's
 // words.
@@ -80,6 +80,10 @@ func TestStateRulesConfigIsHeldToTheTable(t *testing.T) {
 			addField(task, taskField("sponsor", "Person", map[string]any{"relation": map[string]any{"type": "Person"}}))
 			states(task)["planned"] = map[string]any{"frozen": []any{"plan"}, "by": []any{"sponsor"}}
 		}, prefix + `states.planned.by names "sponsor", a relation: name the field that holds its key, sponsorId, when its target's key is a subject (D104)`},
+		{"a by audit time", func(_, task map[string]any) {
+			addField(task, taskField("updatedAt", "Temporal.DateTime", nil))
+			states(task)["planned"] = map[string]any{"frozen": []any{"plan"}, "by": []any{"updatedAt"}}
+		}, prefix + `states.planned.by names "updatedAt", an audit field the writes stamp: by takes createdBy, updatedBy or deletedBy among the audit fields (D104)`},
 		{"the first state alone", func(_, task map[string]any) {
 			states(task)["working"] = map[string]any{"frozen": []any{"plan"}, "by": []any{"assignee"}}
 			states(task)["done"] = map[string]any{"frozen": []any{"scope"}}
@@ -97,6 +101,12 @@ func TestStateRulesConfigIsHeldToTheTable(t *testing.T) {
 			review(task)
 			config(task, "StateRules")["status"] = "status"
 			config(task, "Approvals")["status"] = "status"
+		},
+		"a by on updatedBy and deletedBy": func(_, task map[string]any) {
+			addField(task, taskField("updatedBy", "Identity.UserID", nil))
+			addField(task, taskField("deletedBy", "Identity.UserID", nil))
+			states(task)["working"] = map[string]any{"frozen": []any{"plan"}, "by": []any{"updatedBy"}}
+			states(task)["done"] = map[string]any{"frozen": "all", "by": []any{"deletedBy", "createdBy"}}
 		},
 		"a by on an Identity.UserID and a relation's key": func(doc, task map[string]any) {
 			person(doc)
