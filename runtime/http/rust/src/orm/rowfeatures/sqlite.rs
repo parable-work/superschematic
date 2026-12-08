@@ -402,6 +402,9 @@ impl<'r, 'a> Attachments<'r, 'a> {
 
     /// The objects whose extraction or preview a processor has yet to
     /// make, each once, oldest first, at most `limit` (100 unless set).
+    /// Under the system bypass with no tenant, a tenant-scoped table's
+    /// files of every tenant are read, each object once per tenant, with
+    /// `tenant_id` naming the tenant (#1080).
     pub fn pending(
         &self,
         kind: ProcessingKind,
@@ -410,14 +413,29 @@ impl<'r, 'a> Attachments<'r, 'a> {
         now(self.0.pending(kind, limit))
     }
 
-    /// Records what a file processor made of an object on every file that
-    /// names it; answers how many.
+    /// Records what a file processor made of an object on every file of
+    /// the active tenant that names it; answers how many.
     pub fn processed(
         &self,
         object_key: &str,
         extraction: Option<&Processed>,
         preview: Option<&Processed>,
     ) -> Result<u64, Error> {
-        now(self.0.processed(object_key, extraction, preview))
+        now(self.0.processed(object_key, None, extraction, preview))
+    }
+
+    /// [`Self::processed`] on the files of `tenant_id`, a tenant `pending`
+    /// named under the system bypass (#1080): the session holds that
+    /// tenant or the bypass.
+    pub fn processed_in_tenant(
+        &self,
+        tenant_id: &str,
+        object_key: &str,
+        extraction: Option<&Processed>,
+        preview: Option<&Processed>,
+    ) -> Result<u64, Error> {
+        now(self
+            .0
+            .processed(object_key, Some(tenant_id), extraction, preview))
     }
 }
