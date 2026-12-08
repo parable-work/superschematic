@@ -1593,9 +1593,14 @@ each deployable sends.
 
 ### The console
 
-`stack dev --console-port 4100` serves the console over the environment
-it runs, on `http://127.0.0.1:4100/`, once the environment is up, and
-stops it with the environment (#700). Its pages, which the binary
+`stack dev` serves the console over the environment it runs once the
+environment is up, and stops it with the environment (#700). It prints
+the console's address, `http://127.0.0.1:<port>/`: the port is derived
+for the checkout and shifted by it as the servers' ports are, so two
+worktrees each serve their own. `--console-port 4100` serves it on 4100,
+and `--console-port 0` serves none. A console that cannot start, as when
+another process holds its port, is reported, and the environment runs
+on without it. Its pages, which the binary
 carries, read and write through its JSON API under `/api/`. It answers
 only a request whose host is a loopback address or `localhost`, so a
 page on another site cannot reach it through DNS rebinding, and takes a
@@ -1619,8 +1624,8 @@ keys. What the console changes is what the command line may: a queue's
 retry and drop run the document `stack queue` runs, and Run now runs the
 job as `stack run` does. In an environment whose values set `production`
 it changes nothing. [The CLI reference](/superschematic/reference/cli/)
-lists its API. An environment that builds as one binary is refused the
-flag.
+lists its API. An environment that builds as one binary runs with no
+console, and is refused `--console-port`.
 
 ## What environment.json holds
 

@@ -287,7 +287,12 @@ type stackDevFlags struct {
 	removeData  bool
 	buildSites  bool
 	rustCodegen string
+
+	// consolePort is --console-port, and consoleSet whether it was given:
+	// without it, the console is served on a port derived for the
+	// checkout (local.ConsolePort).
 	consolePort int
+	consoleSet  bool
 }
 
 func newStackDevCmd(a *app) *cobra.Command {
@@ -326,8 +331,12 @@ A memory store's container keeps no data: its Valkey saves nothing to
 disk, so every run starts it empty. --remove-data removes the containers
 and their data, and the SQLite files, instead.
 
---console-port serves the console over the environment on 127.0.0.1 at
-that port (#700): its pages at /, and their API under /api/. It shows
+Dev serves the console over the environment on 127.0.0.1 (#700): its
+pages at /, and their API under /api/. Its port is shifted by the
+checkout as the servers' are, and printed once the environment is up;
+--console-port names another, and --console-port 0 serves none. A
+console that cannot start, as when its port is taken, is reported and
+the environment runs on without it. It shows
 what the environment places; each database's migration status, which
 superschematic-migrate status --json reads; each DB service's tables
 through the schema's types, a page at a time, with the filters their
@@ -376,6 +385,7 @@ Examples:
 			if len(args) == 1 {
 				dir = args[0]
 			}
+			flags.consoleSet = cmd.Flags().Changed("console-port")
 			return runStackDev(cmd, a, flags, dir)
 		},
 	}
@@ -384,7 +394,7 @@ Examples:
 	addNamingFlag(cmd, &flags.namingPath, "(default <stack-service-dir>/../../superschematic.toml)")
 	cmd.Flags().BoolVar(&flags.removeData, "remove-data", false, "on exit, remove this checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way)")
 	cmd.Flags().BoolVar(&flags.buildSites, "build-sites", false, "build each site once and serve its files, a site with a dev server (site.dev) too, as a deploy does, in place of running its dev server")
-	cmd.Flags().IntVar(&flags.consolePort, "console-port", 0, "serve the console, its pages and their API, over the environment on 127.0.0.1 at this port; 0 serves none")
+	cmd.Flags().IntVar(&flags.consolePort, "console-port", 0, "serve the console, its pages and their API, over the environment on 127.0.0.1 at this port; 0 serves none (default a port shifted by the checkout)")
 	cmd.Flags().StringVar(&flags.rustCodegen, "rust-codegen", "", "Rust codegen backend for local dev builds: llvm (default) or cranelift (opt-in nightly cg_clif dev profile; overrides SUPERSCHEMATIC_RUST_CODEGEN and [rust] dev_codegen_backend)")
 	// The flag's name before the storage emulator's container joined
 	// Postgres's (D54): it removes both.
@@ -538,7 +548,7 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	// An environment that builds as one binary runs as the one process it
 	// is (D116).
 	if env.IsBinary() {
-		if flags.consolePort > 0 {
+		if flags.consoleSet && flags.consolePort > 0 {
 			return fmt.Errorf("--console-port: environment %s builds as one binary, which the console does not read yet (#700)", env.Environment)
 		}
 		return runStackDevBinary(cmd, p, env, flags)
@@ -557,9 +567,13 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 		return err
 	}
 	out := cmd.OutOrStdout()
+	port, err := consolePort(flags, p.schemasRoot, env)
+	if err != nil {
+		return err
+	}
 	// The console keeps each process's lines as stack dev prints them.
 	var output *console.OutputLog
-	if flags.consolePort > 0 {
+	if port > 0 {
 		output = console.NewOutputLog(0)
 		out = output.Tee(out)
 	}
@@ -613,12 +627,8 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 		}
 	}
 	printLocalSummary(out, env, stateDir, devSites)
-	if flags.consolePort > 0 {
-		stopConsole, err := serveConsole(ctx, out, flags.consolePort, env, hosted, prov, req, output)
-		if err != nil {
-			return errors.Join(err, cleanup())
-		}
-		defer stopConsole()
+	if port > 0 {
+		defer startConsole(ctx, out, port, env, hosted, prov, req, output)()
 	}
 
 	var runErr error

@@ -9,12 +9,14 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/parable-work/superschematic/internal/console"
+	"github.com/parable-work/superschematic/internal/stack"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -155,8 +157,14 @@ func TestServeConsole(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if _, err := serveConsole(context.Background(), io.Discard, port, env, nil, prov, req, nil); err == nil || !strings.Contains(err.Error(), "--console-port") {
+	if _, err := serveConsole(context.Background(), io.Discard, port, env, nil, prov, req, nil); err == nil || !strings.Contains(err.Error(), "listen on 127.0.0.1:"+strconv.Itoa(port)) {
 		t.Errorf("a second console on the port: %v", err)
+	}
+	// stack dev runs on without a console that cannot start, and says so.
+	var notServed bytes.Buffer
+	startConsole(context.Background(), &notServed, port, env, nil, prov, req, nil)()
+	if got := notServed.String(); !strings.Contains(got, "Console: not served (listen on 127.0.0.1:"+strconv.Itoa(port)) || !strings.Contains(got, "the environment runs without it") {
+		t.Errorf("a console that cannot start printed %q", got)
 	}
 	stop()
 	if _, err := http.Get(base + "/api/jobs"); err == nil {
@@ -177,6 +185,33 @@ func httpGet(t *testing.T, url string) (int, string) {
 		t.Fatal(err)
 	}
 	return resp.StatusCode, string(body)
+}
+
+// TestConsolePortFollowsTheCheckout: without --console-port, stack dev
+// serves the console on the port derived for the checkout, as its servers'
+// are; --console-port names another, and 0 none.
+func TestConsolePortFollowsTheCheckout(t *testing.T) {
+	root := t.TempDir()
+	canonical, err := stack.CanonicalSchemasRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := &ir.ResolvedEnvironment{Stack: "shop-stack", Environment: "Dev", Target: local.Target}
+	for _, tc := range []struct {
+		flags stackDevFlags
+		want  int
+	}{
+		{stackDevFlags{}, local.ConsolePort(canonical, "shop-stack", "Dev")},
+		{stackDevFlags{consolePort: 4100, consoleSet: true}, 4100},
+		{stackDevFlags{consolePort: 0, consoleSet: true}, 0},
+	} {
+		if got, err := consolePort(&tc.flags, root, env); err != nil || got != tc.want {
+			t.Errorf("consolePort(%+v) = %d, %v; want %d", tc.flags, got, err, tc.want)
+		}
+	}
+	if local.ConsolePort(canonical, "shop-stack", "Dev") == 0 {
+		t.Error("the derived port is 0, which serves no console")
+	}
 }
 
 // TestStackDevRefusesAConsolePortOutOfRange refuses --console-port out of

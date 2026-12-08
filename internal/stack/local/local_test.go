@@ -595,6 +595,19 @@ func TestCheckouts(t *testing.T) {
 		}
 	}
 
+	// The console's port (#700) is shifted by the checkout as the servers'
+	// are: the same from run to run, another in another checkout, and in
+	// the servers' range.
+	consoleOne, consoleTwo := local.ConsolePort("/one/schemas", "shop-stack", "Dev"), local.ConsolePort("/two/schemas", "shop-stack", "Dev")
+	if consoleOne == consoleTwo || consoleOne != local.ConsolePort("/one/schemas", "shop-stack", "Dev") {
+		t.Errorf("the console listens on %d in one checkout and %d in the other", consoleOne, consoleTwo)
+	}
+	for _, port := range []int{consoleOne, consoleTwo, local.ConsolePort("", "shop-stack", "Dev")} {
+		if port < 20000 || port >= 20000+span {
+			t.Errorf("the console's port %d is outside the servers' range", port)
+		}
+	}
+
 	// What the environment sets wins in every checkout.
 	pinned := listeners(resolveIn(t, reg, "/one/schemas", shop(), stacktest.AcmeShop(), "Pinned"))
 	if pinned["postgres.container"] != 55432 || pinned["shop-api.process"] != 8080 || pinned["Orders.process"] != 8081 {
