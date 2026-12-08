@@ -1120,6 +1120,32 @@ export async function checkRoute<E extends Env>(app: Hono<E>, request: Request, 
 }
 
 /**
+ * The caller check of a subscription on the multiplexed socket (#696): the
+ * service step and the end-user step of the route of ctx.operation, as
+ * mountOperation runs them and as a per-route stream runs them again before
+ * each run, over the socket's headers. It sets ctx.principal and
+ * ctx.serviceCaller, and throws the route's 401 or 403. A public route, or
+ * one that does not require a caller, leaves ctx.principal null.
+ */
+export function subscriptionCallerCheck(options: RouterRuntimeOptions = {}): (ctx: RequestContext) => Promise<void> {
+  return async ctx => {
+    const spec = ctx.operation;
+    ctx.principal = null;
+    ctx.serviceCaller = null;
+    let standsIn = false;
+    if (options.authenticateService || spec.service) {
+      standsIn = await establishServiceCaller(ctx, options);
+    }
+    if (standsIn || spec.auth.public || !spec.auth.required) return;
+    if (!options.authenticate?.readsAuthorization) {
+      const header = ctx.headers.get('authorization')?.trim() ?? '';
+      ctx.bearerToken = BEARER_SCHEME.test(header) ? header.slice('bearer'.length).trim() || undefined : undefined;
+    }
+    await establishCaller(ctx, options);
+  };
+}
+
+/**
  * Mounts one generated operation: the full pipeline around `handler`, which
  * receives the decoded request and returns the implementation's result (a
  * view, an OperationResult, or a finished Response). Records the route's

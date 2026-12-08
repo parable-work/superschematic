@@ -109,6 +109,8 @@ interface BunServer {
   readonly pendingRequests: number;
 {{- if .HasMultiplexWebSocket }}
   upgrade(request: Request, options?: { data: BunWebSocketData }): boolean;
+  /** The peer's address, the multiplexed socket's client when no proxy names one. */
+  requestIP?(request: Request): { readonly address: string } | null;
 {{- end }}
   stop(closeActiveConnections?: boolean): Promise<void>;
 }
@@ -429,17 +431,14 @@ async function main(): Promise<void> {
         socketRef?.close(code, reason);
       },
     };
+    // The socket's request carries its credentials; each subscription's
+    // caller is checked from them by its route's authenticator (#696).
     const session = new MultiplexSubscriptionSession({
       socket: proxySocket,
       hub: route.hub,
       operations: route.operations,
       maxSubsPerConnection: route.maxSubsPerConnection,
-      baseContext: {
-        requestId: request.headers.get('x-request-id') ?? crypto.randomUUID(),
-        headers: request.headers,
-        query: url.searchParams,
-        logger,
-      },
+      baseContext: multiplexBaseContext(request, srv.requestIP?.(request)?.address),
     });
     const data: BunWebSocketData = {
       session,
@@ -461,7 +460,7 @@ async function main(): Promise<void> {
       void ws.data.session.handleMessage(text);
     },
     close(ws: BunServerWebSocket): void {
-      ws.data.session.handleClose();
+      ws.data.session.handleSocketClose();
     },
   };
 {{- end }}

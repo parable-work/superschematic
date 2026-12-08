@@ -168,6 +168,9 @@ import {
   mountManualOperation,
 {{- end }}
   mountOperation,
+{{- if .HasMultiplexWebSocket }}
+  subscriptionCallerCheck,
+{{- end }}
 {{- if .HasTenancy }}
   tenantMiddleware,
   withTenant,
@@ -1228,9 +1231,17 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- end }}
   );
 {{- end }}
+{{- if .HasMultiplexWebSocket }}
+  // The multiplexed socket checks each subscription's caller with the
+  // routes' own authenticator (createMultiplexOperations).
+  multiplexRuntimes.set(router, {{ $runtime }});
+{{- end }}
   return router;
 }
 {{- if .HasMultiplexWebSocket }}
+
+/** The runtime options each router buildRouter built runs its routes with. */
+const multiplexRuntimes = new WeakMap<object, RouterRuntimeOptions>();
 
 /** Configured single-socket multiplexed WebSocket path (outputs.api.subscriptions.multiplexWebSocket, #927). */
 export const multiplexWebSocketPath = {{ tsString .MultiplexWebSocketPath }};
@@ -1242,10 +1253,16 @@ export const multiplexMaxSubsPerConnection = {{ .MultiplexMaxSubsPerConnection }
  * Builds the MultiplexOperationEntry dispatch map for every @subscribable
  * operation, executing reads through `router.fetch(...)` so route auth,
  * `@requirePermission`, `@rateLimit`, and RFC 9457 error mapping match SSE (#927).
+ * Each subscription's caller is checked when it opens and before each run
+ * with the authenticator router was built with (#696), so its stream cap is
+ * its caller's and a watch narrowed by the caller hears the caller's rows. A
+ * router buildRouter did not build has no authenticator: a route that
+ * requires a caller refuses every subscription.
  */
 export function createMultiplexOperations<E extends Env = Env>(
   router: Hono<E>
 ): Record<string, MultiplexOperationEntry> {
+  const callerCheck = subscriptionCallerCheck(multiplexRuntimes.get(router));
   const dispatch = async (
     baseCtx: RequestContext,
     routePath: string,
@@ -1294,6 +1311,7 @@ export function createMultiplexOperations<E extends Env = Env>(
     const entry: MultiplexOperationEntry = {
       spec,
       subscribable: spec.subscribable!,
+      recheckAuth: callerCheck,
       run: (ctx, params) => dispatch(ctx, {{ tsString .Path }}, params),
     };
     ops[{{ tsString .Name }}] = entry;

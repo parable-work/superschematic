@@ -705,7 +705,7 @@ export type {
   SubscriptionWatchFilter,
   SubscriptionWatchSpec,
 } from './subscribe.js';
-export { MultiplexSubscriptionSession } from './multiplex.js';
+export { MultiplexSubscriptionSession, multiplexBaseContext } from './multiplex.js';
 export type {
   MultiplexOperationEntry,
   MultiplexSessionOptions,
