@@ -1173,6 +1173,10 @@ export class {{.ClassName}} {
     const subParams = { {{if .HasQuery}}...params, {{end}}...scalarInput };
     {{- end}}
     const decode = (result: any): {{.TSOutputType}} => {
+      {{- if $endpoint.DecodesDeltaPageRow}}
+      // A delta subscription of a page sends each of its rows in an item frame of its own, never the page (#927).
+      return {{if $.SDK.DecodesInPlace}}decodePayloads([result], {{$endpoint.OutputParser}})[0]{{else}}{{$endpoint.OutputParser}}(result){{end}} as unknown as {{.TSOutputType}};
+      {{- else}}
       {{- if $endpoint.DecodesDeltaRow}}
       if (!Array.isArray(result)) {
         // A delta subscription's item frame carries one row of the list (#927).
@@ -1206,6 +1210,7 @@ export class {{.ClassName}} {
       {{- end}}
       {{- else}}
       return result;
+      {{- end}}
       {{- end}}
     };
     yield* this.client.subscribe<{{.TSOutputType}}>(
