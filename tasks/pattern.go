@@ -104,3 +104,21 @@ func LiteralPrefix(pattern string) string {
 	}
 	return strings.Join(segments[:n], "/")
 }
+
+// MayWriteUnder reports whether a path the pattern matches may lie at or
+// under dir: the pattern names dir, a path below it, or a directory above
+// it. A `**` segment may reach under any directory. A reader that reads a
+// directory several outputs write into finds its writers with it.
+func MayWriteUnder(pattern, dir string) bool {
+	p, d := strings.Split(pattern, "/"), strings.Split(dir, "/")
+	for len(p) > 0 && len(d) > 0 {
+		if p[0] == "**" {
+			return true
+		}
+		if ok, err := path.Match(p[0], d[0]); err != nil || !ok {
+			return false
+		}
+		p, d = p[1:], d[1:]
+	}
+	return true
+}

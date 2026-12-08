@@ -392,6 +392,44 @@ func TestAPathAManifestNamesAndNoFileHoldsMustBeUsed(t *testing.T) {
 	require.ErrorContains(t, err, "task test: go.work names vendor/generated, which no tracked file of the commit holds and no task's output covers")
 }
 
+func TestADirectorySeveralOutputsWriteIntoMustBeUsedWhole(t *testing.T) {
+	files := testFiles()
+	files["go.work"] = MemoryFile{Data: []byte("go\nschemas/dist\n")}
+	manifest := tasks.Input{Kind: "manifest", Spec: json.RawMessage(`{"file":"go.work"}`)}
+	types := tasks.Use{Task: "schema-build", Output: "generated"}
+	docs := tasks.Use{Task: "docs-build", Output: "site"}
+	plan := func(uses ...tasks.Use) (*tasks.Plan, error) {
+		file := testFile()
+		build := file.Tasks["schema-build"]
+		build.Outputs = []tasks.Output{{Name: "generated", Kind: tasks.OutputPaths, Paths: []string{"schemas/dist/types"}}}
+		file.Tasks["schema-build"] = build
+		file.Tasks["docs-build"] = tasks.Task{
+			Run:      []string{"scripts/run.sh"},
+			Inputs:   []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["docs"]}`)}},
+			Outputs:  []tasks.Output{{Name: "site", Kind: tasks.OutputPaths, Paths: []string{"schemas/dist/docs"}}},
+			Hermetic: true,
+		}
+		test := file.Tasks["test"]
+		test.Inputs = append(test.Inputs, manifest)
+		test.Uses = uses
+		file.Tasks["test"] = test
+		return Plan(PlanInput{Registry: testRegistry(t), File: file, Tree: MemoryTree(FormatSHA1, files), Format: FormatSHA1, Commit: commitA})
+	}
+
+	// No one output covers schemas/dist, and test uses both that write under it.
+	got, err := plan(types, docs)
+	require.NoError(t, err)
+	require.NotNil(t, got.Tasks["test"].Key)
+
+	// test uses one, and the plan names the other.
+	_, err = plan(types)
+	require.ErrorContains(t, err, "task test: go.work names schemas/dist, which no tracked file of the commit holds. Outputs of 2 tasks write under it, and the task must use each: add `uses: [{ task: docs-build, output: \"site\" }]`")
+
+	// test uses neither, and the plan names both.
+	_, err = plan()
+	require.ErrorContains(t, err, "add `uses: [{ task: docs-build, output: \"site\" }, { task: schema-build, output: \"generated\" }]`")
+}
+
 func TestOrderRefusesWhatAHandEditedFileMayHold(t *testing.T) {
 	edit := func(change func(*tasks.File)) error {
 		file := testFile()

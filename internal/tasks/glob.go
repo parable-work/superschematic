@@ -21,6 +21,10 @@ func CheckPattern(pattern string) error { return tasks.CheckPattern(pattern) }
 // Covers reports whether pattern covers name.
 func Covers(pattern, name string) bool { return tasks.Covers(pattern, name) }
 
+// MayWriteUnder reports whether a path pattern matches may lie at or
+// under dir.
+func MayWriteUnder(pattern, dir string) bool { return tasks.MayWriteUnder(pattern, dir) }
+
 func hasMagic(pattern string) bool { return tasks.HasWildcard(pattern) }
 
 func under(entries []registry.TaskTreeEntry, prefix string) []registry.TaskTreeEntry {

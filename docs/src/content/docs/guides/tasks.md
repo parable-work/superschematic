@@ -405,6 +405,19 @@ tracked file of the commit holds. Output generated of task schema-build
 covers it: add `uses: [{ task: schema-build, output: "generated" }]`
 ```
 
+Sometimes no one output covers the path. An image may `COPY` a whole
+directory that several tasks write into, each its own part. Then the task
+must use every output that may write under that directory. An output the
+task does not use could change what the task reads and leave its key the
+same. The plan names each output that is missing:
+
+```
+task e2e: Dockerfile names schemas/dist, which no tracked file of the
+commit holds. Outputs of 2 tasks write under it, and the task must use
+each: add `uses: [{ task: docs-build, output: "site" }]`, so the key
+covers what wrote it
+```
+
 Six cases need a word:
 
 - **A JS dependency on a generated package.** A workspace often lists a

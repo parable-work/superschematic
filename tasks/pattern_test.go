@@ -77,3 +77,30 @@ func TestLiteralPrefix(t *testing.T) {
 		t.Error("HasWildcard")
 	}
 }
+
+func TestMayWriteUnder(t *testing.T) {
+	for _, c := range []struct {
+		pattern, dir string
+		want         bool
+	}{
+		// The pattern names a path under the directory.
+		{"schemas/dist/types", "schemas/dist", true},
+		{"schemas/dist/types/go/shop-api", "schemas/dist", true},
+		{"schemas/*/types", "schemas/dist", true},
+		// The pattern names the directory or a directory above it.
+		{"schemas/dist", "schemas/dist", true},
+		{"schemas", "schemas/dist", true},
+		// A ** segment may reach under any directory.
+		{"**/*.json", "schemas/dist", true},
+		{"schemas/**", "schemas/dist/types", true},
+		// The pattern names another directory.
+		{"schemas/distx/types", "schemas/dist", false},
+		{"docs/dist", "schemas/dist", false},
+		{"schemas/dist/types/go/shop-api", "schemas/dist/types/go/shop-db", false},
+		{"schemas/[a-c]*/types", "schemas/dist", false},
+	} {
+		if got := MayWriteUnder(c.pattern, c.dir); got != c.want {
+			t.Errorf("MayWriteUnder(%q, %q) = %v, want %v", c.pattern, c.dir, got, c.want)
+		}
+	}
+}

@@ -445,6 +445,12 @@ func digest(lines []string) string {
 // covered checks that a path a manifest names and the commit does not
 // hold comes from an output the task uses. It names the task whose output
 // covers the path when the edge is all that is missing.
+//
+// A directory that several tasks write into, each its own part, is covered
+// by their outputs together: the task must use every output that may write
+// under it, and at least one must. An output the task does not use would
+// change what the task reads without changing its key, so the plan names
+// each such output.
 func covered(file *tasks.File, name string, task tasks.Task, generated registry.TaskGeneratedPath) error {
 	covers := func(taskName, output string) bool {
 		for _, out := range file.Tasks[taskName].Outputs {
@@ -474,7 +480,46 @@ func covered(file *tasks.File, name string, task tasks.Task, generated registry.
 			}
 		}
 	}
+	if writers := writersUnder(file, name, generated.Path); len(writers) > 0 {
+		used := make(map[tasks.Use]bool, len(task.Uses))
+		for _, use := range task.Uses {
+			used[tasks.Use{Task: use.Task, Output: use.Output}] = true
+		}
+		var missing []string
+		for _, w := range writers {
+			if !used[w] {
+				missing = append(missing, fmt.Sprintf("{ task: %s, output: %q }", w.Task, w.Output))
+			}
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		return fmt.Errorf("task %s: %s names %s, which no tracked file of the commit holds. Outputs of %d tasks write under it, and the task must use each: add `uses: [%s]`, so the key covers what wrote it", name, generated.From, generated.Path, len(writers), strings.Join(missing, ", "))
+	}
 	return fmt.Errorf("task %s: %s names %s, which no tracked file of the commit holds and no task's output covers. A file a build writes is read through uses: declare it as an output of the task that writes it", name, generated.From, generated.Path)
+}
+
+// writersUnder returns each paths output, of a task other than the reader,
+// that may write under dir, sorted by task and output.
+func writersUnder(file *tasks.File, reader, dir string) []tasks.Use {
+	var out []tasks.Use
+	for _, other := range file.Names() {
+		if other == reader {
+			continue
+		}
+		for _, o := range file.Tasks[other].Outputs {
+			if o.Kind != tasks.OutputPaths {
+				continue
+			}
+			for _, pattern := range o.Paths {
+				if MayWriteUnder(pattern, dir) {
+					out = append(out, tasks.Use{Task: other, Output: o.Name})
+					break
+				}
+			}
+		}
+	}
+	return out
 }
 
 // Order returns the file's tasks so that each comes after the tasks it
