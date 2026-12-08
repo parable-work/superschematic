@@ -11,8 +11,8 @@ canonical rows, the engine's rules and error codes, and the scenario
 format.
 
 ```
-src/engine.rs      Engine: create_primary, branch, branch_at, save, arrange, commit, seal,
-                   merge, rebase, revert, release, released, materialize, compose, diff,
+src/engine.rs      Engine: create_primary, branch, branch_at, save, save_with, arrange, commit,
+                   seal, merge, rebase, revert, release, released, materialize, compose, diff,
                    history, entity_history, discard; EngineOn, the same over a storage it
                    borrows; Engine::run_on and ready
 src/sweep.rs       Engine::sweep and Engine::run_sweeper
@@ -43,7 +43,8 @@ let main = engine.create_primary(actor, root, "main").await?;
 let draft = engine.branch(actor, &main.id, "first draft").await?;
 let saved = engine.save(actor, &draft.id, draft.version, &edits).await?;
 let committed = engine.commit(actor, &draft.id, saved.ref_.version, &CommitOptions::default()).await?;
-let merged = engine.merge(actor, &draft.id, &main.id, main.version, &[], &CommitOptions { message: "v1".into(), tag: true }).await?;
+let tagged = CommitOptions { message: "v1".into(), tag: true, ..CommitOptions::default() };
+let merged = engine.merge(actor, &draft.id, &main.id, main.version, &[], &tagged).await?;
 ```
 
 Every operation is `async` and runs in one transaction of its `Storage`.
@@ -79,6 +80,38 @@ starts it at a commit of the ref's root instead, so the change set
 composes to that commit's tree and its merge is three-way against it;
 `None`, or an empty base, is the head. A base that does not exist is
 `not_found`, and another root's `root_mismatch`.
+
+A save, a commit and a merge may name the time they are written at
+(#1043, `../README.md`, "Write times"), for an import of history made in
+another system. `engine.save_with(actor, &draft.id, version, &edits,
+&SaveOptions { at, permissions })` is `save` at a time, and `commit` and
+`merge` take the same two members in their `CommitOptions`: `at` is an
+`Option<String>`, a date-time with an offset, and `permissions` the names
+of the permissions the caller holds. `None`, or an empty time, names no
+time: the write is at the storage's clock, as `save` and a default
+`CommitOptions` write it, and its permissions are not read.
+
+```rust
+let engine = engine.with_import_permission("recipes.import");
+let at = SaveOptions { at: Some("2001-02-03T04:05:06Z".into()), permissions: vec!["recipes".into()] };
+let saved = engine.save_with(actor, &draft.id, draft.version, &edits, &at).await?;
+```
+
+An engine takes a time only when it has an import permission, which
+`Engine::with_import_permission` gives a copy of it (an empty one is none,
+as an engine is made), and only from a caller one of whose permissions
+covers it: equal to it, or a dotted parent of it. Otherwise the write is
+`Error::ImportForbidden` (`import_forbidden`), whatever the time is. A time
+that is not a date-time with an offset, is more than 2^53 - 1 microseconds
+from the Unix epoch, is after the engine's clock, or is before the time of
+the commit the write follows (for a merge, of its source's head too) is
+`Error::InvalidTime` (`invalid_time`). The engine's clock is the system's,
+to the microsecond; `Engine::with_clock` gives a copy another, for an
+engine whose storage writes with a clock of its own (`fixed::Options`'
+`clock`). The time is kept to the microsecond, finer digits dropped, and
+is handed to the adapter with each row (`RowWrite::at`) and with the commit
+(`NewCommit::created_at`) as its canonical dateTime; an adapter writes its
+clock where a write names none, with the statements it ran before.
 
 A merge or a rebase that leaves conflicts returns them and writes nothing.
 A `Conflict` names its unit by `path`: a column (`/instruction`), an entry

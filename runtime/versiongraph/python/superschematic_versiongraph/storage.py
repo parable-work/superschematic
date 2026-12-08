@@ -93,7 +93,13 @@ class RowWrite:
     into its audit columns, whatever the row says; it never writes the row's
     id or version columns. A column the row lacks keeps its stored value on
     an update and its default on an insert; a row without an entity key is a
-    new entity, whose key the database generates."""
+    new entity, whose key the database generates.
+
+    The time is at when the write names one, else the storage's clock: the
+    row's updated_at, and its created_at when the write creates the ref's
+    row of the entity (an update keeps the created_at the row has). The
+    history image of the write is recorded at the storage's clock either
+    way."""
 
     ref: str
     root: str
@@ -101,6 +107,9 @@ class RowWrite:
     row: str
     tombstone: bool
     actor: str
+    #: The time the row is written at: a canonical dateTime, to the
+    #: microsecond. None, or "", is the storage's clock.
+    at: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +154,9 @@ class NewCommit:
     content_hash: str
     sequence: Optional[int]
     actor: str
+    #: The commit's time, its created_at: a canonical dateTime, to the
+    #: microsecond. None, or "", is the storage's clock.
+    created_at: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -258,8 +270,9 @@ class Tx(Protocol):
 
     def upsert_row(self, kind: str, write: RowWrite) -> str:
         """Writes a row as the ref's row of its entity: an update of the
-        ref's row of the entity when it has one, else a new row. Returns the
-        row as stored."""
+        ref's row of the entity when it has one, else a new row, at the time
+        the write names (write.at) or, with none, at the storage's clock.
+        Returns the row as stored."""
         ...
 
     def remove_row(self, kind: str, ref: str, entity_key: str, actor: str) -> bool:
@@ -277,7 +290,8 @@ class Tx(Protocol):
         ...
 
     def insert_commit(self, commit: NewCommit) -> Commit:
-        """Writes a commit and returns it."""
+        """Writes a commit, at the time it names (commit.created_at) or,
+        with none, at the storage's clock, and returns it."""
         ...
 
     def insert_patches(self, commit: str, patches: Sequence[Patch]) -> None:

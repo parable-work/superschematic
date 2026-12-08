@@ -96,6 +96,7 @@ fn first_call(adapter: &Arc<FixedLayout>, engine: &Engine, host: &mut dyn HostTx
     let options = CommitOptions {
         message: "mix".to_owned(),
         tag: true,
+        ..CommitOptions::default()
     };
     let committed = engine
         .run_on(&storage, |e| {

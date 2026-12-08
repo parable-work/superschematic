@@ -1,0 +1,35 @@
+{
+  "name": "import_no_permission",
+  "description": "An engine with no import permission takes no time on a write, whoever asks: a save, a commit and a merge that name one are import_forbidden whatever permissions their caller passes, an empty one included, and before the time itself is read; each writes nothing. The same writes without a time run as they always did, and the permissions passed with them are ignored.",
+  "roots": ["Bread"],
+  "steps": [
+    {"op": "createPrimary", "root": "Bread", "name": "main", "as": "main"},
+    {"op": "branch", "from": "main", "name": "mix", "as": "d"},
+    {"op": "save", "ref": "d", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix", "timings": {}}
+    ]}}, "expect": {"ref": {"version": 2}, "saved": {"step": [{"entity_key": "Mix", "instruction": "Mix", "_version": 1}]}}},
+
+    {"op": "save", "ref": "d", "at": "2001-02-03T04:05:06Z", "permissions": ["recipes.import", "recipes", "import", ""], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix well", "timings": {}}
+    ]}}, "expect": {"error": "import_forbidden"}},
+    {"op": "save", "ref": "d", "at": "2001-02-03T04:05:06Z", "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix well", "timings": {}}
+    ]}}, "expect": {"error": "import_forbidden"}},
+    {"op": "save", "ref": "d", "at": "not a time", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix well", "timings": {}}
+    ]}}, "expect": {"error": "import_forbidden"}},
+    {"op": "save", "ref": "d", "at": "2999-01-01T00:00:00Z", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix well", "timings": {}}
+    ]}}, "expect": {"error": "import_forbidden"}},
+    {"op": "rows", "ref": "d", "kind": "step", "expect": {"rows": [{"entity_key": "Mix", "instruction": "Mix", "_version": 1}]}},
+
+    {"op": "commit", "ref": "d", "at": "2001-02-03T04:05:06Z", "permissions": ["recipes.import", ""], "expect": {"error": "import_forbidden"}},
+    {"op": "history", "ref": "d", "expect": {"commits": []}},
+    {"op": "commit", "ref": "d", "permissions": ["recipes.import"], "as": "c1", "expect": {"ref": {"version": 3, "head": "c1"}, "commit": {"ref": "d", "parent": null}}},
+
+    {"op": "merge", "source": "d", "target": "main", "at": "2001-02-03T04:05:06Z", "permissions": ["recipes.import", ""], "expect": {"error": "import_forbidden"}},
+    {"op": "rows", "ref": "main", "kind": "step", "expect": {"rows": []}},
+    {"op": "merge", "source": "d", "target": "main", "permissions": ["recipes.import"], "as": "m1", "expect": {"ref": {"version": 2, "head": "m1"}, "commit": {"ref": "main", "parent": null}}},
+    {"op": "history", "ref": "main", "expect": {"commits": ["m1"]}}
+  ]
+}

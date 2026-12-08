@@ -24,6 +24,7 @@ import {
   type Conflict,
   type MergeResult,
   type Resolution,
+  type SaveOptions,
   type SweepOptions,
   type SweepReport,
   type TreeResult,
@@ -34,7 +35,7 @@ import type { Commit, Ref, Release } from "./storage.js";
 
 export type { Client, PgQueryable } from "./postgres.js";
 export type { Commit, Ref, Release } from "./storage.js";
-export type { CommitOptions, SweepReport } from "./engine-core.js";
+export type { CommitOptions, SaveOptions, SweepReport } from "./engine-core.js";
 export type { Descriptor, Finding, Take } from "./contract.js";
 export { DefaultDiscardGrace, DefaultWalkCeiling, errorCode } from "./engine-core.js";
 export * from "./errors.js";
@@ -91,6 +92,12 @@ export interface FacadeGraph<Kinds> {
   snapshotEvery: number;
   /** The history_actor_setting naming key the schema was generated with. */
   historyActorSetting: string;
+  /**
+   * The permission a write that names a time needs: a save's, a commit's or
+   * a merge's options.at is held to the options.permissions passed with it.
+   * Absent, no write takes a time.
+   */
+  importPermission?: string;
   kinds: { [K in keyof Kinds]: FacadeKind<Kinds[K]> };
 }
 
@@ -293,6 +300,7 @@ export abstract class VersionGraphFacadeBase<
       const engine = new EngineBase(c, this.#graph.descriptor, adapter.storage(this.#client), {
         schemaEpoch: this.#graph.schemaEpoch,
         snapshotEvery: this.#graph.snapshotEvery,
+        importPermission: this.#graph.importPermission,
       });
       return this.#options.walkCeiling !== undefined ? engine.withWalkCeiling(this.#options.walkCeiling) : engine;
     });
@@ -322,9 +330,19 @@ export abstract class VersionGraphFacadeBase<
   /**
    * Applies edits to a change set at version: upserts, then deletes, then
    * unsets, kind by kind. It refuses a sealed ref, and a primary line with
-   * PrimaryMergeOnlyError.
+   * PrimaryMergeOnlyError. options.at is the time of the rows it writes,
+   * for an import of history made elsewhere: the graph must have an import
+   * permission that options.permissions, the permissions the caller holds,
+   * cover, else the save is ImportForbiddenError; a time that is not a
+   * date-time with an offset, or is in the future, is InvalidTimeError.
+   * Without it the rows are written at the database's clock.
    */
-  async save(ref: string, version: number, edits: TypedEdits<Kinds>): Promise<TypedSaveResult<Kinds>> {
+  async save(
+    ref: string,
+    version: number,
+    edits: TypedEdits<Kinds>,
+    options: SaveOptions = {},
+  ): Promise<TypedSaveResult<Kinds>> {
     const canonical: Record<string, { upsert: string[]; delete: string[]; unset: string[] }> = {};
     for (const name of Object.keys(edits) as (keyof Kinds)[]) {
       const kindEdits = edits[name];
@@ -342,7 +360,7 @@ export abstract class VersionGraphFacadeBase<
         canonical[kind.kind] = { upsert, delete: del, unset };
       }
     }
-    const saved = await (await this.#run()).save(this.#actor, ref, version, canonical);
+    const saved = await (await this.#run()).save(this.#actor, ref, version, canonical, options);
     return { ref: saved.ref, saved: this.#tree({ tree: saved.saved, contentHash: "", findings: [] }) };
   }
 
@@ -391,7 +409,10 @@ export abstract class VersionGraphFacadeBase<
    * its base), writes a commit with a patch per changed entity and moves the
    * ref's head. It rejects with NothingToCommitError when nothing changed,
    * an InvalidTreeError when the composed tree breaks the graph's rules, and
-   * PrimaryMergeOnlyError for a primary line.
+   * PrimaryMergeOnlyError for a primary line. options.at is the commit's
+   * time, held to options.permissions as a save's is, and InvalidTimeError
+   * too when it is before the time of the ref's head, or of its base when
+   * the ref has no commit of its own.
    */
   async commit(ref: string, version: number, options: CommitOptions = {}): Promise<TypedCommitResult> {
     return (await this.#run()).commit(this.#actor, ref, version, options);
@@ -407,7 +428,10 @@ export abstract class VersionGraphFacadeBase<
    * base. Without conflicts it writes the result onto target and commits it
    * in the same transaction, with options' message and tag. With conflicts
    * left after resolutions it returns them and writes nothing. It is the
-   * only write a primary line takes.
+   * only write a primary line takes. options.at is the time of the commit
+   * and of the rows written onto target, held to options.permissions as a
+   * save's is, and InvalidTimeError too when it is before the time of
+   * target's head (or its base, with none) or of source's head.
    */
   async merge(
     source: string,

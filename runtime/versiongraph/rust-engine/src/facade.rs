@@ -11,6 +11,13 @@
 //! operation the engine returns is typed through [`parse`]. An order key is
 //! a string as it stands, so `order_keys` needs nothing here.
 //!
+//! A write's time needs nothing here either (#1043): a facade whose graph
+//! has an import permission gives it to the engine it builds
+//! ([`Engine::with_import_permission`]), and its save, commit and merge hand
+//! the engine the time and the permissions they were given, as text
+//! ([`Engine::save_with`] with a [`crate::SaveOptions`], and
+//! [`crate::CommitOptions`]).
+//!
 //! A conflict names its unit by column, and a typed facade reports it by
 //! field, as an edit and a tree's row name it: [`conflict_by_field`] renames
 //! a conflict the engine returned, and [`resolution_by_column`] a resolution

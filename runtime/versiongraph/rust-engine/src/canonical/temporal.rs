@@ -140,14 +140,18 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
-/// Writes an instant as RFC 3339 in UTC with a Z, its fraction of a second
-/// without trailing zeros and left out when zero: Go's `RFC3339Nano` of the
-/// UTC time. It reads the form Postgres renders, whose offset follows the
-/// session's time zone and may carry seconds (`+00:17:30`), and any RFC 3339
-/// time with an offset. A year outside 0000-9999, BC, infinity, a time
+/// An instant: whole seconds since the Unix epoch, and the nanoseconds of
+/// its second.
+struct Instant {
+    seconds: i64,
+    nanos: i64,
+}
+
+/// Reads an instant from the form Postgres renders, whose offset follows the
+/// session's time zone and may carry seconds (`+00:17:30`), and from any RFC
+/// 3339 time with an offset. A year outside 0000-9999, BC, infinity, a time
 /// without an offset and an offset of a day or more are refused.
-pub(super) fn date_time_rule(value: &Value) -> Result<String, String> {
-    let s = string_of(value)?;
+fn parse_date_time(s: &str) -> Result<Instant, String> {
     let Some(m) = DATE_TIME_PATTERN.captures(s) else {
         return Err(format!("{s:?} is not a date-time with an offset"));
     };
@@ -162,20 +166,35 @@ pub(super) fn date_time_rule(value: &Value) -> Result<String, String> {
     let seconds =
         days_from_civil(year, month, day) * DAY_SECONDS + hour * 3600 + minute * 60 + second
             - offset;
+    let (year, _, _) = civil_from_days(seconds.div_euclid(DAY_SECONDS));
+    if !(0..=9999).contains(&year) {
+        return Err(format!("{s:?} falls outside the years 0000-9999"));
+    }
+    Ok(Instant { seconds, nanos })
+}
+
+/// An instant's date and time of day in UTC, to the second:
+/// `YYYY-MM-DDTHH:MM:SS`.
+fn utc_second(seconds: i64) -> String {
     let (days, of_day) = (
         seconds.div_euclid(DAY_SECONDS),
         seconds.rem_euclid(DAY_SECONDS),
     );
     let (year, month, day) = civil_from_days(days);
-    if !(0..=9999).contains(&year) {
-        return Err(format!("{s:?} falls outside the years 0000-9999"));
-    }
-    let mut out = format!(
-        "\"{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
         of_day / 3600,
         of_day / 60 % 60,
         of_day % 60
-    );
+    )
+}
+
+/// Writes an instant as RFC 3339 in UTC with a Z, its fraction of a second
+/// without trailing zeros and left out when zero: Go's `RFC3339Nano` of the
+/// UTC time. It reads what `parse_date_time` reads.
+pub(super) fn date_time_rule(value: &Value) -> Result<String, String> {
+    let Instant { seconds, nanos } = parse_date_time(string_of(value)?)?;
+    let mut out = format!("\"{}", utc_second(seconds));
     let fraction = format!("{nanos:09}");
     let fraction = fraction.trim_end_matches('0');
     if !fraction.is_empty() {
@@ -186,28 +205,29 @@ pub(super) fn date_time_rule(value: &Value) -> Result<String, String> {
     Ok(out)
 }
 
+/// A date-time the date-time rule reads, as whole microseconds since the
+/// Unix epoch: the precision a storage adapter keeps a time at. Digits past
+/// the microsecond are dropped, not rounded, so the time is never later than
+/// the one given. The rule's years, 0000 to 9999, fit an `i64` many times
+/// over.
+pub(crate) fn date_time_micros(s: &str) -> Result<i64, String> {
+    let Instant { seconds, nanos } = parse_date_time(s)?;
+    Ok(seconds * 1_000_000 + nanos / 1_000)
+}
+
 /// Writes a time in whole microseconds since the Unix epoch as the
 /// date-time rule writes an instant, without the quotes: UTC with a Z, its
 /// fraction of a second without trailing zeros and left out when zero. A
 /// year outside 0000-9999 is refused.
 pub(crate) fn date_time_of_micros(micros: i64) -> Result<String, String> {
     let (seconds, fraction) = (micros.div_euclid(1_000_000), micros.rem_euclid(1_000_000));
-    let (days, of_day) = (
-        seconds.div_euclid(DAY_SECONDS),
-        seconds.rem_euclid(DAY_SECONDS),
-    );
-    let (year, month, day) = civil_from_days(days);
+    let (year, _, _) = civil_from_days(seconds.div_euclid(DAY_SECONDS));
     if !(0..=9999).contains(&year) {
         return Err(format!(
             "{micros} microseconds falls outside the years 0000-9999"
         ));
     }
-    let mut out = format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
-        of_day / 3600,
-        of_day / 60 % 60,
-        of_day % 60
-    );
+    let mut out = utc_second(seconds);
     let fraction = format!("{fraction:06}");
     let fraction = fraction.trim_end_matches('0');
     if !fraction.is_empty() {
@@ -586,6 +606,93 @@ mod tests {
         ] {
             assert_eq!(format_duration(nanos), text, "{nanos}");
         }
+    }
+
+    /// A date-time reads to the microsecond, digits past it dropped, with
+    /// any offset, and its microseconds write back as its canonical form.
+    #[test]
+    fn date_times_read_as_microseconds_and_write_back_canonical() {
+        for (text, micros, canonical) in [
+            ("1970-01-01T00:00:00Z", 0, "1970-01-01T00:00:00Z"),
+            (
+                "2001-02-03T04:05:06Z",
+                981_173_106_000_000,
+                "2001-02-03T04:05:06Z",
+            ),
+            (
+                "2001-02-03T05:05:06.5+01:00",
+                981_173_106_500_000,
+                "2001-02-03T04:05:06.5Z",
+            ),
+            (
+                "2001-02-03 04:05:06.123456789+00",
+                981_173_106_123_456,
+                "2001-02-03T04:05:06.123456Z",
+            ),
+            (
+                "2001-02-03T04:05:06.1234569Z",
+                981_173_106_123_456,
+                "2001-02-03T04:05:06.123456Z",
+            ),
+            (
+                "1969-12-31T23:59:59.9999999Z",
+                -1,
+                "1969-12-31T23:59:59.999999Z",
+            ),
+            (
+                "1969-12-31T23:59:59.0000001Z",
+                -1_000_000,
+                "1969-12-31T23:59:59Z",
+            ),
+            (
+                "2255-06-05T23:47:34.740991Z",
+                (1 << 53) - 1,
+                "2255-06-05T23:47:34.740991Z",
+            ),
+            (
+                "1684-07-28T00:12:25.259009Z",
+                -((1 << 53) - 1),
+                "1684-07-28T00:12:25.259009Z",
+            ),
+            // The rule's widest years, past what a storage adapter keeps.
+            (
+                "0000-01-01T00:00:00Z",
+                -62_167_219_200_000_000,
+                "0000-01-01T00:00:00Z",
+            ),
+            (
+                "9999-12-31T23:59:59.999999999Z",
+                253_402_300_799_999_999,
+                "9999-12-31T23:59:59.999999Z",
+            ),
+        ] {
+            assert_eq!(date_time_micros(text), Ok(micros), "{text}");
+            assert_eq!(
+                date_time_of_micros(micros),
+                Ok(canonical.to_owned()),
+                "{text}"
+            );
+        }
+        for text in [
+            "",
+            "yesterday",
+            "2001-02-03",
+            "2001-02-03T04:05:06",
+            "2001-02-30T04:05:06Z",
+            "2001-02-03T04:05:60Z",
+            "2001-02-03T04:05:06+24:00",
+            "0000-01-01T00:00:00+00:01",
+            "9999-12-31T23:59:59-00:01",
+        ] {
+            assert!(date_time_micros(text).is_err(), "{text:?}");
+        }
+        // The rule writes what it reads, to the nanosecond, as it did.
+        assert_eq!(
+            date_time_rule(&Value::String(
+                "2001-02-03T05:05:06.123456789+01:00".to_owned()
+            )),
+            Ok("\"2001-02-03T04:05:06.123456789Z\"".to_owned())
+        );
     }
 
     #[test]

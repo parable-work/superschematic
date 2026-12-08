@@ -27,6 +27,8 @@ __all__ = [
     "canonical_row_value",
     "uuid_canonical",
     "uuid_hyphenated",
+    "date_time_micros",
+    "micros_date_time",
     "duration_nanos",
     "format_duration",
 ]
@@ -373,15 +375,12 @@ def _offset_seconds(text: str) -> int:
     return sign * seconds
 
 
-def _date_time_rule(value: Any) -> str:
-    """An instant as RFC 3339 in UTC with a Z, its fraction of a second
-    without trailing zeros and left out when zero: Go's RFC3339Nano of the
-    UTC time. It reads the form Postgres renders, whose offset follows the
-    session's time zone and may carry seconds, and any RFC 3339 time with an
-    offset. A year outside 0000-9999, BC, infinity, a time without an offset
-    and an offset of a day or more are refused."""
-    if not isinstance(value, str):
-        raise _Refused(f"{_describe(value)} is not a string")
+def _parse_date_time(value: str) -> Tuple[int, int]:
+    """An instant, as whole seconds since the Unix epoch and the nanoseconds
+    of its second, read from the form Postgres renders, whose offset follows
+    the session's time zone and may carry seconds, and from any RFC 3339
+    time with an offset. A year outside 0000-9999, BC, infinity, a time
+    without an offset and an offset of a day or more are refused."""
     m = _date_time_pattern.fullmatch(value)
     if m is None:
         raise _Refused(f"{write_string(value)} is not a date-time with an offset")
@@ -395,14 +394,64 @@ def _date_time_rule(value: Any) -> str:
     if not _valid_date(year, month, day) or hour > 23 or minute > 59 or second > 59:
         raise _Refused(f"{write_string(value)} is not a valid date-time")
     seconds = _days_from_civil(year, month, day) * _DAY_SECONDS + hour * 3600 + minute * 60 + second - offset
+    if not 0 <= _civil_from_days(seconds // _DAY_SECONDS)[0] <= 9999:
+        raise _Refused(f"{write_string(value)} falls outside the years 0000-9999")
+    return seconds, nanos
+
+
+def _utc_second(seconds: int) -> str:
+    """An instant's date and time of day in UTC, to the second:
+    YYYY-MM-DDTHH:MM:SS."""
     days, of_day = divmod(seconds, _DAY_SECONDS)
     year, month, day = _civil_from_days(days)
-    if not 0 <= year <= 9999:
-        raise _Refused(f"{write_string(value)} falls outside the years 0000-9999")
-    out = "%04d-%02d-%02dT%02d:%02d:%02d" % (year, month, day, of_day // 3600, of_day // 60 % 60, of_day % 60)
+    return "%04d-%02d-%02dT%02d:%02d:%02d" % (year, month, day, of_day // 3600, of_day // 60 % 60, of_day % 60)
+
+
+def _date_time_rule(value: Any) -> str:
+    """An instant as RFC 3339 in UTC with a Z, its fraction of a second
+    without trailing zeros and left out when zero: Go's RFC3339Nano of the
+    UTC time. It reads what _parse_date_time reads."""
+    if not isinstance(value, str):
+        raise _Refused(f"{_describe(value)} is not a string")
+    seconds, nanos = _parse_date_time(value)
+    out = _utc_second(seconds)
     if nanos:
         out += ("." + "%09d" % nanos).rstrip("0")
     return '"' + out + 'Z"'
+
+
+_MAX_SAFE_INTEGER = (1 << 53) - 1
+
+
+def date_time_micros(value: str) -> int:
+    """A date-time the dateTime rule reads, as microseconds since the Unix
+    epoch: the precision a storage adapter keeps a time at. Digits past the
+    microsecond are dropped, not rounded, so the time is never later than
+    the one given. A value the rule refuses is CanonicalError."""
+    try:
+        if not isinstance(value, str):
+            raise _Refused(f"{_describe(value)} is not a string")
+        seconds, nanos = _parse_date_time(value)
+    except _Refused as refused:
+        raise CanonicalError("", "dateTime", str(refused)) from None
+    return seconds * 1_000_000 + nanos // 1000
+
+
+def micros_date_time(micros: int) -> str:
+    """Microseconds since the Unix epoch as a canonical dateTime: UTC with a
+    Z, the fraction of a second without trailing zeros and left out when
+    zero. A time that is not a whole number of microseconds, or is more than
+    2^53 - 1 of them from the epoch (outside the years 1684 to 2255), which
+    the SQLite layout does not hold, is refused."""
+    if not isinstance(micros, int) or isinstance(micros, bool):
+        raise TypeError(f"canonical: {micros!r} is not a whole number of microseconds")
+    if not -_MAX_SAFE_INTEGER <= micros <= _MAX_SAFE_INTEGER:
+        raise ValueError(f"canonical: {micros} microseconds is more than 2^53 - 1 from the Unix epoch")
+    seconds, fraction = divmod(micros, 1_000_000)
+    out = _utc_second(seconds)
+    if fraction:
+        out += ("." + "%06d" % fraction).rstrip("0")
+    return out + "Z"
 
 
 def _date_rule(value: Any) -> str:

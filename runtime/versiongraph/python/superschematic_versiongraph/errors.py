@@ -27,6 +27,8 @@ __all__ = [
     "PrimaryMergeOnlyError",
     "NotTaggedError",
     "NoParentError",
+    "ImportForbiddenError",
+    "InvalidTimeError",
     "error_code",
 ]
 
@@ -164,6 +166,23 @@ class NoParentError(EngineError):
 
     code = "no_parent"
     default_message = "a primary line has no parent to rebase onto"
+
+
+class ImportForbiddenError(EngineError):
+    """A write that names a time on an engine with no import permission, or
+    from a caller whose permissions do not cover it."""
+
+    code = "import_forbidden"
+    default_message = "a write that names a time needs the import permission"
+
+
+class InvalidTimeError(EngineError):
+    """A write's time that is not a date-time with an offset, is after the
+    engine's clock, is further from the Unix epoch than a storage adapter
+    holds, or is before the time of a commit the write follows."""
+
+    code = "invalid_time"
+    default_message = "the write's time is not valid"
 
 
 def error_code(error: BaseException) -> str:

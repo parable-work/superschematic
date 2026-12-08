@@ -1,6 +1,7 @@
 // The Postgres adapter's own rules, which the scenarios do not reach: what
 // its constructor refuses, a row with more members than a table has
-// columns, a prune that keeps pinned images, a sweep lock
+// columns, a prune that keeps pinned images, the time a row write and a
+// commit write name, a sweep lock
 // that one transaction holds at a time, a ref lock another transaction
 // waits for, the version fences of updateRef and discardRef, the released
 // rows writeReleased rewrites, a root's primary lines and an entity's
@@ -132,6 +133,81 @@ test.skipIf(dsn === "")("prune keeps pinned images", async () => {
   expect([steps, covers]).toEqual([1, 0]);
   const history = await pool.query("SELECT data->>'instruction' AS instruction FROM step_history ORDER BY _version");
   expect(history.rows.map((row) => row.instruction)).toEqual(["Mix well", "Mix gently"]);
+});
+
+// A write that names its time is written at it (#1043): a row's updated_at,
+// its created_at when the write creates the ref's row, and a commit's
+// created_at, each to the microsecond; a write that names none is at now(),
+// as it was, and history records each image at now() either way.
+test.skipIf(dsn === "")("a write that names its time is written at it, and one that names none at now()", async () => {
+  const { pool } = await scratch();
+  const s = new PostgresAdapter(descriptor).storage(pgPool(pool));
+  await pool.query(insertRoot);
+  const actor = "2";
+  const ref = await s.transact((tx) => tx.createRef({ root: "1", parent: null, base: null, name: "main", actor }));
+  const write = (kind: string, row: string, at?: string | null) =>
+    s.transact((tx) => tx.upsertRow(kind, { ref: ref.id, root: ref.root, row, tombstone: false, actor, at }));
+  const step = (key: string, instruction: string) => JSON.stringify({ entity_key: key, position: 1, instruction, timings: {} });
+  const times = (row: string) => {
+    const columns = JSON.parse(row) as { created_at: string; updated_at: string };
+    return [columns.created_at, columns.updated_at];
+  };
+  const started = Date.now();
+  const recent = (time: string) => Math.abs(Date.parse(time) - started) < 10 * 60_000;
+
+  expect(times(await write("step", step("Mix", "Mix"), "2001-02-03T04:05:06.123456Z"))).toEqual([
+    "2001-02-03T04:05:06.123456Z",
+    "2001-02-03T04:05:06.123456Z",
+  ]);
+  // An update keeps the row's created_at and takes the time as its updated_at.
+  const updated = await write("step", step("Mix", "Stir"), "2002-03-04T05:06:07Z");
+  expect(times(updated)).toEqual(["2001-02-03T04:05:06.123456Z", "2002-03-04T05:06:07Z"]);
+  expect(await s.transact((tx) => tx.rows("step", ref.id))).toEqual([updated]);
+  // A write that names no time is at now(): absent, null or empty.
+  for (const none of [undefined, null, ""]) {
+    const [createdAt, updatedAt] = times(await write("step", step("Mix", "Fold"), none));
+    expect(createdAt).toBe("2001-02-03T04:05:06.123456Z");
+    expect(recent(updatedAt!)).toBe(true);
+  }
+  expect(times(await write("step", step("Rest", "Rest"))).map(recent)).toEqual([true, true]);
+  // Each image holds the row as written, and is recorded at now().
+  const { id } = JSON.parse(updated) as { id: string };
+  const images = await s.transact((tx) =>
+    tx.images("step", [
+      { id, version: 1 },
+      { id, version: 2 },
+    ]),
+  );
+  expect(
+    images
+      .map((image) => JSON.parse(image) as { _version: number; updated_at: string })
+      .sort((a, b) => a._version - b._version)
+      .map((image) => image.updated_at),
+  ).toEqual(["2001-02-03T04:05:06.123456Z", "2002-03-04T05:06:07Z"]);
+  const recorded = await pool.query(
+    "SELECT bool_and(recorded_at > now() - interval '10 minutes') AS recent, count(*)::int AS images FROM step_history WHERE id = $1",
+    [uuidHyphenated(id)],
+  );
+  expect(recorded.rows).toEqual([{ recent: true, images: 5 }]);
+  // A kind with no time columns takes the write and keeps no time.
+  const whisk = JSON.parse(await write("utensil", '{"entity_key": "Whisk", "name": "whisk"}', "2001-02-03T04:05:06Z")) as Record<string, unknown>;
+  expect(whisk).toMatchObject({ entity_key: "Whisk", name: "whisk", _version: 1 });
+  expect("created_at" in whisk).toBe(false);
+
+  const commit = (createdAt?: string | null) =>
+    s.transact((tx) =>
+      tx.insertCommit({ root: ref.root, ref: ref.id, parent: null, message: "", schemaEpoch: 0, contentHash: "h", sequence: null, actor, createdAt }),
+    );
+  const imported = await commit("2001-02-03T04:05:06.5Z");
+  expect(imported.createdAt).toBe("2001-02-03T04:05:06.5Z");
+  expect((await s.transact((tx) => tx.readCommit(imported.id))).createdAt).toBe("2001-02-03T04:05:06.5Z");
+  const stored = await pool.query("SELECT created_at = '2001-02-03 04:05:06.5+00'::timestamptz AS same FROM recipe_commit WHERE id = $1", [
+    uuidHyphenated(imported.id),
+  ]);
+  expect(stored.rows).toEqual([{ same: true }]);
+  for (const none of [undefined, null, ""]) {
+    expect(recent((await commit(none)).createdAt)).toBe(true);
+  }
 });
 
 // While one transaction holds the graph's sweep lock, another does not get

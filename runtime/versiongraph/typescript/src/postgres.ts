@@ -55,6 +55,8 @@ import {
 export const DefaultHistoryActorSetting = "superschematic.history_actor_id";
 
 // The audit columns the adapter writes on every row when a kind has them.
+// The times are the write's time when it names one (RowWrite.at), else
+// now(), the transaction's time.
 const createdAtColumn = "created_at";
 const createdByColumn = "created_by";
 const updatedAtColumn = "updated_at";
@@ -618,6 +620,9 @@ class PostgresTx implements Tx {
       }
     }
     columns.sort(compareCodePoints);
+    // The write's time, when it names one: the engine hands a canonical
+    // dateTime, which Postgres reads as a timestamptz to the microsecond.
+    const at = write.at === undefined || write.at === null || write.at === "" ? null : write.at;
     const inputJSON =
       "{" +
       [...input.keys()]
@@ -634,7 +639,7 @@ class PostgresTx implements Tx {
       names.push(q);
       const valueClass = k.columns[column]!;
       if (column === createdAtColumn || column === updatedAtColumn) {
-        values.push("now()");
+        values.push(at === null ? "now()" : "$2::timestamptz");
       } else if (valueClass === "json" || valueClass.endsWith("[][]")) {
         // A JSONB column takes the member itself, so a JSON null is the
         // value null, which a required column holds, rather than SQL NULL,
@@ -657,7 +662,10 @@ class PostgresTx implements Tx {
       `RETURNING to_jsonb(t)::text`;
     let rows: string[];
     try {
-      rows = await this.#rows(k, sql, [inputJSON]);
+      // A statement takes the time only when it has a column to write it
+      // in: Postgres cannot type a parameter no expression uses.
+      const timed = at !== null && columns.some((column) => column === createdAtColumn || column === updatedAtColumn);
+      rows = await this.#rows(k, sql, timed ? [inputJSON, at] : [inputJSON]);
     } catch (err) {
       throw withContext(`write ${k.name} row`, err);
     }
@@ -736,11 +744,17 @@ class PostgresTx implements Tx {
   }
 
   async insertCommit(commit: NewCommit): Promise<Commit> {
+    // A commit that names its time is written at it; one that names none
+    // takes the column's default, the transaction's time.
+    const at = commit.createdAt === undefined || commit.createdAt === null || commit.createdAt === "" ? null : commit.createdAt;
     const sql =
-      `INSERT INTO ${this.#a.commitTable} (root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, "sequence", created_by) ` +
-      `VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, NULLIF($4, ''), $5, $6, $7::bigint, $8::uuid) RETURNING ${commitColumns}, false`;
+      `INSERT INTO ${this.#a.commitTable} (root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, "sequence", created_by` +
+      (at === null ? "" : ", created_at") +
+      `) VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, NULLIF($4, ''), $5, $6, $7::bigint, $8::uuid` +
+      (at === null ? "" : ", $9::timestamptz") +
+      `) RETURNING ${commitColumns}, false`;
     try {
-      const commits = await this.#commits(sql, [
+      const args: Arg[] = [
         uuidArg(commit.root),
         uuidArg(commit.ref),
         uuidArg(commit.parent),
@@ -749,7 +763,11 @@ class PostgresTx implements Tx {
         commit.contentHash,
         commit.sequence,
         uuidArg(commit.actor),
-      ]);
+      ];
+      if (at !== null) {
+        args.push(at);
+      }
+      const commits = await this.#commits(sql, args);
       return commits[0]!;
     } catch (err) {
       throw withContext("write commit", err);

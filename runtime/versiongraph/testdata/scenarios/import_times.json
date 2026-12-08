@@ -1,0 +1,161 @@
+{
+  "name": "import_times",
+  "description": "An engine with an import permission takes a time on a save, a commit and a merge from a caller whose permissions cover it. A save's rows take the time as their updated_at, and as their created_at when the save creates the ref's row; a later save of the same entity keeps the created_at and moves the updated_at. A commit takes the time as its createdAt, and a merge as its commit's and as the time of the rows it writes onto its target. The time is read with any offset, kept to the microsecond with finer digits dropped, and returned in UTC. A time with no permissions, or with permissions that do not cover the engine's, is import_forbidden, also when the time is malformed; a granted parent permission covers the nested one. A malformed time, one with no offset, one in the future, a commit's before the commit it follows (its ref's head, or its base with none), and a merge's before its target's head or its source's head are invalid_time, while a time equal to the parent's is taken; each refusal writes nothing. The permission, the form and the clock are held before the write reads its ref, after its actor, so a commit on a primary line that names a time it may not is refused for the time; the commit it follows is held once the ref is read, before a commit finds it has nothing to commit. A write that names no time is at the clock and ignores its permissions, so a commit cannot follow it with an older time. The rows an epoch boundary writes again take the commit's time.",
+  "roots": ["Bread", "Soup"],
+  "importPermission": "recipes.import",
+  "steps": [
+    {"op": "createPrimary", "root": "Bread", "name": "main", "as": "main"},
+    {"op": "branch", "from": "main", "name": "imported", "as": "d"},
+
+    {"op": "save", "ref": "d", "at": "2001-02-03T04:05:06Z", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix", "timings": {}},
+      {"entity_key": "Bake", "position": 2, "instruction": "Bake", "timings": {}}
+    ]}}, "expect": {"ref": {"version": 2}, "saved": {"step": [
+      {"entity_key": "Mix", "_version": 1, "created_at": "2001-02-03T04:05:06Z", "updated_at": "2001-02-03T04:05:06Z"},
+      {"entity_key": "Bake", "_version": 1, "created_at": "2001-02-03T04:05:06Z", "updated_at": "2001-02-03T04:05:06Z"}
+    ]}}},
+    {"op": "save", "ref": "d", "at": "2002-03-04T07:06:07.123456+02:00", "permissions": ["kitchen", "recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix well", "timings": {}}
+    ]}}, "expect": {"ref": {"version": 3}, "saved": {"step": [
+      {"entity_key": "Mix", "instruction": "Mix well", "_version": 2, "created_at": "2001-02-03T04:05:06Z", "updated_at": "2002-03-04T05:06:07.123456Z"}
+    ]}}},
+    {"op": "rows", "ref": "d", "kind": "step", "expect": {"rows": [
+      {"entity_key": "Bake", "_version": 1, "created_at": "2001-02-03T04:05:06Z", "updated_at": "2001-02-03T04:05:06Z"},
+      {"entity_key": "Mix", "_version": 2, "created_at": "2001-02-03T04:05:06Z", "updated_at": "2002-03-04T05:06:07.123456Z"}
+    ]}},
+
+    {"op": "save", "ref": "d", "at": "2003-04-05T06:07:08Z", "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "No permissions", "timings": {}}
+    ]}}, "expect": {"error": "import_forbidden"}},
+    {"op": "save", "ref": "d", "at": "2003-04-05T06:07:08Z", "permissions": [], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Empty permissions", "timings": {}}
+    ]}}, "expect": {"error": "import_forbidden"}},
+    {"op": "save", "ref": "d", "at": "2003-04-05T06:07:08Z", "permissions": ["recipesx", "recipe", "recipes.imp", "recipes.importx", "recipes.import.steps", "recipes.", ""], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Near misses", "timings": {}}
+    ]}}, "expect": {"error": "import_forbidden"}},
+    {"op": "save", "ref": "d", "at": "not a time", "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Forbidden before malformed", "timings": {}}
+    ]}}, "expect": {"error": "import_forbidden"}},
+    {"op": "save", "ref": "d", "at": "not a time", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Malformed", "timings": {}}
+    ]}}, "expect": {"error": "invalid_time"}},
+    {"op": "save", "ref": "d", "at": "2003-04-05T06:07:08", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "No offset", "timings": {}}
+    ]}}, "expect": {"error": "invalid_time"}},
+    {"op": "save", "ref": "d", "at": "2003-04-05", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "A date", "timings": {}}
+    ]}}, "expect": {"error": "invalid_time"}},
+    {"op": "save", "ref": "d", "at": "2003-02-30T06:07:08Z", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "No such day", "timings": {}}
+    ]}}, "expect": {"error": "invalid_time"}},
+    {"op": "save", "ref": "d", "at": "2999-01-01T00:00:00Z", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "The future", "timings": {}}
+    ]}}, "expect": {"error": "invalid_time"}},
+    {"op": "rows", "ref": "d", "kind": "step", "expect": {"rows": [
+      {"entity_key": "Bake", "instruction": "Bake", "_version": 1, "updated_at": "2001-02-03T04:05:06Z"},
+      {"entity_key": "Mix", "instruction": "Mix well", "_version": 2, "updated_at": "2002-03-04T05:06:07.123456Z"}
+    ]}},
+
+    {"op": "commit", "ref": "d", "at": "2003-04-05T06:07:08Z", "expect": {"error": "import_forbidden"}},
+    {"op": "commit", "ref": "d", "at": "2003-04-05T06:07:08Z", "permissions": ["recipesx"], "expect": {"error": "import_forbidden"}},
+    {"op": "commit", "ref": "d", "at": "2003-04-05 06:07", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "commit", "ref": "d", "at": "2999-01-01T00:00:00Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "history", "ref": "d", "expect": {"commits": []}},
+    {"op": "commit", "ref": "d", "at": "2003-04-05T06:07:08Z", "permissions": ["recipes"], "message": "Imported", "as": "c1",
+      "expect": {"ref": {"version": 4, "head": "c1"}, "commit": {"ref": "d", "parent": null, "message": "Imported", "sequence": null, "createdAt": "2003-04-05T06:07:08Z"}}},
+
+    {"op": "save", "ref": "d", "at": "2003-04-05T06:07:08Z", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Bake", "position": 2, "instruction": "Bake hot", "timings": {}}
+    ]}}},
+    {"op": "commit", "ref": "d", "at": "2002-03-04T05:06:07.123456Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "commit", "ref": "d", "at": "2003-04-05T06:07:07.999999Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "history", "ref": "d", "expect": {"commits": ["c1"]}},
+    {"op": "commit", "ref": "d", "at": "2003-04-05T06:07:08Z", "permissions": ["recipes.import"], "as": "c2",
+      "expect": {"ref": {"version": 6}, "commit": {"ref": "d", "parent": "c1", "createdAt": "2003-04-05T06:07:08Z"}}},
+    {"op": "history", "ref": "d", "expect": {"commits": ["c2", "c1"]}},
+    {"op": "commit", "ref": "d", "at": "2002-03-04T05:06:07.123456Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "commit", "ref": "d", "at": "2003-04-05T06:07:08Z", "permissions": ["recipes.import"], "expect": {"error": "nothing_to_commit"}},
+
+    {"op": "save", "ref": "d", "actor": "", "at": "2003-04-05T06:07:08Z", "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "No actor", "timings": {}}
+    ]}}, "expect": {"error": "no_actor"}},
+    {"op": "commit", "ref": "main", "at": "2003-04-05T06:07:08Z", "expect": {"error": "import_forbidden"}},
+    {"op": "commit", "ref": "main", "at": "2999-01-01T00:00:00Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "commit", "ref": "main", "at": "2003-04-05T06:07:08Z", "permissions": ["recipes.import"], "expect": {"error": "primary_merge_only"}},
+
+    {"op": "merge", "source": "d", "target": "main", "at": "2004-05-06T07:08:09Z", "expect": {"error": "import_forbidden"}},
+    {"op": "merge", "source": "d", "target": "main", "at": "2002-03-04T05:06:07.123456Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "merge", "source": "d", "target": "main", "at": "2999-01-01T00:00:00Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "rows", "ref": "main", "kind": "step", "expect": {"rows": []}},
+    {"op": "history", "ref": "main", "expect": {"commits": []}},
+    {"op": "merge", "source": "d", "target": "main", "at": "2004-05-06T07:08:09Z", "permissions": ["recipes.import"], "tag": true, "as": "m1",
+      "expect": {"ref": {"version": 2, "head": "m1"}, "commit": {"ref": "main", "parent": null, "sequence": 1, "createdAt": "2004-05-06T07:08:09Z"}}},
+    {"op": "rows", "ref": "main", "kind": "step", "expect": {"rows": [
+      {"entity_key": "Bake", "instruction": "Bake hot", "_version": 1, "created_at": "2004-05-06T07:08:09Z", "updated_at": "2004-05-06T07:08:09Z"},
+      {"entity_key": "Mix", "instruction": "Mix well", "_version": 1, "created_at": "2004-05-06T07:08:09Z", "updated_at": "2004-05-06T07:08:09Z"}
+    ]}},
+
+    {"op": "branch", "from": "main", "name": "by hand", "as": "e", "expect": {"ref": {"base": "m1"}}},
+    {"op": "save", "ref": "e", "at": "2005-06-07T08:09:10.1234569Z", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Mix", "position": 1, "instruction": "Mix by hand", "timings": {}}
+    ]}}, "expect": {"saved": {"step": [
+      {"entity_key": "Mix", "_version": 1, "created_at": "2005-06-07T08:09:10.123456Z", "updated_at": "2005-06-07T08:09:10.123456Z"}
+    ]}}},
+    {"op": "commit", "ref": "e", "at": "2003-04-05T06:07:08Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "commit", "ref": "e", "at": "2005-06-07T08:09:10.1234569Z", "permissions": ["recipes.import"], "as": "e1",
+      "expect": {"commit": {"ref": "e", "parent": "m1", "createdAt": "2005-06-07T08:09:10.123456Z"}}},
+    {"op": "merge", "source": "e", "target": "main", "at": "2004-12-31T00:00:00Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "merge", "source": "e", "target": "main", "at": "2006-07-08T09:10:11Z", "permissions": ["recipes.import"], "as": "m2",
+      "expect": {"ref": {"version": 3}, "commit": {"ref": "main", "parent": "m1", "sequence": null, "createdAt": "2006-07-08T09:10:11Z"}}},
+    {"op": "rows", "ref": "main", "kind": "step", "expect": {"rows": [
+      {"entity_key": "Bake", "instruction": "Bake hot", "_version": 1, "created_at": "2004-05-06T07:08:09Z", "updated_at": "2004-05-06T07:08:09Z"},
+      {"entity_key": "Mix", "instruction": "Mix by hand", "_version": 2, "created_at": "2004-05-06T07:08:09Z", "updated_at": "2006-07-08T09:10:11Z"}
+    ]}},
+
+    {"op": "branch", "from": "main", "name": "rest", "base": "m1", "as": "f", "expect": {"ref": {"base": "m1"}}},
+    {"op": "save", "ref": "f", "at": "2005-06-07T08:09:10.123456Z", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Rest", "position": 3, "instruction": "Rest", "timings": {}}
+    ]}}},
+    {"op": "commit", "ref": "f", "at": "2005-06-07T08:09:10.123456Z", "permissions": ["recipes.import"], "as": "f1",
+      "expect": {"commit": {"ref": "f", "parent": "m1", "createdAt": "2005-06-07T08:09:10.123456Z"}}},
+    {"op": "merge", "source": "f", "target": "main", "at": "2005-12-31T00:00:00Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "merge", "source": "f", "target": "main", "at": "2007-08-09T10:11:12Z", "permissions": ["recipes.import"], "as": "m3",
+      "expect": {"ref": {"version": 4}, "commit": {"ref": "main", "parent": "m2", "createdAt": "2007-08-09T10:11:12Z"}}},
+    {"op": "rows", "ref": "main", "kind": "step", "expect": {"rows": [
+      {"entity_key": "Bake", "_version": 1, "created_at": "2004-05-06T07:08:09Z", "updated_at": "2004-05-06T07:08:09Z"},
+      {"entity_key": "Mix", "_version": 2, "created_at": "2004-05-06T07:08:09Z", "updated_at": "2006-07-08T09:10:11Z"},
+      {"entity_key": "Rest", "_version": 1, "created_at": "2007-08-09T10:11:12Z", "updated_at": "2007-08-09T10:11:12Z"}
+    ]}},
+    {"op": "history", "ref": "main", "expect": {"commits": ["m3", "m2", "m1"]}},
+
+    {"op": "branch", "from": "main", "name": "today", "as": "g", "expect": {"ref": {"base": "m3"}}},
+    {"op": "save", "ref": "g", "permissions": ["kitchen"], "edits": {"step": {"upsert": [
+      {"entity_key": "Rest", "position": 3, "instruction": "Rest an hour", "timings": {}}
+    ]}}, "expect": {"saved": {"step": [{"entity_key": "Rest", "instruction": "Rest an hour", "_version": 1}]}}},
+    {"op": "commit", "ref": "g", "permissions": ["kitchen"], "as": "g1", "expect": {"commit": {"ref": "g", "parent": "m3"}}},
+    {"op": "save", "ref": "g", "edits": {"step": {"upsert": [
+      {"entity_key": "Rest", "position": 3, "instruction": "Rest two hours", "timings": {}}
+    ]}}},
+    {"op": "commit", "ref": "g", "at": "2007-08-09T10:11:12Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "commit", "ref": "g", "as": "g2", "expect": {"commit": {"ref": "g", "parent": "g1"}}},
+    {"op": "history", "ref": "g", "expect": {"commits": ["g2", "g1"]}},
+    {"op": "merge", "source": "g", "target": "main", "at": "2007-08-09T10:11:12Z", "permissions": ["recipes.import"], "expect": {"error": "invalid_time"}},
+    {"op": "merge", "source": "g", "target": "main", "as": "m4", "expect": {"commit": {"ref": "main", "parent": "m3"}}},
+
+    {"op": "createPrimary", "root": "Soup", "name": "main", "as": "soup"},
+    {"op": "branch", "from": "soup", "name": "stock", "as": "s"},
+    {"op": "save", "ref": "s", "at": "2001-02-03T04:05:06Z", "permissions": ["recipes.import"], "edits": {"step": {"upsert": [
+      {"entity_key": "Boil", "position": 1, "instruction": "Boil", "timings": {}}
+    ]}, "utensil": {"upsert": [{"entity_key": "Pot", "name": "pot"}]}}, "expect": {"saved": {
+      "step": [{"entity_key": "Boil", "_version": 1, "created_at": "2001-02-03T04:05:06Z", "updated_at": "2001-02-03T04:05:06Z"}],
+      "utensil": [{"entity_key": "Pot", "name": "pot", "_version": 1}]
+    }}},
+    {"op": "commit", "ref": "s", "at": "2002-03-04T07:06:07.123456+02:00", "permissions": ["recipes.import"], "as": "s1",
+      "schemaEpoch": 2, "epochs": [{"epoch": 2, "kinds": {"step": [{"fill": {"column": "instruction", "value": "Unwritten"}}]}}],
+      "expect": {"commit": {"ref": "s", "parent": null, "schemaEpoch": 2, "createdAt": "2002-03-04T05:06:07.123456Z"}}},
+    {"op": "rows", "ref": "s", "kind": "step", "expect": {"rows": [
+      {"entity_key": "Boil", "instruction": "Boil", "_version": 2, "created_at": "2001-02-03T04:05:06Z", "updated_at": "2002-03-04T05:06:07.123456Z"}
+    ]}},
+    {"op": "rows", "ref": "s", "kind": "utensil", "expect": {"rows": [{"entity_key": "Pot", "name": "pot", "_version": 2}]}}
+  ]
+}

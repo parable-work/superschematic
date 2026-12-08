@@ -72,26 +72,65 @@ func dateTimeRule(value any) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%s is not a string", describe(value))
 	}
+	utc, err := parseDateTime(s)
+	if err != nil {
+		return "", err
+	}
+	return `"` + utc.Format(time.RFC3339Nano) + `"`, nil
+}
+
+// parseDateTime reads an instant, in UTC, from what dateTimeRule reads.
+func parseDateTime(s string) (time.Time, error) {
 	m := dateTimePattern.FindStringSubmatch(s)
 	if m == nil {
-		return "", fmt.Errorf("%q is not a date-time with an offset", s)
+		return time.Time{}, fmt.Errorf("%q is not a date-time with an offset", s)
 	}
 	offset, err := offsetSeconds(m[8])
 	if err != nil {
-		return "", fmt.Errorf("%q: %w", s, err)
+		return time.Time{}, fmt.Errorf("%q: %w", s, err)
 	}
 	year, month, day := atoi(m[1]), atoi(m[2]), atoi(m[3])
 	hour, minute, second := atoi(m[4]), atoi(m[5]), atoi(m[6])
 	nanos := atoi((m[7] + "000000000")[:9])
 	t := time.Date(year, time.Month(month), day, hour, minute, second, nanos, time.FixedZone("", offset))
 	if t.Year() != year || int(t.Month()) != month || t.Day() != day || t.Hour() != hour || t.Minute() != minute || t.Second() != second {
-		return "", fmt.Errorf("%q is not a valid date-time", s)
+		return time.Time{}, fmt.Errorf("%q is not a valid date-time", s)
 	}
 	utc := t.UTC()
 	if utc.Year() < 0 || utc.Year() > 9999 {
-		return "", fmt.Errorf("%q falls outside the years 0000-9999", s)
+		return time.Time{}, fmt.Errorf("%q falls outside the years 0000-9999", s)
 	}
-	return `"` + utc.Format(time.RFC3339Nano) + `"`, nil
+	return utc, nil
+}
+
+// MaxExactMicros is the widest time, in microseconds either side of the
+// Unix epoch, that every engine and adapter holds exactly: 2^53 - 1, the
+// largest integer a double holds exactly. A write's time
+// (runtime/versiongraph/README.md, "Write times") lies within it, from
+// 1684-07-28T00:12:25.259009Z to 2255-06-05T23:47:34.740991Z.
+const MaxExactMicros = 1<<53 - 1
+
+// DateTimeMicros reads a date-time as the dateTime rule reads one, RFC 3339
+// with an offset, as microseconds since the Unix epoch: the precision a
+// storage adapter keeps a time at. Digits past the microsecond are dropped,
+// not rounded, so the time is never later than the one given. A value the
+// rule refuses is an *Error.
+func DateTimeMicros(value string) (int64, error) {
+	utc, err := parseDateTime(value)
+	if err != nil {
+		return 0, &Error{Class: DateTime, Message: err.Error()}
+	}
+	return utc.Unix()*1_000_000 + int64(utc.Nanosecond()/1000), nil
+}
+
+// MicrosDateTime writes microseconds since the Unix epoch as a canonical
+// dateTime: UTC with a Z, the fraction of a second without trailing zeros
+// and left out when zero. A time outside ±MaxExactMicros is refused.
+func MicrosDateTime(micros int64) (string, error) {
+	if micros > MaxExactMicros || micros < -MaxExactMicros {
+		return "", &Error{Class: DateTime, Message: fmt.Sprintf("%d is more than 2^53 - 1 microseconds from the Unix epoch", micros)}
+	}
+	return time.UnixMicro(micros).UTC().Format(time.RFC3339Nano), nil
 }
 
 func offsetSeconds(text string) (int, error) {

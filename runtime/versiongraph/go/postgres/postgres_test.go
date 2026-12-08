@@ -465,6 +465,131 @@ func TestDiscardRefRefusesADiscardedRef(t *testing.T) {
 	}
 }
 
+// TestWriteTimes: a row write that names a time (storage.RowWrite.At) holds
+// it as the row's updated_at, and as its created_at when the write creates
+// the ref's row of the entity, while an update keeps the created_at; its
+// history image is recorded at the transaction's time either way. A kind
+// without the columns keeps no time, and its statement takes no time
+// parameter, which Postgres could not type. A commit write that names a time
+// (storage.NewCommit.CreatedAt) is written and returned at it. A write that
+// names none is at now().
+func TestWriteTimes(t *testing.T) {
+	conn, _ := connect(t)
+	ctx := context.Background()
+	s := adapter(t).Storage(postgres.Pgx(conn))
+	ref := newRef(t, conn, s)
+	const (
+		actor  = "2"
+		first  = "2002-03-04T05:06:07.123456Z"
+		second = "2003-04-05T06:07:08Z"
+	)
+	started := time.Now().Add(-time.Hour)
+	write := func(kind, row string, tombstone bool, at string) json.RawMessage {
+		t.Helper()
+		var stored json.RawMessage
+		if err := s.Transact(ctx, func(ctx context.Context, tx storage.Tx) error {
+			var err error
+			stored, err = tx.UpsertRow(ctx, kind, storage.RowWrite{Ref: ref.ID, Root: ref.Root, Row: json.RawMessage(row), Tombstone: tombstone, Actor: actor, At: at})
+			return err
+		}); err != nil {
+			t.Fatalf("write a %s row at %q: %v", kind, at, err)
+		}
+		return stored
+	}
+	times := func(row json.RawMessage) (created, updated string) {
+		t.Helper()
+		var members struct {
+			CreatedAt string `json:"created_at"`
+			UpdatedAt string `json:"updated_at"`
+		}
+		if err := json.Unmarshal(row, &members); err != nil {
+			t.Fatal(err)
+		}
+		return members.CreatedAt, members.UpdatedAt
+	}
+	// clocked reports whether a canonical dateTime is a time of this test's
+	// run: one now() gave.
+	clocked := func(text string) bool {
+		at, err := time.Parse(time.RFC3339Nano, text)
+		return err == nil && at.After(started) && at.Before(time.Now().Add(time.Hour))
+	}
+	const mix = `{"entity_key": "Mix", "position": 1, "instruction": "Mix", "timings": {}`
+
+	// The write that creates the ref's row holds the time in both columns,
+	// whatever the row itself says of them.
+	if created, updated := times(write("step", mix+`, "created_at": "1999-01-01T00:00:00Z", "updated_at": "1999-01-01T00:00:00Z"}`, false, first)); created != first || updated != first {
+		t.Fatalf("a row created at %s holds created_at %s and updated_at %s", first, created, updated)
+	}
+	// An update keeps the created_at, a tombstone's too.
+	if created, updated := times(write("step", mix+`}`, false, second)); created != first || updated != second {
+		t.Fatalf("a row updated at %s holds created_at %s and updated_at %s, want %s and %s", second, created, updated, first, second)
+	}
+	if created, updated := times(write("step", mix+`}`, true, first)); created != first || updated != first {
+		t.Fatalf("a tombstone written at %s holds created_at %s and updated_at %s", first, created, updated)
+	}
+	// A write that names no time is at now().
+	if created, updated := times(write("step", mix+`}`, false, "")); created != first || !clocked(updated) {
+		t.Fatalf("an update that names no time holds created_at %s and updated_at %s, want %s and the transaction's time", created, updated, first)
+	}
+	if created, updated := times(write("step", `{"entity_key": "Rest", "position": 2, "instruction": "Rest", "timings": {}}`, false, "")); !clocked(created) || created != updated {
+		t.Fatalf("a row created with no time holds created_at %s and updated_at %s, want the transaction's time in both", created, updated)
+	}
+	// The times at either end of what an engine hands the adapter.
+	for _, at := range []string{"1684-07-28T00:12:25.259009Z", "2255-06-05T23:47:34.740991Z"} {
+		if created, updated := times(write("step", `{"position": 3, "instruction": "Wait", "timings": {}}`, false, at)); created != at || updated != at {
+			t.Fatalf("a row created at %s holds created_at %s and updated_at %s", at, created, updated)
+		}
+	}
+	// Every image is recorded at the transaction's time.
+	var images, old int
+	if err := conn.QueryRow(ctx, "SELECT count(*), count(*) FILTER (WHERE recorded_at < now() - interval '1 hour') FROM step_history").Scan(&images, &old); err != nil {
+		t.Fatal(err)
+	}
+	if images != 7 || old != 0 {
+		t.Fatalf("%d images, %d of them recorded at a write's own time; want 7 and none", images, old)
+	}
+
+	// A kind without the columns keeps no time, with or without one named.
+	for _, at := range []string{first, ""} {
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(write("utensil", `{"entity_key": "Pot", "name": "pot"}`, false, at), &members); err != nil {
+			t.Fatal(err)
+		}
+		if _, has := members["updated_at"]; has || string(members["name"]) != `"pot"` {
+			t.Fatalf("a utensil row written at %q is %v", at, members)
+		}
+	}
+
+	// A commit that names its time is written at it and reads back at it;
+	// one that names none takes now().
+	commit := func(createdAt string) storage.Commit {
+		t.Helper()
+		var written, read storage.Commit
+		if err := s.Transact(ctx, func(ctx context.Context, tx storage.Tx) error {
+			var err error
+			if written, err = tx.InsertCommit(ctx, storage.NewCommit{Root: ref.Root, Ref: ref.ID, ContentHash: "h", Actor: actor, CreatedAt: createdAt}); err != nil {
+				return err
+			}
+			read, err = tx.ReadCommit(ctx, written.ID)
+			return err
+		}); err != nil {
+			t.Fatalf("write a commit at %q: %v", createdAt, err)
+		}
+		if read.CreatedAt != written.CreatedAt {
+			t.Fatalf("a commit written at %q is at %s and reads back at %s", createdAt, written.CreatedAt, read.CreatedAt)
+		}
+		return written
+	}
+	for _, at := range []string{first, second, "1684-07-28T00:12:25.259009Z", "2255-06-05T23:47:34.740991Z"} {
+		if got := commit(at).CreatedAt; got != at {
+			t.Fatalf("a commit written at %s is at %s", at, got)
+		}
+	}
+	if got := commit("").CreatedAt; !clocked(got) {
+		t.Fatalf("a commit that names no time is at %s, want the transaction's time", got)
+	}
+}
+
 func mustJSON(t *testing.T, v any) json.RawMessage {
 	t.Helper()
 	out, err := json.Marshal(v)

@@ -191,7 +191,11 @@ pub struct Options {
     /// The time a transaction writes, in whole microseconds since the Unix
     /// epoch. A transaction reads it once, when it has begun: after
     /// `BEGIN IMMEDIATE` has taken the write lock, so times order as the
-    /// writes do. `None` is the system clock.
+    /// writes do. `None` is the system clock. A row write and a commit
+    /// write that name a time of their own ([`RowWrite::at`],
+    /// [`NewCommit::created_at`]) keep it in the row's `created_at` and
+    /// `updated_at` and in the commit's `created_at`, and nowhere else:
+    /// history images and the ref's own times are the clock's.
     pub clock: Option<Clock>,
     /// Draws each new id's bits, in the order the layout writes them (a
     /// row's id before a key the row lacks). `None` is the system's random
@@ -523,6 +527,24 @@ fn check_micros(dialect: Dialect, micros: i64, what: &str) -> Result<i64, Error>
         )));
     }
     Ok(micros)
+}
+
+/// The time a write names, `None` for the adapter's clock: an empty one
+/// names none.
+fn named_time(at: Option<&str>) -> Option<&str> {
+    at.filter(|at| !at.is_empty())
+}
+
+/// The time a write names, a date-time with an offset, as the layout stores
+/// a time: whole microseconds since the Unix epoch within [`MAX_MICROS`],
+/// digits past the microsecond dropped. The engine hands a canonical
+/// dateTime to the microsecond, which reads back as it was given. A time
+/// that is no date-time with an offset, or is outside [`MAX_MICROS`], which
+/// no engine hands the adapter, is refused.
+fn write_time(dialect: Dialect, at: &str) -> Result<i64, Error> {
+    let micros = canonical::date_time_micros(at)
+        .map_err(|e| Error::Invalid(format!("{}: the write's time: {e}", dialect.label())))?;
+    check_micros(dialect, micros, "the write's time is")
 }
 
 /// Reads the clock once, refusing a time outside [`MAX_MICROS`].
@@ -1753,7 +1775,14 @@ impl FixedTx<'_> {
         let root = role_value(k, &k.root, &write.root)?;
         self.require_ref(&what, &ref_id, &root, "the row's ref")
             .await?;
-        let time = Value::String(date_time(self.a.dialect, self.time)?);
+        // The audit columns' time: the write's when it names one, else the
+        // transaction's. The image of the write is recorded at the
+        // transaction's either way.
+        let time = match named_time(write.at.as_deref()) {
+            Some(at) => write_time(self.a.dialect, at)?,
+            None => self.time,
+        };
+        let time = Value::String(date_time(self.a.dialect, time)?);
         let actor = Value::String(write.actor.clone());
         let member_table = self.a.tables.member.clone();
         let existing = match &key {
@@ -2209,6 +2238,11 @@ impl Tx for FixedTx<'_> {
                 .await?;
         }
         let id = self.a.new_id()?;
+        // The commit's time: the one it names, else the transaction's.
+        let time = match named_time(commit.created_at.as_deref()) {
+            Some(at) => write_time(self.a.dialect, at)?,
+            None => self.time,
+        };
         let sql = format!(
             "INSERT INTO {} (id, graph, root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, sequence, created_at, created_by) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
@@ -2225,7 +2259,7 @@ impl Tx for FixedTx<'_> {
             commit.schema_epoch.into(),
             commit.content_hash.as_str().into(),
             commit.sequence.into(),
-            self.time.into(),
+            time.into(),
             commit.actor.as_str().into(),
         ];
         self.execute(what, &sql, &args).await?;
@@ -2238,7 +2272,7 @@ impl Tx for FixedTx<'_> {
             schema_epoch: commit.schema_epoch,
             content_hash: commit.content_hash,
             sequence: commit.sequence,
-            created_at: date_time(self.a.dialect, self.time)?,
+            created_at: date_time(self.a.dialect, time)?,
             created_by: commit.actor,
             snapshot: false,
         })

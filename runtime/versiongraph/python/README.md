@@ -89,6 +89,31 @@ committed = engine.commit(actor, draft.id, saved.ref.version)
   and merge three ways against it. A `base` that does not exist is
   `not_found`, and another root's `root_mismatch`; `None` and `""` are
   none.
+- `save(actor, ref, version, edits, *, at=None, permissions=())`, `commit`
+  and `merge` may name the time they are written at (#1043;
+  `runtime/versiongraph/README.md`, "Write times"), for an import of
+  history made elsewhere: `at`, a date-time with an offset, and
+  `permissions`, the permissions the caller holds. `save` takes them as
+  keyword arguments, and `commit` and `merge` in `CommitOptions`, beside
+  `message` and `tag`. The engine takes a time only when it was built with
+  `import_permission` (`Engine(..., import_permission="recipes.import")`)
+  and one of the permissions covers it, as `recipes` covers
+  `recipes.import`; otherwise the write is `ImportForbiddenError`
+  (`import_forbidden`). A time that is no date-time with an offset, is
+  more than 2^53 - 1 microseconds from the Unix epoch, is after the
+  engine's clock, or is before the time of the commit the new one follows
+  is `InvalidTimeError` (`invalid_time`). A save's rows take the time as
+  their `updated_at`, and as their `created_at` when the save creates
+  them; a commit takes it as its `created_at`, and a merge as its commit's
+  and as the time of the rows it writes onto its target. Without `at`
+  (`None` or `""`) nothing changes, and `permissions` is not read.
+  `Engine(..., clock=...)` gives the engine the clock it holds a time to,
+  a function that returns whole microseconds since the Unix epoch, when
+  its storage has one of its own, as the SQLite adapter's `clock`; absent
+  is the system clock. The storage protocol carries the time as
+  `RowWrite.at` and `NewCommit.created_at`, each `None` by default, and
+  `canonical.date_time_micros` and `canonical.micros_date_time` turn a
+  date-time into microseconds and back.
 - A `Conflict` names its unit by `path`: a column (`/<column>`), an entry
   of a keyed or JSON Schema column, a group of columns the descriptor
   declares (`/<group>`), whose values are objects of the group's columns,
@@ -167,6 +192,12 @@ the attribute `content_hash`), as an edit and a tree's row do:
   column too, so a path the engine reported still settles its conflict. A
   group's `value` is an object keyed by field, or by column.
 - `branch(from_ref, name, base=None)` takes the engine's base commit.
+- A facade's graph names the permission a write that names a time needs
+  (`FacadeGraph.import_permission`, `""` for none), which the facade
+  gives its engine. `save(ref, version, edits, *, at=None, permissions=())`
+  passes its time and its caller's permissions through, and `commit` and
+  `merge` pass their `CommitOptions`' `at` and `permissions`; the facade
+  keeps no permissions of its own.
 - `entity_history` returns `TypedEntityChange`s, whose `row` is the typed
   value of the entity as of the commit, as a tree of the commit holds it
   (the kind's model), and `None` where the engine's is.
@@ -269,14 +300,18 @@ vector. `tests/test_binding.py` checks the errors, that many calls do not
 grow the process, and that the core runs with the GIL released.
 `tests/test_engine.py` checks the engine's rules that need no database,
 that `order_keys` makes the core's keys and what `entity_history` reads
-of storage and returns of it,
+of storage and returns of it, `tests/test_import_times.py` checks the time
+a save, a commit and a merge may name where the scenarios do not reach
+(which permissions cover the import permission, the engine's clock, the
+range a time is held to, what a refusal costs, and that permissions
+without a time change no storage call), over the SQLite adapter in memory,
 and `tests/test_scenarios.py` reads every scenario file and checks the
 scenario format's rules without one. The SQLite tests need no database
 server and run everywhere the others do, on Python 3.9 too:
 `tests/test_scenarios.py` runs every scenario through the engine and the
 SQLite adapter, in an in-memory database, and `tests/test_sqlite.py` holds
 the adapter's own rules: the version fences, a taken name, the history it
-writes, `STRICT` tables and foreign keys, two graphs in one file, the name
+writes, the time a row write and a commit write name, `STRICT` tables and foreign keys, two graphs in one file, the name
 function, the clock, its ids, a second connection's wait for the write
 lock, savepoints and the caller's transaction, a number's digits end to
 end, every canonical vector as a round trip, the released table and what
@@ -299,15 +334,17 @@ checks each rendering against Postgres. `tests/test_adapter.py`,
 `tests/test_sweeper.py` and `tests/test_facade.py` hold the adapter's, the
 sweeper's and the facade's own rules: a ref lock another transaction waits
 for, the version fences, the sweep lock, a prune that keeps pinned images,
-the rows `write_released` writes into a kind's released table, a root's
+the time a row write and a commit write name, the rows `write_released` writes into a kind's released table, a root's
 primary lines and an entity's patches and history,
 the psycopg client's savepoint and pool, a pass skipped while the lock is
 held, an idle draft written during a pass, a relation written as its
 target's key, a parent's children arranged through the facade, an
 entity's history with each entry's row, a change set branched at an older
-commit, and a merge's conflicts and resolutions named by field.
+commit, a merge's conflicts and resolutions named by field, and a write's
+time and permissions passed through the facade.
 `tests/test_facade.py` also checks, without a database, how the facade
-names a conflict and reads a resolution.
+names a conflict and reads a resolution, and that it gives its engine the
+graph's import permission.
 
 The reference page is "Version graphs" in the docs site
 (`docs/src/content/docs/reference/version-graphs.md`).

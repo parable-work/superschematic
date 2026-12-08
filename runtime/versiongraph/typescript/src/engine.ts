@@ -12,6 +12,7 @@ import {
   type MergeResult,
   type ReleasedResult,
   type Resolution,
+  type SaveOptions,
   type SaveResult,
   type SweepOptions,
   type SweepReport,
@@ -66,8 +67,8 @@ export class Engine {
   branch(actor: string, fromRef: string, name: string, base?: string | null): Promise<Ref> {
     return this.#inner.branch(actor, fromRef, name, base);
   }
-  save(actor: string, ref: string, version: number, edits: Edits): Promise<SaveResult> {
-    return this.#inner.save(actor, ref, version, edits);
+  save(actor: string, ref: string, version: number, edits: Edits, options?: SaveOptions): Promise<SaveResult> {
+    return this.#inner.save(actor, ref, version, edits, options);
   }
   arrange(
     actor: string,

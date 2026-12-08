@@ -549,16 +549,19 @@ function pad(n: number, width: number): string {
   return String(n).padStart(width, "0");
 }
 
+/** An instant: whole seconds since the Unix epoch, and the fraction of its second as nine digits. */
+interface Instant {
+  seconds: number;
+  nanos: string;
+}
+
 /**
- * Writes an instant as RFC 3339 in UTC with a Z, its fraction of a second
- * without trailing zeros and left out when zero: Go's RFC3339Nano of the UTC
- * time. It reads the form Postgres renders, whose offset follows the
- * session's time zone and may carry seconds (+00:17:30), and any RFC 3339
- * time with an offset. A year outside 0000-9999, BC, infinity, a time
+ * Reads an instant from the form Postgres renders, whose offset follows the
+ * session's time zone and may carry seconds (+00:17:30), and from any RFC
+ * 3339 time with an offset. A year outside 0000-9999, BC, infinity, a time
  * without an offset and an offset of a day or more are refused.
  */
-function dateTimeRule(value: JsonValue): string {
-  const s = stringOf(value);
+function parseDateTime(s: string): Instant {
   const m = dateTimePattern.exec(s);
   if (m === null) {
     throw new RuleError(`${JSON.stringify(s)} is not a date-time with an offset`);
@@ -572,25 +575,73 @@ function dateTimeRule(value: JsonValue): string {
     number,
     number,
   ];
-  const nanos = (m[7] ?? "").padEnd(9, "0");
   if (!validDate(year, month, day) || hour > 23 || minute > 59 || second > 59) {
     throw new RuleError(`${JSON.stringify(s)} is not a valid date-time`);
   }
   const seconds = daysFromCivil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset;
-  const days = Math.floor(seconds / 86400);
-  const rest = seconds - days * 86400;
-  const [utcYear, utcMonth, utcDay] = civilFromDays(days);
+  const [utcYear] = civilFromDays(Math.floor(seconds / 86400));
   if (utcYear < 0 || utcYear > 9999) {
     throw new RuleError(`${JSON.stringify(s)} falls outside the years 0000-9999`);
   }
-  const fraction = nanos.replace(/0+$/, "");
+  return { seconds, nanos: (m[7] ?? "").padEnd(9, "0") };
+}
+
+/** An instant's date and time of day in UTC, to the second: `YYYY-MM-DDTHH:MM:SS`. */
+function utcSecond(seconds: number): string {
+  const days = Math.floor(seconds / 86400);
+  const rest = seconds - days * 86400;
+  const [year, month, day] = civilFromDays(days);
   return (
-    '"' +
-    `${pad(utcYear, 4)}-${pad(utcMonth, 2)}-${pad(utcDay, 2)}T` +
-    `${pad(Math.floor(rest / 3600), 2)}:${pad(Math.floor(rest / 60) % 60, 2)}:${pad(rest % 60, 2)}` +
-    (fraction !== "" ? "." + fraction : "") +
-    'Z"'
+    `${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}T` +
+    `${pad(Math.floor(rest / 3600), 2)}:${pad(Math.floor(rest / 60) % 60, 2)}:${pad(rest % 60, 2)}`
   );
+}
+
+/**
+ * Writes an instant as RFC 3339 in UTC with a Z, its fraction of a second
+ * without trailing zeros and left out when zero: Go's RFC3339Nano of the UTC
+ * time. It reads what parseDateTime reads.
+ */
+function dateTimeRule(value: JsonValue): string {
+  const { seconds, nanos } = parseDateTime(stringOf(value));
+  const fraction = nanos.replace(/0+$/, "");
+  return '"' + utcSecond(seconds) + (fraction !== "" ? "." + fraction : "") + 'Z"';
+}
+
+/**
+ * A date-time the dateTime rule reads, as microseconds since the Unix
+ * epoch: the precision a storage adapter keeps a time at. Digits past the
+ * microsecond are dropped, not rounded, so the time is never later than the
+ * one given. More than 2^53 - 1 microseconds from the epoch the number is
+ * the nearest one a double holds, which still orders against a nearer time.
+ * A value the rule refuses is CanonicalError.
+ */
+export function dateTimeMicros(value: string): number {
+  try {
+    const { seconds, nanos } = parseDateTime(value);
+    return seconds * 1_000_000 + Number(nanos.slice(0, 6));
+  } catch (err) {
+    if (err instanceof RuleError) {
+      throw new CanonicalError("", "dateTime", err.message);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Microseconds since the Unix epoch as a canonical dateTime: UTC with a Z,
+ * the fraction of a second without trailing zeros and left out when zero.
+ * A time that is not a whole number of microseconds a number holds exactly
+ * (2^53 - 1 of them either side of the epoch, inside the years 1684 to
+ * 2255) is refused with a RangeError.
+ */
+export function microsDateTime(micros: number): string {
+  if (!Number.isSafeInteger(micros)) {
+    throw new RangeError(`${String(micros)} is not a whole number of microseconds`);
+  }
+  const seconds = Math.floor(micros / 1_000_000);
+  const fraction = pad(micros - seconds * 1_000_000, 6).replace(/0+$/, "");
+  return utcSecond(seconds) + (fraction !== "" ? "." + fraction : "") + "Z";
 }
 
 function offsetSeconds(s: string, text: string): number {

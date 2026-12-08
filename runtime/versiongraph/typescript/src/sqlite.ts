@@ -42,7 +42,7 @@
 // SQLite older than 3.37.0, the first with STRICT tables, and one that
 // cannot run json_each and json_extract (minSqliteVersion).
 
-import { canonicalOf, uuidCanonical } from "./canonical.js";
+import { canonicalOf, dateTimeMicros, uuidCanonical } from "./canonical.js";
 import type { Descriptor } from "./contract.js";
 import { compareCodePoints, isJsonObject, parseJson, stringifyJson, writeJsonString } from "./json.js";
 import {
@@ -730,6 +730,20 @@ export function microsToDateTime(micros: number): string {
   return iso.slice(0, 19) + (fraction !== "" ? "." + fraction : "") + "Z";
 }
 
+/**
+ * The time a write names, a date-time with an offset, as the layout stores
+ * a time: whole microseconds since the Unix epoch a number holds exactly,
+ * digits past the microsecond dropped. The engine hands a canonical
+ * dateTime to the microsecond, which reads back as it was given.
+ */
+function writeTime(at: string): number {
+  const micros = dateTimeMicros(at);
+  if (!Number.isSafeInteger(micros)) {
+    throw new RangeError(`sqlite: the time ${at} is more than 2^53 - 1 microseconds from the Unix epoch`);
+  }
+  return micros;
+}
+
 function text(value: SqliteValue | undefined, column: string): string {
   if (typeof value !== "string") {
     throw new Error(`sqlite: column ${column} is ${value === null || value === undefined ? "NULL" : typeof value}, not text`);
@@ -1190,7 +1204,11 @@ class SqliteTx implements SyncTx {
     const ref = this.#roleValue(k, k.ref, write.ref);
     const root = this.#roleValue(k, k.root, write.root);
     this.#requireRef(ref, root, "the row's ref");
-    const time = microsToDateTime(this.#time);
+    // The audit columns' time: the write's when it names one, else the
+    // transaction's. The image of the write is recorded at the
+    // transaction's either way.
+    const named = write.at === undefined || write.at === null || write.at === "" ? null : write.at;
+    const time = microsToDateTime(named === null ? this.#time : writeTime(named));
     const audit = (column: string, value: string) => {
       if (Object.prototype.hasOwnProperty.call(k.columns, column)) {
         given.set(column, canonicalOf(k.columns[column]!, value));
@@ -1355,6 +1373,9 @@ class SqliteTx implements SyncTx {
         this.#requireCommit(commit.parent, commit.root, "the commit's parent");
       }
       const id = newID();
+      // The commit's time: the one it names, else the transaction's.
+      const named = commit.createdAt === undefined || commit.createdAt === null || commit.createdAt === "" ? null : commit.createdAt;
+      const time = named === null ? this.#time : writeTime(named);
       this.#run(
         `INSERT INTO ${this.#a.tables.commit} (id, graph, root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, sequence, created_at, created_by) ` +
           `VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
@@ -1368,7 +1389,7 @@ class SqliteTx implements SyncTx {
           commit.schemaEpoch,
           commit.contentHash,
           commit.sequence,
-          this.#time,
+          time,
           commit.actor,
         ],
       );
@@ -1381,7 +1402,7 @@ class SqliteTx implements SyncTx {
         schemaEpoch: commit.schemaEpoch,
         contentHash: commit.contentHash,
         sequence: commit.sequence,
-        createdAt: microsToDateTime(this.#time),
+        createdAt: microsToDateTime(time),
         createdBy: commit.actor,
         snapshot: false,
       };

@@ -63,12 +63,16 @@ const sqliteGraph = "recipe"
 var fixtureDir = filepath.Join("..", "..", "testdata", "fixture")
 
 type scenario struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Roots       json.RawMessage `json:"roots"`
-	Steps       []step          `json:"steps"`
+	Name             string          `json:"name"`
+	Description      string          `json:"description"`
+	Roots            json.RawMessage `json:"roots"`
+	ImportPermission json.RawMessage `json:"importPermission"`
+	Steps            []step          `json:"steps"`
 	// roots are the names Roots lists, once parseScenario has read them.
 	roots []string
+	// importPermission is the import permission of every engine the runner
+	// builds for the scenario, once parseScenario has read it; "" for none.
+	importPermission string
 }
 
 type step struct {
@@ -90,6 +94,8 @@ type step struct {
 	Edits         map[string]kindEdits      `json:"edits"`
 	Message       string                    `json:"message"`
 	Tag           bool                      `json:"tag"`
+	At            json.RawMessage           `json:"at"`
+	Permissions   json.RawMessage           `json:"permissions"`
 	Resolutions   []versiongraph.Resolution `json:"resolutions"`
 	WalkCeiling   int                       `json:"walkCeiling"`
 	SchemaEpoch   *int64                    `json:"schemaEpoch"`
@@ -106,6 +112,11 @@ type step struct {
 	// backends are the names Backends lists, once parseScenario has read
 	// them; nil when the step lists none.
 	backends []string
+	// at is the time a save, commit or merge step names and permissions the
+	// ones its caller holds, once parseScenario has read them: "" for a step
+	// that names no time, and nil for one that lists no permissions.
+	at          string
+	permissions []string
 }
 
 // statements are an sql step's statement, one per backend.
@@ -168,6 +179,27 @@ func names(raw json.RawMessage, what string) ([]string, error) {
 		out = append(out, name)
 	}
 	return out, nil
+}
+
+// texts reads a list of text, which may be empty and may hold a text twice.
+// An absent or null list is none (nil); an empty one is not nil.
+func texts(raw json.RawMessage) ([]string, bool) {
+	if len(raw) == 0 || string(bytes.TrimSpace(raw)) == "null" {
+		return nil, true
+	}
+	var items []json.RawMessage
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) || json.Unmarshal(raw, &items) != nil {
+		return nil, false
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		text, ok := jsonString(item)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, text)
+	}
+	return out, true
 }
 
 // runsOn reports whether the step runs on the backend: a step runs on
@@ -242,13 +274,16 @@ type refExpect struct {
 }
 
 type commitExpect struct {
-	Ref           *string         `json:"ref"`
-	Parent        json.RawMessage `json:"parent"`
-	Message       *string         `json:"message"`
-	Sequence      json.RawMessage `json:"sequence"`
-	SchemaEpoch   *int64          `json:"schemaEpoch"`
-	ContentHash   string          `json:"contentHash"`
-	ContentHashOf string          `json:"contentHashOf"`
+	Ref         *string         `json:"ref"`
+	Parent      json.RawMessage `json:"parent"`
+	Message     *string         `json:"message"`
+	Sequence    json.RawMessage `json:"sequence"`
+	SchemaEpoch *int64          `json:"schemaEpoch"`
+	// CreatedAt is the commit's time, as its canonical dateTime, compared
+	// as text.
+	CreatedAt     *string `json:"createdAt"`
+	ContentHash   string  `json:"contentHash"`
+	ContentHashOf string  `json:"contentHashOf"`
 }
 
 // TestScenarios runs every scenario in runtime/versiongraph/testdata/scenarios
@@ -353,8 +388,10 @@ func readScenario(t *testing.T, file, backend string) scenario {
 // of roots or backends that holds a value other than a name or names one
 // twice; an empty backends list or one that names a backend no runner
 // knows; a statement, on any step, that is not an object of one string per
-// backend or that names an unknown backend; and an sql step that runs on
-// backend with no statement for it.
+// backend or that names an unknown backend; an sql step that runs on
+// backend with no statement for it; an importPermission that is not a
+// non-empty name; an at that is not text; and permissions that are not a
+// list of text. A null importPermission, at or permissions is none.
 func parseScenario(text []byte, backend string) (scenario, error) {
 	decoder := json.NewDecoder(bytes.NewReader(text))
 	decoder.DisallowUnknownFields()
@@ -376,6 +413,13 @@ func parseScenario(text []byte, backend string) (scenario, error) {
 		return scenario{}, errors.New("a scenario names at least one root")
 	}
 	s.roots = roots
+	if raw := bytes.TrimSpace(s.ImportPermission); len(raw) > 0 && string(raw) != "null" {
+		name, ok := jsonString(raw)
+		if !ok || name == "" {
+			return scenario{}, fmt.Errorf("importPermission is a permission's name, not %s", raw)
+		}
+		s.importPermission = name
+	}
 	for i := range s.Steps {
 		if err := checkStep(&s.Steps[i], backend); err != nil {
 			return scenario{}, fmt.Errorf("step %d (%s): %w", i, s.Steps[i].Op, err)
@@ -384,8 +428,21 @@ func parseScenario(text []byte, backend string) (scenario, error) {
 	return s, nil
 }
 
-// checkStep reads a step's backends and checks them and its statement.
+// checkStep reads a step's backends, time and permissions, and checks them
+// and its statement.
 func checkStep(st *step, backend string) error {
+	if raw := bytes.TrimSpace(st.At); len(raw) > 0 && string(raw) != "null" {
+		at, ok := jsonString(raw)
+		if !ok {
+			return fmt.Errorf("at is text, not %s", raw)
+		}
+		st.at = at
+	}
+	permissions, ok := texts(st.Permissions)
+	if !ok {
+		return fmt.Errorf("permissions are a list of text, not %s", bytes.TrimSpace(st.Permissions))
+	}
+	st.permissions = permissions
 	backends, err := names(st.Backends, "backends")
 	if err != nil {
 		return err
@@ -412,10 +469,15 @@ func checkStep(st *step, backend string) error {
 	return nil
 }
 
-// runScenario seeds the scenario's roots and runs each step that runs on
-// the runner's backend, in order.
+// runScenario gives the runner's engines the scenario's import permission,
+// seeds the scenario's roots and runs each step that runs on the runner's
+// backend, in order.
 func runScenario(t *testing.T, r *runner, s scenario) {
 	t.Helper()
+	if s.importPermission != "" {
+		r.importPermission = s.importPermission
+		r.engine = r.newEngine(t, engine.Options{SchemaEpoch: fixtureSchemaEpoch, SnapshotEvery: fixtureSnapshotEvery})
+	}
 	r.seed(t, s.roots)
 	for i, st := range s.Steps {
 		if !st.runsOn(r.backend) {
@@ -434,10 +496,13 @@ type runner struct {
 	descriptor json.RawMessage
 	store      storage.Storage
 	engine     *engine.Engine
-	refs       map[string]storage.Ref
-	commits    map[string]storage.Commit
-	releases   map[string]storage.Release
-	step       string
+	// importPermission is the scenario's import permission, which every
+	// engine the runner builds takes; "" for none.
+	importPermission string
+	refs             map[string]storage.Ref
+	commits          map[string]storage.Commit
+	releases         map[string]storage.Release
+	step             string
 
 	// On Postgres: the scenario's schema and connection, the adapter, and
 	// the transaction of another connection that holds the graph's sweep
@@ -589,6 +654,18 @@ func (r *runner) trackRef(ref storage.Ref) {
 	}
 }
 
+// newEngine is an engine of the scenario's storage at opts, with the
+// scenario's import permission. It reads the host's clock.
+func (r *runner) newEngine(t *testing.T, opts engine.Options) *engine.Engine {
+	t.Helper()
+	opts.ImportPermission = r.importPermission
+	eng, err := engine.New(r.descriptor, r.store, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return eng
+}
+
 // engineFor is the scenario's engine, at the step's walk ceiling, schema
 // epoch, epoch steps and snapshot interval when it names them.
 func (r *runner) engineFor(t *testing.T, st step) *engine.Engine {
@@ -602,10 +679,7 @@ func (r *runner) engineFor(t *testing.T, st step) *engine.Engine {
 		if st.SnapshotEvery != 0 {
 			opts.SnapshotEvery = st.SnapshotEvery
 		}
-		var err error
-		if eng, err = engine.New(r.descriptor, r.store, opts); err != nil {
-			t.Fatal(err)
-		}
+		eng = r.newEngine(t, opts)
 	}
 	if st.WalkCeiling != 0 {
 		eng = eng.WithWalkCeiling(st.WalkCeiling)
@@ -662,8 +736,15 @@ func (r *runner) run(t *testing.T, st step) {
 		for kind, e := range st.Edits {
 			edits[kind] = engine.KindEdits{Upsert: e.Upsert, Delete: e.Delete, Unset: e.Unset}
 		}
+		// A step that names no time and lists no permissions runs Save, as
+		// it did before they existed.
 		var result *engine.SaveResult
-		if result, err = eng.Save(ctx, actor, r.refID(t, st.Ref), r.version(t, st, st.Ref), edits); err == nil {
+		if st.at == "" && st.permissions == nil {
+			result, err = eng.Save(ctx, actor, r.refID(t, st.Ref), r.version(t, st, st.Ref), edits)
+		} else {
+			result, err = eng.SaveWith(ctx, actor, r.refID(t, st.Ref), r.version(t, st, st.Ref), edits, engine.SaveOptions{At: st.at, Permissions: st.permissions})
+		}
+		if err == nil {
 			ref, saved = &result.Ref, result.Saved
 		}
 	case "arrange":
@@ -675,7 +756,8 @@ func (r *runner) run(t *testing.T, st step) {
 		var result *engine.CommitResult
 		switch st.Op {
 		case "commit":
-			result, err = eng.Commit(ctx, actor, r.refID(t, st.Ref), r.version(t, st, st.Ref), engine.CommitOptions{Message: st.Message, Tag: st.Tag})
+			opts := engine.CommitOptions{Message: st.Message, Tag: st.Tag, At: st.at, Permissions: st.permissions}
+			result, err = eng.Commit(ctx, actor, r.refID(t, st.Ref), r.version(t, st, st.Ref), opts)
 		case "seal":
 			result, err = eng.Seal(ctx, actor, r.refID(t, st.Ref), r.version(t, st, st.Ref))
 		default:
@@ -687,7 +769,7 @@ func (r *runner) run(t *testing.T, st step) {
 	case "merge", "rebase":
 		var result *engine.MergeResult
 		if st.Op == "merge" {
-			opts := engine.CommitOptions{Message: st.Message, Tag: st.Tag}
+			opts := engine.CommitOptions{Message: st.Message, Tag: st.Tag, At: st.at, Permissions: st.permissions}
 			result, err = eng.Merge(ctx, actor, r.refID(t, st.Source), r.refID(t, st.Target), r.version(t, st, st.Target), st.Resolutions, opts)
 		} else {
 			result, err = eng.Rebase(ctx, actor, r.refID(t, st.Ref), r.version(t, st, st.Ref), st.Resolutions)
@@ -1104,6 +1186,9 @@ func (r *runner) checkCommit(t *testing.T, got *storage.Commit, raw json.RawMess
 	}
 	if want.SchemaEpoch != nil && got.SchemaEpoch != *want.SchemaEpoch {
 		r.fatalf(t, "commit schema epoch %d, want %d", got.SchemaEpoch, *want.SchemaEpoch)
+	}
+	if want.CreatedAt != nil && got.CreatedAt != *want.CreatedAt {
+		r.fatalf(t, "commit createdAt %q, want %q", got.CreatedAt, *want.CreatedAt)
 	}
 	r.checkHash(t, got.ContentHash, want.ContentHash, want.ContentHashOf)
 }

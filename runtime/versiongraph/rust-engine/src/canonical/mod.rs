@@ -400,6 +400,14 @@ pub(crate) fn date_time_of_micros(micros: i64) -> Result<String, Error> {
     temporal::date_time_of_micros(micros).map_err(|message| Error::value(DATE_TIME, message))
 }
 
+/// A date-time the `dateTime` rule reads (RFC 3339 with an offset), as whole
+/// microseconds since the Unix epoch, the precision a storage adapter keeps
+/// a time at: digits past the microsecond are dropped, not rounded. A value
+/// the rule refuses is refused.
+pub(crate) fn date_time_micros(value: &str) -> Result<i64, Error> {
+    temporal::date_time_micros(value).map_err(|message| Error::value(DATE_TIME, message))
+}
+
 /// Writes canonical JSON's text of a string: [`write_string`] into a new
 /// string.
 pub(crate) fn string_text(s: &str) -> String {

@@ -70,6 +70,8 @@ hard delete's actor from, unless the schema's history_actor_setting naming
 key names another."""
 
 # The audit columns the adapter writes on every row when a kind has them.
+# The times are the write's time when it names one (RowWrite.at), else
+# now(), the transaction's time.
 _CREATED_AT = "created_at"
 _CREATED_BY = "created_by"
 _UPDATED_AT = "updated_at"
@@ -504,6 +506,9 @@ class _PostgresTx:
             if column in k.columns and column not in values_in:
                 columns.append(column)
         columns.sort()
+        # The write's time, when it names one: the engine hands a canonical
+        # dateTime, which Postgres reads as a timestamptz to the microsecond.
+        at = write.at or None
         input_json = "{" + ",".join(write_string(c) + ":" + values_in[c] for c in sorted(values_in)) + "}"
 
         names: List[str] = []
@@ -514,7 +519,7 @@ class _PostgresTx:
             names.append(q)
             value_class = k.columns[column]
             if column in (_CREATED_AT, _UPDATED_AT):
-                values.append("now()")
+                values.append("now()" if at is None else "$2::timestamptz")
             elif value_class == "json" or value_class.endswith("[][]"):
                 # A JSONB column takes the member itself, so a JSON null is
                 # the value null, which a required column holds, rather than
@@ -533,8 +538,11 @@ class _PostgresTx:
             f"ON CONFLICT ({_quote(k.key)}, {_quote(k.ref)}) DO UPDATE SET {', '.join(updates)} "
             "RETURNING to_jsonb(t)::text"
         )
+        # A statement takes the time only when it has a column to write it
+        # in: Postgres cannot type a parameter no expression uses.
+        timed = at is not None and any(column in (_CREATED_AT, _UPDATED_AT) for column in columns)
         with _context(f"write {k.name} row"):
-            rows = self._rows(k, sql, [input_json])
+            rows = self._rows(k, sql, [input_json, at] if timed else [input_json])
         if len(rows) != 1:
             raise ValueError(f"postgres: write {k.name} row: {len(rows)} rows written")
         return rows[0]
@@ -588,26 +596,31 @@ class _PostgresTx:
         return commits[0]
 
     def insert_commit(self, commit: NewCommit) -> Commit:
+        # A commit that names its time is written at it; one that names none
+        # takes the column's default, the transaction's time.
+        at = commit.created_at or None
         sql = (
             f"INSERT INTO {self._a.commit_table} "
-            '(root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, "sequence", created_by) '
-            "VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, NULLIF($4, ''), $5, $6, $7::bigint, $8::uuid) "
-            f"RETURNING {_COMMIT_COLUMNS}, false"
+            '(root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, "sequence", created_by'
+            + ("" if at is None else ", created_at")
+            + ") VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, NULLIF($4, ''), $5, $6, $7::bigint, $8::uuid"
+            + ("" if at is None else ", $9::timestamptz")
+            + f") RETURNING {_COMMIT_COLUMNS}, false"
         )
+        args: List[Arg] = [
+            _uuid_arg(commit.root),
+            _uuid_arg(commit.ref),
+            _uuid_arg(commit.parent),
+            commit.message,
+            commit.schema_epoch,
+            commit.content_hash,
+            commit.sequence,
+            _uuid_arg(commit.actor),
+        ]
+        if at is not None:
+            args.append(at)
         with _context("write commit"):
-            return self._commits(
-                sql,
-                [
-                    _uuid_arg(commit.root),
-                    _uuid_arg(commit.ref),
-                    _uuid_arg(commit.parent),
-                    commit.message,
-                    commit.schema_epoch,
-                    commit.content_hash,
-                    commit.sequence,
-                    _uuid_arg(commit.actor),
-                ],
-            )[0]
+            return self._commits(sql, args)[0]
 
     def insert_patches(self, commit: str, patches: Sequence[Patch]) -> None:
         payload = (

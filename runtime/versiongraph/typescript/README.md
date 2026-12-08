@@ -97,6 +97,30 @@ merge three ways against it. A base that does not exist is `not_found`,
 and another root's `root_mismatch`. The facade's is
 `branch(fromRef, name, base?)`.
 
+`save(actor, ref, version, edits, options?)`, `commit` and `merge` may
+name the time they are written at (#1043;
+`runtime/versiongraph/README.md`, "Write times"), for an import of history
+made elsewhere: `options.at`, a date-time with an offset, and
+`options.permissions`, the permissions the caller holds (`SaveOptions`,
+and `CommitOptions` beside `message` and `tag`). The engine takes a time
+only when it was built with `importPermission` (`EngineOptions`) and one
+of the permissions covers it, as `recipes` covers `recipes.import`;
+otherwise the write is `ImportForbiddenError` (`import_forbidden`). A
+time that is no date-time with an offset, is after the engine's clock, or
+is before the time of the commit the new one follows is
+`InvalidTimeError` (`invalid_time`). A save's rows take the time as their
+`updated_at`, and as their `created_at` when the save creates them; a
+commit takes it as its `createdAt`, and a merge as its commit's and as the
+time of the rows it writes onto its target. Without `at` nothing changes,
+and `permissions` is not read. `EngineOptions.clock` gives the engine the
+clock it holds a time to, in microseconds, when its storage has one of its
+own, as the SQLite adapter's `clock` option; absent is the system clock.
+The storage interface carries the time as `RowWrite.at` and
+`NewCommit.createdAt`, each optional. A facade's graph names the
+permission (`FacadeGraph.importPermission`), and its `save`, `commit` and
+`merge` pass `at` and `permissions` through; the facade keeps no
+permissions of its own.
+
 `entityHistory(root, kind, key)` lists the commits of the root's primary
 line that changed one entity, newest first, each as
 `{ commit, operation, row? }` with the operation `ADD`, `UPDATE` or

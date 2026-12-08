@@ -21,7 +21,9 @@ export type EngineErrorCode =
   | "merge_into_itself"
   | "primary_merge_only"
   | "not_tagged"
-  | "no_parent";
+  | "no_parent"
+  | "import_forbidden"
+  | "invalid_time";
 
 /** An error the engine names. `code` is stable across languages. */
 export class EngineError extends Error {
@@ -102,6 +104,23 @@ export class NoParentError extends named(
   "NoParentError",
   "a primary line has no parent to rebase onto",
 ) {}
+
+/**
+ * A write that names a time on an engine with no import permission, or from
+ * a caller whose permissions do not cover it.
+ */
+export class ImportForbiddenError extends named(
+  "import_forbidden",
+  "ImportForbiddenError",
+  "a write that names a time needs the import permission",
+) {}
+
+/**
+ * A write's time that is not a date-time with an offset, is after the
+ * engine's clock, is further from the Unix epoch than a storage adapter
+ * holds, or is before the time of a commit the write follows.
+ */
+export class InvalidTimeError extends named("invalid_time", "InvalidTimeError", "the write's time is not valid") {}
 
 /** A commit whose tree breaks the graph's rules: what the core's validate found. */
 export class InvalidTreeError extends EngineError {

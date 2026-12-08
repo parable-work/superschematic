@@ -1,6 +1,7 @@
 // The SQLite adapter's own rules, which the scenarios do not reach or reach
 // only in passing: the version fences of refs and release pointers, a taken
 // name and a discarded ref's name free again, the history it writes, the
+// time a row write and a commit write name, the
 // released rows it rewrites, a root's primary lines and an entity's
 // patches, STRICT tables and foreign keys, two graphs in
 // one file, the name function, the
@@ -404,6 +405,69 @@ export const cases: Case[] = [
         assertCanonicalID(JSON.parse(member(fresh, "entity_key")!), "a generated entity key");
         // A column the descriptor does not declare is refused.
         assert.match(String(thrown(() => write(JSON.stringify({ entity_key: "Mix", flavour: "salt" })))), /does not declare/);
+      });
+    },
+  },
+  {
+    name: "a write that names its time is written at it: a row's updated_at, its created_at when the write creates the row, and a commit's time, while history records the clock",
+    run(binding) {
+      const now = 1_800_000_000_000_000;
+      const s = setup(binding, { clock: () => now });
+      using([s], () => {
+        const ref = s.storage.transact((tx) => tx.createRef({ root: bread, parent: null, base: null, name: "main", actor: cook }));
+        const write = (kind: string, row: string, at?: string | null) =>
+          s.storage.transact((tx) => tx.upsertRow(kind, { ref: ref.id, root: bread, row, tombstone: false, actor: cook, at }));
+        const times = (row: string) => [member(row, "created_at"), member(row, "updated_at")];
+
+        const inserted = write("step", stepRow("Mix", "Mix"), "2001-02-03T04:05:06.123456Z");
+        assertCanonicalRow("step", inserted);
+        assert.deepEqual(times(inserted), ['"2001-02-03T04:05:06.123456Z"', '"2001-02-03T04:05:06.123456Z"']);
+        // An update keeps the row's created_at and takes the time as its updated_at.
+        const updated = write("step", stepRow("Mix", "Stir"), "2002-03-04T05:06:07Z");
+        assert.deepEqual(times(updated), ['"2001-02-03T04:05:06.123456Z"', '"2002-03-04T05:06:07Z"']);
+        assert.equal(s.storage.transact((tx) => tx.rows("step", ref.id))[0], updated);
+        // A write that names no time is at the clock, as it was: absent, null or empty.
+        for (const none of [undefined, null, ""]) {
+          assert.deepEqual(times(write("step", stepRow("Mix", "Fold"), none)), ['"2001-02-03T04:05:06.123456Z"', '"2027-01-15T08:00:00Z"']);
+        }
+        assert.deepEqual(times(write("step", stepRow("Rest", "Rest"))), ['"2027-01-15T08:00:00Z"', '"2027-01-15T08:00:00Z"']);
+        // The time is read with any offset and kept to the microsecond, finer digits dropped.
+        const offset = write("step", stepRow("Bake", "Bake"), "2003-04-05T08:07:08.1234569+02:00");
+        assert.deepEqual(times(offset), ['"2003-04-05T06:07:08.123456Z"', '"2003-04-05T06:07:08.123456Z"']);
+        // Each image holds the row as written, and is recorded at the clock.
+        const images = history(s.client, '"graph_member_history"', JSON.parse(member(inserted, "id")!) as string);
+        assert.deepEqual(
+          images.map((image) => [image["_version"], member(image["data"] as string, "updated_at"), Number(image["recorded_at"])]),
+          [
+            [1, '"2001-02-03T04:05:06.123456Z"', now],
+            [2, '"2002-03-04T05:06:07Z"', now],
+            [3, '"2027-01-15T08:00:00Z"', now],
+            [4, '"2027-01-15T08:00:00Z"', now],
+            [5, '"2027-01-15T08:00:00Z"', now],
+          ],
+        );
+        // A kind with no time columns takes the write and keeps no time.
+        const whisk = write("utensil", '{"entity_key": "Whisk", "name": "whisk"}', "2001-02-03T04:05:06Z");
+        assertCanonicalRow("utensil", whisk);
+        assert.equal(member(whisk, "created_at"), undefined);
+
+        const commit = (createdAt?: string | null) =>
+          s.storage.transact((tx) =>
+            tx.insertCommit({ root: bread, ref: ref.id, parent: null, message: "", schemaEpoch: 1, contentHash: "0".repeat(64), sequence: null, actor: cook, createdAt }),
+          );
+        const imported = commit("2001-02-03T05:05:06.5+01:00");
+        assert.equal(imported.createdAt, "2001-02-03T04:05:06.5Z");
+        assert.equal(s.storage.transact((tx) => tx.readCommit(imported.id)).createdAt, "2001-02-03T04:05:06.5Z");
+        assert.equal(Number(s.client.get(`SELECT created_at FROM "graph_commit" WHERE id = ?1`, [imported.id])?.["created_at"]), 981_173_106_500_000);
+        for (const none of [undefined, null, ""]) {
+          assert.equal(commit(none).createdAt, "2027-01-15T08:00:00Z");
+        }
+        // A time the layout cannot hold is refused: one that is no date-time
+        // with an offset, and one past the microseconds a number holds exactly.
+        assert.match(String(thrown(() => write("step", stepRow("Mix", "Mix"), "2001-02-03T04:05:06"))), /not a date-time with an offset/);
+        assert.match(String(thrown(() => commit("yesterday"))), /not a date-time with an offset/);
+        assert.match(String(thrown(() => write("step", stepRow("Mix", "Mix"), "1600-01-01T00:00:00Z"))), /2\^53 - 1 microseconds/);
+        assert.match(String(thrown(() => commit("2300-01-01T00:00:00Z"))), /2\^53 - 1 microseconds/);
       });
     },
   },

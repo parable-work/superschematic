@@ -9,9 +9,11 @@
 // entityHistory, with each entry's row, a branch at an older commit, and a
 // merge's conflicts and resolutions, which name each unit by field: a
 // field whose column has another name, the fixture's group of a tasting's
-// score and verdict, and a note, which is one unit.
+// score and verdict, and a note, which is one unit; and the graph's import
+// permission, with the time and the permissions a write passes.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { errorCode, orderKeys, VersionGraphFacade, type Descriptor, type FacadeGraph } from "../dist/facade.js";
+import { uuidHyphenated } from "../dist/engine.js";
 import { pgPool } from "../dist/postgres.js";
 import { descriptor, dsn, scratchSchema, type Scratch } from "./postgres.js";
 
@@ -452,4 +454,63 @@ test.skipIf(dsn === "")("the facade names a conflict's unit by field, and takes 
   expect(tree.note.map((row) => row.body)).toEqual(["No salt"]);
   expect(tree.part.find((row) => row.entityKey === knead)!.parent).toEqual({ entityKey: crust! });
   expect(tree.tasting.map((row) => [row.score, row.verdict])).toEqual([[5, "tweak"]]);
+});
+
+// A generated facade's graph names its import permission (#1043), which the
+// facade gives its engine; a save, a commit and a merge pass their time and
+// the permissions their caller holds through. The facade keeps no
+// permissions of its own.
+test.skipIf(dsn === "")("the facade gives its engine the graph's import permission, and passes a write's time and permissions", async () => {
+  const pool = scratch!.pool;
+  const importRoot = "00000000-0000-4000-8000-000000000006";
+  await pool.query("INSERT INTO recipe (id, title, created_by) VALUES ($1::uuid, 'Imported', $2::uuid)", [importRoot, actor]);
+  const code = (operation: Promise<unknown>) =>
+    operation.then(
+      () => "",
+      (err: unknown) => errorCode(err),
+    );
+  // Whether each step row of a ref was created and last written at the times given.
+  const written = async (ref: string, createdAt: string, updatedAt: string) =>
+    (
+      await pool.query(
+        "SELECT (created_at = $2::timestamptz) AS created, (updated_at = $3::timestamptz) AS updated FROM step WHERE ref_id = $1::uuid",
+        [uuidHyphenated(ref), createdAt, updatedAt],
+      )
+    ).rows;
+  const mix = (instruction: string) => ({ step: { upsert: [{ entityKey: "Mix", position: 1, instruction, timings: {} }] } });
+  const held = { permissions: ["recipes"] };
+
+  // A graph with no import permission takes no time, whatever its caller holds.
+  const plain = new VersionGraphFacade(graph, pgPool(pool), { actor });
+  const main = await plain.createPrimary(importRoot, "main");
+  const draft = await plain.branch(main.id, "imported");
+  expect(await code(plain.save(draft.id, draft.version, mix("Mix"), { at: "2001-02-03T04:05:06Z", ...held }))).toBe("import_forbidden");
+  expect(await code(plain.commit(draft.id, draft.version, { at: "2001-02-03T04:05:06Z", ...held }))).toBe("import_forbidden");
+
+  // One with it takes a time from a caller whose permissions cover it. The
+  // walk ceiling makes the facade's engine a copy, which keeps the permission.
+  const g = new VersionGraphFacade({ ...graph, importPermission: "recipes.import" }, pgPool(pool), { actor, walkCeiling: 100 });
+  expect(await code(g.save(draft.id, draft.version, mix("Mix"), { at: "2001-02-03T04:05:06Z" }))).toBe("import_forbidden");
+  expect(await code(g.save(draft.id, draft.version, mix("Mix"), { at: "2001-02-03T04:05:06Z", permissions: ["recipesx"] }))).toBe("import_forbidden");
+  expect(await code(g.save(draft.id, draft.version, mix("Mix"), { at: "tomorrow", ...held }))).toBe("invalid_time");
+  const saved = await g.save(draft.id, draft.version, mix("Mix"), { at: "2001-02-03T06:05:06+02:00", ...held });
+  expect(saved.saved.step.map((row) => row.instruction)).toEqual(["Mix"]);
+  expect(await written(draft.id, "2001-02-03T04:05:06Z", "2001-02-03T04:05:06Z")).toEqual([{ created: true, updated: true }]);
+  const again = await g.save(draft.id, saved.ref.version, mix("Mix well"), { at: "2001-02-03T04:05:07Z", ...held });
+  expect(await written(draft.id, "2001-02-03T04:05:06Z", "2001-02-03T04:05:07Z")).toEqual([{ created: true, updated: true }]);
+
+  const committed = await g.commit(draft.id, again.ref.version, { message: "Imported", at: "2002-03-04T05:06:07Z", ...held });
+  expect([committed.commit?.message, committed.commit?.createdAt]).toEqual(["Imported", "2002-03-04T05:06:07Z"]);
+  expect(await code(g.merge(draft.id, main.id, main.version, [], { at: "2002-03-04T05:06:06Z", ...held }))).toBe("invalid_time");
+  const merged = await g.merge(draft.id, main.id, main.version, [], { tag: true, at: "2003-04-05T06:07:08Z", ...held });
+  expect([merged.commit?.sequence, merged.commit?.createdAt]).toEqual([1, "2003-04-05T06:07:08Z"]);
+  expect(await written(main.id, "2003-04-05T06:07:08Z", "2003-04-05T06:07:08Z")).toEqual([{ created: true, updated: true }]);
+  expect((await g.history(main.id)).map((commit) => commit.createdAt)).toEqual(["2003-04-05T06:07:08Z"]);
+
+  // A write that names no time is at the database's clock, and its permissions are not read.
+  const today = await g.branch(main.id, "today");
+  const now = await g.save(today.id, today.version, mix("Mix by hand"), { permissions: [] });
+  const clock = await g.commit(today.id, now.ref.version);
+  expect(Math.abs(Date.parse(clock.commit!.createdAt) - Date.now())).toBeLessThan(10 * 60_000);
+  expect(await written(today.id, "2003-04-05T06:07:08Z", "2003-04-05T06:07:08Z")).toEqual([{ created: false, updated: false }]);
 });

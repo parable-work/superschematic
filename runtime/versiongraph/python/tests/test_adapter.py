@@ -2,7 +2,7 @@
 its constructor refuses, a row with more members than a table has columns,
 what write_released writes into a kind's released table and what it
 refuses, a root's primary lines and an entity's patches, a prune that keeps
-pinned images, a sweep lock that
+pinned images, the time a row write and a commit write name, a sweep lock that
 one transaction holds at a time, a ref lock another transaction waits for,
 the version fences of update_ref and discard_ref, and the psycopg client's
 savepoint over a transaction the caller holds, its one transaction at a time
@@ -12,15 +12,16 @@ postgres_test.go."""
 import json
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Sequence, TypeVar
 
 import pytest
 from support import DESCRIPTOR, DSN, Scratch, requires_database
 
-from superschematic_versiongraph.canonical import uuid_canonical
+from superschematic_versiongraph.canonical import uuid_canonical, uuid_hyphenated
 from superschematic_versiongraph.errors import NameTakenError, VersionConflictError
 from superschematic_versiongraph.postgres import Arg, Conn, PostgresAdapter, QueryResult, psycopg_client
-from superschematic_versiongraph.storage import NewCommit, NewRef, Patch, RefUpdate, ReleasedWrite, RowWrite, Tx
+from superschematic_versiongraph.storage import NewCommit, NewRef, Patch, Pin, RefUpdate, ReleasedWrite, RowWrite, Tx
 
 
 def _without(path: List[str]) -> Callable[[Dict[str, Any]], None]:
@@ -268,6 +269,126 @@ def test_primary_refs_and_entity_patches(scratch_schema: Callable[[str], Scratch
     assert none.transact(lambda tx: tx.entity_patches([], "step", "Mix")) == []
     with pytest.raises(ValueError, match='postgres: unknown kind "stew"'):
         none.transact(lambda tx: tx.entity_patches([first], "stew", "Mix"))
+
+
+@requires_database
+def test_a_write_that_names_its_time_is_written_at_it_and_one_that_names_none_at_now(
+    scratch_schema: Callable[[str], Scratch],
+) -> None:
+    # A write that names its time is written at it (#1043): a row's
+    # updated_at, its created_at when the write creates the ref's row, and a
+    # commit's created_at, each to the microsecond; a write that names none
+    # is at now(), as it was, and history records each image at now() either
+    # way.
+    scratch = scratch_schema("vg_adapter_py")
+    connection = scratch.connect()
+    connection.execute(INSERT_ROOT)
+    storage = PostgresAdapter(DESCRIPTOR).storage(psycopg_client(connection))
+    ref = storage.transact(_main)
+
+    def write(kind: str, row: str, *at: Any) -> str:
+        return storage.transact(lambda tx: tx.upsert_row(kind, RowWrite(ref.id, ref.root, row, False, ACTOR, *at)))
+
+    def step(key: str, instruction: str) -> str:
+        return json.dumps({"entity_key": key, "position": 1, "instruction": instruction, "timings": {}})
+
+    def times(row: str) -> List[str]:
+        columns = json.loads(row)
+        return [columns["created_at"], columns["updated_at"]]
+
+    started = datetime.now(timezone.utc)
+
+    def recent(text: str) -> bool:
+        return abs(datetime.fromisoformat(text[:19] + "+00:00") - started) < timedelta(minutes=10)
+
+    first = "2001-02-03T04:05:06.123456Z"
+    assert times(write("step", step("Mix", "Mix"), first)) == [first, first]
+    # An update keeps the row's created_at and takes the time as its
+    # updated_at.
+    updated = write("step", step("Mix", "Stir"), "2002-03-04T05:06:07Z")
+    assert times(updated) == [first, "2002-03-04T05:06:07Z"]
+    assert storage.transact(lambda tx: tx.rows("step", ref.id)) == [updated]
+    # A write that names no time is at now(): absent, None or empty.
+    for none in ((), (None,), ("",)):
+        created_at, updated_at = times(write("step", step("Mix", "Fold"), *none))
+        assert created_at == first
+        assert recent(updated_at)
+    assert [recent(t) for t in times(write("step", step("Rest", "Rest")))] == [True, True]
+    # Each image holds the row as written, and is recorded at now().
+    id = json.loads(updated)["id"]
+    images = storage.transact(lambda tx: tx.images("step", [Pin(id, 1), Pin(id, 2)]))
+    assert [image["updated_at"] for image in sorted(map(json.loads, images), key=lambda image: image["_version"])] == [
+        first,
+        "2002-03-04T05:06:07Z",
+    ]
+    recorded = connection.execute(
+        "SELECT bool_and(recorded_at > now() - interval '10 minutes'), count(*) FROM step_history WHERE id = %s::uuid",
+        [uuid_hyphenated(id)],
+    ).fetchall()
+    assert recorded == [(True, 5)]
+    # A kind with no time columns takes the write and keeps no time: its
+    # statement takes no time, which Postgres could not type.
+    whisk = json.loads(write("utensil", '{"entity_key": "Whisk", "name": "whisk"}', "2001-02-03T04:05:06Z"))
+    assert (whisk["entity_key"], whisk["name"], whisk["_version"]) == ("Whisk", "whisk", 1)
+    assert "created_at" not in whisk and "updated_at" not in whisk
+
+    def commit(*created_at: Any) -> Any:
+        return storage.transact(
+            lambda tx: tx.insert_commit(NewCommit(ref.root, ref.id, None, "", 0, "h", None, ACTOR, *created_at))
+        )
+
+    imported = commit("2001-02-03T04:05:06.5Z")
+    assert imported.created_at == "2001-02-03T04:05:06.5Z"
+    assert storage.transact(lambda tx: tx.read_commit(imported.id)).created_at == "2001-02-03T04:05:06.5Z"
+    same = connection.execute(
+        "SELECT created_at = '2001-02-03 04:05:06.5+00'::timestamptz FROM recipe_commit WHERE id = %s::uuid",
+        [uuid_hyphenated(imported.id)],
+    ).fetchall()
+    assert same == [(True,)]
+    for none in ((), (None,), ("",)):
+        assert recent(commit(*none).created_at)
+
+
+class _Statements:
+    """A client that records each statement and its arguments, and answers a
+    row write with the row it is given."""
+
+    def __init__(self) -> None:
+        self.ran: List[Any] = []
+
+    def transact(self, fn: Callable[[Conn], T]) -> T:
+        return fn(self)
+
+    def query(self, sql: str, args: Sequence[Arg] = ()) -> QueryResult:
+        self.ran.append((sql, list(args)))
+        return QueryResult([[str(args[0])]], 1)
+
+
+def test_a_row_write_passes_its_time_only_to_a_statement_with_a_column_to_write_it_in() -> None:
+    """A row write that names no time runs the statement it ran before, with
+    now() and the row alone; one that names a time puts it where now() was,
+    as one more argument; and a kind with no time column takes no time,
+    since Postgres cannot type a parameter no expression uses."""
+    client = _Statements()
+    store = PostgresAdapter(DESCRIPTOR).storage(client)
+    step = '{"entity_key": "1", "position": 1, "instruction": "Mix", "timings": {}}'
+
+    def ran(kind: str, row: str, *at: Any) -> Any:
+        client.ran.clear()
+        store.transact(lambda tx: tx.upsert_row(kind, RowWrite("1", "1", row, False, "2", *at)))
+        [(sql, args)] = client.ran
+        return sql, args
+
+    plain_sql, plain_args = ran("step", step)
+    assert plain_sql.count("now()") == 2 and "$2" not in plain_sql and len(plain_args) == 1
+    for none in (None, ""):
+        assert ran("step", step, none) == (plain_sql, plain_args)
+    timed_sql, timed_args = ran("step", step, "2001-02-03T04:05:06Z")
+    assert timed_sql == plain_sql.replace("now()", "$2::timestamptz")
+    assert timed_args == plain_args + ["2001-02-03T04:05:06Z"]
+    utensil = '{"entity_key": "1", "name": "whisk"}'
+    assert ran("utensil", utensil, "2001-02-03T04:05:06Z") == ran("utensil", utensil)
+    assert "now()" not in ran("utensil", utensil)[0]
 
 
 @requires_database

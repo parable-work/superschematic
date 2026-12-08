@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,6 +61,16 @@ func TestScenarioFormat(t *testing.T) {
 		{"an unknown step member", formatScenario(`["Bread"]`, `{"op": "createPrimary", "root": "Bread", "name": "main", "backend": "postgres"}`), `unknown field "backend"`},
 		{"a branch step with a base", formatScenario(`["Bread"]`, `{"op": "branch", "from": "main", "name": "old", "base": "c1"}`), ""},
 		{"an entity history entry with a row", formatScenario(`["Bread"]`, `{"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Mix", "expect": {"entityHistory": [{"commit": "c1", "operation": "ADD", "row": {"heading": "Mix"}}, {"commit": "c0", "operation": "DELETE", "row": null}]}}`), ""},
+		{"an import permission, and a step's time and permissions", `{"name": "format", "description": "", "roots": ["Bread"], "importPermission": "recipes.import", "steps": [{"op": "commit", "ref": "main", "at": "2001-02-03T04:05:06Z", "permissions": ["recipes"], "expect": {"commit": {"createdAt": "2001-02-03T04:05:06Z"}}}]}`, ""},
+		{"a null import permission, time and permissions", `{"name": "format", "description": "", "roots": ["Bread"], "importPermission": null, "steps": [{"op": "commit", "ref": "main", "at": null, "permissions": null}]}`, ""},
+		{"an empty import permission", `{"name": "format", "description": "", "roots": ["Bread"], "importPermission": "", "steps": [` + createPrimary + `]}`, "importPermission is a permission's name"},
+		{"an import permission that is not text", `{"name": "format", "description": "", "roots": ["Bread"], "importPermission": ["recipes"], "steps": [` + createPrimary + `]}`, "importPermission is a permission's name"},
+		{"a time that is not text", formatScenario(`["Bread"]`, `{"op": "commit", "ref": "main", "at": 981173106}`), "at is text"},
+		{"an empty time", formatScenario(`["Bread"]`, `{"op": "commit", "ref": "main", "at": ""}`), ""},
+		{"permissions that are not a list", formatScenario(`["Bread"]`, `{"op": "commit", "ref": "main", "permissions": "recipes"}`), "permissions are a list of text"},
+		{"a permission that is not text", formatScenario(`["Bread"]`, `{"op": "commit", "ref": "main", "permissions": ["recipes", 1]}`), "permissions are a list of text"},
+		{"a null permission", formatScenario(`["Bread"]`, `{"op": "commit", "ref": "main", "permissions": [null]}`), "permissions are a list of text"},
+		{"empty permissions, and a permission listed twice", formatScenario(`["Bread"]`, `{"op": "save", "ref": "main", "permissions": []}`, `{"op": "merge", "source": "d", "target": "main", "permissions": ["recipes", "recipes", ""]}`), ""},
 		{"an unknown member of an entity history entry", formatScenario(`["Bread"]`, `{"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Mix", "expect": {"entityHistory": [{"commit": "c1", "operation": "ADD", "rows": []}]}}`), `unknown field "rows"`},
 	}
 	// The cases whose outcome depends on the runner's backend, for a SQLite
@@ -84,7 +95,23 @@ func TestScenarioFormat(t *testing.T) {
 	}
 	for _, c := range all {
 		t.Run(c.backend+": "+c.name, func(t *testing.T) {
-			_, err := parseScenario([]byte(c.text), c.backend)
+			s, err := parseScenario([]byte(c.text), c.backend)
+			if err == nil && c.name == "an import permission, and a step's time and permissions" {
+				st := s.Steps[0]
+				if s.importPermission != "recipes.import" || st.at != "2001-02-03T04:05:06Z" || !slices.Equal(st.permissions, []string{"recipes"}) {
+					t.Fatalf("read the import permission %q, the time %q and the permissions %q", s.importPermission, st.at, st.permissions)
+				}
+			}
+			if err == nil && c.name == "a null import permission, time and permissions" {
+				if st := s.Steps[0]; s.importPermission != "" || st.at != "" || st.permissions != nil {
+					t.Fatalf("read the import permission %q, the time %q and the permissions %q, want none", s.importPermission, st.at, st.permissions)
+				}
+			}
+			if err == nil && c.name == "empty permissions, and a permission listed twice" {
+				if s.Steps[0].permissions == nil || len(s.Steps[0].permissions) != 0 || !slices.Equal(s.Steps[1].permissions, []string{"recipes", "recipes", ""}) {
+					t.Fatalf("read the permissions %q and %q, want an empty list and the list as written", s.Steps[0].permissions, s.Steps[1].permissions)
+				}
+			}
 			switch {
 			case c.refused == "" && err != nil:
 				t.Fatalf("refused: %v", err)

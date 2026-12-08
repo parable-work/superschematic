@@ -17,6 +17,12 @@ Every write takes an actor, recorded in the audit columns, and every write
 through a ref takes the ref's expected version and fails with
 VersionConflictError when the ref has moved on.
 
+A save, a commit and a merge may name the time they are written at, for an
+import of history made elsewhere (#1043): the engine holds the time to its
+import permission and to the rules of Engine._import_time and
+Engine._follows, and hands it to the adapter with each row and with the
+commit. A write that names none is at the storage's clock.
+
 A primary line (a ref with no parent) takes writes only from merge: work
 happens on a change set, which rebase catches up with its parent's head and
 merge brings back. branch starts one at its parent's head, or at an older
@@ -45,11 +51,13 @@ from datetime import timedelta
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from . import run as _core_run
-from .canonical import CanonicalError, uuid_canonical
+from .canonical import CanonicalError, date_time_micros, micros_date_time, uuid_canonical
 from .contract import Finding
 from .errors import (
     EntityNotFoundError,
     HistoryMissingError,
+    ImportForbiddenError,
+    InvalidTimeError,
     InvalidTreeError,
     MergeIntoItselfError,
     NoActorError,
@@ -152,11 +160,30 @@ class SaveResult:
 
 @dataclass(frozen=True)
 class CommitOptions:
-    """A commit's message and whether it is tagged: a tagged commit takes the
-    root's next sequence."""
+    """A commit's message, whether it is tagged, and the time it is written
+    at. A tagged commit takes the root's next sequence.
+
+    at is the time the commit is written at, its created_at, and the time of
+    every row the operation writes: the rows a merge writes onto its target,
+    and the rows an epoch boundary writes again. It is a date-time with an
+    offset (RFC 3339), kept to the microsecond, digits past it dropped. None
+    or "" names no time: the commit is at the storage's clock, and
+    permissions is not read.
+
+    permissions are the permissions the caller holds, which a time is held
+    to: the engine must have an import permission and one of them must
+    cover it, equal to it or its parent by a dot ("recipes" covers
+    "recipes.import", and "recipesx" does not), else the write is
+    ImportForbiddenError. A time that is not a date-time with an offset, is
+    more than 2^53 - 1 microseconds from the Unix epoch, is after the
+    engine's clock, or is before the time of the commit the new one is
+    written on (the ref's head, or its base when it has no commit of its
+    own) or, for a merge, of the source's head, is InvalidTimeError."""
 
     message: str = ""
     tag: bool = False
+    at: Optional[str] = None
+    permissions: Sequence[str] = ()
 
 
 @dataclass
@@ -369,6 +396,39 @@ def _actor_id(actor: str) -> str:
     return _id("actor", actor)
 
 
+def _covers(granted: str, required: str) -> bool:
+    """Whether a granted permission covers a required one: equal, or the
+    required one nested under it with a dot. The rule the HTTP runtime holds
+    a route's permissions to."""
+    return granted == required or required.startswith(granted + ".")
+
+
+def _system_clock() -> int:
+    """The system clock, in whole microseconds since the Unix epoch."""
+    return time.time_ns() // 1000
+
+
+# The furthest a write's time is from the Unix epoch, in microseconds: the
+# SQLite layout keeps a time as microseconds a JavaScript number holds
+# exactly.
+_MAX_TIME_MICROS = (1 << 53) - 1
+
+
+@dataclass(frozen=True)
+class _ImportTime:
+    """A write's time as the engine holds it: its canonical dateTime, to the
+    microsecond, and its microseconds since the Unix epoch."""
+
+    at: str
+    micros: int
+
+
+def _time_of(named: Optional[_ImportTime]) -> Optional[str]:
+    """The time a write hands its storage with a row or a commit: the
+    canonical dateTime, None for the storage's clock."""
+    return None if named is None else named.at
+
+
 class Engine:
     """Runs one graph's operations."""
 
@@ -381,6 +441,8 @@ class Engine:
         walk_ceiling: int = 0,
         snapshot_every: int = 0,
         epochs: Union[str, Sequence[Mapping[str, Any]], None] = None,
+        import_permission: Optional[str] = None,
+        clock: Optional[Callable[[], int]] = None,
     ) -> None:
         """The engine of the graph descriptor describes (version 3, as JSON
         text or a mapping), over storage. schema_epoch is the graph's: every
@@ -392,7 +454,16 @@ class Engine:
         epoch reads at it, each epoch at most schema_epoch. A tree of a
         commit from an older epoch is read through every step above its
         epoch; None is no steps, and every older commit reads as it was
-        written. The core checks the descriptor and the steps."""
+        written. The core checks the descriptor and the steps.
+
+        import_permission is the permission a write that names a time needs
+        (save's at, CommitOptions.at): the write's permissions must cover
+        it. With None or "", no write takes a time, whoever asks. clock is
+        the engine's clock, which no write's time may be after: the time
+        now, in whole microseconds since the Unix epoch, as the SQLite
+        adapter's clock gives it; None is the system clock. Give the engine
+        the clock its storage writes with, when the storage has one of its
+        own."""
         text = descriptor if isinstance(descriptor, str) else json.dumps(descriptor)
         _core_run("validate", '{"descriptor":' + text + ',"tree":{}}')
         parsed = json.loads(text)
@@ -422,6 +493,14 @@ class Engine:
             self._steps = [int(step["epoch"]) for step in json.loads(epochs_text)]
         self._walk_ceiling = walk_ceiling if walk_ceiling > 0 else DEFAULT_WALK_CEILING
         self._snapshot_every = snapshot_every if snapshot_every > 0 else DEFAULT_SNAPSHOT_EVERY
+        # The permission a write that names a time needs; None for none, and
+        # then no write takes a time.
+        self._import_permission = (
+            import_permission if isinstance(import_permission, str) and import_permission != "" else None
+        )
+        if clock is not None and not callable(clock):
+            raise TypeError("engine: clock is a function that returns microseconds since the Unix epoch")
+        self._clock = clock
 
     def _copy(self, storage: Storage, walk_ceiling: int) -> "Engine":
         copied = Engine.__new__(Engine)
@@ -450,6 +529,60 @@ class Engine:
         if k is None:
             raise ValueError(f"engine: unknown kind {write_string(name)}")
         return k
+
+    def _import_time(self, at: Optional[str], permissions: Sequence[str]) -> Optional[_ImportTime]:
+        """The time a write names, held to the rules every write's time
+        meets before its transaction begins, in this order; None for a write
+        that names none, whose permissions are not read.
+
+        The engine must have an import permission and the write's
+        permissions must cover it, else ImportForbiddenError, whatever the
+        time is. The time must be a date-time with an offset, as the
+        canonical dateTime rule reads one, else InvalidTimeError; it is kept
+        to the microsecond, the precision the adapters store, with finer
+        digits dropped. It must not be more than 2^53 - 1 microseconds from
+        the Unix epoch, which the SQLite layout cannot hold, nor after the
+        engine's clock: nothing is written in the future, so a later write
+        at the clock's time is never before it."""
+        if at is None or at == "":
+            return None
+        required = self._import_permission
+        if required is None:
+            raise ImportForbiddenError("a write that names a time needs the import permission: this graph has none")
+        # Text is a sequence of its characters, and no list of names.
+        held = () if permissions is None or isinstance(permissions, (str, bytes)) else permissions
+        if not any(isinstance(granted, str) and _covers(granted, required) for granted in held):
+            raise ImportForbiddenError(f"a write that names a time needs the import permission: {required}")
+        if not isinstance(at, str):
+            raise InvalidTimeError(f"the write's time is not valid: {at!r} is not a date-time with an offset")
+        try:
+            micros = date_time_micros(at)
+        except CanonicalError as error:
+            raise InvalidTimeError(f"the write's time is not valid: {error.detail}") from None
+        if not -_MAX_TIME_MICROS <= micros <= _MAX_TIME_MICROS:
+            raise InvalidTimeError(
+                f"the write's time is not valid: {at} is more than 2^53 - 1 microseconds from the Unix epoch"
+            )
+        now = (self._clock if self._clock is not None else _system_clock)()
+        if not isinstance(now, int) or isinstance(now, bool):
+            raise TypeError(f"engine: the clock returned {now!r}, not microseconds since the Unix epoch")
+        if micros > now:
+            raise InvalidTimeError(f"the write's time is not valid: {at} is after the engine's clock")
+        return _ImportTime(micros_date_time(micros), micros)
+
+    def _follows(self, tx: Tx, named: Optional[_ImportTime], commit: Optional[str], what: str) -> None:
+        """Holds a commit's time to the commit it follows: a commit is never
+        older than its parent, nor a merge's than its source's head. commit
+        is the commit followed, None for none; a time before its time is
+        InvalidTimeError, and a time equal to it is taken."""
+        if named is None or not commit:
+            return
+        followed = tx.read_commit(commit)
+        if named.micros < date_time_micros(followed.created_at):
+            raise InvalidTimeError(
+                f"the write's time is not valid: {named.at} is before {what}, commit {followed.id} of "
+                f"{followed.created_at}"
+            )
 
     # -- Operations --------------------------------------------------------
 
@@ -480,13 +613,36 @@ class Engine:
 
         return self._storage.transact(run)
 
-    def save(self, actor: str, ref: str, version: int, edits: Edits) -> SaveResult:
+    def save(
+        self,
+        actor: str,
+        ref: str,
+        version: int,
+        edits: Edits,
+        *,
+        at: Optional[str] = None,
+        permissions: Sequence[str] = (),
+    ) -> SaveResult:
         """Applies edits to a change set at version. It refuses a sealed ref,
-        and a primary line with PrimaryMergeOnlyError."""
+        and a primary line with PrimaryMergeOnlyError.
+
+        at is the time of every row the save writes, for an import of
+        history made elsewhere: its updated_at, and its created_at when the
+        save creates the ref's row of the entity. It is a date-time with an
+        offset (RFC 3339), kept to the microsecond, digits past it dropped.
+        None or "" names no time: the rows are written at the storage's
+        clock, and permissions is not read. permissions are the permissions
+        the caller holds, which a time is held to as CommitOptions' is: with
+        no import permission on the engine, or none of them covering it, the
+        save is ImportForbiddenError, and a time that is not a date-time
+        with an offset, is more than 2^53 - 1 microseconds from the Unix
+        epoch or is after the engine's clock is InvalidTimeError. The engine
+        refuses a time before it writes anything."""
         actor = _actor_id(actor)
         ref = _id("id", ref)
         for name in edits:
             self._kind(name)
+        named = _time_of(self._import_time(at, permissions))
 
         def run(tx: Tx) -> SaveResult:
             saved: Tree = {}
@@ -497,7 +653,7 @@ class Engine:
                 if kind_edits is None:
                     continue
                 for row in kind_edits.upsert:
-                    saved.setdefault(k.name, []).append(self._write_row(tx, k.name, r, row, False, actor))
+                    saved.setdefault(k.name, []).append(self._write_row(tx, k.name, r, row, False, actor, named))
                 deletes = deletes or len(kind_edits.delete) > 0
             self._check_saved(saved)
             if deletes:
@@ -505,7 +661,7 @@ class Engine:
                 for k in self._kinds:
                     kind_edits = edits.get(k.name)
                     for key in kind_edits.delete if kind_edits is not None else ():
-                        self._delete_entity(tx, r, by_key, k.name, _id("id", key), actor)
+                        self._delete_entity(tx, r, by_key, k.name, _id("id", key), actor, named)
             for k in self._kinds:
                 kind_edits = edits.get(k.name)
                 for key in kind_edits.unset if kind_edits is not None else ():
@@ -568,7 +724,10 @@ class Engine:
         moves the ref's head. It raises NothingToCommitError when nothing
         changed, InvalidTreeError when the composed tree breaks the graph's
         rules, and PrimaryMergeOnlyError for a primary line, whose commits
-        merge writes."""
+        merge writes. options.at is the commit's time, held to
+        options.permissions (see CommitOptions), and never before the time
+        of the ref's head, or of its base when it has no commit of its
+        own."""
         return self._commit_ref(actor, ref, version, options, False, False)
 
     def seal(self, actor: str, ref: str, version: int) -> CommitResult:
@@ -582,10 +741,12 @@ class Engine:
     ) -> CommitResult:
         actor = _actor_id(actor)
         ref = _id("id", ref)
+        named = self._import_time(options.at, options.permissions)
 
         def run(tx: Tx) -> CommitResult:
             r = self._read_draft(tx, ref, version)
-            return self._commit_and_move(tx, r, options, allow_empty, seal, actor)
+            self._follows(tx, named, r.head if r.head is not None else r.base, "the commit it follows")
+            return self._commit_and_move(tx, r, options, allow_empty, seal, actor, _time_of(named))
 
         return self._storage.transact(run)
 
@@ -602,10 +763,15 @@ class Engine:
         source's base. Without conflicts it writes the result onto target and
         commits it in the same transaction, with options' message and tag.
         With conflicts left after resolutions it returns them and writes
-        nothing. Merge is the only write a primary line takes."""
+        nothing. Merge is the only write a primary line takes. options.at is
+        the time of the commit and of the rows written onto target, held to
+        options.permissions (see CommitOptions), and never before the time
+        of target's head (or its base, with none) or of source's head."""
         actor = _actor_id(actor)
         source = _id("id", source)
         target = _id("id", target)
+        named = self._import_time(options.at, options.permissions)
+        at = _time_of(named)
 
         def run(tx: Tx) -> MergeResult:
             t = self._read_ref(tx, target, target_version, True)
@@ -614,10 +780,12 @@ class Engine:
                 raise RootMismatchError()
             if s.id == t.id:
                 raise MergeIntoItselfError()
-            conflicts = self._merge(tx, s, t, resolutions, actor)
+            self._follows(tx, named, t.head if t.head is not None else t.base, "the commit it follows")
+            self._follows(tx, named, s.head, "the head of the ref it merges")
+            conflicts = self._merge(tx, s, t, resolutions, actor, at)
             if conflicts:
                 return MergeResult(t, None, conflicts)
-            moved = self._commit_and_move(tx, t, options, True, False, actor)
+            moved = self._commit_and_move(tx, t, options, True, False, actor, at)
             return MergeResult(moved.ref, moved.commit, [])
 
         return self._storage.transact(run)
@@ -654,7 +822,9 @@ class Engine:
             self._overlay(tx, rebased, theirs, merged, ours, own, actor)
             written: Optional[Commit] = None
             try:
-                written = self._commit(tx, rebased, CommitOptions(), actor, d.head if d.head is not None else d.base)
+                written = self._commit(
+                    tx, rebased, CommitOptions(), actor, d.head if d.head is not None else d.base, None
+                )
             except NothingToCommitError:
                 pass
             moved = tx.update_ref(
@@ -679,7 +849,7 @@ class Engine:
             if commit.root != r.root:
                 raise RootMismatchError()
             self._revert(tx, r, self._materialize(tx, to_commit), actor)
-            return self._commit_and_move(tx, r, CommitOptions(), True, False, actor)
+            return self._commit_and_move(tx, r, CommitOptions(), True, False, actor, None)
 
         return self._storage.transact(run)
 
@@ -1220,22 +1390,29 @@ class Engine:
 
     # -- Writes ------------------------------------------------------------
 
-    def _write_row(self, tx: Tx, kind: str, ref: Ref, row: str, tombstone: bool, actor: str) -> str:
+    def _write_row(
+        self, tx: Tx, kind: str, ref: Ref, row: str, tombstone: bool, actor: str, at: Optional[str] = None
+    ) -> str:
         """Writes a row onto a ref as the ref's row of its entity: live, or
-        with tombstone set, the row that deletes the entity on the ref.
-        Returns the row as stored."""
-        return tx.upsert_row(kind, RowWrite(ref.id, ref.root, row, tombstone, actor))
+        with tombstone set, the row that deletes the entity on the ref. at
+        is the time the write names, None for the storage's clock, and then
+        the write names none to its adapter. Returns the row as stored."""
+        return tx.upsert_row(kind, RowWrite(ref.id, ref.root, row, tombstone, actor, at))
 
-    def _delete_entity(self, tx: Tx, ref: Ref, composed: _Index, kind: str, key: str, actor: str) -> None:
+    def _delete_entity(
+        self, tx: Tx, ref: Ref, composed: _Index, kind: str, key: str, actor: str, at: Optional[str] = None
+    ) -> None:
         """Writes the row that deletes an entity on a ref: a copy of the
         entity's effective row, so every required column holds, with its
         tombstone set."""
         row = composed.get(kind, {}).get(key)
         if row is None:
             raise EntityNotFoundError(f"entity not found on the ref: {kind} {key}")
-        self._write_row(tx, kind, ref, row, True, actor)
+        self._write_row(tx, kind, ref, row, True, actor, at)
 
-    def _commit(self, tx: Tx, ref: Ref, options: CommitOptions, actor: str, own_since: Optional[str]) -> Commit:
+    def _commit(
+        self, tx: Tx, ref: Ref, options: CommitOptions, actor: str, own_since: Optional[str], at: Optional[str]
+    ) -> Commit:
         """Composes the ref, diffs it against its last commit (or its base)
         and writes a commit with a patch per changed entity. Returns the new
         commit, or raises NothingToCommitError. The caller moves the ref's
@@ -1244,7 +1421,9 @@ class Engine:
         Every row version a commit pins was written at its epoch, so its
         tree reads at its epoch (see _boundary). own_since is the commit the
         ref's own rows were written since: its head, else its base, as they
-        were before the operation that commits."""
+        were before the operation that commits. at is the time the commit
+        names, already checked, None for the storage's clock: the commit's
+        time, and the time of the rows it writes at an epoch boundary."""
         composed, _, own = self._compose(tx, ref)
         validated = self._run("validate", '{"descriptor":' + self._descriptor + ',"tree":' + _tree_json(composed) + "}")
         findings = _decode_findings(validated["findings"])
@@ -1256,7 +1435,7 @@ class Engine:
         if not changes:
             raise NothingToCommitError()
         own_by_key = self._index(own)
-        boundary = self._boundary(tx, ref, composed, parent, own_since, actor)
+        boundary = self._boundary(tx, ref, composed, parent, own_since, actor, at)
         previous_by_key = self._index(previous)
         patches: List[Patch] = []
         nearest: Dict[_Entity, Patch] = {}
@@ -1279,7 +1458,7 @@ class Engine:
                 # A row the ref does not hold reads through from the base, of
                 # an older epoch: it is written onto the ref. (A row the ref
                 # holds as a tombstone leaves the entity out of its tree.)
-                pinned = self._write_row(tx, change.kind, ref, change.row, False, actor)
+                pinned = self._write_row(tx, change.kind, ref, change.row, False, actor, at)
             if change.operation == "DELETE":
                 pinned = previous_by_key.get(change.kind, {}).get(change.entity_key)
                 raw = own_by_key.get(change.kind, {}).get(change.entity_key)
@@ -1301,7 +1480,7 @@ class Engine:
         content_hash = self._content_hash(composed)
         sequence = tx.next_sequence(ref.root) if options.tag else None
         written = tx.insert_commit(
-            NewCommit(ref.root, ref.id, parent, options.message, self._schema_epoch, content_hash, sequence, actor)
+            NewCommit(ref.root, ref.id, parent, options.message, self._schema_epoch, content_hash, sequence, actor, at)
         )
         tx.insert_patches(written.id, patches)
         # A tagged commit is snapshotted, and so is one snapshot_every commits
@@ -1320,7 +1499,14 @@ class Engine:
         return written
 
     def _boundary(
-        self, tx: Tx, ref: Ref, composed: Tree, parent: Optional[str], own_since: Optional[str], actor: str
+        self,
+        tx: Tx,
+        ref: Ref,
+        composed: Tree,
+        parent: Optional[str],
+        own_since: Optional[str],
+        actor: str,
+        at: Optional[str],
     ) -> _EpochBoundary:
         """What a commit writes so that every row version it pins was written
         at the engine's epoch.
@@ -1352,7 +1538,7 @@ class Engine:
         for change in self._diff({}, composed):
             assert change.row is not None
             boundary.written[(change.kind, change.entity_key)] = self._write_row(
-                tx, change.kind, ref, change.row, False, actor
+                tx, change.kind, ref, change.row, False, actor, at
             )
         return boundary
 
@@ -1365,14 +1551,14 @@ class Engine:
         return pins
 
     def _commit_and_move(
-        self, tx: Tx, ref: Ref, options: CommitOptions, allow_empty: bool, seal: bool, actor: str
+        self, tx: Tx, ref: Ref, options: CommitOptions, allow_empty: bool, seal: bool, actor: str, at: Optional[str]
     ) -> CommitResult:
         """Commits the ref and moves its head, sealing it when asked. Nothing
         to commit is not an error when allow_empty is set: the ref's version
         still moves and the returned commit is None."""
         written: Optional[Commit] = None
         try:
-            written = self._commit(tx, ref, options, actor, ref.head if ref.head is not None else ref.base)
+            written = self._commit(tx, ref, options, actor, ref.head if ref.head is not None else ref.base, at)
         except NothingToCommitError:
             if not allow_empty:
                 raise
@@ -1382,12 +1568,13 @@ class Engine:
         return CommitResult(moved, written)
 
     def _merge(
-        self, tx: Tx, source: Ref, target: Ref, resolutions: Sequence[Resolution], actor: str
+        self, tx: Tx, source: Ref, target: Ref, resolutions: Sequence[Resolution], actor: str, at: Optional[str]
     ) -> List[Conflict]:
         """Merges source's head into target against source's base. With no
         conflicts it writes every entity the target does not already hold as
         the merge left it: the merged row, or the row that deletes the
-        entity."""
+        entity, each at the time the merge names (at, None for the storage's
+        clock)."""
         base = self._materialize(tx, source.base)
         theirs = base
         if source.head is not None:
@@ -1407,12 +1594,12 @@ class Engine:
             if outcome["side"] == "ours":
                 continue
             if outcome.get("deleted") is True:
-                self._delete_entity(tx, target, ours_by_key, kind, entity_key, actor)
+                self._delete_entity(tx, target, ours_by_key, kind, entity_key, actor, at)
                 continue
             row = merged_by_key.get(kind, {}).get(entity_key)
             if row is None:
                 raise ValueError(f"engine: the merge left no {kind} row for {entity_key}")
-            self._write_row(tx, kind, target, row, False, actor)
+            self._write_row(tx, kind, target, row, False, actor, at)
         return []
 
     def _core_merge_result(

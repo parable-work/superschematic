@@ -240,3 +240,149 @@ func TestIntegerRange(t *testing.T) {
 		})
 	}
 }
+
+// TestWriteTimes: a row write that names a time (storage.RowWrite.At) holds
+// it as the row's updated_at, and as its created_at when the write creates
+// the ref's row of the entity, while an update keeps the created_at; the
+// image of the write is recorded at the transaction's time either way, and
+// a kind without the columns keeps no time. A commit write that names a
+// time (storage.NewCommit.CreatedAt) stores it as its microseconds and
+// returns it. A write that names none is at the clock, and a time that is
+// no date-time with an offset, or one more than 2^53 - 1 microseconds from
+// the epoch, which no engine hands the adapter, is refused and writes
+// nothing.
+func TestWriteTimes(t *testing.T) {
+	const (
+		now      = int64(1_800_000_000_000_000)
+		nowText  = `"2027-01-15T08:00:00Z"`
+		first    = "2002-03-04T05:06:07.123456Z"
+		firstMic = int64(1_015_218_367_123_456)
+		second   = "2003-04-05T06:07:08Z"
+	)
+	s := newSetup(t, sqlite.Options{Clock: func() int64 { return now }}, "")
+	ref := must(in(s.storage, func(ctx context.Context, tx storage.Tx) (storage.Ref, error) {
+		return tx.CreateRef(ctx, storage.NewRef{Root: bread, Name: "main", Actor: cook})
+	}))(t)
+	write := func(kind string, row json.RawMessage, tombstone bool, at string) (json.RawMessage, error) {
+		return in(s.storage, func(ctx context.Context, tx storage.Tx) (json.RawMessage, error) {
+			return tx.UpsertRow(ctx, kind, storage.RowWrite{Ref: ref.ID, Root: bread, Row: row, Tombstone: tombstone, Actor: cook, At: at})
+		})
+	}
+	times := func(row json.RawMessage, created, updated string) {
+		t.Helper()
+		if got, want := memberText(t, row, "created_at"), created; got != want {
+			t.Fatalf("created_at is %s, want %s: %s", got, want, row)
+		}
+		if got, want := memberText(t, row, "updated_at"), updated; got != want {
+			t.Fatalf("updated_at is %s, want %s: %s", got, want, row)
+		}
+	}
+	quoted := func(text string) string { return `"` + text + `"` }
+
+	// The write that creates the ref's row holds the time in both columns,
+	// whatever the row itself says of them.
+	inserted := must(write("step", stepRow(t, "Mix", "Mix", map[string]any{"created_at": "1999-01-01T00:00:00Z", "updated_at": "1999-01-01T00:00:00Z"}), false, first))(t)
+	assertCanonicalRow(t, "step", inserted)
+	times(inserted, quoted(first), quoted(first))
+	// An update keeps the created_at, a tombstone's too.
+	updated := must(write("step", stepRow(t, "Mix", "Mix well"), false, second))(t)
+	times(updated, quoted(first), quoted(second))
+	deleted := must(write("step", stepRow(t, "Mix", "Mix well"), true, first))(t)
+	times(deleted, quoted(first), quoted(first))
+	// A write that names no time is at the transaction's.
+	clocked := must(write("step", stepRow(t, "Mix", "Mix again"), false, ""))(t)
+	times(clocked, quoted(first), nowText)
+	fresh := must(write("step", stepRow(t, "Rest", "Rest"), false, ""))(t)
+	times(fresh, nowText, nowText)
+	// A time with an offset and digits past the microsecond, which no engine
+	// hands the adapter, is read to the microsecond.
+	offset := must(write("step", stepRow(t, "Bake", "Bake"), false, "2002-03-04T07:06:07.1234569+02:00"))(t)
+	times(offset, quoted(first), quoted(first))
+	read := must(in(s.storage, func(ctx context.Context, tx storage.Tx) ([]json.RawMessage, error) {
+		return tx.Rows(ctx, "step", ref.ID)
+	}))(t)
+	if len(read) != 3 {
+		t.Fatalf("the ref holds %d step rows, want 3: %s", len(read), read)
+	}
+
+	// Each image holds its row's times, and is recorded at the
+	// transaction's.
+	var id string
+	if err := json.Unmarshal([]byte(memberText(t, inserted, "id")), &id); err != nil {
+		t.Fatal(err)
+	}
+	images := historyOf(t, s.db, `"graph_member_history"`, id)
+	if len(images) != 4 {
+		t.Fatalf("%d images of the row, want one a write", len(images))
+	}
+	for i, want := range []string{quoted(first), quoted(second), quoted(first), nowText} {
+		if got := memberText(t, images[i].data, "updated_at"); got != want || images[i].recordedAt != now {
+			t.Fatalf("image %d holds updated_at %s and was recorded at %d, want %s and the clock's %d", i+1, got, images[i].recordedAt, want, now)
+		}
+	}
+
+	// A kind without the columns keeps no time.
+	utensil := must(write("utensil", json.RawMessage(`{"entity_key": "Pot", "name": "pot"}`), false, first))(t)
+	assertCanonicalRow(t, "utensil", utensil)
+	if _, has := member(t, utensil, "updated_at"); has {
+		t.Fatalf("a utensil row holds a time: %s", utensil)
+	}
+
+	// A commit that names its time is stored at its microseconds, returned
+	// at it and read back at it; one that names none is at the clock.
+	commit := func(createdAt string) (storage.Commit, error) {
+		return in(s.storage, func(ctx context.Context, tx storage.Tx) (storage.Commit, error) {
+			return tx.InsertCommit(ctx, storage.NewCommit{
+				Root: bread, Ref: ref.ID, SchemaEpoch: 1, ContentHash: strings.Repeat("0", 64), Actor: cook, CreatedAt: createdAt,
+			})
+		})
+	}
+	for _, c := range []struct {
+		createdAt, want string
+		micros          int64
+	}{
+		{first, first, firstMic},
+		{"2002-03-04T07:06:07.1234569+02:00", first, firstMic},
+		{"1684-07-28T00:12:25.259009Z", "1684-07-28T00:12:25.259009Z", -maxExact},
+		{"2255-06-05T23:47:34.740991Z", "2255-06-05T23:47:34.740991Z", maxExact},
+		{"", "2027-01-15T08:00:00Z", now},
+	} {
+		written := must(commit(c.createdAt))(t)
+		back := must(in(s.storage, func(ctx context.Context, tx storage.Tx) (storage.Commit, error) {
+			return tx.ReadCommit(ctx, written.ID)
+		}))(t)
+		stored := count(t, s.db, `SELECT created_at FROM "graph_commit" WHERE id = ?1`, written.ID)
+		if written.CreatedAt != c.want || back.CreatedAt != c.want || stored != c.micros {
+			t.Fatalf("a commit written at %q is at %s, reads back at %s and is stored as %d; want %s and %d", c.createdAt, written.CreatedAt, back.CreatedAt, stored, c.want, c.micros)
+		}
+	}
+
+	// A time no engine hands the adapter is refused, and nothing is written.
+	rows := count(t, s.db, `SELECT count(*) FROM "graph_member"`)
+	history := count(t, s.db, `SELECT count(*) FROM "graph_member_history"`)
+	commits := count(t, s.db, `SELECT count(*) FROM "graph_commit"`)
+	for _, c := range []struct{ at, refuse string }{
+		{"tomorrow", "is not a date-time with an offset"},
+		{"2002-03-04T05:06:07", "is not a date-time with an offset"},
+		{"2002-03-04", "is not a date-time with an offset"},
+		{"2002-02-30T05:06:07Z", "is not a valid date-time"},
+		{"2255-06-05T23:47:34.740992Z", "is more than 2^53 - 1 microseconds from the Unix epoch"},
+		{"1684-07-28T00:12:25.259008Z", "is more than 2^53 - 1 microseconds from the Unix epoch"},
+	} {
+		_, err := write("step", stepRow(t, "Late", "Late"), false, c.at)
+		errorContains(t, err, c.refuse, fmt.Sprintf("a row written at %q", c.at))
+		_, err = write("utensil", json.RawMessage(`{"entity_key": "Pan", "name": "pan"}`), false, c.at)
+		errorContains(t, err, c.refuse, fmt.Sprintf("a row of a kind with no time, written at %q", c.at))
+		_, err = commit(c.at)
+		errorContains(t, err, c.refuse, fmt.Sprintf("a commit written at %q", c.at))
+	}
+	if got := count(t, s.db, `SELECT count(*) FROM "graph_member"`); got != rows {
+		t.Fatalf("%d member rows after the refused writes, want %d", got, rows)
+	}
+	if got := count(t, s.db, `SELECT count(*) FROM "graph_member_history"`); got != history {
+		t.Fatalf("%d images after the refused writes, want %d", got, history)
+	}
+	if got := count(t, s.db, `SELECT count(*) FROM "graph_commit"`); got != commits {
+		t.Fatalf("%d commits after the refused writes, want %d", got, commits)
+	}
+}

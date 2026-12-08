@@ -56,7 +56,7 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
-from .canonical import _civil_from_days, canonical_of, uuid_canonical
+from .canonical import _civil_from_days, canonical_of, date_time_micros, uuid_canonical
 from .errors import NameTakenError, NotFoundError, VersionConflictError
 from .exactjson import dumps, loads, write_string
 from .storage import (
@@ -601,6 +601,18 @@ def micros_to_date_time(micros: int) -> str:
     return out + "Z"
 
 
+def _write_time(at: str) -> int:
+    """The time a write names, a date-time with an offset, as the layout
+    stores a time: whole microseconds since the Unix epoch inside
+    +/-(2^53-1), digits past the microsecond dropped. The engine hands a
+    canonical dateTime to the microsecond, which reads back as it was
+    given."""
+    micros = date_time_micros(at)
+    if not -_MAX_SAFE_INTEGER <= micros <= _MAX_SAFE_INTEGER:
+        raise ValueError(f"the time {at} is more than 2^53 - 1 microseconds from the Unix epoch")
+    return micros
+
+
 def _describe(value: Any) -> str:
     return "NULL" if value is None else type(value).__name__
 
@@ -1039,7 +1051,10 @@ class _SqliteTx:
         ref = self._role_value(k, k.ref, write.ref)
         root = self._role_value(k, k.root, write.root)
         self._require_ref(ref, root, "the row's ref")
-        now = micros_to_date_time(self._time)
+        # The audit columns' time: the write's when it names one, else the
+        # transaction's. The image of the write is recorded at the
+        # transaction's either way.
+        now = micros_to_date_time(_write_time(write.at) if write.at else self._time)
 
         def audit(column: str, value: str) -> None:
             if column in k.columns:
@@ -1194,6 +1209,8 @@ class _SqliteTx:
             if commit.parent is not None:
                 self._require_commit(commit.parent, commit.root, "the commit's parent")
             id = _new_id()
+            # The commit's time: the one it names, else the transaction's.
+            time = _write_time(commit.created_at) if commit.created_at else self._time
             self._run(
                 f"INSERT INTO {self._a.tables.commit} (id, graph, root_id, ref_id, parent_commit_id, message, "
                 "schema_epoch, content_hash, sequence, created_at, created_by) "
@@ -1208,7 +1225,7 @@ class _SqliteTx:
                     commit.schema_epoch,
                     commit.content_hash,
                     commit.sequence,
-                    self._time,
+                    time,
                     commit.actor,
                 ],
             )
@@ -1221,7 +1238,7 @@ class _SqliteTx:
                 schema_epoch=commit.schema_epoch,
                 content_hash=commit.content_hash,
                 sequence=commit.sequence,
-                created_at=micros_to_date_time(self._time),
+                created_at=micros_to_date_time(time),
                 created_by=commit.actor,
                 snapshot=False,
             )

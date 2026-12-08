@@ -72,6 +72,17 @@ var (
 	// ErrNoParent is returned by a Rebase of a primary line, which has no
 	// parent to rebase onto.
 	ErrNoParent = errors.New("a primary line has no parent to rebase onto")
+
+	// ErrImportForbidden is returned by a write that names a time
+	// (SaveOptions.At, CommitOptions.At) on an engine with no import
+	// permission, or from a caller whose permissions do not cover it.
+	ErrImportForbidden = errors.New("a write that names a time needs the import permission")
+
+	// ErrInvalidTime is returned by a write whose time is not a date-time
+	// with an offset, is more than 2^53 - 1 microseconds from the Unix
+	// epoch, is after the engine's clock, or is before the time of the
+	// commit it follows or, for a merge, of its source's head.
+	ErrInvalidTime = errors.New("the write's time is not valid")
 )
 
 // InvalidTreeError lists what the core's validate found wrong with a tree.
@@ -112,6 +123,8 @@ var codes = []struct {
 	{ErrPrimaryMergeOnly, "primary_merge_only"},
 	{ErrNotTagged, "not_tagged"},
 	{ErrNoParent, "no_parent"},
+	{ErrImportForbidden, "import_forbidden"},
+	{ErrInvalidTime, "invalid_time"},
 }
 
 // ErrorCode is the stable code of err, which every language's engine

@@ -49,6 +49,7 @@ async fn prune_keeps_pinned_images() {
                     row,
                     tombstone: false,
                     actor: actor.to_owned(),
+                    at: None,
                 },
             )
             .await
@@ -65,6 +66,7 @@ async fn prune_keeps_pinned_images() {
             row: json!({"photo_url": "a.jpg"}),
             tombstone: false,
             actor: actor.to_owned(),
+            at: None,
         },
     )
     .await
@@ -239,6 +241,136 @@ async fn new_ref(schema: &support::Schema, store: &dyn Storage) -> Ref {
         .expect("create a ref");
     tx.commit().await.expect("commit");
     r
+}
+
+/// A write that names its time is written at it (#1043): a row's
+/// `updated_at`, its `created_at` when the write creates the row, and a
+/// commit's `created_at`, each returned as its canonical dateTime, while
+/// history and the ref keep the database's clock. A write that names none,
+/// or an empty one, takes the clock with the statement it always ran, and a
+/// kind with no time columns takes a timed write without the parameter its
+/// statement would not use.
+#[tokio::test]
+async fn a_write_that_names_its_time_is_written_at_it() {
+    let Some(dsn) = support::database("a_write_that_names_its_time_is_written_at_it") else {
+        return;
+    };
+    let schema = support::Schema::create(&dsn, "vg_rust_adapter").await;
+    let store = schema.storage(&support::adapter()).await;
+    let r = new_ref(&schema, &*store).await;
+    let write = |row: serde_json::Value, at: Option<&str>| RowWrite {
+        ref_id: r.id.clone(),
+        root: r.root.clone(),
+        row,
+        actor: "2".to_owned(),
+        at: at.map(str::to_owned),
+        ..RowWrite::default()
+    };
+    let step = |instruction: &str| json!({"entity_key": "Mix", "position": 1, "instruction": instruction, "timings": {}});
+    let text = |row: &serde_json::Value, column: &str| {
+        row[column]
+            .as_str()
+            .unwrap_or_else(|| panic!("{column} of {row} is text"))
+            .to_owned()
+    };
+    // A time of the database's clock: a canonical dateTime of this century's
+    // third decade or later, which no time the test names is.
+    let at_clock = |time: &str| time > "2020-01-01T00:00:00Z";
+    let mut tx = store.begin().await.expect("begin");
+    let inserted = tx
+        .upsert_row(
+            "step",
+            write(step("Mix"), Some("2001-02-03T04:05:06.123456Z")),
+        )
+        .await
+        .expect("insert at a time");
+    assert_eq!(
+        (text(&inserted, "created_at"), text(&inserted, "updated_at")),
+        (
+            "2001-02-03T04:05:06.123456Z".to_owned(),
+            "2001-02-03T04:05:06.123456Z".to_owned()
+        )
+    );
+    // An update keeps the row's created_at and takes the time as its
+    // updated_at.
+    let updated = tx
+        .upsert_row("step", write(step("Stir"), Some("2002-03-04T05:06:07Z")))
+        .await
+        .expect("update at a time");
+    assert_eq!(
+        (text(&updated, "created_at"), text(&updated, "updated_at")),
+        (
+            "2001-02-03T04:05:06.123456Z".to_owned(),
+            "2002-03-04T05:06:07Z".to_owned()
+        )
+    );
+    assert_eq!(updated["_version"], json!(2));
+    // A write that names no time is at the clock, as it was: none, or empty.
+    for none in [None, Some("")] {
+        let fold = tx
+            .upsert_row("step", write(step("Fold"), none))
+            .await
+            .expect("update at the clock");
+        assert_eq!(text(&fold, "created_at"), "2001-02-03T04:05:06.123456Z");
+        assert!(at_clock(&text(&fold, "updated_at")), "{none:?}: {fold}");
+    }
+    // A kind with no time columns takes the write and keeps no time.
+    let pot = tx
+        .upsert_row(
+            "utensil",
+            write(
+                json!({"entity_key": "Pot", "name": "pot"}),
+                Some("2001-02-03T04:05:06Z"),
+            ),
+        )
+        .await
+        .expect("a kind with no time columns");
+    assert_eq!(pot["name"], json!("pot"));
+    assert_eq!(pot.get("created_at"), None);
+    assert_eq!(pot.get("updated_at"), None);
+
+    let commit = |created_at: Option<&str>| NewCommit {
+        root: r.root.clone(),
+        ref_id: r.id.clone(),
+        content_hash: "h".to_owned(),
+        actor: "2".to_owned(),
+        created_at: created_at.map(str::to_owned),
+        ..NewCommit::default()
+    };
+    let imported = tx
+        .insert_commit(commit(Some("2001-02-03T04:05:06.5Z")))
+        .await
+        .expect("a commit at a time");
+    assert_eq!(imported.created_at, "2001-02-03T04:05:06.5Z");
+    let read = tx.read_commit(&imported.id).await.expect("read the commit");
+    assert_eq!(read.created_at, "2001-02-03T04:05:06.5Z");
+    for none in [None, Some("")] {
+        let written = tx
+            .insert_commit(commit(none))
+            .await
+            .expect("a commit at the clock");
+        assert!(at_clock(&written.created_at), "{none:?}: {written:?}");
+    }
+    tx.commit().await.expect("commit");
+    // Every image is recorded at the clock, and the ref's own times are the
+    // clock's, whatever its rows were written at.
+    let sql = schema.connect().await;
+    let counts = sql
+        .query_one(
+            "SELECT (SELECT count(*) FROM step_history), \
+             (SELECT count(*) FROM step_history WHERE recorded_at < now() - interval '1 day'), \
+             (SELECT count(*) FROM step_history WHERE (data->>'updated_at')::timestamptz < now() - interval '1 day'), \
+             (SELECT count(*) FROM recipe_ref WHERE created_at < now() - interval '1 day' OR updated_at < now() - interval '1 day')",
+            &[],
+        )
+        .await
+        .expect("read the history");
+    let counts: Vec<i64> = (0..4).map(|i| counts.get(i)).collect();
+    assert_eq!(
+        counts,
+        [4, 0, 2, 0],
+        "want four images, none recorded in the past, two of rows written in the past, and the ref at the clock"
+    );
 }
 
 /// While one transaction holds a ref's lock, another transaction's
@@ -478,6 +610,7 @@ async fn write_released_writes_each_value_as_a_member_rows_is_written() {
             row,
             tombstone: false,
             actor: support::DEFAULT_ACTOR.to_owned(),
+            at: None,
         };
         stored.push(
             tx.upsert_row("tasting", write)

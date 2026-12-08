@@ -63,7 +63,7 @@ FILES = sorted(SCENARIOS.glob("*.json"))
 # The members each object of a scenario may have; any other is refused, as
 # the Go runner's decoder refuses it.
 MEMBERS = {
-    "scenario": {"name", "description", "roots", "steps"},
+    "scenario": {"name", "description", "roots", "importPermission", "steps"},
     "step": {
         "op",
         "backends",
@@ -83,6 +83,8 @@ MEMBERS = {
         "edits",
         "message",
         "tag",
+        "at",
+        "permissions",
         "resolutions",
         "walkCeiling",
         "schemaEpoch",
@@ -121,7 +123,16 @@ MEMBERS = {
         "report",
     },
     "refExpect": {"version", "sealed", "name", "parent", "base", "head"},
-    "commitExpect": {"ref", "parent", "message", "sequence", "schemaEpoch", "contentHash", "contentHashOf"},
+    "commitExpect": {
+        "ref",
+        "parent",
+        "message",
+        "sequence",
+        "schemaEpoch",
+        "createdAt",
+        "contentHash",
+        "contentHashOf",
+    },
     "releaseExpect": {"commit", "version"},
     "entityChangeExpect": {"commit", "operation", "row"},
 }
@@ -179,13 +190,14 @@ def to_json(value: Any, json_members: Sequence[str] = ()) -> Any:
 
 
 class Scenario:
-    """A scenario as the format says: its name, its roots, and its steps,
-    each checked."""
+    """A scenario as the format says: its name, its roots, its engine's
+    import permission ("" for none), and its steps, each checked."""
 
-    def __init__(self, name: str, roots: List[str], steps: List[Dict[str, Any]]) -> None:
+    def __init__(self, name: str, roots: List[str], steps: List[Dict[str, Any]], import_permission: str = "") -> None:
         self.name = name
         self.roots = roots
         self.steps = steps
+        self.import_permission = import_permission
 
 
 def names(value: Any, what: str) -> List[str]:
@@ -209,8 +221,10 @@ def read_scenario(source: str, where: str, backend: str) -> Scenario:
     holds a value other than a name or names one twice; an empty backends
     list or one that names a backend no runner knows; a statement, on any
     step, that is not an object of one string per backend or that names an
-    unknown backend; and an sql step that runs on backend with no statement
-    for it. A null backends or statement is none."""
+    unknown backend; an sql step that runs on backend with no statement for
+    it; an importPermission that is not a name; an at that is not text; and
+    permissions that are not a list of text. A null backends, statement,
+    importPermission, at or permissions is none."""
     scenario = obj(loads(source), "scenario", where)
     steps = scenario.get("steps")
     if not isinstance(steps, list) or not steps:
@@ -223,6 +237,9 @@ def read_scenario(source: str, where: str, backend: str) -> Scenario:
         raise AssertionError(f"{where}: {refused}") from None
     if not roots:
         raise AssertionError(f"{where}: a scenario names at least one root")
+    import_permission = scenario.get("importPermission")
+    if import_permission is not None and (not isinstance(import_permission, str) or import_permission == ""):
+        raise AssertionError(f"{where}: importPermission is a permission's name, not {dumps(import_permission)}")
     checked = []
     for i, value in enumerate(steps):
         step = obj(value, "step", f"{where} step {i}")
@@ -231,11 +248,19 @@ def read_scenario(source: str, where: str, backend: str) -> Scenario:
         except AssertionError as refused:
             raise AssertionError(f"{where} step {i} ({text(step.get('op'))}): {refused}") from None
         checked.append(step)
-    return Scenario(text(scenario.get("name")), roots, checked)
+    return Scenario(text(scenario.get("name")), roots, checked, import_permission or "")
 
 
 def check_step(step: Dict[str, Any], backend: str) -> None:
-    """Checks a step's backends and statement."""
+    """Checks a step's backends, statement, time and permissions."""
+    at = step.get("at")
+    if at is not None and not isinstance(at, str):
+        raise AssertionError(f"at is text, not {dumps(at)}")
+    permissions = step.get("permissions")
+    if permissions is not None and (
+        not isinstance(permissions, list) or any(not isinstance(p, str) for p in permissions)
+    ):
+        raise AssertionError(f"permissions are a list of text, not {dumps(permissions)}")
     if step.get("backends") is not None:
         listed = names(step["backends"], "backends")
         if not listed:
@@ -265,10 +290,11 @@ def runs_on(step: Dict[str, Any], backend: str) -> bool:
 
 
 def run_scenario(scenario: Scenario, backend: str, then: Optional[Callable[["Runner"], None]] = None) -> None:
-    """Opens a runner on the backend, seeds the scenario's roots, and runs
-    each step that runs on the backend, in order; then runs on the runner
-    before it closes."""
-    runner = Runner(PostgresBackend() if backend == "postgres" else SqliteBackend())
+    """Opens a runner on the backend, whose engines take the scenario's
+    import permission, seeds the scenario's roots, and runs each step that
+    runs on the backend, in order; then runs on the runner before it
+    closes."""
+    runner = Runner(PostgresBackend() if backend == "postgres" else SqliteBackend(), scenario.import_permission)
     try:
         runner.backend.seed(scenario.roots)
         for i, step in enumerate(scenario.steps):
@@ -459,6 +485,61 @@ FORMAT_CASES = [
         + CREATE_PRIMARY
         + "]}",
         "unknown scenario member 'backend'",
+    ),
+    (
+        "postgres",
+        "an import permission, and a step's time and permissions",
+        '{"name": "format", "description": "", "roots": ["Bread"], "importPermission": "recipes.import", "steps": ['
+        '{"op": "commit", "ref": "main", "at": "2001-02-03T04:05:06Z", "permissions": ["recipes"], '
+        '"expect": {"commit": {"createdAt": "2001-02-03T04:05:06Z"}}}]}',
+        "",
+    ),
+    (
+        "postgres",
+        "a null import permission, time and permissions",
+        '{"name": "format", "description": "", "roots": ["Bread"], "importPermission": null, "steps": ['
+        '{"op": "commit", "ref": "main", "at": null, "permissions": null}]}',
+        "",
+    ),
+    (
+        "postgres",
+        "an empty import permission",
+        '{"name": "format", "description": "", "roots": ["Bread"], "importPermission": "", "steps": ['
+        + CREATE_PRIMARY
+        + "]}",
+        "importPermission is a permission's name",
+    ),
+    (
+        "postgres",
+        "an import permission that is not text",
+        '{"name": "format", "description": "", "roots": ["Bread"], "importPermission": ["recipes"], "steps": ['
+        + CREATE_PRIMARY
+        + "]}",
+        "importPermission is a permission's name",
+    ),
+    (
+        "postgres",
+        "a time that is not text",
+        format_scenario('["Bread"]', '{"op": "commit", "ref": "main", "at": 981173106}'),
+        "at is text",
+    ),
+    (
+        "postgres",
+        "empty permissions",
+        format_scenario('["Bread"]', '{"op": "commit", "ref": "main", "permissions": []}'),
+        "",
+    ),
+    (
+        "postgres",
+        "permissions that are not a list",
+        format_scenario('["Bread"]', '{"op": "commit", "ref": "main", "permissions": "recipes"}'),
+        "permissions are a list of text",
+    ),
+    (
+        "postgres",
+        "a permission that is not text",
+        format_scenario('["Bread"]', '{"op": "commit", "ref": "main", "permissions": ["recipes", 1]}'),
+        "permissions are a list of text",
     ),
     (
         "postgres",
@@ -733,16 +814,19 @@ class Failure(AssertionError):
 
 
 class Runner:
-    """One scenario's backend, engine and named results."""
+    """One scenario's backend, engine and named results. Every engine it
+    builds takes the scenario's import permission, "" for none."""
 
-    def __init__(self, backend: Any) -> None:
+    def __init__(self, backend: Any, import_permission: str = "") -> None:
         self.backend = backend
         self.where = ""
+        self.import_permission = import_permission
         self.engine = Engine(
             DESCRIPTOR,
             backend.storage,
             schema_epoch=FIXTURE_SCHEMA_EPOCH,
             snapshot_every=FIXTURE_SNAPSHOT_EVERY,
+            import_permission=import_permission or None,
         )
         self.refs: Dict[str, Ref] = {}
         self.commits: Dict[str, Commit] = {}
@@ -798,6 +882,7 @@ class Runner:
                 schema_epoch=schema_epoch if schema_epoch is not None else FIXTURE_SCHEMA_EPOCH,
                 snapshot_every=snapshot_every or FIXTURE_SNAPSHOT_EVERY,
                 epochs=dumps(epochs) if epochs is not None else None,
+                import_permission=self.import_permission or None,
             )
         walk_ceiling = num(step.get("walkCeiling")) or 0
         if walk_ceiling != 0:
@@ -842,7 +927,9 @@ class Runner:
                     self.refs[as_] = ref
             elif op == "save":
                 name = text(step.get("ref"))
-                result = engine.save(actor, self.ref_id(name), self.version(step, name), self.edits(step))
+                result = engine.save(
+                    actor, self.ref_id(name), self.version(step, name), self.edits(step), **self.time(step)
+                )
                 ref, saved = result.ref, result.saved
             elif op == "arrange":
                 name = text(step.get("ref"))
@@ -859,7 +946,7 @@ class Runner:
                 name = text(step.get("ref"))
                 id, version = self.ref_id(name), self.version(step, name)
                 if op == "commit":
-                    options = CommitOptions(text(step.get("message")), step.get("tag") is True)
+                    options = CommitOptions(text(step.get("message")), step.get("tag") is True, **self.time(step))
                     committed = engine.commit(actor, id, version, options)
                 elif op == "seal":
                     committed = engine.seal(actor, id, version)
@@ -876,7 +963,7 @@ class Runner:
                         self.ref_id(target),
                         self.version(step, target),
                         resolutions,
-                        CommitOptions(text(step.get("message")), step.get("tag") is True),
+                        CommitOptions(text(step.get("message")), step.get("tag") is True, **self.time(step)),
                     )
                 else:
                     name = text(step.get("ref"))
@@ -1066,6 +1153,18 @@ class Runner:
             )
         return out
 
+    def time(self, step: Dict[str, Any]) -> Dict[str, Any]:
+        """The time a save, commit or merge step names and the permissions
+        its caller holds, as the engine's keyword arguments: each only when
+        the step gives it, so a step without them runs the operation as it
+        ran before they existed."""
+        out: Dict[str, Any] = {}
+        if isinstance(step.get("at"), str):
+            out["at"] = step["at"]
+        if isinstance(step.get("permissions"), list):
+            out["permissions"] = [text(p) for p in step["permissions"]]
+        return out
+
     def resolutions(self, step: Dict[str, Any]) -> List[Resolution]:
         out: List[Resolution] = []
         for value in step.get("resolutions") or []:
@@ -1166,6 +1265,9 @@ class Runner:
         schema_epoch = num(want.get("schemaEpoch"))
         if schema_epoch is not None and got.schema_epoch != schema_epoch:
             raise self.fail(f"commit schema epoch {got.schema_epoch}, want {schema_epoch}")
+        created_at = want.get("createdAt")
+        if isinstance(created_at, str) and got.created_at != created_at:
+            raise self.fail(f"commit createdAt {got.created_at!r}, want {created_at!r}")
         self.check_hash(got.content_hash, text(want.get("contentHash")), text(want.get("contentHashOf")))
 
     def check_hash(self, got: str, want: str, want_of: str) -> None:

@@ -190,12 +190,22 @@ type RefUpdate struct {
 // the row's id or version columns. A column the row lacks keeps its stored
 // value on an update and its default on an insert; a row without an entity
 // key is a new entity, whose key the database generates.
+//
+// The time is At when the write names one, else the storage's clock: the
+// row's updated_at, and its created_at when the write creates the ref's row
+// of the entity (an update keeps the created_at the row has). The history
+// image of the write is recorded at the storage's clock either way.
 type RowWrite struct {
 	Ref       string
 	Root      string
 	Row       json.RawMessage
 	Tombstone bool
 	Actor     string
+	// At is the time the row is written at: a canonical dateTime, to the
+	// microsecond, which the engine has checked
+	// (runtime/versiongraph/README.md, "Write times"). "" is the storage's
+	// clock.
+	At string
 }
 
 // Pin names one row version: the row's id and its version.
@@ -232,6 +242,10 @@ type NewCommit struct {
 	ContentHash string
 	Sequence    *int64
 	Actor       string
+	// CreatedAt is the commit's time, its created_at: a canonical dateTime,
+	// to the microsecond, which the engine has checked. "" is the storage's
+	// clock.
+	CreatedAt string
 }
 
 // Patch pins one entity a commit changed to the row version it sealed.

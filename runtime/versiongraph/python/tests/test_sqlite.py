@@ -1,7 +1,7 @@
 """The SQLite adapter's own rules, which the scenarios do not reach or reach
 only in passing: the version fences of refs and release pointers, a taken
-name and a discarded ref's name free again, the history it writes, STRICT
-tables and foreign keys, two graphs in one file, the name function, the
+name and a discarded ref's name free again, the history it writes, the time a row write and a
+commit write name, STRICT tables and foreign keys, two graphs in one file, the name function, the
 clock, its ids, the write lock a second connection waits on, savepoints and
 the caller's transaction, a number's digits end to end, the canonical
 vectors as a round trip, the released table and what write_released writes
@@ -390,6 +390,86 @@ def test_prune_keeps_an_image_exactly_its_retention_old_and_takes_the_oldest_fir
     now[0] += 1
     assert prune(0) == 1
     assert left() == []
+
+
+def test_a_write_that_names_its_time_is_written_at_it_while_history_records_the_clock(
+    setup: Callable[..., Setup],
+) -> None:
+    """A write that names its time is written at it (#1043): a row's
+    updated_at, its created_at when the write creates the ref's row, and a
+    commit's time; one that names none is at the clock, as it was, and
+    history records each image at the clock either way."""
+    now = 1_800_000_000_000_000
+    s = setup(clock=lambda: now)
+    ref = s.storage.transact(lambda tx: tx.create_ref(NewRef(BREAD, None, None, "main", COOK)))
+
+    def write(kind: str, row: str, *at: Optional[str]) -> str:
+        return s.storage.transact(lambda tx: tx.upsert_row(kind, RowWrite(ref.id, BREAD, row, False, COOK, *at)))
+
+    def times(row: str) -> List[Optional[str]]:
+        return [member(row, "created_at"), member(row, "updated_at")]
+
+    inserted = write("step", step_row("Mix", "Mix"), "2001-02-03T04:05:06.123456Z")
+    assert_canonical_row("step", inserted)
+    assert times(inserted) == ['"2001-02-03T04:05:06.123456Z"', '"2001-02-03T04:05:06.123456Z"']
+    # An update keeps the row's created_at and takes the time as its
+    # updated_at.
+    updated = write("step", step_row("Mix", "Stir"), "2002-03-04T05:06:07Z")
+    assert times(updated) == ['"2001-02-03T04:05:06.123456Z"', '"2002-03-04T05:06:07Z"']
+    assert s.storage.transact(lambda tx: tx.rows("step", ref.id)) == [updated]
+    # A write that names no time is at the clock, as it was: absent, None or
+    # empty.
+    for none in ((), (None,), ("",)):
+        assert times(write("step", step_row("Mix", "Fold"), *none)) == [
+            '"2001-02-03T04:05:06.123456Z"',
+            '"2027-01-15T08:00:00Z"',
+        ]
+    assert times(write("step", step_row("Rest", "Rest"))) == ['"2027-01-15T08:00:00Z"', '"2027-01-15T08:00:00Z"']
+    # The time is read with any offset and kept to the microsecond, finer
+    # digits dropped.
+    offset = write("step", step_row("Bake", "Bake"), "2003-04-05T08:07:08.1234569+02:00")
+    assert times(offset) == ['"2003-04-05T06:07:08.123456Z"', '"2003-04-05T06:07:08.123456Z"']
+    # Each image holds the row as written, and is recorded at the clock.
+    images = history(s.connection, '"graph_member_history"', loads(inserted)["id"])
+    assert [(version, member(data, "updated_at"), recorded) for version, _, data, recorded in images] == [
+        (1, '"2001-02-03T04:05:06.123456Z"', now),
+        (2, '"2002-03-04T05:06:07Z"', now),
+        (3, '"2027-01-15T08:00:00Z"', now),
+        (4, '"2027-01-15T08:00:00Z"', now),
+        (5, '"2027-01-15T08:00:00Z"', now),
+    ]
+    # A kind with no time columns takes the write and keeps no time.
+    whisk = write("utensil", '{"entity_key": "Whisk", "name": "whisk"}', "2001-02-03T04:05:06Z")
+    assert_canonical_row("utensil", whisk)
+    assert member(whisk, "created_at") is None
+
+    def commit(*created_at: Optional[str]) -> Any:
+        return s.storage.transact(
+            lambda tx: tx.insert_commit(NewCommit(BREAD, ref.id, None, "", 1, "0" * 64, None, COOK, *created_at))
+        )
+
+    imported = commit("2001-02-03T05:05:06.5+01:00")
+    assert imported.created_at == "2001-02-03T04:05:06.5Z"
+    assert s.storage.transact(lambda tx: tx.read_commit(imported.id)).created_at == "2001-02-03T04:05:06.5Z"
+    stored = s.connection.execute('SELECT created_at FROM "graph_commit" WHERE id = ?1', [imported.id]).fetchone()
+    assert stored == (981_173_106_500_000,)
+    for none in ((), (None,), ("",)):
+        assert commit(*none).created_at == "2027-01-15T08:00:00Z"
+    # A time the layout cannot hold is refused: one that is no date-time
+    # with an offset, and one past the microseconds a JavaScript number
+    # holds exactly. A refused write writes nothing.
+    rows = count(s.connection, 'SELECT count(*) FROM "graph_member"')
+    commits = count(s.connection, 'SELECT count(*) FROM "graph_commit"')
+    with pytest.raises(CanonicalError, match="sqlite: write step row: .*not a date-time with an offset"):
+        write("step", step_row("Mix", "Mix"), "2001-02-03T04:05:06")
+    with pytest.raises(CanonicalError, match="sqlite: write commit: .*not a date-time with an offset"):
+        commit("yesterday")
+    with pytest.raises(ValueError, match="sqlite: write step row: .*2\\^53 - 1 microseconds"):
+        write("step", step_row("Salt", "Salt"), "1600-01-01T00:00:00Z")
+    with pytest.raises(ValueError, match="sqlite: write commit: .*2\\^53 - 1 microseconds"):
+        commit("2300-01-01T00:00:00Z")
+    assert count(s.connection, 'SELECT count(*) FROM "graph_member"') == rows
+    assert count(s.connection, 'SELECT count(*) FROM "graph_commit"') == commits
 
 
 def test_the_adapter_writes_a_rows_role_and_audit_columns_and_keeps_or_nulls_what_it_lacks(

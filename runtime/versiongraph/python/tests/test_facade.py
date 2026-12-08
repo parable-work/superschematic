@@ -9,10 +9,12 @@ fixture's part, the kind ordered by a string key, with each history entry's
 row; a branch at an older commit; and a merge's conflicts and resolutions,
 which name each unit by field: a field whose column has another name, the
 fixture's group of a tasting's score and verdict, and a note, which is one
-unit."""
+unit; and the graph's import permission, with the time and the permissions a
+write passes."""
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List
 
 import pytest
@@ -23,9 +25,12 @@ from superschematic_versiongraph.contract import Finding
 from superschematic_versiongraph.exactjson import JsonNumber, loads
 from superschematic_versiongraph.facade import (
     Column,
+    CommitOptions,
     Conflict,
     FacadeGraph,
     FacadeKind,
+    ImportForbiddenError,
+    InvalidTimeError,
     NoActorError,
     Resolution,
     TypedConflict,
@@ -157,6 +162,47 @@ def test_a_write_without_an_actor_is_refused_before_the_client() -> None:
     # client too.
     with pytest.raises(ValueError, match="unknown kind"):
         graph.entity_history(ROOT, "stew", ROOT)
+
+
+def test_the_facade_gives_its_engine_the_graphs_import_permission_before_the_client() -> None:
+    # A generated facade's graph names its import permission (#1043), which
+    # the facade gives its engine, and a save, a commit and a merge pass
+    # their time and the permissions their caller holds through: each time
+    # is refused before the client is reached.
+    assert GRAPH.import_permission == ""
+    at = "2001-02-03T04:05:06Z"
+    held = ["recipes"]
+    edits = Edits(step=TypedKindEdits(upsert=[{"position": 1, "instruction": "Mix", "timings": {}}]))
+    # A graph with no import permission takes no time, whatever its caller
+    # holds.
+    plain: VersionGraphFacade[Tree, Edits] = VersionGraphFacade(GRAPH, Unreachable(), actor=ACTOR)
+    with pytest.raises(ImportForbiddenError, match="this graph has none"):
+        plain.save(ROOT, 1, edits, at=at, permissions=held)
+    with pytest.raises(ImportForbiddenError):
+        plain.commit(ROOT, 1, CommitOptions(at=at, permissions=held))
+    with pytest.raises(ImportForbiddenError):
+        plain.merge(ROOT, OTHER_ROOT, 1, [], CommitOptions(at=at, permissions=held))
+    # One with it holds a time to the permissions passed with it. The walk
+    # ceiling makes the facade's engine a copy, which keeps the permission,
+    # and so does a copy of the facade.
+    imports = replace(GRAPH, import_permission="recipes.import")
+    graph: VersionGraphFacade[Tree, Edits] = VersionGraphFacade(imports, Unreachable(), actor=ACTOR, walk_ceiling=100)
+    for g in (graph, graph.with_walk_ceiling(7), graph.with_actor(ACTOR)):
+        with pytest.raises(ImportForbiddenError, match="needs the import permission: recipes.import"):
+            g.save(ROOT, 1, edits, at=at)
+        with pytest.raises(ImportForbiddenError):
+            g.save(ROOT, 1, edits, at=at, permissions=["recipesx"])
+        with pytest.raises(InvalidTimeError):
+            g.save(ROOT, 1, edits, at="tomorrow", permissions=held)
+        with pytest.raises(InvalidTimeError):
+            g.commit(ROOT, 1, CommitOptions(at="2999-01-01T00:00:00Z", permissions=held))
+        with pytest.raises(InvalidTimeError):
+            g.merge(ROOT, OTHER_ROOT, 1, [], CommitOptions(at="2001-02-03", permissions=("recipes.import",)))
+    # A write with no actor is refused as one first.
+    with pytest.raises(NoActorError):
+        graph.with_actor("").save(ROOT, 1, edits, at=at)
+    assert error_code(ImportForbiddenError()) == "import_forbidden"
+    assert error_code(InvalidTimeError()) == "invalid_time"
 
 
 def test_the_facades_order_keys_are_the_cores() -> None:
@@ -591,3 +637,73 @@ def test_the_facade_names_a_conflicts_unit_by_field_and_takes_its_resolution_by_
     caught_up = graph.rebase(late.id, saved.ref.version, [Resolution("part", knead, "/parentKey", take="ours")])
     assert caught_up.conflicts == []
     assert [p["parentKey"] for p in graph.compose(late.id).part if p["entityKey"] == knead] == [dough]
+
+
+@requires_database
+def test_the_facade_passes_a_writes_time_and_permissions_to_its_engine(scratch_schema: Callable[[str], Scratch]) -> None:
+    # A facade whose graph names an import permission takes a time on a
+    # save, a commit and a merge from a caller whose permissions cover it;
+    # the facade keeps no permissions of its own.
+    scratch = scratch_schema("vg_facade_py")
+    connection = scratch.connect()
+    connection.execute("INSERT INTO recipe (id, title, created_by) VALUES (%s::uuid, 'Imported', %s::uuid)", [ROOT, ACTOR])
+
+    def written(ref: str, created_at: str, updated_at: str) -> List[Any]:
+        """Whether each step row of a ref was created and last written at
+        the times given."""
+        return connection.execute(
+            "SELECT created_at = %s::timestamptz, updated_at = %s::timestamptz FROM step WHERE ref_id = %s::uuid",
+            [created_at, updated_at, hyphenated(ref)],
+        ).fetchall()
+
+    def mix(instruction: str) -> Edits:
+        return Edits(step=TypedKindEdits(upsert=[{"entityKey": "Mix", "position": 1, "instruction": instruction, "timings": {}}]))
+
+    held = ["recipes"]
+    # A graph with no import permission takes no time, whatever its caller
+    # holds.
+    plain: VersionGraphFacade[Tree, Edits] = VersionGraphFacade(GRAPH, psycopg_client(connection), actor=ACTOR)
+    main = plain.create_primary(ROOT, "main")
+    draft = plain.branch(main.id, "imported")
+    with pytest.raises(ImportForbiddenError):
+        plain.save(draft.id, draft.version, mix("Mix"), at="2001-02-03T04:05:06Z", permissions=held)
+    with pytest.raises(ImportForbiddenError):
+        plain.commit(draft.id, draft.version, CommitOptions(at="2001-02-03T04:05:06Z", permissions=held))
+
+    # One with it takes a time from a caller whose permissions cover it.
+    imports = replace(GRAPH, import_permission="recipes.import")
+    g: VersionGraphFacade[Tree, Edits] = VersionGraphFacade(imports, psycopg_client(connection), actor=ACTOR, walk_ceiling=100)
+    with pytest.raises(ImportForbiddenError):
+        g.save(draft.id, draft.version, mix("Mix"), at="2001-02-03T04:05:06Z")
+    with pytest.raises(InvalidTimeError):
+        g.save(draft.id, draft.version, mix("Mix"), at="tomorrow", permissions=held)
+    saved = g.save(draft.id, draft.version, mix("Mix"), at="2001-02-03T06:05:06+02:00", permissions=held)
+    assert [row["instruction"] for row in saved.saved.step] == ["Mix"]
+    assert written(draft.id, "2001-02-03T04:05:06Z", "2001-02-03T04:05:06Z") == [(True, True)]
+    again = g.save(draft.id, saved.ref.version, mix("Mix well"), at="2001-02-03T04:05:07Z", permissions=held)
+    assert written(draft.id, "2001-02-03T04:05:06Z", "2001-02-03T04:05:07Z") == [(True, True)]
+
+    committed = g.commit(
+        draft.id, again.ref.version, CommitOptions(message="Imported", at="2002-03-04T05:06:07Z", permissions=held)
+    )
+    assert committed.commit is not None
+    assert (committed.commit.message, committed.commit.created_at) == ("Imported", "2002-03-04T05:06:07Z")
+    with pytest.raises(InvalidTimeError):
+        g.merge(draft.id, main.id, main.version, [], CommitOptions(at="2002-03-04T05:06:06Z", permissions=held))
+    merged = g.merge(
+        draft.id, main.id, main.version, [], CommitOptions(tag=True, at="2003-04-05T06:07:08Z", permissions=held)
+    )
+    assert merged.commit is not None
+    assert (merged.commit.sequence, merged.commit.created_at) == (1, "2003-04-05T06:07:08Z")
+    assert written(main.id, "2003-04-05T06:07:08Z", "2003-04-05T06:07:08Z") == [(True, True)]
+    assert [commit.created_at for commit in g.history(main.id)] == ["2003-04-05T06:07:08Z"]
+
+    # A write that names no time is at the database's clock, and its
+    # permissions are not read.
+    today = g.branch(main.id, "today")
+    now = g.save(today.id, today.version, mix("Mix by hand"), permissions=[])
+    clock = g.commit(today.id, now.ref.version)
+    assert clock.commit is not None
+    at_clock = datetime.fromisoformat(clock.commit.created_at[:19] + "+00:00")
+    assert abs(at_clock - datetime.now(timezone.utc)) < timedelta(minutes=10)
+    assert written(today.id, "2003-04-05T06:07:08Z", "2003-04-05T06:07:08Z") == [(False, False)]

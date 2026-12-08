@@ -33,6 +33,8 @@ CODES = {
     "PrimaryMergeOnlyError": "primary_merge_only",
     "NotTaggedError": "not_tagged",
     "NoParentError": "no_parent",
+    "ImportForbiddenError": "import_forbidden",
+    "InvalidTimeError": "invalid_time",
 }
 
 

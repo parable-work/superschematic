@@ -111,6 +111,23 @@ func microsToDateTime(micros int64) (string, error) {
 	return t.Format(time.RFC3339Nano), nil
 }
 
+// writeTime reads the time a write names, a date-time with an offset, as
+// the layout stores a time: whole microseconds since the Unix epoch within
+// ±maxExactMicros, digits past the microsecond dropped. The engine hands a
+// canonical dateTime to the microsecond, which reads back as it was given;
+// a time that is no date-time with an offset, or one further from the
+// epoch, is refused.
+func writeTime(at string) (int64, error) {
+	micros, err := canonical.DateTimeMicros(at)
+	if err != nil {
+		return 0, fmt.Errorf("sqlite: the write's time: %w", err)
+	}
+	if micros > maxExactMicros || micros < -maxExactMicros {
+		return 0, fmt.Errorf("sqlite: the time %s is more than 2^53 - 1 microseconds from the Unix epoch", at)
+	}
+	return micros, nil
+}
+
 // jsonString writes a JSON string as the canonical rules do: `"` and `\`
 // escaped, \b, \f, \n, \r and \t by name, every other control character as
 // \u00xx in lowercase hex, and everything else as it is.

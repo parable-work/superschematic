@@ -51,6 +51,14 @@ pub enum Error {
     NotTagged,
     /// A rebase of a primary line, which has no parent to rebase onto.
     NoParent,
+    /// A write that names a time on an engine with no import permission, or
+    /// from a caller whose permissions do not cover it, with which.
+    ImportForbidden(String),
+    /// A write's time that is not a date-time with an offset, is more than
+    /// 2^53 - 1 microseconds from the Unix epoch, is after the engine's
+    /// clock, or is before the time of the commit the write follows or, for
+    /// a merge, of its source's head, with which.
+    InvalidTime(String),
     /// An input the core refused; its code is the core's.
     Core(superschematic_versiongraph::Error),
     /// A value its class's canonical rule refuses.
@@ -86,6 +94,8 @@ impl Error {
             Error::PrimaryMergeOnly => "primary_merge_only",
             Error::NotTagged => "not_tagged",
             Error::NoParent => "no_parent",
+            Error::ImportForbidden(_) => "import_forbidden",
+            Error::InvalidTime(_) => "invalid_time",
             Error::Core(error) => error.code,
             Error::Canonical(_) | Error::Invalid(_) | Error::Storage(_) => return None,
         })
@@ -142,6 +152,11 @@ impl fmt::Display for Error {
             Error::PrimaryMergeOnly => f.write_str("a primary line takes writes only from a merge"),
             Error::NotTagged => f.write_str("the commit is not tagged"),
             Error::NoParent => f.write_str("a primary line has no parent to rebase onto"),
+            Error::ImportForbidden(detail) => write!(
+                f,
+                "a write that names a time needs the import permission: {detail}"
+            ),
+            Error::InvalidTime(detail) => write!(f, "the write's time is not valid: {detail}"),
             Error::Core(error) => write!(f, "versiongraph: {error}"),
             Error::Canonical(error) => error.fmt(f),
             Error::Invalid(message) => write!(f, "engine: {message}"),

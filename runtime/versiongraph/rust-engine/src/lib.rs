@@ -35,6 +35,18 @@
 //! writes new keys for the fewest rows it can, and [`order_keys`] makes
 //! keys between two others, for a row a save places itself.
 //!
+//! A save, a commit and a merge may name the time they are written at
+//! (#1043), for an import of history made in another system:
+//! [`Engine::save_with`] takes it in its [`SaveOptions`], and
+//! [`Engine::commit`] and [`Engine::merge`] in their [`CommitOptions`],
+//! each with the permissions its caller holds. An engine takes a time only
+//! when it has an import permission ([`Engine::with_import_permission`])
+//! that those permissions cover, else the write is
+//! [`Error::ImportForbidden`]; a time that is no date-time with an offset,
+//! is in the future ([`Engine::with_clock`]), or is before the commit the
+//! write follows is [`Error::InvalidTime`]. A write that names no time is
+//! at its storage's clock, as every write was.
+//!
 //! The engine's operations are `async`: each runs in one transaction of its
 //! [`Storage`]. [`Engine::on`] runs them over a storage the caller lends
 //! instead, which may borrow a transaction the caller holds, and
@@ -83,8 +95,8 @@ mod sweep;
 pub use crate::core::{order_keys, Change, Conflict, Finding, Resolution, Take, Tree};
 pub use crate::engine::{
     ready, CommitOptions, CommitResult, Edits, Engine, EngineOn, EntityChange, KindEdits,
-    MergeResult, Options, ReleasedResult, SaveResult, TreeResult, DEFAULT_SNAPSHOT_EVERY,
-    DEFAULT_WALK_CEILING,
+    MergeResult, Options, ReleasedResult, SaveOptions, SaveResult, TreeResult,
+    DEFAULT_SNAPSHOT_EVERY, DEFAULT_WALK_CEILING,
 };
 pub use crate::error::Error;
 pub use crate::storage::{Commit, Ref, Release, Storage};

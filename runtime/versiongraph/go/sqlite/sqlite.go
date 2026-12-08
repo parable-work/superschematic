@@ -862,7 +862,16 @@ func (t *tx) upsert(ctx context.Context, k *kind, write storage.RowWrite) (json.
 	if err := t.requireRef(ctx, ref, root, "the row's ref"); err != nil {
 		return nil, err
 	}
-	now, err := microsToDateTime(t.time)
+	// The audit columns' time: the write's when it names one, else the
+	// transaction's. The image of the write is recorded at the
+	// transaction's either way.
+	written := t.time
+	if write.At != "" {
+		if written, err = writeTime(write.At); err != nil {
+			return nil, err
+		}
+	}
+	now, err := microsToDateTime(written)
 	if err != nil {
 		return nil, err
 	}
@@ -1152,7 +1161,15 @@ func (t *tx) insertCommit(ctx context.Context, commit storage.NewCommit) (storag
 			return storage.Commit{}, err
 		}
 	}
-	createdAt, err := microsToDateTime(t.time)
+	// The commit's time: the one it names, else the transaction's.
+	written := t.time
+	if commit.CreatedAt != "" {
+		var err error
+		if written, err = writeTime(commit.CreatedAt); err != nil {
+			return storage.Commit{}, err
+		}
+	}
+	createdAt, err := microsToDateTime(written)
 	if err != nil {
 		return storage.Commit{}, err
 	}
@@ -1166,7 +1183,7 @@ func (t *tx) insertCommit(ctx context.Context, commit storage.NewCommit) (storag
 	id := newID()
 	if _, err := t.conn.Exec(ctx, `INSERT INTO `+t.a.t.commit+` (id, graph, root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, sequence, created_at, created_by) `+
 		`VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
-		id, t.a.graph, commit.Root, commit.Ref, nullable(commit.Parent), message, commit.SchemaEpoch, commit.ContentHash, sequence, t.time, commit.Actor); err != nil {
+		id, t.a.graph, commit.Root, commit.Ref, nullable(commit.Parent), message, commit.SchemaEpoch, commit.ContentHash, sequence, written, commit.Actor); err != nil {
 		return storage.Commit{}, err
 	}
 	out := storage.Commit{

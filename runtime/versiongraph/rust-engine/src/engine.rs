@@ -1,10 +1,18 @@
 //! The engine: every graph operation, written once over a storage adapter
 //! and the core.
+//!
+//! A save, a commit and a merge may name the time they are written at, for
+//! an import of history made elsewhere (#1043): the engine holds the time to
+//! its import permission ([`Engine::with_import_permission`]) and to the
+//! rules of `import_time` and `follows`, and hands it to the adapter with
+//! each row and with the commit. A write that names none is at the
+//! storage's clock.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -59,6 +67,13 @@ pub struct Engine {
     pub(crate) steps: Arc<Vec<i64>>,
     pub(crate) walk_ceiling: usize,
     pub(crate) snapshot_every: usize,
+    /// The permission a write that names a time needs
+    /// ([`Engine::with_import_permission`]); `None` for none, and then no
+    /// write takes a time.
+    pub(crate) import_permission: Option<Arc<str>>,
+    /// The engine's clock ([`Engine::with_clock`]); `None` for the system
+    /// clock.
+    pub(crate) clock: Option<Clock>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -68,8 +83,53 @@ impl std::fmt::Debug for Engine {
             .field("steps", &self.steps)
             .field("walk_ceiling", &self.walk_ceiling)
             .field("snapshot_every", &self.snapshot_every)
+            .field("import_permission", &self.import_permission)
+            .field("clock", &self.clock.as_ref().map(|_| "a function"))
             .finish_non_exhaustive()
     }
+}
+
+/// An engine's clock: the time now, in whole microseconds since the Unix
+/// epoch, as the fixed layout's clock gives it
+/// ([`crate::fixed::Options::clock`]).
+pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// The furthest a write's time may be from the Unix epoch, either side, in
+/// microseconds: 2^53 - 1, which the SQLite layout keeps exactly.
+const MAX_TIME_MICROS: i64 = (1 << 53) - 1;
+
+/// The system clock, in microseconds since the Unix epoch.
+fn system_clock() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
+}
+
+/// Whether a granted permission covers a required one: equal, or the
+/// required one nested under it with a dot. The rule the HTTP runtime holds
+/// a route's permissions to.
+fn covers(granted: &str, required: &str) -> bool {
+    granted == required
+        || required
+            .strip_prefix(granted)
+            .is_some_and(|nested| nested.starts_with('.'))
+}
+
+/// A write's time as the engine holds it, once it has met the rules of
+/// `Engine::import_time`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ImportTime {
+    /// The time's canonical dateTime, to the microsecond: what the engine
+    /// hands its storage.
+    at: String,
+    /// The time in microseconds since the Unix epoch.
+    micros: i64,
+}
+
+/// The time a write hands its storage with a row or a commit: the canonical
+/// dateTime, `None` for the storage's clock.
+fn time_of(time: Option<&ImportTime>) -> Option<&str> {
+    time.map(|time| time.at.as_str())
 }
 
 /// An engine's operations over a storage it borrows rather than its own:
@@ -174,12 +234,50 @@ pub struct KindEdits {
 /// kind's deletes, then every kind's unsets, each in descriptor order.
 pub type Edits = BTreeMap<String, KindEdits>;
 
-/// A commit's message (`""` for none) and whether it is tagged: a tagged
-/// commit takes the root's next sequence.
+/// A commit's message (`""` for none), whether it is tagged, and the time it
+/// is written at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitOptions {
     pub message: String,
+    /// A tagged commit takes the root's next sequence.
     pub tag: bool,
+    /// The time the commit is written at, its `created_at`, and the time of
+    /// every row the operation writes: the rows a merge writes onto its
+    /// target, and the rows an epoch boundary writes again. It is read and
+    /// refused as [`SaveOptions::at`] is, and it is [`Error::InvalidTime`]
+    /// too when it is before the time of the commit the new one is written
+    /// on (the ref's head, or its base when it has no commit of its own)
+    /// or, for a merge, before the time of the source's head. `None`, or an
+    /// empty one, and the commit is at the storage's clock, and
+    /// `permissions` is not read.
+    pub at: Option<String>,
+    /// The permissions the caller holds, which `at` is held to as
+    /// [`SaveOptions::permissions`] is.
+    pub permissions: Vec<String>,
+}
+
+/// The time a save's rows are written at, and the permissions the time is
+/// held to: an import of history made elsewhere names the time each of its
+/// writes happened (#1043).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveOptions {
+    /// The time of every row the save writes: its `updated_at`, and its
+    /// `created_at` when the save creates the ref's row of the entity. A
+    /// date-time with an offset (RFC 3339), kept to the microsecond, digits
+    /// past it dropped. `None`, or an empty one, and the rows are written at
+    /// the storage's clock, and `permissions` is not read.
+    ///
+    /// The engine refuses a time before it writes anything. On an engine
+    /// with no import permission ([`Engine::with_import_permission`]), or
+    /// with permissions that do not cover it, the write is
+    /// [`Error::ImportForbidden`]. A time that is not a date-time with an
+    /// offset, is more than 2^53 - 1 microseconds from the Unix epoch, or is
+    /// after the engine's clock is [`Error::InvalidTime`].
+    pub at: Option<String>,
+    /// The permissions the caller holds. One covers the import permission
+    /// when they are equal or the import permission is nested under it with
+    /// a dot: `recipes` covers `recipes.import`, and `recipesx` does not.
+    pub permissions: Vec<String>,
 }
 
 /// A saved ref at its new version and the rows Save upserted, as stored, in
@@ -351,7 +449,110 @@ impl Engine {
             } else {
                 options.snapshot_every
             },
+            import_permission: None,
+            clock: None,
         })
+    }
+
+    /// A copy of the engine with `permission` as its import permission: the
+    /// permission a write that names a time needs ([`SaveOptions::at`],
+    /// [`CommitOptions::at`]), which the write's permissions must cover. An
+    /// empty one is none, as an engine is made: no write takes a time,
+    /// whoever asks.
+    pub fn with_import_permission(&self, permission: &str) -> Self {
+        Engine {
+            import_permission: (!permission.is_empty()).then(|| Arc::from(permission)),
+            ..self.clone()
+        }
+    }
+
+    /// The engine's import permission, `None` for none.
+    pub fn import_permission(&self) -> Option<&str> {
+        self.import_permission.as_deref()
+    }
+
+    /// A copy of the engine that reads `clock` for the time now, in whole
+    /// microseconds since the Unix epoch, which no write's time may be
+    /// after. Without one the engine reads the system clock. Give the engine
+    /// the clock its storage writes with, when the storage has one of its
+    /// own ([`crate::fixed::Options::clock`]).
+    pub fn with_clock(&self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+        Engine {
+            clock: Some(Arc::new(clock)),
+            ..self.clone()
+        }
+    }
+
+    /// The time a write names, held to the rules every write's time meets
+    /// before its transaction begins, in this order; `None` for a write
+    /// that names none, whose permissions are not read.
+    ///
+    /// The engine must have an import permission and the write's
+    /// permissions must cover it, else [`Error::ImportForbidden`], whatever
+    /// the time is. The time must be a date-time with an offset, as the
+    /// canonical `dateTime` rule reads one, else [`Error::InvalidTime`]; it
+    /// is kept to the microsecond, the precision the adapters store, with
+    /// finer digits dropped. It must not be more than 2^53 - 1 microseconds
+    /// from the Unix epoch, which the SQLite layout cannot hold, nor after
+    /// the engine's clock: nothing is written in the future, so a later
+    /// write at the clock's time is never before it.
+    fn import_time(
+        &self,
+        at: Option<&str>,
+        permissions: &[String],
+    ) -> Result<Option<ImportTime>, Error> {
+        let Some(at) = at.filter(|at| !at.is_empty()) else {
+            return Ok(None);
+        };
+        let Some(required) = self.import_permission.as_deref() else {
+            return Err(Error::ImportForbidden("this graph has none".to_owned()));
+        };
+        if !permissions.iter().any(|granted| covers(granted, required)) {
+            return Err(Error::ImportForbidden(required.to_owned()));
+        }
+        let micros =
+            canonical::date_time_micros(at).map_err(|error| Error::InvalidTime(error.message))?;
+        if !(-MAX_TIME_MICROS..=MAX_TIME_MICROS).contains(&micros) {
+            return Err(Error::InvalidTime(format!(
+                "{at} is more than 2^53 - 1 microseconds from the Unix epoch"
+            )));
+        }
+        let now = self
+            .clock
+            .as_ref()
+            .map_or_else(system_clock, |clock| clock());
+        if micros > now {
+            return Err(Error::InvalidTime(format!(
+                "{at} is after the engine's clock"
+            )));
+        }
+        let at = canonical::date_time_of_micros(micros)
+            .map_err(|error| Error::InvalidTime(error.message))?;
+        Ok(Some(ImportTime { at, micros }))
+    }
+
+    /// Holds a commit's time to the commit it follows: a commit is never
+    /// older than its parent, nor a merge's than its source's head. `commit`
+    /// is the commit followed, `None` for none; a time before its time is
+    /// [`Error::InvalidTime`], and a time equal to it is taken.
+    async fn follows(
+        &self,
+        tx: &mut dyn Tx,
+        time: Option<&ImportTime>,
+        commit: Option<&str>,
+        what: &str,
+    ) -> Result<(), Error> {
+        let (Some(time), Some(commit)) = (time, commit) else {
+            return Ok(());
+        };
+        let followed = tx.read_commit(commit).await?;
+        if time.micros < canonical::date_time_micros(&followed.created_at)? {
+            return Err(Error::InvalidTime(format!(
+                "{} is before {what}, commit {} of {}",
+                time.at, followed.id, followed.created_at
+            )));
+        }
+        Ok(())
     }
 
     /// The engine with the graph's epoch steps, the core's `upgrade` steps,
@@ -520,6 +721,26 @@ impl Engine {
             .await
     }
 
+    /// [`Engine::save`], at the time `options` names: the time of every row
+    /// the save writes, each upsert's row and the row each delete writes,
+    /// held to `options`' permissions (see [`SaveOptions`]). Without a time
+    /// the rows are written at the storage's clock, as [`Engine::save`]
+    /// writes them, and the permissions are not read.
+    pub async fn save_with(
+        &self,
+        actor: &str,
+        ref_id: &str,
+        version: i64,
+        edits: &Edits,
+        options: &SaveOptions,
+    ) -> Result<SaveResult, Error> {
+        self.on(&*self.storage)
+            .save_with(actor, ref_id, version, edits, options)
+            .await
+    }
+
+    /// Saves in a transaction. `at` is the time the save names, already
+    /// checked, `None` for the storage's clock.
     async fn save_in(
         &self,
         tx: &mut dyn Tx,
@@ -527,6 +748,7 @@ impl Engine {
         ref_id: &str,
         version: i64,
         edits: &Edits,
+        at: Option<&str>,
     ) -> Result<SaveResult, Error> {
         let r = self.read_draft(tx, ref_id, version).await?;
         let mut saved = Tree::new();
@@ -537,7 +759,7 @@ impl Engine {
             };
             for row in &kind_edits.upsert {
                 let stored = self
-                    .write_row(tx, &k.name, &r, row.clone(), false, actor)
+                    .write_row(tx, &k.name, &r, row.clone(), false, actor, at)
                     .await?;
                 saved.entry(k.name.clone()).or_default().push(stored);
             }
@@ -550,7 +772,7 @@ impl Engine {
             for k in self.kinds.iter() {
                 for key in edits.get(&k.name).map_or(&[][..], |e| &e.delete[..]) {
                     let key = id("entity key", key)?;
-                    self.delete_entity(tx, &r, &by_key, &k.name, &key, actor)
+                    self.delete_entity(tx, &r, &by_key, &k.name, &key, actor, at)
                         .await?;
                 }
             }
@@ -607,7 +829,10 @@ impl Engine {
     /// moves the ref's head. It returns [`Error::NothingToCommit`] when
     /// nothing changed, [`Error::InvalidTree`] when the composed tree breaks
     /// the graph's rules, and [`Error::PrimaryMergeOnly`] for a primary line,
-    /// whose commits Merge writes.
+    /// whose commits Merge writes. `options`' time is the commit's, held to
+    /// `options`' permissions (see [`CommitOptions`]), and never before the
+    /// time of the ref's head, or of its base when it has no commit of its
+    /// own.
     pub async fn commit(
         &self,
         actor: &str,
@@ -637,6 +862,10 @@ impl Engine {
     /// and commits it in the same transaction, with `options`' message and
     /// tag. With conflicts left after `resolutions` it returns them and
     /// writes nothing. Merge is the only write a primary line takes.
+    /// `options`' time is the time of the commit and of the rows written
+    /// onto `target`, held to `options`' permissions (see
+    /// [`CommitOptions`]), and never before the time of `target`'s head (or
+    /// its base, with none) or of `source`'s head.
     pub async fn merge(
         &self,
         actor: &str,
@@ -718,7 +947,14 @@ impl Engine {
             .await?;
         let own_since = d.head.as_deref().or(d.base.as_deref());
         let written = match self
-            .write_commit(tx, &moved, &CommitOptions::default(), actor, own_since)
+            .write_commit(
+                tx,
+                &moved,
+                &CommitOptions::default(),
+                actor,
+                own_since,
+                None,
+            )
             .await
         {
             Ok(commit) => Some(commit),
@@ -1273,8 +1509,10 @@ impl Engine {
     }
 
     /// Writes a row onto a ref as the ref's row of its entity: live, or with
-    /// `tombstone` set, the row that deletes the entity on the ref. It
-    /// returns the row as stored.
+    /// `tombstone` set, the row that deletes the entity on the ref. `at` is
+    /// the time the write names, `None` for the storage's clock, and then
+    /// the write names none to its adapter. It returns the row as stored.
+    #[allow(clippy::too_many_arguments)]
     async fn write_row(
         &self,
         tx: &mut dyn Tx,
@@ -1283,6 +1521,7 @@ impl Engine {
         row: Value,
         tombstone: bool,
         actor: &str,
+        at: Option<&str>,
     ) -> Result<Value, Error> {
         tx.upsert_row(
             kind,
@@ -1292,6 +1531,7 @@ impl Engine {
                 row,
                 tombstone,
                 actor: actor.to_owned(),
+                at: at.map(str::to_owned),
             },
         )
         .await
@@ -1299,7 +1539,9 @@ impl Engine {
 
     /// Writes the row that deletes an entity on a ref: a copy of the
     /// entity's effective row, so every required column holds, with its
-    /// tombstone set.
+    /// tombstone set, at the time `at` names (`None` for the storage's
+    /// clock).
+    #[allow(clippy::too_many_arguments)]
     async fn delete_entity(
         &self,
         tx: &mut dyn Tx,
@@ -1308,11 +1550,12 @@ impl Engine {
         kind: &str,
         key: &str,
         actor: &str,
+        at: Option<&str>,
     ) -> Result<(), Error> {
         let Some(row) = composed.get(kind).and_then(|rows| rows.get(key)) else {
             return Err(Error::EntityNotFound(format!("{kind} {key}")));
         };
-        self.write_row(tx, kind, r, row.clone(), true, actor)
+        self.write_row(tx, kind, r, row.clone(), true, actor, at)
             .await?;
         Ok(())
     }
@@ -1324,7 +1567,11 @@ impl Engine {
     /// Every row version a commit pins was written at its epoch, so its
     /// tree reads at its epoch (see `boundary`). `own_since` is the commit
     /// the ref's own rows were written since: its head, else its base, as
-    /// they were before the operation that commits.
+    /// they were before the operation that commits. `at` is the time the
+    /// commit names, already checked, `None` for the storage's clock: the
+    /// commit's time, and the time of the rows it writes at an epoch
+    /// boundary. (`options`' own time is not read here: the caller checks
+    /// it and passes what it found.)
     async fn write_commit(
         &self,
         tx: &mut dyn Tx,
@@ -1332,6 +1579,7 @@ impl Engine {
         options: &CommitOptions,
         actor: &str,
         own_since: Option<&str>,
+        at: Option<&str>,
     ) -> Result<Commit, Error> {
         let (composed, _, own) = self.compose_ref(tx, r).await?;
         let findings = self.core.validate(&composed)?;
@@ -1346,7 +1594,7 @@ impl Engine {
         }
         let own_by_key = self.index(&own)?;
         let boundary = self
-            .boundary(tx, r, &composed, parent.as_deref(), own_since, actor)
+            .boundary(tx, r, &composed, parent.as_deref(), own_since, actor, at)
             .await?;
         let previous_by_key = self.index(&previous)?;
         let mut patches = Vec::with_capacity(changes.len());
@@ -1357,9 +1605,9 @@ impl Engine {
             // ref's tombstone, or the entity's last committed row when a
             // removed parent took it with it.
             let mut pinned = change.row.as_ref();
-            let at = (change.kind.clone(), change.entity_key.clone());
+            let entity = (change.kind.clone(), change.entity_key.clone());
             let rewritten;
-            if let Some(row) = boundary.written.get(&at) {
+            if let Some(row) = boundary.written.get(&entity) {
                 pinned = Some(row);
             } else if change.operation != "DELETE"
                 && boundary.base_stale
@@ -1378,7 +1626,7 @@ impl Engine {
                     ))
                 })?;
                 rewritten = self
-                    .write_row(tx, &change.kind, r, row, false, actor)
+                    .write_row(tx, &change.kind, r, row, false, actor, at)
                     .await?;
                 pinned = Some(&rewritten);
             }
@@ -1427,6 +1675,8 @@ impl Engine {
                 content_hash,
                 sequence,
                 actor: actor.to_owned(),
+                // A commit that names no time names none to its adapter.
+                created_at: at.map(str::to_owned),
             })
             .await?;
         tx.insert_patches(&written.id, &patches).await?;
@@ -1465,7 +1715,10 @@ impl Engine {
     /// those rows, and is snapshotted with them, so no read of it or a later
     /// commit walks past it to an older epoch. Otherwise, when only the
     /// ref's base is from such an epoch, each row the commit pins that reads
-    /// through from the base is written onto the ref first.
+    /// through from the base is written onto the ref first. Each row is
+    /// written at the time the commit names (`at`, `None` for the storage's
+    /// clock).
+    #[allow(clippy::too_many_arguments)]
     async fn boundary(
         &self,
         tx: &mut dyn Tx,
@@ -1474,6 +1727,7 @@ impl Engine {
         parent: Option<&str>,
         own_since: Option<&str>,
         actor: &str,
+        at: Option<&str>,
     ) -> Result<EpochBoundary, Error> {
         let mut boundary = EpochBoundary::default();
         if self.steps.is_empty() {
@@ -1499,7 +1753,7 @@ impl Engine {
                 ))
             })?;
             let stored = self
-                .write_row(tx, &change.kind, r, row, false, actor)
+                .write_row(tx, &change.kind, r, row, false, actor, at)
                 .await?;
             boundary
                 .written
@@ -1528,7 +1782,9 @@ impl Engine {
 
     /// Commits the ref and moves its head, sealing it when asked. Nothing to
     /// commit is not an error when `allow_empty` is set: the ref's version
-    /// still moves and the returned commit is `None`.
+    /// still moves and the returned commit is `None`. `at` is the time the
+    /// commit names, already checked, `None` for the storage's clock.
+    #[allow(clippy::too_many_arguments)]
     async fn commit_and_move(
         &self,
         tx: &mut dyn Tx,
@@ -1537,9 +1793,13 @@ impl Engine {
         allow_empty: bool,
         seal: bool,
         actor: &str,
+        at: Option<&str>,
     ) -> Result<(Ref, Option<Commit>), Error> {
         let own_since = r.head.as_deref().or(r.base.as_deref());
-        let written = match self.write_commit(tx, r, options, actor, own_since).await {
+        let written = match self
+            .write_commit(tx, r, options, actor, own_since, at)
+            .await
+        {
             Ok(commit) => Some(commit),
             Err(Error::NothingToCommit) if allow_empty => None,
             Err(error) => return Err(error),
@@ -1559,7 +1819,9 @@ impl Engine {
 
     /// Merges `source`'s head into `target` against `source`'s base. With no
     /// conflicts it writes every entity the target does not already hold as
-    /// the merge left it: the merged row, or the row that deletes the entity.
+    /// the merge left it: the merged row, or the row that deletes the
+    /// entity, each at the time the merge names (`at`, `None` for the
+    /// storage's clock).
     async fn merge_in(
         &self,
         tx: &mut dyn Tx,
@@ -1567,6 +1829,7 @@ impl Engine {
         target: &Ref,
         resolutions: &[Resolution],
         actor: &str,
+        at: Option<&str>,
     ) -> Result<Vec<Conflict>, Error> {
         let base = self.materialize_tree(tx, source.base.as_deref()).await?;
         let theirs = match &source.head {
@@ -1595,6 +1858,7 @@ impl Engine {
                     &outcome.kind,
                     &outcome.entity_key,
                     actor,
+                    at,
                 )
                 .await?;
                 continue;
@@ -1608,7 +1872,7 @@ impl Engine {
                     outcome.kind, outcome.entity_key
                 )));
             };
-            self.write_row(tx, &outcome.kind, target, row.clone(), false, actor)
+            self.write_row(tx, &outcome.kind, target, row.clone(), false, actor, at)
                 .await?;
         }
         Ok(Vec::new())
@@ -1673,15 +1937,23 @@ impl Engine {
                 if own_row.is_some() && tombstone {
                     continue;
                 }
-                self.delete_entity(tx, r, &base_by_key, &change.kind, &change.entity_key, actor)
-                    .await?;
+                self.delete_entity(
+                    tx,
+                    r,
+                    &base_by_key,
+                    &change.kind,
+                    &change.entity_key,
+                    actor,
+                    None,
+                )
+                .await?;
                 continue;
             }
             if own_row.is_some() && !tombstone && !differs.contains(&at) {
                 continue;
             }
             let row = change.row.clone().unwrap_or(Value::Null);
-            self.write_row(tx, &change.kind, r, row, false, actor)
+            self.write_row(tx, &change.kind, r, row, false, actor, None)
                 .await?;
         }
         for k in self.kinds.iter() {
@@ -1722,12 +1994,13 @@ impl Engine {
                     &change.kind,
                     &change.entity_key,
                     actor,
+                    None,
                 )
                 .await?;
                 continue;
             }
             let row = change.row.unwrap_or(Value::Null);
-            self.write_row(tx, &change.kind, r, row, false, actor)
+            self.write_row(tx, &change.kind, r, row, false, actor, None)
                 .await?;
         }
         Ok(())
@@ -1808,15 +2081,38 @@ impl<'a> EngineOn<'a> {
         version: i64,
         edits: &Edits,
     ) -> Result<SaveResult, Error> {
+        self.save_with(actor, ref_id, version, edits, &SaveOptions::default())
+            .await
+    }
+
+    /// [`Engine::save_with`], over the borrowed storage.
+    pub async fn save_with(
+        self,
+        actor: &str,
+        ref_id: &str,
+        version: i64,
+        edits: &Edits,
+        options: &SaveOptions,
+    ) -> Result<SaveResult, Error> {
         let actor = actor_id(actor)?;
         let ref_id = id("ref", ref_id)?;
         for name in edits.keys() {
             self.engine.kind(name)?;
         }
+        let time = self
+            .engine
+            .import_time(options.at.as_deref(), &options.permissions)?;
         let mut tx = self.storage.begin().await?;
         let result = self
             .engine
-            .save_in(&mut *tx, &actor, &ref_id, version, edits)
+            .save_in(
+                &mut *tx,
+                &actor,
+                &ref_id,
+                version,
+                edits,
+                time_of(time.as_ref()),
+            )
             .await;
         finish(tx, result).await
     }
@@ -1852,7 +2148,7 @@ impl<'a> EngineOn<'a> {
             for row in arranged {
                 let stored = self
                     .engine
-                    .write_row(tx, kind, &r, row, false, &actor)
+                    .write_row(tx, kind, &r, row, false, &actor, None)
                     .await?;
                 saved.entry(kind.to_owned()).or_default().push(stored);
             }
@@ -1913,6 +2209,10 @@ impl<'a> EngineOn<'a> {
         let actor = actor_id(actor)?;
         let source = id("source", source)?;
         let target = id("target", target)?;
+        let time = self
+            .engine
+            .import_time(options.at.as_deref(), &options.permissions)?;
+        let (time, at) = (time.as_ref(), time_of(time.as_ref()));
         let mut tx = self.storage.begin().await?;
         let result = async {
             let tx = &mut *tx;
@@ -1927,9 +2227,16 @@ impl<'a> EngineOn<'a> {
             if s.id == t.id {
                 return Err(Error::MergeIntoItself);
             }
+            let followed = t.head.as_deref().or(t.base.as_deref());
+            self.engine
+                .follows(tx, time, followed, "the commit it follows")
+                .await?;
+            self.engine
+                .follows(tx, time, s.head.as_deref(), "the head of the ref it merges")
+                .await?;
             let conflicts = self
                 .engine
-                .merge_in(tx, &s, &t, resolutions, &actor)
+                .merge_in(tx, &s, &t, resolutions, &actor, at)
                 .await?;
             if !conflicts.is_empty() {
                 return Ok(MergeResult {
@@ -1940,7 +2247,7 @@ impl<'a> EngineOn<'a> {
             }
             let (ref_, commit) = self
                 .engine
-                .commit_and_move(tx, &t, options, true, false, &actor)
+                .commit_and_move(tx, &t, options, true, false, &actor, at)
                 .await?;
             Ok(MergeResult {
                 ref_,
@@ -1993,7 +2300,7 @@ impl<'a> EngineOn<'a> {
             self.engine.revert_rows(tx, &r, &tree, &actor).await?;
             let (ref_, commit) = self
                 .engine
-                .commit_and_move(tx, &r, &CommitOptions::default(), true, false, &actor)
+                .commit_and_move(tx, &r, &CommitOptions::default(), true, false, &actor, None)
                 .await?;
             Ok(CommitResult { ref_, commit })
         }
@@ -2208,12 +2515,20 @@ impl<'a> EngineOn<'a> {
     ) -> Result<CommitResult, Error> {
         let actor = actor_id(actor)?;
         let ref_id = id("ref", ref_id)?;
+        let time = self
+            .engine
+            .import_time(options.at.as_deref(), &options.permissions)?;
+        let (time, at) = (time.as_ref(), time_of(time.as_ref()));
         let mut tx = self.storage.begin().await?;
         let result = async {
             let r = self.engine.read_draft(&mut *tx, &ref_id, version).await?;
+            let followed = r.head.as_deref().or(r.base.as_deref());
+            self.engine
+                .follows(&mut *tx, time, followed, "the commit it follows")
+                .await?;
             let (ref_, commit) = self
                 .engine
-                .commit_and_move(&mut *tx, &r, options, allow_empty, seal, &actor)
+                .commit_and_move(&mut *tx, &r, options, allow_empty, seal, &actor, at)
                 .await?;
             Ok(CommitResult { ref_, commit })
         }
@@ -2285,5 +2600,449 @@ mod tests {
             Err(error) => assert_eq!(error.code(), Some("invalid_descriptor"), "{error}"),
             Ok(_) => panic!("a version 2 descriptor was accepted"),
         }
+    }
+
+    /// The fixture's engine over a storage that begins no transaction, so
+    /// an operation that reaches its storage fails with "no storage".
+    fn fixture_engine() -> Engine {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../testdata/fixture/recipe.json"
+        );
+        let text = std::fs::read_to_string(path).expect("read the fixture");
+        Engine::new(&text, Arc::new(NoStorage), Options::default()).expect("the fixture's engine")
+    }
+
+    /// 2027-01-15T08:00:00Z, in microseconds since the Unix epoch.
+    const NOW: i64 = 1_800_000_000_000_000;
+
+    /// An engine whose import permission is `recipes.import` and whose
+    /// clock reads [`NOW`].
+    fn importer() -> Engine {
+        fixture_engine()
+            .with_import_permission("recipes.import")
+            .with_clock(|| NOW)
+    }
+
+    fn held(permissions: &[&str]) -> Vec<String> {
+        permissions.iter().map(|&name| name.to_owned()).collect()
+    }
+
+    /// The code a write's time is refused with, or the canonical dateTime
+    /// it is taken as.
+    fn taken(engine: &Engine, at: &str, permissions: &[&str]) -> Result<String, String> {
+        match engine.import_time(Some(at), &held(permissions)) {
+            Ok(Some(time)) => {
+                assert_eq!(
+                    canonical::date_time_micros(&time.at).expect("a canonical dateTime"),
+                    time.micros,
+                    "{at}: the time and its microseconds are one instant"
+                );
+                Ok(time.at)
+            }
+            Ok(None) => panic!("{at:?} names a time"),
+            Err(error) => Err(error.code().unwrap_or_default().to_owned()),
+        }
+    }
+
+    fn refused(code: &str) -> Result<String, String> {
+        Err(code.to_owned())
+    }
+
+    #[test]
+    fn the_two_errors_have_their_codes() {
+        let forbidden = Error::ImportForbidden("recipes.import".to_owned());
+        assert_eq!(forbidden.code(), Some("import_forbidden"));
+        assert_eq!(
+            forbidden.to_string(),
+            "a write that names a time needs the import permission: recipes.import"
+        );
+        let invalid = Error::InvalidTime("x is after the engine's clock".to_owned());
+        assert_eq!(invalid.code(), Some("invalid_time"));
+        assert_eq!(
+            invalid.to_string(),
+            "the write's time is not valid: x is after the engine's clock"
+        );
+        assert!(!forbidden.is_not_found() && !invalid.is_not_found());
+    }
+
+    /// A granted permission covers the import permission when they are
+    /// equal, or when the import permission is the granted one, a dot, and
+    /// more.
+    #[test]
+    fn a_permission_covers_the_import_permission_when_it_is_equal_or_a_dotted_parent_of_it() {
+        for (granted, required, want) in [
+            ("recipes.import", "recipes.import", true),
+            ("recipes", "recipes.import", true),
+            ("recipes", "recipes.import.steps", true),
+            ("recipes.import", "recipes.import.steps", true),
+            ("recipesx", "recipes.import", false),
+            ("recipe", "recipes.import", false),
+            ("recipes.imp", "recipes.import", false),
+            ("recipes.importx", "recipes.import", false),
+            ("recipes.import.steps", "recipes.import", false),
+            ("recipes.", "recipes.import", false),
+            ("Recipes", "recipes.import", false),
+            ("import", "recipes.import", false),
+            ("", "recipes.import", false),
+            // Equal names cover, the empty one too: so an engine with no
+            // import permission is refused before the rule is asked.
+            ("", "", true),
+        ] {
+            assert_eq!(
+                covers(granted, required),
+                want,
+                "{granted:?} covers {required:?}"
+            );
+        }
+        let engine = importer();
+        for permissions in [
+            &["recipes.import"][..],
+            &["recipes"],
+            &["kitchen", "recipes.import"],
+            &["", "recipesx", "recipes"],
+        ] {
+            assert_eq!(
+                taken(&engine, "2001-02-03T04:05:06Z", permissions),
+                Ok("2001-02-03T04:05:06Z".to_owned()),
+                "{permissions:?}"
+            );
+        }
+        for permissions in [
+            &[][..],
+            &[""],
+            &["kitchen"],
+            &[
+                "recipesx",
+                "recipe",
+                "recipes.imp",
+                "recipes.importx",
+                "recipes.import.steps",
+                "recipes.",
+                "",
+            ],
+        ] {
+            // Forbidden whatever the time is, a malformed one included.
+            for at in ["2001-02-03T04:05:06Z", "not a time", "2999-01-01T00:00:00Z"] {
+                assert_eq!(
+                    taken(&engine, at, permissions),
+                    refused("import_forbidden"),
+                    "{at} with {permissions:?}"
+                );
+            }
+        }
+    }
+
+    /// An engine with no import permission takes no time, whatever
+    /// permissions the write passes, the empty one included; and an empty
+    /// import permission is none.
+    #[test]
+    fn an_engine_with_no_import_permission_takes_no_time() {
+        let none = fixture_engine().with_clock(|| NOW);
+        assert_eq!(none.import_permission(), None);
+        let emptied = importer().with_import_permission("");
+        assert_eq!(emptied.import_permission(), None);
+        for engine in [&none, &emptied] {
+            for permissions in [
+                &[][..],
+                &[""],
+                &["recipes.import"],
+                &["recipes.import", "recipes", "import", ""],
+            ] {
+                for at in ["2001-02-03T04:05:06Z", "not a time", "2999-01-01T00:00:00Z"] {
+                    assert_eq!(
+                        taken(engine, at, permissions),
+                        refused("import_forbidden"),
+                        "{at} with {permissions:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A write that names no time, absent or empty, names none: its
+    /// permissions are not read, with or without an import permission.
+    #[test]
+    fn a_write_with_no_time_names_none_and_its_permissions_are_not_read() {
+        for engine in [fixture_engine(), importer()] {
+            for permissions in [&[][..], &["recipes.import"], &["kitchen", ""]] {
+                for at in [None, Some("")] {
+                    let time = engine
+                        .import_time(at, &held(permissions))
+                        .expect("no time is no error");
+                    assert_eq!(time, None, "{at:?} with {permissions:?}");
+                }
+            }
+        }
+    }
+
+    /// The time is read as the canonical dateTime rule reads one, with any
+    /// offset, kept to the microsecond with finer digits dropped, and held
+    /// as its canonical dateTime in UTC.
+    #[test]
+    fn a_time_is_read_with_an_offset_and_kept_to_the_microsecond() {
+        let engine = importer();
+        let permissions = &["recipes.import"];
+        for (at, want) in [
+            ("2001-02-03T04:05:06Z", "2001-02-03T04:05:06Z"),
+            ("2001-02-03 04:05:06+00", "2001-02-03T04:05:06Z"),
+            (
+                "2002-03-04T07:06:07.123456+02:00",
+                "2002-03-04T05:06:07.123456Z",
+            ),
+            ("2002-03-03T23:36:07.5-05:30", "2002-03-04T05:06:07.5Z"),
+            (
+                "2005-06-07T08:09:10.1234569Z",
+                "2005-06-07T08:09:10.123456Z",
+            ),
+            (
+                "2005-06-07T08:09:10.123456999Z",
+                "2005-06-07T08:09:10.123456Z",
+            ),
+            ("2005-06-07T08:09:10.100000Z", "2005-06-07T08:09:10.1Z"),
+            ("2005-06-07T08:09:10.0000009Z", "2005-06-07T08:09:10Z"),
+            // Before the epoch too the dropped digits make the time no
+            // later.
+            (
+                "1969-12-31T23:59:59.9999999Z",
+                "1969-12-31T23:59:59.999999Z",
+            ),
+            ("1969-12-31T23:59:59.0000001Z", "1969-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(taken(&engine, at, permissions), Ok(want.to_owned()), "{at}");
+        }
+        for at in [
+            "not a time",
+            "2003-04-05T06:07:08",
+            "2003-04-05",
+            "2003-04-05 06:07",
+            "2003-02-30T06:07:08Z",
+            "2003-04-05T24:00:00Z",
+            "2003-04-05T06:07:08.1234567890Z",
+            "2003-04-05T06:07:08+24:00",
+            " 2003-04-05T06:07:08Z",
+            "981173106",
+        ] {
+            assert_eq!(
+                taken(&engine, at, permissions),
+                refused("invalid_time"),
+                "{at}"
+            );
+        }
+    }
+
+    /// A time more than 2^53 - 1 microseconds from the Unix epoch is
+    /// refused, either side of it; the edges are taken.
+    #[test]
+    fn a_time_is_within_2_53_microseconds_of_the_epoch() {
+        let engine = importer().with_clock(|| i64::MAX);
+        let permissions = &["recipes.import"];
+        for (at, want) in [
+            (
+                "1684-07-28T00:12:25.259009Z",
+                Ok("1684-07-28T00:12:25.259009Z".to_owned()),
+            ),
+            ("1684-07-28T00:12:25.259008Z", refused("invalid_time")),
+            ("1684-07-28T00:12:25.2590089Z", refused("invalid_time")),
+            ("0001-01-01T00:00:00Z", refused("invalid_time")),
+            (
+                "2255-06-05T23:47:34.740991Z",
+                Ok("2255-06-05T23:47:34.740991Z".to_owned()),
+            ),
+            // The digits past the microsecond are dropped first.
+            (
+                "2255-06-05T23:47:34.7409919Z",
+                Ok("2255-06-05T23:47:34.740991Z".to_owned()),
+            ),
+            ("2255-06-05T23:47:34.740992Z", refused("invalid_time")),
+            ("9999-12-31T23:59:59Z", refused("invalid_time")),
+        ] {
+            assert_eq!(taken(&engine, at, permissions), want, "{at}");
+        }
+        assert_eq!(
+            canonical::date_time_micros("2255-06-05T23:47:34.740991Z").expect("the edge"),
+            MAX_TIME_MICROS
+        );
+        assert_eq!(MAX_TIME_MICROS, crate::fixed::MAX_MICROS);
+    }
+
+    /// A time at the engine's clock is taken, and one a microsecond after
+    /// it is refused; an engine with no clock of its own reads the system's.
+    #[test]
+    fn a_time_is_not_after_the_engines_clock() {
+        let engine = importer();
+        let permissions = &["recipes.import"];
+        for (at, want) in [
+            (
+                "2027-01-15T08:00:00Z",
+                Ok("2027-01-15T08:00:00Z".to_owned()),
+            ),
+            (
+                "2027-01-15T07:59:59.999999Z",
+                Ok("2027-01-15T07:59:59.999999Z".to_owned()),
+            ),
+            // Finer than the clock reads, and not after it once dropped.
+            (
+                "2027-01-15T08:00:00.0000009Z",
+                Ok("2027-01-15T08:00:00Z".to_owned()),
+            ),
+            ("2027-01-15T08:00:00.000001Z", refused("invalid_time")),
+            ("2027-01-15T10:00:00+01:00", refused("invalid_time")),
+            ("2999-01-01T00:00:00Z", refused("invalid_time")),
+        ] {
+            assert_eq!(taken(&engine, at, permissions), want, "{at}");
+        }
+        let system = fixture_engine().with_import_permission("recipes.import");
+        assert_eq!(
+            taken(&system, "2001-02-03T04:05:06Z", permissions),
+            Ok("2001-02-03T04:05:06Z".to_owned())
+        );
+        assert_eq!(
+            taken(&system, "2255-01-01T00:00:00Z", permissions),
+            refused("invalid_time")
+        );
+        let now = system_clock();
+        assert!(
+            (1_700_000_000_000_000..MAX_TIME_MICROS).contains(&now),
+            "the system clock reads microseconds: {now}"
+        );
+    }
+
+    /// The engine's copies keep its import permission and its clock.
+    #[test]
+    fn the_engines_copies_keep_its_import_permission_and_its_clock() {
+        let engine = importer();
+        let copies = [
+            engine.clone(),
+            engine.with_walk_ceiling(7),
+            engine.with_storage(Arc::new(NoStorage)),
+            engine
+                .clone()
+                .with_epochs("[]")
+                .expect("an engine with no epoch steps"),
+        ];
+        for copy in &copies {
+            assert_eq!(copy.import_permission(), Some("recipes.import"));
+            assert_eq!(
+                taken(copy, "2027-01-15T08:00:00Z", &["recipes"]),
+                Ok("2027-01-15T08:00:00Z".to_owned())
+            );
+            assert_eq!(
+                taken(copy, "2027-01-15T08:00:00.000001Z", &["recipes"]),
+                refused("invalid_time")
+            );
+        }
+        // And a copy with another permission leaves the engine's as it was.
+        let other = engine.with_import_permission("kitchen.import");
+        assert_eq!(other.import_permission(), Some("kitchen.import"));
+        assert_eq!(engine.import_permission(), Some("recipes.import"));
+    }
+
+    /// What an operation over the storage that begins no transaction
+    /// failed with: its code, or `storage` when it reached its storage.
+    fn outcome<T>(result: Result<Result<T, Error>, Error>) -> String {
+        match result.expect("the operation is ready at its first poll") {
+            Ok(_) => "ok".to_owned(),
+            Err(Error::Invalid(message)) if message == "no storage" => "storage".to_owned(),
+            Err(error) => error
+                .code()
+                .map_or_else(|| error.to_string(), str::to_owned),
+        }
+    }
+
+    /// The permission, the form, the range and the clock are held before
+    /// the write's transaction begins, after its actor: a time refused on
+    /// its own never reaches the storage, and a write with no actor is
+    /// `no_actor` first. A write that names no time reaches its storage
+    /// whatever permissions it passes, on an engine with an import
+    /// permission or without.
+    #[test]
+    fn a_time_is_held_before_the_transaction_and_after_the_actor() {
+        let edits = Edits::new();
+        let commit = |at: Option<&str>, permissions: &[&str]| CommitOptions {
+            at: at.map(str::to_owned),
+            permissions: held(permissions),
+            ..CommitOptions::default()
+        };
+        let save = |at: Option<&str>, permissions: &[&str]| SaveOptions {
+            at: at.map(str::to_owned),
+            permissions: held(permissions),
+        };
+        // Each write of `engine` by `actor`, at a time and with permissions.
+        let writes = |engine: &Engine, actor: &str, at: Option<&str>, permissions: &[&str]| {
+            [
+                outcome(ready(engine.save_with(
+                    actor,
+                    "1",
+                    1,
+                    &edits,
+                    &save(at, permissions),
+                ))),
+                outcome(ready(engine.commit(
+                    actor,
+                    "1",
+                    1,
+                    &commit(at, permissions),
+                ))),
+                outcome(ready(engine.merge(
+                    actor,
+                    "1",
+                    "2",
+                    1,
+                    &[],
+                    &commit(at, permissions),
+                ))),
+            ]
+        };
+        let all = |outcome: &str| [outcome.to_owned(), outcome.to_owned(), outcome.to_owned()];
+        let (importer, plain) = (importer(), fixture_engine().with_clock(|| NOW));
+        let at = Some("2001-02-03T04:05:06Z");
+        for engine in [&importer, &plain] {
+            // No time: the storage is reached, whatever the permissions.
+            for permissions in [&[][..], &["recipes.import"], &["kitchen", ""]] {
+                for none in [None, Some("")] {
+                    assert_eq!(writes(engine, "Cook", none, permissions), all("storage"));
+                }
+            }
+            // No actor is refused first, whatever the time.
+            for time in [at, Some("not a time"), None] {
+                assert_eq!(
+                    writes(engine, "", time, &["recipes.import"]),
+                    all("no_actor")
+                );
+            }
+        }
+        assert_eq!(
+            writes(&importer, "Cook", at, &["recipes.import"]),
+            all("storage")
+        );
+        assert_eq!(writes(&importer, "Cook", at, &[]), all("import_forbidden"));
+        assert_eq!(
+            writes(&importer, "Cook", Some("not a time"), &["kitchen"]),
+            all("import_forbidden")
+        );
+        assert_eq!(
+            writes(&importer, "Cook", Some("not a time"), &["recipes"]),
+            all("invalid_time")
+        );
+        assert_eq!(
+            writes(
+                &importer,
+                "Cook",
+                Some("2027-01-15T08:00:00.000001Z"),
+                &["recipes"]
+            ),
+            all("invalid_time")
+        );
+        assert_eq!(
+            writes(&plain, "Cook", at, &["recipes.import", ""]),
+            all("import_forbidden")
+        );
+        // The operations that take no options are a save with none.
+        assert_eq!(
+            outcome(ready(importer.save("Cook", "1", 1, &edits))),
+            "storage"
+        );
+        assert_eq!(outcome(ready(importer.seal("Cook", "1", 1))), "storage");
     }
 }

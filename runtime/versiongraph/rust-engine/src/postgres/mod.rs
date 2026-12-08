@@ -51,6 +51,8 @@ use values::{canonical_uuid, input_value, optional_canonical_uuid, optional_uuid
 pub const DEFAULT_HISTORY_ACTOR_SETTING: &str = "superschematic.history_actor_id";
 
 // The audit columns the adapter writes on every row when a kind has them.
+// The times are the write's time when it names one (RowWrite::at), else
+// now(), the transaction's time.
 const CREATED_AT: &str = "created_at";
 const CREATED_BY: &str = "created_by";
 const UPDATED_AT: &str = "updated_at";
@@ -733,6 +735,13 @@ impl Tx for PgTx<'_> {
         columns.sort();
         let input = serde_json::to_string(&Value::Object(input))
             .map_err(|e| Error::Invalid(format!("postgres: encode a {} row: {e}", k.name)))?;
+        // The write's time, when it names one: the engine hands a canonical
+        // dateTime, which Postgres reads as a timestamptz to the
+        // microsecond.
+        let at = write.at.filter(|at| !at.is_empty());
+        // A statement takes the time only when it has a column to write it
+        // in: Postgres cannot type a parameter no expression uses.
+        let mut timed = false;
 
         let (mut names, mut values, mut updates) = (Vec::new(), Vec::new(), Vec::new());
         for column in &columns {
@@ -740,7 +749,8 @@ impl Tx for PgTx<'_> {
             let class = k.columns[column].as_str();
             names.push(q.clone());
             if column == CREATED_AT || column == UPDATED_AT {
-                values.push("now()".to_owned());
+                timed = at.is_some();
+                values.push(if timed { "$2::timestamptz" } else { "now()" }.to_owned());
             } else if class == canonical::JSON || class.ends_with("[][]") {
                 // A JSONB column takes the member itself, so a JSON null is
                 // the value null, which a required column holds, rather than
@@ -773,7 +783,11 @@ impl Tx for PgTx<'_> {
             updates.join(", ")
         );
         let what = format!("write {} row", k.name);
-        let mut rows = self.kind_rows(&what, kind, &sql, &[input.into()]).await?;
+        let mut args: Vec<SqlValue> = vec![input.into()];
+        if let Some(at) = at.filter(|_| timed) {
+            args.push(at.into());
+        }
+        let mut rows = self.kind_rows(&what, kind, &sql, &args).await?;
         if rows.len() != 1 {
             return Err(Error::Invalid(format!(
                 "postgres: {what}: {} rows written",
@@ -854,7 +868,7 @@ impl Tx for PgTx<'_> {
 
     async fn insert_commit(&mut self, commit: NewCommit) -> Result<Commit, Error> {
         let sequence = commit.sequence.map_or(SqlValue::Null, SqlValue::Int);
-        let args = [
+        let mut args: Vec<SqlValue> = vec![
             uuid_text(&commit.root)?.into(),
             uuid_text(&commit.ref_id)?.into(),
             optional_uuid_text(commit.parent.as_deref())?.into(),
@@ -864,9 +878,18 @@ impl Tx for PgTx<'_> {
             sequence,
             uuid_text(&commit.actor)?.into(),
         ];
+        // A commit that names its time is written at it; one that names
+        // none takes the column's default, the transaction's time.
+        let (column, value) = match commit.created_at.filter(|at| !at.is_empty()) {
+            Some(at) => {
+                args.push(at.into());
+                (", created_at", ", $9::timestamptz")
+            }
+            None => ("", ""),
+        };
         let sql = format!(
-            "INSERT INTO {} (root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, \"sequence\", created_by) \
-             VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, NULLIF($4, ''), $5, $6, $7::bigint, $8::uuid) \
+            "INSERT INTO {} (root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, \"sequence\", created_by{column}) \
+             VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, NULLIF($4, ''), $5, $6, $7::bigint, $8::uuid{value}) \
              RETURNING {COMMIT_COLUMNS}, false",
             self.a.commit_table
         );
@@ -1506,6 +1529,7 @@ mod tests {
             row: Value::Object(members),
             tombstone: false,
             actor: "2".to_owned(),
+            at: None,
         };
         let error = tx
             .upsert_row("step", write)

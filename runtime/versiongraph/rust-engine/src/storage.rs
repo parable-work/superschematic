@@ -61,7 +61,11 @@ pub trait Tx: Send {
     async fn rows(&mut self, kind: &str, ref_id: &str) -> Result<Vec<Value>, Error>;
     /// Writes a row as the ref's row of its entity: an update of the ref's
     /// row of the entity when it has one, else a new row. It returns the row
-    /// as stored.
+    /// as stored. A write that names its time ([`RowWrite::at`]) is written
+    /// at it where the adapter writes its clock otherwise: the row's
+    /// `updated_at`, and its `created_at` when the write inserts the ref's
+    /// row of the entity. The write's history image is recorded at the
+    /// adapter's clock either way.
     async fn upsert_row(&mut self, kind: &str, write: RowWrite) -> Result<Value, Error>;
     /// Hard-deletes the ref's row of an entity, recording `actor` as the
     /// delete's actor in history. It reports whether there was one.
@@ -78,7 +82,9 @@ pub trait Tx: Send {
 
     /// Reads a commit, or returns [`Error::NotFound`].
     async fn read_commit(&mut self, id: &str) -> Result<Commit, Error>;
-    /// Writes a commit and returns it.
+    /// Writes a commit and returns it. A commit that names its time
+    /// ([`NewCommit::created_at`]) is written at it and returns it as its
+    /// time; any other is written at the adapter's clock.
     async fn insert_commit(&mut self, commit: NewCommit) -> Result<Commit, Error>;
     /// Writes a commit's patches.
     async fn insert_patches(&mut self, commit: &str, patches: &[Patch]) -> Result<(), Error>;
@@ -215,13 +221,23 @@ pub struct RefUpdate {
 /// writes the row's id or version columns. A column the row lacks keeps its
 /// stored value on an update and its default on an insert; a row without
 /// an entity key is a new entity, whose key the database generates.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// The time is `at` when the write names one (#1043), else the storage's
+/// clock: the row's `updated_at`, and its `created_at` when the write
+/// creates the ref's row of the entity (an update keeps the `created_at`
+/// the row has). The history image of the write is recorded at the
+/// storage's clock either way.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RowWrite {
     pub ref_id: String,
     pub root: String,
     pub row: Value,
     pub tombstone: bool,
     pub actor: String,
+    /// The time the row is written at: a canonical dateTime, to the
+    /// microsecond, which the engine has checked. `None`, or an empty one,
+    /// is the storage's clock.
+    pub at: Option<String>,
 }
 
 /// One row version: the row's id and its version.
@@ -263,6 +279,10 @@ pub struct NewCommit {
     pub content_hash: String,
     pub sequence: Option<i64>,
     pub actor: String,
+    /// The commit's time, its `created_at`: a canonical dateTime, to the
+    /// microsecond, which the engine has checked. `None`, or an empty one,
+    /// is the storage's clock.
+    pub created_at: Option<String>,
 }
 
 /// Pins one entity a commit changed to the row version it sealed.

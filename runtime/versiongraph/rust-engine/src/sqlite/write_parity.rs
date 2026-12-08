@@ -92,6 +92,7 @@ fn message(text: &str, tag: bool) -> CommitOptions {
     CommitOptions {
         message: text.to_owned(),
         tag,
+        ..CommitOptions::default()
     }
 }
 

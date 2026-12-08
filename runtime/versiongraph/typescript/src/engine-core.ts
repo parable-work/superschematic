@@ -26,6 +26,12 @@
 // takes the ref's expected version and fails with VersionConflictError when
 // the ref has moved on.
 //
+// A save, a commit and a merge may name the time they are written at, for
+// an import of history made elsewhere (#1043): the engine holds the time to
+// its import permission and to the rules of Operations' #importTime and
+// #follows, and hands it to the adapter with each row and with the commit.
+// A write that names none is at the storage's clock.
+//
 // A primary line (a ref with no parent) takes writes only from merge: work
 // happens on a change set, which rebase catches up with its parent's head
 // and merge brings back. A root's release pointer names one tagged commit,
@@ -36,12 +42,14 @@
 // materialize stops at the nearest snapshot. sweep and runSweeper are the
 // graph's maintenance.
 
-import { CanonicalError, uuidCanonical } from "./canonical.js";
+import { CanonicalError, dateTimeMicros, microsDateTime, uuidCanonical } from "./canonical.js";
 import type { Descriptor, EpochStep, Finding, OperationName, Take } from "./contract.js";
 import {
   EngineError,
   EntityNotFoundError,
   HistoryMissingError,
+  ImportForbiddenError,
+  InvalidTimeError,
   InvalidTreeError,
   MergeIntoItselfError,
   NoActorError,
@@ -101,6 +109,47 @@ export interface EngineOptions {
   snapshotEvery?: number;
   /** The core to run on; absent, Engine.create instantiates the wasm build shipped with the package. */
   core?: VersionGraph;
+  /**
+   * The permission a write that names a time needs (CommitOptions.at,
+   * SaveOptions.at): the write's permissions must cover it. Absent or "",
+   * no write takes a time, whoever asks.
+   */
+  importPermission?: string;
+  /**
+   * The engine's clock, which no write's time may be after: the time now,
+   * in microseconds since the Unix epoch, as the SQLite adapter's clock
+   * gives it. Absent is the system clock. Give the engine the clock its
+   * storage writes with, when the storage has one of its own.
+   */
+  clock?: () => number;
+}
+
+/**
+ * The time a save's rows are written at, and the permissions the time is
+ * held to: an import of history made elsewhere names the time each of its
+ * writes happened.
+ */
+export interface SaveOptions {
+  /**
+   * The time of every row the save writes: its updated_at, and its
+   * created_at when the save creates the ref's row of the entity. A
+   * date-time with an offset (RFC 3339), kept to the microsecond, digits
+   * past it dropped. Absent or "", the rows are written at the storage's
+   * clock, and permissions is not read.
+   *
+   * The engine refuses a time before it writes anything. With no
+   * EngineOptions.importPermission, or with permissions that do not cover
+   * it, the write is ImportForbiddenError. A time that is not a date-time
+   * with an offset, is after the engine's clock, or is more than 2^53 - 1
+   * microseconds from the Unix epoch is InvalidTimeError.
+   */
+  at?: string;
+  /**
+   * The permissions the caller holds. One covers the import permission
+   * when they are equal or the import permission is nested under it with a
+   * dot: "recipes" covers "recipes.import", and "recipesx" does not.
+   */
+  permissions?: readonly string[];
 }
 
 /** A tree of canonical rows (JSON text) by kind. A kind with no rows is absent. */
@@ -136,10 +185,24 @@ export interface SaveResult {
   saved: Tree;
 }
 
-/** A commit's message and whether it is tagged: a tagged commit takes the root's next sequence. */
+/** A commit's message, whether it is tagged, and the time it is written at. */
 export interface CommitOptions {
   message?: string;
+  /** A tagged commit takes the root's next sequence. */
   tag?: boolean;
+  /**
+   * The time the commit is written at, its createdAt, and the time of every
+   * row the operation writes: the rows a merge writes onto its target, and
+   * the rows an epoch boundary writes again. It is read and refused as
+   * SaveOptions.at is, and it is InvalidTimeError too when it is before the
+   * time of the commit the new one is written on (the ref's head, or its
+   * base when it has no commit of its own) or, for a merge, before the time
+   * of the source's head. Absent or "", the commit is at the storage's
+   * clock, and permissions is not read.
+   */
+  at?: string;
+  /** The permissions the caller holds, which at is held to as SaveOptions.permissions is. */
+  permissions?: readonly string[];
 }
 
 /** A ref at its new version and the commit written, null when there was nothing to commit. */
@@ -341,6 +404,31 @@ function actorID(actor: string): string {
 }
 
 /**
+ * Whether a granted permission covers a required one: equal, or the required
+ * one nested under it with a dot. The rule the HTTP runtime holds a route's
+ * permissions to.
+ */
+function covers(granted: string, required: string): boolean {
+  return granted === required || required.startsWith(`${granted}.`);
+}
+
+/** The system clock, in microseconds since the Unix epoch. */
+function systemClock(): number {
+  return Date.now() * 1000;
+}
+
+/** A write's time as the engine holds it: its canonical dateTime, to the microsecond, and its microseconds since the Unix epoch. */
+interface ImportTime {
+  at: string;
+  micros: number;
+}
+
+/** The time a write hands its storage with a row or a commit: the canonical dateTime, null for the storage's clock. */
+function timeOf(time: ImportTime | null): string | null {
+  return time === null ? null : time.at;
+}
+
+/**
  * Makes count order keys that sort strictly between before and after, the
  * start and the end when absent, null or empty: evenly spread, each as
  * short as it can be (D137). A row saved with one of them as its order
@@ -512,6 +600,8 @@ export class EngineBase {
       epochs: ops.epochs,
       walkCeiling: changes.walkCeiling ?? ops.walkCeiling,
       snapshotEvery: ops.snapshotEvery,
+      importPermission: ops.importPermission,
+      clock: ops.clock,
     });
   }
 
@@ -551,10 +641,12 @@ export class EngineBase {
 
   /**
    * Applies edits to a change set at version. It refuses a sealed ref, and
-   * a primary line with PrimaryMergeOnlyError.
+   * a primary line with PrimaryMergeOnlyError. options.at is the time of the
+   * rows it writes, held to options.permissions (see SaveOptions); without
+   * it they are written at the storage's clock.
    */
-  async save(actor: string, ref: string, version: number, edits: Edits): Promise<SaveResult> {
-    return this.#transact(this.#ops.save(actor, ref, version, edits));
+  async save(actor: string, ref: string, version: number, edits: Edits, options: SaveOptions = {}): Promise<SaveResult> {
+    return this.#transact(this.#ops.save(actor, ref, version, edits, options));
   }
 
   /**
@@ -587,6 +679,9 @@ export class EngineBase {
    * ref's head. It rejects with NothingToCommitError when nothing changed,
    * an InvalidTreeError when the composed tree breaks the graph's rules, and
    * PrimaryMergeOnlyError for a primary line, whose commits merge writes.
+   * options.at is the commit's time, held to options.permissions (see
+   * CommitOptions), and never before the time of the ref's head, or of its
+   * base when it has no commit of its own.
    */
   async commit(actor: string, ref: string, version: number, options: CommitOptions = {}): Promise<CommitResult> {
     return this.#transact(this.#ops.commit(actor, ref, version, options));
@@ -605,7 +700,10 @@ export class EngineBase {
    * base. Without conflicts it writes the result onto target and commits it
    * in the same transaction, with options' message and tag. With conflicts
    * left after resolutions it returns them and writes nothing. Merge is the
-   * only write a primary line takes.
+   * only write a primary line takes. options.at is the time of the commit
+   * and of the rows written onto target, held to options.permissions (see
+   * CommitOptions), and never before the time of target's head (or its base,
+   * with none) or of source's head.
    */
   async merge(
     actor: string,
@@ -791,6 +889,8 @@ export class SyncEngine {
       epochs: ops.epochs,
       walkCeiling: changes.walkCeiling ?? ops.walkCeiling,
       snapshotEvery: ops.snapshotEvery,
+      importPermission: ops.importPermission,
+      clock: ops.clock,
     });
   }
 
@@ -841,9 +941,9 @@ export class SyncEngine {
     return this.#transact(this.#ops.branch(actor, fromRef, name, base));
   }
 
-  /** Engine's save: applies edits to a change set at version. */
-  save(actor: string, ref: string, version: number, edits: Edits): SaveResult {
-    return this.#transact(this.#ops.save(actor, ref, version, edits));
+  /** Engine's save: applies edits to a change set at version, at options' time when it names one. */
+  save(actor: string, ref: string, version: number, edits: Edits, options: SaveOptions = {}): SaveResult {
+    return this.#transact(this.#ops.save(actor, ref, version, edits, options));
   }
 
   /** Engine's arrange: puts one parent's children of kind in the order keys gives, on a change set at version. */
@@ -939,7 +1039,8 @@ export class SyncEngine {
 /**
  * One graph's operations, written once for both drivers. Each operation
  * checks its actor and its ids, save the kinds its edits name, arrange its
- * kind, its parent and its keys, and entityHistory its kind and its key,
+ * kind, its parent and its keys, entityHistory its kind and its key, and
+ * save, commit and merge the time they name (see #importTime),
  * before any transaction begins, and
  * returns its transaction as steps that yield each storage call; Engine and
  * SyncEngine run the steps in one transaction of their storage. The entity
@@ -955,6 +1056,10 @@ class Operations {
   readonly #steps: number[];
   readonly walkCeiling: number;
   readonly snapshotEvery: number;
+  /** The permission a write that names a time needs; undefined for none, and then no write takes a time. */
+  readonly importPermission: string | undefined;
+  /** The engine's clock, in microseconds since the Unix epoch; undefined for the system clock. */
+  readonly clock: (() => number) | undefined;
   readonly #kinds: KindRoles[];
   readonly #byName: Map<string, KindRoles>;
   /** Whether any kind keeps a released table. */
@@ -993,6 +1098,79 @@ class Operations {
     this.walkCeiling = options.walkCeiling !== undefined && options.walkCeiling > 0 ? options.walkCeiling : DefaultWalkCeiling;
     this.snapshotEvery =
       options.snapshotEvery !== undefined && options.snapshotEvery > 0 ? options.snapshotEvery : DefaultSnapshotEvery;
+    this.importPermission =
+      typeof options.importPermission === "string" && options.importPermission !== "" ? options.importPermission : undefined;
+    this.clock = options.clock;
+  }
+
+  /**
+   * The time a write names, held to the rules every write's time meets
+   * before its transaction begins, in this order; null for a write that
+   * names none, whose permissions are not read.
+   *
+   * The engine must have an import permission and the write's permissions
+   * must cover it, else ImportForbiddenError, whatever the time is. The time
+   * must be a date-time with an offset, as the canonical dateTime rule
+   * reads one, else InvalidTimeError; it is kept to the microsecond, the
+   * precision the adapters store, with finer digits dropped. It must not be
+   * more than 2^53 - 1 microseconds from the Unix epoch, which the SQLite
+   * layout cannot hold, nor after the engine's clock: nothing is written in
+   * the future, so a later write at the clock's time is never before it.
+   */
+  #importTime(options: SaveOptions): ImportTime | null {
+    const at: unknown = options.at;
+    if (at === undefined || at === null || at === "") {
+      return null;
+    }
+    const required = this.importPermission;
+    if (required === undefined) {
+      throw new ImportForbiddenError("a write that names a time needs the import permission: this graph has none");
+    }
+    const held: unknown = options.permissions ?? [];
+    if (!Array.isArray(held) || !held.some((granted) => typeof granted === "string" && covers(granted, required))) {
+      throw new ImportForbiddenError(`a write that names a time needs the import permission: ${required}`);
+    }
+    if (typeof at !== "string") {
+      throw new InvalidTimeError(`the write's time is not valid: ${JSON.stringify(at)} is not a date-time with an offset`);
+    }
+    let micros: number;
+    try {
+      micros = dateTimeMicros(at);
+    } catch (err) {
+      if (err instanceof CanonicalError) {
+        throw new InvalidTimeError(`the write's time is not valid: ${err.detail}`);
+      }
+      throw err;
+    }
+    if (!Number.isSafeInteger(micros)) {
+      throw new InvalidTimeError(`the write's time is not valid: ${at} is more than 2^53 - 1 microseconds from the Unix epoch`);
+    }
+    const now = (this.clock ?? systemClock)();
+    if (typeof now !== "number" || !Number.isFinite(now)) {
+      throw new TypeError(`engine: the clock returned ${String(now)}, not microseconds since the Unix epoch`);
+    }
+    if (micros > now) {
+      throw new InvalidTimeError(`the write's time is not valid: ${at} is after the engine's clock`);
+    }
+    return { at: microsDateTime(micros), micros };
+  }
+
+  /**
+   * Holds a commit's time to the commit it follows: a commit is never older
+   * than its parent, nor a merge's than its source's head. commit is the
+   * commit followed, null for none; a time before its time is
+   * InvalidTimeError, and a time equal to it is taken.
+   */
+  *#follows(tx: Calls, time: ImportTime | null, commit: string | null, what: string): Steps<void> {
+    if (time === null || commit === null || commit === "") {
+      return;
+    }
+    const followed = yield* tx.readCommit(commit);
+    if (time.micros < dateTimeMicros(followed.createdAt)) {
+      throw new InvalidTimeError(
+        `the write's time is not valid: ${time.at} is before ${what}, commit ${followed.id} of ${followed.createdAt}`,
+      );
+    }
   }
 
   #kind(name: string): KindRoles {
@@ -1031,19 +1209,20 @@ class Operations {
     });
   }
 
-  save(actor: string, ref: string, version: number, edits: Edits): Body<SaveResult> {
+  save(actor: string, ref: string, version: number, edits: Edits, options: SaveOptions): Body<SaveResult> {
     actor = actorID(actor);
     ref = id("id", ref);
     for (const name of Object.keys(edits)) {
       this.#kind(name);
     }
+    const at = timeOf(this.#importTime(options));
     return this.#transaction(function* (tx) {
       const saved: Tree = {};
       const r = yield* this.#readDraft(tx, ref, version);
       let deletes = false;
       for (const k of this.#kinds) {
         for (const row of edits[k.name]?.upsert ?? []) {
-          const stored = yield* this.#writeRow(tx, k.name, r, row, false, actor);
+          const stored = yield* this.#writeRow(tx, k.name, r, row, false, actor, at);
           (saved[k.name] ??= []).push(stored);
         }
         deletes ||= (edits[k.name]?.delete?.length ?? 0) > 0;
@@ -1054,7 +1233,7 @@ class Operations {
         const byKey = this.#index(composed);
         for (const k of this.#kinds) {
           for (const key of edits[k.name]?.delete ?? []) {
-            yield* this.#deleteEntity(tx, r, byKey, k.name, id("id", key), actor);
+            yield* this.#deleteEntity(tx, r, byKey, k.name, id("id", key), actor, at);
           }
         }
       }
@@ -1124,9 +1303,11 @@ class Operations {
   ): Body<CommitResult> {
     actor = actorID(actor);
     ref = id("id", ref);
+    const time = this.#importTime(options);
     return this.#transaction(function* (tx) {
       const r = yield* this.#readDraft(tx, ref, version);
-      return yield* this.#commitAndMove(tx, r, options, allowEmpty, seal, actor);
+      yield* this.#follows(tx, time, r.head ?? r.base, "the commit it follows");
+      return yield* this.#commitAndMove(tx, r, options, allowEmpty, seal, actor, timeOf(time));
     });
   }
 
@@ -1141,6 +1322,8 @@ class Operations {
     actor = actorID(actor);
     source = id("id", source);
     target = id("id", target);
+    const time = this.#importTime(options);
+    const at = timeOf(time);
     return this.#transaction(function* (tx) {
       const t = yield* this.#readRef(tx, target, targetVersion, true);
       const s = yield* this.#readRef(tx, source, undefined, false);
@@ -1150,11 +1333,13 @@ class Operations {
       if (s.id === t.id) {
         throw new MergeIntoItselfError();
       }
-      const conflicts = yield* this.#merge(tx, s, t, resolutions, actor);
+      yield* this.#follows(tx, time, t.head ?? t.base, "the commit it follows");
+      yield* this.#follows(tx, time, s.head, "the head of the ref it merges");
+      const conflicts = yield* this.#merge(tx, s, t, resolutions, actor, at);
       if (conflicts.length > 0) {
         return { ref: t, commit: null, conflicts };
       }
-      const moved = yield* this.#commitAndMove(tx, t, options, true, false, actor);
+      const moved = yield* this.#commitAndMove(tx, t, options, true, false, actor, at);
       return { ...moved, conflicts: [] };
     });
   }
@@ -1184,7 +1369,7 @@ class Operations {
       yield* this.#overlay(tx, moved, theirs, merged.merged, ours, own, actor);
       let written: Commit | null = null;
       try {
-        written = yield* this.#commit(tx, moved, {}, actor, d.head ?? d.base);
+        written = yield* this.#commit(tx, moved, {}, actor, d.head ?? d.base, null);
       } catch (err) {
         if (!(err instanceof NothingToCommitError)) {
           throw err;
@@ -1214,7 +1399,7 @@ class Operations {
       }
       const tree = yield* this.#materialize(tx, toCommit);
       yield* this.#revert(tx, r, tree, actor);
-      return yield* this.#commitAndMove(tx, r, {}, true, false, actor);
+      return yield* this.#commitAndMove(tx, r, {}, true, false, actor, null);
     });
   }
 
@@ -1798,23 +1983,41 @@ class Operations {
 
   /**
    * Writes a row onto a ref as the ref's row of its entity: live, or with
-   * tombstone set, the row that deletes the entity on the ref. Returns the
-   * row as stored.
+   * tombstone set, the row that deletes the entity on the ref. at is the
+   * time the write names, null for the storage's clock, and then the write
+   * names none to its adapter. Returns the row as stored.
    */
-  #writeRow(tx: Calls, kind: string, ref: Ref, row: string, tombstone: boolean, actor: string): Steps<string> {
-    return tx.upsertRow(kind, { ref: ref.id, root: ref.root, row, tombstone, actor });
+  #writeRow(
+    tx: Calls,
+    kind: string,
+    ref: Ref,
+    row: string,
+    tombstone: boolean,
+    actor: string,
+    at: string | null = null,
+  ): Steps<string> {
+    const write = { ref: ref.id, root: ref.root, row, tombstone, actor };
+    return tx.upsertRow(kind, at === null ? write : { ...write, at });
   }
 
   /**
    * Writes the row that deletes an entity on a ref: a copy of the entity's
    * effective row, so every required column holds, with its tombstone set.
    */
-  *#deleteEntity(tx: Calls, ref: Ref, composed: Index, kind: string, key: string, actor: string): Steps<void> {
+  *#deleteEntity(
+    tx: Calls,
+    ref: Ref,
+    composed: Index,
+    kind: string,
+    key: string,
+    actor: string,
+    at: string | null = null,
+  ): Steps<void> {
     const row = composed.get(kind)?.get(key);
     if (row === undefined) {
       throw new EntityNotFoundError(`entity not found on the ref: ${kind} ${key}`);
     }
-    yield* this.#writeRow(tx, kind, ref, row, true, actor);
+    yield* this.#writeRow(tx, kind, ref, row, true, actor, at);
   }
 
   /**
@@ -1825,9 +2028,18 @@ class Operations {
    * Every row version a commit pins was written at its epoch, so its tree
    * reads at its epoch (see #boundary). ownSince is the commit the ref's own
    * rows were written since: its head, else its base, as they were before
-   * the operation that commits.
+   * the operation that commits. at is the time the commit names, already
+   * checked, null for the storage's clock: the commit's time, and the time
+   * of the rows it writes at an epoch boundary.
    */
-  *#commit(tx: Calls, ref: Ref, options: CommitOptions, actor: string, ownSince: string | null): Steps<Commit> {
+  *#commit(
+    tx: Calls,
+    ref: Ref,
+    options: CommitOptions,
+    actor: string,
+    ownSince: string | null,
+    at: string | null,
+  ): Steps<Commit> {
     const { tree: composed, own } = yield* this.#compose(tx, ref);
     const validated = this.#run("validate", `{"descriptor":${this.descriptor},"tree":${treeJson(composed)}}`);
     const findings = decodeFindings(validated.get("findings")!);
@@ -1841,7 +2053,7 @@ class Operations {
       throw new NothingToCommitError();
     }
     const ownByKey = this.#index(own);
-    const boundary = yield* this.#boundary(tx, ref, composed, parent, ownSince, actor);
+    const boundary = yield* this.#boundary(tx, ref, composed, parent, ownSince, actor, at);
     const previousByKey = this.#index(previous.tree);
     const patches: Patch[] = [];
     const nearest = new Map<string, Patch>();
@@ -1859,7 +2071,7 @@ class Operations {
         // A row the ref does not hold reads through from the base, of an
         // older epoch: it is written onto the ref. (A row the ref holds as
         // a tombstone leaves the entity out of its tree.)
-        pinned = yield* this.#writeRow(tx, change.kind, ref, change.row!, false, actor);
+        pinned = yield* this.#writeRow(tx, change.kind, ref, change.row!, false, actor, at);
       }
       if (change.operation === "DELETE") {
         pinned = previousByKey.get(change.kind)?.get(change.entityKey);
@@ -1905,6 +2117,8 @@ class Operations {
       contentHash,
       sequence,
       actor,
+      // A commit that names no time names none to its adapter.
+      ...(at === null ? {} : { createdAt: at }),
     });
     yield* tx.insertPatches(written.id, patches);
     // A tagged commit is snapshotted, and so is one snapshotEvery commits
@@ -1950,6 +2164,7 @@ class Operations {
     parent: string | null,
     ownSince: string | null,
     actor: string,
+    at: string | null,
   ): Steps<EpochBoundary> {
     const boundary: EpochBoundary = { full: false, baseStale: false, written: new Map() };
     if (this.#steps.length === 0) {
@@ -1968,7 +2183,7 @@ class Operations {
     // Each live entity's row, with every content column the descriptor
     // declares, as diff gives an added row.
     for (const change of this.#diff({}, composed)) {
-      const row = yield* this.#writeRow(tx, change.kind, ref, change.row!, false, actor);
+      const row = yield* this.#writeRow(tx, change.kind, ref, change.row!, false, actor, at);
       boundary.written.set(entity(change.kind, change.entityKey), { kind: change.kind, entityKey: change.entityKey, row });
     }
     return boundary;
@@ -1996,10 +2211,11 @@ class Operations {
     allowEmpty: boolean,
     seal: boolean,
     actor: string,
+    at: string | null,
   ): Steps<CommitResult> {
     let written: Commit | null = null;
     try {
-      written = yield* this.#commit(tx, ref, options, actor, ref.head ?? ref.base);
+      written = yield* this.#commit(tx, ref, options, actor, ref.head ?? ref.base, at);
     } catch (err) {
       if (!(allowEmpty && err instanceof NothingToCommitError)) {
         throw err;
@@ -2012,9 +2228,17 @@ class Operations {
   /**
    * Merges source's head into target against source's base. With no
    * conflicts it writes every entity the target does not already hold as
-   * the merge left it: the merged row, or the row that deletes the entity.
+   * the merge left it: the merged row, or the row that deletes the entity,
+   * each at the time the merge names (at, null for the storage's clock).
    */
-  *#merge(tx: Calls, source: Ref, target: Ref, resolutions: readonly Resolution[], actor: string): Steps<Conflict[]> {
+  *#merge(
+    tx: Calls,
+    source: Ref,
+    target: Ref,
+    resolutions: readonly Resolution[],
+    actor: string,
+    at: string | null,
+  ): Steps<Conflict[]> {
     const base = yield* this.#materialize(tx, source.base);
     let theirs = base;
     if (source.head !== null) {
@@ -2040,14 +2264,14 @@ class Operations {
         continue;
       }
       if (outcome.get("deleted") === true) {
-        yield* this.#deleteEntity(tx, target, oursByKey, kind, entityKey, actor);
+        yield* this.#deleteEntity(tx, target, oursByKey, kind, entityKey, actor, at);
         continue;
       }
       const row = mergedByKey.get(kind)?.get(entityKey);
       if (row === undefined) {
         throw new Error(`engine: the merge left no ${kind} row for ${entityKey}`);
       }
-      yield* this.#writeRow(tx, kind, target, row, false, actor);
+      yield* this.#writeRow(tx, kind, target, row, false, actor, at);
     }
     return [];
   }

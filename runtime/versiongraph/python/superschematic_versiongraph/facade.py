@@ -125,8 +125,9 @@ class FacadeKind:
 @dataclass(frozen=True)
 class FacadeGraph:
     """A generated facade's graph: its descriptor, schema epoch, snapshot
-    interval, history actor setting, kinds, and the tree type its reads
-    return, built with a list per kind member, content_hash and findings."""
+    interval, history actor setting, kinds, the tree type its reads return,
+    built with a list per kind member, content_hash and findings, and its
+    import permission."""
 
     descriptor: str
     schema_epoch: int
@@ -134,6 +135,10 @@ class FacadeGraph:
     history_actor_setting: str
     kinds: Tuple[FacadeKind, ...]
     tree: Callable[..., Any]
+    #: The permission a write that names a time needs: a save's at, and a
+    #: commit's or a merge's options.at, is held to the permissions passed
+    #: with it. "" is none, and then no write takes a time.
+    import_permission: str = ""
 
 
 @dataclass
@@ -261,6 +266,7 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
             schema_epoch=graph.schema_epoch,
             snapshot_every=graph.snapshot_every,
             walk_ceiling=walk_ceiling,
+            import_permission=graph.import_permission,
         )
 
     @property
@@ -293,10 +299,24 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
         another root's RootMismatchError."""
         return self._engine.branch(self._actor, from_ref, name, base)
 
-    def save(self, ref: str, version: int, edits: EditsT) -> TypedSaveResult[TreeT]:
+    def save(
+        self,
+        ref: str,
+        version: int,
+        edits: EditsT,
+        *,
+        at: Optional[str] = None,
+        permissions: Sequence[str] = (),
+    ) -> TypedSaveResult[TreeT]:
         """Applies edits to a change set at version: upserts, then deletes,
         then unsets, kind by kind. It refuses a sealed ref, and a primary
-        line with PrimaryMergeOnlyError."""
+        line with PrimaryMergeOnlyError. at is the time of the rows it
+        writes, for an import of history made elsewhere: the graph must have
+        an import permission that permissions, the permissions the caller
+        holds, cover, else the save is ImportForbiddenError; a time that is
+        not a date-time with an offset, or is in the future, is
+        InvalidTimeError. Without it the rows are written at the database's
+        clock, and permissions is not read."""
         canonical: Dict[str, KindEdits] = {}
         for kind in self._graph.kinds:
             kind_edits = edits.get(kind.member) if isinstance(edits, Mapping) else getattr(edits, kind.member, None)
@@ -305,7 +325,7 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
             upsert = [self._row(kind, value) for value in kind_edits.upsert]
             if upsert or kind_edits.delete or kind_edits.unset:
                 canonical[kind.kind] = KindEdits(upsert, list(kind_edits.delete), list(kind_edits.unset))
-        saved = self._engine.save(self._actor, ref, version, canonical)
+        saved = self._engine.save(self._actor, ref, version, canonical, at=at, permissions=permissions)
         return TypedSaveResult(saved.ref, self._tree(TreeResult(saved.saved, "", [])))
 
     def arrange(
@@ -339,7 +359,10 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
         (or its base), writes a commit with a patch per changed entity and
         moves the ref's head. It raises NothingToCommitError when nothing
         changed, InvalidTreeError when the composed tree breaks the graph's
-        rules, and PrimaryMergeOnlyError for a primary line."""
+        rules, and PrimaryMergeOnlyError for a primary line. options.at is
+        the commit's time, held to options.permissions as a save's is, and
+        InvalidTimeError too when it is before the time of the ref's head,
+        or of its base when the ref has no commit of its own."""
         return self._engine.commit(self._actor, ref, version, options)
 
     def seal(self, ref: str, version: int) -> CommitResult:
@@ -363,7 +386,10 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
         conflict's: it names the unit by field, and the column's name is
         read too. A group's value is an object of each of the group's
         fields; the whole entity takes a side. It is the only write a
-        primary line takes."""
+        primary line takes. options.at is the time of the commit and of the
+        rows written onto target, held to options.permissions as a save's
+        is, and InvalidTimeError too when it is before the time of target's
+        head (or its base, with none) or of source's head."""
         merged = self._engine.merge(
             self._actor, source, target, target_version, [self._resolution(r) for r in resolutions], options
         )

@@ -309,6 +309,7 @@ fn new_commit(root: &str, ref_id: &str, parent: Option<&str>, sequence: Option<i
         content_hash: "0".repeat(64),
         sequence,
         actor: COOK.to_owned(),
+        created_at: None,
     }
 }
 
@@ -817,6 +818,190 @@ async fn prune_keeps_an_image_exactly_its_retention_old_and_takes_the_oldest_fir
     assert!(version_ones(&s).await.is_empty());
 }
 
+/// A write that names its time is written at it (#1043): a row's
+/// `updated_at`, its `created_at` when the write creates the row, and a
+/// commit's time, while history records the clock. A write that names
+/// none, or an empty one, is at the clock, as it was.
+#[tokio::test]
+async fn a_write_that_names_its_time_is_written_at_it_and_history_records_the_clock() {
+    let s = setup(clocked(|| START)).await;
+    let r = transact!(s.storage, |tx| tx
+        .create_ref(new_ref(BREAD, None, "main"))
+        .await)
+    .expect("create the ref");
+    let write = |kind: &'static str, row: Value, at: Option<&str>| {
+        let write = RowWrite {
+            ref_id: r.id.clone(),
+            root: BREAD.to_owned(),
+            row,
+            actor: COOK.to_owned(),
+            at: at.map(str::to_owned),
+            ..RowWrite::default()
+        };
+        let storage = &s.storage;
+        async move { transact!(storage, |tx| tx.upsert_row(kind, write).await) }
+    };
+    let step = |key: &str, instruction: &str| step_row(Some(key), instruction, json!({}));
+    let times = |row: &Value| (row["created_at"].clone(), row["updated_at"].clone());
+    const CLOCK: &str = "2027-01-15T08:00:00Z";
+
+    let inserted = write(
+        "step",
+        step("Mix", "Mix"),
+        Some("2001-02-03T04:05:06.123456Z"),
+    )
+    .await
+    .expect("insert at a time");
+    assert_eq!(
+        times(&inserted),
+        (
+            json!("2001-02-03T04:05:06.123456Z"),
+            json!("2001-02-03T04:05:06.123456Z")
+        )
+    );
+    // An update keeps the row's created_at and takes the time as its
+    // updated_at.
+    let updated = write("step", step("Mix", "Stir"), Some("2002-03-04T05:06:07Z"))
+        .await
+        .expect("update at a time");
+    assert_eq!(
+        times(&updated),
+        (
+            json!("2001-02-03T04:05:06.123456Z"),
+            json!("2002-03-04T05:06:07Z")
+        )
+    );
+    assert_eq!(updated["_version"], json!(2));
+    let read = transact!(s.storage, |tx| tx.rows("step", &r.id).await).expect("rows");
+    assert_eq!(read, vec![updated.clone()]);
+    // A write that names no time is at the clock, as it was: none, or empty.
+    for none in [None, Some("")] {
+        let at_clock = write("step", step("Mix", "Fold"), none)
+            .await
+            .expect("update at the clock");
+        assert_eq!(
+            times(&at_clock),
+            (json!("2001-02-03T04:05:06.123456Z"), json!(CLOCK)),
+            "{none:?}"
+        );
+    }
+    let fresh = write("step", step("Rest", "Rest"), None)
+        .await
+        .expect("insert at the clock");
+    assert_eq!(times(&fresh), (json!(CLOCK), json!(CLOCK)));
+    // The time is read with any offset and kept to the microsecond, finer
+    // digits dropped.
+    let offset = write(
+        "step",
+        step("Bake", "Bake"),
+        Some("2003-04-05T08:07:08.1234569+02:00"),
+    )
+    .await
+    .expect("insert at a time with an offset");
+    assert_eq!(
+        times(&offset),
+        (
+            json!("2003-04-05T06:07:08.123456Z"),
+            json!("2003-04-05T06:07:08.123456Z")
+        )
+    );
+    // Each image holds the row as written, and is recorded at the clock.
+    let id = inserted["id"].as_str().expect("the row's id");
+    let images = select(
+        &s.client,
+        "SELECT _version, json_extract(data, '$.updated_at'), recorded_at FROM \"graph_member_history\" WHERE id = ?1 ORDER BY _version",
+        &[&id],
+    )
+    .await;
+    let images: Vec<(i64, String, i64)> = images
+        .iter()
+        .map(|image| (int(&image[0]), text(&image[1]), int(&image[2])))
+        .collect();
+    assert_eq!(
+        images,
+        vec![
+            (1, "2001-02-03T04:05:06.123456Z".to_owned(), START),
+            (2, "2002-03-04T05:06:07Z".to_owned(), START),
+            (3, CLOCK.to_owned(), START),
+            (4, CLOCK.to_owned(), START),
+        ]
+    );
+    // What the adapter stores is canonical, a time it was given included.
+    for row in select(&s.client, "SELECT data FROM \"graph_member\"", &[]).await {
+        assert_canonical_row("step", &text(&row[0]));
+    }
+    // A kind with no time columns takes the write and keeps no time.
+    let whisk = write(
+        "utensil",
+        json!({"entity_key": "Whisk", "name": "whisk"}),
+        Some("2001-02-03T04:05:06Z"),
+    )
+    .await
+    .expect("a kind with no time columns");
+    assert_eq!(whisk["name"], json!("whisk"));
+    assert_eq!(whisk.get("created_at"), None);
+    assert_eq!(whisk.get("updated_at"), None);
+    // The ref's own time is the clock's, whatever its rows were written at.
+    let stamps = select(
+        &s.client,
+        "SELECT created_at, updated_at FROM \"graph_ref\" WHERE id = ?1",
+        &[&r.id],
+    )
+    .await;
+    assert_eq!((int(&stamps[0][0]), int(&stamps[0][1])), (START, START));
+
+    let commit = |created_at: Option<&str>| {
+        let commit = NewCommit {
+            created_at: created_at.map(str::to_owned),
+            ..new_commit(BREAD, &r.id, None, None)
+        };
+        let storage = &s.storage;
+        async move { transact!(storage, |tx| tx.insert_commit(commit).await) }
+    };
+    let imported = commit(Some("2001-02-03T05:05:06.5+01:00"))
+        .await
+        .expect("a commit at a time");
+    assert_eq!(imported.created_at, "2001-02-03T04:05:06.5Z");
+    let read = transact!(s.storage, |tx| tx.read_commit(&imported.id).await).expect("read");
+    assert_eq!(read.created_at, "2001-02-03T04:05:06.5Z");
+    let stored = select(
+        &s.client,
+        "SELECT created_at FROM \"graph_commit\" WHERE id = ?1",
+        &[&imported.id],
+    )
+    .await;
+    assert_eq!(int(&stored[0][0]), 981_173_106_500_000);
+    for none in [None, Some("")] {
+        let at_clock = commit(none).await.expect("a commit at the clock");
+        assert_eq!(at_clock.created_at, CLOCK, "{none:?}");
+    }
+    // A time the layout cannot hold is refused: one that is no date-time
+    // with an offset, and one past the microseconds it keeps exactly.
+    refused(
+        "a row at a time with no offset",
+        "not a date-time with an offset",
+        &write("step", step("Mix", "Mix"), Some("2001-02-03T04:05:06")).await,
+    );
+    refused(
+        "a commit at a time that is none",
+        "not a date-time with an offset",
+        &commit(Some("yesterday")).await,
+    );
+    refused(
+        "a row at a time before the layout's first",
+        "2^53 - 1",
+        &write("step", step("Mix", "Mix"), Some("1600-01-01T00:00:00Z")).await,
+    );
+    refused(
+        "a commit at a time after the layout's last",
+        "2^53 - 1",
+        &commit(Some("2300-01-01T00:00:00Z")).await,
+    );
+    // And each refusal wrote nothing.
+    let read = transact!(s.storage, |tx| tx.rows("step", &r.id).await).expect("rows");
+    assert_eq!(read.len(), 3);
+}
+
 #[tokio::test]
 async fn the_adapter_writes_a_rows_roles_actor_and_time_never_its_id_or_version_and_keeps_or_nulls_what_it_lacks(
 ) {
@@ -828,6 +1013,7 @@ async fn the_adapter_writes_a_rows_roles_actor_and_time_never_its_id_or_version_
         row,
         tombstone,
         actor: actor.to_owned(),
+        at: None,
     };
     let row = json!({
         "entity_key": "Mix", "id": "Elsewhere", "_version": 7, "ref_id": "Other",
@@ -1263,6 +1449,7 @@ async fn the_adapter_refuses_a_write_whose_ref_or_commit_is_another_graphs_or_an
         row: step_row(Some("Mix"), "Mix", json!({})),
         tombstone: false,
         actor: COOK.to_owned(),
+        at: None,
     };
     let update = |head: Option<&str>, base: Option<&str>| RefUpdate {
         id: mine.0.id.clone(),
@@ -1536,6 +1723,7 @@ async fn two_graphs_in_one_file_each_read_name_sequence_release_prune_and_sweep_
         row: step_row(Some("Mix"), "Mix", json!({})),
         tombstone: false,
         actor: COOK.to_owned(),
+        at: None,
     };
     refused(
         "a write through recipe's ref from menu",
@@ -2739,6 +2927,7 @@ impl Vectors {
             row: parse(row),
             tombstone: false,
             actor: COOK.to_owned(),
+            at: None,
         };
         transact!(self.storage, |tx| tx.upsert_row(kind, write).await)
     }

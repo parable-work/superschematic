@@ -15,6 +15,12 @@
 // takes the ref's expected version and fails with ErrVersionConflict when
 // the ref has moved on.
 //
+// A save, a commit and a merge may name the time they are written at, for
+// an import of history made elsewhere (#1043): the engine holds the time to
+// its import permission and to the rules of importTime and follows, and
+// hands it to the adapter with each row and with the commit. A write that
+// names none is at the storage's clock.
+//
 // A primary line (a ref with no parent) takes writes only from Merge: work
 // happens on a change set, which Rebase catches up with its parent's head
 // and Merge brings back. A root's release pointer names one tagged commit,
@@ -30,6 +36,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
+	"time"
 
 	versiongraph "github.com/parable-work/superschematic/runtime/versiongraph/go"
 	"github.com/parable-work/superschematic/runtime/versiongraph/go/canonical"
@@ -62,6 +70,16 @@ type Options struct {
 	// SnapshotEvery is the graph's snapshot interval
 	// (@versionGraph({ snapshotEvery })); 0 is DefaultSnapshotEvery.
 	SnapshotEvery int
+	// ImportPermission is the permission a write that names a time needs
+	// (SaveOptions.At, CommitOptions.At): the write's permissions must
+	// cover it. "" is none, and then no write takes a time, whoever asks.
+	ImportPermission string
+	// Clock is the engine's clock, which no write's time may be after: the
+	// time now, in microseconds since the Unix epoch, as the SQLite
+	// adapter's clock gives it. Nil is the system clock. Give the engine
+	// the clock its storage writes with, when the storage has one of its
+	// own.
+	Clock func() int64
 }
 
 // Engine runs one graph's operations.
@@ -75,6 +93,11 @@ type Engine struct {
 	steps         []int64
 	walkCeiling   int
 	snapshotEvery int
+	// importPermission is the permission a write that names a time needs;
+	// "" for none, and then no write takes a time.
+	importPermission string
+	// clock is the engine's clock, in microseconds since the Unix epoch.
+	clock func() int64
 }
 
 // kindRoles are a kind of the descriptor: the engine reads the columns of
@@ -106,6 +129,12 @@ func New(descriptor json.RawMessage, s storage.Storage, opts Options) (*Engine, 
 		steps:         steps,
 		walkCeiling:   opts.WalkCeiling,
 		snapshotEvery: opts.SnapshotEvery,
+
+		importPermission: opts.ImportPermission,
+		clock:            opts.Clock,
+	}
+	if e.clock == nil {
+		e.clock = systemClock
 	}
 	for i := range e.kinds {
 		e.byName[e.kinds[i].Kind] = &e.kinds[i]
@@ -223,11 +252,47 @@ type SaveResult struct {
 	Saved Tree
 }
 
-// CommitOptions are a commit's message and whether it is tagged: a tagged
-// commit takes the root's next sequence.
+// SaveOptions are the time a save's rows are written at, and the
+// permissions the time is held to: an import of history made elsewhere
+// names the time each of its writes happened.
+type SaveOptions struct {
+	// At is the time of every row the save writes: its updated_at, and its
+	// created_at when the save creates the ref's row of the entity. A
+	// date-time with an offset (RFC 3339), kept to the microsecond, digits
+	// past it dropped. With "" the rows are written at the storage's clock,
+	// and Permissions is not read.
+	//
+	// The engine refuses a time before it writes anything. With no
+	// Options.ImportPermission, or with Permissions that do not cover it,
+	// the write is ErrImportForbidden. A time that is not a date-time with
+	// an offset, is after the engine's clock, or is more than 2^53 - 1
+	// microseconds from the Unix epoch is ErrInvalidTime.
+	At string
+	// Permissions are the permissions the caller holds. One covers the
+	// import permission when they are equal or the import permission is
+	// nested under it with a dot: "recipes" covers "recipes.import", and
+	// "recipesx" does not.
+	Permissions []string
+}
+
+// CommitOptions are a commit's message, whether it is tagged, and the time
+// it is written at.
 type CommitOptions struct {
 	Message string
-	Tag     bool
+	// Tag is set for a tagged commit, which takes the root's next sequence.
+	Tag bool
+	// At is the time the commit is written at, its CreatedAt, and the time
+	// of every row the operation writes: the rows a merge writes onto its
+	// target, and the rows an epoch boundary writes again. It is read and
+	// refused as SaveOptions.At is, and it is ErrInvalidTime too when it is
+	// before the time of the commit the new one is written on (the ref's
+	// head, or its base when it has no commit of its own) or, for a merge,
+	// before the time of the source's head. With "" the commit is at the
+	// storage's clock, and Permissions is not read.
+	At string
+	// Permissions are the permissions the caller holds, which At is held
+	// to as SaveOptions.Permissions is.
+	Permissions []string
 }
 
 // CommitResult is a ref at its new version and the commit written, nil when
@@ -293,6 +358,107 @@ func ids(pairs ...*string) error {
 			return err
 		}
 		*p = normalized
+	}
+	return nil
+}
+
+// covers reports whether a granted permission covers a required one: equal,
+// or the required one nested under it with a dot. It is the rule the HTTP
+// runtime holds a route's permissions to.
+func covers(granted, required string) bool {
+	return granted == required || strings.HasPrefix(required, granted+".")
+}
+
+// systemClock is the system clock, in microseconds since the Unix epoch.
+func systemClock() int64 {
+	return time.Now().UnixMicro()
+}
+
+// importTime is a write's time as the engine holds it: its canonical
+// dateTime, to the microsecond, and its microseconds since the Unix epoch.
+type importTime struct {
+	at     string
+	micros int64
+}
+
+// text is the time a write hands its storage with a row or a commit: the
+// canonical dateTime, "" for the storage's clock.
+func (t *importTime) text() string {
+	if t == nil {
+		return ""
+	}
+	return t.at
+}
+
+// importTime is the time a write names, held to the rules every write's
+// time meets before its transaction begins, in this order; nil for a write
+// that names none, whose permissions are not read.
+//
+// The engine must have an import permission and the write's permissions
+// must cover it, else ErrImportForbidden, whatever the time is. The time
+// must be a date-time with an offset, as the canonical dateTime rule reads
+// one, else ErrInvalidTime; it is kept to the microsecond, the precision
+// the adapters store, with finer digits dropped. It must not be more than
+// 2^53 - 1 microseconds from the Unix epoch, which the SQLite layout cannot
+// hold, nor after the engine's clock: nothing is written in the future, so
+// a later write at the clock's time is never before it.
+func (e *Engine) importTime(at string, permissions []string) (*importTime, error) {
+	if at == "" {
+		return nil, nil
+	}
+	required := e.importPermission
+	if required == "" {
+		return nil, fmt.Errorf("%w: this graph has none", ErrImportForbidden)
+	}
+	held := false
+	for _, granted := range permissions {
+		if covers(granted, required) {
+			held = true
+			break
+		}
+	}
+	if !held {
+		return nil, fmt.Errorf("%w: %s", ErrImportForbidden, required)
+	}
+	micros, err := canonical.DateTimeMicros(at)
+	if err != nil {
+		var refused *canonical.Error
+		if errors.As(err, &refused) {
+			return nil, fmt.Errorf("%w: %s", ErrInvalidTime, refused.Message)
+		}
+		return nil, fmt.Errorf("%w: %w", ErrInvalidTime, err)
+	}
+	if micros > canonical.MaxExactMicros || micros < -canonical.MaxExactMicros {
+		return nil, fmt.Errorf("%w: %s is more than 2^53 - 1 microseconds from the Unix epoch", ErrInvalidTime, at)
+	}
+	if micros > e.clock() {
+		return nil, fmt.Errorf("%w: %s is after the engine's clock", ErrInvalidTime, at)
+	}
+	text, err := canonical.MicrosDateTime(micros)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidTime, err)
+	}
+	return &importTime{at: text, micros: micros}, nil
+}
+
+// follows holds a commit's time to the commit it follows: a commit is never
+// older than its parent, nor a merge's than its source's head. commit is
+// the commit followed, "" for none; a time before its time is
+// ErrInvalidTime, and a time equal to it is taken.
+func (e *Engine) follows(ctx context.Context, tx storage.Tx, at *importTime, commit, what string) error {
+	if at == nil || commit == "" {
+		return nil
+	}
+	followed, err := tx.ReadCommit(ctx, commit)
+	if err != nil {
+		return err
+	}
+	micros, err := canonical.DateTimeMicros(followed.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("engine: commit %s: %w", followed.ID, err)
+	}
+	if at.micros < micros {
+		return fmt.Errorf("%w: %s is before %s, commit %s of %s", ErrInvalidTime, at.at, what, followed.ID, followed.CreatedAt)
 	}
 	return nil
 }
@@ -374,8 +540,16 @@ func (e *Engine) BranchAt(ctx context.Context, actor, fromRef, name, base string
 }
 
 // Save applies edits to a change set at version. It refuses a sealed ref,
-// and a primary line with ErrPrimaryMergeOnly.
+// and a primary line with ErrPrimaryMergeOnly. Its rows are written at the
+// storage's clock; SaveWith names their time.
 func (e *Engine) Save(ctx context.Context, actor, ref string, version int64, edits Edits) (*SaveResult, error) {
+	return e.SaveWith(ctx, actor, ref, version, edits, SaveOptions{})
+}
+
+// SaveWith is Save with options: opts.At is the time of the rows it writes,
+// held to opts.Permissions (see SaveOptions); without it they are written
+// at the storage's clock, as Save writes them.
+func (e *Engine) SaveWith(ctx context.Context, actor, ref string, version int64, edits Edits, opts SaveOptions) (*SaveResult, error) {
 	actor, err := actorID(actor)
 	if err != nil {
 		return nil, err
@@ -388,6 +562,11 @@ func (e *Engine) Save(ctx context.Context, actor, ref string, version int64, edi
 			return nil, err
 		}
 	}
+	named, err := e.importTime(opts.At, opts.Permissions)
+	if err != nil {
+		return nil, err
+	}
+	at := named.text()
 	result := &SaveResult{Saved: Tree{}}
 	err = e.transact(ctx, func(ctx context.Context, tx storage.Tx) error {
 		r, err := e.readDraft(ctx, tx, ref, version)
@@ -397,7 +576,7 @@ func (e *Engine) Save(ctx context.Context, actor, ref string, version int64, edi
 		deletes := false
 		for _, k := range e.kinds {
 			for _, row := range edits[k.Kind].Upsert {
-				stored, err := e.writeRow(ctx, tx, k.Kind, r, row, false, actor)
+				stored, err := e.writeRow(ctx, tx, k.Kind, r, row, false, actor, at)
 				if err != nil {
 					return err
 				}
@@ -422,7 +601,7 @@ func (e *Engine) Save(ctx context.Context, actor, ref string, version int64, edi
 					if err := ids(&key); err != nil {
 						return err
 					}
-					if err := e.deleteEntity(ctx, tx, r, byKey, k.Kind, key, actor); err != nil {
+					if err := e.deleteEntity(ctx, tx, r, byKey, k.Kind, key, actor, at); err != nil {
 						return err
 					}
 				}
@@ -505,7 +684,7 @@ func (e *Engine) Arrange(ctx context.Context, actor, ref string, version int64, 
 			return err
 		}
 		for _, row := range arranged.Rows {
-			stored, err := e.writeRow(ctx, tx, kind, r, row, false, actor)
+			stored, err := e.writeRow(ctx, tx, kind, r, row, false, actor, "")
 			if err != nil {
 				return err
 			}
@@ -538,6 +717,9 @@ func OrderKeys(before, after string, count int) ([]string, error) {
 // moves the ref's head. It returns ErrNothingToCommit when nothing changed,
 // an *InvalidTreeError when the composed tree breaks the graph's rules, and
 // ErrPrimaryMergeOnly for a primary line, whose commits Merge writes.
+// opts.At is the commit's time, held to opts.Permissions (see
+// CommitOptions), and never before the time of the ref's head, or of its
+// base when it has no commit of its own.
 func (e *Engine) Commit(ctx context.Context, actor, ref string, version int64, opts CommitOptions) (*CommitResult, error) {
 	return e.commitRef(ctx, actor, ref, version, opts, false, false)
 }
@@ -556,13 +738,20 @@ func (e *Engine) commitRef(ctx context.Context, actor, ref string, version int64
 	if err := ids(&ref); err != nil {
 		return nil, err
 	}
+	at, err := e.importTime(opts.At, opts.Permissions)
+	if err != nil {
+		return nil, err
+	}
 	result := &CommitResult{}
 	err = e.transact(ctx, func(ctx context.Context, tx storage.Tx) error {
 		r, err := e.readDraft(ctx, tx, ref, version)
 		if err != nil {
 			return err
 		}
-		result.Ref, result.Commit, err = e.commitAndMove(ctx, tx, r, opts, allowEmpty, seal, actor)
+		if err := e.follows(ctx, tx, at, headOrBase(r), "the commit it follows"); err != nil {
+			return err
+		}
+		result.Ref, result.Commit, err = e.commitAndMove(ctx, tx, r, opts, allowEmpty, seal, actor, at.text())
 		return err
 	})
 	if err != nil {
@@ -575,13 +764,20 @@ func (e *Engine) commitRef(ctx context.Context, actor, ref string, version int64
 // source's base. Without conflicts it writes the result onto target and
 // commits it in the same transaction, with opts' message and tag. With
 // conflicts left after resolutions it returns them and writes nothing.
-// Merge is the only write a primary line takes.
+// Merge is the only write a primary line takes. opts.At is the time of the
+// commit and of the rows written onto target, held to opts.Permissions (see
+// CommitOptions), and never before the time of target's head (or its base,
+// with none) or of source's head.
 func (e *Engine) Merge(ctx context.Context, actor, source, target string, targetVersion int64, resolutions []versiongraph.Resolution, opts CommitOptions) (*MergeResult, error) {
 	actor, err := actorID(actor)
 	if err != nil {
 		return nil, err
 	}
 	if err := ids(&source, &target); err != nil {
+		return nil, err
+	}
+	at, err := e.importTime(opts.At, opts.Permissions)
+	if err != nil {
 		return nil, err
 	}
 	result := &MergeResult{}
@@ -600,7 +796,13 @@ func (e *Engine) Merge(ctx context.Context, actor, source, target string, target
 		if s.ID == t.ID {
 			return ErrMergeIntoItself
 		}
-		conflicts, err := e.merge(ctx, tx, s, t, resolutions, actor)
+		if err := e.follows(ctx, tx, at, headOrBase(t), "the commit it follows"); err != nil {
+			return err
+		}
+		if err := e.follows(ctx, tx, at, s.Head, "the head of the ref it merges"); err != nil {
+			return err
+		}
+		conflicts, err := e.merge(ctx, tx, s, t, resolutions, actor, at.text())
 		if err != nil {
 			return err
 		}
@@ -608,7 +810,7 @@ func (e *Engine) Merge(ctx context.Context, actor, source, target string, target
 			result.Ref, result.Conflicts = t, conflicts
 			return nil
 		}
-		result.Ref, result.Commit, err = e.commitAndMove(ctx, tx, t, opts, true, false, actor)
+		result.Ref, result.Commit, err = e.commitAndMove(ctx, tx, t, opts, true, false, actor, at.text())
 		return err
 	})
 	if err != nil {
@@ -678,11 +880,7 @@ func (e *Engine) Rebase(ctx context.Context, actor, draft string, version int64,
 			return err
 		}
 		var written *storage.Commit
-		ownSince := d.Head
-		if ownSince == "" {
-			ownSince = d.Base
-		}
-		commit, err := e.commit(ctx, tx, moved, CommitOptions{}, actor, ownSince)
+		commit, err := e.commit(ctx, tx, moved, CommitOptions{}, actor, headOrBase(d), "")
 		switch {
 		case err == nil:
 			written = &commit
@@ -735,7 +933,7 @@ func (e *Engine) Revert(ctx context.Context, actor, ref string, version int64, t
 		if err := e.revert(ctx, tx, r, tree, actor); err != nil {
 			return err
 		}
-		result.Ref, result.Commit, err = e.commitAndMove(ctx, tx, r, CommitOptions{}, true, false, actor)
+		result.Ref, result.Commit, err = e.commitAndMove(ctx, tx, r, CommitOptions{}, true, false, actor, "")
 		return err
 	})
 	if err != nil {
@@ -1140,6 +1338,15 @@ func (e *Engine) readDraft(ctx context.Context, tx storage.Tx, id string, versio
 	return ref, nil
 }
 
+// headOrBase is the commit a ref's next commit is written on: its head, or
+// its base when it has no commit of its own, "" for a ref with neither.
+func headOrBase(ref storage.Ref) string {
+	if ref.Head != "" {
+		return ref.Head
+	}
+	return ref.Base
+}
+
 // row is what the engine reads of one row.
 type row struct {
 	key       string
@@ -1540,21 +1747,23 @@ func (e *Engine) diff(from, to Tree) ([]versiongraph.Change, error) {
 }
 
 // writeRow writes a row onto a ref as the ref's row of its entity: live, or
-// with tombstone set, the row that deletes the entity on the ref. It
-// returns the row as stored.
-func (e *Engine) writeRow(ctx context.Context, tx storage.Tx, kind string, ref storage.Ref, row json.RawMessage, tombstone bool, actor string) (json.RawMessage, error) {
-	return tx.UpsertRow(ctx, kind, storage.RowWrite{Ref: ref.ID, Root: ref.Root, Row: row, Tombstone: tombstone, Actor: actor})
+// with tombstone set, the row that deletes the entity on the ref. at is the
+// time the write names, already checked, "" for the storage's clock, and
+// then the write names none to its adapter. It returns the row as stored.
+func (e *Engine) writeRow(ctx context.Context, tx storage.Tx, kind string, ref storage.Ref, row json.RawMessage, tombstone bool, actor, at string) (json.RawMessage, error) {
+	return tx.UpsertRow(ctx, kind, storage.RowWrite{Ref: ref.ID, Root: ref.Root, Row: row, Tombstone: tombstone, Actor: actor, At: at})
 }
 
 // deleteEntity writes the row that deletes an entity on a ref: a copy of
 // the entity's effective row, so every required column holds, with its
-// tombstone set.
-func (e *Engine) deleteEntity(ctx context.Context, tx storage.Tx, ref storage.Ref, composed map[string]map[string]json.RawMessage, kind, key, actor string) error {
+// tombstone set, at the time the write names (at, "" for the storage's
+// clock).
+func (e *Engine) deleteEntity(ctx context.Context, tx storage.Tx, ref storage.Ref, composed map[string]map[string]json.RawMessage, kind, key, actor, at string) error {
 	row, ok := composed[kind][key]
 	if !ok {
 		return fmt.Errorf("%w: %s %s", ErrEntityNotFound, kind, key)
 	}
-	_, err := e.writeRow(ctx, tx, kind, ref, row, true, actor)
+	_, err := e.writeRow(ctx, tx, kind, ref, row, true, actor, at)
 	return err
 }
 
@@ -1565,8 +1774,10 @@ func (e *Engine) deleteEntity(ctx context.Context, tx storage.Tx, ref storage.Re
 // Every row version a commit pins was written at its epoch, so its tree
 // reads at its epoch (see boundary). ownSince is the commit the ref's own
 // rows were written since: its head, else its base, as they were before
-// the operation that commits.
-func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opts CommitOptions, actor, ownSince string) (storage.Commit, error) {
+// the operation that commits. at is the time the commit names, already
+// checked, "" for the storage's clock: the commit's time, and the time of
+// the rows it writes at an epoch boundary. opts' own At is not read here.
+func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opts CommitOptions, actor, ownSince, at string) (storage.Commit, error) {
 	composed, _, own, err := e.compose(ctx, tx, ref)
 	if err != nil {
 		return storage.Commit{}, err
@@ -1582,10 +1793,7 @@ func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opt
 	if len(validated.Findings) > 0 {
 		return storage.Commit{}, &InvalidTreeError{Findings: validated.Findings}
 	}
-	parent := ref.Head
-	if parent == "" {
-		parent = ref.Base
-	}
+	parent := headOrBase(ref)
 	previous, prior, err := e.materializePins(ctx, tx, parent)
 	if err != nil {
 		return storage.Commit{}, err
@@ -1602,7 +1810,7 @@ func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opt
 	if err != nil {
 		return storage.Commit{}, err
 	}
-	b, err := e.boundary(ctx, tx, ref, composed, parent, ownSince, actor)
+	b, err := e.boundary(ctx, tx, ref, composed, parent, ownSince, actor, at)
 	if err != nil {
 		return storage.Commit{}, err
 	}
@@ -1629,7 +1837,7 @@ func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opt
 			// an older epoch: it is written onto the ref. (A row the ref
 			// holds as a tombstone leaves the entity out of its tree.)
 			if _, ok := ownByKey[change.Kind][change.EntityKey]; !ok {
-				if pinned, err = e.writeRow(ctx, tx, change.Kind, ref, change.Row, false, actor); err != nil {
+				if pinned, err = e.writeRow(ctx, tx, change.Kind, ref, change.Row, false, actor, at); err != nil {
 					return storage.Commit{}, err
 				}
 			}
@@ -1665,6 +1873,8 @@ func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opt
 	written, err := tx.InsertCommit(ctx, storage.NewCommit{
 		Root: ref.Root, Ref: ref.ID, Parent: parent, Message: opts.Message,
 		SchemaEpoch: e.schemaEpoch, ContentHash: hash, Sequence: sequence, Actor: actor,
+		// A commit that names no time names none to its adapter.
+		CreatedAt: at,
 	})
 	if err != nil {
 		return storage.Commit{}, err
@@ -1720,7 +1930,7 @@ type epochBoundary struct {
 	written map[entity]json.RawMessage
 }
 
-func (e *Engine) boundary(ctx context.Context, tx storage.Tx, ref storage.Ref, composed Tree, parent, ownSince, actor string) (epochBoundary, error) {
+func (e *Engine) boundary(ctx context.Context, tx storage.Tx, ref storage.Ref, composed Tree, parent, ownSince, actor, at string) (epochBoundary, error) {
 	var b epochBoundary
 	if len(e.steps) == 0 {
 		return b, nil
@@ -1748,7 +1958,7 @@ func (e *Engine) boundary(ctx context.Context, tx storage.Tx, ref storage.Ref, c
 	}
 	b.written = make(map[entity]json.RawMessage, len(rows))
 	for _, change := range rows {
-		stored, err := e.writeRow(ctx, tx, change.Kind, ref, change.Row, false, actor)
+		stored, err := e.writeRow(ctx, tx, change.Kind, ref, change.Row, false, actor, at)
 		if err != nil {
 			return b, err
 		}
@@ -1776,14 +1986,11 @@ func (e *Engine) pinsOf(rows map[entity]json.RawMessage) (pinSet, error) {
 
 // commitAndMove commits the ref and moves its head, sealing it when asked.
 // Nothing to commit is not an error when allowEmpty is set: the ref's
-// version still moves and the returned commit is nil.
-func (e *Engine) commitAndMove(ctx context.Context, tx storage.Tx, ref storage.Ref, opts CommitOptions, allowEmpty, seal bool, actor string) (storage.Ref, *storage.Commit, error) {
+// version still moves and the returned commit is nil. at is the time the
+// commit names, already checked, "" for the storage's clock.
+func (e *Engine) commitAndMove(ctx context.Context, tx storage.Tx, ref storage.Ref, opts CommitOptions, allowEmpty, seal bool, actor, at string) (storage.Ref, *storage.Commit, error) {
 	var written *storage.Commit
-	ownSince := ref.Head
-	if ownSince == "" {
-		ownSince = ref.Base
-	}
-	commit, err := e.commit(ctx, tx, ref, opts, actor, ownSince)
+	commit, err := e.commit(ctx, tx, ref, opts, actor, headOrBase(ref), at)
 	switch {
 	case err == nil:
 		written = &commit
@@ -1804,8 +2011,9 @@ func (e *Engine) commitAndMove(ctx context.Context, tx storage.Tx, ref storage.R
 
 // merge merges source's head into target against source's base. With no
 // conflicts it writes every entity the target does not already hold as the
-// merge left it: the merged row, or the row that deletes the entity.
-func (e *Engine) merge(ctx context.Context, tx storage.Tx, source, target storage.Ref, resolutions []versiongraph.Resolution, actor string) ([]versiongraph.Conflict, error) {
+// merge left it: the merged row, or the row that deletes the entity, each
+// at the time the merge names (at, "" for the storage's clock).
+func (e *Engine) merge(ctx context.Context, tx storage.Tx, source, target storage.Ref, resolutions []versiongraph.Resolution, actor, at string) ([]versiongraph.Conflict, error) {
 	base, err := e.materialize(ctx, tx, source.Base)
 	if err != nil {
 		return nil, err
@@ -1847,7 +2055,7 @@ func (e *Engine) merge(ctx context.Context, tx storage.Tx, source, target storag
 			continue
 		}
 		if outcome.Deleted {
-			if err := e.deleteEntity(ctx, tx, target, oursByKey, outcome.Kind, outcome.EntityKey, actor); err != nil {
+			if err := e.deleteEntity(ctx, tx, target, oursByKey, outcome.Kind, outcome.EntityKey, actor, at); err != nil {
 				return nil, err
 			}
 			continue
@@ -1856,7 +2064,7 @@ func (e *Engine) merge(ctx context.Context, tx storage.Tx, source, target storag
 		if !ok {
 			return nil, fmt.Errorf("engine: the merge left no %s row for %s", outcome.Kind, outcome.EntityKey)
 		}
-		if _, err := e.writeRow(ctx, tx, outcome.Kind, target, r, false, actor); err != nil {
+		if _, err := e.writeRow(ctx, tx, outcome.Kind, target, r, false, actor, at); err != nil {
 			return nil, err
 		}
 	}
@@ -1947,7 +2155,7 @@ func (e *Engine) overlay(ctx context.Context, tx storage.Tx, ref storage.Ref, ba
 			if hasOwn && tombstone {
 				continue
 			}
-			if err := e.deleteEntity(ctx, tx, ref, baseByKey, change.Kind, change.EntityKey, actor); err != nil {
+			if err := e.deleteEntity(ctx, tx, ref, baseByKey, change.Kind, change.EntityKey, actor, ""); err != nil {
 				return err
 			}
 			continue
@@ -1955,7 +2163,7 @@ func (e *Engine) overlay(ctx context.Context, tx storage.Tx, ref storage.Ref, ba
 		if hasOwn && !tombstone && !differs[at] {
 			continue
 		}
-		if _, err := e.writeRow(ctx, tx, change.Kind, ref, change.Row, false, actor); err != nil {
+		if _, err := e.writeRow(ctx, tx, change.Kind, ref, change.Row, false, actor, ""); err != nil {
 			return err
 		}
 	}
@@ -1990,12 +2198,12 @@ func (e *Engine) revert(ctx context.Context, tx storage.Tx, ref storage.Ref, tre
 	}
 	for _, change := range changes {
 		if change.Operation == "DELETE" {
-			if err := e.deleteEntity(ctx, tx, ref, currentByKey, change.Kind, change.EntityKey, actor); err != nil {
+			if err := e.deleteEntity(ctx, tx, ref, currentByKey, change.Kind, change.EntityKey, actor, ""); err != nil {
 				return err
 			}
 			continue
 		}
-		if _, err := e.writeRow(ctx, tx, change.Kind, ref, change.Row, false, actor); err != nil {
+		if _, err := e.writeRow(ctx, tx, change.Kind, ref, change.Row, false, actor, ""); err != nil {
 			return err
 		}
 	}

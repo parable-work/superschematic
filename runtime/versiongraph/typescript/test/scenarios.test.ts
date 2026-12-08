@@ -80,7 +80,7 @@ const files = readdirSync(scenarioDir)
 // The members each object of a scenario may have; any other is refused, as
 // the Go runner's decoder refuses it.
 const members = {
-  scenario: ["name", "description", "roots", "steps"],
+  scenario: ["name", "description", "roots", "importPermission", "steps"],
   step: [
     "op",
     "backends",
@@ -100,6 +100,8 @@ const members = {
     "edits",
     "message",
     "tag",
+    "at",
+    "permissions",
     "resolutions",
     "walkCeiling",
     "schemaEpoch",
@@ -139,7 +141,7 @@ const members = {
   ],
   entityChangeExpect: ["commit", "operation", "row"],
   refExpect: ["version", "sealed", "name", "parent", "base", "head"],
-  commitExpect: ["ref", "parent", "message", "sequence", "schemaEpoch", "contentHash", "contentHashOf"],
+  commitExpect: ["ref", "parent", "message", "sequence", "schemaEpoch", "createdAt", "contentHash", "contentHashOf"],
   releaseExpect: ["commit", "version"],
 } as const;
 
@@ -198,10 +200,11 @@ function withJson(value: object, jsonMembers: readonly string[]): JsonValue {
   return out;
 }
 
-/** A scenario as the format says: its name, its roots, and its steps, each checked. */
+/** A scenario as the format says: its name, its roots, its engine's import permission ("" for none), and its steps, each checked. */
 interface Scenario {
   name: string;
   roots: string[];
+  importPermission: string;
   steps: JsonObject[];
 }
 
@@ -230,8 +233,11 @@ function names(value: JsonValue, what: string): string[] {
  * that holds a value other than a name or names one twice; an empty
  * backends list or one that names a backend no runner knows; a statement,
  * on any step, that is not an object of one string per backend or that
- * names an unknown backend; and an sql step that runs on `runnerBackend`
- * with no statement for it. A null `backends` or `statement` is none.
+ * names an unknown backend; an sql step that runs on `runnerBackend` with no
+ * statement for it; an importPermission that is not a name; an `at` that is
+ * not text; and `permissions` that are not a list of text. A null
+ * `backends`, `statement`, `importPermission`, `at` or `permissions` is
+ * none.
  */
 function readScenario(text: string, where: string, runnerBackend: string): Scenario {
   const scenario = object(parseJson(text), "scenario", where);
@@ -252,6 +258,10 @@ function readScenario(text: string, where: string, runnerBackend: string): Scena
   if (rootNames.length === 0) {
     throw new Error(`${where}: a scenario names at least one root`);
   }
+  const importPermission = scenario.get("importPermission") ?? null;
+  if (importPermission !== null && (typeof importPermission !== "string" || importPermission === "")) {
+    throw new Error(`${where}: importPermission is a permission's name, not ${stringifyJson(importPermission)}`);
+  }
   const checked = steps.map((value, i) => {
     const stepWhere = `${where} step ${i}`;
     const step = object(value, "step", stepWhere);
@@ -262,11 +272,19 @@ function readScenario(text: string, where: string, runnerBackend: string): Scena
     }
     return step;
   });
-  return { name: str(scenario.get("name")), roots: rootNames, steps: checked };
+  return { name: str(scenario.get("name")), roots: rootNames, importPermission: importPermission ?? "", steps: checked };
 }
 
-/** Checks a step's backends and statement. */
+/** Checks a step's backends, statement, time and permissions. */
 function checkStep(step: JsonObject, runnerBackend: string): void {
+  const at = step.get("at") ?? null;
+  if (at !== null && typeof at !== "string") {
+    throw new Error(`at is text, not ${stringifyJson(at)}`);
+  }
+  const permissions = step.get("permissions") ?? null;
+  if (permissions !== null && (!Array.isArray(permissions) || permissions.some((p) => typeof p !== "string"))) {
+    throw new Error(`permissions are a list of text, not ${stringifyJson(permissions)}`);
+  }
   const backends = step.get("backends");
   if (backends !== undefined && backends !== null) {
     const listed = names(backends, "backends");
@@ -306,8 +324,11 @@ function runsOn(step: JsonObject, runnerBackend: string): boolean {
   return backends === undefined || backends === null || (backends as JsonValue[]).includes(runnerBackend);
 }
 
-/** Opens a backend of a scenario: a database of its own, with its engine and its adapter. */
-type Open = () => Promise<Backend>;
+/**
+ * Opens a backend of a scenario: a database of its own, with its adapter and
+ * its engine, which takes the scenario's import permission ("" for none).
+ */
+type Open = (importPermission: string) => Promise<Backend>;
 
 /**
  * Opens a backend, seeds the scenario's roots as the backend needs, and runs
@@ -315,7 +336,7 @@ type Open = () => Promise<Backend>;
  * before the backend closes.
  */
 async function runScenario(scenario: Scenario, open: Open, then?: (runner: Runner) => Promise<void>): Promise<void> {
-  const backend = await open();
+  const backend = await open(scenario.importPermission);
   const runner = new Runner(backend);
   try {
     await backend.seed(scenario.roots);
@@ -353,12 +374,17 @@ const bun = bunBinding(BunDatabase);
 const node = nodeBinding(DatabaseSync);
 
 const passes: Pass[] = [
-  { backend: "postgres", label: "", open: () => PostgresBackend.open(), skip: dsn === "" },
-  { backend: "sqlite", label: " on SQLite (bun:sqlite)", open: async () => SqliteBackend.open(bun, false), skip: false },
+  { backend: "postgres", label: "", open: (importPermission) => PostgresBackend.open(importPermission), skip: dsn === "" },
+  {
+    backend: "sqlite",
+    label: " on SQLite (bun:sqlite)",
+    open: async (importPermission) => SqliteBackend.open(bun, false, importPermission),
+    skip: false,
+  },
   {
     backend: "sqlite",
     label: " on SQLite (node:sqlite, in the caller's transaction, under a behavior's names, D16's rules)",
-    open: async () => SqliteBackend.open(node, true),
+    open: async (importPermission) => SqliteBackend.open(node, true, importPermission),
     skip: false,
   },
 ];
@@ -418,6 +444,13 @@ const formatCases: [string, string, string, string][] = [
   ["postgres", "an unknown scenario member", `{"name": "format", "description": "", "roots": ["Bread"], "backend": "postgres", "steps": [${createPrimaryStep}]}`, `unknown scenario member "backend"`],
   ["postgres", "an arrange step's parent and keys", formatScenario(`["Bread"]`, `{"op": "arrange", "ref": "main", "kind": "part", "parent": "Dough", "keys": ["Mix", "Knead"]}`), ""],
   ["postgres", "an entityHistory step's key and its expectation", formatScenario(`["Bread"]`, `{"op": "entityHistory", "root": "Bread", "kind": "part", "key": "Mix", "expect": {"entityHistory": [{"commit": "c1", "operation": "ADD"}]}}`), ""],
+  ["postgres", "an import permission, and a step's time and permissions", `{"name": "format", "description": "", "roots": ["Bread"], "importPermission": "recipes.import", "steps": [{"op": "commit", "ref": "main", "at": "2001-02-03T04:05:06Z", "permissions": ["recipes"], "expect": {"commit": {"createdAt": "2001-02-03T04:05:06Z"}}}]}`, ""],
+  ["postgres", "a null import permission, time and permissions", `{"name": "format", "description": "", "roots": ["Bread"], "importPermission": null, "steps": [{"op": "commit", "ref": "main", "at": null, "permissions": null}]}`, ""],
+  ["postgres", "an empty import permission", `{"name": "format", "description": "", "roots": ["Bread"], "importPermission": "", "steps": [${createPrimaryStep}]}`, "importPermission is a permission's name"],
+  ["postgres", "an import permission that is not text", `{"name": "format", "description": "", "roots": ["Bread"], "importPermission": ["recipes"], "steps": [${createPrimaryStep}]}`, "importPermission is a permission's name"],
+  ["postgres", "a time that is not text", formatScenario(`["Bread"]`, `{"op": "commit", "ref": "main", "at": 981173106}`), "at is text"],
+  ["postgres", "permissions that are not a list", formatScenario(`["Bread"]`, `{"op": "commit", "ref": "main", "permissions": "recipes"}`), "permissions are a list of text"],
+  ["postgres", "a permission that is not text", formatScenario(`["Bread"]`, `{"op": "commit", "ref": "main", "permissions": ["recipes", 1]}`), "permissions are a list of text"],
   ["postgres", "an unknown step member", formatScenario(`["Bread"]`, `{"op": "createPrimary", "root": "Bread", "name": "main", "backend": "postgres"}`), `unknown step member "backend"`],
 ];
 
@@ -531,13 +564,18 @@ test("an sql step's column that is not text is refused on SQLite", async () => {
 /** An engine either backend runs a scenario's operations on. */
 type AnyEngine = Engine | SyncEngine;
 
+/** Options with a scenario's import permission, which every engine of the scenario takes; "" is none. */
+function withImport(options: EngineOptions, importPermission: string): EngineOptions {
+  return importPermission === "" ? options : { ...options, importPermission };
+}
+
 /** What a runner needs of the backend a scenario runs on. */
 interface Backend {
   /** The backend's name, as a scenario's backends and statements name it. */
   readonly name: string;
-  /** The scenario's engine, at the fixture's schema epoch and snapshot interval. */
+  /** The scenario's engine, at the fixture's schema epoch and snapshot interval, with the scenario's import permission. */
   readonly engine: AnyEngine;
-  /** An engine of the scenario's storage at other options. */
+  /** An engine of the scenario's storage at other options, with the scenario's import permission. */
   engineAt(options: EngineOptions): AnyEngine;
   /** Gives each of the scenario's roots what a root has on the backend. */
   seed(roots: string[]): Promise<void>;
@@ -568,20 +606,23 @@ class PostgresBackend implements Backend {
     readonly scratch: Scratch,
     readonly adapter: PostgresAdapter,
     readonly engine: Engine,
+    readonly importPermission: string,
   ) {}
 
-  static async open(): Promise<PostgresBackend> {
+  static async open(importPermission: string): Promise<PostgresBackend> {
     const scratch = await scratchSchema("vg_scenario_ts");
     const adapter = new PostgresAdapter(descriptor);
-    const engine = replayed(core, descriptor, adapter.storage(pgPool(scratch.pool)), {
-      schemaEpoch: fixtureSchemaEpoch,
-      snapshotEvery: fixtureSnapshotEvery,
-    });
-    return new PostgresBackend(scratch, adapter, engine);
+    const engine = replayed(
+      core,
+      descriptor,
+      adapter.storage(pgPool(scratch.pool)),
+      withImport({ schemaEpoch: fixtureSchemaEpoch, snapshotEvery: fixtureSnapshotEvery }, importPermission),
+    );
+    return new PostgresBackend(scratch, adapter, engine, importPermission);
   }
 
   engineAt(options: EngineOptions): Engine {
-    return replayed(core, descriptor, this.adapter.storage(pgPool(this.scratch.pool)), options);
+    return replayed(core, descriptor, this.adapter.storage(pgPool(this.scratch.pool)), withImport(options, this.importPermission));
   }
 
   /**
@@ -669,9 +710,10 @@ class SqliteBackend implements Backend {
     readonly engine: SyncEngine,
     /** An sql step's statement as it runs here, written against the layout's default names. */
     readonly statement: (sql: string) => string,
+    readonly importPermission: string,
   ) {}
 
-  static open(binding: Binding, callerTransaction: boolean): SqliteBackend {
+  static open(binding: Binding, callerTransaction: boolean, importPermission: string): SqliteBackend {
     const database = binding.open(":memory:");
     const raw = database.client;
     raw.exec!("PRAGMA foreign_keys = ON");
@@ -694,15 +736,17 @@ class SqliteBackend implements Backend {
       adapter.createTables(raw);
       storage = adapter.storage(raw);
     }
-    const engine = new SyncEngine(syncCore, descriptor, storage, {
-      schemaEpoch: fixtureSchemaEpoch,
-      snapshotEvery: fixtureSnapshotEvery,
-    });
-    return new SqliteBackend(database, storage, engine, statement);
+    const engine = new SyncEngine(
+      syncCore,
+      descriptor,
+      storage,
+      withImport({ schemaEpoch: fixtureSchemaEpoch, snapshotEvery: fixtureSnapshotEvery }, importPermission),
+    );
+    return new SqliteBackend(database, storage, engine, statement, importPermission);
   }
 
   engineAt(options: EngineOptions): SyncEngine {
-    return new SyncEngine(syncCore, descriptor, this.storage, options);
+    return new SyncEngine(syncCore, descriptor, this.storage, withImport(options, this.importPermission));
   }
 
   /** The layout has no root table, so a root needs nothing. */
@@ -872,7 +916,13 @@ class Runner {
           break;
         }
         case "save": {
-          const result = await engine.save(actor, this.refID(str(step.get("ref"))), this.version(step, str(step.get("ref"))), this.edits(step));
+          const result = await engine.save(
+            actor,
+            this.refID(str(step.get("ref"))),
+            this.version(step, str(step.get("ref"))),
+            this.edits(step),
+            this.time(step),
+          );
           ref = result.ref;
           saved = result.saved;
           break;
@@ -899,7 +949,7 @@ class Runner {
           const version = this.version(step, refName);
           const result =
             op === "commit"
-              ? await engine.commit(actor, id, version, { message: str(step.get("message")), tag: step.get("tag") === true })
+              ? await engine.commit(actor, id, version, { message: str(step.get("message")), tag: step.get("tag") === true, ...this.time(step) })
               : op === "seal"
                 ? await engine.seal(actor, id, version)
                 : await engine.revert(actor, id, version, this.commitID(str(step.get("toCommit"))));
@@ -919,7 +969,7 @@ class Runner {
                   this.refID(str(step.get("target"))),
                   this.version(step, str(step.get("target"))),
                   resolutions,
-                  { message: str(step.get("message")), tag: step.get("tag") === true },
+                  { message: str(step.get("message")), tag: step.get("tag") === true, ...this.time(step) },
                 )
               : await engine.rebase(actor, this.refID(str(step.get("ref"))), this.version(step, str(step.get("ref"))), resolutions);
           ref = result.ref;
@@ -1192,6 +1242,24 @@ class Runner {
     return out;
   }
 
+  /**
+   * The time a save, commit or merge step names and the permissions its
+   * caller holds: each a member only when the step gives it, so a step
+   * without them runs the operation as it ran before they existed.
+   */
+  time(step: JsonObject): { at?: string; permissions?: string[] } {
+    const out: { at?: string; permissions?: string[] } = {};
+    const at = step.get("at");
+    if (typeof at === "string") {
+      out.at = at;
+    }
+    const permissions = step.get("permissions");
+    if (Array.isArray(permissions)) {
+      out.permissions = permissions.map((p) => str(p));
+    }
+    return out;
+  }
+
   resolutions(step: JsonObject): Resolution[] {
     const given = step.get("resolutions");
     if (given === undefined || given === null) {
@@ -1309,6 +1377,10 @@ class Runner {
     const schemaEpoch = num(want.get("schemaEpoch"));
     if (schemaEpoch !== undefined && got.schemaEpoch !== schemaEpoch) {
       this.fail(`commit schema epoch ${got.schemaEpoch}, want ${schemaEpoch}`);
+    }
+    const createdAt = want.get("createdAt");
+    if (typeof createdAt === "string" && got.createdAt !== createdAt) {
+      this.fail(`commit createdAt ${JSON.stringify(got.createdAt)}, want ${JSON.stringify(createdAt)}`);
     }
     this.checkHash(got.contentHash, str(want.get("contentHash")), str(want.get("contentHashOf")));
   }

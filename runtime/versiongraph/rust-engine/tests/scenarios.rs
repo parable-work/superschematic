@@ -37,7 +37,8 @@ use superschematic_versiongraph_engine::sqlite::{self, Rusqlite, SqliteStorage};
 use superschematic_versiongraph_engine::storage::{Storage, Tx};
 use superschematic_versiongraph_engine::{
     ready, Change, Commit, CommitOptions, Conflict, Edits, Engine, EngineOn, EntityChange, Error,
-    KindEdits, Options, Ref, Release, Resolution, SweepOptions, SweepReport, TreeResult,
+    KindEdits, Options, Ref, Release, Resolution, SaveOptions, SweepOptions, SweepReport,
+    TreeResult,
 };
 #[cfg(feature = "rusqlite")]
 use support::hosts::RusqliteHost;
@@ -60,6 +61,14 @@ struct Scenario {
     description: String,
     #[serde(default, deserialize_with = "root_names")]
     roots: Option<Vec<String>>,
+    /// The import permission of every engine the runner builds for the
+    /// scenario; none for engines with no import permission.
+    #[serde(
+        default,
+        rename = "importPermission",
+        deserialize_with = "import_permission"
+    )]
+    import_permission: Option<String>,
     steps: Vec<Step>,
 }
 
@@ -89,6 +98,13 @@ struct Step {
     edits: BTreeMap<String, StepEdits>,
     message: String,
     tag: bool,
+    /// The time a save, commit or merge step is written at, passed to the
+    /// engine as written; none names no time.
+    #[serde(deserialize_with = "step_time")]
+    at: Option<String>,
+    /// The permissions the step's caller holds; none holds none.
+    #[serde(deserialize_with = "step_permissions")]
+    permissions: Option<Vec<String>>,
     resolutions: Vec<Resolution>,
     #[serde(rename = "walkCeiling")]
     walk_ceiling: usize,
@@ -212,6 +228,9 @@ struct CommitExpect {
     sequence: Option<Value>,
     #[serde(rename = "schemaEpoch")]
     schema_epoch: Option<i64>,
+    /// The commit's time, as its canonical dateTime, compared as text.
+    #[serde(rename = "createdAt")]
+    created_at: Option<String>,
     #[serde(rename = "contentHash")]
     content_hash: String,
     #[serde(rename = "contentHashOf")]
@@ -291,6 +310,50 @@ fn backend_names<'de, D: Deserializer<'de>>(
     names(deserializer, "backends")
 }
 
+/// A scenario's import permission: a non-empty name. A null one is none.
+fn import_permission<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(None),
+        Value::String(name) if !name.is_empty() => Ok(Some(name)),
+        other => Err(serde::de::Error::custom(format!(
+            "importPermission is a permission's name, not {other}"
+        ))),
+    }
+}
+
+/// The time a step names, as text. A null one is none.
+fn step_time<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(None),
+        Value::String(at) => Ok(Some(at)),
+        other => Err(serde::de::Error::custom(format!("at is text, not {other}"))),
+    }
+}
+
+/// The permissions a step's caller holds: a list of text, which may be
+/// empty. A null list is none.
+fn step_permissions<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let refused =
+        || serde::de::Error::custom(format!("permissions are a list of text, not {value}"));
+    match &value {
+        Value::Null => Ok(None),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(name) => Ok(name.clone()),
+                _ => Err(refused()),
+            })
+            .collect::<Result<_, _>>()
+            .map(Some),
+        _ => Err(refused()),
+    }
+}
+
 /// A member given as `null` is `Some(Value::Null)`; only a missing one is
 /// `None`.
 fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
@@ -348,7 +411,12 @@ struct Runner {
     /// The engine's storage; none inside a host's transaction, where each
     /// step binds one.
     storage: Option<Arc<dyn Storage>>,
+    /// The scenario's engine, at the fixture's schema epoch and snapshot
+    /// interval, with the scenario's import permission.
     engine: Engine,
+    /// The scenario's import permission, which every engine of the scenario
+    /// takes; none for none.
+    import_permission: Option<String>,
     refs: HashMap<String, Ref>,
     commits: HashMap<String, Commit>,
     releases: HashMap<String, Release>,
@@ -420,6 +488,7 @@ impl Runner {
         Runner {
             backend,
             engine: fixture_engine(&descriptor, storage.clone()),
+            import_permission: None,
             descriptor,
             storage: Some(storage),
             refs: HashMap::new(),
@@ -440,6 +509,7 @@ impl Runner {
         Runner {
             backend: SQLITE,
             engine: Engine::unbound(&descriptor, fixture_options()).expect("the fixture's engine"),
+            import_permission: None,
             descriptor,
             storage: None,
             refs: HashMap::new(),
@@ -542,6 +612,28 @@ impl Runner {
         Runner::with(SQLITE, storage, Database::Sqlite { store })
     }
 
+    /// Gives the scenario's import permission to the runner's engine and to
+    /// every engine it builds for a step; none leaves them with none, as
+    /// every scenario's engines were before the member existed.
+    fn import(&mut self, permission: Option<&str>) {
+        self.import_permission = permission.map(str::to_owned);
+        self.engine = self.with_import(self.engine.clone());
+    }
+
+    /// An engine of the scenario with the scenario's import permission.
+    fn with_import(&self, engine: Engine) -> Engine {
+        match &self.import_permission {
+            Some(permission) => engine.with_import_permission(permission),
+            None => engine,
+        }
+    }
+
+    /// The time a save, commit or merge step names and the permissions its
+    /// caller holds, each only when the step gives it.
+    fn time(st: &Step) -> (Option<String>, Vec<String>) {
+        (st.at.clone(), st.permissions.clone().unwrap_or_default())
+    }
+
     /// Seeds the scenario's roots as the backend needs: on SQLite nothing,
     /// since the layout has no root table.
     async fn seed(&self, roots: &[String]) {
@@ -633,7 +725,8 @@ impl Runner {
     }
 
     /// The scenario's engine, at the step's walk ceiling, schema epoch, epoch
-    /// steps and snapshot interval when it names them.
+    /// steps and snapshot interval when it names them, with the scenario's
+    /// import permission whichever it runs on.
     fn engine_for(&self, st: &Step) -> Engine {
         let mut engine = self.engine.clone();
         if st.schema_epoch.is_some() || st.snapshot_every != 0 || st.epochs.is_some() {
@@ -651,6 +744,7 @@ impl Runner {
                 },
             )
             .expect("the step's engine");
+            engine = self.with_import(engine);
             if let Some(epochs) = &st.epochs {
                 engine = engine
                     .with_epochs(&epochs.to_string())
@@ -840,18 +934,22 @@ impl Runner {
                         (kind.clone(), edits)
                     })
                     .collect();
-                engine
-                    .save(
-                        &actor,
-                        &self.ref_id(&st.ref_),
-                        self.version(st, &st.ref_),
-                        &edits,
-                    )
-                    .await
-                    .map(|saved| {
-                        out.ref_ = Some(saved.ref_);
-                        out.saved = Some(saved.saved);
-                    })
+                let (ref_id, version) = (self.ref_id(&st.ref_), self.version(st, &st.ref_));
+                // A step with neither a time nor permissions saves as a save
+                // did before they existed.
+                let saved = if st.at.is_none() && st.permissions.is_none() {
+                    engine.save(&actor, &ref_id, version, &edits).await
+                } else {
+                    let (at, permissions) = Runner::time(st);
+                    let options = SaveOptions { at, permissions };
+                    engine
+                        .save_with(&actor, &ref_id, version, &edits, &options)
+                        .await
+                };
+                saved.map(|saved| {
+                    out.ref_ = Some(saved.ref_);
+                    out.saved = Some(saved.saved);
+                })
             }
             "arrange" => {
                 // An empty parent is none, as the Go runner's is.
@@ -875,9 +973,12 @@ impl Runner {
                 let (ref_id, version) = (self.ref_id(&st.ref_), self.version(st, &st.ref_));
                 let result = match st.op.as_str() {
                     "commit" => {
+                        let (at, permissions) = Runner::time(st);
                         let options = CommitOptions {
                             message: st.message.clone(),
                             tag: st.tag,
+                            at,
+                            permissions,
                         };
                         engine.commit(&actor, &ref_id, version, &options).await
                     }
@@ -895,9 +996,12 @@ impl Runner {
             }
             "merge" | "rebase" => {
                 let result = if st.op == "merge" {
+                    let (at, permissions) = Runner::time(st);
                     let options = CommitOptions {
                         message: st.message.clone(),
                         tag: st.tag,
+                        at,
+                        permissions,
                     };
                     let (source, target) = (self.ref_id(&st.source), self.ref_id(&st.target));
                     let version = self.version(st, &st.target);
@@ -1525,6 +1629,18 @@ impl Runner {
                 want.schema_epoch
             );
         }
+        if want
+            .created_at
+            .as_ref()
+            .is_some_and(|at| *at != got.created_at)
+        {
+            fail!(
+                self,
+                "commit createdAt {:?}, want {:?}",
+                got.created_at,
+                want.created_at
+            );
+        }
         self.check_hash(&got.content_hash, &want.content_hash, &want.content_hash_of);
     }
 
@@ -1683,8 +1799,10 @@ fn read_scenario(path: &std::path::Path, backend: &str) -> Scenario {
 /// holds a value other than a name or names one twice; an empty backends
 /// list or one that names a backend no runner knows; a statement, on any
 /// step, that is not an object of one string per backend or that names an
-/// unknown backend; and an sql step that runs on `backend` with no
-/// statement for it. A null `backends` or `statement` is none.
+/// unknown backend; an sql step that runs on `backend` with no statement for
+/// it; an `importPermission` that is not a name; an `at` that is not text;
+/// and `permissions` that are not a list of text. A null `backends`,
+/// `statement`, `importPermission`, `at` or `permissions` is none.
 fn parse_scenario(text: &str, backend: &str) -> Result<Scenario, String> {
     let scenario: Scenario = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if scenario.steps.is_empty() {
@@ -1749,9 +1867,11 @@ fn repeated(names: &[String]) -> Option<&String> {
         .map(|(_, name)| name)
 }
 
-/// Seeds the scenario's roots and runs each step that runs on the runner's
-/// backend, in order.
+/// Gives the runner's engines the scenario's import permission, seeds the
+/// scenario's roots and runs each step that runs on the runner's backend, in
+/// order.
 async fn run_scenario(runner: &mut Runner, scenario: &Scenario) {
+    runner.import(scenario.import_permission.as_deref());
     runner
         .seed(scenario.roots.as_deref().unwrap_or_default())
         .await;
@@ -1931,6 +2051,14 @@ fn format_scenario(roots: &str, steps: &[&str]) -> String {
     format!(
         r#"{{"name": "format", "description": "", {member}"steps": [{}]}}"#,
         steps.join(", ")
+    )
+}
+
+/// A scenario of the root Bread with an import permission (raw JSON) and one
+/// step.
+fn import_scenario(import_permission: &str, step: &str) -> String {
+    format!(
+        r#"{{"name": "format", "description": "", "roots": ["Bread"], "importPermission": {import_permission}, "steps": [{step}]}}"#
     )
 }
 
@@ -2122,6 +2250,67 @@ fn scenario_format() {
                 ],
             ),
             "unknown field `backend`",
+        ),
+        (
+            "an import permission, and a step's time and permissions",
+            import_scenario(
+                r#""recipes.import""#,
+                r#"{"op": "commit", "ref": "main", "at": "2001-02-03T04:05:06Z", "permissions": ["recipes"], "expect": {"commit": {"createdAt": "2001-02-03T04:05:06Z"}}}"#,
+            ),
+            "",
+        ),
+        (
+            "a time and no permissions, and permissions that list none",
+            format_scenario(
+                r#"["Bread"]"#,
+                &[
+                    r#"{"op": "commit", "ref": "main", "at": ""}"#,
+                    r#"{"op": "commit", "ref": "main", "permissions": []}"#,
+                ],
+            ),
+            "",
+        ),
+        (
+            "a null import permission, time and permissions",
+            import_scenario(
+                "null",
+                r#"{"op": "commit", "ref": "main", "at": null, "permissions": null}"#,
+            ),
+            "",
+        ),
+        (
+            "an empty import permission",
+            import_scenario(r#""""#, CREATE_PRIMARY),
+            "importPermission is a permission's name",
+        ),
+        (
+            "an import permission that is not text",
+            import_scenario(r#"["recipes"]"#, CREATE_PRIMARY),
+            "importPermission is a permission's name",
+        ),
+        (
+            "a time that is not text",
+            format_scenario(
+                r#"["Bread"]"#,
+                &[r#"{"op": "commit", "ref": "main", "at": 981173106}"#],
+            ),
+            "at is text",
+        ),
+        (
+            "permissions that are not a list",
+            format_scenario(
+                r#"["Bread"]"#,
+                &[r#"{"op": "commit", "ref": "main", "permissions": "recipes"}"#],
+            ),
+            "permissions are a list of text",
+        ),
+        (
+            "a permission that is not text",
+            format_scenario(
+                r#"["Bread"]"#,
+                &[r#"{"op": "commit", "ref": "main", "permissions": ["recipes", 1]}"#],
+            ),
+            "permissions are a list of text",
         ),
     ];
     // The cases above are for a postgres runner; these, for a sqlite one.

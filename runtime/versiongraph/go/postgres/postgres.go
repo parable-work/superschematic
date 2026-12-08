@@ -39,6 +39,8 @@ import (
 const DefaultHistoryActorSetting = "superschematic.history_actor_id"
 
 // The audit columns the adapter writes on every row when a kind has them.
+// The times are the write's time when it names one (storage.RowWrite.At),
+// else now(), the transaction's time.
 const (
 	createdAtColumn = "created_at"
 	createdByColumn = "created_by"
@@ -440,6 +442,15 @@ func (t *tx) UpsertRow(ctx context.Context, kindName string, write storage.RowWr
 		return nil, err
 	}
 
+	// The audit columns' time: the write's when it names one, a canonical
+	// dateTime that Postgres reads as a timestamptz to the microsecond, else
+	// now(), the transaction's. A statement takes the time only when it has
+	// a column to write it in: Postgres cannot type a parameter no
+	// expression uses.
+	clock, timed := "now()", false
+	if write.At != "" {
+		clock = "$2::timestamptz"
+	}
 	var names, values, updates []string
 	for _, column := range columns {
 		q := quote(column)
@@ -447,7 +458,8 @@ func (t *tx) UpsertRow(ctx context.Context, kindName string, write storage.RowWr
 		class := k.columns[column]
 		switch {
 		case column == createdAtColumn || column == updatedAtColumn:
-			values = append(values, "now()")
+			values = append(values, clock)
+			timed = write.At != ""
 		case class == canonical.JSON || strings.HasSuffix(class, "[][]"):
 			// A JSONB column takes the member itself, so a JSON null is
 			// the value null, which a required column holds, rather than
@@ -469,7 +481,11 @@ func (t *tx) UpsertRow(ctx context.Context, kindName string, write storage.RowWr
 		`SELECT ` + strings.Join(values, ", ") + ` FROM jsonb_populate_record(NULL::` + table + `, $1::jsonb) AS r ` +
 		`ON CONFLICT (` + quote(k.key) + `, ` + quote(k.ref) + `) DO UPDATE SET ` + strings.Join(updates, ", ") +
 		` RETURNING to_jsonb(t)::text`
-	rows, err := t.rows(ctx, k, sql, string(inputJSON))
+	args := []any{string(inputJSON)}
+	if timed {
+		args = append(args, write.At)
+	}
+	rows, err := t.rows(ctx, k, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: write %s row: %w", k.name, err)
 	}
@@ -616,9 +632,17 @@ func (t *tx) InsertCommit(ctx context.Context, commit storage.NewCommit) (storag
 	if commit.Sequence != nil {
 		sequence = *commit.Sequence
 	}
-	sql := `INSERT INTO ` + t.a.commitTable + ` (root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, "sequence", created_by) ` +
-		`VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, NULLIF($4, ''), $5, $6, $7::bigint, $8::uuid) RETURNING ` + commitColumns + `, false`
-	commits, err := t.commits(ctx, sql, args[0], args[1], args[2], commit.Message, commit.SchemaEpoch, commit.ContentHash, sequence, args[3])
+	// A commit that names its time is written at it; one that names none
+	// takes the column's default, the transaction's time.
+	values := []any{args[0], args[1], args[2], commit.Message, commit.SchemaEpoch, commit.ContentHash, sequence, args[3]}
+	createdAt, createdAtValue := "", ""
+	if commit.CreatedAt != "" {
+		createdAt, createdAtValue = ", created_at", ", $9::timestamptz"
+		values = append(values, commit.CreatedAt)
+	}
+	sql := `INSERT INTO ` + t.a.commitTable + ` (root_id, ref_id, parent_commit_id, message, schema_epoch, content_hash, "sequence", created_by` + createdAt + `) ` +
+		`VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, NULLIF($4, ''), $5, $6, $7::bigint, $8::uuid` + createdAtValue + `) RETURNING ` + commitColumns + `, false`
+	commits, err := t.commits(ctx, sql, values...)
 	if err != nil {
 		return storage.Commit{}, fmt.Errorf("postgres: write commit: %w", err)
 	}

@@ -353,6 +353,11 @@ export interface RefUpdate {
  * version columns. A column the row lacks keeps its stored value on an
  * update and its default on an insert; a row without an entity key is a new
  * entity, whose key the database generates.
+ *
+ * The time is at when the write names one, else the storage's clock: the
+ * row's updated_at, and its created_at when the write creates the ref's row
+ * of the entity (an update keeps the created_at the row has). The history
+ * image of the write is recorded at the storage's clock either way.
  */
 export interface RowWrite {
   ref: string;
@@ -361,6 +366,11 @@ export interface RowWrite {
   row: string;
   tombstone: boolean;
   actor: string;
+  /**
+   * The time the row is written at: a canonical dateTime, to the
+   * microsecond. Absent or null is the storage's clock.
+   */
+  at?: string | null;
 }
 
 /** One row version: the row's id and its version. */
@@ -399,6 +409,11 @@ export interface NewCommit {
   contentHash: string;
   sequence: number | null;
   actor: string;
+  /**
+   * The commit's time, its created_at: a canonical dateTime, to the
+   * microsecond. Absent or null is the storage's clock.
+   */
+  createdAt?: string | null;
 }
 
 /** One entity a commit changed, pinned to the row version it sealed. */

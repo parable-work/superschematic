@@ -683,10 +683,124 @@ version. An engine's errors have stable codes, shared by every language:
 | `primary_merge_only` | A save, arrange, commit, seal or revert on a primary line. |
 | `not_tagged` | A release of a commit that is not tagged. |
 | `no_parent` | A rebase of a primary line. |
+| `import_forbidden` | A write that names a time on an engine with no import permission, or from a caller whose permissions do not cover it ([Write times](#write-times)). |
+| `invalid_time` | A write's time that is not a date-time with an offset, is more than 2^53 - 1 microseconds from the Unix epoch, is after the engine's clock, or is before the time of the commit it follows or, for a merge, of its source's head ([Write times](#write-times)). |
 
 An input the core refuses keeps the core's code (`unmatched_resolution`,
 `invalid_arrangement`, `order_not_a_key`, `no_order_key`), and so do epoch
 steps an engine is given that the core refuses (`invalid_transform`).
+
+### Write times
+
+A save, a commit and a merge may name the time they are written at
+(#1043), so an import of history made in another system writes each row
+and each commit at the time it happened, and nothing is backdated in SQL
+afterwards. No other operation takes a time. A write that names none is
+at the storage's clock, as every write was before.
+
+An engine may be given an import permission, the permission a write that
+names a time needs (`importPermission` in TypeScript's `EngineOptions`).
+Save takes two optional values, and commit and merge take them beside
+their message and tag (`at` and `permissions` in TypeScript's
+`SaveOptions` and `CommitOptions`):
+
+| Value | Meaning |
+|---|---|
+| the time (`at`) | The time the write is written at, as text: a date-time with an offset. Absent or empty, the write names no time. |
+| the permissions (`permissions`) | The names of the permissions the caller holds. The engine reads them only when the write names a time. |
+
+What is written at the time:
+
+| Write | Takes the time |
+|---|---|
+| save | Every row the save writes: each upsert's row, and the row each delete writes to delete its entity on the ref. An unset writes no row. |
+| commit | The commit, as its `created_at` (a commit's `createdAt`), and every row the commit writes onto its ref at an epoch boundary ([Schema epochs](#schema-epochs)). |
+| merge | The commit on the target, every row the merge writes onto the target, and every row its commit writes there at an epoch boundary. |
+
+A row written at a time takes it as its `updated_at`, and as its
+`created_at` when the write creates the ref's row of the entity; an update
+of the ref's existing row keeps its `created_at`, as without a time. A
+kind without those columns keeps no time. Nothing else takes the time: a
+ref's own `updated_at` and each history image's `recorded_at` are the
+storage's clock, so retention counts from when an image was written.
+
+The engine holds a write that names a time to these rules, in this order,
+and refuses it at the first it breaks, before it writes anything:
+
+1. **The permission.** An engine with no import permission refuses the
+   write as `import_forbidden`, whatever permissions the write passes.
+   Otherwise one of the write's permissions must cover the engine's import
+   permission, or the write is `import_forbidden`. A granted permission
+   covers a required one when they are equal, or when the required one is
+   the granted one, a dot, and more: `recipes` and `recipes.import` cover
+   `recipes.import`, and `recipesx`, `recipe`, `recipes.imp`,
+   `recipes.import.steps` and the empty name do not. It is the rule the
+   HTTP runtime holds a route's permissions to. A write with no
+   permissions holds none.
+2. **The form.** The time is read as the canonical `dateTime` rule reads a
+   value ([Canonical rows](#canonical-rows)): RFC 3339 with an offset, `Z`
+   or numeric. Anything else is `invalid_time`: text that is no date-time,
+   a time without an offset, a date alone, a day that does not exist. The
+   time is kept to the microsecond, the precision the adapters store:
+   digits past it are dropped, not rounded. From here on the time is the
+   canonical `dateTime` of that microsecond, which the adapter is handed
+   and every read returns (`2002-03-04T07:06:07.123456+02:00` is
+   `2002-03-04T05:06:07.123456Z`, and `10.1234569Z` is `10.123456Z`).
+3. **The range.** A time more than 2^53 - 1 microseconds from the Unix
+   epoch, before `1684-07-28T00:12:25.259009Z` or after
+   `2255-06-05T23:47:34.740991Z`, is `invalid_time` on every backend: the
+   SQLite layout keeps a time as microseconds that a JavaScript number
+   holds exactly.
+4. **The clock.** A time after the engine's clock, the host's current time
+   to the microsecond, is `invalid_time`; a time equal to it is taken.
+   Nothing is written in the future, so a later write at the clock's time
+   is never before it.
+5. **The commit it follows**, for a commit and a merge. A commit is never
+   older than the commit it follows: a time before the time of the commit
+   the new one is written on is `invalid_time`, and a time equal to it is
+   taken. That commit is the ref's head, or the ref's base when the ref
+   has no commit of its own; a ref with neither, as for a root's first
+   commit, has none, and this rule does not hold the write. For a merge
+   the ref is the target, and the time is also not before the time of the
+   source's head, when the source has one.
+
+Rules 1 to 4 read no storage. The engine checks them before the write's
+transaction begins, after the write's actor: a write with no actor is
+`no_actor` first. Rule 5 is checked in the transaction, once the write has
+read its refs and before it reads a tree or writes: so after `not_found`,
+`version_conflict`, `ref_sealed`, `primary_merge_only`, `root_mismatch`
+and `merge_into_itself`, and before `nothing_to_commit`, `invalid_tree`
+and a merge's conflicts. A refused write writes nothing and leaves its
+ref's version where it was.
+
+A write that names no time is untouched by all of this. Its permissions
+are not read, an engine with no import permission runs it, it makes the
+storage calls it made before, and its rows and its commit are at the
+storage's clock. Its time is not compared with any commit's, so a commit
+may follow it only at a time the clock has reached: a commit that names a
+time before a parent written at the clock is refused by rule 5.
+
+The storage adapter contract carries the time in two writes, and both
+adapters, Postgres and SQLite, keep it:
+
+| Write | The time | The adapter |
+|---|---|---|
+| the row write (`RowWrite`, taken by `upsertRow`) | Optional (`at`). | With a time, writes it where it wrote its clock: into the row's `updated_at`, and into its `created_at` when it inserts the ref's row of the entity. An update keeps the stored `created_at`. It records the write's history image at its clock. |
+| the commit write (`NewCommit`, taken by `insertCommit`) | Optional (`createdAt`). | With a time, writes it as the commit's `created_at` and returns it as the commit's time. |
+
+Each time is a canonical `dateTime` to the microsecond, which the engine
+has checked. Without one, the adapter writes its clock with the
+statements it ran before. The Postgres adapters pass the time as a
+`timestamptz` parameter where the row's statement had `now()`, and name
+`created_at` in the commit's insert, which otherwise takes the column's
+default. The SQLite adapters write the canonical `dateTime` into the
+member row's `data`, as they write their clock's, and the commit's
+`created_at` as its microseconds; given a time that is no date-time with
+an offset, or one outside 2^53 - 1 microseconds of the epoch, which no
+engine hands them, they refuse the write.
+
+The scenarios `import_times` and `import_no_permission` run each rule
+through every engine on every backend.
 
 ### Schema epochs
 
@@ -876,7 +990,10 @@ date-time; the release pointer's history is the release log.
 
 A transaction reads its time once from a clock (the system clock, in
 milliseconds, unless the caller gives one), and every write in it, history
-images included, takes that time, as Postgres's `now()` does. The adapter
+images included, takes that time, as Postgres's `now()` does; a row write
+and a commit write that name a time of their own
+([Write times](#write-times)) keep it in the row's `created_at` and
+`updated_at` and in the commit's `created_at`, and nowhere else. The adapter
 generates every id Postgres takes from `gen_random_uuid()`: a version-4
 UUID, in its canonical form, for each new ref, commit, release pointer,
 patch, snapshot entry, row, history image and entity key a row lacks. It
@@ -1054,7 +1171,7 @@ plain rusqlite and on Postgres over the synchronous `postgres` crate, with
 ## Scenarios
 
 `testdata/scenarios` holds one scenario per file, named by its `name`:
-`{"name", "description", "roots", "steps": [step, ...]}`. A runner runs on
+`{"name", "description", "roots", "importPermission"?, "steps": [step, ...]}`. A runner runs on
 one backend. The backends a scenario may name are `postgres` and `sqlite`;
 every runner runs on `postgres`, and every runner on `sqlite` too. A
 backend names a layout: `postgres` the sql generator's tables, and
@@ -1087,6 +1204,13 @@ name and whose `created_by` is `Cook`, so `recipe_ref.root_id`'s foreign
 key finds it; a root the scenario does not list has no row. On SQLite it
 seeds nothing, since the layout has no root table.
 
+`importPermission` is the import permission of every engine the runner
+builds for the scenario ([Write times](#write-times)), the one a step's
+`walkCeiling`, `schemaEpoch`, `epochs` or `snapshotEvery` runs it on
+included: a non-empty name. A scenario without the member, or with it
+`null`, runs on engines with no import permission, as every scenario did
+before the member existed. The engines read the host's clock.
+
 A step is `{"op", ...arguments, "expect"?}`. `as` names the ref or commit a
 step returns, and later steps name it: `ref`, `from`, `source` and `target`
 name refs (`from` names commits for `diff`), and `commit`, `toCommit` and
@@ -1101,6 +1225,16 @@ the others keep the fixture's. Entity keys, roots and
 actors are UUIDs written in their canonical form, which reads as a word
 (`"Mix"`, `"Bread"`).
 
+A `save`, a `commit` and a `merge` step may name the time the write is
+written at (`at`, text, passed to the engine as written) and the
+permissions its caller holds (`permissions`, a list of text, which may be
+empty). The runner passes each only when the step has it: a step without
+`at` names no time, and one without `permissions` holds none. A `null`
+member is an absent one. A runner refuses an `at` that is not text and
+`permissions` that are not a list of text. The scenarios' times are fixed
+instants long past, so the clock rule refuses only the ones written far in
+the future.
+
 A step may list the backends that run it (`backends`): a non-empty list of
 known backends, each named once. A runner skips a step whose list leaves
 out its own backend; a step without the member, or with it `null`, runs on
@@ -1113,11 +1247,11 @@ sweep runs.
 |---|---|---|
 | `createPrimary` | `root`, `name` | CreatePrimary |
 | `branch` | `from`, `name`, `base` (a commit; absent for the head of `from`) | Branch |
-| `save` | `ref`, `edits`: `{"<kind>": {"upsert": [row], "delete": [key], "unset": [key]}}` | Save |
+| `save` | `ref`, `edits`: `{"<kind>": {"upsert": [row], "delete": [key], "unset": [key]}}`, `at`, `permissions` | Save |
 | `arrange` | `ref`, `kind`, `parent` (an entity key; absent for the rows with no parent), `keys` (entity keys, in the order wanted) | Arrange |
-| `commit` | `ref`, `message`, `tag` | Commit |
+| `commit` | `ref`, `message`, `tag`, `at`, `permissions` | Commit |
 | `seal` | `ref` | Seal |
-| `merge` | `source`, `target`, `resolutions` (the core's), `message`, `tag` | Merge |
+| `merge` | `source`, `target`, `resolutions` (the core's), `message`, `tag`, `at`, `permissions` | Merge |
 | `rebase` | `ref`, `resolutions` | Rebase |
 | `revert` | `ref`, `toCommit` | Revert |
 | `release` | `root`, `commit` | Release |
@@ -1157,8 +1291,8 @@ succeed.
 |---|---|
 | `error` | The step fails with this code. |
 | `ref` | The returned ref: `version`, `name`, `sealed`, and `parent`, `base` and `head` by name (`null` for none). |
-| `commit` | The commit written, `null` for none: `ref`, `parent` by name, `message`, `sequence` (`null` untagged), `schemaEpoch`, `contentHash` or `contentHashOf` (the hash a named commit recorded). |
-| `saved`, `tree` | Save's or Arrange's rows, or a read's tree: every kind with rows, each kind's rows in order, and each row's listed columns (a listed `null` also matches an absent column). |
+| `commit` | The commit written, `null` for none: `ref`, `parent` by name, `message`, `sequence` (`null` untagged), `schemaEpoch`, `createdAt` (the commit's time, as its canonical `dateTime`, compared as text), `contentHash` or `contentHashOf` (the hash a named commit recorded). |
+| `saved`, `tree` | Save's or Arrange's rows, or a read's tree: every kind with rows, each kind's rows in order, and each row's listed columns (a listed `null` also matches an absent column). A row's `created_at` and `updated_at` are columns like any other, each a canonical `dateTime`. |
 | `contentHash`, `contentHashOf` | A read's content hash. |
 | `findings`, `conflicts`, `changes` | Compose's findings, a merge's conflicts, a diff's changes: in order, each with its listed members, a listed member compared whole (a conflict's `columns`, say). A merge left conflicts only when the step lists them. |
 | `commits` | History's commits, by name, newest first. |
