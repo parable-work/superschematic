@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { HyperdriveScopeError, hyperdrivePool, withHyperdrive } from './hyperdrive.js';
+import { HyperdriveScopeError, hyperdrivePool, keepHyperdriveAlive, withHyperdrive, workersPostgresPool } from './hyperdrive.js';
 import { ping } from './postgres.js';
 import { binding, WorkersBindingError } from './workers.js';
 
@@ -74,6 +74,72 @@ describe('hyperdrivePool', () => {
 
   test.skipIf(dsn === '')('gives concurrent scopes pools of their own', async () => {
     const pool = hyperdrivePool({ connectionString: dsn });
+    const pids = await Promise.all(
+      [0, 1].map(() =>
+        withHyperdrive(async () => {
+          const client = await pool.connect();
+          try {
+            await client.query('SELECT pg_sleep(0.05)');
+            return (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid as number;
+          } finally {
+            client.release();
+          }
+        })
+      )
+    );
+    expect(pids[0]).not.toBe(pids[1]);
+  });
+});
+
+describe('workersPostgresPool', () => {
+  test('refuses an empty or whitespace-only connection string', () => {
+    expect(() => workersPostgresPool('')).toThrow('the connection string is empty');
+    expect(() => workersPostgresPool('   ')).toThrow('the connection string is empty');
+  });
+
+  test('refuses a query and a connect outside a scope, naming why', () => {
+    const pool = workersPostgresPool('postgresql://user:password@127.0.0.1:9/db');
+    expect(() => pool.query('SELECT 1')).toThrow(HyperdriveScopeError);
+    expect(() => pool.query('SELECT 1')).toThrow("a Hyperdrive pool's query ran outside a request or a firing");
+    expect(() => pool.connect()).toThrow("a Hyperdrive pool's connect ran outside a request or a firing");
+  });
+
+  test.skipIf(dsn === '')('opens a direct TCP pool per scope, supports keepHyperdriveAlive, and ends it on waitUntil', async () => {
+    const pool = workersPostgresPool(dsn);
+    const backends: number[] = [];
+    let ending: Promise<unknown> | undefined;
+    let deferredRan = false;
+    await withHyperdrive(
+      async () => {
+        await ping(pool, 2000);
+        const first = await pool.query('SELECT pg_backend_pid() AS pid, 9007199254740991::bigint AS big');
+        expect(first.rows[0].big).toBe(9007199254740991);
+        backends.push(first.rows[0].pid as number);
+        keepHyperdriveAlive(
+          (async () => {
+            const after = await pool.query('SELECT pg_backend_pid() AS pid');
+            backends.push(after.rows[0].pid as number);
+            deferredRan = true;
+          })()
+        );
+      },
+      promise => {
+        ending = promise;
+      }
+    );
+    expect(ending).toBeDefined();
+    await ending;
+    expect(deferredRan).toBe(true);
+    expect(new Set(backends).size).toBe(1);
+    await withHyperdrive(async () => {
+      const again = await pool.query('SELECT pg_backend_pid() AS pid');
+      expect(again.rows[0].pid).not.toBe(backends[0]);
+    });
+    expect(() => pool.query('SELECT 1')).toThrow(HyperdriveScopeError);
+  });
+
+  test.skipIf(dsn === '')('gives concurrent direct TCP scopes pools of their own', async () => {
+    const pool = workersPostgresPool(dsn);
     const pids = await Promise.all(
       [0, 1].map(() =>
         withHyperdrive(async () => {

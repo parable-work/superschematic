@@ -53,7 +53,7 @@ import { {{ join .WorkersRuntimeImports ", " }} } from '{{ .Naming.HTTPRuntimeNp
 import { {{ join .WorkersImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/workers';
 import { startWorkersTelemetry } from '{{ .Naming.HTTPRuntimeNpmPackage }}/workers-telemetry';
 {{- if .PostgresDatabases }}
-import { hyperdrivePool, withHyperdrive } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hyperdrive';
+import { hyperdrivePool, withHyperdrive, workersPostgresPool } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hyperdrive';
 {{- end }}
 {{- if .SQLiteDatabases }}
 import type { SqlDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/d1';

@@ -75,7 +75,7 @@ import { openR2Bucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/r2';
 import { ping, type SqlDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/d1';
 {{- end }}
 {{- if .PostgresDatabases }}
-import { hyperdrivePool, keepHyperdriveAlive, withHyperdrive } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hyperdrive';
+import { hyperdrivePool, keepHyperdriveAlive, withHyperdrive, workersPostgresPool } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hyperdrive';
 import { ping as pingPool } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
 import type { Pool } from 'pg';
 {{- end }}

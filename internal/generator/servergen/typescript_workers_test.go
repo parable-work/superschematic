@@ -215,7 +215,7 @@ func TestTypeScriptWorkersD1IdentityWiring(t *testing.T) {
 			t.Errorf("fetch.ts does not hold %q:\n%s", want, fetch)
 		}
 	}
-	for _, forbid := range []string{"postgresIdentityStore", "hyperdrivePool", "withHyperdrive", "from 'pg'"} {
+	for _, forbid := range []string{"postgresIdentityStore", "hyperdrivePool", "workersPostgresPool", "withHyperdrive", "from 'pg'"} {
 		if strings.Contains(string(fetch), forbid) {
 			t.Errorf("D1 identity fetch.ts unexpectedly contains %q:\n%s", forbid, fetch)
 		}
@@ -639,5 +639,89 @@ func TestTypeScriptWorkersCallAnAPIItServesWithItsLoopbackKey(t *testing.T) {
 		if !strings.Contains(output, want) {
 			t.Errorf("workerd's output does not hold %s:\n%s", want, output)
 		}
+	}
+}
+
+// TestTypeScriptWorkersDirectPostgresWiring (#1084) checks that Postgres-backed
+// Workers entrypoints (fetch.ts, scheduled.ts, drain.ts) import
+// workersPostgresPool beside hyperdrivePool so self-hosted and local workerd
+// can pass a direct Postgres URL (`<FIELD>_URL`) over TCP sockets without
+// Hyperdrive, while still refusing Cloud SQL connector configs and D1 bindings.
+func TestTypeScriptWorkersDirectPostgresWiring(t *testing.T) {
+	baseAPI := func() servergen.TypeScriptAPIInput {
+		return servergen.TypeScriptAPIInput{
+			Output: &tsrestgen.APIOutput{
+				SchemaName:   "ledger-api",
+				PackageName:  "@schemas/ledger-api-api",
+				HasEnvConfig: true,
+				Deps:         tsrestgen.DepsInfo{Database: "ledger-db", DatabaseTypesPackage: "@schemas/ledger-db-types", Dialect: "postgres"},
+				Jobs:         []tsrestgen.JobInfo{{Name: "Reconcile", Method: "reconcile"}},
+				Workers: []tsrestgen.WorkerInfo{{
+					Name:        "DrainSync",
+					Method:      "drainSync",
+					Queue:       "SyncRequested",
+					Concurrency: 2,
+				}},
+			},
+			Routes: &apigen.APIOutput{SchemaName: "ledger-api"},
+			Config: &envgen.ConfigOutput{
+				SchemaName: "ledger-api",
+				Derived:    []envgen.DerivedField{{Key: "LEDGER_DB_DATABASE", Kind: ir.EdgeSQL, Service: "ledger-db", Dialect: "postgres"}},
+			},
+			Implementation: servergen.TypeScriptImplementation{Package: "@schemas/ledger-api-implementation"},
+		}
+	}
+
+	cases := []struct {
+		name string
+		file string
+		edit func(*servergen.TypeScriptInput)
+	}{
+		{name: "server", file: servergen.TypeScriptFetchFile, edit: func(*servergen.TypeScriptInput) {}},
+		{name: "job", file: servergen.TypeScriptScheduledFile, edit: func(in *servergen.TypeScriptInput) {
+			in.Job = &servergen.JobInput{Name: "Reconcile", TimeoutSeconds: 60}
+		}},
+		{name: "worker", file: servergen.TypeScriptDrainFile, edit: func(in *servergen.TypeScriptInput) {
+			in.Worker = &servergen.WorkerInput{Name: "DrainSync", GraceSeconds: 5}
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := servergen.TypeScriptInput{
+				Stack:   "workerd-stack",
+				Server:  "ledger-" + tc.name,
+				Dir:     t.TempDir(),
+				Workers: true,
+				APIs:    []servergen.TypeScriptAPIInput{baseAPI()},
+			}
+			tc.edit(&in)
+			s, err := servergen.PlanTypeScript(in)
+			if err != nil {
+				t.Fatalf("PlanTypeScript: %v", err)
+			}
+			if !s.NodeCompat() {
+				t.Fatal("expected NodeCompat() for Postgres Workers entrypoint")
+			}
+			if err := servergen.WriteTypeScript(s, in.Dir); err != nil {
+				t.Fatalf("WriteTypeScript: %v", err)
+			}
+			content, err := os.ReadFile(filepath.Join(in.Dir, tc.file))
+			if err != nil {
+				t.Fatalf("ReadFile %s: %v", tc.file, err)
+			}
+			text := string(content)
+			for _, want := range []string{
+				"workersPostgresPool",
+				"if ('hyperdrive' in db)",
+				"if ('url' in db)",
+				"return workersPostgresPool(db.url, options);",
+				"through a Hyperdrive binding or a Postgres URL",
+			} {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s missing %q:\n%s", tc.file, want, text)
+				}
+			}
+		})
 	}
 }

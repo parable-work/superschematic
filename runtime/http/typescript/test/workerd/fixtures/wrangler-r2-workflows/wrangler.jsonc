@@ -1,0 +1,20 @@
+{
+  "name": "wrangler-r2-workflows",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-15",
+  "compatibility_flags": ["nodejs_als"],
+  "no_bundle": true,
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "test-media"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "job-run",
+      "binding": "JOB_RUN",
+      "class_name": "JobRun"
+    }
+  ]
+}

@@ -20,7 +20,7 @@
 // after `bun run build`.
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -87,17 +87,38 @@ for (const fixture of readdirSync(fixtures).sort()) {
   }
   if (!existsSync(superscalarWasm)) throw new Error(`workerd-test: ${superscalarWasm} is missing; scripts/superscalar-dep.sh builds superscalar's workerd build`);
   copyFileSync(superscalarWasm, join(out, SUPERSCALAR_WASM));
+
+  const assetsDir = join(source, 'assets');
+  if (existsSync(assetsDir)) {
+    cpSync(assetsDir, join(out, 'assets'), { recursive: true });
+  }
+
+  const wranglerFile = ['wrangler.jsonc', 'wrangler.json'].find(name => existsSync(join(source, name)));
+  const capnpFile = existsSync(join(source, 'config.capnp')) ? 'config.capnp' : undefined;
+  const configFile = wranglerFile ?? capnpFile;
+  if (!configFile) {
+    throw new Error(`workerd-test: ${fixture}: missing config.capnp or wrangler.json(c)`);
+  }
+  let config = readFileSync(join(source, configFile), 'utf8');
   // The behaviors' core's module, which a fixture that runs the core embeds
   // (recurrence, D152), as a Worker's bundle carries it.
-  if (readFileSync(join(source, 'config.capnp'), 'utf8').includes(RULES_WASM)) {
+  if (config.includes(RULES_WASM)) {
     if (!existsSync(rulesWasm)) throw new Error(`workerd-test: ${rulesWasm} is missing; run bun run build in runtime/rules/typescript`);
     copyFileSync(rulesWasm, join(out, RULES_WASM));
   }
-  let config = readFileSync(join(source, 'config.capnp'), 'utf8');
   for (const [placeholder, value] of Object.entries(placeholders)) config = config.split(placeholder).join(value);
-  writeFileSync(join(out, 'config.capnp'), config);
+  writeFileSync(join(out, configFile), config);
 
-  const done = run(workerd, ['test', join(out, 'config.capnp')], { cwd: out });
+  const fixtureEnv = { ...process.env };
+  const envFile = join(source, 'env.json');
+  if (existsSync(envFile)) {
+    Object.assign(fixtureEnv, JSON.parse(readFileSync(envFile, 'utf8')));
+  }
+
+  const args = wranglerFile
+    ? ['test', '--experimental', '--data-dir', join(out, '.state'), join(out, configFile)]
+    : ['test', join(out, configFile)];
+  const done = run(workerd, args, { cwd: out, env: fixtureEnv });
   const output = done.stdout + done.stderr;
   const expectedFile = join(source, 'expected-failure.txt');
   if (existsSync(expectedFile)) {

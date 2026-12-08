@@ -175,6 +175,13 @@ class HyperdrivePool extends pg.Pool {
   }
 }
 
+function createScopedPool(connectionString: string, options: HyperdrivePoolOptions, idleLabel: string): Pool {
+  const config: PoolConfig = { max: DEFAULT_MAX_CONNECTIONS, ...(options.pool ?? {}), connectionString };
+  if (options.typeParsers !== false) config.types = withTypeParsers(pg.types);
+  const onIdleError = options.onIdleError ?? ((error: Error) => console.error(`${idleLabel}: an idle connection failed: ${error.message}`));
+  return new HyperdrivePool(config, onIdleError);
+}
+
 /**
  * A pg Pool over binding, a Worker's hyperdrive binding, for Deps.db and the
  * generated repositories: it connects only within a scope withHyperdrive
@@ -185,8 +192,20 @@ export function hyperdrivePool(binding: HyperdriveBinding, options: HyperdrivePo
   if (typeof binding?.connectionString !== 'string' || binding.connectionString === '') {
     throw new Error('hyperdrivePool: the binding holds no connection string; a Worker takes it from its hyperdrive binding (D92)');
   }
-  const config: PoolConfig = { max: DEFAULT_MAX_CONNECTIONS, ...(options.pool ?? {}), connectionString: binding.connectionString };
-  if (options.typeParsers !== false) config.types = withTypeParsers(pg.types);
-  const onIdleError = options.onIdleError ?? ((error: Error) => console.error(`hyperdrive: an idle connection failed: ${error.message}`));
-  return new HyperdrivePool(config, onIdleError);
+  return createScopedPool(binding.connectionString, options, 'hyperdrive');
+}
+
+/**
+ * A request-scoped pg Pool over a direct Postgres connection string, for a
+ * Worker running under self-hosted or local workerd without Hyperdrive
+ * (#1084): node-postgres connects over workerd's TCP sockets
+ * (`cloudflare:sockets` / `node:net`), opening a pool per `withHyperdrive`
+ * scope and ending it when the scope settles so no socket crosses requests.
+ * Throws for an empty connection string.
+ */
+export function workersPostgresPool(connectionString: string, options: HyperdrivePoolOptions = {}): Pool {
+  if (typeof connectionString !== 'string' || connectionString.trim() === '') {
+    throw new Error('workersPostgresPool: the connection string is empty; set a Postgres URL or use a Hyperdrive binding');
+  }
+  return createScopedPool(connectionString, options, 'workers-postgres');
 }

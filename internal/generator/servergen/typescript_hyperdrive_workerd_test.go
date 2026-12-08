@@ -17,6 +17,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 // tsLedgerImplementation implements ts-ledger over its Deps: its
@@ -378,4 +379,208 @@ func TestTypeScriptHyperdriveUnderWorkerd(t *testing.T) {
 // ledgerCapnpText is s as the contents of a Cap'n Proto text literal.
 func ledgerCapnpText(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
+}
+
+// TestTypeScriptDirectPostgresUnderWorkerd (#1084) runs ts-ledger's bundled
+// fetch.ts and drain.ts directly against a real Postgres database via
+// TS_LEDGER_DB_DATABASE_URL (direct TCP over workerd's sockets, with NO
+// Hyperdrive binding) configured via a native wrangler.jsonc file.
+func TestTypeScriptDirectPostgresUnderWorkerd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping compile check in -short mode")
+	}
+	dsn := pgtest.VectorDatabaseURL(t)
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
+	}
+	paths := testpaths.Local(t)
+	wasm := filepath.Join(paths.ScalarTypeScript, "dist", "workerd", "superscalar_wasm_bg.wasm")
+	if _, err := os.Stat(wasm); err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("superscalar's workerd build is not built: %v", err))
+	}
+	workerd := filepath.Join(paths.HTTPRuntimeTypeScript, "test", "workerd", "node_modules", ".bin", "workerd")
+	if _, err := os.Stat(workerd); err != nil {
+		testpaths.RequireOrSkipTS(t, "workerd is not installed: run bun install --frozen-lockfile in runtime/http/typescript/test/workerd")
+	}
+	installTypeScriptRuntime(t, bun, paths)
+	repoRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := loadTypeScriptLedgerFixture(t)
+	f.build(t, repoRoot, paths, tsLedgerOrder...)
+	impl := naming.Default().TypeScriptImplementationDir(repoRoot, "ts-ledger")
+	if err := os.WriteFile(filepath.Join(impl, tsrestgen.ImplementationFile), []byte(tsLedgerImplementation), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(repoRoot, "schemas", "dist")
+	install := exec.Command(bun, "install")
+	install.Dir = out
+	if output, err := install.CombinedOutput(); err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
+	}
+	run := t.TempDir()
+	for _, d := range []string{"ts-ledger", tsEmbedLineItems} {
+		bundle := exec.Command(bun, "bundle.ts", filepath.Join(run, d))
+		bundle.Dir = servergen.ServerDir(out, "ts-ledger-stack", d)
+		if output, err := bundle.CombinedOutput(); err != nil {
+			t.Fatalf("bun bundle.ts in %s: %v\n%s", d, err, output)
+		}
+	}
+
+	server, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := fmt.Sprintf("ts_ledger_direct_%d", time.Now().UnixNano())
+	pkg := servergen.ServerDir(out, "ts-ledger-stack", "ts-ledger")
+	script := filepath.Join(pkg, "ledger-sql.ts")
+	if err := os.WriteFile(script, []byte(sqlScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	query := func(target, text string) {
+		t.Helper()
+		cmd := exec.Command(bun, script, target, text)
+		cmd.Dir = pkg
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("query %.60q: %v\n%s", text, err, output)
+		}
+	}
+	query(dsn, "CREATE DATABASE "+database)
+	t.Cleanup(func() {
+		cmd := exec.Command(bun, script, dsn, "DROP DATABASE IF EXISTS "+database+" WITH (FORCE)")
+		cmd.Dir = pkg
+		_ = cmd.Run()
+	})
+	ledgerURL := *server
+	ledgerURL.Path = "/" + database
+	ddl, err := sqlgen.Generate(f.schemas["ts-ledger-db"], sqlgen.Options{SchemaName: "ts-ledger-db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDir := t.TempDir()
+	if err := sqlgen.WriteDDL(ddl, sqlDir); err != nil {
+		t.Fatal(err)
+	}
+	createSQL, err := os.ReadFile(filepath.Join(sqlDir, "create.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query(ledgerURL.String(), string(pgtest.CreateSQL(createSQL)))
+
+	// Run server + drainer directly against Postgres via TS_LEDGER_DB_DATABASE_URL
+	// (no Hyperdrive binding) using a native wrangler.jsonc config.
+	serverDir := filepath.Join(run, "ts-ledger")
+	const serverTester = `import app from './main.js';
+
+function check(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+export default {
+  async test(_ctrl, env, ctx) {
+    const req = async (method, path, body) => {
+      const res = await app.fetch(
+        new Request('https://ts-ledger/' + path, {
+          method,
+          headers: body === undefined ? {} : { 'content-type': 'application/json' },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        }),
+        env,
+        ctx
+      );
+      const text = await res.text();
+      if (!res.ok) throw new Error(method + ' /' + path + ': ' + res.status + ' ' + text);
+      const parsed = JSON.parse(text);
+      return path === 'readyz' ? parsed : parsed.data;
+    };
+
+    const ready = await req('GET', 'readyz');
+    check(ready.status === 'ready', 'readyz answered ' + JSON.stringify(ready));
+
+    await req('POST', 'api/categories', { slug: 'groceries', name: 'Groceries' });
+    const item = await req('POST', 'api/line-items', { name: 'apples', category: 'groceries' });
+    check(item.name === 'apples' && item.category === 'groceries', 'line item: ' + JSON.stringify(item));
+
+    const sync = await req('POST', 'api/syncs', { itemId: 'direct-1', reason: 'ok' });
+    check(sync.enqueued === true, 'sync enqueue failed');
+    const rolledBack = await req('POST', 'api/syncs', { itemId: 'direct-2', reason: 'ok', rollback: true });
+    check(rolledBack.enqueued === false, 'rollback should not enqueue');
+
+    // Verify identity sign-in over direct Postgres TCP.
+    const reg = await app.fetch(
+      new Request('https://ts-ledger/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://ts-ledger' },
+        body: JSON.stringify({ login: 'ada@example.com', name: 'Ada', password: 'direct-tcp-password' }),
+      }),
+      env,
+      ctx
+    );
+    check(reg.status === 200, 'register failed: ' + reg.status + ' ' + (await reg.text()));
+  },
+};
+`
+	if err := os.WriteFile(filepath.Join(serverDir, "tester.js"), []byte(serverTester), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	serverCfg := workerdconfig.Config{
+		Name:               "ts-ledger-direct-pg",
+		Main:               "tester.js",
+		CompatibilityDate:  workerdconfig.DefaultCompatibilityDate,
+		CompatibilityFlags: []string{"nodejs_als", "nodejs_compat"},
+		NoBundle:           true,
+		Vars: map[string]string{
+			"TS_LEDGER_DB_DATABASE_URL": ledgerURL.String(),
+		},
+	}
+	serverCfgPath := filepath.Join(serverDir, workerdconfig.DefaultFilename)
+	if err := serverCfg.WriteFile(serverCfgPath); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(workerd, "test", "--experimental", "--data-dir", filepath.Join(serverDir, ".state"), serverCfgPath)
+	cmd.Dir = serverDir
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("workerd test (direct Postgres server): %v\n%s", err, output)
+	}
+
+	// Run the queue drainer over direct Postgres TCP as well.
+	drainerDir := filepath.Join(run, tsEmbedLineItems)
+	const drainerTester = `import worker from './main.js';
+
+export default {
+  async test(_ctrl, env, ctx) {
+    await worker.scheduled({ cron: '* * * * *', scheduledTime: Date.now() }, env, ctx);
+  },
+};
+`
+	if err := os.WriteFile(filepath.Join(drainerDir, "tester.js"), []byte(drainerTester), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	drainerCfg := workerdconfig.Config{
+		Name:               "ts-ledger-embed-direct-pg",
+		Main:               "tester.js",
+		CompatibilityDate:  workerdconfig.DefaultCompatibilityDate,
+		CompatibilityFlags: []string{"nodejs_als", "nodejs_compat"},
+		NoBundle:           true,
+		Vars: map[string]string{
+			"TS_LEDGER_DB_DATABASE_URL": ledgerURL.String(),
+			"WORKER_CONCURRENCY":        "2",
+			"WORKER_DRAIN_SECONDS":      "3",
+		},
+	}
+	drainerCfgPath := filepath.Join(drainerDir, workerdconfig.DefaultFilename)
+	if err := drainerCfg.WriteFile(drainerCfgPath); err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command(workerd, "test", "--experimental", "--data-dir", filepath.Join(drainerDir, ".state"), drainerCfgPath)
+	cmd.Dir = drainerDir
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("workerd test (direct Postgres drainer): %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), `"msg":"embedded","stack":"ts-ledger-stack","worker":"ts-ledger-embed-line-items","api":"ts-ledger","lineItem":"apples","category":"groceries"`) {
+		t.Errorf("direct Postgres drainer did not log embedded line item:\n%s", output)
+	}
 }

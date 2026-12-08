@@ -53,7 +53,7 @@ import { env, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from '
 import { createLogger, type DatabaseConnection } from '@superschematic/http-runtime';
 import { binding, stackEnvOf, installQueueWakes, queueWakesSettled, fanOutFiring, scheduleSelfWake } from '@superschematic/http-runtime/workers';
 import { startWorkersTelemetry } from '@superschematic/http-runtime/workers-telemetry';
-import { hyperdrivePool, withHyperdrive } from '@superschematic/http-runtime/hyperdrive';
+import { hyperdrivePool, withHyperdrive, workersPostgresPool } from '@superschematic/http-runtime/hyperdrive';
 import { postgresQueue } from '@superschematic/http-runtime/postgres';
 import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds, workerInstances, workerTickSeconds } from '@superschematic/http-runtime/worker';
 import type { Pool } from 'pg';
@@ -233,21 +233,24 @@ async function construct<T>(api: string, what: string, build: () => T | Promise<
 
 /**
  * The pool of the database field named field, whose DB service lists
- * postgres first: over the hyperdrive binding its value names, which the
- * Worker's platform writes beside the field's variables (D92). It connects
- * within a scope withHyperdrive runs alone, a request or a firing, and the
- * scope's end ends its connections. A connection string, a Cloud SQL
- * configuration and a D1 binding are refused: a Worker reaches a Postgres
- * database through Hyperdrive alone.
+ * postgres first: over the hyperdrive binding its value names on Cloudflare
+ * Workers (D92), or over a direct Postgres connection string (`field_URL`)
+ * under self-hosted or local workerd (#1084). Either connects within a scope
+ * withHyperdrive runs alone, a request or a firing, and the scope's end ends
+ * its connections. A Cloud SQL configuration and a D1 binding are refused.
  */
 function hyperdriveDatabase(service: string, field: string, db: DatabaseConnection): Pool {
-  if (!('hyperdrive' in db)) {
-    const what = 'url' in db ? 'a connection string' : 'cloudSql' in db ? 'a Cloud SQL connector configuration' : 'a D1 binding';
-    throw new Error(
-      `${field} is ${what}, and a Worker reaches database ${service} through a Hyperdrive binding alone: set ${field}_HYPERDRIVE_BINDING and ${field}_HYPERDRIVE_CONFIG`
-    );
+  const options = {
+    onIdleError: (error: Error) => logger.warn('an idle database connection failed', { database: service, error }),
+  };
+  if ('hyperdrive' in db) {
+    return hyperdrivePool(binding(env, db.hyperdrive.binding, 'hyperdrive'), options);
   }
-  return hyperdrivePool(binding(env, db.hyperdrive.binding, 'hyperdrive'), {
-    onIdleError: error => logger.warn('an idle database connection failed', { database: service, error }),
-  });
+  if ('url' in db) {
+    return workersPostgresPool(db.url, options);
+  }
+  const what = 'cloudSql' in db ? 'a Cloud SQL connector configuration' : 'a D1 binding';
+  throw new Error(
+    `${field} is ${what}, and a Worker reaches database ${service} through a Hyperdrive binding or a Postgres URL: set ${field}_HYPERDRIVE_BINDING and ${field}_HYPERDRIVE_CONFIG, or ${field}_URL`
+  );
 }

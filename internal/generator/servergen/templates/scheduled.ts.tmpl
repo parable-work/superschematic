@@ -64,7 +64,7 @@ import { openR2Bucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/r2';
 import type { SqlDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/d1';
 {{- end }}
 {{- if .PostgresDatabases }}
-import { hyperdrivePool, withHyperdrive } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hyperdrive';
+import { hyperdrivePool, withHyperdrive, workersPostgresPool } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hyperdrive';
 import type { Pool } from 'pg';
 {{- end }}
 {{- template "ts-orm-imports" . }}

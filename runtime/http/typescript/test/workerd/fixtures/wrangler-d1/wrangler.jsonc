@@ -1,0 +1,24 @@
+{
+  "name": "wrangler-d1",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-15",
+  "compatibility_flags": ["nodejs_als"],
+  "no_bundle": true,
+  "vars": {
+    "APP_DB_DATABASE_D1_BINDING": "DB",
+    "APP_DB_DATABASE_D1_DATABASE": "wrangler-d1-test"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wrangler-d1-test"
+    }
+  ],
+  "secrets_store_secrets": [
+    {
+      "binding": "APP_SECRET",
+      "store_id": "local",
+      "secret_name": "app-secret"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "wrangler-memorystore",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-15",
+  "compatibility_flags": ["nodejs_als"],
+  "no_bundle": true,
+  "exports": {
+    "MemoryStoreDO": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    },
+    "StreamDO": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "MEMORY_STORE", "class_name": "MemoryStoreDO" },
+      { "name": "STREAM_STORE", "class_name": "StreamDO" }
+    ]
+  }
+}

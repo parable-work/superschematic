@@ -1013,7 +1013,7 @@ var tsReserved = []string{
 	"ScheduledController", "TIMEOUT_MS", "TRIES", "tryOnce", "untilAborted", "controller", "attempt", "last",
 	"timer", "deadline", "failure",
 	// A database on Hyperdrive's, and drain.ts's, a worker's on Workers (D92).
-	"hyperdrivePool", "withHyperdrive", "hyperdriveDatabase", "pingPool", "respond", "GRACE_MS",
+	"hyperdrivePool", "workersPostgresPool", "withHyperdrive", "hyperdriveDatabase", "pingPool", "respond", "GRACE_MS",
 	"drainSeconds", "workerDrainSeconds", "tickSeconds", "workerTickSeconds", "scheduleSelfWake", "firing",
 	"Authenticator", "Principal", "Logger", "cloudSqlSocket", "loadDatabase", "principal", "alive", "stopped",
 	// A deriver's of tables (D146).
