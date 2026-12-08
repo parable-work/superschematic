@@ -978,7 +978,7 @@ const (
 // {{ .TypeName }}Filter provides filtering for {{ .TypeName }} queries
 type {{ .TypeName }}Filter struct {
 	{{- range .Fields }}
-	{{- if or (not .IsAuditField) .IsAuditTimestamp .IsAuditUser }}
+	{{- if or (not .IsAuditField) .IsAuditTimestamp .IsAuditUser .IsAuditDeletedAt }}
 	{{- if .HasBlindIndex }}
 	{{ toGoName .Name }} *BlindIndexFilter[{{ .ValueGoType }}]
 	{{- else if .IsTypedEncrypted }}

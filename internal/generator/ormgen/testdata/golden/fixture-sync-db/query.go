@@ -1195,6 +1195,7 @@ type LineItemFilter struct {
 	CreatedAt          *DateTimeFilter
 	UpdatedAt          *DateTimeFilter
 	UpdatedBy          *UUIDFilter
+	DeletedAt          *DateTimeFilter
 	// AccountID allows filtering by foreign key
 	AccountID *UUIDFilter
 	// Account keeps the rows whose account is among the BankAccount rows
@@ -1583,6 +1584,20 @@ func (f *LineItemFilter) conditions(args *[]interface{}, paramOffset int) []stri
 			conditions = append(conditions, fmt.Sprintf(`(line_item.updated_by IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
 		conditions = appendFilterNull(conditions, f.UpdatedBy.IsNull, `line_item.updated_by IS NULL`, `line_item.updated_by IS NOT NULL`)
+	}
+	if f.DeletedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `line_item.deleted_at = $%d`, f.DeletedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `line_item.deleted_at IS DISTINCT FROM $%d`, f.DeletedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `line_item.deleted_at > $%d`, f.DeletedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `line_item.deleted_at >= $%d`, f.DeletedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `line_item.deleted_at < $%d`, f.DeletedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `line_item.deleted_at <= $%d`, f.DeletedAt.Lte)
+		if f.DeletedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `line_item.deleted_at >= $%d`, `line_item.deleted_at <= $%d`, f.DeletedAt.Between.Start, f.DeletedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `line_item.deleted_at IN (%s)`, f.DeletedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(line_item.deleted_at IN (%s)) IS NOT TRUE`, f.DeletedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.DeletedAt.IsNull, `line_item.deleted_at IS NULL`, `line_item.deleted_at IS NOT NULL`)
 	}
 	if f.AccountID != nil {
 		if f.AccountID.Eq != nil {

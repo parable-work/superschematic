@@ -7649,6 +7649,7 @@ type RecipeRefFilter struct {
 	CreatedBy *UUIDFilter
 	UpdatedAt *DateTimeFilter
 	UpdatedBy *UUIDFilter
+	DeletedAt *DateTimeFilter
 	Version   *Int64Filter
 	// RootID allows filtering by foreign key
 	RootID *UUIDFilter
@@ -8000,6 +8001,20 @@ func (f *RecipeRefFilter) conditions(args *[]interface{}, paramOffset int) []str
 			conditions = append(conditions, fmt.Sprintf(`(recipe_ref.updated_by IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
 		conditions = appendFilterNull(conditions, f.UpdatedBy.IsNull, `recipe_ref.updated_by IS NULL`, `recipe_ref.updated_by IS NOT NULL`)
+	}
+	if f.DeletedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `recipe_ref.deleted_at = $%d`, f.DeletedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `recipe_ref.deleted_at IS DISTINCT FROM $%d`, f.DeletedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `recipe_ref.deleted_at > $%d`, f.DeletedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `recipe_ref.deleted_at >= $%d`, f.DeletedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `recipe_ref.deleted_at < $%d`, f.DeletedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `recipe_ref.deleted_at <= $%d`, f.DeletedAt.Lte)
+		if f.DeletedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `recipe_ref.deleted_at >= $%d`, `recipe_ref.deleted_at <= $%d`, f.DeletedAt.Between.Start, f.DeletedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `recipe_ref.deleted_at IN (%s)`, f.DeletedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(recipe_ref.deleted_at IN (%s)) IS NOT TRUE`, f.DeletedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.DeletedAt.IsNull, `recipe_ref.deleted_at IS NULL`, `recipe_ref.deleted_at IS NOT NULL`)
 	}
 	if f.Version != nil {
 		conditions = appendFilterValue(conditions, args, &paramNum, `recipe_ref._version = $%d`, f.Version.Eq)

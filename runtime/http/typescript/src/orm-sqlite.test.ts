@@ -185,7 +185,7 @@ const clockDefinition: OrmDefinition = {
       table: 'note',
       key: 'id',
       columns: [
-        { name: 'id', column: 'id', field: 'id', qualified: 'note.id', uuid: true, key: true, auto: true, required: true },
+        { name: 'id', column: 'id', field: 'id', qualified: 'note.id', uuid: true, key: true, auto: true, required: true, filter: ['eq', 'in'] },
         { name: 'title', column: 'title', field: 'title', qualified: 'note.title', required: true },
         { name: 'createdAt', column: 'created_at', field: 'createdAt', qualified: 'note.created_at', timestamp: true, audit: 'createdAt', required: true },
         { name: 'updatedAt', column: 'updated_at', field: 'updatedAt', qualified: 'note.updated_at', timestamp: true, audit: 'updatedAt', required: true },
@@ -307,6 +307,113 @@ describe("a row rule's list of ids on SQLite", () => {
       expect(await titles({ watchers: { [HOLDS]: '00000000-0000-4000-8000-0000000000a1' } })).toEqual([]);
       // A request's filter is JSON, whose member names no symbol: a list keeps no condition of its own.
       expect(await titles(JSON.parse(JSON.stringify({ watchers: { [HOLDS]: kim } })))).toEqual(['both', 'lee', 'none']);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('a soft-deletable table on SQLite', () => {
+  const binColumns = '"id", "title", "meta", "created_at", "updated_at", "deleted_at", "deleted_by"';
+  const deletedAtFilter = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'between', 'in', 'notIn', 'isNull'];
+  /** The clock table with deletedAt and deletedBy, and a JSON object, which a filter compares by no operator. */
+  const binDefinition = (deletedAt: readonly string[] | undefined): OrmDefinition => ({
+    ...clockDefinition,
+    tables: {
+      note: {
+        ...clockNote,
+        softDelete: true,
+        columns: [
+          clockNote.columns[0]!,
+          { ...clockNote.columns[1]!, filter: ['eq'] },
+          { name: 'meta', column: 'meta', field: 'meta', qualified: 'note.meta', jsonText: true },
+          ...clockNote.columns.slice(2),
+          { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: 'note.deleted_at', timestamp: true, audit: 'deletedAt', ...(deletedAt ? { filter: deletedAt } : {}) },
+          { name: 'deletedBy', column: 'deleted_by', field: 'deletedBy', qualified: 'note.deleted_by', audit: 'deletedBy' },
+        ],
+        statements: {
+          ...clockNote.statements,
+          columns: binColumns,
+          qualifiedColumns: 'note.id, note.title, note.meta, note.created_at, note.updated_at, note.deleted_at, note.deleted_by',
+          getOne: `SELECT ${binColumns} FROM note WHERE id = ?1`,
+          returning: ` RETURNING ${binColumns}`,
+          live: ' AND deleted_at IS NULL',
+          liveWhere: ' WHERE deleted_at IS NULL',
+          liveCondition: 'note.deleted_at IS NULL',
+          softDelete: 'UPDATE note SET deleted_at = ?1, deleted_by = ?2 WHERE id = ?3 AND deleted_at IS NULL',
+          softDeleteMany: 'UPDATE note SET deleted_at = ?1, deleted_by = ?2%s',
+        },
+      },
+    },
+  });
+
+  interface BinRow {
+    id: string;
+    title: string;
+    deletedAt: Date | null;
+    deletedBy: string | null;
+  }
+  interface BinRepositories {
+    readonly note: {
+      createOne(input: { title: string }): Promise<BinRow>;
+      getOne(id: string, options?: { includeDeleted?: boolean }): Promise<BinRow>;
+      findMany(filter: Record<string, unknown> | null, options?: { includeDeleted?: boolean }): Promise<{ rows: BinRow[] }>;
+      deleteOne(id: string): Promise<void>;
+    };
+  }
+
+  const open = async (name: string) => {
+    const db = openSqlite(join(dir, name));
+    const now = "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
+    const uuid = "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))";
+    await db.exec(`CREATE TABLE note (id TEXT DEFAULT ${uuid} NOT NULL PRIMARY KEY, title TEXT NOT NULL, meta TEXT, created_at TEXT DEFAULT ${now} NOT NULL, updated_at TEXT DEFAULT ${now} NOT NULL, deleted_at TEXT, deleted_by TEXT)`);
+    return db;
+  };
+
+  test('a filter on deletedAt tells the deleted rows from the live ones when a read includes deleted rows (#1049)', async () => {
+    // The definition as the generator writes it, and as one written before deletedAt took a filter.
+    for (const [name, definition] of [
+      ['deleted-at.sqlite', binDefinition(deletedAtFilter)],
+      ['deleted-at-before.sqlite', binDefinition(undefined)],
+    ] as const) {
+      const db = await open(name);
+      try {
+        const orm = sqliteOrm<BinRepositories>(db, definition, { user: 'u1' }) as Orm<BinRepositories>;
+        const kept = await orm.note.createOne({ title: 'kept' });
+        const dropped = await orm.note.createOne({ title: 'dropped' });
+        await orm.note.deleteOne(dropped.id);
+        const titles = async (filter: Record<string, unknown> | null, includeDeleted: boolean) => (await orm.note.findMany(filter, { includeDeleted })).rows.map(row => row.title).sort();
+        expect(await titles(null, true)).toEqual(['dropped', 'kept']);
+        // The deleted rows alone, and the live ones alone.
+        expect(await titles({ deletedAt: { isNull: false } }, true)).toEqual(['dropped']);
+        expect(await titles({ deletedAt: { isNull: true } }, true)).toEqual(['kept']);
+        // A range of the time a row was deleted at.
+        expect(await titles({ deletedAt: { gte: new Date(Date.now() - 60_000) } }, true)).toEqual(['dropped']);
+        expect(await titles({ deletedAt: { lt: new Date(Date.now() - 60_000) } }, true)).toEqual([]);
+        // Without includeDeleted a read holds live rows alone, whatever the filter keeps.
+        expect(await titles({ deletedAt: { isNull: false } }, false)).toEqual([]);
+        expect(await titles({ deletedAt: { isNull: true } }, false)).toEqual(['kept']);
+        expect(kept.deletedAt).toBeNull();
+      } finally {
+        db.close();
+      }
+    }
+  });
+
+  test('a filter on a column that has no operators is refused, naming the column, and never dropped (#1049)', async () => {
+    const db = await open('no-operators.sqlite');
+    try {
+      const orm = sqliteOrm<BinRepositories>(db, binDefinition(deletedAtFilter), { user: 'u1' }) as Orm<BinRepositories>;
+      await orm.note.createOne({ title: 'kept' });
+      await expect(orm.note.findMany({ meta: { eq: { a: 1 } } })).rejects.toThrow('orm: Note.meta takes no filter');
+      await expect(orm.note.findMany({ deletedBy: { isNull: false } }, { includeDeleted: true })).rejects.toThrow('orm: Note.deletedBy takes no filter');
+      // Nested in not, allOf and anyOf too.
+      await expect(orm.note.findMany({ allOf: [{ meta: { isNull: true } }] })).rejects.toThrow('orm: Note.meta takes no filter');
+      await expect(orm.note.findMany({ anyOf: [{ title: { eq: 'kept' } }, { meta: { isNull: true } }] })).rejects.toThrow('orm: Note.meta takes no filter');
+      await expect(orm.note.findMany({ not: { meta: { isNull: true } } })).rejects.toThrow('orm: Note.meta takes no filter');
+      // A member that names no value asks for nothing, as one of a column with operators.
+      expect((await orm.note.findMany({ meta: {}, title: {} })).rows.map(row => row.title)).toEqual(['kept']);
+      expect((await orm.note.findMany({ meta: { eq: undefined }, deletedBy: null })).rows.map(row => row.title)).toEqual(['kept']);
     } finally {
       db.close();
     }
@@ -549,8 +656,8 @@ describe('agent read:* discovery and create reaches on SQLite', () => {
         key: 'id',
         access: 'grants',
         columns: [
-          { name: 'id', column: 'id', field: 'id', qualified: 'access_grant.id', key: true, auto: true },
-          { name: 'holder', column: 'holder', field: 'holder', qualified: 'access_grant.holder', required: true },
+          { name: 'id', column: 'id', field: 'id', qualified: 'access_grant.id', key: true, auto: true, filter: ['eq', 'in'] },
+          { name: 'holder', column: 'holder', field: 'holder', qualified: 'access_grant.holder', required: true, filter: ['eq', 'in'] },
           { name: 'holderKind', column: 'holder_kind', field: 'holderKind', qualified: 'access_grant.holder_kind', required: true },
           { name: 'role', column: 'role', field: 'role', qualified: 'access_grant.role', required: true },
           { name: 'targetType', column: 'target_type', field: 'targetType', qualified: 'access_grant.target_type', required: true },

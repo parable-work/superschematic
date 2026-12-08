@@ -939,6 +939,7 @@ type ShelfFilter struct {
 	CreatedBy *UUIDFilter
 	UpdatedAt *DateTimeFilter
 	UpdatedBy *UUIDFilter
+	DeletedAt *DateTimeFilter
 	Version   *Int64Filter
 	// Stocks keeps the rows that some Stock row the filter
 	// finds points at by its shelf (D108, D180): one condition, the key
@@ -1146,6 +1147,20 @@ func (f *ShelfFilter) conditions(args *[]interface{}, paramOffset int) []string 
 			conditions = append(conditions, fmt.Sprintf(`(shelf.updated_by IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
 		conditions = appendFilterNull(conditions, f.UpdatedBy.IsNull, `shelf.updated_by IS NULL`, `shelf.updated_by IS NOT NULL`)
+	}
+	if f.DeletedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `shelf.deleted_at = $%d`, f.DeletedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `shelf.deleted_at IS DISTINCT FROM $%d`, f.DeletedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `shelf.deleted_at > $%d`, f.DeletedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `shelf.deleted_at >= $%d`, f.DeletedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `shelf.deleted_at < $%d`, f.DeletedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `shelf.deleted_at <= $%d`, f.DeletedAt.Lte)
+		if f.DeletedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `shelf.deleted_at >= $%d`, `shelf.deleted_at <= $%d`, f.DeletedAt.Between.Start, f.DeletedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `shelf.deleted_at IN (%s)`, f.DeletedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(shelf.deleted_at IN (%s)) IS NOT TRUE`, f.DeletedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.DeletedAt.IsNull, `shelf.deleted_at IS NULL`, `shelf.deleted_at IS NOT NULL`)
 	}
 	if f.Version != nil {
 		conditions = appendFilterValue(conditions, args, &paramNum, `shelf._version = $%d`, f.Version.Eq)

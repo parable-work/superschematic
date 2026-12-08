@@ -1435,6 +1435,7 @@ type EntryFilter struct {
 	CreatedBy   *UUIDFilter
 	UpdatedAt   *DateTimeFilter
 	UpdatedBy   *UUIDFilter
+	DeletedAt   *DateTimeFilter
 	// AccountID allows filtering by foreign key
 	AccountID *UUIDFilter
 	// TransferID allows filtering by foreign key
@@ -1912,6 +1913,20 @@ func (f *EntryFilter) conditions(args *[]interface{}, paramOffset int) []string 
 			conditions = append(conditions, fmt.Sprintf(`(entry.updated_by IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
 		conditions = appendFilterNull(conditions, f.UpdatedBy.IsNull, `entry.updated_by IS NULL`, `entry.updated_by IS NOT NULL`)
+	}
+	if f.DeletedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `entry.deleted_at = $%d`, f.DeletedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `entry.deleted_at IS DISTINCT FROM $%d`, f.DeletedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `entry.deleted_at > $%d`, f.DeletedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `entry.deleted_at >= $%d`, f.DeletedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `entry.deleted_at < $%d`, f.DeletedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `entry.deleted_at <= $%d`, f.DeletedAt.Lte)
+		if f.DeletedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `entry.deleted_at >= $%d`, `entry.deleted_at <= $%d`, f.DeletedAt.Between.Start, f.DeletedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `entry.deleted_at IN (%s)`, f.DeletedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(entry.deleted_at IN (%s)) IS NOT TRUE`, f.DeletedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.DeletedAt.IsNull, `entry.deleted_at IS NULL`, `entry.deleted_at IS NOT NULL`)
 	}
 	if f.AccountID != nil {
 		if f.AccountID.Eq != nil {

@@ -69,6 +69,10 @@ createdAt is its default's, so the host's clock stamps neither.
 A soft-deletable table, one with deletedAt, stamps deletedAt (and
 deletedBy) on deleteOne and deleteMany, and leaves its deleted rows out of
 every read unless the options include them; hardDeleteOne removes a row.
+With includeDeleted, a filter on deletedAt tells the deleted rows from the
+live ones ({ deletedAt: { isNull: false } }) or keeps those deleted in a
+range (#1049). A filter never drops a member: one on a column that has no
+filter operators throws, naming the column.
 
 orm.transaction(fn) runs fn with repositories bound to one connection, and
 query and exec for raw SQL on it, and rolls back when fn throws. Its query
@@ -1194,6 +1198,19 @@ function negationClause(clauses: Clauses, clause: 'ne' | 'noneOf', table: string
   const text = clauses[clause];
   if (!text) throw new Error(`orm: ${table}.${column}: these types hold no clause for ${clause === 'ne' ? 'ne' : 'notIn'}: build them again`);
   return text;
+}
+
+/** The operations of a time's filter, as sqlutil lists them: what deletedAt takes (#1049). */
+const DELETED_AT_FILTER: readonly string[] = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'between', 'in', 'notIn', 'isNull'];
+
+/**
+ * The operations of a column's filter. deletedAt's are a time's (#1049),
+ * which types written before it leave out: the runtime's own modules
+ * filter by it, and a filter refuses a member it has no operators for.
+ */
+function filterOps(column: TableColumn): readonly string[] | undefined {
+  if (column.filter && column.filter.length > 0) return column.filter;
+  return column.audit === 'deletedAt' && column.timestamp ? DELETED_AT_FILTER : column.filter;
 }
 
 /** The clause of a list filter's contains, overlaps or eq, which types written before them do not carry. */
@@ -3122,7 +3139,7 @@ class TableRepository implements PlainRepository<Values> {
     let n = offset;
     const ordered = [...this.def.columns.filter(col => !col.relation), ...this.def.columns.filter(col => col.relation)];
     for (const column of ordered) {
-      const ops = column.filter;
+      const ops = filterOps(column);
       const member = filter[column.name] as Values | null | undefined;
       // A row rule's list of ids (#735): the rows whose list holds the
       // caller's id, a condition the rule alone writes (HOLDS).
@@ -3142,7 +3159,17 @@ class TableRepository implements PlainRepository<Values> {
           }
         }
       }
-      if (!ops || ops.length === 0 || member === undefined || member === null) continue;
+      if (member === undefined || member === null) continue;
+      if (!ops || ops.length === 0) {
+        // A filter never drops what its caller asks for (#1049): a member
+        // left out would keep the rows the caller meant to leave out. A
+        // member that names no value asks for nothing, as an empty one of
+        // a column with operators does, and a row rule's condition is the
+        // rule's own (HOLDS, above).
+        const asks = typeof member !== 'object' || Object.values(member).some(value => value !== undefined && value !== null);
+        if (!asks) continue;
+        throw new Error(`orm: ${this.def.name}.${column.name} takes no filter: a filter of ${this.def.name} has no operators for it, and would drop the condition`);
+      }
       const q = column.qualified;
       // A JSON column compares JSON values, by the dialect's own conditions
       // where its column holds text (D116).

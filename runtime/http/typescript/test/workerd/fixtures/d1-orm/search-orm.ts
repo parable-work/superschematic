@@ -421,7 +421,7 @@ export const noteTable: TableDefinition = {
     { name: "project", column: "project", field: "project", qualified: "note.project", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "title", column: "title", field: "title", qualified: "note.title", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "text", column: "text", field: "text", qualified: "note.text", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "note.deleted_at", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "note.deleted_at", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
     columns: "\"id\", \"project\", \"title\", \"text\", \"deleted_at\"",

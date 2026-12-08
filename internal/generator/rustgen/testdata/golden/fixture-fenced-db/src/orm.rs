@@ -967,6 +967,7 @@ pub struct DepotFilter {
     pub name: Option<orm::Text<String>>,
     pub capacity: Option<orm::Ordered<GenericInt64>>,
     pub revision: Option<orm::Ordered<GenericInt64>>,
+    pub deleted_at: Option<orm::Ordered<TemporalDateTime>>,
     /// The rows every one of the filters finds, beside the other members (D99).
     pub all_of: Vec<DepotFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
@@ -994,6 +995,9 @@ impl Serialize for DepotFilter {
         if self.revision.is_some() {
             len += 1;
         }
+        if self.deleted_at.is_some() {
+            len += 1;
+        }
         if !self.all_of.is_empty() {
             len += 1;
         }
@@ -1015,6 +1019,9 @@ impl Serialize for DepotFilter {
         }
         if let Some(ref value) = self.revision {
             state.serialize_field("revision", value)?;
+        }
+        if let Some(ref value) = self.deleted_at {
+            state.serialize_field("deletedAt", value)?;
         }
         if !self.all_of.is_empty() {
             state.serialize_field("allOf", &self.all_of)?;
@@ -1822,7 +1829,19 @@ pub const POSTGRES: &str = r#"{
           "field": "deletedAt",
           "qualified": "depot.deleted_at",
           "timestamp": true,
-          "audit": "deletedAt"
+          "audit": "deletedAt",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         }
       ],
       "statements": {
@@ -2641,7 +2660,19 @@ pub const SQLITE: &str = r#"{
           "field": "deletedAt",
           "qualified": "depot.deleted_at",
           "timestamp": true,
-          "audit": "deletedAt"
+          "audit": "deletedAt",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         }
       ],
       "statements": {

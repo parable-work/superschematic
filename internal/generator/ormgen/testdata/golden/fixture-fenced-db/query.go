@@ -1961,10 +1961,11 @@ func (f *DeliveryFilter) conditions(args *[]interface{}, paramOffset int) []stri
 
 // DepotFilter provides filtering for Depot queries
 type DepotFilter struct {
-	Id       *UUIDFilter
-	Name     *StringFilter
-	Capacity *Int64Filter
-	Revision *Int64Filter
+	Id        *UUIDFilter
+	Name      *StringFilter
+	Capacity  *Int64Filter
+	Revision  *Int64Filter
+	DeletedAt *DateTimeFilter
 	// AllOf keeps the rows every one of its filters finds, beside the
 	// filter's other conditions (D99): each filter's conditions are ANDed
 	// with them, so two AnyOf groups, each in a filter of its own, must
@@ -2151,6 +2152,20 @@ func (f *DepotFilter) conditions(args *[]interface{}, paramOffset int) []string 
 		conditions = appendFilterIn(conditions, args, &paramNum, `depot.revision IN (%s)`, f.Revision.In)
 		conditions = appendFilterIn(conditions, args, &paramNum, `(depot.revision IN (%s)) IS NOT TRUE`, f.Revision.NotIn)
 		conditions = appendFilterNull(conditions, f.Revision.IsNull, `depot.revision IS NULL`, `depot.revision IS NOT NULL`)
+	}
+	if f.DeletedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `depot.deleted_at = $%d`, f.DeletedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `depot.deleted_at IS DISTINCT FROM $%d`, f.DeletedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `depot.deleted_at > $%d`, f.DeletedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `depot.deleted_at >= $%d`, f.DeletedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `depot.deleted_at < $%d`, f.DeletedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `depot.deleted_at <= $%d`, f.DeletedAt.Lte)
+		if f.DeletedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `depot.deleted_at >= $%d`, `depot.deleted_at <= $%d`, f.DeletedAt.Between.Start, f.DeletedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `depot.deleted_at IN (%s)`, f.DeletedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(depot.deleted_at IN (%s)) IS NOT TRUE`, f.DeletedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.DeletedAt.IsNull, `depot.deleted_at IS NULL`, `depot.deleted_at IS NOT NULL`)
 	}
 
 	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,

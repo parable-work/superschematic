@@ -791,6 +791,7 @@ pub struct TenantUserFilter {
     pub id: Option<orm::Equals<IdentityUUID>>,
     pub tenant_id: Option<orm::Equals<IdentityUUID>>,
     pub display_name: Option<orm::Text<String>>,
+    pub deleted_at: Option<orm::Ordered<TemporalDateTime>>,
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose tenant is among the Tenant rows the filter finds (D90).
     pub tenant: Option<Box<TenantFilter>>,
@@ -824,6 +825,9 @@ impl Serialize for TenantUserFilter {
         if self.display_name.is_some() {
             len += 1;
         }
+        if self.deleted_at.is_some() {
+            len += 1;
+        }
         if self.version.is_some() {
             len += 1;
         }
@@ -854,6 +858,9 @@ impl Serialize for TenantUserFilter {
         }
         if let Some(ref value) = self.display_name {
             state.serialize_field("displayName", value)?;
+        }
+        if let Some(ref value) = self.deleted_at {
+            state.serialize_field("deletedAt", value)?;
         }
         if let Some(ref value) = self.version {
             state.serialize_field("_version", value)?;
@@ -1298,7 +1305,19 @@ pub const POSTGRES: &str = r#"{
           "field": "deletedAt",
           "qualified": "tenant_user.deleted_at",
           "timestamp": true,
-          "audit": "deletedAt"
+          "audit": "deletedAt",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         },
         {
           "name": "deletedBy",

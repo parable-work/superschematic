@@ -240,6 +240,7 @@ export interface TenantUserFilter {
   id?: UuidFilter<T.IdentityUUID>;
   tenantId?: UuidFilter<T.IdentityUUID>;
   displayName?: StringFilter<string> & NullFilter;
+  deletedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   _version?: NumberFilter<number>;
   /** The rows whose tenant is among the Tenant rows the filter finds (D90). */
   tenant?: TenantFilter;
@@ -295,7 +296,7 @@ export const tenantUserTable: TableDefinition = {
     { name: "id", column: "id", field: "id", qualified: "tenant_user.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "tenantId", column: "tenant_id", field: "tenant", qualified: "tenant_user.tenant_id", uuid: true, required: true, relation: "Tenant", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "displayName", column: "display_name", field: "displayName", qualified: "tenant_user.display_name", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "tenant_user.deleted_at", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "tenant_user.deleted_at", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
     { name: "deletedBy", column: "deleted_by", field: "deletedBy", qualified: "tenant_user.deleted_by", uuid: true, audit: "deletedBy" },
     { name: "_version", column: "_version", field: "_version", qualified: "tenant_user._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],

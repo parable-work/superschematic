@@ -161,7 +161,7 @@ export const depotTable: TableDefinition = {
     { name: "name", column: "\"name\"", field: "name", qualified: "depot.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "capacity", column: "capacity", field: "capacity", qualified: "depot.capacity", int64: true, required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "revision", column: "revision", field: "revision", qualified: "depot.revision", int64: true, required: true, default: 0, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
-    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "depot.deleted_at", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "depot.deleted_at", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
     columns: "\"id\", \"name\", \"capacity\", \"revision\", \"deleted_at\"",

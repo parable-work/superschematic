@@ -59,7 +59,9 @@ func TestTablesOfModelsALedger(t *testing.T) {
 	for column, want := range map[string]FilterKind{
 		"id": FilterUUID, "account_id": FilterUUID, "amount_cents": FilterInt, "booked_on": FilterDate, "kind": FilterString,
 		"memo": FilterString, "tags": FilterStringList, "metadata": FilterJSON, "reviewed_at": FilterDateTime, "settles_at": FilterLocalDateTime, "created_at": FilterDateTime,
-		"created_by": FilterUUID, "deleted_at": FilterNone,
+		// deletedAt filters as a time (#1049), which a read that includes
+		// deleted rows tells them by, and deletedBy keeps no filter.
+		"created_by": FilterUUID, "deleted_at": FilterDateTime, "deleted_by": FilterNone,
 	} {
 		if kinds[column] != want {
 			t.Errorf("Entry.%s filters as %q, want %q", column, kinds[column], want)

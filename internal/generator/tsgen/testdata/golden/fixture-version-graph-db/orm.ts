@@ -1385,6 +1385,7 @@ export interface RecipeRefFilter {
   createdBy?: UuidFilter<T.IdentityUUID>;
   updatedAt?: DateTimeFilter<T.TemporalDateTime>;
   updatedBy?: UuidFilter<T.IdentityUUID>;
+  deletedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   _version?: NumberFilter<number>;
   /** The rows a Cover row's ref points at, or none does. */
   referencedByCoverRef?: ReferencedByFilter;
@@ -1482,7 +1483,7 @@ export const recipeRefTable: TableDefinition = {
     { name: "createdBy", column: "created_by", field: "createdBy", qualified: "recipe_ref.created_by", uuid: true, required: true, audit: "createdBy", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "updatedAt", column: "updated_at", field: "updatedAt", qualified: "recipe_ref.updated_at", timestamp: true, required: true, audit: "updatedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "updatedBy", column: "updated_by", field: "updatedBy", qualified: "recipe_ref.updated_by", uuid: true, required: true, audit: "updatedBy", filter: ["eq", "ne", "in", "notIn", "isNull"] },
-    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "recipe_ref.deleted_at", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "recipe_ref.deleted_at", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
     { name: "deletedBy", column: "deleted_by", field: "deletedBy", qualified: "recipe_ref.deleted_by", uuid: true, audit: "deletedBy" },
     { name: "_version", column: "_version", field: "_version", qualified: "recipe_ref._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],

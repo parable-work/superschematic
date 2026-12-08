@@ -193,6 +193,7 @@ export interface PlaidItemFilter {
   institution?: StringFilter<string>;
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   updatedAt?: DateTimeFilter<T.TemporalDateTime>;
+  deletedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   /** The rows whose search fields hold each word of the text, in any case (D62). */
   searchText?: string;
   /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
@@ -248,7 +249,7 @@ export const plaidItemTable: TableDefinition = {
     { name: "webhookSecret", column: "webhook_secret", field: "webhookSecret", qualified: "plaid_item.webhook_secret", encrypted: true },
     { name: "createdAt", column: "created_at", field: "createdAt", qualified: "plaid_item.created_at", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "updatedAt", column: "updated_at", field: "updatedAt", qualified: "plaid_item.updated_at", timestamp: true, required: true, audit: "updatedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
-    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "plaid_item.deleted_at", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "plaid_item.deleted_at", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
     columns: "\"id\", \"item_id\", \"institution\", \"access_token\", \"webhook_secret\", \"created_at\", \"updated_at\", \"deleted_at\"",

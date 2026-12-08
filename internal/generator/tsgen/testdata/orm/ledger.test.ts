@@ -249,6 +249,18 @@ describe.skipIf(dsn === '')('the ledger', () => {
     expect(all.rows[1]!.deletedAt).toBeInstanceOf(Date);
     expect((await orm.entry.getManyByIds([keep.id, drop.id])).size).toBe(1);
     expect((await orm.entry.findPage(filter, { includeDeleted: true })).rows).toHaveLength(2);
+    // A filter on deletedAt tells the deleted rows from the live ones, in a
+    // read that includes deleted rows (#1049), and keeps those deleted in a
+    // range; without includeDeleted a read holds live rows alone.
+    const deleted = { ...filter, deletedAt: { isNull: false } };
+    expect((await orm.entry.findMany(deleted, { includeDeleted: true })).rows.map(r => r.id)).toEqual([drop.id]);
+    expect((await orm.entry.findPage(deleted, { includeDeleted: true })).rows.map(r => r.id)).toEqual([drop.id]);
+    expect((await orm.entry.findMany({ ...filter, deletedAt: { isNull: true } }, { includeDeleted: true })).rows.map(r => r.id)).toEqual([keep.id]);
+    expect((await orm.entry.findMany({ ...filter, deletedAt: { gte: all.rows[1]!.deletedAt! } }, { includeDeleted: true })).rows.map(r => r.id)).toEqual([drop.id]);
+    expect((await orm.entry.findMany({ ...filter, deletedAt: { gt: all.rows[1]!.deletedAt! } }, { includeDeleted: true })).total).toBe(0);
+    expect((await orm.entry.findMany(deleted)).total).toBe(0);
+    // A filter on a column that has no operators is refused, never dropped: deletedBy keeps none.
+    await expect(orm.entry.findMany({ ...filter, deletedBy: { eq: bob } } as never, { includeDeleted: true })).rejects.toThrow('orm: Entry.deletedBy takes no filter');
     expect(await orm.entry.deleteMany(filter)).toBe(1);
     expect((await orm.entry.findMany(filter, { includeDeleted: true })).total).toBe(2);
     await orm.entry.hardDeleteOne(drop.id);

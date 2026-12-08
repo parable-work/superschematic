@@ -2640,6 +2640,7 @@ export interface ReviewFilter {
   rating?: NumberFilter<number>;
   title?: StringFilter<string>;
   body?: StringFilter<string>;
+  deletedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   /** The rows whose search fields hold each word of the text, in any case (D62). */
   searchText?: string;
   /** The rows whose product is among the Product rows the filter finds (D90). */
@@ -2702,7 +2703,7 @@ export const reviewTable: TableDefinition = {
     { name: "rating", column: "rating", field: "rating", qualified: "review.rating", required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "title", column: "title", field: "title", qualified: "review.title", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "body", column: "body", field: "body", qualified: "review.body", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "review.deleted_at", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "review.deleted_at", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
     { name: "deletedBy", column: "deleted_by", field: "deletedBy", qualified: "review.deleted_by", uuid: true, audit: "deletedBy" },
   ],
   statements: {

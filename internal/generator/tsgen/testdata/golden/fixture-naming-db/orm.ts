@@ -211,6 +211,7 @@ export interface LineItemFilter {
   categoryId?: UuidFilter<T.IdentityUUID> & NullFilter;
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   updatedAt?: DateTimeFilter<T.TemporalDateTime>;
+  deletedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   /** The rows whose search fields hold each word of the text, in any case (D62). */
   searchText?: string;
   /** The rows whose category is among the Category rows the filter finds; a row whose category is null is not among them (D90). */
@@ -270,7 +271,7 @@ export const lineItemTable: TableDefinition = {
     { name: "categoryId", column: "\"categoryId\"", field: "category", qualified: "\"lineItem\".\"categoryId\"", uuid: true, relation: "Category", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "createdAt", column: "\"createdAt\"", field: "createdAt", qualified: "\"lineItem\".\"createdAt\"", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "updatedAt", column: "\"updatedAt\"", field: "updatedAt", qualified: "\"lineItem\".\"updatedAt\"", timestamp: true, required: true, audit: "updatedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
-    { name: "deletedAt", column: "\"deletedAt\"", field: "deletedAt", qualified: "\"lineItem\".\"deletedAt\"", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "\"deletedAt\"", field: "deletedAt", qualified: "\"lineItem\".\"deletedAt\"", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
     columns: "\"id\", \"amountCents\", \"postedOn\", \"memo\", \"externalId\", \"categoryId\", \"createdAt\", \"updatedAt\", \"deletedAt\"",

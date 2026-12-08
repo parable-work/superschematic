@@ -4595,8 +4595,9 @@ func (f *DocumentLabelFilter) conditions(args *[]interface{}, paramOffset int) [
 
 // LabelFilter provides filtering for Label queries
 type LabelFilter struct {
-	Id   *UUIDFilter
-	Name *StringFilter
+	Id        *UUIDFilter
+	Name      *StringFilter
+	DeletedAt *DateTimeFilter
 	// ParentID allows filtering by foreign key
 	ParentID *UUIDFilter
 	// Parent keeps the rows whose parent is among the live Label rows
@@ -4784,6 +4785,20 @@ func (f *LabelFilter) conditions(args *[]interface{}, paramOffset int) []string 
 			conditions = appendFilterArg(conditions, args, &paramNum, `label."name" ILIKE $%d`, "%"+*f.Name.ILike+"%")
 		}
 		conditions = appendFilterNull(conditions, f.Name.IsNull, `label."name" IS NULL`, `label."name" IS NOT NULL`)
+	}
+	if f.DeletedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `label.deleted_at = $%d`, f.DeletedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `label.deleted_at IS DISTINCT FROM $%d`, f.DeletedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `label.deleted_at > $%d`, f.DeletedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `label.deleted_at >= $%d`, f.DeletedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `label.deleted_at < $%d`, f.DeletedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `label.deleted_at <= $%d`, f.DeletedAt.Lte)
+		if f.DeletedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `label.deleted_at >= $%d`, `label.deleted_at <= $%d`, f.DeletedAt.Between.Start, f.DeletedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `label.deleted_at IN (%s)`, f.DeletedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(label.deleted_at IN (%s)) IS NOT TRUE`, f.DeletedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.DeletedAt.IsNull, `label.deleted_at IS NULL`, `label.deleted_at IS NOT NULL`)
 	}
 	if f.ParentID != nil {
 		if f.ParentID.Eq != nil {
@@ -6256,6 +6271,7 @@ func (f *PurchaseFilter) conditions(args *[]interface{}, paramOffset int) []stri
 type SubscriptionFilter struct {
 	Id         *UUIDFilter
 	Subscriber *StringFilter
+	DeletedAt  *DateTimeFilter
 	// LabelID allows filtering by foreign key
 	LabelID *UUIDFilter
 	// Label keeps the rows whose label is among the live Label rows
@@ -6381,6 +6397,20 @@ func (f *SubscriptionFilter) conditions(args *[]interface{}, paramOffset int) []
 			conditions = appendFilterArg(conditions, args, &paramNum, `subscription.subscriber ILIKE $%d`, "%"+*f.Subscriber.ILike+"%")
 		}
 		conditions = appendFilterNull(conditions, f.Subscriber.IsNull, `subscription.subscriber IS NULL`, `subscription.subscriber IS NOT NULL`)
+	}
+	if f.DeletedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `subscription.deleted_at = $%d`, f.DeletedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `subscription.deleted_at IS DISTINCT FROM $%d`, f.DeletedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `subscription.deleted_at > $%d`, f.DeletedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `subscription.deleted_at >= $%d`, f.DeletedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `subscription.deleted_at < $%d`, f.DeletedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `subscription.deleted_at <= $%d`, f.DeletedAt.Lte)
+		if f.DeletedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `subscription.deleted_at >= $%d`, `subscription.deleted_at <= $%d`, f.DeletedAt.Between.Start, f.DeletedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `subscription.deleted_at IN (%s)`, f.DeletedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(subscription.deleted_at IN (%s)) IS NOT TRUE`, f.DeletedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.DeletedAt.IsNull, `subscription.deleted_at IS NULL`, `subscription.deleted_at IS NOT NULL`)
 	}
 	if f.LabelID != nil {
 		if f.LabelID.Eq != nil {

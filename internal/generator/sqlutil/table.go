@@ -717,8 +717,7 @@ type ColumnModel struct {
 	// element's type with []. Empty for a column the generator adds.
 	Type string
 	// Filter is the kind of the column's filter: FilterNone for a column
-	// the filter holds no condition on, and for an audit field but
-	// createdAt and updatedAt, which the filter does not hold.
+	// the filter holds no condition on, deletedBy among them.
 	Filter FilterKind
 	// Sortable is a column FindPage orders by (D60, amended).
 	Sortable bool
@@ -1300,9 +1299,12 @@ func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scal
 		if class.Enum && f.Required && !ref.IsArray && f.Default != nil {
 			c.EnumDefault = *f.Default
 		}
-		// deletedAt and deletedBy keep no filter: a read leaves deleted
-		// rows out, and includeDeleted says otherwise. Who created a row
-		// and who last wrote it are filtered by as any id is (D108).
+		// deletedAt is filtered by as any time that may be null is (#1049):
+		// a read leaves deleted rows out unless includeDeleted says
+		// otherwise, and with it the filter tells the deleted rows from the
+		// live ones, or keeps those deleted in a range. deletedBy keeps no
+		// filter. Who created a row and who last wrote it are filtered by as
+		// any id is (D108).
 		if c.Encrypted {
 			c.EncryptedTypeTag = EncryptedTypeTag(ref)
 			if f.BlindIndex {
@@ -1312,7 +1314,7 @@ func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scal
 				c.BlindIndexQualified = Qualify(name, bidx)
 				c.Filter = FilterBlindIndex
 			}
-		} else if c.Audit != AuditDeletedAt && c.Audit != AuditDeletedBy {
+		} else if c.Audit != AuditDeletedBy {
 			c.Filter = class.FilterKind(ref.IsArray)
 		}
 		c.Sortable = c.Key || sortableColumn(c, ir.SortValue(schema, ref))

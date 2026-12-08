@@ -359,6 +359,7 @@ export interface DepotFilter {
   name?: StringFilter<string>;
   capacity?: NumberFilter<T.GenericInt64>;
   revision?: NumberFilter<T.GenericInt64>;
+  deletedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
   allOf?: readonly DepotFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
@@ -417,7 +418,7 @@ export const depotTable: TableDefinition = {
     { name: "name", column: "\"name\"", field: "name", qualified: "depot.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "capacity", column: "capacity", field: "capacity", qualified: "depot.capacity", int64: true, required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "revision", column: "revision", field: "revision", qualified: "depot.revision", int64: true, required: true, default: 0, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
-    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "depot.deleted_at", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "depot.deleted_at", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
     columns: "\"id\", \"name\", \"capacity\", \"revision\", \"deleted_at\"",

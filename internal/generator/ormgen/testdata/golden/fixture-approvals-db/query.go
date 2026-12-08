@@ -1038,6 +1038,7 @@ type NoteFilter struct {
 	Pinned          *BoolFilter
 	Views           *FloatFilter
 	CreatedBy       *UUIDFilter
+	DeletedAt       *DateTimeFilter
 	Status          *StateFilter[NoteStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
@@ -1275,6 +1276,20 @@ func (f *NoteFilter) conditions(args *[]interface{}, paramOffset int) []string {
 			conditions = append(conditions, fmt.Sprintf(`(note.created_by IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
 		conditions = appendFilterNull(conditions, f.CreatedBy.IsNull, `note.created_by IS NULL`, `note.created_by IS NOT NULL`)
+	}
+	if f.DeletedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `note.deleted_at = $%d`, f.DeletedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `note.deleted_at IS DISTINCT FROM $%d`, f.DeletedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `note.deleted_at > $%d`, f.DeletedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `note.deleted_at >= $%d`, f.DeletedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `note.deleted_at < $%d`, f.DeletedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `note.deleted_at <= $%d`, f.DeletedAt.Lte)
+		if f.DeletedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `note.deleted_at >= $%d`, `note.deleted_at <= $%d`, f.DeletedAt.Between.Start, f.DeletedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `note.deleted_at IN (%s)`, f.DeletedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(note.deleted_at IN (%s)) IS NOT TRUE`, f.DeletedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.DeletedAt.IsNull, `note.deleted_at IS NULL`, `note.deleted_at IS NOT NULL`)
 	}
 	if f.Status != nil {
 		if f.Status.Eq != nil {

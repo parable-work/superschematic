@@ -1118,6 +1118,7 @@ type PlaidItemFilter struct {
 	WebhookSecret *StringFilter
 	CreatedAt     *DateTimeFilter
 	UpdatedAt     *DateTimeFilter
+	DeletedAt     *DateTimeFilter
 	// SearchText keeps the rows whose search fields hold each of its words,
 	// in any case (D62): its runs of characters that are not White_Space,
 	// the first 8 of them. Each word is a condition on the table's
@@ -1301,6 +1302,20 @@ func (f *PlaidItemFilter) conditions(args *[]interface{}, paramOffset int) []str
 		conditions = appendFilterIn(conditions, args, &paramNum, `plaid_item.updated_at IN (%s)`, f.UpdatedAt.In)
 		conditions = appendFilterIn(conditions, args, &paramNum, `(plaid_item.updated_at IN (%s)) IS NOT TRUE`, f.UpdatedAt.NotIn)
 		conditions = appendFilterNull(conditions, f.UpdatedAt.IsNull, `plaid_item.updated_at IS NULL`, `plaid_item.updated_at IS NOT NULL`)
+	}
+	if f.DeletedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `plaid_item.deleted_at = $%d`, f.DeletedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `plaid_item.deleted_at IS DISTINCT FROM $%d`, f.DeletedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `plaid_item.deleted_at > $%d`, f.DeletedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `plaid_item.deleted_at >= $%d`, f.DeletedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `plaid_item.deleted_at < $%d`, f.DeletedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `plaid_item.deleted_at <= $%d`, f.DeletedAt.Lte)
+		if f.DeletedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `plaid_item.deleted_at >= $%d`, `plaid_item.deleted_at <= $%d`, f.DeletedAt.Between.Start, f.DeletedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `plaid_item.deleted_at IN (%s)`, f.DeletedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(plaid_item.deleted_at IN (%s)) IS NOT TRUE`, f.DeletedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.DeletedAt.IsNull, `plaid_item.deleted_at IS NULL`, `plaid_item.deleted_at IS NOT NULL`)
 	}
 
 	if f.SearchText != nil {

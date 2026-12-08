@@ -1402,6 +1402,7 @@ type LineItemFilter struct {
 	ExternalId  *StringFilter
 	CreatedAt   *DateTimeFilter
 	UpdatedAt   *DateTimeFilter
+	DeletedAt   *DateTimeFilter
 	// CategoryID allows filtering by foreign key
 	CategoryID *UUIDFilter
 	// Category keeps the rows whose category is among the Category rows
@@ -1639,6 +1640,20 @@ func (f *LineItemFilter) conditions(args *[]interface{}, paramOffset int) []stri
 		conditions = appendFilterIn(conditions, args, &paramNum, `"lineItem"."updatedAt" IN (%s)`, f.UpdatedAt.In)
 		conditions = appendFilterIn(conditions, args, &paramNum, `("lineItem"."updatedAt" IN (%s)) IS NOT TRUE`, f.UpdatedAt.NotIn)
 		conditions = appendFilterNull(conditions, f.UpdatedAt.IsNull, `"lineItem"."updatedAt" IS NULL`, `"lineItem"."updatedAt" IS NOT NULL`)
+	}
+	if f.DeletedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `"lineItem"."deletedAt" = $%d`, f.DeletedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"lineItem"."deletedAt" IS DISTINCT FROM $%d`, f.DeletedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"lineItem"."deletedAt" > $%d`, f.DeletedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"lineItem"."deletedAt" >= $%d`, f.DeletedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"lineItem"."deletedAt" < $%d`, f.DeletedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"lineItem"."deletedAt" <= $%d`, f.DeletedAt.Lte)
+		if f.DeletedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `"lineItem"."deletedAt" >= $%d`, `"lineItem"."deletedAt" <= $%d`, f.DeletedAt.Between.Start, f.DeletedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `"lineItem"."deletedAt" IN (%s)`, f.DeletedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("lineItem"."deletedAt" IN (%s)) IS NOT TRUE`, f.DeletedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.DeletedAt.IsNull, `"lineItem"."deletedAt" IS NULL`, `"lineItem"."deletedAt" IS NOT NULL`)
 	}
 	if f.CategoryID != nil {
 		if f.CategoryID.Eq != nil {

@@ -29,7 +29,7 @@ decodeRow, so a raw query of its columns reads back as its row type:
 query(text, values, { decode: <table>Table }) reads them so (D89).
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -68,6 +68,7 @@ export interface ShelfFilter {
   createdBy?: UuidFilter<T.IdentityUUID>;
   updatedAt?: DateTimeFilter<T.TemporalDateTime>;
   updatedBy?: UuidFilter<T.IdentityUUID>;
+  deletedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   _version?: NumberFilter<number>;
   /** The rows a Stock row's shelf points at, or none does. */
   referencedByStockShelf?: ReferencedByFilter;
@@ -124,7 +125,7 @@ export const shelfTable: TableDefinition = {
     { name: "createdBy", column: "created_by", field: "createdBy", qualified: "shelf.created_by", uuid: true, required: true, audit: "createdBy", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "updatedAt", column: "updated_at", field: "updatedAt", qualified: "shelf.updated_at", timestamp: true, required: true, audit: "updatedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "updatedBy", column: "updated_by", field: "updatedBy", qualified: "shelf.updated_by", uuid: true, required: true, audit: "updatedBy", filter: ["eq", "ne", "in", "notIn", "isNull"] },
-    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "shelf.deleted_at", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "shelf.deleted_at", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
     { name: "deletedBy", column: "deleted_by", field: "deletedBy", qualified: "shelf.deleted_by", uuid: true, audit: "deletedBy" },
     { name: "_version", column: "_version", field: "_version", qualified: "shelf._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],

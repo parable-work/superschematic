@@ -866,6 +866,7 @@ export interface LabelFilter {
   id?: UuidFilter<T.IdentityUUID>;
   name?: StringFilter<string>;
   parentId?: UuidFilter<T.IdentityUUID> & NullFilter;
+  deletedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   /** The rows a DocumentLabel row's label points at, or none does. */
   referencedByDocumentLabelLabel?: ReferencedByFilter;
   /** The rows a LabelCode row's label points at, or none does. */
@@ -942,7 +943,7 @@ export const labelTable: TableDefinition = {
     { name: "id", column: "id", field: "id", qualified: "label.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "name", column: "\"name\"", field: "name", qualified: "label.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "parentId", column: "parent_id", field: "parent", qualified: "label.parent_id", uuid: true, relation: "Label", filter: ["eq", "ne", "in", "notIn", "isNull"] },
-    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "label.deleted_at", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "label.deleted_at", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
     { name: "deletedBy", column: "deleted_by", field: "deletedBy", qualified: "label.deleted_by", uuid: true, audit: "deletedBy" },
   ],
   statements: {
@@ -1772,6 +1773,7 @@ export interface SubscriptionFilter {
   id?: UuidFilter<T.IdentityUUID>;
   subscriber?: StringFilter<string>;
   labelId?: UuidFilter<T.IdentityUUID>;
+  deletedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   /** The rows whose label is among the live Label rows the filter finds (D90). */
   label?: LabelFilter;
   /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
@@ -1824,7 +1826,7 @@ export const subscriptionTable: TableDefinition = {
     { name: "id", column: "id", field: "id", qualified: "subscription.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "subscriber", column: "subscriber", field: "subscriber", qualified: "subscription.subscriber", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "labelId", column: "label_id", field: "label", qualified: "subscription.label_id", uuid: true, required: true, relation: "Label", filter: ["eq", "ne", "in", "notIn", "isNull"] },
-    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "subscription.deleted_at", timestamp: true, audit: "deletedAt" },
+    { name: "deletedAt", column: "deleted_at", field: "deletedAt", qualified: "subscription.deleted_at", timestamp: true, audit: "deletedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
     { name: "deletedBy", column: "deleted_by", field: "deletedBy", qualified: "subscription.deleted_by", uuid: true, audit: "deletedBy" },
   ],
   statements: {

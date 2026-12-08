@@ -1398,6 +1398,20 @@ soft-deletable:
 ([Who wrote a row](#who-wrote-a-row)): in an operation its caller, and in
 a job or a worker the user it names.
 
+A read that includes deleted rows tells them from the live ones by a
+filter on `deletedAt`, which takes what any time that may be null takes
+(`DeletedAt` in Go, `deleted_at` in Rust). In TypeScript, the rows in the
+bin are:
+
+```ts
+const { rows } = await orm.review.findMany({ deletedAt: { isNull: false } }, { includeDeleted: true });
+```
+
+`isNull: true` keeps the live rows, and `gte`, `lt` and `between` the rows
+deleted in a range of time. Without `includeDeleted` a read holds live
+rows alone, whatever the filter keeps, so a filter for deleted rows finds
+none. `deletedBy` takes no filter.
+
 ## Who wrote a row
 
 A table's `createdBy`, `updatedBy` and `deletedBy` fields record the
@@ -3041,6 +3055,15 @@ alike, and whose `ILike` Postgres refuses on JSONB. A Rust repository on a
 SQLite file compares them alike too (D116): SQLite holds the value as
 text, so its `eq`, `ne`, `in` and `notIn` compare the nodes `json_tree`
 reads of each value, a number written `2` or `2.0` the same.
+
+A TypeScript filter never drops a member. The filter type has a member
+only for a column a filter compares; a column it has none for, `deletedBy`,
+a JSON object, a map, a vector or an `Encrypted<T>` field with no
+`@blindIndex`, has no operators, and a filter that names one all the same,
+through a cast or a value built at run time, throws before it reads,
+naming the table and the column: `orm: Review.deletedBy takes no filter`.
+A member that names no value (`{}`, or each operator `undefined`) asks for
+nothing and adds no condition, as on any column.
 
 The repositories of a `@versioned` table read its history and fence a
 write on its version as the Go ORM does (#655): `getVersion`,

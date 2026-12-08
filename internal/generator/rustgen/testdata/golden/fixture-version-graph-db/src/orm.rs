@@ -3718,6 +3718,7 @@ pub struct RecipeRefFilter {
     pub created_by: Option<orm::Equals<IdentityUUID>>,
     pub updated_at: Option<orm::Ordered<TemporalDateTime>>,
     pub updated_by: Option<orm::Equals<IdentityUUID>>,
+    pub deleted_at: Option<orm::Ordered<TemporalDateTime>>,
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose root is among the Recipe rows the filter finds (D90).
     pub root: Option<Box<RecipeFilter>>,
@@ -3791,6 +3792,9 @@ impl Serialize for RecipeRefFilter {
             len += 1;
         }
         if self.updated_by.is_some() {
+            len += 1;
+        }
+        if self.deleted_at.is_some() {
             len += 1;
         }
         if self.version.is_some() {
@@ -3877,6 +3881,9 @@ impl Serialize for RecipeRefFilter {
         }
         if let Some(ref value) = self.updated_by {
             state.serialize_field("updatedBy", value)?;
+        }
+        if let Some(ref value) = self.deleted_at {
+            state.serialize_field("deletedAt", value)?;
         }
         if let Some(ref value) = self.version {
             state.serialize_field("_version", value)?;
@@ -8359,7 +8366,19 @@ pub const POSTGRES: &str = r#"{
           "field": "deletedAt",
           "qualified": "recipe_ref.deleted_at",
           "timestamp": true,
-          "audit": "deletedAt"
+          "audit": "deletedAt",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         },
         {
           "name": "deletedBy",

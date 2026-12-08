@@ -309,6 +309,7 @@ pub struct ShelfFilter {
     pub created_by: Option<orm::Equals<IdentityUUID>>,
     pub updated_at: Option<orm::Ordered<TemporalDateTime>>,
     pub updated_by: Option<orm::Equals<IdentityUUID>>,
+    pub deleted_at: Option<orm::Ordered<TemporalDateTime>>,
     pub version: Option<orm::Ordered<i64>>,
     /// The rows some Stock row's shelf points at, or those none does.
     pub referenced_by_stock_shelf: Option<orm::ReferencedBy>,
@@ -345,6 +346,9 @@ impl Serialize for ShelfFilter {
         if self.updated_by.is_some() {
             len += 1;
         }
+        if self.deleted_at.is_some() {
+            len += 1;
+        }
         if self.version.is_some() {
             len += 1;
         }
@@ -378,6 +382,9 @@ impl Serialize for ShelfFilter {
         }
         if let Some(ref value) = self.updated_by {
             state.serialize_field("updatedBy", value)?;
+        }
+        if let Some(ref value) = self.deleted_at {
+            state.serialize_field("deletedAt", value)?;
         }
         if let Some(ref value) = self.version {
             state.serialize_field("_version", value)?;
@@ -877,7 +884,19 @@ pub const POSTGRES: &str = r#"{
           "field": "deletedAt",
           "qualified": "shelf.deleted_at",
           "timestamp": true,
-          "audit": "deletedAt"
+          "audit": "deletedAt",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         },
         {
           "name": "deletedBy",

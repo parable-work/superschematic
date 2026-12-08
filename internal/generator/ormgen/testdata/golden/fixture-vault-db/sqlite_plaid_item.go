@@ -246,6 +246,61 @@ func (f *PlaidItemFilter) sqliteConditions(args *[]any) []string {
 			}
 		}
 	}
+	if f.DeletedAt != nil {
+		if f.DeletedAt.Eq != nil {
+			*args = append(*args, sqliteTimeText(*f.DeletedAt.Eq))
+			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at = ?%d`, len(*args)))
+		}
+		if f.DeletedAt.Ne != nil {
+			*args = append(*args, sqliteTimeText(*f.DeletedAt.Ne))
+			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at IS DISTINCT FROM ?%d`, len(*args)))
+		}
+		if f.DeletedAt.Gt != nil {
+			*args = append(*args, sqliteTimeText(*f.DeletedAt.Gt))
+			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at > ?%d`, len(*args)))
+		}
+		if f.DeletedAt.Gte != nil {
+			*args = append(*args, sqliteTimeText(*f.DeletedAt.Gte))
+			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at >= ?%d`, len(*args)))
+		}
+		if f.DeletedAt.Lt != nil {
+			*args = append(*args, sqliteTimeText(*f.DeletedAt.Lt))
+			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at < ?%d`, len(*args)))
+		}
+		if f.DeletedAt.Lte != nil {
+			*args = append(*args, sqliteTimeText(*f.DeletedAt.Lte))
+			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at <= ?%d`, len(*args)))
+		}
+		if f.DeletedAt.Between != nil {
+			*args = append(*args, sqliteTimeText(f.DeletedAt.Between.Start))
+			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at >= ?%d`, len(*args)))
+			*args = append(*args, sqliteTimeText(f.DeletedAt.Between.End))
+			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at <= ?%d`, len(*args)))
+		}
+		if len(f.DeletedAt.In) > 0 {
+			placeholders := make([]string, len(f.DeletedAt.In))
+			for i, value := range f.DeletedAt.In {
+				*args = append(*args, sqliteTimeText(value))
+				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
+			}
+			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.DeletedAt.NotIn) > 0 {
+			placeholders := make([]string, len(f.DeletedAt.NotIn))
+			for i, value := range f.DeletedAt.NotIn {
+				*args = append(*args, sqliteTimeText(value))
+				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
+			}
+			conditions = append(conditions, fmt.Sprintf(`(plaid_item.deleted_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.DeletedAt.IsNull != nil {
+			if *f.DeletedAt.IsNull {
+				conditions = append(conditions, `plaid_item.deleted_at IS NULL`)
+			} else {
+				conditions = append(conditions, `plaid_item.deleted_at IS NOT NULL`)
+			}
+		}
+	}
 	if f.SearchText != nil {
 		for _, term := range searchTerms(*f.SearchText) {
 			*args = append(*args, searchLikePattern(term))

@@ -2834,6 +2834,7 @@ pub struct NoteFilter {
     pub project: Option<orm::Text<String>>,
     pub title: Option<orm::Text<String>>,
     pub text: Option<orm::Text<String>>,
+    pub deleted_at: Option<orm::Ordered<TemporalDateTime>>,
     /// The rows every one of the filters finds, beside the other members (D99).
     pub all_of: Vec<NoteFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
@@ -2861,6 +2862,9 @@ impl Serialize for NoteFilter {
         if self.text.is_some() {
             len += 1;
         }
+        if self.deleted_at.is_some() {
+            len += 1;
+        }
         if !self.all_of.is_empty() {
             len += 1;
         }
@@ -2882,6 +2886,9 @@ impl Serialize for NoteFilter {
         }
         if let Some(ref value) = self.text {
             state.serialize_field("text", value)?;
+        }
+        if let Some(ref value) = self.deleted_at {
+            state.serialize_field("deletedAt", value)?;
         }
         if !self.all_of.is_empty() {
             state.serialize_field("allOf", &self.all_of)?;
@@ -12682,7 +12689,19 @@ pub const POSTGRES: &str = r#"{
           "field": "deletedAt",
           "qualified": "note.deleted_at",
           "timestamp": true,
-          "audit": "deletedAt"
+          "audit": "deletedAt",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         }
       ],
       "statements": {
@@ -16915,7 +16934,19 @@ pub const SQLITE: &str = r#"{
           "field": "deletedAt",
           "qualified": "note.deleted_at",
           "timestamp": true,
-          "audit": "deletedAt"
+          "audit": "deletedAt",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         }
       ],
       "statements": {
