@@ -494,6 +494,62 @@ func TestSubscriptionClientKeepsSubscriptionAfterReset(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+// A subscription whose onEvent is slower than the socket keeps every frame
+// the socket brought, in order, and then its terminal error: the reader
+// queues them without a bound, as the TypeScript SDK does, where it held
+// 64 and dropped the rest (#696).
+func TestSubscriptionClientKeepsEveryFrameForASlowConsumer(t *testing.T) {
+	const burst = 300
+	srv := fakeMultiplexServer(t, func(conn *sdkWSConn) {
+		raw, err := conn.ReadText()
+		if err != nil {
+			return
+		}
+		var frame []any
+		if err := json.Unmarshal(raw, &frame); err != nil || len(frame) < 2 {
+			return
+		}
+		subID, _ := frame[1].(string)
+		for i := range burst {
+			_ = conn.WriteText([]byte(fmt.Sprintf("{\"type\":\"item\",\"subId\":%q,\"cursor\":\"c%03d\",\"data\":{\"id\":\"ord-%d\",\"status\":\"open\"}}", subID, i, i)))
+		}
+		_ = conn.WriteText([]byte(fmt.Sprintf("{\"type\":\"closed\",\"subId\":%q,\"code\":\"forbidden\",\"status\":403,\"message\":\"revoked\"}", subID)))
+		// Hold the socket open until the client is done.
+		_, _ = conn.ReadText()
+	})
+	defer srv.Close()
+
+	client, err := New(SDKConfig{BaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	sc := client.Subscriptions()
+	defer sc.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var cursors []string
+	err = sc.Subscribe(ctx, "listOrders", nil, "", func(ev SubscriptionEvent) bool {
+		if len(cursors) == 0 {
+			// The first frame waits until the socket brought them all.
+			time.Sleep(300 * time.Millisecond)
+		}
+		cursors = append(cursors, ev.Cursor)
+		return true
+	})
+	if len(cursors) != burst {
+		t.Fatalf("onEvent saw %d frames, want %d", len(cursors), burst)
+	}
+	for i, c := range cursors {
+		if want := fmt.Sprintf("c%03d", i); c != want {
+			t.Fatalf("frame %d cursor = %q, want %q", i, c, want)
+		}
+	}
+	var forbidden *AuthorizationError
+	if !errors.As(err, &forbidden) {
+		t.Fatalf("Subscribe = %v (%T), want the closed frame's 403 after every item", err, err)
+	}
+}
 `
 	if err := os.WriteFile(filepath.Join(sdkDir, "subscribe_live_test.go"), []byte(liveTest), 0o600); err != nil {
 		t.Fatal(err)

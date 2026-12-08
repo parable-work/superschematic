@@ -1176,12 +1176,20 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 	w.WriteHeader(http.StatusOK)
 	_ = rc.Flush()
 
+	// Frames go out through a queue bounded by MaxQueueFrames and
+	// MaxQueueBytes: a client that reads too slowly gets closed
+	// ("slow_consumer") and the stream ends (#927). A stream's last frame
+	// (closed, error, reconnect) is queued past the bounds.
+	sw := newSSEWriter(w, rc, params.MaxQueueFrames, params.MaxQueueBytes)
+	defer sw.finish()
 	writeFrame := func(event, data, id string) bool {
-		if _, err := w.Write([]byte(FormatSSEEvent(event, data, id))); err != nil {
-			return false
+		frame := FormatSSEEvent(event, data, id)
+		switch event {
+		case "closed", "error", "reconnect":
+			sw.writeTerminal(frame)
+			return true
 		}
-		_ = rc.Flush()
-		return true
+		return sw.write(frame, subID)
 	}
 
 	// Buffered signal channels so hub notifications never block.

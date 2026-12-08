@@ -18,7 +18,11 @@ type MultiplexOperation struct {
 	// CheckOpen optionally validates rate limits, permissions, and parameters
 	// on each SUB open, returning an *ErrorEvent on refusal.
 	CheckOpen func(r *http.Request, params map[string]any) *ErrorEvent
-	// RecheckAuth re-runs authentication and permission checks on fan-out batches.
+	// RecheckAuth runs the route's authentication and permission checks: at
+	// the open of each subscription, whose caller it establishes, and again
+	// before each run after the first. A caller that no longer passes, or
+	// that is another caller than the one the subscription opened with,
+	// closes every subscription on the socket.
 	RecheckAuth func(r *http.Request) (*http.Request, *ErrorEvent)
 	// Run executes the read operation for params and returns the result view.
 	Run func(ctx context.Context, r *http.Request, params map[string]any) (any, error)
@@ -121,8 +125,10 @@ type multiplexSession struct {
 }
 
 type activeMuxSub struct {
-	subID       string
-	op          MultiplexOperation
+	subID string
+	op    MultiplexOperation
+	// subject is the caller's subject when the subscription opened.
+	subject     string
 	params      map[string]any
 	pathParams  map[string]string
 	cancel      context.CancelFunc
@@ -134,7 +140,11 @@ type activeMuxSub struct {
 	buffering       bool
 	bufferedPending bool
 
-	mu           sync.Mutex
+	mu sync.Mutex
+	// req is the request the subscription runs as, carrying its caller,
+	// and caller that caller (RecheckAuth refreshes both).
+	req          *http.Request
+	caller       Caller
 	seq          int64
 	lastHash     string
 	cursor       string
@@ -395,6 +405,22 @@ func (s *multiplexSession) closeSub(subID, code string, status int, message stri
 	})
 }
 
+// refuse answers a SUB its open check refused: a 401 or 403 closes the
+// SUB and every subscription on the socket, as its credentials are the
+// socket's, and any other refusal closes the one subscription.
+func (s *multiplexSession) refuse(subID string, errEv *ErrorEvent) {
+	if errEv.Status == http.StatusUnauthorized || errEv.Status == http.StatusForbidden {
+		code := "unauthorized"
+		if errEv.Status == http.StatusForbidden {
+			code = "forbidden"
+		}
+		s.sendTerminalFrame(Frame{Type: "closed", SubID: subID, Code: code, Status: errEv.Status, Message: errEv.Message})
+		s.closeAll(code, errEv.Status, errEv.Message)
+		return
+	}
+	s.sendFrame(Frame{Type: "closed", SubID: subID, Code: errEv.Code, Status: errEv.Status, Message: errEv.Message})
+}
+
 func (s *multiplexSession) openSub(subID, opName string, params map[string]any, cursor string) {
 	if subID == "" {
 		s.sendFrame(Frame{Type: "closed", Code: "bad_request", Status: http.StatusBadRequest, Message: "subId is required"})
@@ -436,15 +462,7 @@ func (s *multiplexSession) openSub(subID, opName string, params map[string]any, 
 	if s.recheckConnAuth != nil {
 		refreshed, errEv := s.recheckConnAuth(s.baseReq)
 		if errEv != nil {
-			if errEv.Status == http.StatusUnauthorized || errEv.Status == http.StatusForbidden {
-				code := "unauthorized"
-				if errEv.Status == http.StatusForbidden {
-					code = "forbidden"
-				}
-				s.closeAll(code, errEv.Status, errEv.Message)
-				return
-			}
-			s.sendFrame(Frame{Type: "closed", SubID: subID, Code: errEv.Code, Status: errEv.Status, Message: errEv.Message})
+			s.refuse(subID, errEv)
 			return
 		}
 		if refreshed != nil {
@@ -456,21 +474,32 @@ func (s *multiplexSession) openSub(subID, opName string, params map[string]any, 
 	}
 	if op.CheckOpen != nil {
 		if errEv := op.CheckOpen(s.baseReq, params); errEv != nil {
-			if errEv.Status == http.StatusUnauthorized || errEv.Status == http.StatusForbidden {
-				code := "unauthorized"
-				if errEv.Status == http.StatusForbidden {
-					code = "forbidden"
-				}
-				s.closeAll(code, errEv.Status, errEv.Message)
-				return
-			}
-			s.sendFrame(Frame{Type: "closed", SubID: subID, Code: errEv.Code, Status: errEv.Status, Message: errEv.Message})
+			s.refuse(subID, errEv)
 			return
 		}
 	}
 
+	// The subscription's caller: the route's own authentication and
+	// permission checks, run on the socket's request (#696). A socket
+	// carries one set of credentials, so a refusal closes the socket.
+	s.mu.Lock()
+	subReq := s.baseReq
+	caller := s.caller
+	s.mu.Unlock()
+	if op.RecheckAuth != nil {
+		refreshed, errEv := op.RecheckAuth(subReq)
+		if errEv != nil {
+			s.refuse(subID, errEv)
+			return
+		}
+		if refreshed != nil {
+			subReq = refreshed
+			caller = CallerFromRequest(refreshed)
+		}
+	}
+
 	slotCap := max(op.Config.MaxStreamsPerCaller, s.maxSubs)
-	releaseSlot, ok := s.hub.AcquireSlot(s.caller.Key, slotCap)
+	releaseSlot, ok := s.hub.AcquireSlot(caller.Key, slotCap)
 	if !ok {
 		s.sendFrame(Frame{
 			Type:    "closed",
@@ -482,7 +511,7 @@ func (s *multiplexSession) openSub(subID, opName string, params map[string]any, 
 		return
 	}
 
-	subCtx, cancel := context.WithCancel(s.baseReq.Context())
+	subCtx, cancel := context.WithCancel(subReq.Context())
 	pathParams := make(map[string]string, len(params))
 	for k, v := range params {
 		if v != nil {
@@ -493,6 +522,9 @@ func (s *multiplexSession) openSub(subID, opName string, params map[string]any, 
 	sub := &activeMuxSub{
 		subID:       subID,
 		op:          op,
+		subject:     caller.Subject,
+		req:         subReq,
+		caller:      caller,
 		params:      params,
 		pathParams:  pathParams,
 		cancel:      cancel,
@@ -506,9 +538,9 @@ func (s *multiplexSession) openSub(subID, opName string, params map[string]any, 
 	// Step 2: Register in Hub/Registry in Buffering state BEFORE backfill (#927).
 	handleNotice := func(notice *Notice) {
 		if notice != nil {
-			s.mu.Lock()
-			caller := s.caller
-			s.mu.Unlock()
+			sub.mu.Lock()
+			caller := sub.caller
+			sub.mu.Unlock()
 			matched := false
 			for _, w := range op.Config.Watches {
 				if MatchesWatch(*notice, w, pathParams, caller, s.permMatcher) {
@@ -669,13 +701,16 @@ func (s *multiplexSession) executeSub(ctx context.Context, sub *activeMuxSub, is
 		return false
 	}
 
-	s.mu.Lock()
-	req := s.baseReq
-	s.mu.Unlock()
+	sub.mu.Lock()
+	req := sub.req
+	sub.mu.Unlock()
 
 	if !isBackfill {
 		if s.recheckConnAuth != nil {
-			refreshed, errEv := s.recheckConnAuth(req)
+			s.mu.Lock()
+			base := s.baseReq
+			s.mu.Unlock()
+			refreshed, errEv := s.recheckConnAuth(base)
 			if errEv != nil {
 				if errEv.Status == http.StatusUnauthorized || errEv.Status == http.StatusForbidden {
 					code := "unauthorized"
@@ -689,11 +724,15 @@ func (s *multiplexSession) executeSub(ctx context.Context, sub *activeMuxSub, is
 				return false
 			}
 			if refreshed != nil {
-				req = refreshed
 				s.mu.Lock()
 				s.baseReq = refreshed
 				s.caller = CallerFromRequest(refreshed)
 				s.mu.Unlock()
+				// Without a route check of its own, the subscription runs
+				// as the connection's caller.
+				if sub.op.RecheckAuth == nil {
+					req = refreshed
+				}
 			}
 		}
 		if sub.op.RecheckAuth != nil {
@@ -711,7 +750,18 @@ func (s *multiplexSession) executeSub(ctx context.Context, sub *activeMuxSub, is
 				return false
 			}
 			if refreshed != nil {
+				caller := CallerFromRequest(refreshed)
+				// The credentials now name another caller: the
+				// subscription's watches and slot were the first one's.
+				if caller.Subject != sub.subject {
+					s.closeAll("unauthorized", http.StatusUnauthorized, "The subscription's caller changed")
+					return false
+				}
 				req = refreshed
+				sub.mu.Lock()
+				sub.req = refreshed
+				sub.caller = caller
+				sub.mu.Unlock()
 			}
 		}
 	}
@@ -787,6 +837,16 @@ func (s *multiplexSession) executeSub(ctx context.Context, sub *activeMuxSub, is
 				}
 			}
 			return true
+		}
+		// A run the route refused for its caller ends the socket, as the
+		// TypeScript runtime's does: its credentials are every subscription's.
+		if ev.Status == http.StatusUnauthorized || ev.Status == http.StatusForbidden {
+			code := "unauthorized"
+			if ev.Status == http.StatusForbidden {
+				code = "forbidden"
+			}
+			s.closeAll(code, ev.Status, ev.Message)
+			return false
 		}
 		s.closeSub(sub.subID, ev.Code, ev.Status, ev.Message)
 		return false

@@ -705,11 +705,15 @@ export type {
   SubscriptionWatchFilter,
   SubscriptionWatchSpec,
 } from './subscribe.js';
-export { MultiplexSubscriptionSession } from './multiplex.js';
+export { MultiplexSubscriptionSession, multiplexBaseContext, multiplexWebSockets } from './multiplex.js';
 export type {
   MultiplexOperationEntry,
+  MultiplexRoute,
+  MultiplexServerSocket,
   MultiplexSessionOptions,
   MultiplexSocket,
+  MultiplexSocketData,
+  MultiplexUpgradeServer,
 } from './multiplex.js';
 export {
   DEFAULT_SINGLEFLIGHT_LEADER_TIMEOUT_MS,

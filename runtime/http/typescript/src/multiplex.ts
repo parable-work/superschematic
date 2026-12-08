@@ -3,6 +3,7 @@ import { withCaller } from './caller.js';
 import { OperationResult } from './envelope.js';
 import type { OperationSpec, RequestContext } from './operation.js';
 import { HttpProblem } from './problem.js';
+import { clientIpOf } from './ratelimit.js';
 import {
   DEFAULT_MAX_BACKFILL_ROWS,
   DEFAULT_MAX_QUEUE_BYTES,
@@ -67,9 +68,15 @@ export interface MultiplexSocket {
 export interface MultiplexOperationEntry {
   readonly spec: OperationSpec;
   readonly subscribable: OperationSubscribable;
-  /** Optional per-SUB open hook (runs @rateLimit, permission checks, param validation). */
+  /** Optional per-SUB open hook (runs @rateLimit, permission checks, param validation), after recheckAuth. */
   readonly checkOpen?: (ctx: RequestContext, params: Readonly<Record<string, unknown>>) => Promise<void> | void;
-  /** Re-runs authentication and permission checks on fan-out and periodic ticks. */
+  /**
+   * The route's authentication and permission checks (#696): run when a SUB
+   * opens, where it sets the subscription's ctx.principal and
+   * ctx.serviceCaller, and again before each run after the first. A caller
+   * it refuses, or one whose subject is not the one the subscription opened
+   * with, closes every subscription on the socket.
+   */
   readonly recheckAuth?: (ctx: RequestContext) => Promise<void>;
   /** Executes the read operation as ctx.principal and returns the view value. */
   readonly run: (ctx: RequestContext, params: Readonly<Record<string, unknown>>) => Promise<unknown>;
@@ -99,6 +106,10 @@ interface ActiveSub {
   readonly subId: string;
   readonly opName: string;
   readonly entry: MultiplexOperationEntry;
+  /** The subscription's own context: the socket's, with its operation and caller. */
+  readonly ctx: RequestContext;
+  /** The caller's subject when the subscription opened. */
+  readonly subject: string | undefined;
   readonly params: Readonly<Record<string, unknown>>;
   readonly pathParams: Readonly<Record<string, string>>;
   phase: SubscriptionPhase;
@@ -138,6 +149,55 @@ function shapeOpResult(result: unknown, spec: OperationSpec): unknown {
     return Array.isArray(unwrapped) ? unwrapped.map((row: unknown) => row ?? []) : unwrapped;
   }
   return unwrapped ?? null;
+}
+
+/**
+ * The context of a multiplexed socket's upgrade request, a session's
+ * baseContext: its headers, which carry the socket's credentials, its query
+ * and the client's address, with no caller. Each subscription's context
+ * names its operation and its caller (MultiplexOperationEntry.recheckAuth).
+ */
+export function multiplexBaseContext(request: Request, remoteAddress?: string): RequestContext {
+  const url = new URL(request.url);
+  const clientIp = clientIpOf(request.headers, remoteAddress);
+  return {
+    requestId: request.headers.get('x-request-id') ?? crypto.randomUUID(),
+    // The socket serves many operations; subscriptionContext names each one's.
+    operation: undefined as unknown as OperationSpec,
+    method: request.method,
+    path: url.pathname,
+    headers: request.headers,
+    raw: request,
+    signal: new AbortController().signal,
+    ...(remoteAddress !== undefined ? { remoteAddress } : {}),
+    ...(clientIp !== undefined ? { clientIp } : {}),
+    pathParams: {},
+    query: url.searchParams,
+    principal: null,
+    serviceCaller: null,
+    responseHeaders: new Headers(),
+  };
+}
+
+/** The subscription's context: the socket's, for its operation, with the socket's caller until recheckAuth sets its own. */
+function subscriptionContext(
+  base: RequestContext,
+  spec: OperationSpec,
+  pathParams: Readonly<Record<string, string>>
+): RequestContext {
+  let path = spec.path;
+  for (const [k, v] of Object.entries(pathParams)) {
+    path = path.replaceAll(`{${k}}`, encodeURIComponent(v));
+  }
+  return {
+    ...base,
+    operation: spec,
+    method: 'GET',
+    path,
+    pathParams,
+    principal: base.principal ?? null,
+    serviceCaller: base.serviceCaller ?? null,
+  };
 }
 
 function toStringParams(params: Readonly<Record<string, unknown>>): Record<string, string> {
@@ -428,18 +488,26 @@ export class MultiplexSubscriptionSession {
       return;
     }
 
-    // Step 1: Authenticate & run route controls (rate limit, permissions, validation).
+    // Step 1: Authenticate the subscription's caller with the route's own
+    // checks, then run route controls (rate limit, permissions, validation).
+    // A socket carries one set of credentials, so a 401 or 403 closes it.
+    const pathParams = toStringParams(params);
+    const subCtx = subscriptionContext(this.#baseCtx, entry.spec, pathParams);
     try {
       if (this.#recheckConnAuth) {
         await this.#recheckConnAuth(this.#baseCtx);
       }
+      if (entry.recheckAuth) {
+        await entry.recheckAuth(subCtx);
+      }
       if (entry.checkOpen) {
-        await entry.checkOpen(this.#baseCtx, params);
+        await entry.checkOpen(subCtx, params);
       }
     } catch (error) {
-      const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError);
+      const ev = await toSubscriptionErrorEvent(error, subCtx, this.#onError);
       if (ev.status === 401 || ev.status === 403) {
         const code = ev.status === 401 ? 'unauthorized' : 'forbidden';
+        this.#sendFrame({ type: 'closed', subId, code, status: ev.status, message: ev.message }, true);
         this.closeAll(code, ev.status, ev.message);
         return;
       }
@@ -450,10 +518,10 @@ export class MultiplexSubscriptionSession {
     if (this.#closed) return;
 
     const callerKey =
-      this.#baseCtx.principal?.subject ??
-      (this.#baseCtx.serviceCaller
-        ? `service:${this.#baseCtx.serviceCaller.deployable}`
-        : this.#baseCtx.clientIp ?? this.#baseCtx.remoteAddress ?? 'anonymous');
+      subCtx.principal?.subject ??
+      (subCtx.serviceCaller
+        ? `service:${subCtx.serviceCaller.deployable}`
+        : subCtx.clientIp ?? subCtx.remoteAddress ?? 'anonymous');
 
     let releaseSlot: () => void;
     try {
@@ -462,7 +530,7 @@ export class MultiplexSubscriptionSession {
         Math.max(entry.subscribable.maxStreamsPerCaller, this.#maxSubs)
       );
     } catch (error) {
-      const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError);
+      const ev = await toSubscriptionErrorEvent(error, subCtx, this.#onError);
       this.#sendFrame({ type: 'closed', subId, code: ev.code, status: ev.status, message: ev.message });
       return;
     }
@@ -471,8 +539,10 @@ export class MultiplexSubscriptionSession {
       subId,
       opName,
       entry,
+      ctx: subCtx,
+      subject: subCtx.principal?.subject,
       params,
-      pathParams: toStringParams(params),
+      pathParams,
       phase: 'buffering',
       closed: false,
       running: false,
@@ -506,7 +576,7 @@ export class MultiplexSubscriptionSession {
       if (notice !== undefined) {
         let matched = false;
         for (const watch of entry.subscribable.watches) {
-          if (matchesWatch(notice, watch, sub.pathParams, this.#baseCtx.principal, this.#permissionMatcher)) {
+          if (matchesWatch(notice, watch, sub.pathParams, sub.ctx.principal, this.#permissionMatcher)) {
             matched = true;
             break;
           }
@@ -577,7 +647,12 @@ export class MultiplexSubscriptionSession {
           await this.#recheckConnAuth(this.#baseCtx);
         }
         if (sub.entry.recheckAuth) {
-          await sub.entry.recheckAuth(this.#baseCtx);
+          await sub.entry.recheckAuth(sub.ctx);
+          // The credentials now name another caller: the subscription's
+          // watches and stream slot were the first one's.
+          if (sub.ctx.principal?.subject !== sub.subject) {
+            throw new HttpProblem(401, "The subscription's caller changed", { code: 'unauthorized' });
+          }
         }
         if (sub.closed || this.#closed) return;
       }
@@ -598,7 +673,7 @@ export class MultiplexSubscriptionSession {
 
       let raw: unknown;
       try {
-        raw = await withCaller(this.#baseCtx.principal, () => sub.entry.run(this.#baseCtx, sub.params));
+        raw = await withCaller(sub.ctx.principal, () => sub.entry.run(sub.ctx, sub.params));
       } catch (err) {
         if (!isBackfill && err instanceof HttpProblem && err.status === 404 && sub.visibleRows.size > 0) {
           for (const prevId of [...sub.visibleRows.keys()]) {
@@ -675,7 +750,7 @@ export class MultiplexSubscriptionSession {
       sub.lastRunAt = this.#now();
     } catch (error) {
       if (!sub.closed && !this.#closed) {
-        const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError);
+        const ev = await toSubscriptionErrorEvent(error, sub.ctx, this.#onError);
         if (ev.status === 401 || ev.status === 403) {
           // Auth expiry closes ALL subscriptions on the socket cleanly (#927).
           const code = ev.status === 401 ? 'unauthorized' : 'forbidden';
@@ -774,4 +849,99 @@ export class MultiplexSubscriptionSession {
     sub.unsubscribeNotice = undefined;
     sub.releaseSlot();
   }
+}
+
+/** One multiplexed socket a server answers (outputs.api.subscriptions.multiplexWebSocket, #927). */
+export interface MultiplexRoute {
+  /** The socket's path, outside /api. */
+  readonly path: string;
+  readonly hub: SubscriptionHub;
+  readonly operations: MultiplexSessionOptions['operations'];
+  readonly maxSubsPerConnection?: number;
+}
+
+/** What a connection's server socket carries: its session, and the bind of the socket to it. */
+export interface MultiplexSocketData {
+  readonly session: MultiplexSubscriptionSession;
+  readonly bind: (socket: MultiplexSocket) => void;
+}
+
+/** A server socket as Bun's websocket handlers receive it. */
+export interface MultiplexServerSocket extends MultiplexSocket {
+  readonly data: MultiplexSocketData;
+}
+
+/** What multiplexWebSockets uses of the server: Bun's upgrade and, when it has it, requestIP. */
+export interface MultiplexUpgradeServer {
+  upgrade(request: Request, options: { data: MultiplexSocketData }): boolean;
+  requestIP?(request: Request): { readonly address: string } | null;
+}
+
+/**
+ * A server's multiplexed sockets, as a Bun server mounts them (#927): upgrade
+ * answers a request for a route's path that asks for a WebSocket, with a
+ * session over the route's operations whose base context is the request's
+ * (multiplexBaseContext), and websocket is the server's websocket handlers,
+ * which bind each socket to its session, hand it each message, and end it
+ * when the socket closes, which releases its subscriptions, their hub
+ * registrations and their stream slots.
+ */
+export function multiplexWebSockets(routes: readonly MultiplexRoute[]): {
+  /** Undefined when the socket was upgraded, a 400 when the upgrade failed, null when request is no socket's. */
+  upgrade(request: Request, server: MultiplexUpgradeServer): Response | undefined | null;
+  readonly websocket: {
+    open(ws: MultiplexServerSocket): void;
+    message(ws: MultiplexServerSocket, message: string | Uint8Array): void;
+    close(ws: MultiplexServerSocket): void;
+  };
+} {
+  const decoder = new TextDecoder();
+  return {
+    upgrade(request, server) {
+      if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return null;
+      const route = routes.find(r => r.path === new URL(request.url).pathname);
+      if (!route) return null;
+      let bound: MultiplexSocket | undefined;
+      const socket: MultiplexSocket = {
+        send(data) {
+          return bound ? bound.send(data) : false;
+        },
+        get bufferedAmount() {
+          return bound?.bufferedAmount;
+        },
+        close(code, reason) {
+          bound?.close(code, reason);
+        },
+      };
+      // The socket's request carries its credentials; each subscription's
+      // caller is checked from them by its route's authenticator (#696).
+      const session = new MultiplexSubscriptionSession({
+        socket,
+        hub: route.hub,
+        operations: route.operations,
+        ...(route.maxSubsPerConnection !== undefined ? { maxSubsPerConnection: route.maxSubsPerConnection } : {}),
+        baseContext: multiplexBaseContext(request, server.requestIP?.(request)?.address),
+      });
+      const data: MultiplexSocketData = {
+        session,
+        bind: ws => {
+          bound = ws;
+        },
+      };
+      if (server.upgrade(request, { data })) return undefined;
+      session.handleSocketClose();
+      return new Response('WebSocket upgrade failed', { status: 400 });
+    },
+    websocket: {
+      open(ws) {
+        ws.data.bind(ws);
+      },
+      message(ws, message) {
+        void ws.data.session.handleMessage(typeof message === 'string' ? message : decoder.decode(message));
+      },
+      close(ws) {
+        ws.data.session.handleSocketClose();
+      },
+    },
+  };
 }

@@ -1894,7 +1894,7 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 		out = append(out, "attachSqliteSubscriptions")
 	}
 	if s.HasMultiplexWebSocket() {
-		out = append(out, "MultiplexSubscriptionSession", "type MultiplexSocket")
+		out = append(out, "multiplexWebSockets", "type MultiplexServerSocket", "type MultiplexSocketData")
 	}
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.Callers != "" }) {
 		out = append(out, "serviceAuthenticator")
