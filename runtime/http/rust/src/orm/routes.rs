@@ -1116,6 +1116,7 @@ impl<C: Client> Routes<'_, C> {
     /// Runs the operation, and answers the repository's error as the
     /// route answers it.
     pub(crate) async fn serve(&self, request: &TableRequest) -> Result<TableOutcome, ApiError> {
+        self.live_parents(request).await?;
         match self.operation.kind {
             Kind::Read => self.read(request).await.map(TableOutcome::Row),
             Kind::List => self.list(request).await.map(TableOutcome::Page),
@@ -1137,6 +1138,57 @@ impl<C: Client> Routes<'_, C> {
 
     fn refused(&self, err: Error) -> ApiError {
         refusal_of(self.operation, self.runner.table, err)
+    }
+
+    /// Stops an operation under a soft-deleted parent (#1046): each parent
+    /// the path names whose table keeps deleted rows must hold a live row
+    /// of the path's key, or the operation is the 404 of a parent that is
+    /// not there, `<Parent> not found`, whatever its kind, before it reads
+    /// or writes a row, as the TypeScript runtime's table routes answer.
+    /// The parent is read as the system reads a row, in the caller's
+    /// tenant: the check is that the parent is live, and the operation's
+    /// own rows stay held to its row rule and to what the repositories
+    /// show its caller (D156). A parent whose table keeps no deleted rows
+    /// is not read.
+    async fn live_parents(&self, request: &TableRequest) -> Result<(), ApiError> {
+        let plan = &self.runner.plan;
+        for parent in &self.operation.parents {
+            let Some(related) = self
+                .runner
+                .table
+                .column(parent)
+                .and_then(|column| column.relation.as_deref())
+            else {
+                continue;
+            };
+            let Ok(table) = plan.definition.table(related) else {
+                continue;
+            };
+            if !table.soft_delete {
+                continue;
+            }
+            let mut system = plan.session.clone();
+            system.access = None;
+            system.system_bypass = true;
+            let target = Runner {
+                plan: Plan::new(plan.definition, table, &system)
+                    .map_err(|err| self.refused(err))?,
+                table,
+                client: self.runner.client,
+            };
+            let value = request.path.get(parent).cloned().unwrap_or(Value::Null);
+            let filter = condition(&table.key, "eq", value);
+            // A count reads no value of the row, an encrypted field's
+            // among them.
+            let live = target
+                .count_of(Some(&filter))
+                .await
+                .map_err(|err| self.refused(err))?;
+            if live == 0 {
+                return Err(ApiError::not_found(format!("{related} not found")));
+            }
+        }
+        Ok(())
     }
 
     /// The row's view, each member opened under a reveal permission

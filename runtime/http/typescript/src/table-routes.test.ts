@@ -2146,3 +2146,108 @@ describe('table operations: version fencing, PUT upsert, and nested views (#679)
     });
   });
 });
+
+describe('an operation under a soft-deleted parent (#1046)', () => {
+  const itemColumns = [
+    { name: 'id', column: 'id', key: true, required: true, filter: ['eq'] },
+    { name: 'docId', column: 'doc_id', required: true, relation: 'Doc', filter: ['eq'] },
+    { name: 'folderId', column: 'folder_id', required: true, relation: 'Folder', filter: ['eq'] },
+    { name: 'title', column: 'title', required: true },
+  ];
+  const view = ['id', 'docId', 'title'] as const;
+  const under = (kind: TableOperation['kind'], parents: readonly string[] = ['docId']): TableOperation => ({
+    kind,
+    type: 'Item',
+    repository: 'item',
+    ...(kind === 'list' || kind === 'create' ? {} : { key: 'id' }),
+    parents,
+    view,
+    ...(kind === 'create' || kind === 'update' || kind === 'upsert' ? { body: ['title'] } : {}),
+  });
+
+  /** The repositories of an item under a doc, which keeps deleted rows, and a folder, which keeps none; what each was asked. */
+  const ormOf = (doc: unknown, selects = false) => {
+    const asked: string[] = [];
+    const item = {
+      def: { name: 'Item', key: 'id', columns: itemColumns },
+      findOne: () => (asked.push('item.findOne'), Promise.resolve({ id: 'i1', docId: 'd1', title: 'First' })),
+      findPage: () => (asked.push('item.findPage'), Promise.resolve({ rows: [], next: null })),
+      createOne: () => (asked.push('item.createOne'), Promise.resolve({ id: 'i2', docId: 'd1', title: 'Second' })),
+      updateOne: () => (asked.push('item.updateOne'), Promise.resolve({ id: 'i1', docId: 'd1', title: 'Renamed' })),
+      deleteOne: () => (asked.push('item.deleteOne'), Promise.resolve()),
+    };
+    // A definition that can select a column (D90), or one written before it could.
+    const docDef = { name: 'Doc', key: 'id', softDelete: true, columns: [{ name: 'id', column: 'id', key: true }], ...(selects ? { statements: { selectColumn: 'doc.%s' } } : {}) };
+    // The parent is read as the system actor: the caller's own repository of it is not asked.
+    const callers = { def: docDef, findOne: () => (asked.push('doc.findOne as the caller'), Promise.resolve(null)) };
+    const docs = {
+      def: docDef,
+      findOne: (filter: unknown, options?: unknown) => {
+        asked.push(`doc.findOne ${JSON.stringify(filter)}${options === undefined ? '' : ` ${JSON.stringify(options)}`}`);
+        return Promise.resolve(doc);
+      },
+    };
+    const folders = { def: { name: 'Folder', key: 'id', columns: [{ name: 'id', column: 'id', key: true }] }, findOne: () => (asked.push('folder.findOne'), Promise.resolve(null)) };
+    const tx = { item, doc: callers, folder: folders, asSystem: () => ({ item, doc: docs, folder: folders }) };
+    return {
+      asked,
+      orm: {
+        as() {
+          return this;
+        },
+        withBehaviorCaller() {
+          return this;
+        },
+        transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
+          return fn(tx);
+        },
+      },
+    };
+  };
+  const gone = { status: 404, code: 'not_found', detail: 'Doc not found' };
+  const probe = 'doc.findOne {"id":{"eq":"d1"}}';
+
+  test('every kind is the 404 of the parent, before it reads or writes a row', async () => {
+    const page = { limit: 10 } as Parameters<typeof tableList>[4];
+    const runs: [string, (orm: object) => Promise<unknown>][] = [
+      ['list', orm => tableList(orm, under('list'), ctx, request({ docId: 'd1' }), page)],
+      ['read', orm => tableRead(orm, under('read'), ctx, request({ docId: 'd1', id: 'i1' }))],
+      ['create', orm => tableCreate(orm, under('create'), ctx, request({ docId: 'd1' }, { title: 'Second' }))],
+      ['update', orm => tableUpdate(orm, under('update'), ctx, request({ docId: 'd1', id: 'i1' }, { title: 'Renamed' }))],
+      ['upsert', orm => tableUpsert(orm, under('upsert'), ctx, request({ docId: 'd1', id: 'i1' }, { title: 'Renamed' }))],
+      ['delete', orm => tableDelete(orm, under('delete'), ctx, request({ docId: 'd1', id: 'i1' }))],
+      ['update check', orm => tableUpdateCheck(orm, under('update'), ctx, request({ docId: 'd1', id: 'i1' }, { title: 'Renamed' }))],
+      ['delete check', orm => tableDeleteCheck(orm, under('delete'), ctx, request({ docId: 'd1', id: 'i1' }))],
+    ];
+    for (const [kind, run] of runs) {
+      const { orm, asked } = ormOf(null);
+      expect([kind, await problemOf(run(orm))]).toEqual([kind, gone]);
+      // The parent's live row alone was read, as the system actor: no includeDeleted, and no row of the item.
+      expect([kind, asked]).toEqual([kind, [probe]]);
+    }
+  });
+
+  test('a live parent serves the operation, and a parent whose table keeps no deleted rows is not read', async () => {
+    const live = ormOf({ id: 'd1' });
+    expect(await tableRead(live.orm, under('read'), ctx, request({ docId: 'd1', id: 'i1' }))).toEqual({ id: 'i1', docId: 'd1', title: 'First' });
+    expect(live.asked).toEqual([probe, 'item.findOne']);
+    expect(await tableDelete(live.orm, under('delete'), ctx, request({ docId: 'd1', id: 'i1' }))).toEqual({ id: 'i1', docId: 'd1', title: 'First' });
+    expect(live.asked.slice(2)).toEqual([probe, 'item.findOne', 'item.deleteOne']);
+    // A folder keeps no deleted rows: its row is there, or the item under it is not.
+    const folder = ormOf(null);
+    expect(await tableRead(folder.orm, under('read', ['folderId']), ctx, request({ folderId: 'f1', id: 'i1' }))).toEqual({ id: 'i1', docId: 'd1', title: 'First' });
+    expect(folder.asked).toEqual(['item.findOne']);
+    // Each parent the path names is held to it.
+    const both = ormOf(null);
+    expect(await problemOf(tableRead(both.orm, under('read', ['folderId', 'docId']), ctx, request({ folderId: 'f1', docId: 'd1', id: 'i1' })))).toEqual(gone);
+    expect(both.asked).toEqual([probe]);
+    // The parent's key alone is read, where its definition can select: no other value of the row, and no encrypted field.
+    const selecting = ormOf({ id: 'd1' }, true);
+    await tableRead(selecting.orm, under('read'), ctx, request({ docId: 'd1', id: 'i1' }));
+    expect(selecting.asked).toEqual([`${probe} {"select":["id"]}`, 'item.findOne']);
+    // An operation under no parent reads none.
+    const none = ormOf(null);
+    expect(await tableRead(none.orm, under('read', []), ctx, request({ id: 'i1' }))).toEqual({ id: 'i1', docId: 'd1', title: 'First' });
+    expect(none.asked).toEqual(['item.findOne']);
+  });
+});

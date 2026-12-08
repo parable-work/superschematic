@@ -146,6 +146,19 @@ func runTableOperation(ctx context.Context, db orm.DatabaseInterface, operation 
 	})
 }
 
+// tableLiveParent is err, the error of the read of a parent's live row,
+// which an operation under a parent whose table keeps deleted rows makes
+// first (#1046): 404 not_found naming the parent when it holds no live
+// row, a soft-deleted parent's among them, so the operation reads and
+// writes nothing under it. The problem holds no cause, so the mapping of
+// the transaction's error leaves it as it is.
+func tableLiveParent(parent string, err error) error {
+	if errors.Is(err, orm.ErrNotFound) {
+		return NotFoundError(parent, nil).WithCode("not_found")
+	}
+	return err
+}
+
 // tableReadError is err, the error of a table operation's transaction
 // after it rolled back, as the route answers it (D106, D42): 404 not_found
 // for a key that holds no live row under the path's parents, 401
@@ -887,6 +900,9 @@ func tableWatchingAddIssueWatcher(ctx context.Context, db orm.DatabaseInterface,
 func tableCommentsListComments(ctx context.Context, db orm.DatabaseInterface, IssueId types.IdentityUUID, page paging.Request) (paging.Page[types.CommentView], error) {
 	var result paging.Page[types.CommentView]
 	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		if _, err := tx.GetIssueRepository().FindOne(orm.AsSystem(ctx), &orm.IssueFilter{Id: &orm.UUIDFilter{Eq: &IssueId}}, &orm.IssueFindOptions{Fields: orm.IssueFields{Id: true}}); err != nil {
+			return tableLiveParent("Issue", err)
+		}
 		where := &orm.CommentFilter{IssueID: &orm.UUIDFilter{Eq: &IssueId}}
 		options := &orm.CommentPageOptions{Fields: orm.CommentFields{}.All(), Limit: page.Limit}
 		if page.Cursor != "" {
@@ -924,6 +940,9 @@ func tableCommentsListComments(ctx context.Context, db orm.DatabaseInterface, Is
 func tableCommentsCreateComment(ctx context.Context, db orm.DatabaseInterface, IssueId types.IdentityUUID, input *types.CreateCommentInput, raw json.RawMessage) (*types.CommentView, error) {
 	var result *types.CommentView
 	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		if _, err := tx.GetIssueRepository().FindOne(orm.AsSystem(ctx), &orm.IssueFilter{Id: &orm.UUIDFilter{Eq: &IssueId}}, &orm.IssueFindOptions{Fields: orm.IssueFields{Id: true}}); err != nil {
+			return tableLiveParent("Issue", err)
+		}
 		repo := tx.GetCommentRepository()
 		row := &fixturetrackerdb.Comment{}
 		{
@@ -950,6 +969,9 @@ func tableCommentsCreateComment(ctx context.Context, db orm.DatabaseInterface, I
 func tableCommentsDeleteComment(ctx context.Context, db orm.DatabaseInterface, IssueId types.IdentityUUID, Id types.IdentityUUID) (*types.CommentView, error) {
 	var result *types.CommentView
 	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		if _, err := tx.GetIssueRepository().FindOne(orm.AsSystem(ctx), &orm.IssueFilter{Id: &orm.UUIDFilter{Eq: &IssueId}}, &orm.IssueFindOptions{Fields: orm.IssueFields{Id: true}}); err != nil {
+			return tableLiveParent("Issue", err)
+		}
 		repo := tx.GetCommentRepository()
 		row, err := repo.FindOne(ctx, &orm.CommentFilter{IssueID: &orm.UUIDFilter{Eq: &IssueId}, Id: &orm.UUIDFilter{Eq: &Id}}, nil)
 		if err != nil {
@@ -974,6 +996,9 @@ func tableCommentsDeleteComment(ctx context.Context, db orm.DatabaseInterface, I
 func tableNotesCreateNote(ctx context.Context, db orm.DatabaseInterface, IssueId types.IdentityUUID, input *types.CreateNoteInput, raw json.RawMessage) (*types.NoteView, error) {
 	var result *types.NoteView
 	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		if _, err := tx.GetIssueRepository().FindOne(orm.AsSystem(ctx), &orm.IssueFilter{Id: &orm.UUIDFilter{Eq: &IssueId}}, &orm.IssueFindOptions{Fields: orm.IssueFields{Id: true}}); err != nil {
+			return tableLiveParent("Issue", err)
+		}
 		repo := tx.GetNoteRepository()
 		row := &fixturetrackerdb.Note{}
 		{

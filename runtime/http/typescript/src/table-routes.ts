@@ -64,6 +64,16 @@ not exist, and 401 unauthorized for a write that stamps its caller and
 has none. No refusal carries a statement's or the
 driver's words.
 
+An operation under a parent the path names (docs/{docId}/items) stops for
+a soft-deleted parent (#1046): every kind answers 404 not_found, `<Parent>
+not found`, before it reads or writes a row, as a graph's routes and a
+behavior's do for a soft-deleted row of theirs, and as a create answers for
+a parent that does not exist. The handler reads the parent's live row as
+the system actor, in the caller's tenant: the check is that the parent is
+live, and the operation's own rows stay held to its row rule and to what
+the repositories show its caller. A parent whose table has no deletedAt is
+not read.
+
 It imports nothing from pg or the repositories, so the main entry stays
 free of them: it takes the repositories as a value, reads a table's
 columns from the definition its repository holds, and recognizes an error
@@ -551,7 +561,7 @@ function refusalOf(
  * back: a refusal of the behaviors' core as a behavior operation answers
  * it (behaviorOperation), and any other as refusalOf says.
  */
-async function inTransaction<T>(orm: object, operation: TableOperation, ctx: RequestContext, work: (repository: RepositoryShape, tx: TxShape) => Promise<T>): Promise<T> {
+async function inTransaction<T>(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest, work: (repository: RepositoryShape, tx: TxShape) => Promise<T>): Promise<T> {
   let columns: readonly ColumnShape[] = [];
   let fences: readonly FenceShape[] = [];
   let tableName: string | undefined;
@@ -562,18 +572,51 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
       (orm as OrmShape)
         .as(acting)
         .withBehaviorCaller(behaviorCaller(ctx))
-        .transaction(tx => {
+        .transaction(async tx => {
           const repository = tx[operation.repository];
           if (!repository) throw new Error(`table operation: the repositories hold no ${operation.repository}, the repository of ${operation.type}`);
           columns = columnsOf(repository);
           fences = fencesOf(repository);
           tableName = repository.def?.table;
           tenantColumn = repository.def?.tenantScoped ? (repository.def.tenantColumn ?? 'tenant_id') : undefined;
+          await liveParents(operation, columns, tx, request);
           return work(repository, tx);
         })
     );
   } catch (error) {
     throw refusalOf(operation, columns, error, fences, tableName, tenantColumn);
+  }
+}
+
+/**
+ * Stops an operation under a soft-deleted parent (#1046): each parent the
+ * path names whose table keeps deleted rows must hold a live row of the
+ * path's key, or the operation is the 404 of a parent that is not there,
+ * `<Parent> not found`, whatever its kind, before it reads or writes a row.
+ * A graph's routes and a behavior's answer the same for a soft-deleted row
+ * of theirs. The parent is read as the system actor, in the caller's
+ * tenant: the check is that the parent is live, and the operation's own
+ * rows stay held to its row rule and to what the repositories show its
+ * caller (D156). A parent whose table keeps no deleted rows is not read:
+ * its row is there or the row under it is not.
+ */
+async function liveParents(operation: TableOperation, columns: readonly ColumnShape[], tx: TxShape, request: TableRequest): Promise<void> {
+  const parents = operation.parents ?? [];
+  if (parents.length === 0) return;
+  let system: TxShape | undefined;
+  for (const parent of parents) {
+    const relation = columns.find(candidate => candidate.name === parent)?.relation;
+    if (relation === undefined) continue;
+    system ??= tx.asSystem?.() ?? tx;
+    const target = Object.values(system).find(candidate => typeof candidate === 'object' && candidate?.def?.name === relation) as RepositoryShape | undefined;
+    if (!target?.def?.softDelete) continue;
+    const key = target.def.key ?? target.def.columns?.find(candidate => candidate.key)?.name;
+    if (key === undefined) continue;
+    // The key alone is read, where the definition can select (D90): the
+    // check opens no encrypted field of the parent and reads no other value.
+    const filter = { [key]: { eq: request.path[parent] } };
+    const found = target.def.statements?.selectColumn === undefined ? await target.findOne(filter) : await target.findOne(filter, { select: [key] });
+    if (found === null) throw notFound(`${relation} not found`);
   }
 }
 
@@ -915,7 +958,7 @@ function bodyOf(operation: TableOperation, request: TableRequest): Row {
  * soft-deleted row's and a row's under another parent among them.
  */
 export function tableRead(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => (await viewsOf(operation, repository, [await liveRow(repository, operation, ctx, request, true)], ctx, tx))[0]);
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => (await viewsOf(operation, repository, [await liveRow(repository, operation, ctx, request, true)], ctx, tx))[0]);
 }
 
 /** The text a contains matches, as the repository's ilike reads it between its two %: with \, % and _ escaped by \, so each matches itself. */
@@ -1117,7 +1160,7 @@ export function tableList(
   page: PageRequest,
   filter: RequestFilter = {}
 ): Promise<Page<unknown>> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
     const search = operation.search === undefined ? undefined : request.query[operation.search];
     const parents = parentsOf(operation, request);
     const reach = reachOf(operation, repository, ctx);
@@ -1214,7 +1257,7 @@ async function probeForeignKeys(operation: TableOperation, columns: readonly Col
  * path names; the view of the row as the write left it.
  */
 export function tableCreate(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
     const body = bodyOf(operation, request);
     const starts = operation.starts ?? [];
     const input: Values = {};
@@ -1300,7 +1343,7 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
  * It answers the view of the row as the write left it.
  */
 export function tableUpdate(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
     const requestedVersion = expectedVersionOf(ctx, request);
     const row = await liveRow(repository, operation, ctx, request, true);
     const body = bodyOf(operation, request);
@@ -1356,7 +1399,7 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
  * required-field null checks, and @stateMachine guards before writing.
  */
 export function tableUpsert(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
     const key = operation.key;
     if (key === undefined) throw new Error(`table operation: an upsert of ${operation.type} names no key`);
     if (typeof repository.upsertOne !== 'function') {
@@ -1448,7 +1491,7 @@ export function tableUpsert(orm: object, operation: TableOperation, ctx: Request
  * merge left it.
  */
 export function tableMerge(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
     const key = operation.key!;
     if (!repository.mergeInto) throw new Error(`table operation: ${operation.type}'s repository has no mergeInto: the table does not implement Mergeable`);
     const from = await liveRow(repository, operation, ctx, request);
@@ -1468,7 +1511,7 @@ export function tableMerge(orm: object, operation: TableOperation, ctx: RequestC
  * the view of the row as it was before.
  */
 export function tableDelete(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
     const requestedVersion = expectedVersionOf(ctx, request);
     const row = await liveRow(repository, operation, ctx, request, true);
     const columns = columnsOf(repository);
@@ -1501,7 +1544,7 @@ export function tableDelete(orm: object, operation: TableOperation, ctx: Request
  * validates state-machine transitions without writing to the database.
  */
 export async function tableUpdateCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
-  await inTransaction(orm, operation, ctx, async repository => {
+  await inTransaction(orm, operation, ctx, request, async repository => {
     const requestedVersion = expectedVersionOf(ctx, request);
     const row = await liveRow(repository, operation, ctx, request);
     const columns = columnsOf(repository);
@@ -1542,7 +1585,7 @@ export async function tableUpdateCheck(orm: object, operation: TableOperation, c
  * parent/row-rule reachability and state-machine transitions without writing.
  */
 export async function tableUpsertCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
-  await inTransaction(orm, operation, ctx, async repository => {
+  await inTransaction(orm, operation, ctx, request, async repository => {
     const key = operation.key;
     if (key === undefined) throw new Error(`table operation: an upsert of ${operation.type} names no key`);
     const body = bodyOf(operation, request);
@@ -1605,7 +1648,7 @@ export async function tableUpsertCheck(orm: object, operation: TableOperation, c
  * without deleting it.
  */
 export async function tableDeleteCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
-  await inTransaction(orm, operation, ctx, async repository => {
+  await inTransaction(orm, operation, ctx, request, async repository => {
     const requestedVersion = expectedVersionOf(ctx, request);
     const row = await liveRow(repository, operation, ctx, request);
     if (requestedVersion !== undefined) {
@@ -1626,7 +1669,7 @@ export async function tableDeleteCheck(orm: object, operation: TableOperation, c
  * without mutating them.
  */
 export async function tableMergeCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
-  await inTransaction(orm, operation, ctx, async repository => {
+  await inTransaction(orm, operation, ctx, request, async repository => {
     const key = operation.key!;
     if (!repository.mergeInto) throw new Error(`table operation: ${operation.type}'s repository has no mergeInto: the table does not implement Mergeable`);
     const from = await liveRow(repository, operation, ctx, request);
@@ -1678,7 +1721,7 @@ function effectiveAddMax(operation: TableOperation): number {
  * row's view, 404 when unreachable, or 422 when adding would exceed `max`.
  */
 export function tableAdd(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
     const { member, id } = resolveMemberTarget(operation, ctx, request);
     const row = await liveRow(repository, operation, ctx, request);
     const updated = await repository.updateOne(row[operation.key!], {
@@ -1695,7 +1738,7 @@ export function tableAdd(orm: object, operation: TableOperation, ctx: RequestCon
  * or `updatedAt` when absent. Answers the row's view, or 404 when unreachable.
  */
 export function tableRemove(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
     const { member, id } = resolveMemberTarget(operation, ctx, request);
     const row = await liveRow(repository, operation, ctx, request);
     const updated = await repository.updateOne(row[operation.key!], {
@@ -1713,7 +1756,7 @@ export function tableRemove(orm: object, operation: TableOperation, ctx: Request
  * present) without writing to the database.
  */
 export async function tableAddCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
-  await inTransaction(orm, operation, ctx, async repository => {
+  await inTransaction(orm, operation, ctx, request, async repository => {
     const { member, id } = resolveMemberTarget(operation, ctx, request);
     const row = await liveRow(repository, operation, ctx, request);
     const max = effectiveAddMax(operation);
@@ -1737,7 +1780,7 @@ export async function tableAddCheck(orm: object, operation: TableOperation, ctx:
  * the database.
  */
 export async function tableRemoveCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
-  await inTransaction(orm, operation, ctx, async repository => {
+  await inTransaction(orm, operation, ctx, request, async repository => {
     resolveMemberTarget(operation, ctx, request);
     await liveRow(repository, operation, ctx, request);
   });

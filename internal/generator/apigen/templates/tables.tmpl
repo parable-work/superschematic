@@ -156,6 +156,22 @@ func runTableOperation(ctx context.Context, db orm.DatabaseInterface, operation 
 	})
 }
 
+{{- if .Tables.UsesLiveParents }}
+
+// tableLiveParent is err, the error of the read of a parent's live row,
+// which an operation under a parent whose table keeps deleted rows makes
+// first (#1046): 404 not_found naming the parent when it holds no live
+// row, a soft-deleted parent's among them, so the operation reads and
+// writes nothing under it. The problem holds no cause, so the mapping of
+// the transaction's error leaves it as it is.
+func tableLiveParent(parent string, err error) error {
+	if errors.Is(err, orm.ErrNotFound) {
+		return NotFoundError(parent, nil).WithCode("not_found")
+	}
+	return err
+}
+{{- end }}
+
 // tableReadError is err, the error of a table operation's transaction
 // after it rolled back, as the route answers it (D106, D42): 404 not_found
 // for a key that holds no live row under the path's parents, 401

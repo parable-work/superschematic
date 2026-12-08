@@ -25,6 +25,7 @@ import pg from 'pg';
 import { Hono } from 'hono';
 import type { Principal, RequestContext } from '@superschematic/http-runtime';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
+import { uuidToDb } from '@superschematic/http-runtime/postgres';
 import { createOrm } from '@schemas/fixture-tracker-db-types/orm';
 import { parseIdentityUUID } from 'superscalar/scalars';
 
@@ -370,6 +371,31 @@ describe('the table operations of fixture-tracker-api', () => {
     expect(await refused('GET', `/api/public/issues/${made.id}`, {})).toEqual(gone);
     expect(titles((await walk(`/api/teams/${other.id}/issues?limit=5`)).items)).not.toContain('To delete');
     expect(await orm.issue.findOne({ id: { eq: made.id } }, { includeDeleted: true })).toEqual(row);
+  });
+
+  test('an operation under a soft-deleted parent is not found, whatever its kind (#1046)', async () => {
+    const made = await ok('POST', `/api/teams/${other.id}/issues`, { title: 'Parent to delete' });
+    const comments = `/api/issues/${made.id}/comments`;
+    const comment = await ok('POST', comments, { body: 'Under a live issue' });
+    expect((await walk(comments)).items.map(item => item.body)).toEqual(['Under a live issue']);
+    await ok('DELETE', `/api/issues/${made.id}`);
+
+    // The parent is the 404, as a create's of a parent that does not exist is.
+    const gone = { type: 'about:blank', title: 'Not Found', status: 404, detail: 'Issue not found', code: 'not_found' };
+    expect(await refused('GET', comments)).toEqual(gone);
+    expect(await refused('POST', comments, { as: SAM, body: { body: 'Under a deleted issue' } })).toEqual(gone);
+    expect(await refused('DELETE', `${comments}/${comment.id}`)).toEqual(gone);
+    expect(await refused('POST', `/api/issues/${made.id}/notes`, { as: SAM, body: { text: 'A note under a deleted issue' } })).toEqual(gone);
+    // Nothing was written or removed under it.
+    expect((await pool.query('SELECT body FROM "comment" WHERE issue_id = $1', [uuidToDb(made.id)])).rows).toEqual([{ body: 'Under a live issue' }]);
+    expect((await pool.query('SELECT count(*)::int AS n FROM note WHERE issue_id = $1', [uuidToDb(made.id)])).rows[0].n).toBe(0);
+
+    // A restore of the parent serves the operations under it again (#1042).
+    await orm.withUser(SAM_ID).issue.restore(made.id);
+    expect((await walk(comments)).items.map(item => item.body)).toEqual(['Under a live issue']);
+    expect(await ok('DELETE', `${comments}/${comment.id}`)).toEqual(comment);
+    // A parent whose table keeps no deleted rows is not read: a team that does not exist lists no issue.
+    expect((await walk(`/api/teams/${uuid(0xfe)}/issues`)).items).toEqual([]);
   });
 
   test('a hard delete removes the row, and one under another parent is not found', async () => {

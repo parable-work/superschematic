@@ -1583,7 +1583,19 @@ operation) is named for the key of one of the table's to-one relations,
   404, as `DELETE /api/issues/{issueId}/comments/{id}` is for a comment
   of another issue;
 - a create under a parent that does not exist is a 404 that names the
-  parent, `Team not found`.
+  parent, `Team not found`;
+- every kind under a soft-deleted parent is that 404 too, `Issue not
+  found`, before it reads or writes a row: `GET
+  /api/issues/{issueId}/comments` lists nothing of a deleted issue, and a
+  create, a delete or an update under it writes nothing, as a version
+  graph's routes and a behavior's operations answer for a soft-deleted row
+  of theirs. The handler reads the parent's live row first, as the system
+  actor, in the caller's tenant: the check is that the parent is live, and
+  the operation's own rows stay held to its row rule and to what the
+  repositories show its caller. A parent whose table has no `deletedAt` is
+  not read, so a list under a key no such parent holds is empty. Restoring
+  the parent ([Soft delete](/superschematic/guides/database-tables/#soft-delete))
+  serves the operations under it again.
 
 A path parameter that names neither the key, `{into}` on a merge,
 `{member}` on a member-list operation, nor a relation's key fails the
@@ -1906,7 +1918,7 @@ back, and none carries a statement's or the driver's words:
 
 | The request | Status and code |
 | --- | --- |
-| a key that holds no live row under the path's parents, or a parent the path names that does not exist | 404 `not_found` |
+| a key that holds no live row under the path's parents, a parent the path names that does not exist, or any operation under a parent that is soft-deleted | 404 `not_found` |
 | a write that breaks a unique key | 409 `conflict` |
 | a delete of a row another table's row still references | 409 `conflict` |
 | a create or an update whose relation's key names no row | 400 `bad_request`, at the body's member |

@@ -180,6 +180,9 @@ type TablesInfo struct {
 	UsesTexts           bool
 	UsesMembers         bool
 	UsesStateTransition bool
+	// UsesLiveParents: an operation sits under a parent whose table keeps
+	// deleted rows, whose live row it reads first (tableLiveParent, #1046).
+	UsesLiveParents bool
 	// UsesRowRules: an operation parses the caller's UUID (tableCallerID);
 	// UsesRowSubject: an operation reads the raw principal subject for a
 	// text, seat, or non-UUID-scalar row rule;
@@ -868,10 +871,60 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		h.Body = append(h.Body, "result = &view", "return nil")
 	}
 
+	// An operation under a soft-deleted parent stops before it reads or
+	// writes a row (#1046).
+	live, err := b.liveParents(owner, endpoint, parents)
+	if err != nil {
+		return nil, err
+	}
+	h.Body = append(live, h.Body...)
+
 	for _, param := range params {
 		h.Params += ", " + param
 	}
 	return h, nil
+}
+
+// liveParents are the statements that stop an operation under a
+// soft-deleted parent (#1046), which every kind runs first in its
+// transaction: for each parent the path names whose table keeps deleted
+// rows, a read of the live row its key names, the 404 of the parent when
+// there is none (tableLiveParent), as a create answers for a parent that
+// does not exist and as a graph's routes and a behavior's answer for a
+// soft-deleted row of theirs. The read is the system actor's, in the
+// caller's tenant: the check is that the parent is live, and the
+// operation's own rows stay held to its row rule and to what the
+// repositories show its caller. A parent whose table has no deletedAt is
+// not read, and an operation under none has no statement.
+func (b *tableBuilder) liveParents(owner string, endpoint EndpointInfo, parents map[string]*sqlutil.ColumnModel) ([]string, error) {
+	var lines []string
+	for _, param := range endpoint.PathParams {
+		column, isParent := parents[param.Name]
+		if !isParent {
+			continue
+		}
+		target := b.tables[column.Relation]
+		if target == nil || !target.SoftDelete {
+			continue
+		}
+		key := target.KeyColumn()
+		if key == nil {
+			return nil, fmt.Errorf("apigen: operation %s: its parent %s has no key to read its live row by (#1046)", owner, column.Relation)
+		}
+		condition, err := b.keyCondition(key, param)
+		if err != nil {
+			return nil, err
+		}
+		b.info.UsesLiveParents = true
+		// The key alone is read: no other value of the parent's row, an
+		// encrypted field's among them.
+		fields := "orm." + column.Relation + "Fields{" + codegen.ToPascalCase(key.Field) + ": true}"
+		lines = append(lines,
+			"if _, err := tx.Get"+column.Relation+"Repository().FindOne(orm.AsSystem(ctx), &orm."+column.Relation+"Filter{"+condition+"}, &orm."+column.Relation+"FindOptions{Fields: "+fields+"}); err != nil {",
+			"return tableLiveParent("+strconv.Quote(column.Relation)+", err)",
+			"}")
+	}
+	return lines, nil
 }
 
 // merge models the body of a merge (D147): the live row of the path's key

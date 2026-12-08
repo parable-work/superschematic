@@ -521,6 +521,7 @@ var tableCases = []string{
 	"a unique key another row holds is a conflict",
 	"a relation's key that names no row is a 400 at the member",
 	"a soft delete keeps the row, stamped, and every operation then finds none",
+	"an operation under a soft-deleted parent is not found, whatever its kind (#1046)",
 	"a hard delete removes the row, and one under another parent is not found",
 	"a list pages by cursor in the repository's order, under its parents",
 	"a list sorts by each field either way, each next bound to its sort",
@@ -552,8 +553,9 @@ func withIssueSummaryProjection(api, db *ir.Schema) {
 		Name: "IssueSummary",
 		Role: ir.RoleProjection,
 		Projection: &ir.ProjectionDef{
-			Name:   "issue_summary",
-			Source: "Issue",
+			Name:      "issue_summary",
+			Source:    "Issue",
+			Migration: "20260101000000",
 		},
 		Fields: []*ir.FieldDef{
 			{Name: "id", Key: true, Required: true, TypeRef: uuid},

@@ -91,7 +91,9 @@ Its entry points:
   `not_found`, a unique key another row holds (23505) and a delete of a
   row another still references (23503) 409 `conflict`, a
   relation's key that names no row (23503) 400 at the body's member
-  (`reference`) or 404 for a parent's, a null a column does not take 400
+  (`reference`) or 404 for a parent's, any kind under a parent that is
+  soft-deleted the parent's 404 before it reads or writes a row (#1046), a
+  null a column does not take 400
   at the member (`required`), a write with no caller to stamp 401
   `unauthorized`, a cursor that names no row the refused-cursor 400, and a
   refusal of the behaviors' core what `behaviorOperation` answers. They

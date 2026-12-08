@@ -40,6 +40,7 @@ var tableOperationCases = []string{
 	"an update of no member writes nothing",
 	"a delete keeps the row, stamped, and every operation leaves it out",
 	"a comment is created under its issue and deleted for good",
+	"an operation under a soft-deleted parent is not found",
 	"a route requires its caller and its permission",
 	"a write that records its caller and has none is unauthorized",
 	"a row rule keeps each caller to the rows that name them",
@@ -1217,6 +1218,33 @@ func TestTableOperations(t *testing.T) {
 			t.Errorf("the comments after the delete = %v", got)
 		}
 		refused(t, "a second delete of the comment", ben.delete(comments+"/"+fmt.Sprint(first["id"])), 404, "not_found", "Comment not found")
+	})
+
+	t.Run("an operation under a soft-deleted parent is not found", func(t *testing.T) {
+		// An issue of the other team, with a comment, then soft-deleted.
+		doomed := ada.post("/teams/"+fmt.Sprint(ops["id"])+"/issues", map[string]any{"title": "Doomed"}).data(t)
+		issue := "/issues/" + fmt.Sprint(doomed["id"])
+		comments := issue + "/comments"
+		kept := ada.post(comments, map[string]any{"body": "under a live issue"}).data(t)
+		if got := all(t, reader, comments, "", "body"); !reflect.DeepEqual(got, []string{"under a live issue"}) {
+			t.Errorf("the live issue's comments = %v", got)
+		}
+		ben.delete(issue).data(t)
+		// The parent is the 404, whatever the operation's kind (#1046), as a
+		// create's of a parent that does not exist is.
+		refused(t, "the comments of a deleted issue", reader.get(comments), 404, "not_found", "Issue not found")
+		refused(t, "a comment under a deleted issue", ada.post(comments, map[string]any{"body": "too late"}), 404, "not_found", "Issue not found")
+		refused(t, "a comment deleted under a deleted issue", ben.delete(comments+"/"+fmt.Sprint(kept["id"])), 404, "not_found", "Issue not found")
+		refused(t, "a note under a deleted issue", ada.post(issue+"/notes", map[string]any{"text": "too late"}), 404, "not_found", "Issue not found")
+		// Nothing under it was written or removed.
+		if rows, err := reads.count(ctx, "comment", uuid(t, kept["id"])); err != nil || rows != 1 {
+			t.Errorf("the comment under the deleted issue: %d rows, %v, want it kept", rows, err)
+		}
+		// A parent whose table keeps no deleted rows is not read: a team
+		// that does not exist lists no issue.
+		if got := all(t, reader, "/teams/"+missing+"/issues", "", "title"); len(got) != 0 {
+			t.Errorf("the issues of a team that does not exist = %v", got)
+		}
 	})
 
 	t.Run("a route requires its caller and its permission", func(t *testing.T) {
