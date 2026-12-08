@@ -1155,7 +1155,9 @@ operations sit under), anchor (a field use's field) and owned columns
 (each declared field by its declared name, its IR field, its column, its
 IR type and how it converts), each use's operations and sub-tables
 (`tables`), the table's deadline queue (`deadlines`) when its behaviors
-arm deadlines, its change queue (`changes`) when its writes are heard, and
+arm deadlines (Reactions declares `armsDeadlines`, and arms them only for a
+rule whose `then` names `each`, so only such a table has the queue, #818),
+its change queue (`changes`) when its writes are heard, and
 the type as the core runs it, in `TypeSpec`'s JSON, its own fields among it
 (`spec.fields`), a to-one relation's with its `relation`. For an `Order`
 whose `status` is a `Workflow`:
@@ -1350,7 +1352,10 @@ deadline from its `at`, and a deadline reconciling its row before it fires;
 Reactions' when kinds firing and not, `allTerminal` and `anyTerminal` over
 a state `finished` names (D113), each `then` that leaves its target as
 it is, a `forbidden` move refusing the command, each config message, the
-cycle check and `listens`; Constants' `oneWay` up and down for a boolean, a
+cycle check and `listens`, and a `set` on each unfinished row that points
+here to the next row by a field within a field (#818), 200 a command and
+the rest from the `each-<n>` deadline the command arms, which does nothing
+once the rule no longer holds; Constants' `oneWay` up and down for a boolean, a
 number and a date-time, no value below every value, the permission past it,
 a create and a value of another shape passing; StateRules' `by` on a string
 field and on `createdBy`, a patch naming the caller not counting, required

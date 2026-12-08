@@ -149,7 +149,7 @@ writes them, and `test/corpus.test.ts` does not list them.
   (`named_state_not_initial`), whether or not a transition leads there. The
   relations are the engine's Links, which the replay reads as a table's
   relations. No engine implements named states.
-- `core-reactions-set.json` (#818, its first step): a Reactions rule's
+- `core-reactions-set.json` (#818): a Reactions rule's
   `then.set`: own fields of the row itself set to a literal, to null and
   to a field of the row, the row's own rule hearing that write from its
   change queue, and a set that leaves the fields as they are writing
@@ -158,9 +158,13 @@ writes them, and `test/corpus.test.ts` does not list them.
   hearing the write, and a StateRules state that freezes a field vetoing
   the update, which leaves the target and lets the rule's other set stand;
   an anyTerminal rule setting a field to one of the linking row it heard;
-  and the define refusals, `each` and `{ next }` among them, which wait
-  for #818's next step. The relations are the engine's Links, which the
-  replay reads as a table's relations. No engine ran a set.
+  a completed cycle handing each of its unfinished issues to the next
+  cycle of its team by week (`each` with `unfinished`, `{ next }`), each an
+  update of its own, and the last cycle handing them to none; and the
+  define refusals, a `then` with `each` that moves and a `{ next }` of a
+  field that is no relation among them. The relations are the engine's
+  Links, which the replay reads as a table's relations. No engine ran a
+  set.
 - `core-declarative.json` (D103, step 5): the declarative vocabulary over
   test.Votes, a behavior whose declaration states its rules and which no
   Rust implements (`../declarations/test.Votes.behavior.json`): a vote that

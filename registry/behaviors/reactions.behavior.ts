@@ -7,8 +7,9 @@ type Named = JsonSchema<string, { minLength: 1 }>;
 
 /**
  * What a then sets a field to: a string, a number or a boolean, null, which
- * clears it, or { field }, the value an own field of the instance the rule
- * heard holds when the rule runs.
+ * clears it, { field }, the value an own field of the instance the rule
+ * heard holds when the rule runs, or { next }, the instance that follows the
+ * one a to-one relation points to.
  */
 type SetValue = JsonSchema<unknown, { type: ["string", "number", "boolean", "null"] }> | {
   /**
@@ -18,6 +19,18 @@ type SetValue = JsonSchema<unknown, { type: ["string", "number", "boolean", "nul
    * allTerminal or an anyTerminal rule.
    */
   field: Named;
+} | {
+  /**
+   * For a to-one relation: the instance of its schema that follows the one it
+   * points to now, by by and then by key, among those whose within holds what
+   * that one's holds; null when none follows.
+   */
+  next: {
+    /** The field of the relation's schema the instances are ordered by. */
+    by: Named;
+    /** The field of the relation's schema the instances share. */
+    within: Named;
+  };
 };
 
 interface ReactionsConfig {
@@ -140,6 +153,24 @@ interface ReactionsConfig {
        * points to. The instance itself when absent.
        */
       link?: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+      /**
+       * With a set and no link: the targets are the instances of schema that
+       * link to this one through link, those whose status has no outcome when
+       * unfinished is true, each set in an update of its own. A command sets
+       * 200 at most and goes on with the rest in another, from a deadline on
+       * the instance that is due at once.
+       */
+      each?: {
+        /** The schema of the instances to set, which links to this one. */
+        schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+        /** The link of that schema that points to this type's schema. */
+        link: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+        /**
+         * Only the instances whose status has no outcome: not in a terminal
+         * state of their schema's Workflow, nor one its finished names.
+         */
+        unfinished?: boolean;
+      };
     }, { oneOf: [{ required: ["transition"] }, { required: ["set"] }] }>;
   }[], { minItems: 1; maxItems: 64 }>;
   /**
@@ -160,11 +191,12 @@ interface ReactionsConfig {
  * when an all or any rollup of the instance comes to hold, or when the
  * instance one of its links points to gains a revision or a release, move the
  * instance, or the instance one of its links points to, to a state, or set
- * own fields of it. An engine runs them after the commit, as the principal it
- * names for its runner, so a rule never refuses the change that set it off. A
- * target already in the state, with no transition to it, or whose guards
- * refuse is left as it is.
+ * own fields of it, or of each instance of another schema that links to it.
+ * An engine runs them after the commit, as the principal it names for its
+ * runner, so a rule never refuses the change that set it off. A target
+ * already in the state, with no transition to it, or whose guards refuse is
+ * left as it is.
  */
-@declaresBehavior({ requires: ["Workflow"], hearsChanges: true })
+@declaresBehavior({ requires: ["Workflow"], hearsChanges: true, armsDeadlines: true })
 export abstract class Reactions<C extends ReactionsConfig> {
 }

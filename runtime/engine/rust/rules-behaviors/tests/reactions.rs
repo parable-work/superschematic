@@ -15,8 +15,13 @@
 //! of the row the rule heard, the linking row for a terminal rule), a set
 //! left where the rule no longer holds, a guard's veto leaving the target
 //! and the rule's other effects standing, the target's own rules hearing
-//! the write, the defects of a field a type lacks, the define checks, each
-//! and next refused by name, and the circles of sets and moves.
+//! the write, the defects of a field a type lacks, the define checks, and
+//! the circles of sets and moves; and each and next: the unfinished rows of
+//! another type that point at the row set to the next row by a field within
+//! a scope, null at the end and ties by key, a guard's veto leaving one
+//! row, 200 rows a command and a deadline due at once going on from the
+//! last key, a deadline whose rule no longer holds doing nothing, and a
+//! next on the row itself.
 
 use std::collections::BTreeMap;
 
@@ -65,6 +70,29 @@ impl Source for Memory {
                     .filter(|((name, row_key), row)| {
                         name == type_name
                             && row.own.get(field).and_then(key_of).as_deref() == Some(key.as_str())
+                            && after.as_ref().is_none_or(|after| row_key > after)
+                    })
+                    .map(|((_, row_key), row)| KeyedRow::new(row_key.clone(), row.clone()))
+                    .collect();
+                let more = rows.len() > *limit;
+                rows.truncate(*limit);
+                Ok(Answer::Linked(LinkedRows { rows, more }))
+            }
+            ReadRequest::Rows {
+                type_name,
+                equal,
+                after,
+                limit,
+                ..
+            } => {
+                let mut rows: Vec<KeyedRow> = self
+                    .rows
+                    .iter()
+                    .filter(|((name, row_key), row)| {
+                        name == type_name
+                            && equal.iter().all(|(field, value)| {
+                                row.own.get(field).unwrap_or(&Value::Null) == value
+                            })
                             && after.as_ref().is_none_or(|after| row_key > after)
                     })
                     .map(|((_, row_key), row)| KeyedRow::new(row_key.clone(), row.clone()))
@@ -448,14 +476,15 @@ fn undescribed(schema: &Value) -> Value {
 
 // ---- the declaration and its schema ----
 
-/// Reactions declares no field, sub-table, deadline or operation, and hears
-/// its row's writes.
+/// Reactions declares no field, sub-table or operation, hears its row's
+/// writes, and arms the deadline that goes on with a rule's rows (#818).
 #[test]
 fn the_declaration_is_the_files() {
     assert_eq!(
         Reactions.declaration(),
         Declaration::new("Reactions")
             .hears_changes()
+            .arms_deadlines()
             .require("Workflow")
     );
 }
@@ -494,6 +523,12 @@ fn the_config_checks_are_the_config_schema() {
                                 "additionalProperties": false,
                                 "oneOf": [{"required": ["transition"]}, {"required": ["set"]}],
                                 "properties": {
+                                    "each": {
+                                        "additionalProperties": false,
+                                        "properties": {"link": link, "schema": schema, "unfinished": {"type": "boolean"}},
+                                        "required": ["schema", "link"],
+                                        "type": "object"
+                                    },
                                     "link": link,
                                     "set": {
                                         "additionalProperties": {"oneOf": [
@@ -502,6 +537,20 @@ fn the_config_checks_are_the_config_schema() {
                                                 "additionalProperties": false,
                                                 "properties": {"field": {"minLength": 1, "type": "string"}},
                                                 "required": ["field"],
+                                                "type": "object"
+                                            },
+                                            {
+                                                "additionalProperties": false,
+                                                "properties": {"next": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                        "by": {"minLength": 1, "type": "string"},
+                                                        "within": {"minLength": 1, "type": "string"}
+                                                    },
+                                                    "required": ["by", "within"],
+                                                    "type": "object"
+                                                }},
+                                                "required": ["next"],
                                                 "type": "object"
                                             }
                                         ]},
@@ -629,16 +678,41 @@ fn the_config_checks_are_the_config_schema() {
             json!({"set": {"title": {"literal": "x"}, "priority": ["a"], "note": {"field": ""}}})
         )),
         [
+            "/config/rules/0/then/set/note: unknown key \"field\"",
             "/config/rules/0/then/set/note: must match exactly one schema in oneOf",
+            "/config/rules/0/then/set/note: must have required property 'next'",
             "/config/rules/0/then/set/note: must be string,number,boolean,null",
             "/config/rules/0/then/set/note/field: must NOT have fewer than 1 characters",
             "/config/rules/0/then/set/priority: must match exactly one schema in oneOf",
             "/config/rules/0/then/set/priority: must be object",
+            "/config/rules/0/then/set/priority: must be object",
             "/config/rules/0/then/set/priority: must be string,number,boolean,null",
+            "/config/rules/0/then/set/title: unknown key \"literal\"",
             "/config/rules/0/then/set/title: unknown key \"literal\"",
             "/config/rules/0/then/set/title: must match exactly one schema in oneOf",
             "/config/rules/0/then/set/title: must have required property 'field'",
+            "/config/rules/0/then/set/title: must have required property 'next'",
             "/config/rules/0/then/set/title: must be string,number,boolean,null"
+        ]
+    );
+    // each names a schema and its link, and next a by and a within.
+    assert_eq!(
+        shape(then(json!({
+            "each": {"schema": "2nd", "unfinished": "yes", "x": 1},
+            "set": {"project": {"next": {"by": "", "x": 1}}}
+        }))),
+        [
+            "/config/rules/0/then/each: unknown key \"x\"",
+            "/config/rules/0/then/each: must have required property 'link'",
+            "/config/rules/0/then/each/schema: must match pattern \"^[A-Za-z][A-Za-z0-9_-]{0,127}$\"",
+            "/config/rules/0/then/each/unfinished: must be boolean",
+            "/config/rules/0/then/set/project: unknown key \"next\"",
+            "/config/rules/0/then/set/project: must match exactly one schema in oneOf",
+            "/config/rules/0/then/set/project: must have required property 'field'",
+            "/config/rules/0/then/set/project: must be string,number,boolean,null",
+            "/config/rules/0/then/set/project/next: unknown key \"x\"",
+            "/config/rules/0/then/set/project/next: must have required property 'within'",
+            "/config/rules/0/then/set/project/next/by: must NOT have fewer than 1 characters"
         ]
     );
 }
@@ -1923,8 +1997,9 @@ fn a_field_the_target_or_the_heard_row_lacks_is_a_defect() {
 /// changes rule heard, name the type's own fields, a relation by its name;
 /// a field anchor's field is its behavior's. What a then's link points at,
 /// and the linking type a terminal rule heard, are the build's to check. A
-/// then that sets reads no status. each and next wait for #818's next
-/// step, and are refused by name.
+/// then that sets reads no status. A then with each sets, names no link
+/// and, on the type itself, a link to it; a { next } on the row itself
+/// sets a to-one relation of it (#818).
 #[test]
 fn a_set_is_held_to_the_types_own_fields_at_define() {
     let fields = "title, priority, project, note, points, flagged, owner, reviewer";
@@ -1980,17 +2055,59 @@ fn a_set_is_held_to_the_types_own_fields_at_define() {
     )]))
     .with(UseSpec::on_field("phase", "Workflow", task_flow()));
     assert!(define(&several).is_ok());
-    // What #818's next step adds.
+    // A then with each sets the rows it names, which no link names too,
+    // and their fields, and the type each names, are the build's.
+    assert!(define(&board(rules([(
+        json!({"enters": "done"}),
+        json!({"each": {"schema": "Task", "link": "project", "unfinished": true}, "set": {"project": {"next": {"by": "name", "within": "lead"}}, "anything": 1}})
+    )])))
+    .is_ok());
     assert_eq!(
         rule(&board(rules([(
             json!({"enters": "done"}),
-            json!({"each": {"schema": "Task", "link": "project", "unfinished": true}, "set": {"project": null}})
+            json!({"each": {"schema": "Task", "link": "project"}, "transition": "done"})
         )]))),
-        "rule 1: then.each sets the instances of another type that link to this one, which waits for the next step of #818: a then sets fields of the instance itself, or of the one its link points to"
+        "rule 1: then.each names the rows a set writes, and the then moves: a then with each sets their fields"
     );
     assert_eq!(
-        rule(&doing(json!({"set": {"project": {"next": {"by": "name", "within": "owner"}}}}))),
-        "rule 1: then.set.project is { next }, the instance that follows the one a link points to, which waits for the next step of #818: a value is a string, a number, a boolean, null, or { field } of the instance the rule heard"
+        rule(&board(rules([(
+            json!({"enters": "done"}),
+            json!({"each": {"schema": "Task", "link": "project"}, "link": "lead", "set": {"note": "x"}})
+        )]))),
+        "rule 1: then.each and then.link lead each name the rows a then writes: a then names one"
+    );
+    assert_eq!(
+        rule(&doing(
+            json!({"each": {"schema": "Task", "link": "project"}, "set": {"note": "x"}})
+        )),
+        "rule 1: then.each names link project of Task, which has no such link to Task"
+    );
+    // A { next } on the row itself sets a to-one relation of it, whose
+    // type's fields are the build's but for one to the type itself.
+    assert!(define(&doing(
+        json!({"set": {"project": {"next": {"by": "name", "within": "lead"}}}})
+    ))
+    .is_ok());
+    assert_eq!(
+        rule(&doing(json!({"set": {"note": {"next": {"by": "name", "within": "owner"}}}}))),
+        "rule 1: then.set.note is { next }, and note is not a to-one relation of Task: next follows the instance a relation points to"
+    );
+    let nested = |next: Value| {
+        card(rules([(
+            json!({"enters": "doing"}),
+            json!({"set": {"parent": {"next": next}}}),
+        )]))
+        .with_field(FieldSpec::relation(
+            "parentId",
+            "Identity.UUID",
+            "parent",
+            "Task",
+        ))
+    };
+    assert!(define(&nested(json!({"by": "points", "within": "project"}))).is_ok());
+    assert_eq!(
+        rule(&nested(json!({"by": "rank", "within": "project"}))),
+        format!("rule 1: then.set.parent.next.by names rank, which is not a field of Task ({fields}, parent)")
     );
 }
 
@@ -2063,4 +2180,424 @@ fn rules_on_the_row_itself_that_set_one_another_off_are_refused() {
     ] {
         assert!(define(&card(rules.clone())).is_ok(), "{rules}");
     }
+}
+
+// ---- each and next (#818) ----
+
+// A cycle's status: planned starts, active ends completed or cancelled.
+fn cycle_flow() -> Value {
+    json!({
+        "states": ["planned", "active", "completed", "cancelled"],
+        "transitions": [
+            {"from": "planned", "to": "active"},
+            {"from": "active", "to": "completed"},
+            {"from": "planned", "to": "cancelled"}
+        ],
+        "outcomes": {"completed": "success", "cancelled": "neutral"}
+    })
+}
+
+// An issue's status: todo starts, doing ends done or dropped; done may be
+// reopened, so the Workflow names it in finished.
+fn issue_flow() -> Value {
+    json!({
+        "states": ["todo", "doing", "review", "done", "dropped"],
+        "transitions": [
+            {"from": "todo", "to": "doing"},
+            {"from": "doing", "to": "review"},
+            {"from": "review", "to": "done"},
+            {"from": "doing", "to": "dropped"}
+        ],
+        "outcomes": {"dropped": "neutral"},
+        "finished": {"review": "success"}
+    })
+}
+
+// The rule that hands a completed cycle's unfinished issues to the next
+// cycle of its team.
+fn hand_over() -> Value {
+    rules([(
+        json!({"enters": "completed"}),
+        json!({
+            "each": {"schema": "Issue", "link": "cycle", "unfinished": true},
+            "set": {"cycle": {"next": {"by": "startsAt", "within": "team"}}, "carried": true}
+        }),
+    )])
+}
+
+// A cycle of a team, which starts at a time.
+fn cycle(reactions: Value) -> TypeSpec {
+    TypeSpec::new("Cycle")
+        .with(UseSpec::on_field("status", "Workflow", cycle_flow()))
+        .with(UseSpec::on_type("Reactions", reactions))
+        .with_field(FieldSpec::new("name", "string"))
+        .with_field(FieldSpec::new("startsAt", "Temporal.DateTime"))
+        .with_field(FieldSpec::relation(
+            "teamId",
+            "Identity.UUID",
+            "team",
+            "Team",
+        ))
+}
+
+// An issue, in a cycle or none, whether it was carried over.
+fn issue() -> TypeSpec {
+    TypeSpec::new("Issue")
+        .with(UseSpec::on_field("status", "Workflow", issue_flow()))
+        .with(UseSpec::on_type("Seal", None))
+        .with_field(FieldSpec::new("title", "string"))
+        .with_field(FieldSpec::new("carried", "boolean"))
+        .with_field(FieldSpec::relation(
+            "cycleId",
+            "Identity.UUID",
+            "cycle",
+            "Cycle",
+        ))
+}
+
+// issues_written lists the issues a change set wrote: a deadline's command
+// writes its own row too, held to its version.
+fn issues_written(changes: &ChangeSet) -> Vec<String> {
+    written(changes)
+        .into_iter()
+        .filter(|row| row.starts_with("Issue "))
+        .collect()
+}
+
+// cycles is a host with cycles, each by key, team and start, and the
+// hand-over rule on them.
+fn cycles(rows: &[(&str, &str, i64)]) -> Host {
+    let mut host = Host::new([cycle(hand_over()), issue()]);
+    for (key, team, starts) in rows {
+        host.put(
+            "Cycle",
+            key,
+            json!({"name": key, "startsAt": starts, "teamId": team}),
+            "active",
+            1,
+        );
+    }
+    host
+}
+
+// issue_in puts an issue in a cycle, in a state.
+fn issue_in(host: &mut Host, key: &str, cycle: &str, status: &str) {
+    host.put(
+        "Issue",
+        key,
+        json!({"title": key, "cycleId": cycle}),
+        status,
+        1,
+    );
+}
+
+// complete runs the change of a cycle that completed, which the host
+// applies.
+fn complete(host: &mut Host, key: &str) -> ChangeSet {
+    let own = host.own("Cycle", key);
+    let mut row = host.memory.rows[&("Cycle".to_owned(), key.to_owned())].clone();
+    row.owned.insert(
+        "status".to_owned(),
+        object(json!({"status": "completed", "enteredAt": 2})),
+    );
+    host.memory
+        .rows
+        .insert(("Cycle".to_owned(), key.to_owned()), row);
+    changed(host.change("Cycle", key, entered(&own, "active", "completed")))
+}
+
+/// A completed cycle hands each of its unfinished issues to the next cycle
+/// of its team, by start, in an update of each issue: not one whose status
+/// has an outcome (done, dropped) or a state finished names (review), nor
+/// one of another cycle; and a cycle of another team never follows.
+#[test]
+fn each_sets_the_unfinished_rows_that_point_here_to_the_next_row() {
+    let mut host = cycles(&[
+        ("c1", "t1", 100),
+        ("c2", "t1", 300),
+        ("c3", "t1", 200),
+        ("c4", "t2", 150),
+    ]);
+    issue_in(&mut host, "i1", "c1", "todo");
+    issue_in(&mut host, "i2", "c1", "review");
+    issue_in(&mut host, "i3", "c1", "doing");
+    issue_in(&mut host, "i4", "c1", "dropped");
+    issue_in(&mut host, "i5", "c2", "todo");
+    let changes = complete(&mut host, "c1");
+    assert_eq!(written(&changes), ["Issue i1", "Issue i3"]);
+    assert!(changes.deadlines.is_empty(), "no more to do");
+    for (key, cycle, carried) in [
+        ("i1", "c3", json!(true)),
+        ("i2", "c1", Value::Null),
+        ("i3", "c3", json!(true)),
+        ("i4", "c1", Value::Null),
+        ("i5", "c2", Value::Null),
+    ] {
+        let own = host.own("Issue", key);
+        assert_eq!(own["cycleId"], json!(cycle), "{key}");
+        assert_eq!(
+            own.get("carried").cloned().unwrap_or(Value::Null),
+            carried,
+            "{key}"
+        );
+    }
+}
+
+/// The last cycle of a team has no next one, so its issues are set to no
+/// cycle; of two cycles that start at once the one with the lower key comes
+/// first; a cycle that starts at no time has no next one; and a cycle that
+/// has moved on from completed hands nothing over.
+#[test]
+fn next_is_null_at_the_end_ties_go_by_key_and_a_moved_row_sets_nothing() {
+    let mut host = cycles(&[("c1", "t1", 100), ("c2", "t1", 100), ("c3", "t1", 100)]);
+    issue_in(&mut host, "i1", "c2", "todo");
+    issue_in(&mut host, "i2", "c3", "todo");
+    issue_in(&mut host, "i3", "c1", "todo");
+    complete(&mut host, "c2");
+    assert_eq!(host.own("Issue", "i1")["cycleId"], json!("c3"));
+    complete(&mut host, "c3");
+    assert_eq!(host.own("Issue", "i2")["cycleId"], Value::Null);
+    // A cycle that starts at no time has no next one.
+    let mut host = cycles(&[("c1", "t1", 100), ("c2", "t1", 200)]);
+    let mut row = host.memory.rows[&("Cycle".to_owned(), "c1".to_owned())].clone();
+    row.own.remove("startsAt");
+    host.memory
+        .rows
+        .insert(("Cycle".to_owned(), "c1".to_owned()), row);
+    issue_in(&mut host, "i1", "c1", "todo");
+    complete(&mut host, "c1");
+    assert_eq!(host.own("Issue", "i1")["cycleId"], Value::Null);
+    // The row moved on from the state its enters rule heard.
+    let mut host = cycles(&[("c1", "t1", 100), ("c2", "t1", 200)]);
+    issue_in(&mut host, "i1", "c1", "todo");
+    let own = host.own("Cycle", "c1");
+    let outcome = host.change("Cycle", "c1", entered(&own, "active", "completed"));
+    assert!(written(&changed(outcome)).is_empty(), "the cycle is active");
+}
+
+/// A guard's veto of one row's update leaves that row and sets the others.
+#[test]
+fn a_row_whose_update_a_guard_vetoes_is_left() {
+    let mut host = Host::new([
+        cycle(rules([(
+            json!({"enters": "completed"}),
+            json!({"each": {"schema": "Issue", "link": "cycle"}, "set": {"headline": "moved"}}),
+        )])),
+        issue().with_field(FieldSpec::new("headline", "string")),
+    ]);
+    host.put(
+        "Cycle",
+        "c1",
+        json!({"name": "c1", "teamId": "t1"}),
+        "active",
+        1,
+    );
+    issue_in(&mut host, "i1", "c1", "todo");
+    host.put(
+        "Issue",
+        "i2",
+        json!({"title": "i2", "cycleId": "c1", "sealed": true}),
+        "done",
+        1,
+    );
+    let changes = complete(&mut host, "c1");
+    assert_eq!(
+        written(&changes),
+        ["Issue i1"],
+        "i2 is sealed, and without unfinished its state counts not"
+    );
+}
+
+/// A command writes 200 rows at most: with more to do the rule arms its
+/// deadline on the row, due at once, whose command goes on from the last
+/// key written, the rows it reads paged past the core's page, until none
+/// is left.
+#[test]
+fn each_writes_200_rows_a_command_and_goes_on_from_a_deadline() {
+    let mut host = cycles(&[("c1", "t1", 100), ("c2", "t1", 200)]);
+    let total = LINKED_PAGE + 20;
+    for i in 0..total {
+        issue_in(
+            &mut host,
+            &format!("i{i:04}"),
+            "c1",
+            if i % 2 == 0 { "todo" } else { "done" },
+        );
+    }
+    let unfinished = total.div_ceil(2);
+    let mut moved = 0;
+    let mut changes = complete(&mut host, "c1");
+    let mut commands = 1;
+    loop {
+        let rows = issues_written(&changes).len();
+        assert!(rows <= 200, "{rows} rows in one command");
+        moved += rows;
+        let Some(armed) = changes.deadlines.first() else {
+            break;
+        };
+        let superschematic_rules::DeadlineChange::Arm {
+            use_id,
+            name,
+            at,
+            payload,
+            ..
+        } = armed
+        else {
+            panic!("an arm: {armed:?}");
+        };
+        assert_eq!((name.as_str(), *at), ("each-1", NOW), "due at once");
+        assert_eq!(payload["rule"], json!(1));
+        let spec = host.memory.specs["Cycle"].clone();
+        let command = Command::new(
+            worker(),
+            NOW,
+            Action::Deadline {
+                key: "c1".to_owned(),
+                use_id: use_id.clone(),
+                name: name.clone(),
+                at: *at,
+                payload: payload.clone(),
+            },
+        )
+        .with_request(format!("d{commands}"));
+        changes = changed(host.core.drive(&spec, &command, &mut host.memory));
+        host.memory.apply(&changes);
+        commands += 1;
+        assert!(commands < 10, "it ends");
+    }
+    assert_eq!(moved, unfinished);
+    assert_eq!(commands, unfinished.div_ceil(200));
+    let left = host
+        .memory
+        .rows
+        .iter()
+        .filter(|((name, _), row)| name == "Issue" && row.own["cycleId"] == json!("c1"))
+        .count();
+    assert_eq!(left, total - unfinished, "the done issues stay");
+}
+
+/// A deadline of a rule the config no longer holds as an each, and one of
+/// a cycle that moved on, does nothing.
+#[test]
+fn a_deadline_whose_rule_no_longer_holds_does_nothing() {
+    let mut host = cycles(&[("c1", "t1", 100), ("c2", "t1", 200)]);
+    issue_in(&mut host, "i1", "c1", "todo");
+    let deadline = |host: &mut Host, rule: usize| {
+        let spec = host.memory.specs["Cycle"].clone();
+        let command = Command::new(
+            worker(),
+            NOW,
+            Action::Deadline {
+                key: "c1".to_owned(),
+                use_id: "Reactions".to_owned(),
+                name: format!("each-{rule}"),
+                at: NOW,
+                payload: json!({"rule": rule, "after": "i0"}),
+            },
+        )
+        .with_request("d1");
+        changed(host.core.drive(&spec, &command, &mut host.memory))
+    };
+    // c1 is active, not completed.
+    assert!(issues_written(&deadline(&mut host, 1)).is_empty());
+    // No rule 2.
+    assert!(issues_written(&deadline(&mut host, 2)).is_empty());
+    let mut row = host.memory.rows[&("Cycle".to_owned(), "c1".to_owned())].clone();
+    row.owned.insert(
+        "status".to_owned(),
+        object(json!({"status": "completed", "enteredAt": 2})),
+    );
+    host.memory
+        .rows
+        .insert(("Cycle".to_owned(), "c1".to_owned()), row);
+    assert_eq!(issues_written(&deadline(&mut host, 1)), ["Issue i1"]);
+}
+
+/// A { next } on the row itself, or through a link, follows the row its
+/// relation points at; with unfinished, a type with no Workflow is a
+/// defect.
+#[test]
+fn next_on_the_row_itself_and_a_type_without_workflow_for_unfinished() {
+    let mut host = Host::new([
+        cycle(rules([(
+            json!({"enters": "completed"}),
+            json!({"set": {"team": null}}),
+        )])),
+        TypeSpec::new("Issue")
+            .with(UseSpec::on_field("status", "Workflow", issue_flow()))
+            .with(UseSpec::on_type(
+                "Reactions",
+                rules([(
+                    json!({"enters": "doing"}),
+                    json!({"set": {"cycle": {"next": {"by": "startsAt", "within": "team"}}}}),
+                )]),
+            ))
+            .with_field(FieldSpec::relation(
+                "cycleId",
+                "Identity.UUID",
+                "cycle",
+                "Cycle",
+            )),
+    ]);
+    host.put(
+        "Cycle",
+        "c1",
+        json!({"startsAt": 100, "teamId": "t1"}),
+        "active",
+        1,
+    );
+    host.put(
+        "Cycle",
+        "c2",
+        json!({"startsAt": 200, "teamId": "t1"}),
+        "active",
+        1,
+    );
+    issue_in(&mut host, "i1", "c1", "doing");
+    let own = host.own("Issue", "i1");
+    let changes = changed(host.change("Issue", "i1", entered(&own, "todo", "doing")));
+    assert_eq!(
+        set_of(&changes),
+        ("Issue i1".to_owned(), json!({"cycleId": "c2"}))
+    );
+
+    let mut host = Host::new([
+        cycle(rules([(
+            json!({"enters": "completed"}),
+            json!({"each": {"schema": "Note", "link": "cycle", "unfinished": true}, "set": {"cycle": null}}),
+        )])),
+        TypeSpec::new("Note").with_field(FieldSpec::relation(
+            "cycleId",
+            "Identity.UUID",
+            "cycle",
+            "Cycle",
+        )),
+    ]);
+    host.put(
+        "Cycle",
+        "c1",
+        json!({"startsAt": 100, "teamId": "t1"}),
+        "active",
+        1,
+    );
+    let own = host.own("Cycle", "c1");
+    let mut row = host.memory.rows[&("Cycle".to_owned(), "c1".to_owned())].clone();
+    row.owned.insert(
+        "status".to_owned(),
+        object(json!({"status": "completed", "enteredAt": 2})),
+    );
+    host.memory
+        .rows
+        .insert(("Cycle".to_owned(), "c1".to_owned()), row);
+    let refusal = host
+        .change("Cycle", "c1", entered(&own, "active", "completed"))
+        .into_result()
+        .expect_err("a defect");
+    assert!(
+        refusal
+            .message
+            .contains("then.each names Note with unfinished, and Note does not compose Workflow"),
+        "{}",
+        refusal.message
+    );
 }
