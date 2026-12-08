@@ -62,6 +62,31 @@ export abstract class Card implements Reactions<Card, {
   status: Workflow<{ states: ["doing", "done"]; transitions: [{ from: "doing"; to: "done" }] }>;
 }
 
+// A then with each sets the fields of the rows of another table whose
+// relation points at the row, the unfinished ones alone with unfinished;
+// next sets a relation to the row that follows the one it points at, by a
+// field within another of the table it points at (#818).
+export abstract class Cycle implements Reactions<Cycle, {
+  rules: [
+    { when: { enters: "completed" }; then: { each: { schema: "Issue"; link: "cycle"; unfinished: true }; set: { cycle: { next: { by: "startsAt"; within: "team" } }; carried: true } } }
+  ];
+}> {
+  id: string;
+  startsAt: string;
+  team: string;
+  status: Workflow<{ states: ["active", "completed"]; transitions: [{ from: "active"; to: "completed" }] }>;
+}
+export abstract class Issue implements Reactions<Issue, {
+  rules: [
+    { when: { enters: "doing" }; then: { set: { cycle: { next: { by: "startsAt"; within: "team" } } } } }
+  ];
+}> {
+  id: string;
+  carried?: boolean;
+  cycle?: Relation<Cycle>;
+  status: Workflow<{ states: ["todo", "doing"]; transitions: [{ from: "todo"; to: "doing" }] }>;
+}
+
 // A config read with typeof from a constant declared as const, which names
 // the Workflow it reads by its field.
 const shipmentReactions = {
@@ -95,12 +120,18 @@ type NoSuchLinkedSet = Reactions<Card, { rules: [{ when: { enters: "doing" }; th
 type NoSuchSetLink = Reactions<Card, { rules: [{ when: { enters: "doing" }; then: { link: "title"; set: { open: true } } }] }>;
 // @ts-expect-error a field of the row an enters rule heard is the table's
 type NoSuchHeard = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { set: { note: { field: "headline" } } } }] }>;
-// @ts-expect-error a value is a string, a number, a boolean, null or { field }
+// @ts-expect-error a value is a string, a number, a boolean, null, { field } or { next }
 type NoSuchValue = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { set: { note: ["x"] } } }] }>;
-// @ts-expect-error each waits for the next step of #818
-type NoEach = Reactions<Sprint, { rules: [{ when: { enters: "closed" }; then: { each: { schema: "Card"; link: "sprint" }; set: { open: false } } }] }>;
-// @ts-expect-error next waits for the next step of #818
-type NoNext = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { set: { sprint: { next: { by: "id" } } } } }] }>;
+// @ts-expect-error each sets, and moves nothing
+type EachMoves = Reactions<Sprint, { rules: [{ when: { enters: "closed" }; then: { each: { schema: "Card"; link: "sprint" }; transition: "closed" } }] }>;
+// @ts-expect-error each names its rows, and no link too
+type EachAndLink = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { each: { schema: "Card"; link: "sprint" }; link: "sprint"; set: { note: "x" } } }] }>;
+// @ts-expect-error next names by and within
+type NoWithin = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { set: { sprint: { next: { by: "headline" } } } } }] }>;
+// @ts-expect-error next names fields of the table the relation points at
+type NoSuchNextField = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { set: { sprint: { next: { by: "title"; within: "open" } } } } }] }>;
+// @ts-expect-error next sets a relation
+type NextOfAField = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { set: { note: { next: { by: "headline"; within: "open" } } } } }] }>;
 
 export type Refused =
   | NoSuchField
@@ -114,5 +145,8 @@ export type Refused =
   | NoSuchSetLink
   | NoSuchHeard
   | NoSuchValue
-  | NoEach
-  | NoNext;
+  | EachMoves
+  | EachAndLink
+  | NoWithin
+  | NoSuchNextField
+  | NextOfAField;

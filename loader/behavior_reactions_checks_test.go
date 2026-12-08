@@ -344,6 +344,13 @@ func setFields(doc, project, task map[string]any) {
 			field("name", "string", map[string]any{"required": true}),
 		}}
 	}
+	// A team starts at a time and may be active, what a { next } orders by
+	// and shares (#818).
+	types["Team"].(map[string]any)["fields"] = append(types["Team"].(map[string]any)["fields"].([]any),
+		field("startsAt", "Temporal.DateTime", nil),
+		field("active", "boolean", nil),
+		relation("lead", "User", false),
+	)
 	project["fields"] = append(project["fields"].([]any),
 		field("headline", "string", nil),
 		field("stage", "Stage", nil),
@@ -374,11 +381,14 @@ func setFields(doc, project, task map[string]any) {
 // field takes none; when null would clear a required field; when a
 // { field } names no own field of the table whose write the rule heard, or
 // one whose type is not the field's, or one that may hold no value for a
-// required field; when the core reads no value of the field; and when the
-// rules on the row itself set one another off in a circle. The readers
-// hold a config to its schema before any of these, which refuses by key
-// what waits for #818's next step, a then's each and a value's next, and a
-// then that holds a transition and a set.
+// required field; when the core reads no value of the field; when a
+// then's each names no table whose link points here, moves, or names a
+// link too; when a { next } sets a field that is no optional to-one
+// relation, or its by or within names no field of the relation's table, or
+// its by one next cannot order; and when the rules on the row itself set
+// one another off in a circle. The readers hold a config to its schema
+// before any of these, which refuses a then that holds a transition and a
+// set.
 func TestReactionsSetChecks(t *testing.T) {
 	enters := map[string]any{"enters": "done"}
 	changes := func(field string, to any) map[string]any {
@@ -392,6 +402,18 @@ func TestReactionsSetChecks(t *testing.T) {
 			setFields(doc, project, task)
 			reactionsRules(task, []any{rule(enters, then)})
 		}
+	}
+	onProject := func(then map[string]any) func(doc, project, task map[string]any) {
+		return func(doc, project, task map[string]any) {
+			setFields(doc, project, task)
+			reactionsRules(project, []any{rule(enters, then)})
+		}
+	}
+	each := func(schema, link string, unfinished bool) map[string]any {
+		return map[string]any{"schema": schema, "link": link, "unfinished": unfinished}
+	}
+	next := func(by, within string) map[string]any {
+		return map[string]any{"next": map[string]any{"by": by, "within": within}}
 	}
 	const at = "type Task: behavior Reactions config: rule 1: "
 	for _, tc := range []struct {
@@ -475,12 +497,30 @@ func TestReactionsSetChecks(t *testing.T) {
 			at + "then.set names secret, which is encrypted at rest: the core reads no value of it"},
 		{"a heard field encrypted at rest", onTask(set(map[string]any{"note": read("secret")})),
 			at + "then.set.note reads field secret, which is encrypted at rest: the core reads no value of it"},
-		{"each", func(doc, project, task map[string]any) {
-			setFields(doc, project, task)
-			reactionsRules(project, []any{rule(enters, map[string]any{"each": map[string]any{"schema": "Task", "link": "project", "unfinished": true}, "set": map[string]any{"note": nil}})})
-		}, "at '/rules/0/then': additional properties 'each' not allowed"},
-		{"next", onTask(set(map[string]any{"team": map[string]any{"next": map[string]any{"by": "name", "within": "owner"}}})),
-			"at '/rules/0/then/set/team': additional properties 'next' not allowed"},
+		{"each that moves", onProject(map[string]any{"each": each("Task", "project", false), "transition": "done"}),
+			"type Project: behavior Reactions config: rule 1: then.each names the rows a set writes, and the then moves: a then with each sets their fields"},
+		{"each and a link", onProject(map[string]any{"each": each("Task", "project", false), "link": "lead", "set": map[string]any{"note": nil}}),
+			"type Project: behavior Reactions config: rule 1: then.each and then.link lead each name the rows a then writes: a then names one"},
+		{"each of no table", onProject(map[string]any{"each": each("Nope", "project", false), "set": map[string]any{"note": nil}}),
+			"type Project: behavior Reactions config: rule 1: then.each names Nope, which is not a table of"},
+		{"each through a link to another table", onProject(map[string]any{"each": each("Task", "owner", true), "set": map[string]any{"note": nil}}),
+			"type Project: behavior Reactions config: rule 1: then.each names link owner of Task, which has no such link to Project"},
+		{"each sets a field its table lacks", onProject(map[string]any{"each": each("Task", "project", true), "set": map[string]any{"colour": "red"}}),
+			"type Project: behavior Reactions config: rule 1: then.set names colour, which is not a field of Task (title, priority, blob, project, note,"},
+		{"each sets a field of the wrong type", onProject(map[string]any{"each": each("Task", "project", true), "set": map[string]any{"points": "five"}}),
+			`type Project: behavior Reactions config: rule 1: then.set.points is "five", and points is a number field, which takes a number`},
+		{"next of a field that is no relation", onTask(set(map[string]any{"note": next("startsAt", "lead")})),
+			at + "then.set.note is { next }, and note is not a to-one relation of Task: next follows the instance a relation points to"},
+		{"next of a required relation", onTask(set(map[string]any{"reviewer": next("name", "name")})),
+			at + "then.set.reviewer is { next }, and reviewer is required: next gives null when no instance follows"},
+		{"next by a field the table lacks", onTask(set(map[string]any{"team": next("rank", "lead")})),
+			at + "then.set.team.next.by names rank, which is not a field of Team (name, startsAt, active, lead)"},
+		{"next within a field the table lacks", onTask(set(map[string]any{"team": next("startsAt", "owner")})),
+			at + "then.set.team.next.within names owner, which is not a field of Team (name, startsAt, active, lead)"},
+		{"next by a field it cannot order", onTask(set(map[string]any{"team": next("active", "lead")})),
+			at + "then.set.team.next.by names active, which holds boolean: next orders by a number, a string, a date or a date-time"},
+		{"next by a relation", onTask(set(map[string]any{"team": next("lead", "name")})),
+			at + "then.set.team.next.by names lead, which holds a relation to User: next orders by a number, a string, a date or a date-time"},
 		{"a transition and a set", onTask(map[string]any{"transition": "done", "set": map[string]any{"note": "x"}}),
 			"at '/rules/0/then': 'oneOf' failed, subschemas 0, 1 matched"},
 		{"two sets that set one another off", func(doc, project, task map[string]any) {
@@ -515,11 +555,16 @@ func TestReactionsSetChecks(t *testing.T) {
 // field is the target's own and each value fits it: a literal of the
 // field's type, null for an optional field, and a field of the heard row
 // of the field's type, on the table itself, through a link and from a
-// terminal rule, whose heard row is the linking table's. A set that names
-// another value than the one its rule hears is no circle, nor is a set of
-// null beside a to.
+// terminal rule, whose heard row is the linking table's; each unfinished
+// row of a table that points here, with a { next } of an optional relation
+// by a date-time or a string within a field or a relation of its table. A
+// set that names another value than the one its rule hears is no circle,
+// nor is a set of null beside a to, nor a set of each row's field.
 func TestReactionsSetLoads(t *testing.T) {
 	read := func(field string) map[string]any { return map[string]any{"field": field} }
+	next := func(by, within string) map[string]any {
+		return map[string]any{"next": map[string]any{"by": by, "within": within}}
+	}
 	_, err := loadProjects(t, func(doc, project, task map[string]any) {
 		setFields(doc, project, task)
 		reactionsRules(task, []any{
@@ -532,11 +577,16 @@ func TestReactionsSetLoads(t *testing.T) {
 			}}),
 			rule(map[string]any{"changes": map[string]any{"field": "note", "to": "a"}}, map[string]any{"set": map[string]any{"note": "b"}}),
 			rule(map[string]any{"changes": map[string]any{"field": "priority", "to": "low"}}, map[string]any{"set": map[string]any{"priority": nil}}),
+			rule(map[string]any{"changes": map[string]any{"field": "flagged", "to": true}}, map[string]any{"set": map[string]any{"team": next("startsAt", "lead")}}),
 		})
 		reactionsRules(project, []any{
 			rule(map[string]any{"allTerminal": map[string]any{"schema": "Task", "link": "project"}}, map[string]any{"set": map[string]any{
 				"headline": read("note"), "lead": read("reviewer"), "stage": nil,
 			}}),
+			rule(map[string]any{"enters": "done"}, map[string]any{
+				"each": map[string]any{"schema": "Task", "link": "project", "unfinished": true},
+				"set":  map[string]any{"team": next("name", "active"), "note": read("headline"), "flagged": true},
+			}),
 		})
 	})
 	if err != nil {

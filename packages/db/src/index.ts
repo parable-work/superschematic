@@ -114,6 +114,7 @@ export type {
   PresenceOn,
   Provenance,
   ProvenanceOn,
+  ReactionNextOn,
   ReactionRuleOn,
   ReactionSetOn,
   ReactionThenOn,
