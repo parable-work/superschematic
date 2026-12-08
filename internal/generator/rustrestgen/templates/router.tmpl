@@ -99,11 +99,17 @@ use {{ .RuntimeCrateIdent }}::{download_bytes_response, FileSpec};
 #[cfg(feature = "server")]
 use {{ .RuntimeCrateIdent }}::subscribe::{
     accepts_event_stream, error_event_from_api_error, extract_subscription_payload,
-    serve_subscription_with_options, OperationSubscribable, ServeSubscriptionOptions,
-    ServeSubscriptionParams, SubscribableMode, SubscriptionCaller, SubscriptionWatch,
-    SubscriptionWatchFilter,
+    serve_subscription_with_options, subscription_client_address, OperationSubscribable,
+    ServeSubscriptionOptions, ServeSubscriptionParams, SubscribableMode, SubscriptionCaller,
+    SubscriptionWatch, SubscriptionWatchFilter,
 };
 use {{ .RuntimeCrateIdent }}::subscribe::SubscriptionHub;
+{{- if .HasMultiplexWebSocket }}
+#[cfg(feature = "server")]
+use {{ .RuntimeCrateIdent }}::subscribe_ws::{
+    route_run, serve_multiplex_websocket, MultiplexConfig, MultiplexOperation,
+};
+{{- end }}
 {{- end }}
 {{- if .ConformanceTrace }}
 #[cfg(feature = "server")]
@@ -211,6 +217,108 @@ pub const MULTIPLEX_WEBSOCKET_PATH: &str = {{ rustString .MultiplexWebSocketPath
 
 /// Configured per-connection cap on multiplexed WebSocket subscriptions (#927).
 pub const MULTIPLEX_MAX_SUBS_PER_CONNECTION: usize = {{ .MultiplexMaxSubsPerConnection }};
+
+/// Mounts the multiplexed subscription socket at `MULTIPLEX_WEBSOCKET_PATH`
+/// on `app` (#927), outside its layers, as the TypeScript and Go servers
+/// mount theirs. A subscription on the socket runs as a `GET` of its
+/// operation's route on `app`, carrying the upgrade request's headers, so
+/// each run passes the route's authentication, permissions and rate limit
+/// as a request of its own would.
+#[cfg(feature = "server")]
+fn with_multiplex_websocket(app: Router, state: Arc<RouterState>) -> Router {
+    let routes = app.clone();
+    app.route(
+        MULTIPLEX_WEBSOCKET_PATH,
+        get(move |request: axum::extract::Request| {
+            let routes = routes.clone();
+            let state = Arc::clone(&state);
+            async move {
+                serve_multiplex_websocket(request, move |parts| {
+                    multiplex_config(&routes, &state, parts)
+                })
+            }
+        }),
+    )
+}
+
+/// The session of one socket: each subscribable operation, by its name and
+/// by `<namespace>.<name>`, run through its route on `routes`.
+{{- if or .Identity .HasAuth .HasServiceCallers }}
+/// The socket's caller, who holds its streams against
+/// `maxStreamsPerCaller` and narrows a watch by the caller, is the one the
+/// API's authenticators read from the upgrade request, read again before
+/// each subscription opens and each run; a caller the authenticator now
+/// refuses closes every subscription with 401.
+{{- else }}
+/// The socket's caller, who holds its streams against
+/// `maxStreamsPerCaller`, is its client address.
+{{- end }}
+#[cfg(feature = "server")]
+fn multiplex_config(
+    routes: &Router,
+    state: &Arc<RouterState>,
+    parts: Arc<http::request::Parts>,
+) -> MultiplexConfig {
+    let mut operations = HashMap::new();
+{{- range .SubscribableEndpoints }}
+    let operation = MultiplexOperation {
+        config: subscribable_configs::{{ .SubscribableConstName }},
+        check_open: None,
+        run: route_run(routes.clone(), {{ rustString .Path }}, Arc::clone(&parts)),
+    };
+    operations.insert({{ rustString (printf "%s.%s" .Namespace .Name) }}.to_owned(), operation.clone());
+    operations.insert({{ rustString .Name }}.to_owned(), operation);
+{{- end }}
+    let client = subscription_client_address(&parts.extensions);
+{{- if or .Identity .HasAuth .HasServiceCallers }}
+    let recheck_state = Arc::clone(state);
+    let recheck_parts = Arc::clone(&parts);
+    let recheck_client = client.clone();
+    let recheck_auth: {{ .RuntimeCrateIdent }}::subscribe::RecheckAuthFn = Box::new(move || {
+        let recheck_state = Arc::clone(&recheck_state);
+        let recheck_parts = Arc::clone(&recheck_parts);
+        let recheck_client = recheck_client.clone();
+        Box::pin(async move {
+{{- if .HasServiceCallers }}
+            let service_caller = recheck_state
+                .implementations
+                .service_authenticator
+                .authenticate(recheck_parts.as_ref())
+                .await
+                .map_err(|err| error_event_from_api_error(&err))?;
+{{- else }}
+            let service_caller = None;
+{{- end }}
+{{- if or .Identity .HasAuth }}
+            let principal = (recheck_state.implementations.authenticator.as_ref() as &dyn Authenticator)
+                .authenticate(recheck_parts.as_ref())
+                .await
+                .map_err(|err| error_event_from_api_error(&err))?;
+{{- else }}
+            let principal = None;
+{{- end }}
+            Ok(SubscriptionCaller::from_request(
+                principal.as_ref(),
+                service_caller.as_ref(),
+                &recheck_client,
+            ))
+        })
+    });
+    let recheck_auth = Some(Arc::new(recheck_auth));
+{{- else }}
+    let _ = state;
+    let recheck_auth = None;
+{{- end }}
+    MultiplexConfig {
+        hub: state.subscriptions.clone(),
+        operations,
+        caller: SubscriptionCaller::from_request(None, None, &client),
+        recheck_auth,
+        max_subs_per_connection: MULTIPLEX_MAX_SUBS_PER_CONNECTION,
+        max_queue_frames: 0,
+        max_queue_bytes: 0,
+    }
+}
 {{- end }}
 {{- end }}
 {{ if .ManualEndpoints }}
@@ -398,6 +506,9 @@ fn mount(
         subscriptions: options.subscriptions.clone(),
 {{- end }}
     });
+{{- if .HasMultiplexWebSocket }}
+    let multiplex_state = Arc::clone(&state);
+{{- end }}
     let {{ if or .Endpoints .IdentityEndpoints .ManualEndpoints }}mut {{ end }}router: Router<Arc<RouterState>> = Router::new();
 {{- range .Endpoints }}
 {{- $route := printf "%s(handle_%s)" .Method .SnakeName }}
@@ -473,10 +584,10 @@ fn mount(
     // The MCP endpoint: a route of the router, whose calls are requests to
     // the routes above.
     let endpoint = mcp::endpoint(&routes, &state, &options, {{ if .ManualEndpoints }}manual_mounted{{ else }}false{{ end }});
-    routes
+    {{ if .HasMultiplexWebSocket }}let app: Router = {{ end }}routes
         .merge(endpoint)
 {{- else }}
-    router
+    {{ if .HasMultiplexWebSocket }}let app: Router = {{ end }}router
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
             Arc::new(options.min_client_versions.clone()),
@@ -502,6 +613,11 @@ fn mount(
                 .clone()
                 .or_else(|| conformance_sink_from_env().ok().flatten()),
         ))
+{{- end }}
+{{- if .HasMultiplexWebSocket }};
+    // The multiplexed subscription socket answers at its configured path,
+    // outside the routes' layers, and runs each subscription through them.
+    with_multiplex_websocket(app, multiplex_state)
 {{- end }}
 }
 {{- if .WebhookProviders }}
@@ -962,6 +1078,9 @@ async fn handle_{{ .SnakeName }}(
 {{- else if .Subscribable }}
     uri: Uri,
 {{- end }}
+{{- if and .Subscribable $.SubscriptionsSSEEnabled }}
+    extensions: http::Extensions,
+{{- end }}
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 {{- if .ReadsBody }}
     body: Result<Bytes, BytesRejection>,
@@ -1084,10 +1203,14 @@ async fn handle_{{ .SnakeName }}(
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned)
             .or_else(|| ctx.query_params.get("cursor").cloned());
+        // An anonymous caller's streams are counted by its client address:
+        // the ClientIp a service's layer sets from its proxy's header, else
+        // the peer address.
+        let client = subscription_client_address(&extensions);
         let caller = SubscriptionCaller::from_request(
             ctx.principal.as_ref(),
             ctx.service_caller.as_ref(),
-            "",
+            &client,
         );
         let sub_path_params: std::collections::BTreeMap<String, String> = ctx
             .path_params
@@ -1112,10 +1235,12 @@ async fn handle_{{ .SnakeName }}(
 {{- end }}
         let recheck_parts = Arc::new(recheck_parts);
         let recheck_state = Arc::clone(&state);
+        let recheck_client = client.clone();
         let recheck_auth: Option<{{ $.RuntimeCrateIdent }}::subscribe::RecheckAuthFn> =
             Some(Box::new(move || {
                 let recheck_state = Arc::clone(&recheck_state);
                 let recheck_parts = Arc::clone(&recheck_parts);
+                let recheck_client = recheck_client.clone();
                 Box::pin(async move {
                     let (service_caller, principal) = check_service_and_auth(
                         recheck_parts.as_ref(),
@@ -1141,7 +1266,7 @@ async fn handle_{{ .SnakeName }}(
                     Ok(SubscriptionCaller::from_request(
                         principal.as_ref(),
                         service_caller.as_ref(),
-                        "",
+                        &recheck_client,
                     ))
                 })
             }));

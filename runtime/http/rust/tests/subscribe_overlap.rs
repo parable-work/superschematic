@@ -361,6 +361,7 @@ async fn multiplex_ws_20_subs_unsub_and_auth_expiry() {
         }))),
         max_subs_per_connection: 20,
         max_queue_frames: 256,
+        max_queue_bytes: 0,
     });
 
     for i in 0..20 {
@@ -673,6 +674,7 @@ async fn multiplex_ws_rerun_interval_runs_on_the_clock() {
         recheck_auth: None,
         max_subs_per_connection: 4,
         max_queue_frames: 64,
+        max_queue_bytes: 0,
     });
     session
         .handle_message(r#"["SUB","s1","presence",{}]"#)

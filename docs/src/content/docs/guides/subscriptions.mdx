@@ -23,8 +23,8 @@ stream. #696 records the decision, and #927 the delta protocol.
 | `@subscribable` and `@notifyChanges`, the watch derivation, and the build's refusals | |
 | Postgres `pg_notify` triggers and their migrations; SQLite's commit notices in the process | |
 | the TypeScript, Go and Rust servers: snapshot and delta streams, the limits, the caller checked on each run, the drain on shutdown | a hub shared between replicas through a [memory store](/superschematic/guides/memory-stores/) (the runtimes have it; no server wires it) |
-| the multiplexed WebSocket on the TypeScript and Go servers | the multiplexed WebSocket on the Rust server (the runtime has the session; the router mounts no route) |
-| the TypeScript, Go, Python and Rust SDKs: `subscribe` with cursor resume and backoff, and a multiplexed client | TLS for the Rust SDK's multiplexed client |
+| the multiplexed WebSocket on the TypeScript, Go and Rust servers | |
+| the TypeScript, Go, Python and Rust SDKs: `subscribe` with cursor resume and backoff, and a multiplexed client | |
 | the [TypeScript live client and React hooks](#the-typescript-live-client-and-react-hooks) | the live client in other languages |
 | SQLite under `stack dev` and in the [embedded binary](/superschematic/guides/stacks/#build-one-binary) | |
 | Cloud Run's timeout and concurrency for a server that holds streams | a carrier on Cloudflare Workers (#652), which refuses a subscribable API |
@@ -331,16 +331,21 @@ value and its id, `<value>|<id>`; a number is written padded with zeros to
 20 characters, so cursors order as text. A row's id is its `id`, `key` or
 `_id` member.
 
-The TypeScript server ends a stream whose caller reads too slowly with
-`closed("slow_consumer")` rather than holding frames without bound; the
-Go server writes each frame as it runs and waits on the caller. On
-`SIGTERM` the server sends `closed("server_draining")` to each stream,
+The TypeScript and Rust servers end a stream whose caller reads too
+slowly with `closed("slow_consumer")` rather than holding frames without
+bound: 256 frames or 1 MiB waiting ends it. The Go server writes each
+frame as it runs and waits on the caller. `maxStreamsPerCaller` counts a
+caller with no credentials by its client address; the Rust server takes
+it from the `ClientIp` extension or the connection's peer, never from
+`X-Forwarded-For`.
+
+On `SIGTERM` the server sends `closed("server_draining")` to each stream,
 spread over `drainJitterMs`, so the callers do not all reconnect at once.
 
 ### One socket for many subscriptions
 
-With `multiplexWebSocket` set, the TypeScript and Go servers answer a
-WebSocket at that path, outside `/api`. A client sends:
+With `multiplexWebSocket` set, the TypeScript, Go and Rust servers answer
+a WebSocket at that path, outside `/api`. A client sends:
 
 - `["SUB", subId, operation, params?, cursor?]`, which opens a
   subscription of an operation by its name, with its path and query
@@ -353,7 +358,10 @@ and `pong`. Each subscription runs its route through the server's router,
 under the route's checks. A credential that no longer passes closes every
 subscription on the socket. After a `reset`, the server sends the rows
 again on the same subscription; a second `SUB` with the same `subId`
-replaces it.
+replaces it. A client that falls behind gets `closed("slow_consumer")` on
+each subscription, and the socket closes with `1008`. The Rust server
+reads the caller from the upgrade request's credentials, and reads them
+again before each `SUB` and each run.
 
 The generated OpenAPI document declares `text/event-stream` beside
 `application/json` on the `200` answer, an optional `Last-Event-ID`
@@ -412,6 +420,13 @@ With `multiplexWebSocket` set, each SDK also has `subscriptions()`
 (`Subscriptions()` in Go), a client that holds one socket for many
 subscriptions, each with its own cursor. Its events are the frames above,
 the row data undecoded.
+
+The Rust SDK's client speaks TLS to an `https` base URL, checks the
+server's `Sec-WebSocket-Accept`, answers pings, and closes its socket on
+`close()`. Each subscription holds `buffer` events (64 by default). One
+that falls a whole buffer behind ends with a `slow_consumer` error that
+names the cursor of the last event it took, and the client sends `UNSUB`;
+no event is dropped without notice. Open it again from that cursor.
 
 ```ts
 const client = sdk.subscriptions();

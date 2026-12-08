@@ -338,7 +338,7 @@ set whose members each expire (`@key({ use: "set", ttlSeconds, maxMembers
   `outputs.api.subscriptions` in `schema.config.ts` (`sse`,
   `multiplexWebSocket`, `maxSubsPerConnection`, `drainJitterMs`,
   `singleflightAuthCacheMs`) to enable single-socket WebSocket multiplexing
-  (TypeScript and Go servers; the Rust server mounts no socket yet),
+  (TypeScript, Go and Rust servers),
   jittered `SIGTERM` drain closes, and singleflight auth coalescing. All four
   SDKs generate cursor-resuming `subscribe*` iterators with full-jitter
   backoff and a `SubscriptionClient` when `multiplexWebSocket` is configured;

@@ -1947,6 +1947,8 @@ dependencies = [
  "futures-core",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff",
  "libc",
  "native-tls",
