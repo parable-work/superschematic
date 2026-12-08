@@ -973,7 +973,7 @@ pub fn parse_subscription_notice(payload: &str) -> Option<SubscriptionNotice> {
 }
 
 /// Whether a notice's key or `by` value names what a path parameter or
-/// caller id names (#1078): the same text, or, for a UUID column, whose
+/// caller subject names (#1078): the same text, or, for a UUID column, whose
 /// notice value is hyphenated (the trigger writes `<column>::text`), the
 /// same UUID in the form a client sends, base62 as a response writes it,
 /// or hyphenated.
@@ -993,9 +993,14 @@ fn same_notice_value(actual: &str, expected: &str) -> bool {
     }
 }
 
-/// Reports whether `notice` can affect a stream configured with `watch`.
-/// A notice holds a UUID key or column hyphenated, and matches a parameter
-/// or caller id that names the same UUID in base62.
+/// Reports whether `notice` can affect a stream configured with `watch`,
+/// as the TypeScript and Go runtimes decide it: path parameter filters are
+/// ANDed; an `@audience` table's watch is not narrowed by the caller; and
+/// caller filters are ORed, bypassed by `override_permission`, and match
+/// nothing for a caller with no principal. A filter whose column the notice
+/// does not carry matches, so a notice without `by` wakes the stream. A
+/// notice holds a UUID key or column hyphenated, and matches a parameter or
+/// subject that names the same UUID in base62 (#1078).
 pub fn matches_watch(
     watch: &SubscriptionWatch,
     notice: &SubscriptionNotice,
@@ -1014,35 +1019,59 @@ pub fn matches_watch(
             }
         }
     }
-    if !watch.by.is_empty() {
-        if let Some(by) = notice.by.as_ref() {
-            if let Some(override_perm) = watch.override_permission {
-                if !caller.permissions.is_empty()
-                    && has_any_permission(&caller.permissions, &[override_perm.to_owned()])
-                {
-                    return true;
-                }
-            }
-            for filter in watch.by {
-                let Some(notice_val) = by.get(filter.column) else {
-                    continue;
-                };
-                if let Some(param_name) = filter.param {
-                    if let Some(expected) = path_params.get(param_name) {
-                        if !expected.is_empty() && !same_notice_value(notice_val, expected) {
-                            return false;
-                        }
-                    }
-                } else if !watch.audience_scoped
-                    && !caller.id.is_empty()
-                    && !same_notice_value(notice_val, &caller.id)
-                {
-                    return false;
-                }
+    if watch.by.is_empty() {
+        return true;
+    }
+
+    // Parent path parameter filters are ANDed.
+    for filter in watch.by {
+        let Some(param_name) = filter.param else {
+            continue;
+        };
+        let Some(expected) = path_params.get(param_name) else {
+            continue;
+        };
+        if expected.is_empty() {
+            continue;
+        }
+        if let Some(actual) = notice.by.as_ref().and_then(|by| by.get(filter.column)) {
+            if !same_notice_value(actual, expected) {
+                return false;
             }
         }
     }
-    true
+
+    // An @audience table's notices are never skipped by the caller alone:
+    // removing a caller from the audience must still send a `gone` (#927).
+    if watch.audience_scoped {
+        return true;
+    }
+
+    // Caller row-rule filters are ORed, and bypassed when the caller holds
+    // the override permission.
+    let mut caller_filters = watch.by.iter().filter(|f| f.param.is_none()).peekable();
+    if caller_filters.peek().is_none() {
+        return true;
+    }
+    let Some(principal) = caller.principal.as_ref().filter(|p| !p.subject.is_empty()) else {
+        return false;
+    };
+    if let Some(override_perm) = watch.override_permission {
+        if has_any_permission(&caller.permissions, &[override_perm.to_owned()]) {
+            return true;
+        }
+    }
+    for filter in caller_filters {
+        let Some(actual) = notice.by.as_ref().and_then(|by| by.get(filter.column)) else {
+            // A column the notice does not carry (or carries as null) may
+            // hold the caller: run the read, whose row rules decide.
+            return true;
+        };
+        if same_notice_value(actual, &principal.subject) {
+            return true;
+        }
+    }
+    false
 }
 
 fn canonicalize_value(value: &Value) -> Value {
@@ -2084,6 +2113,151 @@ mod tests {
         assert!(!accepts_event_stream(&h));
     }
 
+    /// A caller as a request's principal makes it.
+    fn user_caller(subject: &str, permissions: &[&str]) -> SubscriptionCaller {
+        let principal = Principal {
+            subject: subject.to_owned(),
+            permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+            ..Default::default()
+        };
+        SubscriptionCaller::from_request(Some(&principal), None, "")
+    }
+
+    /// Caller filters as the TypeScript and Go runtimes apply them: ORed,
+    /// bypassed by the override permission (which still keeps the path's
+    /// filters), and matching nothing for a caller with no principal.
+    #[test]
+    fn watch_caller_filters_are_ored_and_need_a_principal() {
+        static BY: &[SubscriptionWatchFilter] = &[
+            SubscriptionWatchFilter {
+                column: "team_id",
+                param: Some("teamId"),
+            },
+            SubscriptionWatchFilter {
+                column: "customer_id",
+                param: None,
+            },
+            SubscriptionWatchFilter {
+                column: "assignee_id",
+                param: None,
+            },
+        ];
+        let watch = SubscriptionWatch {
+            table: "Order",
+            sql_table: "order",
+            key: Some("id"),
+            by: BY,
+            override_permission: Some("orders.admin"),
+            audience_scoped: false,
+        };
+        let params: BTreeMap<String, String> = [
+            ("teamId".to_owned(), "t-1".to_owned()),
+            ("id".to_owned(), "o-1".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let notice = |team: &str, customer: &str, assignee: &str| {
+            parse_subscription_notice(&format!(
+                r#"{{"table":"order","key":"o-1","by":{{"team_id":"{team}","customer_id":"{customer}","assignee_id":"{assignee}"}}}}"#
+            ))
+            .expect("valid notice")
+        };
+        let user = user_caller("u-1", &["orders.read"]);
+        let admin = user_caller("admin-1", &["orders.read", "orders.admin"]);
+
+        // Either caller column may hold the caller.
+        assert!(matches_watch(
+            &watch,
+            &notice("t-1", "u-1", "u-2"),
+            &params,
+            &user
+        ));
+        assert!(matches_watch(
+            &watch,
+            &notice("t-1", "u-2", "u-1"),
+            &params,
+            &user
+        ));
+        // Neither does.
+        assert!(!matches_watch(
+            &watch,
+            &notice("t-1", "u-2", "u-3"),
+            &params,
+            &user
+        ));
+        // The path's filter is ANDed with them.
+        assert!(!matches_watch(
+            &watch,
+            &notice("t-2", "u-1", "u-2"),
+            &params,
+            &user
+        ));
+        // The override bypasses the caller filters but not the path's.
+        assert!(matches_watch(
+            &watch,
+            &notice("t-1", "u-2", "u-3"),
+            &params,
+            &admin
+        ));
+        assert!(!matches_watch(
+            &watch,
+            &notice("t-2", "u-2", "u-3"),
+            &params,
+            &admin
+        ));
+
+        // A caller with no principal, anonymous or a service, matches no
+        // notice a caller filter narrows, even one whose columns hold its id.
+        for nobody in [
+            SubscriptionCaller::from_request(None, None, ""),
+            SubscriptionCaller::from_request(None, None, "203.0.113.9"),
+            SubscriptionCaller {
+                id: "u-1".to_owned(),
+                ..Default::default()
+            },
+        ] {
+            assert!(!matches_watch(
+                &watch,
+                &notice("t-1", "u-1", "u-1"),
+                &params,
+                &nobody
+            ));
+            assert!(!matches_watch(
+                &watch,
+                &notice("t-1", "anonymous", "anonymous"),
+                &params,
+                &nobody
+            ));
+        }
+
+        // A notice that carries no caller column may hold the caller.
+        let bare = SubscriptionNotice {
+            table: "order".to_owned(),
+            key: "o-1".to_owned(),
+            ..Default::default()
+        };
+        assert!(matches_watch(&watch, &bare, &params, &user));
+
+        // An @audience table's watch is not narrowed by the caller (#927).
+        let audience = SubscriptionWatch {
+            audience_scoped: true,
+            ..watch
+        };
+        let anonymous = SubscriptionCaller::from_request(None, None, "");
+        assert!(matches_watch(
+            &audience,
+            &notice("t-1", "u-2", "u-3"),
+            &params,
+            &anonymous
+        ));
+        assert!(!matches_watch(
+            &audience,
+            &notice("t-2", "u-2", "u-3"),
+            &params,
+            &anonymous
+        ));
+    }
+
     #[test]
     fn parse_notice_and_watch_matching() {
         let notice = parse_subscription_notice(
@@ -2120,25 +2294,13 @@ mod tests {
         let mut params = BTreeMap::new();
         params.insert("id".to_owned(), "ord_1".to_owned());
 
-        let owner = SubscriptionCaller {
-            id: "cust_1".to_owned(),
-            permissions: vec!["orders.read".to_owned()],
-            ..Default::default()
-        };
+        let owner = user_caller("cust_1", &["orders.read"]);
         assert!(matches_watch(&watch, &notice, &params, &owner));
 
-        let other = SubscriptionCaller {
-            id: "cust_2".to_owned(),
-            permissions: vec!["orders.read".to_owned()],
-            ..Default::default()
-        };
+        let other = user_caller("cust_2", &["orders.read"]);
         assert!(!matches_watch(&watch, &notice, &params, &other));
 
-        let admin = SubscriptionCaller {
-            id: "cust_2".to_owned(),
-            permissions: vec!["orders.admin".to_owned()],
-            ..Default::default()
-        };
+        let admin = user_caller("cust_2", &["orders.admin"]);
         assert!(matches_watch(&watch, &notice, &params, &admin));
 
         // Empty notice.key acts as conservative table-level wildcard (SQLite).
@@ -2242,14 +2404,8 @@ mod tests {
             ),
             ..Default::default()
         };
-        let owner = SubscriptionCaller {
-            id: customer,
-            ..Default::default()
-        };
-        let other = SubscriptionCaller {
-            id: team,
-            ..Default::default()
-        };
+        let owner = user_caller(&customer, &[]);
+        let other = user_caller(&team, &[]);
         assert!(matches_watch(
             &owned,
             &owner_notice,
