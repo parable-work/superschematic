@@ -55,8 +55,334 @@ write commits.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorChanges, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { BehaviorChanges, BehaviorDeadlines, BoolFilter, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
+
+/**
+ * A row of Cycle, the cycle table: A cycle of a team (#818): a cycle that completes hands each of its
+ * unfinished issues to the next cycle of its team by start, each an update
+ * of the issue, and marks it carried over. A cycle with more than 200 such
+ * issues hands them over 200 a command, from a deadline on the cycle that
+ * goes on from the last issue.
+ */
+export interface CycleRow {
+  id: T.IdentityUUID;
+  name: string;
+  team: string;
+  startsAt: T.TemporalDateTime;
+  status: 'planned' | 'active' | 'completed';
+  statusEnteredAt: T.TemporalDateTime | null;
+  _version: number;
+}
+
+/** What a create of a row of Cycle sets; a member left unset takes its column's default, or the schema's. */
+export interface CycleCreate {
+  id?: T.IdentityUUID | null;
+  name: string;
+  team: string;
+  startsAt: T.TemporalDateTime;
+}
+
+/** What an update of a row of Cycle sets: each member set, null setting a column that may be null to NULL. */
+export interface CycleUpdate {
+  name?: string;
+  team?: string;
+  startsAt?: T.TemporalDateTime;
+}
+
+/** The rows of Cycle a read or a write finds: each member set is one condition, all of them ANDed. */
+export interface CycleFilter {
+  id?: UuidFilter<T.IdentityUUID>;
+  name?: StringFilter<string>;
+  team?: StringFilter<string>;
+  startsAt?: DateTimeFilter<T.TemporalDateTime>;
+  status?: StringFilter<'planned' | 'active' | 'completed'>;
+  statusEnteredAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
+  _version?: NumberFilter<number>;
+  /** The rows a Issue row's cycle points at, or none does. */
+  referencedByIssueCycle?: ReferencedByFilter;
+  /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
+  allOf?: readonly CycleFilter[];
+  /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
+  anyOf?: readonly CycleFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: CycleFilter;
+}
+
+/** The members findOne and findMany order rows of Cycle by. */
+export type CycleOrderField = "id" | "name" | "team" | "startsAt" | "status" | "statusEnteredAt" | "_version";
+
+/** The members findPage orders rows of Cycle by (D60, amended); ties break by id. */
+export type CycleSortField = "id" | "name" | "team" | "startsAt" | "status" | "statusEnteredAt";
+
+/** The unique keys upsertOne and upsertMany are keyed by, by their fields. */
+export type CycleUniqueKey = readonly ["id"];
+
+/** The position of a row of Cycle in a findPage order: its id. */
+export interface CyclePageKey {
+  readonly id: T.IdentityUUID;
+}
+
+/** The relations a read of Cycle includes (D90): each one's rows, their own relations, and how many a row has. */
+export interface CycleRelations {
+  readonly issues: Related<IssueRow, IssueRelations, 'many'>;
+}
+
+/** The behaviors of Cycle (D103): each use's operations, under its member, each run through the behaviors' core on the row whose key it takes. */
+export interface CycleUses {
+  /** The operations of status, a Workflow. */
+  readonly status: UseOperations<{
+    /** Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it. */
+    transition: {
+      params: {
+        from?: 'planned' | 'active' | 'completed';
+        to: 'planned' | 'active' | 'completed';
+      };
+      result: {
+        from: 'planned' | 'active' | 'completed';
+        to: 'planned' | 'active' | 'completed';
+        unchanged?: boolean;
+      };
+    };
+  }, T.IdentityUUID>;
+}
+
+/** The repository of Cycle, with no upserts: its behaviors keep sub-tables or arm deadlines, which an upsert's insert would leave unwritten (D103). */
+export type CycleRepository = WithoutUpserts<Repository<
+  CycleRow,
+  CycleCreate,
+  CycleUpdate,
+  CycleFilter,
+  CycleOrderField,
+  CycleSortField,
+  CycleUniqueKey,
+  T.IdentityUUID,
+  CyclePageKey,
+  CycleRelations
+>> & OptimisticRepository<CycleRow, CycleUpdate, T.IdentityUUID> & CycleUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorChanges<T.IdentityUUID>;
+
+/** The cycle table, as the runtime reads and writes it. */
+export const cycleTable: TableDefinition = {
+  name: "Cycle",
+  table: "cycle",
+  key: "id",
+  columns: [
+    { name: "id", column: "id", field: "id", qualified: "cycle.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
+    { name: "name", column: "\"name\"", field: "name", qualified: "cycle.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "team", column: "team", field: "team", qualified: "cycle.team", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "startsAt", column: "starts_at", field: "startsAt", qualified: "cycle.starts_at", timestamp: true, required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
+    { name: "status", column: "status", field: "status", qualified: "cycle.status", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "statusEnteredAt", column: "status_entered_at", field: "statusEnteredAt", qualified: "cycle.status_entered_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
+    { name: "_version", column: "_version", field: "_version", qualified: "cycle._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
+  ],
+  statements: {
+    columns: "\"id\", \"name\", \"team\", \"starts_at\", \"status\", \"status_entered_at\", \"_version\"",
+    qualifiedColumns: "\"cycle\".\"id\", \"cycle\".\"name\", \"cycle\".\"team\", \"cycle\".\"starts_at\", \"cycle\".\"status\", \"cycle\".\"status_entered_at\", \"cycle\".\"_version\"",
+    selectColumn: "\"cycle\".\"%s\"",
+    getOne: "SELECT \"id\", \"name\", \"team\", \"starts_at\", \"status\", \"status_entered_at\", \"_version\" FROM cycle WHERE id = $1",
+    getOneFields: "SELECT %s FROM cycle WHERE id = $1",
+    getMany: "SELECT \"id\", \"name\", \"team\", \"starts_at\", \"status\", \"status_entered_at\", \"_version\" FROM cycle WHERE id IN (%s)",
+    live: "",
+    liveWhere: "",
+    liveCondition: "",
+    findOne: "SELECT %s FROM cycle%s%s LIMIT 1",
+    findMany: "SELECT %s FROM cycle%s%s%s",
+    count: "SELECT COUNT(*) FROM cycle%s",
+    page: "SELECT %s FROM cycle%s%s LIMIT %d",
+    pageAfterKey: "cycle.id %s %s",
+    pageAfter: "(%s, cycle.id) %s ((SELECT %s FROM cycle AS page_key WHERE page_key.id = %s), %s)",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM cycle AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, cycle.id AS _page_key FROM cycle WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, cycle.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, cycle.id AS _page_key FROM cycle WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, cycle.id AS _page_key FROM cycle WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS cycle",
+    pageOrder: " ORDER BY %s %s",
+    pageOrderNulls: " ORDER BY %s %s NULLS LAST",
+    pageTiebreak: ", cycle.id %s",
+    pageKeyExists: "SELECT EXISTS (SELECT 1 FROM cycle WHERE cycle.id = $1)",
+    insert: "INSERT INTO cycle (%s) VALUES (%s) RETURNING %s",
+    insertMany: "INSERT INTO cycle (%s) VALUES %s RETURNING %s",
+    update: "UPDATE cycle SET %s WHERE id = $%d",
+    returning: " RETURNING \"id\", \"name\", \"team\", \"starts_at\", \"status\", \"status_entered_at\", \"_version\"",
+    updateMany: "UPDATE cycle SET %s%s",
+    updatedAt: "updated_at = statement_timestamp()",
+    updatedBy: "updated_by = $%d",
+    upsert: "INSERT INTO cycle (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"name\", \"team\", \"starts_at\", \"status\", \"status_entered_at\", \"_version\", (xmax = 0) AS _inserted",
+    softDelete: "",
+    softDeleteMany: "",
+    delete: "DELETE FROM cycle WHERE id = $1",
+    deleteMany: "DELETE FROM cycle%s",
+    version: "SELECT _version FROM cycle WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM cycle WHERE id = $1 AND _version = $2",
+  },
+  hasVersion: true,
+  uniqueKeys: {
+    "id": { conflict: "(id)", keep: "id = cycle.id", rows: "SELECT \"id\", \"name\", \"team\", \"starts_at\", \"status\", \"status_entered_at\", \"_version\" FROM cycle WHERE (id) IN (%s)" },
+  },
+  referencedBy: [
+    { filter: "referencedByIssueCycle", probe: "SELECT 1 FROM issue WHERE issue.cycle_id = cycle.id" },
+  ],
+  many: [
+    { name: "issues", target: "issue", column: "cycleId" },
+  ],
+};
+
+/**
+ * A row of Issue, the issue table: An issue in a cycle, or in none (#818). One that is done or dropped has
+ * an outcome, and stays in its cycle when the cycle completes.
+ */
+export interface IssueRow {
+  id: T.IdentityUUID;
+  title: string;
+  carried: boolean | null;
+  cycleId: T.IdentityUUID | null;
+  status: 'todo' | 'doing' | 'done' | 'dropped';
+  statusEnteredAt: T.TemporalDateTime | null;
+  _version: number;
+}
+
+/** What a create of a row of Issue sets; a member left unset takes its column's default, or the schema's. */
+export interface IssueCreate {
+  id?: T.IdentityUUID | null;
+  title: string;
+  carried?: boolean | null;
+  cycleId?: T.IdentityUUID | null;
+}
+
+/** What an update of a row of Issue sets: each member set, null setting a column that may be null to NULL. */
+export interface IssueUpdate {
+  title?: string;
+  carried?: boolean | null;
+  cycleId?: T.IdentityUUID | null;
+}
+
+/** The rows of Issue a read or a write finds: each member set is one condition, all of them ANDed. */
+export interface IssueFilter {
+  id?: UuidFilter<T.IdentityUUID>;
+  title?: StringFilter<string>;
+  carried?: BoolFilter & NullFilter;
+  cycleId?: UuidFilter<T.IdentityUUID> & NullFilter;
+  status?: StringFilter<'todo' | 'doing' | 'done' | 'dropped'>;
+  statusEnteredAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
+  _version?: NumberFilter<number>;
+  /** The rows whose cycle is among the Cycle rows the filter finds; a row whose cycle is null is not among them (D90). */
+  cycle?: CycleFilter;
+  /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
+  allOf?: readonly IssueFilter[];
+  /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
+  anyOf?: readonly IssueFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: IssueFilter;
+}
+
+/** The members findOne and findMany order rows of Issue by. */
+export type IssueOrderField = "id" | "title" | "carried" | "status" | "statusEnteredAt" | "_version";
+
+/** The members findPage orders rows of Issue by (D60, amended); ties break by id. */
+export type IssueSortField = "id" | "title" | "status" | "statusEnteredAt";
+
+/** The unique keys upsertOne and upsertMany are keyed by, by their fields. */
+export type IssueUniqueKey = readonly ["id"];
+
+/** The position of a row of Issue in a findPage order: its id. */
+export interface IssuePageKey {
+  readonly id: T.IdentityUUID;
+}
+
+/** The relations a read of Issue includes (D90): each one's rows, their own relations, and how many a row has. */
+export interface IssueRelations {
+  readonly cycle: Related<CycleRow, CycleRelations, 'optional'>;
+}
+
+/** The behaviors of Issue (D103): each use's operations, under its member, each run through the behaviors' core on the row whose key it takes. */
+export interface IssueUses {
+  /** The operations of status, a Workflow. */
+  readonly status: UseOperations<{
+    /** Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it. */
+    transition: {
+      params: {
+        from?: 'todo' | 'doing' | 'done' | 'dropped';
+        to: 'todo' | 'doing' | 'done' | 'dropped';
+      };
+      result: {
+        from: 'todo' | 'doing' | 'done' | 'dropped';
+        to: 'todo' | 'doing' | 'done' | 'dropped';
+        unchanged?: boolean;
+      };
+    };
+  }, T.IdentityUUID>;
+}
+
+/** The repository of Issue. */
+export type IssueRepository = Repository<
+  IssueRow,
+  IssueCreate,
+  IssueUpdate,
+  IssueFilter,
+  IssueOrderField,
+  IssueSortField,
+  IssueUniqueKey,
+  T.IdentityUUID,
+  IssuePageKey,
+  IssueRelations
+> & OptimisticRepository<IssueRow, IssueUpdate, T.IdentityUUID> & IssueUses;
+
+/** The issue table, as the runtime reads and writes it. */
+export const issueTable: TableDefinition = {
+  name: "Issue",
+  table: "issue",
+  key: "id",
+  columns: [
+    { name: "id", column: "id", field: "id", qualified: "issue.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
+    { name: "title", column: "title", field: "title", qualified: "issue.title", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "carried", column: "carried", field: "carried", qualified: "issue.carried", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
+    { name: "cycleId", column: "cycle_id", field: "cycle", qualified: "issue.cycle_id", uuid: true, relation: "Cycle", filter: ["eq", "ne", "in", "notIn", "isNull"] },
+    { name: "status", column: "status", field: "status", qualified: "issue.status", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "statusEnteredAt", column: "status_entered_at", field: "statusEnteredAt", qualified: "issue.status_entered_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
+    { name: "_version", column: "_version", field: "_version", qualified: "issue._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
+  ],
+  statements: {
+    columns: "\"id\", \"title\", \"carried\", \"cycle_id\", \"status\", \"status_entered_at\", \"_version\"",
+    qualifiedColumns: "\"issue\".\"id\", \"issue\".\"title\", \"issue\".\"carried\", \"issue\".\"cycle_id\", \"issue\".\"status\", \"issue\".\"status_entered_at\", \"issue\".\"_version\"",
+    selectColumn: "\"issue\".\"%s\"",
+    getOne: "SELECT \"id\", \"title\", \"carried\", \"cycle_id\", \"status\", \"status_entered_at\", \"_version\" FROM issue WHERE id = $1",
+    getOneFields: "SELECT %s FROM issue WHERE id = $1",
+    getMany: "SELECT \"id\", \"title\", \"carried\", \"cycle_id\", \"status\", \"status_entered_at\", \"_version\" FROM issue WHERE id IN (%s)",
+    live: "",
+    liveWhere: "",
+    liveCondition: "",
+    findOne: "SELECT %s FROM issue%s%s LIMIT 1",
+    findMany: "SELECT %s FROM issue%s%s%s",
+    count: "SELECT COUNT(*) FROM issue%s",
+    page: "SELECT %s FROM issue%s%s LIMIT %d",
+    pageAfterKey: "issue.id %s %s",
+    pageAfter: "(%s, issue.id) %s ((SELECT %s FROM issue AS page_key WHERE page_key.id = %s), %s)",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM issue AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, issue.id AS _page_key FROM issue WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, issue.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, issue.id AS _page_key FROM issue WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, issue.id AS _page_key FROM issue WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS issue",
+    pageOrder: " ORDER BY %s %s",
+    pageOrderNulls: " ORDER BY %s %s NULLS LAST",
+    pageTiebreak: ", issue.id %s",
+    pageKeyExists: "SELECT EXISTS (SELECT 1 FROM issue WHERE issue.id = $1)",
+    insert: "INSERT INTO issue (%s) VALUES (%s) RETURNING %s",
+    insertMany: "INSERT INTO issue (%s) VALUES %s RETURNING %s",
+    update: "UPDATE issue SET %s WHERE id = $%d",
+    returning: " RETURNING \"id\", \"title\", \"carried\", \"cycle_id\", \"status\", \"status_entered_at\", \"_version\"",
+    updateMany: "UPDATE issue SET %s%s",
+    updatedAt: "updated_at = statement_timestamp()",
+    updatedBy: "updated_by = $%d",
+    upsert: "INSERT INTO issue (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"carried\", \"cycle_id\", \"status\", \"status_entered_at\", \"_version\", (xmax = 0) AS _inserted",
+    softDelete: "",
+    softDeleteMany: "",
+    delete: "DELETE FROM issue WHERE id = $1",
+    deleteMany: "DELETE FROM issue%s",
+    version: "SELECT _version FROM issue WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM issue WHERE id = $1 AND _version = $2",
+  },
+  hasVersion: true,
+  uniqueKeys: {
+    "id": { conflict: "(id)", keep: "id = issue.id", rows: "SELECT \"id\", \"title\", \"carried\", \"cycle_id\", \"status\", \"status_entered_at\", \"_version\" FROM issue WHERE (id) IN (%s)" },
+  },
+  relations: [
+    { field: "cycle", column: "cycleId", target: "cycle", probe: "issue.cycle_id IN (SELECT cycle.id FROM cycle%s)" },
+  ],
+};
 
 /**
  * A row of Project, the project table: A project (D103): its status is a Workflow, which its tasks move. It is
@@ -383,6 +709,8 @@ export const taskTable: TableDefinition = {
 
 /** The repositories of fixture-reactions-db, by table. */
 export interface FixtureReactionsDbRepositories {
+  readonly cycle: CycleRepository;
+  readonly issue: IssueRepository;
   readonly project: ProjectRepository;
   readonly task: TaskRepository;
 }
@@ -397,6 +725,280 @@ export type FixtureReactionsDbTx = OrmTx<FixtureReactionsDbRepositories>;
 export const fixtureReactionsDbRules: RulesLayout = {
   "database": "fixture-reactions-db",
   "types": {
+    "Cycle": {
+      "type": "Cycle",
+      "table": "cycle",
+      "key": {
+        "field": "id",
+        "column": "id",
+        "type": "Identity.UUID"
+      },
+      "version": "_version",
+      "own": [
+        {
+          "field": "name",
+          "column": "name",
+          "type": "string"
+        },
+        {
+          "field": "team",
+          "column": "team",
+          "type": "string"
+        },
+        {
+          "field": "startsAt",
+          "column": "starts_at",
+          "type": "Temporal.DateTime",
+          "convert": "epochMillis"
+        }
+      ],
+      "uses": [
+        {
+          "id": "Reactions",
+          "behavior": "Reactions",
+          "member": "reactions",
+          "fields": [],
+          "operations": []
+        },
+        {
+          "id": "status",
+          "behavior": "Workflow",
+          "anchor": "status",
+          "member": "status",
+          "fields": [
+            {
+              "name": "status",
+              "field": "status",
+              "column": "status",
+              "type": "string",
+              "value": true
+            },
+            {
+              "name": "enteredAt",
+              "field": "statusEnteredAt",
+              "column": "status_entered_at",
+              "type": "Temporal.DateTime",
+              "convert": "epochMillis"
+            }
+          ],
+          "operations": [
+            {
+              "name": "transition",
+              "writes": true
+            }
+          ]
+        }
+      ],
+      "deadlines": {
+        "queue": "CycleDeadline",
+        "table": "cycle_deadline_queue",
+        "rowKey": "row_key",
+        "use": "use_id",
+        "name": "name",
+        "at": "at",
+        "payload": "payload"
+      },
+      "changes": {
+        "queue": "CycleChange",
+        "table": "cycle_change_queue",
+        "rowKey": "row_key",
+        "write": "write",
+        "at": "at",
+        "before": "before",
+        "after": "after"
+      },
+      "spec": {
+        "name": "Cycle",
+        "uses": [
+          {
+            "behavior": "Reactions",
+            "config": {
+              "rules": [
+                {
+                  "then": {
+                    "each": {
+                      "link": "cycle",
+                      "schema": "Issue",
+                      "unfinished": true
+                    },
+                    "set": {
+                      "carried": true,
+                      "cycle": {
+                        "next": {
+                          "by": "startsAt",
+                          "within": "team"
+                        }
+                      }
+                    }
+                  },
+                  "when": {
+                    "enters": "completed"
+                  }
+                }
+              ]
+            },
+            "anchor": "type"
+          },
+          {
+            "behavior": "Workflow",
+            "config": {
+              "outcomes": {
+                "completed": "success"
+              },
+              "states": [
+                "planned",
+                "active",
+                "completed"
+              ],
+              "transitions": [
+                {
+                  "from": "planned",
+                  "to": "active"
+                },
+                {
+                  "from": "active",
+                  "to": "completed"
+                }
+              ]
+            },
+            "anchor": {
+              "field": "status"
+            }
+          }
+        ],
+        "fields": [
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "team",
+            "type": "string"
+          },
+          {
+            "name": "startsAt",
+            "type": "Temporal.DateTime",
+            "dateTime": true
+          }
+        ]
+      }
+    },
+    "Issue": {
+      "type": "Issue",
+      "table": "issue",
+      "key": {
+        "field": "id",
+        "column": "id",
+        "type": "Identity.UUID"
+      },
+      "version": "_version",
+      "own": [
+        {
+          "field": "title",
+          "column": "title",
+          "type": "string"
+        },
+        {
+          "field": "carried",
+          "column": "carried",
+          "type": "boolean"
+        },
+        {
+          "field": "cycleId",
+          "column": "cycle_id",
+          "type": "Identity.UUID"
+        }
+      ],
+      "uses": [
+        {
+          "id": "status",
+          "behavior": "Workflow",
+          "anchor": "status",
+          "member": "status",
+          "fields": [
+            {
+              "name": "status",
+              "field": "status",
+              "column": "status",
+              "type": "string",
+              "value": true
+            },
+            {
+              "name": "enteredAt",
+              "field": "statusEnteredAt",
+              "column": "status_entered_at",
+              "type": "Temporal.DateTime",
+              "convert": "epochMillis"
+            }
+          ],
+          "operations": [
+            {
+              "name": "transition",
+              "writes": true
+            }
+          ]
+        }
+      ],
+      "spec": {
+        "name": "Issue",
+        "uses": [
+          {
+            "behavior": "Workflow",
+            "config": {
+              "outcomes": {
+                "done": "success",
+                "dropped": "neutral"
+              },
+              "states": [
+                "todo",
+                "doing",
+                "done",
+                "dropped"
+              ],
+              "transitions": [
+                {
+                  "from": "todo",
+                  "to": "doing"
+                },
+                {
+                  "from": "doing",
+                  "to": "done"
+                },
+                {
+                  "from": "todo",
+                  "to": "dropped"
+                },
+                {
+                  "from": "doing",
+                  "to": "dropped"
+                }
+              ]
+            },
+            "anchor": {
+              "field": "status"
+            }
+          }
+        ],
+        "fields": [
+          {
+            "name": "title",
+            "type": "string"
+          },
+          {
+            "name": "carried",
+            "type": "boolean"
+          },
+          {
+            "name": "cycleId",
+            "type": "Identity.UUID",
+            "relation": {
+              "name": "cycle",
+              "type": "Cycle"
+            }
+          }
+        ]
+      }
+    },
     "Project": {
       "type": "Project",
       "table": "project",
@@ -815,6 +1417,8 @@ export const fixtureReactionsDbOrm: OrmDefinition = {
   historyActorCTE: "WITH history_actor AS MATERIALIZED (\n\tSELECT set_config('superschematic.history_actor_id', COALESCE($1::text, ''), true) AS _history_actor\n)\n",
   clearHistoryActor: "SELECT set_config('superschematic.history_actor_id', '', true)",
   tables: {
+    cycle: cycleTable,
+    issue: issueTable,
     project: projectTable,
     task: taskTable,
   },

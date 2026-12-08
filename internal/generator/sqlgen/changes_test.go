@@ -32,13 +32,14 @@ func TestChangeTriggers(t *testing.T) {
 		names = append(names, fmt.Sprintf("%s %s %s %s %s %v", c.Origin, c.Queue, c.QueueTable, c.FunctionName, c.TriggerName, c.Image))
 	}
 	want := []string{
+		"Cycle CycleChange cycle_change_queue cycle_changes trg_cycle_changes [name team starts_at status status_entered_at]",
 		"Project ProjectChange project_change_queue project_changes trg_project_changes [name headline status status_entered_at]",
 		"Task TaskChange task_change_queue task_changes trg_task_changes [title priority project_id status status_entered_at]",
 	}
 	if strings.Join(names, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("change triggers =\n%s\nwant\n%s", strings.Join(names, "\n"), strings.Join(want, "\n"))
 	}
-	task := output.ChangeTriggers[1]
+	task := output.ChangeTriggers[2]
 	if trigger := task.Trigger(); trigger.Timing != "AFTER INSERT OR UPDATE OR DELETE" || trigger.Function != "task_changes" {
 		t.Errorf("Postgres trigger = %+v", trigger)
 	}
@@ -138,7 +139,7 @@ func TestChangeTriggerHearsASoftDeleteAndLeavesAPointOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trigger := output.ChangeTriggers[1]
+	trigger := output.ChangeTriggers[2]
 	if trigger.Live != "deleted_at" || strings.Join(trigger.Image, ",") != "title,priority,project_id,status,status_entered_at" {
 		t.Fatalf("Task's live column is %q and image %v, want deleted_at and the image without it or location", trigger.Live, trigger.Image)
 	}

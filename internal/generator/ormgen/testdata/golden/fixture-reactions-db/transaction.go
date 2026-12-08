@@ -68,6 +68,8 @@ func (o TxOptions) begin() (string, error) {
 // it is nested in.
 func (db *Database) txOf(tx pgx.Tx, depth int, commit *txCommit) *Tx {
 	wrapped := &Tx{tx: tx, db: db, depth: depth, commit: commit}
+	wrapped.Cycle = &CycleRepository{tx: tx, txDB: db}
+	wrapped.Issue = &IssueRepository{tx: tx, txDB: db}
 	wrapped.Project = &ProjectRepository{tx: tx, txDB: db}
 	wrapped.Task = &TaskRepository{tx: tx, txDB: db}
 	return wrapped

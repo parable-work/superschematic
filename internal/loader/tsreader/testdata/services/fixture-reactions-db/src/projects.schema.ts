@@ -1,6 +1,6 @@
-import { Identity } from "superscalar";
+import { Identity, Temporal } from "superscalar";
 import { AutoGenerate, Reactions, Relation, Workflow, key } from "@superschematic/db";
-import { projectFlow, taskFlow } from "./flows";
+import { cycleFlow, issueFlow, projectFlow, taskFlow } from "./flows";
 
 // A project (D103): its status is a Workflow, which its tasks move. It is
 // done once every task is done with success, and failed once one fails. The
@@ -38,4 +38,39 @@ export abstract class Task implements Reactions<Task, {
   priority?: string;
   project: Relation<Project>;
   status: Workflow<typeof taskFlow>;
+}
+
+// A cycle of a team (#818): a cycle that completes hands each of its
+// unfinished issues to the next cycle of its team by start, each an update
+// of the issue, and marks it carried over. A cycle with more than 200 such
+// issues hands them over 200 a command, from a deadline on the cycle that
+// goes on from the last issue.
+export abstract class Cycle implements Reactions<Cycle, {
+  rules: [
+    {
+      when: { enters: "completed" };
+      then: {
+        each: { schema: "Issue"; link: "cycle"; unfinished: true };
+        set: { cycle: { next: { by: "startsAt"; within: "team" } }; carried: true };
+      };
+    }
+  ];
+}> {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  name: string;
+  team: string;
+  startsAt: Temporal.DateTime;
+  status: Workflow<typeof cycleFlow>;
+}
+
+// An issue in a cycle, or in none (#818). One that is done or dropped has
+// an outcome, and stays in its cycle when the cycle completes.
+export abstract class Issue {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  title: string;
+  carried?: boolean;
+  cycle?: Relation<Cycle>;
+  status: Workflow<typeof issueFlow>;
 }

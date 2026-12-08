@@ -259,8 +259,9 @@ func TestWriteORMGolden(t *testing.T) {
 		// and the deadline queues.
 		{timersFixture, []string{"repository_ticket.go", "repository_invoice.go", "rules.go", "queues.go"}},
 		// Tables whose writes Reactions hear (D103): RunChange, the change
-		// queues, and a relation's column in the core's spec.
-		{reactionsFixture, []string{"repository_project.go", "repository_task.go", "rules.go", "queues.go"}},
+		// queues, a relation's column in the core's spec, and Cycle's
+		// deadline queue, which a rule's then.each arms (#818).
+		{reactionsFixture, []string{"repository_cycle.go", "repository_issue.go", "repository_project.go", "repository_task.go", "rules.go", "queues.go"}},
 		// A table that implements Constants, StateRules and Approvals
 		// (D104): Approvals' operations under Approvals(), its gates'
 		// states TaskApprovalsGate, no upsert, no repository of its

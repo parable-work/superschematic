@@ -22,7 +22,7 @@ bun run build
 
 ```typescript
 // Type-only import (zero runtime) - use for smallest bundle
-import type { GenericInt64, GenericJSON, IdentityUUID, TemporalDateTime, Project, ProjectChange, Task, TaskChange,  } from '@schemas/fixture-reactions-db-types/types';
+import type { GenericInt64, GenericJSON, IdentityUUID, TemporalDateTime, Cycle, CycleChange, CycleDeadline, Issue, Project, ProjectChange, Task, TaskChange,  } from '@schemas/fixture-reactions-db-types/types';
 
 // Or from main entry (re-exports everything, including scalar validation)
 import { ValidationErrors, ValidationResult } from '@schemas/fixture-reactions-db-types';
@@ -104,8 +104,21 @@ Validation errors follow a standardized format (see `validation_errors.md`):
 
 
 
-### Types (4)
+### Types (8)
 
+
+- **Cycle** - A cycle of a team (#818): a cycle that completes hands each of its
+unfinished issues to the next cycle of its team by start, each an update
+of the issue, and marks it carried over. A cycle with more than 200 such
+issues hands them over 200 a command, from a deadline on the cycle that
+goes on from the last issue.
+
+- **CycleChange** - The writes of Cycle's rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).
+
+- **CycleDeadline** - The deadlines Cycle's behaviors arm, one message per row, use and deadline, due when it falls due (D103).
+
+- **Issue** - An issue in a cycle, or in none (#818). One that is done or dropped has
+an outcome, and stays in its cycle when the cycle completes.
 
 - **Project** - A project (D103): its status is a Workflow, which its tasks move. It is
 done once every task is done with success, and failed once one fails. The

@@ -31,6 +31,7 @@ var behaviorReactionsCases = []string{
 	"a then whose target has no transition to its state leaves the target as it is and completes the message",
 	"a task that starts gives its project its title as the headline, an update the project's change queue hears",
 	"a task that is done clears its priority",
+	"a cycle that completes hands its unfinished issues to the next cycle of its team, 200 a command and the rest from a deadline",
 	"in drain mode each worker takes a slot, drains what a raw write left, and stops of itself, and a command wakes the change queue of each row it writes",
 }
 
@@ -40,13 +41,17 @@ var behaviorReactionsCases = []string{
 // go vet: the generated Go server's Workflow operations of Project and Task
 // (D103), called through the generated Go SDK with a test authenticator in
 // front of the routes, and the queues of the generated behavior workers
-// ProjectReactions and TaskReactions, each its table's change queue, run in
-// process with worker.RunAll on the Postgres behaviorServerDatabaseEnv
+// ProjectReactions and TaskReactions, each its table's change queue, and
+// CycleReactions, Cycle's deadline and change queues, run in process with
+// worker.RunAll on the Postgres behaviorServerDatabaseEnv
 // names. A task's write, through the SDK or a raw SQL statement, is heard
 // through Task's change queue, whose trigger create.sql holds, and its
 // rules and Project's move the project when the worker runs it. A task's
 // rule that sets a field (#818) updates the task itself, or its project in
-// the task's change command, which the project's change queue hears. It then
+// the task's change command, which the project's change queue hears. A
+// cycle that completes hands its unfinished issues to the next cycle of its
+// team (then.each and { next }), 200 a command and the rest from the
+// deadline the command arms on the cycle. It then
 // plans each worker's entrypoint over the generated modules and vets it.
 // The module links the core's static archive, which scripts/rules-archive.sh
 // stages; the test skips without it, without the database, and in -short
@@ -123,7 +128,7 @@ func TestReactionsGoServerAndWorkerOnPostgres(t *testing.T) {
 		}
 	}
 
-	for _, worker := range []string{"ProjectReactions", "TaskReactions"} {
+	for _, worker := range []string{"ProjectReactions", "TaskReactions", "CycleReactions"} {
 		vetBehaviorWorkerEntrypoint(t, outputRoot, paths, apiSchema, dbSchema, env, "reactions-stack", worker)
 	}
 }
@@ -132,7 +137,7 @@ func TestReactionsGoServerAndWorkerOnPostgres(t *testing.T) {
 // fixture-reactions-api. It serves the generated routes over the ORM of
 // fixture-reactions-db, on a schema of its own in the Postgres
 // behaviorServerDatabaseEnv names, with a test authenticator in front of
-// them, calls them through the generated Go SDK, and runs both generated
+// them, calls them through the generated Go SDK, and runs the generated
 // workers' queues in process.
 const behaviorReactionsTest = `package fixturereactionsapi_test
 
@@ -242,7 +247,7 @@ func TestReactions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ann.SetToken("ann:projects.write,tasks.write")
+	ann.SetToken("ann:projects.write,tasks.write,cycles.write")
 
 	// project creates a planned project through the repository and returns
 	// its key in its wire form and in its column's.
@@ -288,24 +293,24 @@ func TestReactions(t *testing.T) {
 		}
 		return s
 	}
-	// count is how many messages of both change queues meet where:
+	// count is how many messages of the workers' queues meet where:
 	// waiting those that wait to run or are running, dead those dead.
 	count := func(t *testing.T, where string) int {
 		t.Helper()
 		var n int
-		if err := pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM project_change_queue WHERE "+where+") + (SELECT count(*) FROM task_change_queue WHERE "+where+")").Scan(&n); err != nil {
+		if err := pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM project_change_queue WHERE "+where+") + (SELECT count(*) FROM task_change_queue WHERE "+where+") + (SELECT count(*) FROM cycle_change_queue WHERE "+where+") + (SELECT count(*) FROM cycle_deadline_queue WHERE "+where+")").Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
 	waiting := func(t *testing.T) int { return count(t, "state IN ('ready', 'claimed')") }
 	dead := func(t *testing.T) int { return count(t, "state = 'dead'") }
-	// drive runs both workers' queues in process, as their mains do, until
+	// drive runs the workers' queues in process, as their mains do, until
 	// done holds or ten seconds pass, polling every 100 ms, and fails the
 	// test when a message went dead.
 	drive := func(t *testing.T, done func() bool) {
 		t.Helper()
-		queues := append(api.ProjectReactionsQueues(db, zap.NewNop()), api.TaskReactionsQueues(db, zap.NewNop())...)
+		queues := slices.Concat(api.ProjectReactionsQueues(db, zap.NewNop()), api.TaskReactionsQueues(db, zap.NewNop()), api.CycleReactionsQueues(db, zap.NewNop()))
 		running, stop := context.WithCancel(ctx)
 		stopped := make(chan error, 1)
 		go func() {
@@ -532,6 +537,81 @@ func TestReactions(t *testing.T) {
 		}
 		if got := status(t, "task", kColumn); got != "done" {
 			t.Fatalf("the task is %s, want done still", got)
+		}
+	})
+
+	t.Run("a cycle that completes hands its unfinished issues to the next cycle of its team, 200 a command and the rest from a deadline", func(t *testing.T) {
+		var mu sync.Mutex
+		var woken []string
+		orm.OnEnqueue(func(queue string) {
+			mu.Lock()
+			defer mu.Unlock()
+			woken = append(woken, queue)
+		})
+		defer orm.OnEnqueue(nil)
+		// cycle creates a planned cycle of team starting on day of January
+		// and returns its key in its wire form and in its column's.
+		cycle := func(name, team string, day int) (string, string) {
+			t.Helper()
+			row, err := db.GetCycleRepository().CreateOne(ctx, &orm.CycleCreate{Name: name, Team: team, StartsAt: dbtypes.TemporalDateTime(time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC))})
+			if err != nil {
+				t.Fatalf("create a cycle: %v", err)
+			}
+			return row.Id.String(), row.Id.ToUUID().String()
+		}
+		moveCycle := func(key string, to types.CycleStatusState) {
+			t.Helper()
+			if _, err := ann.CycleNamespace.Status.Transition(ctx, key, types.CycleStatusTransitionInput{To: to}); err != nil {
+				t.Fatalf("move cycle %s to %s: %v", key, to, err)
+			}
+		}
+		// The next cycle of core by start is Week 2, which starts before
+		// Week 3 though it was made after it; edge's cycle is another team's.
+		first, firstColumn := cycle("Week 1", "core", 1)
+		_, laterColumn := cycle("Week 3", "core", 15)
+		_, nextColumn := cycle("Week 2", "core", 8)
+		_, edgeColumn := cycle("Edge 1", "edge", 2)
+		// 210 issues of Week 1 by raw SQL: 205 unfinished (todo or doing), 3
+		// done and 2 dropped, which have an outcome and stay.
+		tag, err := pool.Exec(ctx, "INSERT INTO issue (title, cycle_id, status, status_entered_at) SELECT 'Issue ' || g, $1, CASE WHEN g <= 3 THEN 'done' WHEN g <= 5 THEN 'dropped' WHEN g % 2 = 0 THEN 'doing' ELSE 'todo' END, now() FROM generate_series(1, 210) g", firstColumn)
+		if err != nil || tag.RowsAffected() != 210 {
+			t.Fatalf("insert the issues: %v, %d rows", err, tag.RowsAffected())
+		}
+		// issues is how many issues a cycle holds and how many of them are
+		// carried.
+		issues := func(column string) [2]int {
+			t.Helper()
+			var n [2]int
+			if err := pool.QueryRow(ctx, "SELECT count(*), count(*) FILTER (WHERE carried) FROM issue WHERE cycle_id = $1", column).Scan(&n[0], &n[1]); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		moveCycle(first, types.CycleStatusState_Active)
+		drive(t, drained)
+		if got := issues(nextColumn); got != [2]int{} {
+			t.Fatalf("Week 2 holds %v issues while Week 1 is active, want none", got)
+		}
+		mu.Lock()
+		woken = nil
+		mu.Unlock()
+		moveCycle(first, types.CycleStatusState_Completed)
+		drive(t, func() bool { return issues(nextColumn)[0] == 205 && drained() })
+		for _, want := range []struct {
+			name, column string
+			issues       [2]int
+		}{{"Week 2", nextColumn, [2]int{205, 205}}, {"Week 1", firstColumn, [2]int{5, 0}}, {"Week 3", laterColumn, [2]int{}}, {"Edge 1", edgeColumn, [2]int{}}} {
+			if got := issues(want.column); got != want.issues {
+				t.Errorf("%s holds %d issues, %d carried; want %d, %d carried", want.name, got[0], got[1], want.issues[0], want.issues[1])
+			}
+		}
+		// The change's command wrote 200 issues and armed the deadline
+		// that wrote the other 5.
+		mu.Lock()
+		got := slices.Clone(woken)
+		mu.Unlock()
+		if !slices.Contains(got, "fixture-reactions-db/CycleDeadline") {
+			t.Errorf("the workers' commands woke %v, want fixture-reactions-db/CycleDeadline among them", got)
 		}
 	})
 

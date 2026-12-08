@@ -357,6 +357,404 @@ func (t queueTable) update(ctx context.Context, pool *pgxpool.Pool, what, statem
 	return nil
 }
 
+// cycleChangeQueue is the table of the queue CycleChange.
+var cycleChangeQueue = queueTable{
+	name:       `cycle_change_queue`,
+	queue:      "CycleChange",
+	retries:    5,
+	backoff:    30 * time.Second,
+	maxBackoff: 3600 * time.Second,
+	retain:     0 * time.Second,
+	statements: queueStatements{
+		insert: `INSERT INTO cycle_change_queue`,
+		dueIn:  `clock_timestamp() + make_interval(secs => $1)`,
+		expire: `UPDATE cycle_change_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
+  last_error = 'the claim of its last attempt expired before its handler finished', updated_at = now()
+WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
+		claim: `WITH due AS (
+  SELECT m.id FROM cycle_change_queue AS m
+  WHERE ((m.state = 'ready' AND m.due_at <= now()) OR (m.state = 'claimed' AND m.claim_expires_at <= now()))
+    AND NOT EXISTS (SELECT 1 FROM cycle_change_queue AS o WHERE o.row_key = m.row_key AND o.id <> m.id
+      AND (o.state = 'claimed' OR (m.state = 'ready' AND o.state = 'ready' AND (o.created_at, o.id) < (m.created_at, m.id))))
+  ORDER BY m.due_at, m.id
+  LIMIT $1
+  FOR UPDATE OF m SKIP LOCKED
+)
+UPDATE cycle_change_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
+  claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
+FROM due WHERE q.id = due.id
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.write, q.at, q.before, q."after", q.traceparent`,
+		complete: `DELETE FROM cycle_change_queue
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+		fail: `UPDATE cycle_change_queue SET
+  state = CASE WHEN attempts > $3 THEN 'dead' ELSE 'ready' END,
+  due_at = CASE WHEN attempts > $3 THEN due_at ELSE now() + make_interval(secs => LEAST($4 * power(2, LEAST(attempts - 1, 40)), $6)) END,
+  last_error = $5, claim_token = NULL, claim_expires_at = NULL, updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'
+RETURNING state`,
+		extend: `UPDATE cycle_change_queue SET claim_expires_at = now() + make_interval(secs => $3), updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+		release: `UPDATE cycle_change_queue SET state = 'ready', attempts = GREATEST(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+		prune: `DELETE FROM cycle_change_queue WHERE id IN (
+  SELECT id FROM cycle_change_queue
+  WHERE state = 'done' AND updated_at <= now() - make_interval(secs => $1)
+  ORDER BY updated_at
+  LIMIT $2
+  FOR UPDATE SKIP LOCKED
+)`,
+		slot:    `SELECT pg_try_advisory_lock(hashtext('superschematic.drain.cycle_change_queue'), $1::int)`,
+		nextDue: `SELECT EXTRACT(EPOCH FROM min(due_at) - clock_timestamp())::float8 FROM cycle_change_queue WHERE state = 'ready' AND due_at > clock_timestamp()`,
+	},
+}
+
+// CycleChangeLease is how long a claim on a message of CycleChange holds it: a
+// worker extends the claim while its handler runs.
+const CycleChangeLease = 60 * time.Second
+
+// EnqueueCycleChange writes msg into the queue CycleChange in tx, the caller's
+// transaction: the message is due once tx commits, and never if it rolls
+// back. A field writes its column as a table's field does.
+func EnqueueCycleChange(ctx context.Context, tx TxInterface, msg *types.CycleChange) error {
+	return EnqueueCycleChangeIn(ctx, tx, msg, 0)
+}
+
+// EnqueueCycleChangeIn writes msg into the queue CycleChange in tx as EnqueueCycleChange
+// does, due once delay has passed by the database's clock (D80): no worker
+// claims it before. A delay of zero is due at once; a negative one is
+// refused.
+func EnqueueCycleChangeIn(ctx context.Context, tx TxInterface, msg *types.CycleChange, delay time.Duration) error {
+	var columns []string
+	var values []any
+	columns = append(columns, `row_key`)
+	values = append(values, msg.RowKey.ToUUID())
+	columns = append(columns, `write`)
+	values = append(values, msg.Write)
+	columns = append(columns, `at`)
+	values = append(values, msg.At)
+	if msg.Before != nil {
+		columns = append(columns, `before`)
+		value, err := marshalJSONFieldValue(msg.Before)
+		if err != nil {
+			return fmt.Errorf("enqueue CycleChange: field before: %w", err)
+		}
+		values = append(values, value)
+	}
+	if msg.After != nil {
+		columns = append(columns, `"after"`)
+		value, err := marshalJSONFieldValue(msg.After)
+		if err != nil {
+			return fmt.Errorf("enqueue CycleChange: field after: %w", err)
+		}
+		values = append(values, value)
+	}
+	return cycleChangeQueue.insert(ctx, tx, columns, values, delay)
+}
+
+// CycleChangeQueue claims the messages of the queue CycleChange for a worker. A
+// message whose handler fails is due again after 30s, doubled for each
+// attempt before, up to 3600s, and is dead after 5 such retries. A done
+// message is removed as it completes.
+//
+// The writes of Cycle's rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).
+type CycleChangeQueue struct {
+	pool *pgxpool.Pool
+}
+
+// CycleChangeQueue returns the queue CycleChange of the database.
+func (db *Database) CycleChangeQueue() *CycleChangeQueue {
+	return &CycleChangeQueue{pool: db.pool}
+}
+
+// CycleChangeClaim is a claimed message of CycleChange: its ID, the token of
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
+type CycleChangeClaim struct {
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.CycleChange
+}
+
+// Claim claims up to n due messages for lease; a message that does not read
+// into its type it fails alone, recording Unreadable and why. Each field
+// reads its column as a table's field does.
+func (q *CycleChangeQueue) Claim(ctx context.Context, n int, lease time.Duration) ([]CycleChangeClaim, error) {
+	var claims []CycleChangeClaim
+	err := cycleChangeQueue.claim(ctx, q.pool, n, lease, func(rows pgx.Rows) error {
+		var claim CycleChangeClaim
+		msg := &claim.Message
+		var tempBefore []byte
+		var tempAfter []byte
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.RowKey, &msg.Write, &msg.At, &tempBefore, &tempAfter, &traceparent); err != nil {
+			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
+		}
+		if len(tempBefore) > 0 {
+			if err := unmarshalGenericJSONFieldValue(tempBefore, &msg.Before); err != nil {
+				return &queueUnreadable{id: claim.ID, token: claim.Token, err: fmt.Errorf("message %s field before: %w", claim.ID, err)}
+			}
+		}
+		if len(tempAfter) > 0 {
+			if err := unmarshalGenericJSONFieldValue(tempAfter, &msg.After); err != nil {
+				return &queueUnreadable{id: claim.ID, token: claim.Token, err: fmt.Errorf("message %s field after: %w", claim.ID, err)}
+			}
+		}
+		claims = append(claims, claim)
+		return nil
+	})
+	if errors.Is(err, errKeyHeld) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return claims, nil
+}
+
+// Complete deletes the message id, which token claims: it is done, and the
+// queue keeps no done message.
+func (q *CycleChangeQueue) Complete(ctx context.Context, id, token string) error {
+	return cycleChangeQueue.complete(ctx, q.pool, id, token)
+}
+
+// Fail records cause on the message id, which token claims, and makes it
+// due again after the backoff, doubled for each attempt before and capped at
+// the maximum backoff, or dead when its retries are spent. It reports
+// whether the message is dead.
+func (q *CycleChangeQueue) Fail(ctx context.Context, id, token, cause string) (bool, error) {
+	return cycleChangeQueue.fail(ctx, q.pool, id, token, cause)
+}
+
+// Extend holds the message id, which token claims, for lease from now.
+func (q *CycleChangeQueue) Extend(ctx context.Context, id, token string, lease time.Duration) error {
+	return cycleChangeQueue.extend(ctx, q.pool, id, token, lease)
+}
+
+// Release gives the message id, which token claims, back, due at once.
+func (q *CycleChangeQueue) Release(ctx context.Context, id, token string) error {
+	return cycleChangeQueue.release(ctx, q.pool, id, token)
+}
+
+// Prune deletes up to limit done messages, the oldest first, which the queue
+// holds only from before it kept none, and returns how many it deleted. It
+// never deletes a dead message.
+func (q *CycleChangeQueue) Prune(ctx context.Context, limit int) (int, error) {
+	return cycleChangeQueue.prune(ctx, q.pool, limit)
+}
+
+// Slot takes one of slots locks named for the queue, which a worker in
+// drain mode holds while it runs (D145), so no more than slots of them
+// drain the queue at once: it reports false when every one is taken, and
+// otherwise returns the function that gives the slot back.
+func (q *CycleChangeQueue) Slot(ctx context.Context, slots int) (release func(), ok bool, err error) {
+	return cycleChangeQueue.slot(ctx, q.pool, slots)
+}
+
+// NextDue reports how long until the first ready message that is not due
+// yet falls due, by the database's clock, or false when none waits: a
+// worker in drain mode that found the queue idle waits for one due within
+// its horizon instead of exiting (D145).
+func (q *CycleChangeQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	return cycleChangeQueue.nextDue(ctx, q.pool)
+}
+
+// cycleDeadlineQueue is the table of the queue CycleDeadline.
+var cycleDeadlineQueue = queueTable{
+	name:       `cycle_deadline_queue`,
+	queue:      "CycleDeadline",
+	retries:    5,
+	backoff:    30 * time.Second,
+	maxBackoff: 3600 * time.Second,
+	retain:     0 * time.Second,
+	statements: queueStatements{
+		insert: `INSERT INTO cycle_deadline_queue`,
+		dueIn:  `clock_timestamp() + make_interval(secs => $1)`,
+		expire: `UPDATE cycle_deadline_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
+  last_error = 'the claim of its last attempt expired before its handler finished', updated_at = now()
+WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
+		claim: `WITH due AS (
+  SELECT id FROM cycle_deadline_queue
+  WHERE (state = 'ready' AND due_at <= now()) OR (state = 'claimed' AND claim_expires_at <= now())
+  ORDER BY due_at, id
+  LIMIT $1
+  FOR UPDATE SKIP LOCKED
+)
+UPDATE cycle_deadline_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
+  claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
+FROM due WHERE q.id = due.id
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload, q.traceparent`,
+		complete: `DELETE FROM cycle_deadline_queue
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+		fail: `UPDATE cycle_deadline_queue SET
+  state = CASE WHEN attempts > $3 THEN 'dead' ELSE 'ready' END,
+  due_at = CASE WHEN attempts > $3 THEN due_at ELSE now() + make_interval(secs => LEAST($4 * power(2, LEAST(attempts - 1, 40)), $6)) END,
+  last_error = $5, claim_token = NULL, claim_expires_at = NULL, updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'
+RETURNING state`,
+		extend: `UPDATE cycle_deadline_queue SET claim_expires_at = now() + make_interval(secs => $3), updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+		release: `UPDATE cycle_deadline_queue SET state = 'ready', attempts = GREATEST(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = now()
+WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
+		prune: `DELETE FROM cycle_deadline_queue WHERE id IN (
+  SELECT id FROM cycle_deadline_queue
+  WHERE state = 'done' AND updated_at <= now() - make_interval(secs => $1)
+  ORDER BY updated_at
+  LIMIT $2
+  FOR UPDATE SKIP LOCKED
+)`,
+		slot:    `SELECT pg_try_advisory_lock(hashtext('superschematic.drain.cycle_deadline_queue'), $1::int)`,
+		nextDue: `SELECT EXTRACT(EPOCH FROM min(due_at) - clock_timestamp())::float8 FROM cycle_deadline_queue WHERE state = 'ready' AND due_at > clock_timestamp()`,
+	},
+}
+
+// CycleDeadlineLease is how long a claim on a message of CycleDeadline holds it: a
+// worker extends the claim while its handler runs.
+const CycleDeadlineLease = 60 * time.Second
+
+// EnqueueCycleDeadline writes msg into the queue CycleDeadline in tx, the caller's
+// transaction: the message is due once tx commits, and never if it rolls
+// back. A field writes its column as a table's field does.
+func EnqueueCycleDeadline(ctx context.Context, tx TxInterface, msg *types.CycleDeadline) error {
+	return EnqueueCycleDeadlineIn(ctx, tx, msg, 0)
+}
+
+// EnqueueCycleDeadlineIn writes msg into the queue CycleDeadline in tx as EnqueueCycleDeadline
+// does, due once delay has passed by the database's clock (D80): no worker
+// claims it before. A delay of zero is due at once; a negative one is
+// refused.
+func EnqueueCycleDeadlineIn(ctx context.Context, tx TxInterface, msg *types.CycleDeadline, delay time.Duration) error {
+	var columns []string
+	var values []any
+	columns = append(columns, `row_key`)
+	values = append(values, msg.RowKey.ToUUID())
+	columns = append(columns, `use_id`)
+	values = append(values, msg.UseId)
+	columns = append(columns, `"name"`)
+	values = append(values, msg.Name)
+	columns = append(columns, `at`)
+	values = append(values, msg.At)
+	if msg.Payload != nil {
+		columns = append(columns, `payload`)
+		value, err := marshalJSONFieldValue(msg.Payload)
+		if err != nil {
+			return fmt.Errorf("enqueue CycleDeadline: field payload: %w", err)
+		}
+		values = append(values, value)
+	}
+	return cycleDeadlineQueue.insert(ctx, tx, columns, values, delay)
+}
+
+// CycleDeadlineQueue claims the messages of the queue CycleDeadline for a worker. A
+// message whose handler fails is due again after 30s, doubled for each
+// attempt before, up to 3600s, and is dead after 5 such retries. A done
+// message is removed as it completes.
+//
+// The deadlines Cycle's behaviors arm, one message per row, use and deadline, due when it falls due (D103).
+type CycleDeadlineQueue struct {
+	pool *pgxpool.Pool
+}
+
+// CycleDeadlineQueue returns the queue CycleDeadline of the database.
+func (db *Database) CycleDeadlineQueue() *CycleDeadlineQueue {
+	return &CycleDeadlineQueue{pool: db.pool}
+}
+
+// CycleDeadlineClaim is a claimed message of CycleDeadline: its ID, the token of
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
+type CycleDeadlineClaim struct {
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.CycleDeadline
+}
+
+// Claim claims up to n due messages for lease; a message that does not read
+// into its type it fails alone, recording Unreadable and why. Each field
+// reads its column as a table's field does.
+func (q *CycleDeadlineQueue) Claim(ctx context.Context, n int, lease time.Duration) ([]CycleDeadlineClaim, error) {
+	var claims []CycleDeadlineClaim
+	err := cycleDeadlineQueue.claim(ctx, q.pool, n, lease, func(rows pgx.Rows) error {
+		var claim CycleDeadlineClaim
+		msg := &claim.Message
+		var tempPayload []byte
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.RowKey, &msg.UseId, &msg.Name, &msg.At, &tempPayload, &traceparent); err != nil {
+			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
+		}
+		if len(tempPayload) > 0 {
+			if err := unmarshalGenericJSONFieldValue(tempPayload, &msg.Payload); err != nil {
+				return &queueUnreadable{id: claim.ID, token: claim.Token, err: fmt.Errorf("message %s field payload: %w", claim.ID, err)}
+			}
+		}
+		claims = append(claims, claim)
+		return nil
+	})
+	if errors.Is(err, errKeyHeld) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return claims, nil
+}
+
+// Complete deletes the message id, which token claims: it is done, and the
+// queue keeps no done message.
+func (q *CycleDeadlineQueue) Complete(ctx context.Context, id, token string) error {
+	return cycleDeadlineQueue.complete(ctx, q.pool, id, token)
+}
+
+// Fail records cause on the message id, which token claims, and makes it
+// due again after the backoff, doubled for each attempt before and capped at
+// the maximum backoff, or dead when its retries are spent. It reports
+// whether the message is dead.
+func (q *CycleDeadlineQueue) Fail(ctx context.Context, id, token, cause string) (bool, error) {
+	return cycleDeadlineQueue.fail(ctx, q.pool, id, token, cause)
+}
+
+// Extend holds the message id, which token claims, for lease from now.
+func (q *CycleDeadlineQueue) Extend(ctx context.Context, id, token string, lease time.Duration) error {
+	return cycleDeadlineQueue.extend(ctx, q.pool, id, token, lease)
+}
+
+// Release gives the message id, which token claims, back, due at once.
+func (q *CycleDeadlineQueue) Release(ctx context.Context, id, token string) error {
+	return cycleDeadlineQueue.release(ctx, q.pool, id, token)
+}
+
+// Prune deletes up to limit done messages, the oldest first, which the queue
+// holds only from before it kept none, and returns how many it deleted. It
+// never deletes a dead message.
+func (q *CycleDeadlineQueue) Prune(ctx context.Context, limit int) (int, error) {
+	return cycleDeadlineQueue.prune(ctx, q.pool, limit)
+}
+
+// Slot takes one of slots locks named for the queue, which a worker in
+// drain mode holds while it runs (D145), so no more than slots of them
+// drain the queue at once: it reports false when every one is taken, and
+// otherwise returns the function that gives the slot back.
+func (q *CycleDeadlineQueue) Slot(ctx context.Context, slots int) (release func(), ok bool, err error) {
+	return cycleDeadlineQueue.slot(ctx, q.pool, slots)
+}
+
+// NextDue reports how long until the first ready message that is not due
+// yet falls due, by the database's clock, or false when none waits: a
+// worker in drain mode that found the queue idle waits for one due within
+// its horizon instead of exiting (D145).
+func (q *CycleDeadlineQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	return cycleDeadlineQueue.nextDue(ctx, q.pool)
+}
+
 // projectChangeQueue is the table of the queue ProjectChange.
 var projectChangeQueue = queueTable{
 	name:       `project_change_queue`,

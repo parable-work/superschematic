@@ -1,4 +1,5 @@
-// A project's status and a task's (D103), read by the schema with typeof.
+// A project's status and a task's (D103), and a cycle's and an issue's
+// (#818), read by the schema with typeof.
 // Each terminal state has its outcome, which Reactions' allTerminal and
 // anyTerminal read. Done is no terminal state: a task that is done may be
 // reopened, and a project that is done taken up again, so each names done's
@@ -29,4 +30,24 @@ export const taskFlow = {
   ],
   outcomes: { failed: "failure", dropped: "neutral" },
   finished: { done: "success" },
+} as const;
+
+export const cycleFlow = {
+  states: ["planned", "active", "completed"],
+  transitions: [
+    { from: "planned", to: "active" },
+    { from: "active", to: "completed" },
+  ],
+  outcomes: { completed: "success" },
+} as const;
+
+export const issueFlow = {
+  states: ["todo", "doing", "done", "dropped"],
+  transitions: [
+    { from: "todo", to: "doing" },
+    { from: "doing", to: "done" },
+    { from: "todo", to: "dropped" },
+    { from: "doing", to: "dropped" },
+  ],
+  outcomes: { done: "success", dropped: "neutral" },
 } as const;

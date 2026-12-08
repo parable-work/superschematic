@@ -79,8 +79,9 @@ func generateReactionsFixture(t *testing.T) *APIOutput {
 }
 
 // TestWriteAPIGoldenBehaviorReactions pins behavior-workers.ts for
-// fixture-reactions-api: each worker's queues are its table's change queue
-// alone, run through the repository's runChange. Regenerate with
+// fixture-reactions-api: Project's and Task's workers run their table's
+// change queue alone, through the repository's runChange, and Cycle's runs
+// its deadline queue first, which a rule's then.each arms (#818). Regenerate with
 // go test ./internal/generator/tsrestgen -run TestWriteAPIGoldenBehaviorReactions -update
 func TestWriteAPIGoldenBehaviorReactions(t *testing.T) {
 	output := generateReactionsFixture(t)
@@ -111,10 +112,12 @@ func TestWriteAPIGoldenBehaviorReactions(t *testing.T) {
 // arm no deadlines and hear its writes runs its change queue alone (D103):
 // TaskReactions runs TaskChange, which Task's Reactions hears and
 // Project's hears through task.project, and builds no deadline queue.
+// CycleReactions runs CycleDeadline before CycleChange: Cycle's rule names
+// then.each, whose run goes on from a deadline past 200 rows (#818).
 func TestGenerateChangeWorkers(t *testing.T) {
 	output := generateReactionsFixture(t)
 	workers := output.BehaviorWorkers()
-	if len(workers) != 2 {
+	if len(workers) != 3 {
 		t.Fatalf("behavior workers = %+v", workers)
 	}
 	byName := map[string]WorkerInfo{}
@@ -122,32 +125,38 @@ func TestGenerateChangeWorkers(t *testing.T) {
 		byName[w.Name] = w
 	}
 	for name, want := range map[string]struct {
-		table, queue, consts string
-		heardBy              []string
+		table, queue, consts, deadline, deadlineConst string
+		arming, heardBy                               []string
 	}{
-		"ProjectReactions": {"Project", "ProjectChange", "projectChangeQueue", nil},
-		"TaskReactions":    {"Task", "TaskChange", "taskChangeQueue", []string{"Project"}},
+		"ProjectReactions": {"Project", "ProjectChange", "projectChangeQueue", "", "", nil, nil},
+		"TaskReactions":    {"Task", "TaskChange", "taskChangeQueue", "", "", nil, []string{"Project"}},
+		"CycleReactions":   {"Cycle", "CycleChange", "cycleChangeQueue", "CycleDeadline", "cycleDeadlineQueue", []string{"Reactions"}, nil},
 	} {
 		w, ok := byName[name]
 		if !ok {
 			t.Fatalf("no behavior worker %s among %+v", name, workers)
 		}
 		b := w.Behavior
-		if b.Table != want.table || !slices.Equal(b.Queues, []string{want.queue}) || b.ChangeQueue != want.queue || b.DeadlineQueue != "" {
+		queues, kinds := []string{want.queue}, "changes"
+		if want.deadline != "" {
+			queues, kinds = []string{want.deadline, want.queue}, "deadlines and changes"
+		}
+		if b.Table != want.table || !slices.Equal(b.Queues, queues) || b.ChangeQueue != want.queue || b.DeadlineQueue != want.deadline {
 			t.Errorf("%s = %+v", name, *b)
 		}
-		if len(b.Behaviors) != 0 || !slices.Equal(b.Hearing, []string{"Reactions"}) || !slices.Equal(b.HeardBy, want.heardBy) {
+		if !slices.Equal(b.Behaviors, want.arming) || !slices.Equal(b.Hearing, []string{"Reactions"}) || !slices.Equal(b.HeardBy, want.heardBy) {
 			t.Errorf("%s's behaviors: arming %v, hearing %v, heard by %v", name, b.Behaviors, b.Hearing, b.HeardBy)
 		}
-		if w.DeadlineQueueConst() != "" || w.ChangeQueueConst() != want.consts || w.QueueKinds() != "changes" {
+		if w.DeadlineQueueConst() != want.deadlineConst || w.ChangeQueueConst() != want.consts || w.QueueKinds() != kinds {
 			t.Errorf("%s's names: deadlines %q, changes %q, kinds %q", name, w.DeadlineQueueConst(), w.ChangeQueueConst(), w.QueueKinds())
 		}
 	}
-	if consts := output.BehaviorQueueConsts(); !slices.Equal(consts, []string{"projectChangeQueue", "taskChangeQueue"}) {
+	if consts := output.BehaviorQueueConsts(); !slices.Equal(consts, []string{"cycleChangeQueue", "cycleDeadlineQueue", "projectChangeQueue", "taskChangeQueue"}) {
 		t.Errorf("behavior-workers.ts imports %v", consts)
 	}
 	// A worker that runs changes alone is refused without the repositories
-	// as one that runs deadlines is, naming what it runs.
+	// as one that runs deadlines is, naming what it runs. Cycle's worker,
+	// which runs deadlines too, is left out.
 	bare := generateBehavior(t, reactionsFixture(t))
 	var endpoints []EndpointInfo
 	for _, ep := range bare.Endpoints {
@@ -156,6 +165,7 @@ func TestGenerateChangeWorkers(t *testing.T) {
 		}
 	}
 	bare.Endpoints = endpoints
+	bare.Workers = slices.DeleteFunc(bare.Workers, func(w WorkerInfo) bool { return w.Name == "CycleReactions" })
 	want := "tsrestgen: worker ProjectReactions runs Project's changes, through the repositories fixture-reactions-db's TypeScript types export (D103); enable outputs.types.typescript in fixture-reactions-db's config"
 	if err := bare.SetDeps(DepsInfo{Database: reactionsDB, Dialect: "postgres"}); err == nil || err.Error() != want {
 		t.Errorf("SetDeps = %v,\nwant %s", err, want)
@@ -168,14 +178,14 @@ func TestGenerateChangeWorkers(t *testing.T) {
 const reactionsCheck = `import type { Pool } from 'pg';
 import type { FixtureReactionsDbOrm } from '@schemas/fixture-reactions-db-types/orm';
 import type { WorkerQueue } from '@superschematic/http-runtime/worker';
-import { buildRouter, projectReactionsQueues, taskReactionsQueues, type Implementations } from './index';
+import { buildRouter, cycleReactionsQueues, projectReactionsQueues, taskReactionsQueues, type Implementations } from './index';
 
 declare const implementations: Implementations;
 declare const orm: FixtureReactionsDbOrm;
 declare const pool: Pool;
 
 export const router = buildRouter(implementations, { orm });
-export const queues: WorkerQueue[] = [...projectReactionsQueues(pool, orm), ...taskReactionsQueues(pool, orm)];
+export const queues: WorkerQueue[] = [...projectReactionsQueues(pool, orm), ...taskReactionsQueues(pool, orm), ...cycleReactionsQueues(pool, orm)];
 `
 
 // TestGeneratedReactionsAPICompiles type-checks the package for
@@ -203,6 +213,7 @@ var reactionsCases = []string{
 	"a then whose target has no transition to its state leaves the target as it is and completes the message",
 	"a task that starts gives its project its title as the headline, an update the project's change queue hears",
 	"a task that is done clears its priority",
+	"a cycle that completes hands its unfinished issues to the next cycle of its team, 200 a command and the rest from a deadline",
 	"in drain mode each worker takes a slot, drains what a raw write left, and stops of itself, and a command wakes the change queue of each row it writes",
 }
 

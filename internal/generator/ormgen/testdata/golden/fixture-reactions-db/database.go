@@ -29,6 +29,8 @@ type Database struct {
 	// readReplica is the Database over the read replica's pool, nil when
 	// ConnectWithPools was given none (D150).
 	readReplica *Database
+	Cycle       *CycleRepository
+	Issue       *IssueRepository
 	Project     *ProjectRepository
 	Task        *TaskRepository
 }
@@ -43,6 +45,8 @@ type Tx struct {
 	// commit is what the transaction runs after it commits (D166), shared
 	// with every Tx nested in it.
 	commit  *txCommit
+	Cycle   *CycleRepository
+	Issue   *IssueRepository
 	Project *ProjectRepository
 	Task    *TaskRepository
 }
@@ -73,6 +77,8 @@ func Connect(ctx context.Context, connString string) (*Database, error) {
 	db := &Database{pool: pool}
 
 	// Initialize repositories
+	db.Cycle = &CycleRepository{db: db}
+	db.Issue = &IssueRepository{db: db}
 	db.Project = &ProjectRepository{db: db}
 	db.Task = &TaskRepository{db: db}
 
@@ -94,6 +100,8 @@ func ConnectWithPool(pool *pgxpool.Pool) (*Database, error) {
 	db := &Database{pool: pool}
 
 	// Initialize repositories
+	db.Cycle = &CycleRepository{db: db}
+	db.Issue = &IssueRepository{db: db}
 	db.Project = &ProjectRepository{db: db}
 	db.Task = &TaskRepository{db: db}
 
@@ -146,6 +154,26 @@ func (db *Database) ReadReplica() DatabaseInterface {
 	return db
 }
 
+// GetCycleRepository returns the Cycle repository interface.
+func (db *Database) GetCycleRepository() CycleRepositoryInterface {
+	return db.Cycle
+}
+
+// GetCycleReadOnlyRepository returns the Cycle repository's reads.
+func (db *Database) GetCycleReadOnlyRepository() ReadOnlyCycleRepositoryInterface {
+	return db.Cycle
+}
+
+// GetIssueRepository returns the Issue repository interface.
+func (db *Database) GetIssueRepository() IssueRepositoryInterface {
+	return db.Issue
+}
+
+// GetIssueReadOnlyRepository returns the Issue repository's reads.
+func (db *Database) GetIssueReadOnlyRepository() ReadOnlyIssueRepositoryInterface {
+	return db.Issue
+}
+
 // GetProjectRepository returns the Project repository interface.
 func (db *Database) GetProjectRepository() ProjectRepositoryInterface {
 	return db.Project
@@ -164,6 +192,26 @@ func (db *Database) GetTaskRepository() TaskRepositoryInterface {
 // GetTaskReadOnlyRepository returns the Task repository's reads.
 func (db *Database) GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface {
 	return db.Task
+}
+
+// GetCycleRepository returns the Cycle transaction repository interface.
+func (tx *Tx) GetCycleRepository() CycleRepositoryInterface {
+	return tx.Cycle
+}
+
+// GetCycleReadOnlyRepository returns the Cycle transaction repository's reads.
+func (tx *Tx) GetCycleReadOnlyRepository() ReadOnlyCycleRepositoryInterface {
+	return tx.Cycle
+}
+
+// GetIssueRepository returns the Issue transaction repository interface.
+func (tx *Tx) GetIssueRepository() IssueRepositoryInterface {
+	return tx.Issue
+}
+
+// GetIssueReadOnlyRepository returns the Issue transaction repository's reads.
+func (tx *Tx) GetIssueReadOnlyRepository() ReadOnlyIssueRepositoryInterface {
+	return tx.Issue
 }
 
 // GetProjectRepository returns the Project transaction repository interface.

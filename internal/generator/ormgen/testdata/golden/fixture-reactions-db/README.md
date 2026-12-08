@@ -12,6 +12,8 @@ Generated at: 2026-01-02T03:04:05Z
 - `query.go` -- typed field selectors, filters, update structs, snapshot builders, and `ApplyTo`
 - `utils.go` -- shared query helpers
 - `rules.go` -- the layout of the tables whose fields are behaviors (`RulesLayout`) and `WithBehaviorCaller`
+- `repository_cycle.go` -- Cycle repository
+- `repository_issue.go` -- Issue repository
 - `repository_project.go` -- Project repository
 - `repository_task.go` -- Task repository
 
@@ -29,7 +31,7 @@ if err != nil {
 }
 defer db.Close()
 
-record, err := db.Project.GetOne(ctx, id, nil)
+record, err := db.Cycle.GetOne(ctx, id, nil)
 ```
 
 Repositories expose `GetOne`, `GetManyByIDs`, `FindOne`, `FindMany`,
@@ -77,7 +79,7 @@ A table whose fields are behaviors (D103) stays a table: each field a
 behavior owns is a column its row holds, which `<Type>Create`, its create
 and upsert input, and `<Type>Update` leave out. Creates, updates, deletes
 and each field's operations
-(`db.Project.Status().Transition(ctx, id, params)`)
+(`db.Cycle.Status().Transition(ctx, id, params)`)
 run through the behaviors' core in a transaction over `RulesLayout`, as
 the context's user holding no permissions unless `WithBehaviorCaller` names
 a caller. An upsert inserts a new row with what the core's create gives it,
