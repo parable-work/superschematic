@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -614,8 +615,10 @@ func (s *server) processes(w http.ResponseWriter, _ *http.Request) {
 	}
 	names := []string{StackProcess}
 	for _, d := range s.cfg.Environment.Deployables {
-		switch d.Kind {
-		case "server", "job", "worker", "deriver", "app", "site":
+		switch {
+		case d.Process != "":
+			names = append(names, d.Process)
+		case slices.Contains([]string{"server", "job", "worker", "deriver", "app", "site"}, d.Kind):
 			names = append(names, d.Name)
 		}
 	}

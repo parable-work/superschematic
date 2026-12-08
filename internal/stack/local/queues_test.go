@@ -197,3 +197,62 @@ func TestRead(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// TestSQLiteFiles reads the migration status and the rows of the SQLite
+// files of an environment that builds as one binary, and runs a queue
+// document on them, for the console under stack dev (#700): the
+// provisioner's runner commands, at each DB service's file the binary
+// holds, in place of the one a local environment resolves. A file that is
+// not there and a service with no file are refused before the runner
+// runs, and the runner's refusal comes back as its own line.
+func TestSQLiteFiles(t *testing.T) {
+	t.Setenv(local.MigrateEnv, "")
+	f := liteFixture(t)
+	file := filepath.Join(t.TempDir(), "databases", "notes_db.sqlite")
+	files := local.SQLiteFiles{Provisioner: f.prov, Environment: f.env, Files: map[string]string{"notes-db": file}}
+	ctx := context.Background()
+	doc := []byte(`{"version": 1}` + "\n")
+
+	if _, err := files.Read(ctx, "notes-db", doc); err == nil ||
+		!strings.Contains(err.Error(), "local: the SQLite database of notes-db, "+file+", is not there") {
+		t.Fatalf("a missing file: %v", err)
+	}
+	if _, err := files.MigrationStatus(ctx, "notes-api"); err == nil || err.Error() != "local: environment Dev hosts no database of notes-api" {
+		t.Fatalf("a service with no file: %v", err)
+	}
+	if len(f.runner.commands) != 0 {
+		t.Fatalf("a refused read ran %q", f.runner.lines(""))
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	url := local.SQLiteURL(file)
+	status := `{"version":1,"service":"notes-db","recorded":true}`
+	f.runner.rules = []rule{
+		{prefix: "/bin/superschematic-migrate status --service notes-db --json --database-url " + url, times: 1, out: status},
+		{prefix: "/bin/superschematic-migrate read --read ", times: 1, out: `{"version":1,"service":"notes-db","rows":[]}`},
+		{prefix: "/bin/superschematic-migrate queue --queue ", times: 1, out: `{"version": 1, "ids": []}`},
+	}
+	if out, err := files.MigrationStatus(ctx, "notes-db"); err != nil || string(out) != status {
+		t.Fatalf("MigrationStatus: %q, %v", out, err)
+	}
+	if out, err := files.Read(ctx, "notes-db", doc); err != nil || !strings.Contains(string(out), `"rows":[]`) {
+		t.Fatalf("Read: %q, %v", out, err)
+	}
+	if out, err := files.Queue(ctx, "notes-db", doc); err != nil || string(out) != `{"version": 1, "ids": []}` {
+		t.Fatalf("Queue: %q, %v", out, err)
+	}
+	for _, cmd := range f.runner.commands {
+		if line := strings.Join(cmd.Args, " "); !strings.HasSuffix(line, " --database-url "+url) {
+			t.Errorf("the runner ran %q, not at the binary's file", line)
+		}
+	}
+	f.runner.rules = []rule{{prefix: "/bin/superschematic-migrate queue", times: 1,
+		stderr: "superschematic-migrate: queue PinNote of notes-db: 1 of the 1 message(s) named are not dead, so none was dropped: x is ready"}}
+	if _, err := files.Queue(ctx, "notes-db", doc); err == nil || err.Error() != "local: queue PinNote of notes-db: 1 of the 1 message(s) named are not dead, so none was dropped: x is ready" {
+		t.Fatalf("a refusal: %v", err)
+	}
+}

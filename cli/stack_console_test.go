@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/console"
+	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stack"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
@@ -93,7 +96,7 @@ func TestServeConsole(t *testing.T) {
 	req := registry.ProvisionRequest{Environment: env, Dir: "program"}
 	var out bytes.Buffer
 	output := console.NewOutputLog(0)
-	stop, err := serveConsole(context.Background(), output.Tee(&out), port, env, nil, prov, req, output)
+	stop, err := serveConsole(context.Background(), output.Tee(&out), port, env, nil, consoleLive{prov: prov, req: req}, output)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,12 +160,12 @@ func TestServeConsole(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if _, err := serveConsole(context.Background(), io.Discard, port, env, nil, prov, req, nil); err == nil || !strings.Contains(err.Error(), "listen on 127.0.0.1:"+strconv.Itoa(port)) {
+	if _, err := serveConsole(context.Background(), io.Discard, port, env, nil, consoleLive{prov: prov, req: req}, nil); err == nil || !strings.Contains(err.Error(), "listen on 127.0.0.1:"+strconv.Itoa(port)) {
 		t.Errorf("a second console on the port: %v", err)
 	}
 	// stack dev runs on without a console that cannot start, and says so.
 	var notServed bytes.Buffer
-	startConsole(context.Background(), &notServed, port, env, nil, prov, req, nil)()
+	startConsole(context.Background(), &notServed, port, env, nil, consoleLive{prov: prov, req: req}, nil)()
 	if got := notServed.String(); !strings.Contains(got, "Console: not served (listen on 127.0.0.1:"+strconv.Itoa(port)) || !strings.Contains(got, "the environment runs without it") {
 		t.Errorf("a console that cannot start printed %q", got)
 	}
@@ -226,6 +229,116 @@ func TestStackDevRefusesAConsolePortOutOfRange(t *testing.T) {
 		err := root.Execute()
 		if err == nil || err.Error() != "--console-port "+port+": name a port from 1 to 65535, or 0 to serve no console" {
 			t.Errorf("--console-port %s: %v", port, err)
+		}
+	}
+}
+
+// fileRunner is the migration runner over a binary's SQLite files: it
+// answers each run with out, and records the command lines it ran.
+type fileRunner struct {
+	local.Runner
+	mu    sync.Mutex
+	lines []string
+	out   string
+}
+
+func (r *fileRunner) LookPath(name string) (string, error) { return "/bin/" + name, nil }
+
+func (r *fileRunner) Run(_ context.Context, cmd local.Command) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lines = append(r.lines, strings.Join(cmd.Args, " "))
+	return []byte(r.out), nil
+}
+
+func (r *fileRunner) ran() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.lines...)
+}
+
+// TestServeConsoleOverOneBinary serves the console over an environment
+// that builds as one binary (D116), as stack dev does: it reads each
+// database's migration status with the migration runner at the file the
+// binary holds, keeps the binary's lines as its process's, retries and
+// drops a queue's dead messages but runs no job, and says so.
+func TestServeConsoleOverOneBinary(t *testing.T) {
+	t.Setenv(local.MigrateEnv, "")
+	env := &ir.ResolvedEnvironment{
+		Version: ir.ResolvedEnvironmentVersion, Stack: "notes-stack", Environment: "Desktop", Target: "embedded",
+		Deployables: []*ir.ResolvedDeployable{
+			{Name: "notes-api", Kind: ir.DeployableServer, Platform: "embedded.server", Artifact: ir.ArtifactBinary,
+				Services: []ir.ServiceRef{{Name: "notes-api"}}},
+			{Name: "notes-db", Kind: ir.DeployableDatabase, Platform: "embedded.sqlite", Dialect: "sqlite",
+				Services: []ir.ServiceRef{{Name: "notes-db"}}},
+		},
+	}
+	hosted := map[string]console.Service{"notes-db": {Schema: &ir.Schema{}, Model: &sqlmigrate.Model{Version: 1, Dialect: sqlmigrate.SQLite, Service: "notes-db"}}}
+	file := filepath.Join(t.TempDir(), "databases", "notes_db.sqlite")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fileRunner{out: `{"version":1,"service":"notes-db","recorded":false}`}
+	live := local.SQLiteFiles{Provisioner: &local.Provisioner{Runner: runner}, Environment: env, Files: map[string]string{"notes-db": file}}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	output := console.NewOutputLog(0)
+	if _, err := io.WriteString(output.TeeProcess(io.Discard, console.BinaryProcess), "{\"msg\":\"worker started\"}\n"); err != nil {
+		t.Fatal(err)
+	}
+	stop, err := serveConsole(context.Background(), output.Tee(&out), port, env, hosted, live, output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	base := "http://" + listener.Addr().String()
+	if !strings.Contains(out.String(), "Console: "+base+"/ (its API under /api/; it retries and drops a queue's dead messages, and runs no job)") {
+		t.Errorf("stack dev printed %q", out.String())
+	}
+	if code, body := httpGet(t, base+"/api/databases/notes-db/migrations"); code != http.StatusOK || !strings.Contains(body, `"service": "notes-db"`) || strings.Contains(body, `"error"`) {
+		t.Errorf("GET migrations: %d %s", code, body)
+	}
+	if got := runner.ran(); len(got) != 1 || got[0] != "status --service notes-db --json --database-url "+local.SQLiteURL(file) {
+		t.Errorf("the runner ran %q", got)
+	}
+	for path, want := range map[string]string{
+		"/api/processes":               `"process": "binary"`,
+		"/api/processes/binary/output": `worker started`,
+		"/api/deployables/notes-api":   `"process": "binary"`,
+		"/api/environment":             `"writes": true`,
+	} {
+		if code, body := httpGet(t, base+path); code != http.StatusOK || !strings.Contains(body, want) {
+			t.Errorf("GET %s: %d %s; want %q", path, code, body, want)
+		}
+	}
+}
+
+// TestConsoleWrites says what the console changes, as far as what reads
+// the environment runs it.
+func TestConsoleWrites(t *testing.T) {
+	open := &console.Environment{Writes: true}
+	for _, tc := range []struct {
+		env  *console.Environment
+		live console.Live
+		want string
+	}{
+		{open, consoleLive{}, "it retries and drops a queue's dead messages and runs a job"},
+		{open, local.SQLiteFiles{}, "it retries and drops a queue's dead messages, and runs no job"},
+		{&console.Environment{}, local.SQLiteFiles{}, "it changes nothing in a production environment"},
+	} {
+		if got := consoleWrites(tc.env, tc.live); got != tc.want {
+			t.Errorf("consoleWrites(%T) = %q; want %q", tc.live, got, tc.want)
 		}
 	}
 }

@@ -87,7 +87,18 @@ type Deployable struct {
 	// Exposed is true for a deployable reached from outside the
 	// environment.
 	Exposed bool `json:"exposed,omitempty"`
+
+	// Process is the process whose output holds the deployable's lines
+	// when it runs inside another rather than as a process of its own:
+	// BinaryProcess for a server or a worker of an environment that builds
+	// as one binary (D116). Empty for one whose process is named for it.
+	Process string `json:"process,omitempty"`
 }
+
+// BinaryProcess names the process of an environment that builds as one
+// binary (D116), whose output holds the lines of every server and worker
+// that runs inside it.
+const BinaryProcess = "binary"
 
 // Database is a database deployable and the DB services it hosts.
 type Database struct {
@@ -246,7 +257,7 @@ func Describe(env *ir.ResolvedEnvironment, services map[string]Service) (*Enviro
 		if d == nil {
 			continue
 		}
-		out.Deployables = append(out.Deployables, Deployable{
+		deployable := Deployable{
 			Name:     d.Name,
 			Kind:     string(d.Kind),
 			Platform: d.Platform,
@@ -255,7 +266,11 @@ func Describe(env *ir.ResolvedEnvironment, services map[string]Service) (*Enviro
 			Language: d.Language,
 			Dialect:  d.Dialect,
 			Exposed:  d.Exposed,
-		})
+		}
+		if d.InBinary() {
+			deployable.Process = BinaryProcess
+		}
+		out.Deployables = append(out.Deployables, deployable)
 		switch d.Kind {
 		case ir.DeployableDatabase:
 			db, queues, err := describeDatabase(env, d, services)

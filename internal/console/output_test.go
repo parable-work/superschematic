@@ -9,12 +9,14 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/console"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // TestSiteScriptParses checks the pages' script parses, with Node.js: the
@@ -219,5 +221,59 @@ func TestSite(t *testing.T) {
 	}
 	if code, body := get(t, h, http.MethodGet, "evil.example", "/"); code != http.StatusForbidden {
 		t.Errorf("the page at another host: %d %s", code, body)
+	}
+}
+
+// TestOutputOfOneBinary: in an environment that builds as one binary
+// (D116), each server and worker inside it writes to the binary's output,
+// which stack dev prints with no name in front. The console keeps those
+// lines as the binary's process, whatever they begin with, names that
+// process for each deployable inside it, and lists it in place of them.
+func TestOutputOfOneBinary(t *testing.T) {
+	env, err := console.Describe(&ir.ResolvedEnvironment{
+		Version: ir.ResolvedEnvironmentVersion, Stack: "notes-stack", Environment: "Desktop", Target: "embedded",
+		Deployables: []*ir.ResolvedDeployable{
+			{Name: "notes-api", Kind: ir.DeployableServer, Platform: "embedded.server", Artifact: ir.ArtifactBinary},
+			{Name: "notes-api-pin-notes", Kind: ir.DeployableWorker, Platform: "embedded.worker", Artifact: ir.ArtifactBinary},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range env.Deployables {
+		if d.Process != console.BinaryProcess {
+			t.Errorf("%s's lines are in process %q; want %q", d.Name, d.Process, console.BinaryProcess)
+		}
+	}
+	log := console.NewOutputLog(0)
+	var terminal, errors bytes.Buffer
+	stack := log.Tee(&terminal)
+	binary := log.TeeProcess(&terminal, console.BinaryProcess)
+	binaryErr := log.TeeProcess(&errors, console.BinaryProcess)
+	for w, line := range map[io.Writer]string{
+		stack:     "Stack notes-stack environment Desktop is one binary\n",
+		binary:    "{\"msg\":\"worker started\",\"trace_id\":\"" + trace + "\"}\n[notes-api] not a name\n",
+		binaryErr: "warning\n",
+	} {
+		if _, err := io.WriteString(w, line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(terminal.String(), "[notes-api] not a name\n") || errors.String() != "warning\n" {
+		t.Errorf("the terminal got %q and %q", terminal.String(), errors.String())
+	}
+	lines := log.Lines(console.BinaryProcess, 0, 10)
+	if len(lines) != 3 || lines[0].TraceID != trace {
+		t.Fatalf("the binary's lines: %+v", lines)
+	}
+	if !slices.ContainsFunc(lines, func(l console.OutputLine) bool { return l.Text == "[notes-api] not a name" }) {
+		t.Errorf("a line of the binary's that begins with a name: %+v", lines)
+	}
+	if got := log.Lines(console.StackProcess, 0, 10); len(got) != 1 {
+		t.Errorf("stack dev's lines: %+v", got)
+	}
+	code, body := get(t, console.Serve(console.Config{Environment: env, Output: log}), http.MethodGet, "127.0.0.1", "/api/processes")
+	if code != http.StatusOK || !strings.Contains(body, `"process": "binary"`) || strings.Contains(body, `"process": "notes-api"`) {
+		t.Errorf("processes: %d %s", code, body)
 	}
 }

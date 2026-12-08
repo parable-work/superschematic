@@ -74,9 +74,20 @@ func (l *OutputLog) Tee(w io.Writer) io.Writer {
 	return &teeWriter{log: l, out: w}
 }
 
+// TeeProcess returns a writer that writes to w as Tee's does and keeps
+// each whole line as a line of process, whatever it begins with: the
+// output of a process that stack dev prints without its name in front,
+// as it prints one binary's (BinaryProcess).
+func (l *OutputLog) TeeProcess(w io.Writer, process string) io.Writer {
+	return &teeWriter{log: l, out: w, process: process}
+}
+
 type teeWriter struct {
 	log *OutputLog
 	out io.Writer
+	// process names the process of every line; empty reads it from the
+	// line's prefix.
+	process string
 
 	mu      sync.Mutex
 	pending []byte
@@ -92,7 +103,7 @@ func (t *teeWriter) Write(p []byte) (int, error) {
 		if i < 0 {
 			break
 		}
-		t.log.add(string(bytes.TrimRight(t.pending[:i], "\r")))
+		t.log.add(t.process, string(bytes.TrimRight(t.pending[:i], "\r")))
 		t.pending = t.pending[i+1:]
 	}
 	return n, err
@@ -104,11 +115,15 @@ var prefix = regexp.MustCompile(`^\[([A-Za-z0-9][A-Za-z0-9._-]*)\] `)
 // traceIDPattern is a W3C trace ID: 32 lowercase hex digits.
 var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// add keeps one line.
-func (l *OutputLog) add(line string) {
-	process, text := StackProcess, line
-	if m := prefix.FindStringSubmatch(line); m != nil {
-		process, text = m[1], line[len(m[0]):]
+// add keeps one line, of process, or when that is empty of the process
+// its prefix names.
+func (l *OutputLog) add(process, line string) {
+	text := line
+	if process == "" {
+		process = StackProcess
+		if m := prefix.FindStringSubmatch(line); m != nil {
+			process, text = m[1], line[len(m[0]):]
+		}
 	}
 	out := OutputLine{Process: process, Text: text}
 	if len(text) > 0 && text[0] == '{' {

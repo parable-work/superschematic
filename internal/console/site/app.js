@@ -105,7 +105,8 @@ async function overview() {
   const env = environment;
   const deployables = table(['Deployable', 'Kind', 'Platform', 'Services', 'Calls'],
     env.deployables.map((d) => h('tr', {},
-      h('td', {}, ['server', 'job', 'worker', 'deriver', 'app', 'site'].includes(d.kind) ? link(`#/output/${enc(d.name)}`, d.name) : d.name),
+      h('td', {}, d.process ? link(`#/output/${enc(d.process)}`, d.name)
+        : (['server', 'job', 'worker', 'deriver', 'app', 'site'].includes(d.kind) ? link(`#/output/${enc(d.name)}`, d.name) : d.name)),
       h('td', {}, d.kind), h('td', {}, d.platform), h('td', {}, (d.services || []).join(', ')), h('td', {}, (d.calls || []).join(', ')))));
   const databases = env.databases.map((db) => [
     h('h2', {}, `Database ${db.name} `, h('span', { class: 'muted' }, `${db.dialect} on ${db.platform} · `), link(`#/migrations/${enc(db.name)}`, 'migrations')),
@@ -268,7 +269,19 @@ async function queuePage(service, queue, query) {
 }
 
 async function jobPage(name) {
-  const runs = await api(`/api/jobs/${enc(name)}/runs`);
+  let runs;
+  try {
+    runs = await api(`/api/jobs/${enc(name)}/runs`);
+  } catch (e) {
+    // A console that runs no job, as over one binary's environment, shows
+    // the job as the environment places it, and no run.
+    const j = environment.jobs.find((x) => x.name === name);
+    if (!j) throw e;
+    return show(h('h1', {}, `Job ${name}`),
+      facts([['API', j.api], ['Job', j.job], ['Schedule', j.schedule ? `${j.schedule} (${j.timeZone})` : 'on demand'],
+        ['Timeout', `${j.timeoutSeconds}s`], ['Retries', String(j.retries || 0)]]),
+      notice(`${e.message}: this console shows the job and runs none.`));
+  }
   const result = h('div', {});
   const running = runs.running || (runs.runs[0] && runs.runs[0].outcome === 'running');
   const run = h('button', { class: 'action', disabled: running || !environment.writes, onclick: async () => {

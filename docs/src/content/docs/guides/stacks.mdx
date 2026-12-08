@@ -41,7 +41,7 @@ binary.
 | the Pulumi provisioner and the typed bindings generator | |
 | the Cloudflare DNS platform, linked in the installed binary; bootstrap stores its API token and deploys read it | |
 | [the cloudflare target](#deploy-to-cloudflare): its values, its state in R2 with a deploy lock per run, its secrets in the Secrets Store, `stack bootstrap` with the CI's account tokens and `--github`, the generated CI's sign-in, [TypeScript servers on Workers](#servers-on-workers), with their bundles in R2 and the CI's bundle check, [calls between Workers](#calls-between-workers) through service bindings, [buckets on R2](#buckets-on-r2), [databases on D1](#databases-on-d1), migrated from the deploying machine, with sqlite-first databases as SQLite files under `stack dev`, [Postgres databases through Hyperdrive](#databases-on-hyperdrive), pgvector included, migrated from the deploying machine on their origin, APIs over the user model on them and on D1, [TypeScript jobs on Cron Triggers](#jobs-on-cron-triggers), run once through a Workflow for `stack run` and on every deploy, [TypeScript queue workers and behavior workers](#queue-workers-on-cron-triggers) that drain their Postgres queues at each firing of a Cron Trigger or over D1, on up to 25 claim loops a firing, and are woken through a Workflow for a message due sooner, [memory stores on Durable Objects](/superschematic/guides/memory-stores/#on-cloudflare), trace export when the environment's `telemetry` names a collector, and [sites on Workers](#sites-on-workers) static assets | a deploy that has reached Cloudflare; a Hyperdrive config the deploy makes itself |
-| [the embedded target](#build-one-binary): an environment that is one binary, with every Rust server and worker of it in one process, each database a SQLite file under one data directory and the site compiled in; `stack build` with the plans a release records (`--release`), which the binary migrates its files with as it starts; calls between its APIs in the process, with the loopback credential; an API over the user model, its identity store on the database's file; memory stores in the process; `stack dev` | jobs, buckets and derivers in the binary; installing, signing and updating it |
+| [the embedded target](#build-one-binary): an environment that is one binary, with every Rust server and worker of it in one process, each database a SQLite file under one data directory and the site compiled in; `stack build` with the plans a release records (`--release`), which the binary migrates its files with as it starts; calls between its APIs in the process, with the loopback credential; an API over the user model, its identity store on the database's file; memory stores in the process; `stack dev` and its console | jobs, buckets and derivers in the binary; installing, signing and updating it |
 | [the kubernetes target](#deploy-to-kubernetes): its values, Go, TypeScript and Rust servers as Deployments behind Services with a NetworkPolicy each, jobs as CronJobs, workers and derivers as Deployments with no Service, calls to servers over projected service account tokens, resolution, checks and the rendered Pulumi program | `stack plan` and `stack deploy` on it; job runs on demand and on deploy; workers in drain mode or with a range; databases, buckets, memory stores, sites and apps on it; Ingress and DNS |
 | [an environment that mixes providers](#mix-providers-in-one-environment): a deployable a setting's `platform` puts on another target's provider, deployed in one program with each provider's credentials, builder, bundle store, site publisher, queue runner, secret store, migration runner and job runner | a guest provider's own values, bootstrap and CI identity |
 | `@requireService` and `@allowService`, the stack's check that every `calls` edge reaches an operation, and each server's check of its callers' credentials against its API's callers field ([service callers](#service-callers)); two signing keys per edge that the deploy rotates ([Key rotation](#key-rotation)) | a platform credential kind, such as a mesh's mTLS identity |
@@ -1624,8 +1624,15 @@ keys. What the console changes is what the command line may: a queue's
 retry and drop run the document `stack queue` runs, and Run now runs the
 job as `stack run` does. In an environment whose values set `production`
 it changes nothing. [The CLI reference](/superschematic/reference/cli/)
-lists its API. An environment that builds as one binary runs with no
-console, and is refused `--console-port`.
+lists its API.
+
+An environment that builds as one binary gets the console too. It reads
+and changes each database's SQLite file under the state directory with
+the migration runner, as it reads a local one's, while the binary holds
+the file: the migration status, a table's rows, and a queue's messages
+with retry and drop. The output page keeps the binary's lines as one
+process, `binary`, since every server and worker of it writes there. The
+binary runs no job, so the console runs none.
 
 ## What environment.json holds
 
@@ -3113,7 +3120,8 @@ is the site's, on one origin.
 
 `stack deploy`, `plan` and `destroy` refuse the environment and name
 `stack build`. `stack dev` runs it as one process, with its files under
-the environment's state directory.
+the environment's state directory, and serves [the console](#the-console)
+over them.
 
 A database built by hand before the app used superschematic can be
 adopted. Print its model with `superschematic migrate plan <db>

@@ -1181,7 +1181,10 @@ each database's SQLite file under the state directory with
 superschematic-migrate, from the model the file recorded to the schema's,
 builds the binary as `stack build` builds one that is no release, and
 runs it on `127.0.0.1` at the environment's port until Ctrl-C. It needs
-cargo, and Bun for a site, and no Docker.
+cargo, and Bun for a site, and no Docker. The console serves over it as
+over a local environment, reading and changing the binary's SQLite files
+with the migration runner, with the binary's lines as the process
+`binary`; it runs no job, as the binary runs none.
 
 Without a directory, dev runs the working directory when it is a Stack
 service, else the one Stack service under `./services` when the working
