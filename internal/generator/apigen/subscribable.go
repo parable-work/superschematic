@@ -208,6 +208,9 @@ func (e EndpointInfo) SubscribableConfigLiteral() string {
 	fmt.Fprintf(&b, "\tMaxStreamsPerCaller: %d,\n", cfg.EffectiveMaxStreamsPerCaller())
 	fmt.Fprintf(&b, "\tMinInterval:         %d * time.Millisecond,\n", cfg.EffectiveMinIntervalMs())
 	fmt.Fprintf(&b, "\tMaxLifetime:         %d * time.Second,\n", cfg.EffectiveMaxLifetimeSeconds())
+	if rerun := cfg.EffectiveRerunIntervalSeconds(); rerun > 0 {
+		fmt.Fprintf(&b, "\tRerunInterval:       %d * time.Second,\n", rerun)
+	}
 	b.WriteString("}")
 	return b.String()
 }

@@ -38,6 +38,7 @@ fn delta_config(retention_window_seconds: u64) -> OperationSubscribable {
         max_streams_per_caller: 200,
         min_interval_ms: 0,
         max_lifetime_seconds: 60,
+        rerun_interval_seconds: 0,
     }
 }
 
@@ -315,6 +316,7 @@ async fn multiplex_ws_20_subs_unsub_and_auth_expiry() {
                 max_streams_per_caller: 64,
                 min_interval_ms: 0,
                 max_lifetime_seconds: 60,
+                rerun_interval_seconds: 0,
             },
             check_open: None,
             run: Arc::new(move |_caller, params| {
@@ -615,4 +617,89 @@ async fn drain_jitter_500_clients_local_echo_dedup_expired_cursor_and_singleflig
         .await
         .unwrap();
     assert_eq!((v1, v2), (1, 2));
+}
+
+// A subscription on the multiplexed socket runs on the clock (#1053): with
+// no notice it runs once its rerun interval after its last run, and sends
+// the answer only when it changed. tokio's clock is paused.
+#[tokio::test(start_paused = true)]
+async fn multiplex_ws_rerun_interval_runs_on_the_clock() {
+    static PRESENCE_WATCHES: &[SubscriptionWatch] = &[SubscriptionWatch {
+        table: "Presence",
+        sql_table: "presence",
+        key: None,
+        by: &[],
+        override_permission: None,
+        audience_scoped: false,
+    }];
+    let hub = SubscriptionHub::new();
+    let quiet = Arc::new(AtomicBool::new(false));
+    let runs = Arc::new(AtomicUsize::new(0));
+    let quiet_c = Arc::clone(&quiet);
+    let runs_c = Arc::clone(&runs);
+    let mut ops = HashMap::new();
+    ops.insert(
+        "presence".to_owned(),
+        MultiplexOperation {
+            config: OperationSubscribable {
+                watches: PRESENCE_WATCHES,
+                mode: SubscribableMode::Snapshot,
+                cursor_field: None,
+                max_backfill_rows: DEFAULT_MAX_BACKFILL_ROWS,
+                retention_window_seconds: 0,
+                max_streams_per_caller: 4,
+                min_interval_ms: 0,
+                max_lifetime_seconds: 60,
+                rerun_interval_seconds: 5,
+            },
+            check_open: None,
+            run: Arc::new(move |_caller, _params| {
+                let quiet_c = Arc::clone(&quiet_c);
+                let runs_c = Arc::clone(&runs_c);
+                Box::pin(async move {
+                    runs_c.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!({"quiet": quiet_c.load(Ordering::Acquire)}))
+                })
+            }),
+        },
+    );
+    let (session, mut rx) = MultiplexSession::new(MultiplexConfig {
+        hub: hub.clone(),
+        operations: ops,
+        caller: SubscriptionCaller {
+            id: "alice".to_owned(),
+            ..Default::default()
+        },
+        recheck_auth: None,
+        max_subs_per_connection: 4,
+        max_queue_frames: 64,
+    });
+    session
+        .handle_message(r#"["SUB","s1","presence",{}]"#)
+        .await;
+    for want in ["snapshot", "eose"] {
+        let raw = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["type"], want, "got: {raw}");
+    }
+
+    tokio::time::sleep(Duration::from_millis(4900)).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert!(rx.try_recv().is_err(), "an unchanged answer sends nothing");
+
+    quiet.store(true, Ordering::Release);
+    tokio::time::sleep(Duration::from_millis(5000)).await;
+    let raw = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["type"], "snapshot", "got: {raw}");
+    assert_eq!(v["data"]["quiet"], true, "got: {raw}");
+    hub.close();
 }

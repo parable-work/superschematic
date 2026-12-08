@@ -445,6 +445,34 @@ export function mcpEvent(_config: MCPEventConfig): MethodDecorator {
  */
 export type SubscribableMode = "snapshot" | "delta";
 
+/** A database table class, as `@subscribable`'s `watches` names one. */
+export type SubscribableWatchTable = abstract new (...args: never[]) => unknown;
+
+/**
+ * A `watches` entry that names a key (#1052): a watched table narrowed to the
+ * operation's path parameters, as a `@tableOperation` read's watch is. A
+ * write to the table wakes a stream only when the row it wrote holds the
+ * values of the stream's own path. Give `key`, `by`, or both.
+ */
+export type SubscribableKeyedWatch = {
+  /** The database table class whose writes wake the subscription. */
+  readonly table: SubscribableWatchTable;
+  /**
+   * The path parameter that holds the key of the one row of `table` the
+   * operation reads (`"id"` for `/lists/{id}/summary`): only a write to that
+   * row wakes the stream.
+   */
+  readonly key?: string;
+  /**
+   * Members of `table` held to path parameters, member to parameter
+   * (`{ listId: "id" }`): only a write to a row whose member holds the path's
+   * value wakes the stream. Each member is one the table's
+   * `@notifyChanges({ by: [...] })` lists, since a notice carries no other.
+   * A row that moves from one value to another wakes the streams of both.
+   */
+  readonly by?: Readonly<Record<string, string>>;
+};
+
 /**
  * Options for `@subscribable` (#696, #927): marks a GET read operation as
  * subscribable over Server-Sent Events when a caller sends
@@ -453,12 +481,15 @@ export type SubscribableMode = "snapshot" | "delta";
  */
 export type SubscribableOptions = {
   /**
-   * Database table classes whose writes wake this subscription. Optional for
+   * Database tables whose writes wake this subscription. Optional for
    * `@tableOperation` reads and operations returning a `@source` view, where
    * the watched table is derived automatically; required for operations whose
-   * result has no `@source`.
+   * result has no `@source`. An entry is a table class, which wakes every
+   * open stream of the operation on any write to the table, or
+   * `{ table, key?, by? }`, which narrows the table to the operation's path
+   * parameters (#1052): `watches: [{ table: Task, by: { listId: "id" } }]`.
    */
-  readonly watches?: readonly (abstract new (...args: never[]) => unknown)[];
+  readonly watches?: readonly (SubscribableWatchTable | SubscribableKeyedWatch)[];
   /** Delivery mode: `"snapshot"` (default) or `"delta"` (cursor-based row/item diffs). */
   readonly mode?: SubscribableMode;
   /** Monotonic catch-up cursor field (e.g. `"updatedAt"`), required when `mode: "delta"`. */
@@ -475,6 +506,16 @@ export type SubscribableOptions = {
   readonly minIntervalMs?: number;
   /** Maximum lifetime in seconds of one SSE stream before asking the client to reconnect. Defaults to 300. */
   readonly maxLifetimeSeconds?: number;
+  /**
+   * Runs the operation again on the clock (#1053), for a read whose answer
+   * changes with time and no write ("gone quiet for two minutes"): a stream
+   * whose last run is this many seconds old runs once more. Such a run is a
+   * run like any other: it checks the caller again and sends nothing when
+   * the answer did not change. A whole number of seconds, at least 1, no
+   * shorter than `minIntervalMs` and shorter than `maxLifetimeSeconds`.
+   * Unset, a stream runs only when a watched table changes.
+   */
+  readonly rerunIntervalSeconds?: number;
   /** Optional MCP Events (`io.modelcontextprotocol/events`, SEP-3415) projection for delta subscriptions. */
   readonly mcpEvent?: SubscribableMCPEventConfig;
 };

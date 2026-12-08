@@ -8425,9 +8425,20 @@
           ],
           "type": "string"
         },
+        "rerunIntervalSeconds": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "retentionWindowSeconds": {
           "minimum": 1,
           "type": "integer"
+        },
+        "watchKeys": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SubscribableWatchKey"
+          },
+          "type": "array"
         },
         "watches": {
           "default": [],
@@ -8459,6 +8470,45 @@
       },
       "required": [
         "name"
+      ],
+      "type": "object"
+    },
+    "SubscribableWatchKey": {
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SubscribableWatchKeyMember"
+          },
+          "type": "array"
+        },
+        "key": {
+          "default": "",
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
+      ],
+      "type": "object"
+    },
+    "SubscribableWatchKeyMember": {
+      "additionalProperties": false,
+      "properties": {
+        "member": {
+          "type": "string"
+        },
+        "param": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "member",
+        "param"
       ],
       "type": "object"
     },

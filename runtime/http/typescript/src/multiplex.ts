@@ -15,6 +15,7 @@ import {
   hashResult,
   isDeltaCursorExpired,
   matchesWatch,
+  rerunIntervalMsOf,
   toSubscriptionErrorEvent,
   type DeltaItemRecord,
   type OperationSubscribable,
@@ -113,6 +114,8 @@ interface ActiveSub {
   bufferOverflowed: boolean;
   debounceTimer: ReturnType<typeof setTimeout> | undefined;
   lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The wait for the subscription's next run on the clock (#1053). */
+  rerunTimer: ReturnType<typeof setTimeout> | undefined;
   unsubscribeNotice: (() => void) | undefined;
   releaseSlot: () => void;
 }
@@ -483,6 +486,7 @@ export class MultiplexSubscriptionSession {
       bufferOverflowed: false,
       debounceTimer: undefined,
       lifetimeTimer: undefined,
+      rerunTimer: undefined,
       unsubscribeNotice: undefined,
       releaseSlot,
     };
@@ -529,7 +533,33 @@ export class MultiplexSubscriptionSession {
     await this.#executeSub(sub, true);
   }
 
+  /**
+   * Runs a subscription once and starts its wait for the next run on the
+   * clock (#1053): the timer asks for a run as a notice does, through
+   * #scheduleSubRun, on a subscription whose last run is a whole
+   * rerunIntervalSeconds old.
+   */
   async #executeSub(sub: ActiveSub, isBackfill: boolean): Promise<void> {
+    try {
+      await this.#runSub(sub, isBackfill);
+    } finally {
+      const rerunIntervalMs = rerunIntervalMsOf(sub.entry.subscribable);
+      if (rerunIntervalMs > 0) {
+        if (sub.rerunTimer !== undefined) {
+          clearTimeout(sub.rerunTimer);
+          sub.rerunTimer = undefined;
+        }
+        if (!sub.closed && !this.#closed) {
+          sub.rerunTimer = setTimeout(() => {
+            sub.rerunTimer = undefined;
+            this.#scheduleSubRun(sub);
+          }, rerunIntervalMs);
+        }
+      }
+    }
+  }
+
+  async #runSub(sub: ActiveSub, isBackfill: boolean): Promise<void> {
     if (sub.closed || this.#closed) return;
     sub.running = true;
     sub.pending = false;
@@ -735,6 +765,10 @@ export class MultiplexSubscriptionSession {
     if (sub.lifetimeTimer !== undefined) {
       clearTimeout(sub.lifetimeTimer);
       sub.lifetimeTimer = undefined;
+    }
+    if (sub.rerunTimer !== undefined) {
+      clearTimeout(sub.rerunTimer);
+      sub.rerunTimer = undefined;
     }
     sub.unsubscribeNotice?.();
     sub.unsubscribeNotice = undefined;

@@ -3415,5 +3415,8 @@ func (e EndpointInfo) SubscribableLiteral() string {
 		fmt.Sprintf("minIntervalMs: %d", cfg.EffectiveMinIntervalMs()),
 		fmt.Sprintf("maxLifetimeSeconds: %d", cfg.EffectiveMaxLifetimeSeconds()),
 	)
+	if rerun := cfg.EffectiveRerunIntervalSeconds(); rerun > 0 {
+		fields = append(fields, fmt.Sprintf("rerunIntervalSeconds: %d", rerun))
+	}
 	return "{ " + strings.Join(fields, ", ") + " }"
 }

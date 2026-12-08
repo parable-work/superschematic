@@ -601,6 +601,42 @@ func (s *multiplexSession) runSubLoop(ctx context.Context, sub *activeMuxSub) {
 		}
 	}()
 
+	// The run on the clock (#1053): each run that ends starts the wait
+	// again, so the clock fires only on a subscription whose last run is a
+	// whole interval old, and asks for a run as a notice does.
+	rerun := newRerunClock(sub.op.Config.EffectiveRerunInterval())
+	defer rerun.stop()
+	execute := func() bool {
+		defer rerun.reset()
+		return s.executeSub(ctx, sub, false)
+	}
+
+	// wake asks for a run, a notice's or the clock's: at once when
+	// MinInterval has passed since the last run, and at its end otherwise.
+	// It reports false when the subscription ended.
+	wake := func() bool {
+		if minInterval == 0 {
+			return execute()
+		}
+		sub.mu.Lock()
+		elapsed := s.now().Sub(sub.lastRunAt)
+		sub.mu.Unlock()
+		remaining := minInterval - elapsed
+		if remaining <= 0 {
+			if debounceTimer != nil {
+				debounceTimer.Stop()
+				debounceTimer = nil
+				debounceCh = nil
+			}
+			return execute()
+		}
+		if debounceTimer == nil {
+			debounceTimer = time.NewTimer(remaining)
+			debounceCh = debounceTimer.C
+		}
+		return true
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -611,35 +647,17 @@ func (s *multiplexSession) runSubLoop(ctx context.Context, sub *activeMuxSub) {
 			s.closeSub(sub.subID, "max_lifetime", 0, "")
 			return
 		case <-sub.wakeCh:
-			if minInterval == 0 {
-				if !s.executeSub(ctx, sub, false) {
-					return
-				}
-				continue
+			if !wake() {
+				return
 			}
-			sub.mu.Lock()
-			elapsed := s.now().Sub(sub.lastRunAt)
-			sub.mu.Unlock()
-			remaining := minInterval - elapsed
-			if remaining <= 0 {
-				if debounceTimer != nil {
-					debounceTimer.Stop()
-					debounceTimer = nil
-					debounceCh = nil
-				}
-				if !s.executeSub(ctx, sub, false) {
-					return
-				}
-				continue
-			}
-			if debounceTimer == nil {
-				debounceTimer = time.NewTimer(remaining)
-				debounceCh = debounceTimer.C
+		case <-rerun.C:
+			if !wake() {
+				return
 			}
 		case <-debounceCh:
 			debounceTimer = nil
 			debounceCh = nil
-			if !s.executeSub(ctx, sub, false) {
+			if !execute() {
 				return
 			}
 		}

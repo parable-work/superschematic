@@ -50,6 +50,9 @@ export const DEFAULT_MIN_INTERVAL_MS = 250;
 /** Default maximum lifetime in seconds of one SSE stream before reconnect. */
 export const DEFAULT_MAX_LIFETIME_SECONDS = 300;
 
+/** The shortest rerun interval, in seconds, a stream runs on the clock at (#1053). */
+export const MIN_RERUN_INTERVAL_SECONDS = 1;
+
 /** Default maximum backfill rows emitted before eose in delta mode (#927). */
 export const DEFAULT_MAX_BACKFILL_ROWS = 500;
 
@@ -120,6 +123,25 @@ export interface OperationSubscribable {
   readonly maxStreamsPerCaller: number;
   readonly minIntervalMs: number;
   readonly maxLifetimeSeconds: number;
+  /**
+   * Runs the operation again on the clock (#1053): a stream whose last run
+   * is this many seconds old runs once more, through the same gate as a run
+   * a notice asks for. Absent or 0, a stream runs only on a notice.
+   */
+  readonly rerunIntervalSeconds?: number;
+}
+
+/**
+ * The time a stream waits after a run before it runs again on the clock
+ * (#1053), in milliseconds, or 0 when the operation declares no rerun
+ * interval. The interval is held to MIN_RERUN_INTERVAL_SECONDS, the floor
+ * the build holds a schema to, so a spec built by hand cannot ask for a
+ * busy loop either.
+ */
+export function rerunIntervalMsOf(subscribable: Pick<OperationSubscribable, 'rerunIntervalSeconds'>): number {
+  const seconds = subscribable.rerunIntervalSeconds;
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.max(MIN_RERUN_INTERVAL_SECONDS, seconds) * 1000;
 }
 
 /** Wire frames shared by SSE delta mode and multiplexed WebSocket transport (#927). */
@@ -911,6 +933,8 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
   let lastRunAt = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
+  let rerunTimer: ReturnType<typeof setTimeout> | undefined;
+  const rerunIntervalMs = rerunIntervalMsOf(subscribable);
   let unsubscribeNotice: (() => void) | undefined;
   let unregisterClose: (() => void) | undefined;
   let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -939,6 +963,10 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
     if (lifetimeTimer !== undefined) {
       clearTimeout(lifetimeTimer);
       lifetimeTimer = undefined;
+    }
+    if (rerunTimer !== undefined) {
+      clearTimeout(rerunTimer);
+      rerunTimer = undefined;
     }
     unsubscribeNotice?.();
     unsubscribeNotice = undefined;
@@ -1237,8 +1265,31 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
     }
   };
 
-  const execute = (isInitial: boolean): Promise<void> =>
-    isDelta ? executeDelta(isInitial) : executeSnapshot(isInitial);
+  // The run on the clock (#1053): each run that ends starts the wait again,
+  // so the timer fires only on a stream whose last run is a whole interval
+  // old. It asks for a run as a notice does, through scheduleRun, so it
+  // checks the caller again, never runs beside another run, and keeps
+  // minIntervalMs.
+  const armRerun = (): void => {
+    if (rerunIntervalMs <= 0) return;
+    if (rerunTimer !== undefined) {
+      clearTimeout(rerunTimer);
+      rerunTimer = undefined;
+    }
+    if (closed || signal.aborted) return;
+    rerunTimer = setTimeout(() => {
+      rerunTimer = undefined;
+      scheduleRun();
+    }, rerunIntervalMs);
+  };
+
+  const execute = async (isInitial: boolean): Promise<void> => {
+    try {
+      await (isDelta ? executeDelta(isInitial) : executeSnapshot(isInitial));
+    } finally {
+      armRerun();
+    }
+  };
 
   const scheduleRun = (): void => {
     if (closed || signal.aborted) return;

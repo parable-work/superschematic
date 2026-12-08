@@ -70,10 +70,12 @@ func notifyChangesDef(args []any) (*ir.NotifyChangesDef, error) {
 
 // subscribableDecorator is @subscribable({ watches?, mode?, cursorField?,
 // maxBackfillRows?, retentionWindowSeconds?, retentionWindow?,
-// maxStreamsPerCaller?, minIntervalMs?, maxLifetimeSeconds? }) from
-// @superschematic/api, on an API operation (#696, #927). Verification checks
-// the HTTP method, derives or validates watched tables against the API's
-// database, and validates limits and delta cursor constraints.
+// maxStreamsPerCaller?, minIntervalMs?, maxLifetimeSeconds?,
+// rerunIntervalSeconds? }) from @superschematic/api, on an API operation
+// (#696, #927, #1052, #1053). Verification checks the HTTP method, derives
+// or validates watched tables against the API's database, holds a watches
+// entry's key and by to the operation's path and the table's
+// @notifyChanges, and validates limits and delta cursor constraints.
 func subscribableDecorator() DecoratorSpec {
 	return DecoratorSpec{
 		Name: "subscribable", Packages: []string{pkgAPI}, Target: TargetOperation,
@@ -100,7 +102,7 @@ func subscribableConfig(args []any) (*ir.SubscribableConfig, error) {
 	case 1:
 		obj, ok := args[0].(map[string]any)
 		if !ok {
-			return nil, ArgErrorf(0, "@subscribable takes no argument, or an options object: { watches?, mode?, cursorField?, maxBackfillRows?, retentionWindowSeconds?, maxStreamsPerCaller?, minIntervalMs?, maxLifetimeSeconds? }")
+			return nil, ArgErrorf(0, "@subscribable takes no argument, or an options object: { watches?, mode?, cursorField?, maxBackfillRows?, retentionWindowSeconds?, maxStreamsPerCaller?, minIntervalMs?, maxLifetimeSeconds?, rerunIntervalSeconds? }")
 		}
 		var retentionSetBy string
 		for _, key := range slices.Sorted(maps.Keys(obj)) {
@@ -112,14 +114,17 @@ func subscribableConfig(args []any) (*ir.SubscribableConfig, error) {
 					return nil, ArgErrorf(0, "@subscribable: watches must be a non-empty list of database table classes, such as [Order]")
 				}
 				for _, entry := range list {
-					class, err := DecodeClassRef(entry)
+					class, keyed, err := subscribableWatch(entry)
 					if err != nil {
-						return nil, ArgErrorf(0, "@subscribable: watches entries must be database table classes: %v", err)
+						return nil, ArgErrorf(0, "%s", err)
 					}
 					if slices.Contains(cfg.Watches, class) {
 						return nil, ArgErrorf(0, "@subscribable: watches names %s twice", class)
 					}
 					cfg.Watches = append(cfg.Watches, class)
+					if keyed != nil {
+						cfg.WatchKeys = append(cfg.WatchKeys, *keyed)
+					}
 				}
 			case "mode":
 				mode, ok := value.(string)
@@ -177,6 +182,12 @@ func subscribableConfig(args []any) (*ir.SubscribableConfig, error) {
 					return nil, ArgErrorf(0, "@subscribable: maxLifetimeSeconds must be a whole number of at least 1")
 				}
 				cfg.MaxLifetimeSeconds = &n
+			case "rerunIntervalSeconds":
+				n, ok := wholeNumber(value)
+				if !ok || n < ir.MinSubscribableRerunIntervalSeconds {
+					return nil, ArgErrorf(0, "@subscribable: rerunIntervalSeconds must be a whole number of at least %d", ir.MinSubscribableRerunIntervalSeconds)
+				}
+				cfg.RerunIntervalSeconds = &n
 			case "mcpEvent":
 				mcpEv, err := parseSubscribableMCPEvent(value)
 				if err != nil {
@@ -184,7 +195,18 @@ func subscribableConfig(args []any) (*ir.SubscribableConfig, error) {
 				}
 				cfg.MCPEvent = mcpEv
 			default:
-				return nil, ArgErrorf(0, "@subscribable has no option %q; it takes watches, mode, cursorField, maxBackfillRows, retentionWindowSeconds, retentionWindow, maxStreamsPerCaller, minIntervalMs, maxLifetimeSeconds and mcpEvent", key)
+				return nil, ArgErrorf(0, "@subscribable has no option %q; it takes watches, mode, cursorField, maxBackfillRows, retentionWindowSeconds, retentionWindow, maxStreamsPerCaller, minIntervalMs, maxLifetimeSeconds, rerunIntervalSeconds and mcpEvent", key)
+			}
+		}
+		if cfg.RerunIntervalSeconds != nil {
+			// How the interval stands beside minIntervalMs and
+			// maxLifetimeSeconds (#1053), whichever order they were written in.
+			if errs := ir.ValidateSubscribableConfig("", &ir.SubscribableConfig{
+				RerunIntervalSeconds: cfg.RerunIntervalSeconds,
+				MinIntervalMs:        cfg.MinIntervalMs,
+				MaxLifetimeSeconds:   cfg.MaxLifetimeSeconds,
+			}); len(errs) > 0 {
+				return nil, ArgErrorf(0, "%s", strings.TrimPrefix(errs[0].Error(), ": "))
 			}
 		}
 		if cfg.Mode == ir.SubscribableModeDelta && cfg.CursorField == "" {
@@ -200,6 +222,60 @@ func subscribableConfig(args []any) (*ir.SubscribableConfig, error) {
 	default:
 		return nil, fmt.Errorf("@subscribable takes at most one options object, and this has %d", len(args))
 	}
+}
+
+// subscribableWatch reads one entry of @subscribable's watches: a database
+// table class, which watches the whole table, or { table, key?, by? }, which
+// narrows it to the operation's path parameters (#1052). key names the path
+// parameter that holds the key of the one row the operation reads, and by
+// maps members of the table's @notifyChanges({ by }) to path parameters.
+func subscribableWatch(entry any) (string, *ir.SubscribableWatchKey, error) {
+	if class, err := DecodeClassRef(entry); err == nil {
+		return class, nil, nil
+	}
+	obj, ok := entry.(map[string]any)
+	if !ok {
+		return "", nil, fmt.Errorf("@subscribable: watches entries must be database table classes, such as Order, or { table, key?, by? } objects, such as { table: LineItem, by: { orderId: \"orderId\" } }")
+	}
+	table, ok := obj["table"]
+	if !ok {
+		return "", nil, fmt.Errorf("@subscribable: a watches entry that is an object names its database table class in table, such as { table: LineItem, by: { orderId: \"orderId\" } }")
+	}
+	class, err := DecodeClassRef(table)
+	if err != nil {
+		return "", nil, fmt.Errorf("@subscribable: a watches entry's table must be a database table class: %v", err)
+	}
+	keyed := &ir.SubscribableWatchKey{Table: class}
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		value := obj[key]
+		switch key {
+		case "table":
+		case "key":
+			param, ok := value.(string)
+			if !ok || strings.TrimSpace(param) == "" {
+				return "", nil, fmt.Errorf("@subscribable: the key of the watches entry for %s must name the path parameter that holds a %s's key, such as \"id\"", class, class)
+			}
+			keyed.Key = strings.TrimSpace(param)
+		case "by":
+			members, ok := value.(map[string]any)
+			if !ok || len(members) == 0 {
+				return "", nil, fmt.Errorf("@subscribable: the by of the watches entry for %s must map members of %s to path parameters, such as { orderId: \"orderId\" }", class, class)
+			}
+			for _, member := range slices.Sorted(maps.Keys(members)) {
+				param, ok := members[member].(string)
+				if !ok || strings.TrimSpace(param) == "" || strings.TrimSpace(member) == "" {
+					return "", nil, fmt.Errorf("@subscribable: the by of the watches entry for %s maps %q to a path parameter's name, a non-empty string", class, member)
+				}
+				keyed.By = append(keyed.By, ir.SubscribableWatchKeyMember{Member: strings.TrimSpace(member), Param: strings.TrimSpace(param)})
+			}
+		default:
+			return "", nil, fmt.Errorf("@subscribable: the watches entry for %s has no option %q; it takes table, key and by", class, key)
+		}
+	}
+	if keyed.Key == "" && len(keyed.By) == 0 {
+		return "", nil, fmt.Errorf("@subscribable: the watches entry for %s names neither key nor by; write the class alone, %s, to watch the whole table", class, class)
+	}
+	return class, keyed, nil
 }
 
 func parseRetentionWindowSeconds(value any) (int, bool) {

@@ -12,6 +12,7 @@ func TestSubscribableAndNotifyChangesRoundTrip(t *testing.T) {
 	maxStreams := 4
 	minInterval := 100
 	maxLifetime := 600
+	rerun := 30
 
 	dbDoc := &schemafile.Document{
 		Name: "shop-db",
@@ -75,6 +76,24 @@ func TestSubscribableAndNotifyChangesRoundTrip(t *testing.T) {
 							MaxLifetimeSeconds:  &maxLifetime,
 						},
 					},
+					{
+						// A watches entry that names a key (#1052) and a
+						// rerun interval (#1053).
+						Name:       "customerOrders",
+						HTTPMethod: "GET",
+						RestPath:   "customers/{customer}/orders/{id}",
+						Required:   true,
+						TypeRef:    ir.TypeRef{Name: "OrderView", IsArray: true},
+						Subscribable: &ir.SubscribableConfig{
+							Watches: []string{"Order"},
+							WatchKeys: []ir.SubscribableWatchKey{{
+								Table: "Order",
+								Key:   "id",
+								By:    []ir.SubscribableWatchKeyMember{{Member: "customerId", Param: "customer"}},
+							}},
+							RerunIntervalSeconds: &rerun,
+						},
+					},
 				},
 			},
 		},
@@ -88,6 +107,7 @@ func TestSubscribableAndNotifyChangesRoundTrip(t *testing.T) {
 		`import { Order } from "@schemas/shop-db";`,
 		`subscribable`,
 		`@subscribable({ watches: [Order], maxStreamsPerCaller: 4, minIntervalMs: 100, maxLifetimeSeconds: 600 })`,
+		`@subscribable({ watches: [{ table: Order, key: "id", by: { "customerId": "customer" } }], rerunIntervalSeconds: 30 })`,
 	} {
 		if !strings.Contains(string(apiTS), want) {
 			t.Fatalf("API TS missing %q:\n%s", want, apiTS)

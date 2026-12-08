@@ -973,6 +973,25 @@ func (e *emitter) emitSubscribableDecorator(indent, owner string, config *ir.Sub
 				}
 			}
 			watches[i] = e.ident(table, "table")
+			// A watches entry that names a key (#1052): { table, key?, by? }.
+			for _, keyed := range config.WatchKeys {
+				if keyed.Table != table {
+					continue
+				}
+				entry := []string{"table: " + watches[i]}
+				if keyed.Key != "" {
+					entry = append(entry, "key: "+quote(keyed.Key))
+				}
+				if len(keyed.By) > 0 {
+					by := make([]string, len(keyed.By))
+					for j, member := range keyed.By {
+						by[j] = quote(member.Member) + ": " + quote(member.Param)
+					}
+					entry = append(entry, "by: { "+strings.Join(by, ", ")+" }")
+				}
+				watches[i] = "{ " + strings.Join(entry, ", ") + " }"
+				break
+			}
 		}
 		members = append(members, "watches: ["+strings.Join(watches, ", ")+"]")
 	}
@@ -996,6 +1015,9 @@ func (e *emitter) emitSubscribableDecorator(indent, owner string, config *ir.Sub
 	}
 	if config.MaxLifetimeSeconds != nil {
 		members = append(members, fmt.Sprintf("maxLifetimeSeconds: %d", *config.MaxLifetimeSeconds))
+	}
+	if config.RerunIntervalSeconds != nil {
+		members = append(members, fmt.Sprintf("rerunIntervalSeconds: %d", *config.RerunIntervalSeconds))
 	}
 	if config.MCPEvent != nil {
 		members = append(members, "mcpEvent: "+subscribableMCPEventLiteral(config.MCPEvent))

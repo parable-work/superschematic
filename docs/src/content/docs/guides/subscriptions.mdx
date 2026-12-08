@@ -132,7 +132,10 @@ export class OrderQueries extends Authenticated {
 The build finds the watched tables where the schema says them, in this
 order:
 
-1. `watches: [Table, ...]` on the decorator.
+1. `watches: [Table, ...]` on the decorator. An entry that is a class
+   watches the whole table; one that
+   [names a key](#narrow-a-watch-to-the-path) hears only the rows of the
+   stream's own path.
 2. A `@tableOperation`'s table, or each table of its projection. A read of
    one row hears only that row's key. A path parameter narrows by its `by`
    column. A caller's row rule narrows by its columns when the table's
@@ -152,11 +155,107 @@ with an `@audience`, it refuses an unauthenticated subscription and a
 narrowing by the caller alone, so the notice that revokes a row is never
 skipped.
 
+### Narrow a watch to the path
+
+A class in `watches` watches the whole table: a write to any of its rows
+runs the read again on every open stream of the operation, whichever
+parent each stream reads. The streams whose answer did not change send
+nothing, but they all run. A `watches` entry that names a key narrows the
+table to the operation's path parameters, as a `@tableOperation` read's
+watch is narrowed (#1052):
+
+```ts
+@notifyChanges<OrderLine>({ by: ["orderId"] })
+export abstract class OrderLine {
+  @key
+  id: Identity.UUID;
+  order: Relation<Order>;
+  quantity: number;
+}
+```
+
+```ts
+@rest(HttpMethod.GET, "orders/{id}/summary")
+@requirePermission(["orders.read"])
+@subscribable({
+  watches: [
+    { table: Order, key: "id" },
+    { table: OrderLine, by: { orderId: "id" } },
+  ],
+})
+getOrderSummary(id: Identity.UUID): OrderSummaryView {
+  throw new Error("schema declaration only");
+}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `table` | the table class |
+| `key` | the path parameter that holds the key of the one row of the table the read reads: only a write to that row wakes the stream |
+| `by` | members of the table, each held to a path parameter, `{ member: "parameter" }`: only a write to a row whose members hold the path's values wakes the stream. With several, a row must hold all of them |
+
+An entry gives `key`, `by` or both, and a list may mix entries with
+classes. A stream of `orders/o-1/summary` above runs again when order
+`o-1` is written or a line of order `o-1` is, and not for any other
+order's. A line that moves from one order to another wakes the streams of
+both, since the trigger sends a notice for the old values and one for the
+new.
+
+A notice carries the row's key and the columns its table's
+`@notifyChanges({ by })` lists, and nothing else of the row, so the build
+refuses a `by` member the table's `@notifyChanges` does not list, and
+names the table to add it to. It also refuses a `key` or a `by` value that
+is no parameter of the operation's path, one column held to two
+parameters, and an entry for the table of the operation's own
+`@tableOperation`, whose watch the build already narrows. On SQLite a
+commit names its tables and no rows, so every stream that watches the
+table runs, as before.
+
+Narrowing decides which streams run. It never decides what a stream
+shows: the read runs as the caller, under the route's permission and row
+rules, whichever notice woke it.
+
+### Run again on the clock
+
+A read whose answer changes with time and no write, such as "has gone
+quiet for two minutes" or "two minutes since the last save", is stale on a
+stream until some watched row is written. `rerunIntervalSeconds` runs the
+read again on the clock (#1053):
+
+```ts
+@rest(HttpMethod.GET, "documents/{id}/presence")
+@subscribable({ watches: [{ table: Presence, by: { documentId: "id" } }], rerunIntervalSeconds: 15 })
+getPresence(id: Identity.UUID): PresenceView {
+  throw new Error("schema declaration only");
+}
+```
+
+A stream whose last run is `rerunIntervalSeconds` old runs once more. The
+wait starts again after every run, one a notice asked for included, so a
+stream that writes keep busy runs no more often for it. A run on the clock
+is a run like any other:
+
+- it checks the caller again, so a revoked session ends the stream within
+  the interval;
+- it sends nothing when the answer did not change, and in delta mode it
+  sends the rows that changed and a `gone` for each that left;
+- it passes `minIntervalMs`, so a notice and the clock together never run
+  a stream more often than that.
+
+The interval is a whole number of seconds with a floor of 1, so a schema
+cannot declare a busy loop, and the runtimes hold a configuration built by
+hand to the same floor. The build refuses one shorter than `minIntervalMs`,
+which it could not keep, and one that is not shorter than
+`maxLifetimeSeconds`, which would never fire: the stream would close
+first. Each open stream runs the read once per interval, so size the
+interval and `maxStreamsPerCaller` for the read's cost. An operation that
+declares none runs only when a watched table changes.
+
 ### Options
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `watches` | derived | the tables whose writes run the read again |
+| `watches` | derived | the tables whose writes run the read again, each a table class or `{ table, key?, by? }`, which [narrows it to the path](#narrow-a-watch-to-the-path) |
 | `mode` | `"snapshot"` | `"snapshot"` sends the whole result when it changed; `"delta"` sends the rows that changed since a cursor |
 | `cursorField` | none; required by `"delta"` | the column of the first watched table that orders its rows; not secret, encrypted, JSON, a list or a boolean |
 | `maxBackfillRows` | `500` | the rows a delta stream sends when it opens or resumes |
@@ -164,6 +263,7 @@ skipped.
 | `maxStreamsPerCaller` | `8` | the streams one caller may hold; one more answers `429` |
 | `minIntervalMs` | `250` | the shortest time between two runs; a burst of changes runs the read once |
 | `maxLifetimeSeconds` | `300` | the stream's longest life, after which the SDK opens it again |
+| `rerunIntervalSeconds` | none | [runs the read again on the clock](#run-again-on-the-clock) when a stream's last run is this old; at least `1`, no shorter than `minIntervalMs`, shorter than `maxLifetimeSeconds` |
 
 `@rateLimit` counts an open as a request.
 

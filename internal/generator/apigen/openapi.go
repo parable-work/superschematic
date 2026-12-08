@@ -587,6 +587,9 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 			if endpoint.Subscribable.RetentionWindowSeconds != nil {
 				subExt["retentionWindowSeconds"] = *endpoint.Subscribable.RetentionWindowSeconds
 			}
+			if rerun := endpoint.Subscribable.EffectiveRerunIntervalSeconds(); rerun > 0 {
+				subExt["rerunIntervalSeconds"] = rerun
+			}
 			operation["x-superschematic-subscribable"] = subExt
 		}
 		operation["responses"] = map[string]interface{}{

@@ -32,6 +32,11 @@ const (
 	// in seconds of one SSE stream before asking the client to reconnect.
 	DefaultSubscribableMaxLifetimeSeconds = 300
 
+	// MinSubscribableRerunIntervalSeconds is the shortest rerun interval a
+	// @subscribable operation may declare (#1053): a schema asks for a run
+	// on the clock no more often than once a second.
+	MinSubscribableRerunIntervalSeconds = 1
+
 	// DefaultSubscribableMaxBackfillRows is the default cap on historical rows
 	// returned during backfill before emitting eose (#927).
 	DefaultSubscribableMaxBackfillRows = 500
@@ -61,6 +66,14 @@ type SubscribableConfig struct {
 	// @subscribable({ watches: [Order, LineItem] }). Empty when derived from
 	// @tableOperation or the result view's @source.
 	Watches []string `json:"watches,omitempty" yaml:"watches,omitempty"`
+
+	// WatchKeys narrows entries of Watches to the operation's path
+	// parameters (#1052), each declared as a watches entry that names a key,
+	// @subscribable({ watches: [{ table: Task, by: { listId: "listId" } }] }):
+	// a write to the table wakes a stream only when the row it wrote holds
+	// the stream's own path values. A table of Watches without an entry here
+	// wakes every stream of the operation.
+	WatchKeys []SubscribableWatchKey `json:"watchKeys,omitempty" yaml:"watchKeys,omitempty"`
 
 	// Mode selects "snapshot" (default, #696) or "delta" (cursor-based row/item
 	// diffs with overlap-safe eose and gone redaction frames, #927).
@@ -93,6 +106,16 @@ type SubscribableConfig struct {
 	// [DefaultSubscribableMaxLifetimeSeconds].
 	MaxLifetimeSeconds *int `json:"maxLifetimeSeconds,omitempty" yaml:"maxLifetimeSeconds,omitempty" jsonschema:"minimum=1"`
 
+	// RerunIntervalSeconds runs the operation again on the clock (#1053): a
+	// stream whose last run is this many seconds old runs once more, for a
+	// read whose answer changes with time and no write. A run on the clock
+	// is a run like any other: it checks the caller again, passes
+	// MinIntervalMs, and sends nothing when the answer did not change. At
+	// least [MinSubscribableRerunIntervalSeconds], no shorter than
+	// MinIntervalMs and shorter than MaxLifetimeSeconds. Nil means no run on
+	// the clock.
+	RerunIntervalSeconds *int `json:"rerunIntervalSeconds,omitempty" yaml:"rerunIntervalSeconds,omitempty" jsonschema:"minimum=1"`
+
 	// MCPEvent optionally projects this delta @subscribable GET read into an
 	// MCP Event (SEP-3415) over events/list, events/poll, and events/stream.
 	MCPEvent *SubscribableMCPEventConfig `json:"mcpEvent,omitempty" yaml:"mcpEvent,omitempty"`
@@ -101,6 +124,35 @@ type SubscribableConfig struct {
 	// verification from @tableOperation, @source, or explicit Watches against
 	// the API's database. Data forms leave this out.
 	ResolvedWatches []SubscriptionWatch `json:"-" yaml:"-"`
+}
+
+// SubscribableWatchKey narrows one explicitly watched table of a
+// @subscribable operation to the operation's path parameters (#1052).
+type SubscribableWatchKey struct {
+	// Table is the watched DB table class name, one of the operation's
+	// Watches.
+	Table string `json:"table" yaml:"table"`
+
+	// Key is the path parameter that holds the key of the one row of Table
+	// the operation reads, or empty when the operation reads no single row
+	// of it.
+	Key string `json:"key,omitempty" yaml:"key,omitempty"`
+
+	// By maps members of Table's @notifyChanges({ by }) to the path
+	// parameters that hold the value a row must have to wake the stream,
+	// all of them (ANDed), in member order.
+	By []SubscribableWatchKeyMember `json:"by,omitempty" yaml:"by,omitempty"`
+}
+
+// SubscribableWatchKeyMember is one member of a watched table held to one
+// of the operation's path parameters (#1052).
+type SubscribableWatchKeyMember struct {
+	// Member is a field or to-one relation key of the watched table that its
+	// @notifyChanges({ by }) lists (such as "listId").
+	Member string `json:"member" yaml:"member"`
+
+	// Param is the operation's path parameter holding the expected value.
+	Param string `json:"param" yaml:"param"`
 }
 
 // SubscriptionWatch is one resolved database table watch for a @subscribable
@@ -114,8 +166,8 @@ type SubscriptionWatch struct {
 	SQLTable string `json:"sqlTable" yaml:"sqlTable"`
 
 	// Key is the path parameter name that narrows notices to one row's key
-	// (for a single-row @tableOperation read), or empty for list / whole-table
-	// watches.
+	// (for a single-row @tableOperation read, or a watches entry that names
+	// its key, #1052), or empty for list / whole-table watches.
 	Key string `json:"key,omitempty" yaml:"key,omitempty"`
 
 	// By narrows notices by column values carried in the notice's `by` object.
@@ -203,8 +255,18 @@ func (c *SubscribableConfig) EffectiveMaxLifetimeSeconds() int {
 	return DefaultSubscribableMaxLifetimeSeconds
 }
 
-// ValidateSubscribableConfig validates the mode, cursor, limit fields and
-// explicit Watches names of a @subscribable configuration (#696, #927).
+// EffectiveRerunIntervalSeconds returns RerunIntervalSeconds when set, else 0:
+// no run on the clock (#1053).
+func (c *SubscribableConfig) EffectiveRerunIntervalSeconds() int {
+	if c != nil && c.RerunIntervalSeconds != nil {
+		return *c.RerunIntervalSeconds
+	}
+	return 0
+}
+
+// ValidateSubscribableConfig validates the mode, cursor, limit fields,
+// explicit Watches names and their WatchKeys of a @subscribable
+// configuration (#696, #927, #1052, #1053).
 func ValidateSubscribableConfig(owner string, cfg *SubscribableConfig) []error {
 	if cfg == nil {
 		return nil
@@ -234,6 +296,19 @@ func ValidateSubscribableConfig(owner string, cfg *SubscribableConfig) []error {
 	if cfg.MaxLifetimeSeconds != nil && *cfg.MaxLifetimeSeconds < 1 {
 		errs = append(errs, fmt.Errorf("%s: @subscribable maxLifetimeSeconds must be at least 1, not %d", owner, *cfg.MaxLifetimeSeconds))
 	}
+	if cfg.RerunIntervalSeconds != nil {
+		// The interval's own floor comes first; the other two say how it
+		// stands beside the limits it is declared with (#1053).
+		rerun := *cfg.RerunIntervalSeconds
+		switch {
+		case rerun < MinSubscribableRerunIntervalSeconds:
+			errs = append(errs, fmt.Errorf("%s: @subscribable rerunIntervalSeconds must be at least %d, not %d", owner, MinSubscribableRerunIntervalSeconds, rerun))
+		case cfg.EffectiveMinIntervalMs() > rerun*1000:
+			errs = append(errs, fmt.Errorf("%s: @subscribable rerunIntervalSeconds %d is shorter than minIntervalMs %d, the shortest time between two runs of a stream; raise rerunIntervalSeconds or lower minIntervalMs", owner, rerun, cfg.EffectiveMinIntervalMs()))
+		case rerun >= cfg.EffectiveMaxLifetimeSeconds():
+			errs = append(errs, fmt.Errorf("%s: @subscribable rerunIntervalSeconds %d must be less than maxLifetimeSeconds %d: a stream that long closes before its first run on the clock", owner, rerun, cfg.EffectiveMaxLifetimeSeconds()))
+		}
+	}
 	if cfg.MCPEvent != nil {
 		if cfg.EffectiveMode() != SubscribableModeDelta {
 			errs = append(errs, fmt.Errorf("%s: @subscribable mcpEvent requires mode %q", owner, SubscribableModeDelta))
@@ -253,6 +328,34 @@ func ValidateSubscribableConfig(owner string, cfg *SubscribableConfig) []error {
 			continue
 		}
 		seen[w] = true
+	}
+	keyed := make(map[string]bool, len(cfg.WatchKeys))
+	for _, k := range cfg.WatchKeys {
+		switch {
+		case k.Table == "":
+			errs = append(errs, fmt.Errorf("%s: @subscribable watches has a keyed entry with no table", owner))
+			continue
+		case !seen[k.Table]:
+			errs = append(errs, fmt.Errorf("%s: @subscribable narrows %s, which its watches does not name", owner, k.Table))
+			continue
+		case keyed[k.Table]:
+			errs = append(errs, fmt.Errorf("%s: @subscribable watches narrows %s twice", owner, k.Table))
+			continue
+		}
+		keyed[k.Table] = true
+		if k.Key == "" && len(k.By) == 0 {
+			errs = append(errs, fmt.Errorf("%s: @subscribable watches entry for %s names neither key nor by; watch the whole table with the class alone", owner, k.Table))
+		}
+		members := make(map[string]bool, len(k.By))
+		for _, m := range k.By {
+			switch {
+			case m.Member == "" || m.Param == "":
+				errs = append(errs, fmt.Errorf("%s: @subscribable watches entry for %s: by maps a member of %s to a path parameter, and neither may be empty", owner, k.Table, k.Table))
+			case members[m.Member]:
+				errs = append(errs, fmt.Errorf("%s: @subscribable watches entry for %s names %s twice in by", owner, k.Table, m.Member))
+			}
+			members[m.Member] = true
+		}
 	}
 	return errs
 }

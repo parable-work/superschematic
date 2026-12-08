@@ -326,7 +326,13 @@ path for when the store is unavailable.
   operation (#696, #927). Default `mode: "snapshot"` streams deduplicated
   views; `mode: "delta"` requires a monotonic `cursorField` and runs an
   overlap-safe 4-step Buffering -> Backfill + `eose` -> Drain (`item`/`gone`
-  with zero row fields on `@audience`/grant revocation) -> Live sequence. Set
+  with zero row fields on `@audience`/grant revocation) -> Live sequence. A
+  hand-written read names its tables in `watches`; narrow each to the path
+  with `{ table, key?, by? }` (`{ table: Task, by: { listId: "id" } }`, the
+  member listed in the table's `@notifyChanges({ by })`), or every open
+  stream reruns on any write to the table (#1052). A read whose answer
+  changes with the clock declares `rerunIntervalSeconds` (#1053), not a short
+  `maxLifetimeSeconds`. Set
   `outputs.api.subscriptions` in `schema.config.ts` (`sse`,
   `multiplexWebSocket`, `maxSubsPerConnection`, `drainJitterMs`,
   `singleflightAuthCacheMs`) to enable single-socket WebSocket multiplexing

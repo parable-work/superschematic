@@ -91,7 +91,7 @@ func (o *APIOutput) SubscriptionsSingleflightAuthCacheMs() int {
 func (e EndpointInfo) SubscribableConfigExpr() string {
 	cfg := e.Subscribable
 	if cfg == nil {
-		return "OperationSubscribable { watches: &[], mode: SubscribableMode::Snapshot, cursor_field: None, max_backfill_rows: 500, retention_window_seconds: 0, max_streams_per_caller: 8, min_interval_ms: 250, max_lifetime_seconds: 300 }"
+		return "OperationSubscribable { watches: &[], mode: SubscribableMode::Snapshot, cursor_field: None, max_backfill_rows: 500, retention_window_seconds: 0, max_streams_per_caller: 8, min_interval_ms: 250, max_lifetime_seconds: 300, rerun_interval_seconds: 0 }"
 	}
 	var watches []string
 	for _, w := range cfg.ResolvedWatches {
@@ -130,7 +130,7 @@ func (e EndpointInfo) SubscribableConfigExpr() string {
 		cursorExpr = fmt.Sprintf("Some(%s)", rustString(cfg.CursorField))
 	}
 	return fmt.Sprintf(
-		"OperationSubscribable { watches: &[%s], mode: %s, cursor_field: %s, max_backfill_rows: %d, retention_window_seconds: %d, max_streams_per_caller: %d, min_interval_ms: %d, max_lifetime_seconds: %d }",
+		"OperationSubscribable { watches: &[%s], mode: %s, cursor_field: %s, max_backfill_rows: %d, retention_window_seconds: %d, max_streams_per_caller: %d, min_interval_ms: %d, max_lifetime_seconds: %d, rerun_interval_seconds: %d }",
 		strings.Join(watches, ", "),
 		modeExpr,
 		cursorExpr,
@@ -139,5 +139,6 @@ func (e EndpointInfo) SubscribableConfigExpr() string {
 		cfg.EffectiveMaxStreamsPerCaller(),
 		cfg.EffectiveMinIntervalMs(),
 		cfg.EffectiveMaxLifetimeSeconds(),
+		cfg.EffectiveRerunIntervalSeconds(),
 	)
 }

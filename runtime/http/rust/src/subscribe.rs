@@ -43,6 +43,10 @@ pub const DEFAULT_MIN_INTERVAL_MS: u64 = 250;
 /// Default maximum stream lifetime in seconds before `event: reconnect`.
 pub const DEFAULT_MAX_LIFETIME_SECONDS: u64 = 300;
 
+/// The shortest rerun interval, in seconds, a stream runs on the clock at
+/// (#1053).
+pub const MIN_RERUN_INTERVAL_SECONDS: u64 = 1;
+
 /// Default maximum backfill rows emitted before `eose` in delta mode (#927).
 pub const DEFAULT_MAX_BACKFILL_ROWS: usize = 500;
 
@@ -114,9 +118,29 @@ pub struct OperationSubscribable {
     pub max_streams_per_caller: usize,
     pub min_interval_ms: u64,
     pub max_lifetime_seconds: u64,
+    /// Runs the operation again on the clock (#1053): a stream whose last
+    /// run is this many seconds old runs once more, through the same gate
+    /// as a run a notice asks for, so it checks the caller again, keeps
+    /// `min_interval_ms` and sends nothing when the answer did not change.
+    /// `0` runs a stream only on a notice.
+    pub rerun_interval_seconds: u64,
 }
 
 impl OperationSubscribable {
+    /// The time a stream waits after a run before it runs again on the
+    /// clock (#1053), held to [`MIN_RERUN_INTERVAL_SECONDS`], the floor the
+    /// build holds a schema to, or `None` when the operation declares no
+    /// rerun interval.
+    pub fn effective_rerun_interval(&self) -> Option<std::time::Duration> {
+        if self.rerun_interval_seconds == 0 {
+            None
+        } else {
+            Some(std::time::Duration::from_secs(
+                self.rerun_interval_seconds.max(MIN_RERUN_INTERVAL_SECONDS),
+            ))
+        }
+    }
+
     pub fn effective_max_streams_per_caller(&self) -> usize {
         if self.max_streams_per_caller == 0 {
             DEFAULT_MAX_STREAMS_PER_CALLER
@@ -1692,6 +1716,11 @@ mod server_impl {
             last_run = Instant::now();
         }
 
+        // The run on the clock (#1053): each run moves `last_run`, so the
+        // clock asks for a run only on a stream whose last run is a whole
+        // interval old, and asks as a notice does, by marking it dirty.
+        let rerun_interval = rt.config.effective_rerun_interval();
+
         loop {
             if hub_closed.load(Ordering::Acquire) {
                 send_close_event(&rt.tx, is_delta, &sub_id, "server_draining");
@@ -1701,7 +1730,8 @@ mod server_impl {
                 send_close_event(&rt.tx, is_delta, &sub_id, "max_lifetime");
                 return;
             }
-            if dirty.swap(false, Ordering::AcqRel) {
+            let rerun_at = rerun_interval.map(|interval| last_run + interval);
+            if take_run_request(&dirty, rerun_at) {
                 if !min_interval.is_zero() {
                     let next_allowed = last_run + min_interval;
                     let now = Instant::now();
@@ -1735,8 +1765,26 @@ mod server_impl {
                     send_close_event(&rt.tx, is_delta, &sub_id, "max_lifetime");
                     return;
                 }
+                () = sleep_until_rerun(rerun_at) => {}
                 () = wakeup.notified() => {}
             }
+        }
+    }
+
+    /// Takes a stream's request for a run: a notice's, which `dirty` holds,
+    /// or the clock's, when its rerun interval has passed since its last
+    /// run (#1053).
+    pub(crate) fn take_run_request(dirty: &AtomicBool, rerun_at: Option<Instant>) -> bool {
+        let noticed = dirty.swap(false, Ordering::AcqRel);
+        noticed || rerun_at.is_some_and(|at| Instant::now() >= at)
+    }
+
+    /// Waits for a stream's next run on the clock (#1053), and for ever on
+    /// a stream with no rerun interval.
+    pub(crate) async fn sleep_until_rerun(at: Option<Instant>) {
+        match at {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
         }
     }
 }
@@ -1747,6 +1795,8 @@ pub use server_impl::{
     MemoryStoreSubscriptionBridge, RecheckAuthFn, RunReadFn, ServeSubscriptionOptions,
     ServeSubscriptionParams,
 };
+#[cfg(feature = "server")]
+pub(crate) use server_impl::{sleep_until_rerun, take_run_request};
 
 #[cfg(feature = "postgres")]
 mod postgres_impl {
@@ -2131,6 +2181,7 @@ mod tests {
                 max_streams_per_caller: max_streams,
                 min_interval_ms,
                 max_lifetime_seconds,
+                rerun_interval_seconds: 0,
             }
         }
 
@@ -2279,6 +2330,111 @@ mod tests {
             let chunk = read_next_chunk(&mut body).await.expect("reconnect frame");
             assert!(chunk.contains("event: reconnect"), "got: {chunk}");
         }
+
+        // A stream with a rerun interval runs again on the clock (#1053):
+        // with no notice it runs once the interval after its last run, sends
+        // nothing while the answer stands, sends the answer when it changed,
+        // and checks the caller again. tokio's clock is paused, so the test
+        // waits no second.
+        #[tokio::test(start_paused = true)]
+        async fn rerun_interval_runs_the_read_on_the_clock() {
+            let hub = SubscriptionHub::new();
+            let quiet = Arc::new(AtomicBool::new(false));
+            let auth_ok = Arc::new(AtomicBool::new(true));
+            let runs = Arc::new(AtomicUsize::new(0));
+            let quiet_c = Arc::clone(&quiet);
+            let runs_c = Arc::clone(&runs);
+            let auth_c = Arc::clone(&auth_ok);
+
+            let mut config = test_config(1, 10, 60);
+            config.rerun_interval_seconds = 5;
+            let resp = serve_subscription(ServeSubscriptionParams {
+                config,
+                hub: hub.clone(),
+                path_params: BTreeMap::new(),
+                caller: SubscriptionCaller {
+                    id: "user_clock".to_owned(),
+                    permissions: vec![],
+                    ..Default::default()
+                },
+                last_event_id: None,
+                recheck_auth: Some(Box::new(move || {
+                    let auth_c = Arc::clone(&auth_c);
+                    Box::pin(async move {
+                        if auth_c.load(Ordering::Acquire) {
+                            Ok(SubscriptionCaller {
+                                id: "user_clock".to_owned(),
+                                permissions: vec![],
+                                ..Default::default()
+                            })
+                        } else {
+                            Err(SubscriptionErrorEvent {
+                                status: 401,
+                                code: "unauthorized".to_owned(),
+                                message: "Session expired".to_owned(),
+                            })
+                        }
+                    })
+                })),
+                run: Box::new(move |_| {
+                    let quiet_c = Arc::clone(&quiet_c);
+                    let runs_c = Arc::clone(&runs_c);
+                    Box::pin(async move {
+                        runs_c.fetch_add(1, Ordering::Relaxed);
+                        Ok(json!({"quiet": quiet_c.load(Ordering::Acquire)}))
+                    })
+                }),
+            });
+            let mut body = resp.into_body();
+            let first = read_next_chunk(&mut body).await.expect("initial event");
+            assert!(first.contains(r#""quiet":false"#), "got: {first}");
+
+            // Short of the interval the stream has run once; past it, twice,
+            // and the unchanged answer is not sent.
+            tokio::time::sleep(Duration::from_millis(4900)).await;
+            assert_eq!(runs.load(Ordering::Relaxed), 1);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(runs.load(Ordering::Relaxed), 2);
+
+            // A run a notice asks for starts the wait again: the clock's
+            // next run comes a whole interval after it, not after the last
+            // run on the clock.
+            tokio::time::sleep(Duration::from_millis(3000)).await;
+            hub.notify_table("order", "ord_1");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(runs.load(Ordering::Relaxed), 3);
+            tokio::time::sleep(Duration::from_millis(4700)).await;
+            assert_eq!(runs.load(Ordering::Relaxed), 3);
+
+            // The answer changes with the clock and no table is written.
+            quiet.store(true, Ordering::Release);
+            let second = read_next_chunk(&mut body).await.expect("second event");
+            assert!(second.contains(r#""quiet":true"#), "got: {second}");
+            assert_eq!(runs.load(Ordering::Relaxed), 4);
+
+            // A run on the clock checks the caller again.
+            auth_ok.store(false, Ordering::Release);
+            tokio::time::sleep(Duration::from_millis(4000)).await;
+            let err_chunk = read_next_chunk(&mut body).await.expect("error event");
+            assert!(err_chunk.contains("event: error"), "got: {err_chunk}");
+            assert!(err_chunk.contains(r#""status":401"#), "got: {err_chunk}");
+        }
+
+        #[test]
+        fn rerun_interval_is_held_to_its_floor() {
+            let mut config = test_config(1, 10, 60);
+            assert_eq!(config.effective_rerun_interval(), None);
+            config.rerun_interval_seconds = 1;
+            assert_eq!(
+                config.effective_rerun_interval(),
+                Some(Duration::from_secs(MIN_RERUN_INTERVAL_SECONDS))
+            );
+            config.rerun_interval_seconds = 90;
+            assert_eq!(
+                config.effective_rerun_interval(),
+                Some(Duration::from_secs(90))
+            );
+        }
     }
 
     #[cfg(all(feature = "server", feature = "sqlite"))]
@@ -2325,6 +2481,7 @@ mod tests {
                 max_streams_per_caller: 4,
                 min_interval_ms: 10,
                 max_lifetime_seconds: 30,
+                rerun_interval_seconds: 0,
             },
             hub: hub.clone(),
             path_params: BTreeMap::new(),

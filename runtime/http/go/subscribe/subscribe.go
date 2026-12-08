@@ -50,6 +50,10 @@ const (
 
 	// DefaultMaxLifetime is the default maximum lifetime of one SSE stream before reconnect.
 	DefaultMaxLifetime = 300 * time.Second
+
+	// MinRerunInterval is the shortest rerun interval a stream runs on the
+	// clock at (#1053), the floor the build holds a schema to.
+	MinRerunInterval = time.Second
 )
 
 // Notice is one database change notice emitted by a @notifyChanges trigger,
@@ -91,6 +95,64 @@ type Config struct {
 	MaxStreamsPerCaller int
 	MinInterval         time.Duration
 	MaxLifetime         time.Duration
+	// RerunInterval runs the operation again on the clock (#1053): a stream
+	// whose last run is this old runs once more, through the same gate as a
+	// run a notice asks for, so it checks the caller again, keeps
+	// MinInterval and sends nothing when the answer did not change. Zero
+	// runs a stream only on a notice; a shorter one is held to
+	// MinRerunInterval.
+	RerunInterval time.Duration
+}
+
+// EffectiveRerunInterval is the time a stream waits after a run before it
+// runs again on the clock (#1053): RerunInterval, held to MinRerunInterval,
+// or zero when the operation declares none.
+func (c Config) EffectiveRerunInterval() time.Duration {
+	if c.RerunInterval <= 0 {
+		return 0
+	}
+	return max(c.RerunInterval, MinRerunInterval)
+}
+
+// rerunClock is the wait for a stream's next run on the clock (#1053). A
+// stream with no rerun interval has one that never fires. reset starts the
+// wait again after a run, so C fires only on a stream whose last run is a
+// whole interval old.
+type rerunClock struct {
+	interval time.Duration
+	timer    *time.Timer
+	// C fires when the wait ends; nil, which blocks for ever in a select,
+	// when the stream has no rerun interval.
+	C <-chan time.Time
+}
+
+func newRerunClock(interval time.Duration) *rerunClock {
+	c := &rerunClock{interval: interval}
+	if interval > 0 {
+		c.timer = time.NewTimer(interval)
+		c.C = c.timer.C
+	}
+	return c
+}
+
+// reset starts the wait again from now.
+func (c *rerunClock) reset() {
+	if c.timer == nil {
+		return
+	}
+	if !c.timer.Stop() {
+		select {
+		case <-c.timer.C:
+		default:
+		}
+	}
+	c.timer.Reset(c.interval)
+}
+
+func (c *rerunClock) stop() {
+	if c.timer != nil {
+		c.timer.Stop()
+	}
 }
 
 // Caller identifies the authenticated or anonymous subscriber on an SSE stream.
@@ -1467,7 +1529,14 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 		return true
 	}
 
+	// The run on the clock (#1053): each run that ends starts the wait
+	// again, so the clock fires only on a stream whose last run is a whole
+	// interval old, and asks for a run as a notice does.
+	rerun := newRerunClock(cfg.EffectiveRerunInterval())
+	defer rerun.stop()
+
 	execute := func(isInitial bool) bool {
+		defer rerun.reset()
 		if isDelta {
 			return executeDelta(isInitial)
 		}
@@ -1519,6 +1588,27 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 		writeFrame("reconnect", "{}", "")
 	}
 
+	// wake asks for a run, a notice's or the clock's: at once when
+	// MinInterval has passed since the last run, and at its end otherwise.
+	// It reports false when the stream ended.
+	wake := func() bool {
+		if minInterval == 0 {
+			return execute(false)
+		}
+		elapsed := now().Sub(lastRunAt)
+		remaining := minInterval - elapsed
+		// Guard against zero-delay / clock-skew edge cases (#927).
+		if remaining <= 0 {
+			stopDebounce()
+			return execute(false)
+		}
+		if debounceTimer == nil {
+			debounceTimer = time.NewTimer(remaining)
+			debounceCh = debounceTimer.C
+		}
+		return true
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -1530,25 +1620,12 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 			writeCloseFrame("max_lifetime")
 			return
 		case <-wakeCh:
-			if minInterval == 0 {
-				if !execute(false) {
-					return
-				}
-				continue
+			if !wake() {
+				return
 			}
-			elapsed := now().Sub(lastRunAt)
-			remaining := minInterval - elapsed
-			// Guard against zero-delay / clock-skew edge cases (#927).
-			if remaining <= 0 {
-				stopDebounce()
-				if !execute(false) {
-					return
-				}
-				continue
-			}
-			if debounceTimer == nil {
-				debounceTimer = time.NewTimer(remaining)
-				debounceCh = debounceTimer.C
+		case <-rerun.C:
+			if !wake() {
+				return
 			}
 		case <-debounceCh:
 			debounceTimer = nil

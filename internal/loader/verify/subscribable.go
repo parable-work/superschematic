@@ -304,6 +304,17 @@ func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[strin
 		if primaryTableOp != nil && primaryTableOp.Type == tableName {
 			narrowTableOpWatch(&watch, primaryTableOp, td, model)
 		}
+		if keyed := watchKeyOf(cfg, tableName); keyed != nil {
+			if primaryTableOp != nil && primaryTableOp.Type == tableName {
+				r.errorf("", "%s: @subscribable watches entry for %s names a key, and the operation's @tableOperation already narrows its watch of %s to its path; write the class alone, %s", owner, tableName, tableName, tableName)
+				allValid = false
+				continue
+			}
+			if !narrowKeyedWatch(&watch, keyed, op, td, model, owner, r) {
+				allValid = false
+				continue
+			}
+		}
 		watches = append(watches, watch)
 	}
 	if !allValid || len(watches) == 0 {
@@ -389,6 +400,71 @@ func narrowTableOpWatch(watch *ir.SubscriptionWatch, top *ir.TableOperation, td 
 			watch.OverridePermission = top.OverridePermission
 		}
 	}
+}
+
+// watchKeyOf returns the watches entry that narrows table (#1052), or nil
+// when the operation watches the whole table.
+func watchKeyOf(cfg *ir.SubscribableConfig, table string) *ir.SubscribableWatchKey {
+	for i := range cfg.WatchKeys {
+		if cfg.WatchKeys[i].Table == table {
+			return &cfg.WatchKeys[i]
+		}
+	}
+	return nil
+}
+
+// narrowKeyedWatch narrows an explicit watch by its watches entry (#1052),
+// with what narrows a @tableOperation read's: Key, the path parameter that
+// holds the row's key, and By, each a column the table's notices carry held
+// to a path parameter (ANDed). A name that is no path parameter of the
+// operation, and a member the table's @notifyChanges({ by }) does not list,
+// are refused: a notice that does not carry the column narrows nothing, and
+// the stream would wake for every row while its schema says otherwise.
+func narrowKeyedWatch(watch *ir.SubscriptionWatch, keyed *ir.SubscribableWatchKey, op *ir.FieldDef, td *ir.TypeDef, model *sqlutil.TableModel, owner string, r *Result) bool {
+	inPath := restPathParams(op.RestPath)
+	var params []string
+	for _, match := range pathParameter.FindAllStringSubmatch(op.RestPath, -1) {
+		params = append(params, "{"+match[1]+"}")
+	}
+	has := "it has none"
+	if len(params) > 0 {
+		has = "it has " + strings.Join(params, ", ")
+	}
+	ok := true
+	if keyed.Key != "" {
+		if inPath[keyed.Key] {
+			watch.Key = keyed.Key
+		} else {
+			r.errorf("", "%s: @subscribable watches entry for %s names key %q, which is no parameter of the operation's path %s; %s", owner, keyed.Table, keyed.Key, op.RestPath, has)
+			ok = false
+		}
+	}
+	notifiedBy := notifyByColumnSet(td, model)
+	for _, member := range keyed.By {
+		if !inPath[member.Param] {
+			r.errorf("", "%s: @subscribable watches entry for %s holds %s to %q, which is no parameter of the operation's path %s; %s", owner, keyed.Table, member.Member, member.Param, op.RestPath, has)
+			ok = false
+			continue
+		}
+		col := resolveNotifyByColumn(model, member.Member)
+		if col == nil {
+			r.errorf("", "%s: @subscribable watches entry for %s names %q in by, which is not a column or to-one relation key of %s", owner, keyed.Table, member.Member, keyed.Table)
+			ok = false
+			continue
+		}
+		if !notifiedBy[col.Name] {
+			r.errorf("", "%s: @subscribable watches entry for %s names %q in by, which a notice of %s does not carry; add it to the table: @notifyChanges({ by: [%q] }) on %s", owner, keyed.Table, member.Member, keyed.Table, member.Member, keyed.Table)
+			ok = false
+			continue
+		}
+		if slices.ContainsFunc(watch.By, func(f ir.SubscriptionWatchFilter) bool { return f.Column == col.Name && f.Param != "" }) {
+			r.errorf("", "%s: @subscribable watches entry for %s names column %q (%s) more than once in by", owner, keyed.Table, col.Name, member.Member)
+			ok = false
+			continue
+		}
+		watch.By = append(watch.By, ir.SubscriptionWatchFilter{Column: col.Name, Param: member.Param})
+	}
+	return ok
 }
 
 // projectionTables returns the deduplicated list of DB table names underlying

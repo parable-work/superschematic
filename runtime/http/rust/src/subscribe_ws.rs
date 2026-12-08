@@ -25,9 +25,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::subscribe::{
     extract_delta_items, hash_result, is_delta_cursor_expired, matches_watch, now_unix_millis,
-    CloseGuard, OperationSubscribable, RecheckAuthFn, SlotGuard, SubscribableMode,
-    SubscriptionCaller, SubscriptionErrorEvent, SubscriptionFrame, SubscriptionGuard,
-    SubscriptionHub, DEFAULT_MAX_QUEUE_FRAMES, DEFAULT_MAX_SUBS_PER_CONNECTION,
+    sleep_until_rerun, take_run_request, CloseGuard, OperationSubscribable, RecheckAuthFn,
+    SlotGuard, SubscribableMode, SubscriptionCaller, SubscriptionErrorEvent, SubscriptionFrame,
+    SubscriptionGuard, SubscriptionHub, DEFAULT_MAX_QUEUE_FRAMES, DEFAULT_MAX_SUBS_PER_CONNECTION,
     DEFAULT_MAX_TRACKED_VISIBLE_IDS,
 };
 
@@ -589,6 +589,10 @@ impl MultiplexSession {
         let deadline =
             Instant::now() + Duration::from_secs(op.config.effective_max_lifetime_seconds());
         let mut last_run = Instant::now();
+        // The run on the clock (#1053): each run moves `last_run`, so the
+        // clock asks for a run only on a subscription whose last run is a
+        // whole interval old, and asks as a notice does, by marking it dirty.
+        let rerun_interval = op.config.effective_rerun_interval();
 
         loop {
             if cancel.is_cancelled() || self.is_closed() {
@@ -598,7 +602,8 @@ impl MultiplexSession {
                 self.close_sub(&sub_id, "max_lifetime", None, None);
                 return;
             }
-            if dirty.swap(false, Ordering::AcqRel) {
+            let rerun_at = rerun_interval.map(|interval| last_run + interval);
+            if take_run_request(&dirty, rerun_at) {
                 if !min_interval.is_zero() {
                     let next_allowed = last_run + min_interval;
                     if next_allowed > Instant::now() {
@@ -639,6 +644,7 @@ impl MultiplexSession {
                     self.close_sub(&sub_id, "max_lifetime", None, None);
                     return;
                 }
+                () = sleep_until_rerun(rerun_at) => {}
                 () = wakeup.notified() => {}
             }
         }
