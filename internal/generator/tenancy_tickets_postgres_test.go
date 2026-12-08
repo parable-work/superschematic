@@ -297,6 +297,12 @@ import { envVars, providers } from "@superschematic/schema-config";`, 1),
 		}
 		pgRole := "tenancy_tickets_rs_app_" + securityRandomHex(t)
 		const pgPass = "testpass"
+		clippy := exec.Command(cargo, "clippy", "--quiet", "--manifest-path", filepath.Join(apiDir, "Cargo.toml"), "--", "-D", "warnings")
+		clippy.Dir = crateDir
+		clippy.Env = append(os.Environ(), "CARGO_TARGET_DIR="+target)
+		if out, err := clippy.CombinedOutput(); err != nil {
+			t.Fatalf("cargo clippy of the generated API failed: %v\n%s", err, out)
+		}
 		cmd := exec.Command(cargo, "test", "--quiet", "--", "--test-threads=1")
 		cmd.Dir = crateDir
 		cmd.Env = append(os.Environ(),
