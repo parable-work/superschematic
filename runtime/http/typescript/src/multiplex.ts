@@ -850,3 +850,98 @@ export class MultiplexSubscriptionSession {
     sub.releaseSlot();
   }
 }
+
+/** One multiplexed socket a server answers (outputs.api.subscriptions.multiplexWebSocket, #927). */
+export interface MultiplexRoute {
+  /** The socket's path, outside /api. */
+  readonly path: string;
+  readonly hub: SubscriptionHub;
+  readonly operations: MultiplexSessionOptions['operations'];
+  readonly maxSubsPerConnection?: number;
+}
+
+/** What a connection's server socket carries: its session, and the bind of the socket to it. */
+export interface MultiplexSocketData {
+  readonly session: MultiplexSubscriptionSession;
+  readonly bind: (socket: MultiplexSocket) => void;
+}
+
+/** A server socket as Bun's websocket handlers receive it. */
+export interface MultiplexServerSocket extends MultiplexSocket {
+  readonly data: MultiplexSocketData;
+}
+
+/** What multiplexWebSockets uses of the server: Bun's upgrade and, when it has it, requestIP. */
+export interface MultiplexUpgradeServer {
+  upgrade(request: Request, options: { data: MultiplexSocketData }): boolean;
+  requestIP?(request: Request): { readonly address: string } | null;
+}
+
+/**
+ * A server's multiplexed sockets, as a Bun server mounts them (#927): upgrade
+ * answers a request for a route's path that asks for a WebSocket, with a
+ * session over the route's operations whose base context is the request's
+ * (multiplexBaseContext), and websocket is the server's websocket handlers,
+ * which bind each socket to its session, hand it each message, and end it
+ * when the socket closes, which releases its subscriptions, their hub
+ * registrations and their stream slots.
+ */
+export function multiplexWebSockets(routes: readonly MultiplexRoute[]): {
+  /** Undefined when the socket was upgraded, a 400 when the upgrade failed, null when request is no socket's. */
+  upgrade(request: Request, server: MultiplexUpgradeServer): Response | undefined | null;
+  readonly websocket: {
+    open(ws: MultiplexServerSocket): void;
+    message(ws: MultiplexServerSocket, message: string | Uint8Array): void;
+    close(ws: MultiplexServerSocket): void;
+  };
+} {
+  const decoder = new TextDecoder();
+  return {
+    upgrade(request, server) {
+      if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return null;
+      const route = routes.find(r => r.path === new URL(request.url).pathname);
+      if (!route) return null;
+      let bound: MultiplexSocket | undefined;
+      const socket: MultiplexSocket = {
+        send(data) {
+          return bound ? bound.send(data) : false;
+        },
+        get bufferedAmount() {
+          return bound?.bufferedAmount;
+        },
+        close(code, reason) {
+          bound?.close(code, reason);
+        },
+      };
+      // The socket's request carries its credentials; each subscription's
+      // caller is checked from them by its route's authenticator (#696).
+      const session = new MultiplexSubscriptionSession({
+        socket,
+        hub: route.hub,
+        operations: route.operations,
+        ...(route.maxSubsPerConnection !== undefined ? { maxSubsPerConnection: route.maxSubsPerConnection } : {}),
+        baseContext: multiplexBaseContext(request, server.requestIP?.(request)?.address),
+      });
+      const data: MultiplexSocketData = {
+        session,
+        bind: ws => {
+          bound = ws;
+        },
+      };
+      if (server.upgrade(request, { data })) return undefined;
+      session.handleSocketClose();
+      return new Response('WebSocket upgrade failed', { status: 400 });
+    },
+    websocket: {
+      open(ws) {
+        ws.data.bind(ws);
+      },
+      message(ws, message) {
+        void ws.data.session.handleMessage(typeof message === 'string' ? message : decoder.decode(message));
+      },
+      close(ws) {
+        ws.data.session.handleSocketClose();
+      },
+    },
+  };
+}

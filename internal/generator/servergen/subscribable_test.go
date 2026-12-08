@@ -63,21 +63,22 @@ func TestTypeScriptServerWiresSQLiteSubscriptions(t *testing.T) {
 	}
 }
 
-// An API with a multiplexed socket: main.ts upgrades its path, gives each
-// connection a session whose base context is the upgrade request's, with
-// the peer's address, and ends the session when the socket closes (#927,
-// #696).
+// An API with a multiplexed socket: main.ts mounts the runtime's
+// multiplexWebSockets, which upgrades its path, gives each connection a
+// session whose base context is the upgrade request's, with the peer's
+// address, and ends the session when the socket closes (#927, #696).
 func TestTypeScriptServerMountsTheMultiplexedSocket(t *testing.T) {
 	srv, mainTS := planSubscribableTypeScriptServer(t, "", &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions"})
 	if !srv.HasMultiplexWebSocket() {
 		t.Fatal("expected HasMultiplexWebSocket() == true")
 	}
 	for _, want := range []string{
-		"MultiplexSubscriptionSession, multiplexBaseContext, type MultiplexSocket",
+		"multiplexWebSockets, type MultiplexServerSocket, type MultiplexSocketData",
+		"const multiplex = multiplexWebSockets([",
 		"path: shopApiApi.multiplexWebSocketPath,",
 		"operations: shopApiApi.createMultiplexOperations(",
-		"baseContext: multiplexBaseContext(request, srv.requestIP?.(request)?.address),",
-		"ws.data.session.handleSocketClose();",
+		"const upgraded = multiplex.upgrade(request, srv);",
+		"websocket: multiplex.websocket,",
 		"requestIP?(request: Request): { readonly address: string } | null;",
 	} {
 		if !strings.Contains(mainTS, want) {

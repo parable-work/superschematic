@@ -2,12 +2,12 @@
 The multiplexed socket's caller (run by TestGeneratedMultiplexSocketCaller
 with API_DIR set to fixture-api, whose listTenants is @subscribable with a
 watch narrowed by the caller). The server mounts the generated router and
-its socket as a stack's main.ts does: Bun.serve upgrades the socket's path
-and gives each connection a MultiplexSubscriptionSession over
-createMultiplexOperations, with the upgrade request's context.
+its socket as a stack's main.ts does: the runtime's multiplexWebSockets
+upgrades the socket's path, gives each connection a session over
+createMultiplexOperations, and ends the session when the socket closes.
 */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { MultiplexSubscriptionSession, createSubscriptionHub, multiplexBaseContext } from '@superschematic/http-runtime';
+import { createSubscriptionHub, multiplexWebSockets } from '@superschematic/http-runtime';
 
 const apiDir = process.env.API_DIR;
 if (!apiDir) throw new Error('API_DIR is required');
@@ -15,6 +15,8 @@ const { buildRouter, createMultiplexOperations, multiplexWebSocketPath, multiple
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 let userCount = 3;
+/** How many times listTenants ran. */
+let runs = 0;
 const tokens = new Map<string, string>([
   ['t1', 'user-1'],
   ['t2', 'user-2'],
@@ -25,7 +27,10 @@ const router = buildRouter(
   {
     session: { currentTenant: async () => null },
     tenant: {
-      listTenants: async () => [{ id: tenantId, name: 'Acme', userCount, internalDebugLabel: 'x' }],
+      listTenants: async () => {
+        runs += 1;
+        return [{ id: tenantId, name: 'Acme', userCount, internalDebugLabel: 'x' }];
+      },
       createTenant: async () => null,
       getTenant: async () => null,
       updateSecret: async () => null,
@@ -40,45 +45,23 @@ const router = buildRouter(
     rateLimits: { listTenants: 0 },
   }
 );
-const operations = createMultiplexOperations(router);
+const multiplex = multiplexWebSockets([
+  {
+    path: multiplexWebSocketPath,
+    hub,
+    operations: createMultiplexOperations(router),
+    maxSubsPerConnection: multiplexMaxSubsPerConnection,
+  },
+]);
 
-interface SocketData {
-  readonly session: MultiplexSubscriptionSession;
-  readonly bind: (ws: { send(data: string): number; close(code?: number, reason?: string): void }) => void;
-}
-
-const server = Bun.serve<SocketData, undefined>({
+const server = Bun.serve({
   port: 0,
   fetch(request, srv) {
-    const url = new URL(request.url);
-    if (url.pathname === multiplexWebSocketPath && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
-      let socket: { send(data: string): number; close(code?: number, reason?: string): void } | undefined;
-      const session = new MultiplexSubscriptionSession({
-        socket: {
-          send: data => (socket ? socket.send(data) : false),
-          close: (code, reason) => socket?.close(code, reason),
-        },
-        hub,
-        operations,
-        maxSubsPerConnection: multiplexMaxSubsPerConnection,
-        baseContext: multiplexBaseContext(request, srv.requestIP(request)?.address),
-      });
-      if (srv.upgrade(request, { data: { session, bind: ws => (socket = ws) } })) return undefined;
-      return new Response('upgrade failed', { status: 400 });
-    }
+    const upgraded = multiplex.upgrade(request, srv);
+    if (upgraded !== null) return upgraded;
     return router.fetch(request);
   },
-  websocket: {
-    open(ws) {
-      ws.data.bind(ws);
-    },
-    message(ws, message) {
-      void ws.data.session.handleMessage(typeof message === 'string' ? message : new TextDecoder().decode(message));
-    },
-    close(ws) {
-      ws.data.session.handleSocketClose();
-    },
-  },
+  websocket: multiplex.websocket,
 });
 afterAll(() => server.stop(true));
 
@@ -165,6 +148,25 @@ describe('the multiplexed socket checks each subscription caller', () => {
     userCount = 5;
     hub.notify(ownedBy('user-1'));
     await expectClosedSocket(one);
+  });
+
+  test("a socket the client closes releases its session's subscriptions", async () => {
+    const one = open('t2');
+    await one.opened;
+    one.ws.send(sub);
+    expect(await one.next()).toMatchObject({ type: 'snapshot', subId: 's1' });
+    expect(await one.next()).toMatchObject({ type: 'eose', subId: 's1' });
+    hub.notify(ownedBy('user-2'));
+    await Bun.sleep(100);
+    const before = runs;
+    expect(before).toBeGreaterThan(0);
+    one.ws.close();
+    await Bun.sleep(100);
+    // The closed session's subscription no longer hears the hub: no run.
+    userCount += 1;
+    hub.notify(ownedBy('user-2'));
+    await Bun.sleep(150);
+    expect(runs).toBe(before);
   });
 
   test('a token that comes to name another caller ends the socket', async () => {
