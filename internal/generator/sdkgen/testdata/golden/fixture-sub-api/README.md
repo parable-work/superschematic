@@ -123,6 +123,10 @@ share one stream and one result. A reader gets a state: `loading`, a
 reader and closes a short time after the last one leaves (`closeDelayMs`).
 `store.ts` is the store, which knows no UI library, and `react.ts` is
 React's binding: a hook per `@subscribable` operation and one per write.
+Every stream is a subscription on one socket to the API, at
+`/api/subscriptions`, which opens with the first and closes when
+the last one ends; `new FixtureSubApiLive(sdk, { subscriptions: 'sse' })`
+reads each over a stream of its own.
 
 ```tsx
 import { FixtureSubApiLive } from '@schemas/fixture-sub-api-sdk/live';

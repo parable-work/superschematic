@@ -140,12 +140,15 @@ func subscribableSDKSchema() *ir.Schema {
 
 // subscribableAPIOptions are the api generator's options for
 // fixture-sub-api: placeOrder is @idempotent, whose keys a table of the
-// API's database keeps (D140), named here as the loader would read it.
+// API's database keeps (D140), named here as the loader would read it; and
+// the API serves one socket for many subscriptions beside each route's
+// stream (#927), which the live client's reads share (#698).
 func subscribableAPIOptions() apigen.Options {
 	return apigen.Options{
-		Provider:   sessionauth.Provider{},
-		SchemaName: subscribableService,
-		Clock:      nestedArraysClock,
+		Provider:      sessionauth.Provider{},
+		SchemaName:    subscribableService,
+		Clock:         nestedArraysClock,
+		Subscriptions: &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: subscribableSocketPath},
 		IdempotencyTable: &ir.IdempotencyTable{
 			Table: "idempotency_key", Lookup: "lookup", Operation: "operation", Principal: "principal",
 			Key: "key", RequestHash: "request_hash", State: "state", Status: "status", Body: "body",
@@ -184,6 +187,10 @@ func TestWriteSDKGoldenSubscribable(t *testing.T) {
 // subscribableService is the name of the subscribable fixture's schema.
 const subscribableService = "fixture-sub-api"
 
+// subscribableSocketPath is the path of fixture-sub-api's socket for many
+// subscriptions.
+const subscribableSocketPath = "/api/subscriptions"
+
 // TestLiveClientOnlyWithSubscribableOperations pins that the live client's
 // files are written beside an SDK with a @subscribable operation, and
 // removed from one without.
@@ -208,6 +215,73 @@ func TestLiveClientOnlyWithSubscribableOperations(t *testing.T) {
 	for _, name := range []string{LiveStoreFile, LiveFile, LiveReactFile} {
 		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s left beside an SDK with no @subscribable operation: %v", name, err)
+		}
+	}
+}
+
+// TestLiveReadsShareTheSocketOnlyWithItsRoute pins that the live client
+// sends its reads over one socket only for an API that serves one
+// (outputs.api.subscriptions.multiplexWebSocket, #698): without the route,
+// each read is a stream of its own and nothing names the socket.
+func TestLiveReadsShareTheSocketOnlyWithItsRoute(t *testing.T) {
+	schema := subscribableSDKSchema()
+	tsOutput, err := tsgen.Generate(schema, tsgen.Options{SchemaName: schema.Name, Clock: nestedArraysClock})
+	if err != nil {
+		t.Fatalf("tsgen.Generate: %v", err)
+	}
+	parseable := tsgen.ParseableTypeNames(tsOutput)
+	read := func(dir, file string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	socketWords := map[string][]string{
+		LiveFile: {
+			"subscriptions?: SubscriptionClient | 'sse';",
+			"sdk.subscriptions()",
+			"{ ...options, multiplex: this.subscriptionClient }",
+		},
+		filepath.Join("namespaces", "orders.ts"): {
+			"subscribeOptions.multiplex.stream<OrderView>(\n          'orders.getOrder',\n          {\n            'id': id,\n          },",
+			"if (!(error instanceof MultiplexUnavailableError)) {",
+			"...toMultiplexParams(params),",
+		},
+		"types.ts":  {"multiplex?: MultiplexTransport;"},
+		"client.ts": {"export class SubscriptionClient implements MultiplexTransport", "private closeIfIdle(): void", "export class MultiplexUnavailableError"},
+	}
+
+	for _, withRoute := range []bool{true, false} {
+		options := subscribableAPIOptions()
+		if !withRoute {
+			options.Subscriptions = nil
+		}
+		apiOutput, err := apigen.Generate(schema, options)
+		if err != nil {
+			t.Fatalf("apigen.Generate: %v", err)
+		}
+		dir := t.TempDir()
+		writePagedSDK(t, apiOutput, parseable, dir)
+		for file, words := range socketWords {
+			text := read(dir, file)
+			for _, word := range words {
+				if strings.Contains(text, word) != withRoute {
+					t.Errorf("with the route %v, %s holds %q: %v", withRoute, file, word, !withRoute)
+				}
+			}
+		}
+		// Each read takes its subscribe method's options from streamOptions,
+		// which names the socket only with the route.
+		live := read(dir, LiveFile)
+		for _, word := range []string{
+			"public streamOptions(options: SubscribeOptions): SubscribeOptions",
+			"this.live.sdk.orders.subscribeGetOrder(id, this.live.streamOptions(options))",
+		} {
+			if !strings.Contains(live, word) {
+				t.Errorf("with the route %v, live.ts does not hold %q", withRoute, word)
+			}
 		}
 	}
 }
@@ -419,10 +493,20 @@ func TestSubscribableSDKLiveLoopback(t *testing.T) {
 		t.Fatal("resolve current test file path")
 	}
 	// test_subscribable.js reads the subscribe methods; test_live_store.js
-	// the live client's store and client over them (#698).
-	for _, file := range []string{"test_subscribable.js", "test_live_store.js"} {
+	// the live client's store and client over them (#698); and
+	// test_live_multiplex.js the live client's reads over one socket, a fake
+	// one and then the HTTP runtime's multiplexed socket, which needs the
+	// runtime built (runtime/http/typescript: bun run build) and reads its
+	// orders from Postgres when SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL
+	// names a database.
+	runtimeDir := filepath.Join(filepath.Dir(currentFile), "..", "..", "..", "runtime", "http", "typescript")
+	if _, err := os.Stat(filepath.Join(runtimeDir, "dist", "multiplex.js")); err != nil {
+		t.Logf("test_live_multiplex.js skips the server's socket: the HTTP runtime is not built (%v)", err)
+	}
+	for _, file := range []string{"test_subscribable.js", "test_live_store.js", "test_live_multiplex.js"} {
 		run := exec.Command(bunPath, "test", filepath.Join(filepath.Dir(currentFile), file))
-		run.Env = append(os.Environ(), "SDK_DIR="+sdkDir)
+		run.Env = append(os.Environ(), "SDK_DIR="+sdkDir, "HTTP_RUNTIME_DIR="+runtimeDir,
+			"DATABASE_URL="+os.Getenv("SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL"))
 		out, err := run.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s failed: %v\n%s", file, err, out)

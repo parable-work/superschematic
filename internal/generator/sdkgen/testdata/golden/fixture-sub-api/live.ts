@@ -10,6 +10,11 @@
  * the server answers, and marks stale the results that watch the table the
  * write changes. It knows no UI library; react.ts is React's binding of it.
  *
+ * Every live read shares one socket to the API, a SubscriptionClient at
+ * /api/subscriptions, which opens with the first read and closes
+ * when the last one ends. A runtime with no WebSocket reads each over a
+ * stream of its own, and so does a client made with subscriptions: 'sse'.
+ *
  * @example
  * ```typescript
  * import { FixtureSubApiSDK } from '@schemas/fixture-sub-api-sdk';
@@ -24,6 +29,8 @@
 import { Store, withIdempotencyKey } from './store';
 import type { MethodArgs, Optimistic, PagedQuery, PageItem, Query, Resolved, StoreOptions, Streamed } from './store';
 import { newIdempotencyKey } from './client';
+import type { SubscriptionClient } from './client';
+import type { SubscribeOptions } from './types';
 import type { FixtureSubApiSDK } from './index';
 import type { OrdersNamespace } from './namespaces/orders';
 
@@ -72,6 +79,19 @@ export interface FixtureSubApiReads {
 export interface FixtureSubApiWrites {
   'orders.placeOrder': { method: OrdersNamespace['placeOrder']; touches: 'orders.orderFeed' | 'orders.listOrders' | 'orders.pagedOrders' | 'orders.getOrder' };
   'orders.updateOrderStatus': { method: OrdersNamespace['updateOrderStatus']; touches: 'orders.orderFeed' | 'orders.listOrders' | 'orders.pagedOrders' | 'orders.getOrder' };
+}
+
+/** What FixtureSubApiLive takes beside its SDK: the store's options, and where its reads go. */
+export interface LiveOptions extends StoreOptions {
+  /** A store to share with another client; a new one, made with these options, when absent. */
+  store?: Store;
+  /**
+   * How the live reads reach the server (#698): a SubscriptionClient, whose
+   * one socket every read of this client shares, or 'sse', a stream per
+   * read. When absent, a socket of sdk.subscriptions() if the runtime has a
+   * WebSocket, and a stream per read if it has none.
+   */
+  subscriptions?: SubscriptionClient | 'sse';
 }
 
 /** What FixtureSubApiLive.write takes beside the write and its arguments. */
@@ -132,18 +152,34 @@ function requireScope(write: string, scope: string | undefined): string {
 export class FixtureSubApiLive {
   /** The store holding every result this client reads. */
   public readonly store: Store;
+  /** The socket every live read of this client shares; undefined when each reads a stream of its own. */
+  public readonly subscriptionClient: SubscriptionClient | undefined;
   public readonly orders: OrdersLive;
 
   /**
    * @param sdk - The SDK whose subscribe methods the store's streams read
-   * @param options - The store's options, or a store to share with another client
+   * @param options - The store's options and where the reads go, or a store to share with another client
    */
   constructor(
     public readonly sdk: FixtureSubApiSDK,
-    options: StoreOptions | Store = {}
+    options: LiveOptions | Store = {}
   ) {
-    this.store = options instanceof Store ? options : new Store(options);
+    const settings: LiveOptions = options instanceof Store ? { store: options } : options;
+    this.store = settings.store ?? new Store(settings);
+    this.subscriptionClient =
+      settings.subscriptions === 'sse'
+        ? undefined
+        : (settings.subscriptions ??
+          (typeof (globalThis as { WebSocket?: unknown }).WebSocket === 'function' ? sdk.subscriptions() : undefined));
     this.orders = new OrdersLive(this);
+  }
+
+  /**
+   * The options a read's subscribe method takes from the store, with the
+   * socket the reads share when there is one.
+   */
+  public streamOptions(options: SubscribeOptions): SubscribeOptions {
+    return this.subscriptionClient ? { ...options, multiplex: this.subscriptionClient } : options;
   }
 
   /**
@@ -183,7 +219,7 @@ export class OrdersLive {
   public orderFeed(params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]): Query<Streamed<OrdersNamespace['subscribeOrderFeed']>> {
     return this.live.store.query('orders.orderFeed', [params], {
       open: (options) =>
-        this.live.sdk.orders.subscribeOrderFeed(params, options),
+        this.live.sdk.orders.subscribeOrderFeed(params, this.live.streamOptions(options)),
       delta: 'rows',
       tables: ['Order'],
       minIntervalMs: 250,
@@ -196,7 +232,7 @@ export class OrdersLive {
   public listOrders(): Query<Streamed<OrdersNamespace['subscribeListOrders']>> {
     return this.live.store.query('orders.listOrders', [], {
       open: (options) =>
-        this.live.sdk.orders.subscribeListOrders(options),
+        this.live.sdk.orders.subscribeListOrders(this.live.streamOptions(options)),
       tables: ['Order'],
       minIntervalMs: 250,
     });
@@ -208,7 +244,7 @@ export class OrdersLive {
   public pagedOrders(params?: MethodArgs<OrdersNamespace['subscribePagedOrders']>[0]): Query<Streamed<OrdersNamespace['subscribePagedOrders']>> {
     return this.live.store.query('orders.pagedOrders', [params], {
       open: (options) =>
-        this.live.sdk.orders.subscribePagedOrders(params, options),
+        this.live.sdk.orders.subscribePagedOrders(params, this.live.streamOptions(options)),
       tables: ['Order'],
       minIntervalMs: 0,
     });
@@ -234,7 +270,7 @@ export class OrdersLive {
   public getOrder(id: MethodArgs<OrdersNamespace['subscribeGetOrder']>[0]): Query<Streamed<OrdersNamespace['subscribeGetOrder']>> {
     return this.live.store.query('orders.getOrder', [id], {
       open: (options) =>
-        this.live.sdk.orders.subscribeGetOrder(id, options),
+        this.live.sdk.orders.subscribeGetOrder(id, this.live.streamOptions(options)),
       tables: ['Order'],
       minIntervalMs: 250,
     });

@@ -126,7 +126,7 @@ const text = (renderer) =>
 describe("React's hooks", () => {
   test("two components reading listOrders share one stream, loading then the result", async () => {
     const sdk = fakeSDK();
-    const live = new FixtureSubApiLive(sdk, { closeDelayMs: 10 });
+    const live = new FixtureSubApiLive(sdk, { closeDelayMs: 10, subscriptions: "sse" });
     const renderer = render(live, h(React.Fragment, null, h(Orders, { label: "a" }), h(Orders, { label: "b" })));
     expect(text(renderer)).toBe("a loading | b loading");
     expect(sdk.lists.length).toBe(1);
@@ -141,7 +141,7 @@ describe("React's hooks", () => {
 
   test("a write's hook shows its optimistic change at once, and takes it back when the write fails", async () => {
     const sdk = fakeSDK();
-    const live = new FixtureSubApiLive(sdk, { staleSettleMs: 5000 });
+    const live = new FixtureSubApiLive(sdk, { staleSettleMs: 5000, subscriptions: "sse" });
     let write;
     function Writer() {
       write = hooks.useUpdateOrderStatus({
@@ -182,7 +182,7 @@ describe("React's hooks", () => {
 
   test("an @idempotent write's retry sends the first send's key", async () => {
     const sdk = fakeSDK();
-    const live = new FixtureSubApiLive(sdk);
+    const live = new FixtureSubApiLive(sdk, { subscriptions: "sse" });
     let place;
     function Placer() {
       place = hooks.usePlaceOrder();
@@ -215,7 +215,7 @@ describe("React's hooks", () => {
 
   test("a paged list's hook reads a page, then loadMore reads the next", async () => {
     const sdk = fakeSDK();
-    const live = new FixtureSubApiLive(sdk);
+    const live = new FixtureSubApiLive(sdk, { subscriptions: "sse" });
     let pages;
     function Paged() {
       pages = hooks.usePagedOrdersPages({ limit: 2 });
