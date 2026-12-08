@@ -17,6 +17,11 @@ APIs.
 {{- if .ORM }}
     orm: {{ .Database.ORM }}({{ .Database.Var }}{{ if .ORMFieldKeys }}, { fieldKeys: {{ .ORMFieldKeys }} }{{ end }}),
 {{- end }}
+{{- if .DepsGraphs }}
+    // The facade of each version graph of its database (#1033), over the
+    // database's pool.
+    graphs: { {{ range $i, $use := .DepsGraphs }}{{ if $i }}, {{ end }}{{ $use.Member }}: new {{ $use.Graph.Class }}({{ $use.Pool }}({{ $.Database.Var }})){{ end }} },
+{{- end }}
 {{- range .Calls }}
     {{ .Field }}: {{ .Client.Var }},
 {{- end }}

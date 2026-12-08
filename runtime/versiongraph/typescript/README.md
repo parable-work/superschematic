@@ -180,7 +180,12 @@ a date, a time, an interval, a numeric or a bigint, and the canonical rules
 turn each row into its canonical form. `pgPool(pool)` runs each
 transaction on a connection of a `pg.Pool`; `pgClient(client)` runs them
 one at a time on one connection, and with `{ savepoint: true }` as
-savepoints of a transaction the caller holds. `pg` is an optional peer
+savepoints of a transaction the caller holds. The facade entry's
+`transactionClient(tx)` is that client over what runs a statement in the
+caller's transaction, a pg client after `BEGIN` or the transaction of a
+database's generated repositories, and a generated facade's
+`inTransaction(tx)` is the graph over it: its writes commit and roll back
+with the transaction's other writes. `pg` is an optional peer
 dependency: the bindings call the methods they need on what they are
 given, so no entry imports it, and the core loads without it.
 

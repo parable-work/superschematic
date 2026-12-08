@@ -1270,11 +1270,18 @@ const { tree } = await graph.released(recipeId);
 ```
 
 `RecipeGraph` has the Go facade's operations, from `createPrimary` to
-`runSweeper`, plus `withActor` and `withWalkCeiling`;
+`runSweeper`, plus `withActor`, `withWalkCeiling` and `inTransaction`;
 `branch(fromRef, name, base?)` is Go's `Branch` and `BranchAt`. A
 conflict's `path`, its `fields` and the members of a group's value and of
 a whole entity's row are the typed value's field names, and
-`entityHistory` gives each entry's `row` as a typed value of its kind. Every write records
+`entityHistory` gives each entry's `row` as a typed value of its kind.
+`inTransaction(tx)` is the graph in a transaction the caller holds, the
+one of the database's repositories (`orm.transaction`) or a pg client
+after `BEGIN`: each operation is a savepoint of it, so its writes commit
+and roll back with the transaction's other writes. A generated API holds
+each graph's facade in its `Deps`
+([A version graph's operations](/superschematic/guides/api-routes/#a-version-graphs-operations)).
+Every write records
 the facade's `actor` and fails with `NoActorError` without one; a sweep
 writes as its options' `actor`. It turns a typed value into a canonical
 row through the value's JSON (an instant is its ISO string) and back

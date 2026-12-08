@@ -29,10 +29,10 @@ import {
   type TreeResult,
 } from "./engine-core.js";
 import { isJsonObject, parseJson, stringifyJson, type JsonObject, type JsonValue } from "./json.js";
-import { PostgresAdapter, type Client } from "./postgres.js";
+import { PostgresAdapter, pgClient, type Client, type PgQueryable } from "./postgres.js";
 import type { Commit, Ref, Release } from "./storage.js";
 
-export type { Client } from "./postgres.js";
+export type { Client, PgQueryable } from "./postgres.js";
 export type { Commit, Ref, Release } from "./storage.js";
 export type { CommitOptions, SweepReport } from "./engine-core.js";
 export type { Descriptor, Finding, Take } from "./contract.js";
@@ -40,6 +40,20 @@ export { DefaultDiscardGrace, DefaultWalkCeiling, errorCode } from "./engine-cor
 export * from "./errors.js";
 export { NameTakenError, NotFoundError, VersionConflictError } from "./storage.js";
 export { VersionGraphError } from "./core.js";
+
+/**
+ * A Client that runs each of a facade's operations inside a transaction
+ * the caller already holds on tx, as a savepoint of it, rather than in a
+ * transaction of its own (#1033). tx is what runs a statement in that
+ * transaction: the transaction of a database's generated repositories
+ * (orm.transaction's tx), or a pg client after BEGIN. The operation's
+ * writes commit when the caller's transaction commits and roll back when
+ * it rolls back; an operation that fails rolls back to its savepoint and
+ * leaves the caller's transaction open.
+ */
+export function transactionClient(tx: PgQueryable): Client {
+  return pgClient(tx, { savepoint: true });
+}
 
 /** One column of a kind's canonical rows and the typed field it holds. */
 export interface FacadeColumn {

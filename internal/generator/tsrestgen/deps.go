@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
+	"github.com/parable-work/superschematic/internal/generator/graphdesc"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -79,6 +80,14 @@ type DepsInfo struct {
 	// Deps.db is a pool and Database's TypeScript types write orm.ts;
 	// empty otherwise.
 	ORM string
+
+	// Graphs are the version graphs Database declares, by name, whose
+	// facades Deps.graphs holds (#1033), each built over Deps.db: set when
+	// Deps holds the repositories of a Postgres database that declares
+	// one, and empty otherwise. An operation of the implementation's runs
+	// a graph's writes through one, in a transaction of its own or, with
+	// the facade's inTransaction, in a transaction of the repositories'.
+	Graphs []DepsGraph
 
 	// ORMFieldKeys is the field of the API's env config that holds the keys
 	// of Database's Encrypted<T> fields, which the entrypoints open Deps.orm
@@ -220,6 +229,45 @@ func (o *APIOutput) DepsORM() bool {
 	return depsORM(o.Deps)
 }
 
+// DepsGraph is a version graph whose facade Deps.graphs holds (#1033):
+// the member that holds it (recipe) and the facade's class in the
+// database's types package's ./versiongraph entry (RecipeGraph).
+type DepsGraph struct {
+	Member string
+	Facade string
+}
+
+// DepsGraphsOf are the version graphs of db, an API's database, as its
+// Deps.graphs holds their facades: one per graph, in graph name order.
+func DepsGraphsOf(db *ir.Schema) ([]DepsGraph, error) {
+	graphs, err := graphdesc.Graphs(db)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DepsGraph, 0, len(graphs))
+	for _, g := range graphs {
+		out = append(out, DepsGraph{Member: lowerFirst(g.Name), Facade: g.Name + "Graph"})
+	}
+	return out, nil
+}
+
+// DepsGraphs reports whether Deps holds the facades of its database's
+// version graphs (#1033).
+func (o *APIOutput) DepsGraphs() bool {
+	return o.DepsPool() && o.DepsORM() && len(o.Deps.Graphs) > 0
+}
+
+// DepsGraphFacades are the facade classes deps.ts imports as types from
+// the database's types package's ./versiongraph entry, sorted.
+func (o *APIOutput) DepsGraphFacades() []string {
+	out := make([]string, 0, len(o.Deps.Graphs))
+	for _, g := range o.Deps.Graphs {
+		out = append(out, g.Facade)
+	}
+	slices.Sort(out)
+	return out
+}
+
 // depsORM reports whether deps holds the database's repositories: a
 // database, and the type of orm.ts's repositories.
 func depsORM(deps DepsInfo) bool {
@@ -300,6 +348,10 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 	seen := map[string]string{}
 	for _, name := range depsFields {
 		seen[name] = "Deps." + name
+	}
+	if len(deps.Graphs) > 0 {
+		// The facades of the database's version graphs (#1033).
+		seen["graphs"] = "Deps.graphs"
 	}
 	for _, call := range deps.Calls {
 		if prev, clash := seen[call.Field]; clash {

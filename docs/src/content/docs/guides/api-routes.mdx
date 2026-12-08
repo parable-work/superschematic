@@ -4325,16 +4325,49 @@ and each graph's facade, and the generated entrypoint builds both over the
 database's pool:
 
 ```ts
+const deps: Deps = {
+  db: pool,
+  orm: createOrm(pool),
+  graphs: { recipe: new RecipeGraph(pgPool(pool)) },
+  logger
+};
 buildRouter(implementations, {
   authenticate,
   orm: deps.orm,
-  graphs: { recipe: new RecipeGraph(pgPool(pool)) }
+  graphs: { recipe: deps.graphs.recipe }
 });
 ```
 
 `RecipeGraph` is the facade the database's types package exports from
 `./versiongraph`, and `pgPool` is `@superschematic/versiongraph/postgres`'s.
-The database lists Postgres first: the facade runs on Postgres alone. No
+
+`Deps.graphs` holds the facade of every version graph the API's database
+declares, by graph, whether or not the API has a `@graphOperations` set,
+in a server, a job and a worker alike. An operation of yours runs the
+graph through it: `deps.graphs.recipe.withActor(subject)` writes as a
+caller, and each call runs in a transaction of its own.
+`inTransaction(tx)` runs the graph in a transaction you hold instead: `tx`
+is the transaction of the database's repositories, and each of the graph's
+operations is a savepoint of it, so a graph write and a table write commit
+together and roll back together.
+
+```ts
+// Commits a change set and records the save beside it, or does neither.
+await deps.orm.withUser(subject).transaction(async tx => {
+  const graph = deps.graphs.recipe.withActor(subject).inTransaction(tx);
+  const saved = await graph.save(ref, version, edits);
+  const committed = await graph.commit(ref, saved.ref.version, { message });
+  await tx.saveLog.createOne({ recipeId, commitId: committed.commit!.id });
+});
+```
+
+An error thrown inside rolls back both. A graph operation that fails
+rolls back to its own savepoint and throws, so catching its error leaves
+the transaction open with the writes before it.
+
+The database lists Postgres first: the facade runs on Postgres alone, and
+`Deps` of an API over a database that lists SQLite first holds no
+`graphs`. No
 published package ships the version-graph core's WebAssembly module yet,
 so the server's generated image builds it: a stage builds the module for
 `wasm32-unknown-unknown` from the core's crate beside the package the

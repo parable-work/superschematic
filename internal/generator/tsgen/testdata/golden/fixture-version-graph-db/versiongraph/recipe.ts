@@ -2,10 +2,12 @@
 
 import {
   VersionGraphFacade,
+  transactionClient,
   type Client,
   type Descriptor,
   type FacadeGraph,
   type FacadeOptions,
+  type PgQueryable,
   type TypedChange,
   type TypedCommitResult,
   type TypedConflict,
@@ -511,6 +513,17 @@ export class RecipeGraph extends VersionGraphFacade<RecipeKinds, RecipeEntityKin
   /** A copy of this graph whose writes record actor. */
   withActor(actor: string): RecipeGraph {
     return new RecipeGraph(this.client, { ...this.options, actor });
+  }
+
+  /**
+   * A copy of this graph that runs in a transaction the caller holds on
+   * the graph's database (#1033): tx is the transaction of the database's
+   * repositories, orm.transaction's tx, or a pg client after BEGIN. Each
+   * operation is a savepoint of that transaction, so the graph's writes
+   * commit with the transaction's other writes and roll back with them.
+   */
+  inTransaction(tx: PgQueryable): RecipeGraph {
+    return new RecipeGraph(transactionClient(tx), this.options);
   }
 
   /**

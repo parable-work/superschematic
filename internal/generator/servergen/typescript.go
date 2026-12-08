@@ -685,10 +685,15 @@ type TypeScriptAPI struct {
 	Behaviors bool
 
 	// Graphs are the version graphs whose operations the API serves
-	// (D138): main.ts hands the router each one's facade, built over
-	// Database's pool, as RouterOptions.graphs. None for a job's, a
-	// worker's and a deriver's API.
+	// (D138): main.ts hands the router each one's facade, the one Deps
+	// holds, as RouterOptions.graphs. None for a job's, a worker's and a
+	// deriver's API.
 	Graphs []TypeScriptGraphUse
+
+	// DepsGraphs are the version graphs of Database, whose facades Deps
+	// holds (#1033): every entrypoint builds each over Database's pool, as
+	// Deps.graphs.
+	DepsGraphs []TypeScriptGraphUse
 
 	// AttachmentsBucket is the member of Deps that holds the bucket the
 	// API's file operations sign a URL of (#723): main.ts hands it to the
@@ -1347,6 +1352,18 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				api.Router = taken.take(stem + "Router")
 			}
 		}
+		if o.DepsGraphs() && api.Database != nil {
+			// Deps holds the facade of each version graph of the database
+			// (#1033), which the entrypoint builds over the database's
+			// pool.
+			if s.VersionGraphPool == "" {
+				s.VersionGraphPool = taken.take("versionGraphPool")
+			}
+			for _, g := range o.Deps.Graphs {
+				graph := api.Database.graph(g.Facade, o.GraphFacadeModule(), taken)
+				api.DepsGraphs = append(api.DepsGraphs, TypeScriptGraphUse{Member: g.Member, Graph: graph, Pool: s.VersionGraphPool})
+			}
+		}
 		if o.HasGraphs() && needsRouter && api.Database != nil {
 			// The router runs a version graph's operations (D138) through
 			// the graph's facade, which the entrypoint builds over the
@@ -1712,6 +1729,12 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 		// built over the database's pool.
 		members := make([]string, 0, len(a.Graphs))
 		for _, use := range a.Graphs {
+			if a.holdsGraph(use.Member) {
+				// The facade Deps holds (#1033), so the router and the
+				// implementation run the graph through one.
+				members = append(members, fmt.Sprintf("%s: %s.graphs.%s", use.Member, a.Deps, use.Member))
+				continue
+			}
 			members = append(members, fmt.Sprintf("%s: new %s(%s(%s))", use.Member, use.Graph.Class, use.Pool, a.Database.Var))
 		}
 		out = append(out, "graphs: { "+strings.Join(members, ", ")+" }")
@@ -2246,7 +2269,7 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 		// A graph's facade loads the version-graph core's WebAssembly module,
 		// which no published package ships: the image builds it from the
 		// checkout the package lies in.
-		return nil, fmt.Sprintf("the %s serves a version graph's operations (D138) through the version-graph package, %s, whose WebAssembly module no published package ships, and the naming file's [paths] versiongraph_typescript, the package the image builds it beside, is unset; set it to a superschematic checkout's runtime/versiongraph/typescript", s.Kind, s.Naming.VersionGraphNpmPackage), nil
+		return nil, fmt.Sprintf("the %s builds a version graph's facade (D138) over the version-graph package, %s, whose WebAssembly module no published package ships, and the naming file's [paths] versiongraph_typescript, the package the image builds it beside, is unset; set it to a superschematic checkout's runtime/versiongraph/typescript", s.Kind, s.Naming.VersionGraphNpmPackage), nil
 	}
 	root, err := filepath.Abs(in.RepositoryRoot)
 	if err != nil {

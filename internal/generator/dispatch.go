@@ -885,6 +885,15 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 			if err != nil {
 				return nil, nil, fmt.Errorf("generator: load %s, the database of %s: %w", tsDeps.Database, r.Config.Name, err)
 			}
+			if dialect == "" || dialect == "postgres" {
+				// Deps holds the facade of each version graph the database
+				// declares (#1033), which runs on Postgres.
+				graphs, err := tsrestgen.DepsGraphsOf(schema)
+				if err != nil {
+					return nil, nil, fmt.Errorf("generator: the version graphs of %s, the database of %s: %w", tsDeps.Database, r.Config.Name, err)
+				}
+				tsDeps.Graphs = graphs
+			}
 			keys, err := r.fieldKeysField(tsDeps.Database, schema)
 			if err != nil {
 				return nil, nil, err

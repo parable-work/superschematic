@@ -60,6 +60,9 @@ import type { {{ join .DatabaseTypeImports ", " }} } from '{{ .Deps.DatabaseType
 {{- if .DepsORM }}
 import type { {{ .Deps.ORM }}{{ if .WorkerEvents }}, {{ .DepsTx }}{{ end }} } from '{{ .Deps.DatabaseTypesPackage }}/orm';
 {{- end }}
+{{- if .DepsGraphs }}
+import type { {{ join .DepsGraphFacades ", " }} } from '{{ .GraphFacadeModule }}';
+{{- end }}
 {{- if .DepsRuntimeTypes }}
 import type { {{ join .DepsRuntimeTypes ", " }} } from '{{ .RuntimePackage }}{{ .RuntimeEntry }}';
 {{- end }}
@@ -98,6 +101,22 @@ export interface Deps {
    * one transaction, which enqueue takes.
    */
   readonly orm: {{ .Deps.ORM }};
+{{- if .DepsGraphs }}
+  /**
+   * The facades of {{ .Deps.Database }}'s version graphs over db (#1033), by graph:
+   * the ones the router runs a @graphOperations set through. A write
+   * records the actor its facade was given: graphs.{{ (index .Deps.Graphs 0).Member }}.withActor(id) writes
+   * as a user. Each operation runs in a transaction of its own;
+   * graphs.{{ (index .Deps.Graphs 0).Member }}.inTransaction(tx) runs in the transaction of
+   * orm.transaction(tx => ...), so a graph's writes and the repositories'
+   * commit together and roll back together.
+   */
+  readonly graphs: {
+{{- range .Deps.Graphs }}
+    readonly {{ .Member }}: {{ .Facade }};
+{{- end }}
+  };
+{{- end }}
 {{- else }}
   /** A pool of {{ .Deps.Database }}, the API's database. */
   readonly db: Pool;

@@ -60,13 +60,15 @@ func graphFixture(t *testing.T) apiFixture {
 }
 
 // graphDeps is fixture-graph-api's Deps as the dispatch layer sets it: a
-// pool of its database, which lists postgres first, and the repositories
-// its TypeScript types export.
+// pool of its database, which lists postgres first, the repositories its
+// TypeScript types export, and the facade of the Recipe graph the database
+// declares (#1033).
 var graphDeps = DepsInfo{
 	Database:             graphDB,
 	Dialect:              "postgres",
 	ORM:                  "FixtureVersionGraphDbOrm",
 	DatabaseTypesPackage: "@schemas/fixture-version-graph-db-types",
+	Graphs:               []DepsGraph{{Member: "recipe", Facade: "RecipeGraph"}},
 }
 
 // generateGraph generates the package for fixture, with its MCP endpoint,

@@ -8,6 +8,7 @@
 import type { Pool } from 'pg';
 import type { Authenticator, Logger } from '@superschematic/http-runtime';
 import type { FixtureVersionGraphDbOrm } from '@schemas/fixture-version-graph-db-types/orm';
+import type { RecipeGraph } from '@schemas/fixture-version-graph-db-types/versiongraph';
 import type { Implementations } from './interfaces';
 
 /** What the implementation of fixture-graph-api is built from. */
@@ -24,6 +25,18 @@ export interface Deps {
    * one transaction, which enqueue takes.
    */
   readonly orm: FixtureVersionGraphDbOrm;
+  /**
+   * The facades of fixture-version-graph-db's version graphs over db (#1033), by graph:
+   * the ones the router runs a @graphOperations set through. A write
+   * records the actor its facade was given: graphs.recipe.withActor(id) writes
+   * as a user. Each operation runs in a transaction of its own;
+   * graphs.recipe.inTransaction(tx) runs in the transaction of
+   * orm.transaction(tx => ...), so a graph's writes and the repositories'
+   * commit together and roll back together.
+   */
+  readonly graphs: {
+    readonly recipe: RecipeGraph;
+  };
   /** The API's logger. */
   readonly logger: Logger;
 }

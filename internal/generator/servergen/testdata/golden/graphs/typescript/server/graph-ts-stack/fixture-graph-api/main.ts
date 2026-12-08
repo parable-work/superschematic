@@ -135,11 +135,14 @@ async function main(): Promise<void> {
     config: fixtureGraphApiConfig,
     db: fixtureVersionGraphDbPool,
     orm: createFixtureVersionGraphDbOrm(fixtureVersionGraphDbPool),
+    // The facade of each version graph of its database (#1033), over the
+    // database's pool.
+    graphs: { recipe: new RecipeGraph(versionGraphPool(fixtureVersionGraphDbPool)) },
     logger: logger.child({ api: 'fixture-graph-api' }),
   };
   const fixtureGraphApiImplementations = await construct('fixture-graph-api', 'implementation', () => fixtureGraphApiImpl.create(fixtureGraphApiDeps));
   const fixtureGraphApiAuthenticate = await construct('fixture-graph-api', 'authenticator', () => fixtureGraphApiImpl.authenticate(fixtureGraphApiDeps));
-  app.route('/', fixtureGraphApiApi.buildRouter(fixtureGraphApiImplementations, { authenticate: fixtureGraphApiAuthenticate, orm: fixtureGraphApiDeps.orm, graphs: { recipe: new RecipeGraph(versionGraphPool(fixtureVersionGraphDbPool)) } }));
+  app.route('/', fixtureGraphApiApi.buildRouter(fixtureGraphApiImplementations, { authenticate: fixtureGraphApiAuthenticate, orm: fixtureGraphApiDeps.orm, graphs: { recipe: fixtureGraphApiDeps.graphs.recipe } }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
 

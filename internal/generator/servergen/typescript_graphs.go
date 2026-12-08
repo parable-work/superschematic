@@ -38,8 +38,20 @@ func (d *TypeScriptDatabase) graph(facade, module string, taken names) *TypeScri
 	return g
 }
 
-// servesGraphs reports whether an API the server serves has a
-// @graphOperations set (D138).
+// holdsGraph reports whether the API's Deps holds the facade of the
+// graph whose member of Deps.graphs is member (#1033).
+func (a *TypeScriptAPI) holdsGraph(member string) bool {
+	for _, use := range a.DepsGraphs {
+		if use.Member == member {
+			return true
+		}
+	}
+	return false
+}
+
+// servesGraphs reports whether an entrypoint builds a version graph's
+// facade: an API it serves has a @graphOperations set (D138), or the Deps
+// of one holds its database's graphs (#1033).
 func (s *TypeScriptServer) servesGraphs() bool {
 	return s.VersionGraphPool != ""
 }
