@@ -1409,3 +1409,570 @@ describe('Live Postgres 16 multi-tenancy non-interference (TypeScript)', () => {
 		t.Logf("tenancy_postgres_e2e.test.ts:\n%s", fmt.Sprintf("%s", out))
 	}
 }
+
+// tenancyTicketsDBSchema is a tenant-scoped table whose behaviors keep rows
+// of their own at a create (#1079): Numbering's shared count table, scoped by
+// a link and across the table, and Timers' deadlines sub-table. It holds
+// files too, for the file processor's pass run with no tenant (#1080).
+const tenancyTicketsDBSchema = `import { Contact, Identity } from "superscalar";
+import {
+  AutoGenerate,
+  Numbering,
+  Relation,
+  Timers,
+  User,
+  UserRole,
+  Workflow,
+  attachments,
+  key,
+  queue,
+  tenant,
+  tenantGlobal,
+  tenantMembers,
+  unique,
+} from "@superschematic/db";
+
+@tenant({ hostField: "hostname" })
+export abstract class Workspace {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  @unique
+  hostname: string;
+  name: string;
+}
+
+@tenantMembers()
+export abstract class WorkspaceMember {}
+
+export abstract class Account implements User<{ login: "email"; name: "name" }> {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  @unique
+  email: Contact.Email;
+  name: string;
+}
+
+@tenantGlobal()
+export abstract class Role implements UserRole {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  @unique
+  name: string;
+  permissions: string[];
+}
+
+// One message per object a file named, once the file is gone.
+@queue()
+export abstract class FileReleased {}
+
+export abstract class Desk {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  name: string;
+}
+
+@attachments<Ticket>({ released: FileReleased })
+export abstract class Ticket
+  implements
+    Timers<Ticket, {
+      deadlines: {
+        expire: { start: { create: true }; afterMs: 3600000; then: { transition: "expired"; from: ["open"] } };
+      };
+    }>
+{
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  desk: Relation<Desk, { onDelete: "RESTRICT" }>;
+  title: string;
+  number: Numbering<{ format: "{seq}"; scope: { link: "desk" } }>;
+  reference: Numbering<{ format: "T-{seq}" }>;
+  status: Workflow<{
+    states: ["open", "expired"];
+    transitions: [{ from: "open"; to: "expired" }];
+  }>;
+}
+`
+
+// tenancyTicketsAPISchema creates desks and tickets as a member of a tenant.
+const tenancyTicketsAPISchema = `import { Identity } from "superscalar";
+import {
+  Authenticated,
+  HttpMethod,
+  requirePermission,
+  rest,
+  source,
+  tableOperation,
+  userSessions,
+} from "@superschematic/api";
+import { Desk, Ticket } from "@schemas/tickets-db";
+
+@source(Desk)
+export abstract class DeskView {
+  id: Identity.UUID;
+  name: string;
+}
+
+@source(Desk)
+export abstract class CreateDeskInput {
+  name: string;
+}
+
+@source(Ticket)
+export abstract class TicketView {
+  id: Identity.UUID;
+  deskId: Identity.UUID;
+  title: string;
+  status: string;
+}
+
+@source(Ticket)
+export abstract class CreateTicketInput {
+  title: string;
+}
+
+@userSessions({ register: true })
+export abstract class Auth {}
+
+export class Tickets extends Authenticated {
+  @rest(HttpMethod.POST, "desks")
+  @requirePermission(["tickets.write"])
+  @tableOperation()
+  createDesk(input: CreateDeskInput): DeskView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.POST, "desks/{deskId}/tickets")
+  @requirePermission(["tickets.write"])
+  @tableOperation()
+  createTicket(deskId: Identity.UUID, input: CreateTicketInput): TicketView {
+    throw new Error("schema declaration only");
+  }
+}
+`
+
+func loadTenancyTicketsPostgresFixture(t *testing.T) apiFixture {
+	t.Helper()
+	root := t.TempDir()
+	dbDir := filepath.Join(root, "tickets-db")
+	apiDir := filepath.Join(root, "tickets-api")
+	write := func(path, content string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsconfig := `{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "strict": true,
+    "strictPropertyInitialization": false,
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": false,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@superschematic/api": ["` + filepath.ToSlash(filepath.Join(repoRoot, "packages/api/src/index.ts")) + `"],
+      "@superschematic/db": ["` + filepath.ToSlash(filepath.Join(repoRoot, "packages/db/src/index.ts")) + `"],
+      "@superschematic/schema": ["` + filepath.ToSlash(filepath.Join(repoRoot, "packages/schema/src/index.ts")) + `"],
+      "@superschematic/schema-config": ["` + filepath.ToSlash(filepath.Join(repoRoot, "packages/schema-config/src/index.ts")) + `"],
+      "superscalar": ["` + filepath.ToSlash(filepath.Join(repoRoot, "third_party/superscalar/bindings/typescript/src/index.ts")) + `"],
+      "@schemas/tickets-db": ["` + filepath.ToSlash(filepath.Join(dbDir, "src/index.ts")) + `"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}`
+	write(filepath.Join(dbDir, "package.json"), `{"name":"@schemas/tickets-db","private":true}`+"\n")
+	write(filepath.Join(dbDir, "tsconfig.json"), tsconfig)
+	write(filepath.Join(dbDir, "src", "index.ts"), `export * from "./tickets.schema";`+"\n")
+	write(filepath.Join(dbDir, "src", "tickets.schema.ts"), tenancyTicketsDBSchema)
+	write(filepath.Join(dbDir, "schema.config.json"), `{
+  "name": "tickets-db",
+  "kind": "DB",
+  "tenancy": {
+    "table": "Workspace",
+    "defaultScoped": true
+  },
+  "outputs": {
+    "sql": { "dialects": ["postgres"] },
+    "types": { "typescript": { "enabled": true } }
+  }
+}`)
+	write(filepath.Join(apiDir, "tsconfig.json"), tsconfig)
+	write(filepath.Join(apiDir, "src", "index.ts"), `export * from "./tickets.schema";`+"\n")
+	write(filepath.Join(apiDir, "src", "tickets.schema.ts"), tenancyTicketsAPISchema)
+	write(filepath.Join(apiDir, "schema.config.json"), `{
+  "name": "tickets-api",
+  "kind": "API",
+  "authDb": "tickets-db",
+  "dependencies": [
+    { "name": "tickets-db", "kind": "DB" }
+  ],
+  "tenancy": {
+    "resolve": "host",
+    "failClosedOnUnknownHost": true
+  },
+  "outputs": {
+    "api": { "enabled": true, "language": "TYPESCRIPT" },
+    "types": { "typescript": { "enabled": true } }
+  }
+}`)
+
+	reg := registry.New(naming.Default())
+	dbSchema, err := loader.LoadService(dbDir, loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load tickets-db: %v", err)
+	}
+	apiSchema, err := loader.LoadService(apiDir, loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load tickets-api: %v", err)
+	}
+	deps := map[string]*ir.Schema{"tickets-db": dbSchema}
+	endpoints, err := apigen.Generate(apiSchema, apigen.Options{
+		Provider:       sessionauth.Provider{},
+		SchemaName:     "tickets-api",
+		Dependencies:   deps,
+		Clock:          fixedClock,
+		ToolInvocation: reg.ToolInvocationPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("apigen.Generate: %v", err)
+	}
+	return apiFixture{
+		name:      "tickets-api",
+		schema:    apiSchema,
+		deps:      deps,
+		authDB:    dbSchema,
+		endpoints: endpoints,
+		registry:  reg,
+		depsInfo: DepsInfo{
+			Database:             "tickets-db",
+			Dialect:              "postgres",
+			ORM:                  "TicketsDbOrm",
+			DatabaseTypesPackage: "@schemas/tickets-db-types",
+		},
+	}
+}
+
+// TestTenancyPostgresNumberingTimersAndFiles creates a ticket whose table
+// composes Numbering and Timers in two tenants (#1079), under a superuser
+// connection and a NOSUPERUSER NOBYPASSRLS role: each create answers 200,
+// each tenant counts from 1, and each deadline row is its ticket's tenant's.
+// It then runs the file processor's pass once with no tenant active, as a
+// job does (#1080): one pending file of each tenant is processed, and each
+// result is recorded in its own tenant.
+func TestTenancyPostgresNumberingTimersAndFiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping live Postgres tenancy tickets E2E test in -short mode")
+	}
+	adminDSN := os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL")
+	if adminDSN == "" {
+		adminDSN = os.Getenv("SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL")
+	}
+	if adminDSN == "" {
+		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL or SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL to run live Postgres multi-tenancy E2E tests")
+	}
+
+	fx := loadTenancyTicketsPostgresFixture(t)
+	ddlOut, err := sqlgen.Generate(fx.authDB, sqlgen.Options{SchemaName: "tickets-db"})
+	if err != nil {
+		t.Fatalf("sqlgen.Generate: %v", err)
+	}
+	sqlDir := t.TempDir()
+	if err := sqlgen.WriteDDL(ddlOut, sqlDir); err != nil {
+		t.Fatalf("sqlgen.WriteDDL: %v", err)
+	}
+	rawCreateSQL, err := os.ReadFile(filepath.Join(sqlDir, "create.sql"))
+	if err != nil {
+		t.Fatalf("read create.sql: %v", err)
+	}
+	// The behaviors' tables key on the tenant first, as the guide says.
+	for _, want := range []string{
+		`PRIMARY KEY ("tenant_id", scope)`,
+		`ON ticket_timers_deadlines USING BTREE ("tenant_id", ticket_id, "name")`,
+		`ALTER TABLE "ticket_attachments" FORCE ROW LEVEL SECURITY;`,
+	} {
+		if !strings.Contains(string(rawCreateSQL), want) {
+			t.Fatalf("generated create.sql missing %q:\n%s", want, rawCreateSQL)
+		}
+	}
+
+	tree := materializeAPI(t, fx)
+	tree.typeCheck(t)
+	createSQLPath := filepath.Join(tree.apiDir, "create.sql")
+	if err := os.WriteFile(createSQLPath, pgtest.CreateSQL(rawCreateSQL), 0o644); err != nil {
+		t.Fatalf("write create.sql: %v", err)
+	}
+
+	suffix := randomHexSuffix(t)
+	pgSchema := "tenancy_tickets_ts_" + suffix
+	pgRole := "tenancy_tickets_ts_app_" + suffix
+	const pgPass = "testpass"
+	roleDSN := withPostgresRoleCredentials(t, adminDSN, pgRole, pgPass)
+
+	testScript := `import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { Hono } from 'hono';
+import pg from 'pg';
+import { NoTenantError, ObjectNotFoundError, createTestTenantContext, withTenant } from '@superschematic/http-runtime';
+import { postgresIdentityStore } from '@superschematic/http-runtime/identity';
+import { processFiles, uuidToDb } from '@superschematic/http-runtime/postgres';
+import { defineProvider, providersFrom } from '@superschematic/http-runtime/providers';
+import { identityDescriptor } from '@schemas/tickets-db-types/identity';
+import { createOrm } from '@schemas/tickets-db-types/orm';
+import { buildRouter, identityService } from './router';
+
+const adminDsn = process.env.PG_ADMIN_DSN!;
+const roleDsn = process.env.PG_ROLE_DSN!;
+const pgSchema = process.env.PG_SCHEMA!;
+const pgRole = process.env.PG_ROLE!;
+const pgPass = process.env.PG_PASS!;
+const createSql = readFileSync(process.env.CREATE_SQL_PATH!, 'utf8');
+
+let admin: pg.Client;
+
+beforeAll(async () => {
+  admin = new pg.Client({ connectionString: adminDsn });
+  await admin.connect();
+  await admin.query('CREATE SCHEMA ' + pgSchema);
+  await admin.query('SET search_path TO ' + pgSchema + ', public');
+  await admin.query(createSql);
+  await admin.query(
+    "CREATE ROLE " + pgRole + " LOGIN PASSWORD '" + pgPass + "' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE",
+  );
+  await admin.query('GRANT USAGE ON SCHEMA ' + pgSchema + ' TO ' + pgRole);
+  await admin.query('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ' + pgSchema + ' TO ' + pgRole);
+  await admin.query('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ' + pgSchema + ' TO ' + pgRole);
+  await admin.query('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ' + pgSchema + ' TO ' + pgRole);
+  await admin.query('ALTER ROLE ' + pgRole + ' SET search_path TO ' + pgSchema + ', public');
+});
+
+afterAll(async () => {
+  try {
+    await admin.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1', [pgRole]);
+    await admin.query('DROP SCHEMA IF EXISTS ' + pgSchema + ' CASCADE');
+    await admin.query('DROP OWNED BY ' + pgRole);
+    await admin.query('DROP ROLE IF EXISTS ' + pgRole);
+  } finally {
+    await admin.end();
+  }
+});
+
+/** A bucket in memory. */
+function memoryBucket(objects: Map<string, Uint8Array>) {
+  const objectOf = (name: string) => ({ name, size: objects.get(name)!.byteLength });
+  return {
+    name: 'mem',
+    async put(name: string, body: Uint8Array | string) {
+      objects.set(name, typeof body === 'string' ? new TextEncoder().encode(body) : body);
+      return { ...objectOf(name), created: true };
+    },
+    async head(name: string) {
+      return objects.has(name) ? objectOf(name) : undefined;
+    },
+    async get(name: string) {
+      if (!objects.has(name)) throw new ObjectNotFoundError('mem', name);
+      return { object: objectOf(name), body: new Response(objects.get(name)!).body! };
+    },
+    async delete(name: string) {
+      objects.delete(name);
+    },
+    async list() {
+      return { objects: [] };
+    },
+    async signedUrl(name: string) {
+      return 'https://mem.example/' + name;
+    },
+  };
+}
+
+const textFiles = defineProvider({
+  name: 'upper',
+  implements: 'files',
+  config: {},
+  create() {
+    return {
+      mediaTypes: ['text/*'],
+      async extractText(file: { bytes: Uint8Array }) {
+        return { text: new TextDecoder().decode(file.bytes).toUpperCase() };
+      },
+      async preview() {
+        return undefined;
+      },
+    };
+  },
+});
+
+async function runScenario(label: string, dsn: string, tenantA: string, tenantB: string) {
+  const hostA = 'alpha-' + label + '.tickets.test';
+  const hostB = 'beta-' + label + '.tickets.test';
+  await admin.query('INSERT INTO workspace (id, hostname, name) VALUES ($1::uuid, $2, $3)', [tenantA, hostA, 'Tenant A']);
+  await admin.query('INSERT INTO workspace (id, hostname, name) VALUES ($1::uuid, $2, $3)', [tenantB, hostB, 'Tenant B']);
+  const ctxA = createTestTenantContext(tenantA, hostA);
+  const ctxB = createTestTenantContext(tenantB, hostB);
+
+  const pool = new pg.Pool({ connectionString: dsn, options: '-c search_path=' + pgSchema + ',public', max: 4 });
+  try {
+    const roleInfo = await pool.query('SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user');
+    if (label === 'nobypassrls') {
+      expect(roleInfo.rows[0].rolsuper).toBe(false);
+      expect(roleInfo.rows[0].rolbypassrls).toBe(false);
+    } else {
+      expect(roleInfo.rows[0].rolsuper || roleInfo.rows[0].rolbypassrls).toBe(true);
+    }
+
+    const identityStore = postgresIdentityStore(pool, identityDescriptor);
+    const identity = identityService({
+      store: identityStore,
+      config: { password: { argon2: { memoryKiB: 64, iterations: 1, parallelism: 1 } } },
+    });
+    const orm = createOrm(pool);
+    const app = new Hono();
+    app.route('/', buildRouter({}, { identity, orm }));
+
+    const email = 'agent-' + label + '@tickets.test';
+    const role = await identityStore.createRole('agent_' + label, ['tickets.write']);
+    const reg = await identity.register({ login: email, name: 'Agent', password: 'a very strong agent password', session: 'bearer' });
+    if (reg.pending) throw new Error('expected registration not pending');
+    const userId = reg.user.id;
+    await orm.workspaceMember.createOne({ tenantId: tenantA, userId, createdAt: new Date() });
+    await orm.workspaceMember.createOne({ tenantId: tenantB, userId, createdAt: new Date() });
+    await withTenant(ctxA, () => identityStore.grantRole(userId, role.id, new Date()));
+    await withTenant(ctxB, () => identityStore.grantRole(userId, role.id, new Date()));
+    const loginRes = await app.request('http://' + hostA + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ login: email, password: 'a very strong agent password', session: 'bearer' }),
+    });
+    expect(loginRes.status).toBe(200);
+    const token: string = (await loginRes.json()).data.token;
+
+    const call = async (host: string, path: string, body: unknown) => {
+      const res = await app.request('http://' + host + '/api' + path, {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const text = await res.text();
+      return { status: res.status, body: text ? JSON.parse(text) : null };
+    };
+
+    // #1079: a create on a table with Numbering and Timers, in each tenant.
+    const deskA = await call(hostA, '/desks', { name: 'Support A' });
+    expect(deskA.status).toBe(200);
+    const deskB = await call(hostB, '/desks', { name: 'Support B' });
+    expect(deskB.status).toBe(200);
+    const created: { tenant: string; id: string }[] = [];
+    for (const [host, tenant, desk, title] of [
+      [hostA, tenantA, deskA.body.data.id, 'A first'],
+      [hostA, tenantA, deskA.body.data.id, 'A second'],
+      [hostB, tenantB, deskB.body.data.id, 'B first'],
+    ] as const) {
+      const ticket = await call(host, '/desks/' + desk + '/tickets', { title });
+      expect(ticket.status, JSON.stringify(ticket.body)).toBe(200);
+      expect(ticket.body.data.status).toBe('open');
+      created.push({ tenant, id: ticket.body.data.id });
+    }
+
+    const numbered = await admin.query(
+      'SELECT tenant_id::text AS tenant, title, number, reference FROM ticket WHERE tenant_id = ANY($1::uuid[]) ORDER BY title',
+      [[tenantA, tenantB]],
+    );
+    expect(numbered.rows).toEqual([
+      { tenant: tenantA, title: 'A first', number: '1', reference: 'T-1' },
+      { tenant: tenantA, title: 'A second', number: '2', reference: 'T-2' },
+      // Each tenant counts from 1, across the table as within a desk.
+      { tenant: tenantB, title: 'B first', number: '1', reference: 'T-1' },
+    ]);
+    const counts = await admin.query(
+      'SELECT tenant_id::text AS tenant, last FROM ticket_reference_counts WHERE tenant_id = ANY($1::uuid[]) ORDER BY last DESC',
+      [[tenantA, tenantB]],
+    );
+    expect(counts.rows.map(r => [r.tenant, Number(r.last)])).toEqual([
+      [tenantA, 2],
+      [tenantB, 1],
+    ]);
+    const deadlines = await admin.query(
+      'SELECT d.tenant_id::text AS tenant, t.tenant_id::text AS ticket_tenant, d.name, d.due_at IS NOT NULL AS due FROM ticket_timers_deadlines d JOIN ticket t ON t.id = d.ticket_id WHERE d.tenant_id = ANY($1::uuid[])',
+      [[tenantA, tenantB]],
+    );
+    expect(deadlines.rows).toHaveLength(3);
+    for (const row of deadlines.rows) {
+      expect(row).toMatchObject({ name: 'expire', due: true });
+      expect(row.tenant).toBe(row.ticket_tenant);
+    }
+
+    // #1080: one pending file in each tenant, and one pass with no tenant.
+    const objects = new Map<string, Uint8Array>();
+    const files: { tenant: string; key: string; text: string }[] = [];
+    for (const [i, { tenant, id }] of [created[0]!, created[2]!].entries()) {
+      const key = 'attachments/' + label + '-' + i;
+      const text = 'file of ' + (tenant === tenantA ? 'alpha' : 'beta');
+      objects.set(key, new TextEncoder().encode(text));
+      await admin.query(
+        "INSERT INTO ticket_attachments (tenant_id, ticket_id, name, media_type, size, content_hash, object_key, state, extraction) VALUES ($1::uuid, $2::uuid, 'notes.txt', 'text/plain', $3, $4, $5, 'ready', 'pending')",
+        [tenant, uuidToDb(id), text.length, String(i).repeat(64), key],
+      );
+      files.push({ tenant, key, text: text.toUpperCase() });
+    }
+    // With no tenant and no bypass, the attachments still refuse to read.
+    await expect(orm.attachments.pending('extraction')).rejects.toThrow(NoTenantError);
+
+    const providers = providersFrom({ slots: { FILES: 'files' }, config: { FILES: 'upper' }, definitions: [textFiles] });
+    const run = await processFiles({ orm, providers, bucket: memoryBucket(objects) as never });
+    expect(run).toEqual({ extracted: 2, previewed: 0, failed: 0 });
+    const processed = await admin.query(
+      'SELECT tenant_id::text AS tenant, object_key, extraction, extracted_text FROM ticket_attachments WHERE tenant_id = ANY($1::uuid[]) ORDER BY object_key',
+      [[tenantA, tenantB]],
+    );
+    expect(processed.rows).toEqual(files.map(f => ({ tenant: f.tenant, object_key: f.key, extraction: 'done', extracted_text: f.text })));
+    // Nothing is left pending in either tenant.
+    expect(await withTenant(ctxA, () => orm.attachments.pending('extraction'))).toEqual([]);
+    expect(await withTenant(ctxB, () => orm.attachments.pending('extraction'))).toEqual([]);
+  } finally {
+    await pool.end();
+  }
+}
+
+describe('tenancy with Numbering, Timers and the file processor on Postgres', () => {
+  test('superuser role (RLS bypassed)', async () => {
+    await runScenario('superuser', adminDsn, '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222');
+  });
+
+  test('NOSUPERUSER NOBYPASSRLS role (RLS enforced)', async () => {
+    await runScenario('nobypassrls', roleDsn, '33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444');
+  });
+});
+`
+	testFile := filepath.Join(tree.apiDir, "tenancy_tickets_postgres.test.ts")
+	if err := os.WriteFile(testFile, []byte(testScript), 0o644); err != nil {
+		t.Fatalf("write test file: %v", err)
+	}
+	run := exec.Command(tree.bun, "test", testFile, "--timeout=120000")
+	run.Dir = tree.apiDir
+	run.Env = append(os.Environ(),
+		"PG_ADMIN_DSN="+adminDSN,
+		"PG_ROLE_DSN="+roleDSN,
+		"PG_SCHEMA="+pgSchema,
+		"PG_ROLE="+pgRole,
+		"PG_PASS="+pgPass,
+		"CREATE_SQL_PATH="+createSQLPath,
+	)
+	out, err := run.CombinedOutput()
+	if err != nil {
+		t.Fatalf("tenancy_tickets_postgres.test.ts failed: %v\n%s", err, out)
+	}
+	if testing.Verbose() {
+		t.Logf("tenancy_tickets_postgres.test.ts:\n%s", out)
+	}
+}

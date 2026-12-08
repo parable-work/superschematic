@@ -261,6 +261,9 @@ type PendingObject struct {
 	ObjectKey   string `json:"objectKey"`
 	MediaType   string `json:"mediaType"`
 	ContentHash string `json:"contentHash"`
+	// TenantID is the tenant whose files name the object, when Pending
+	// read every tenant's under the system bypass (#1080); "" otherwise.
+	TenantID string `json:"tenantId,omitempty"`
 }
 
 // ProcessedPart is what a processor made of an object's text or preview:
@@ -1621,6 +1624,9 @@ func (a *Attachments) Release(ctx context.Context, objectKey string, bucket Buck
 
 // Pending is the objects whose extraction or preview (kind) a processor
 // has yet to make, each once, oldest first, at most limit (100 when 0).
+// Under the system bypass with no tenant active, a tenant-scoped table's
+// files of every tenant are read, each object once per tenant, with
+// TenantID naming the tenant (#1080).
 func (a *Attachments) Pending(ctx context.Context, kind string, limit int) ([]PendingObject, error) {
 	if a == nil {
 		return nil, ErrNoDatabase
@@ -1641,7 +1647,11 @@ func (a *Attachments) Pending(ctx context.Context, kind string, limit int) ([]Pe
 		if err != nil {
 			return nil, err
 		}
-		branch := fmt.Sprintf(`SELECT "object_key", "media_type", "content_hash", "uploaded_at" FROM %s WHERE %s = 'pending' AND "state" = 'ready'`, holder.Table, column)
+		tenant := `CAST(NULL AS TEXT)`
+		if holder.TenantScoped && !filterTenant {
+			tenant = fmt.Sprintf(`CAST(%s AS TEXT)`, holder.tenantCol())
+		}
+		branch := fmt.Sprintf(`SELECT "object_key", "media_type", "content_hash", "uploaded_at", %s AS "tenant" FROM %s WHERE %s = 'pending' AND "state" = 'ready'`, tenant, holder.Table, column)
 		if filterTenant {
 			if len(queryArgs) == 0 {
 				queryArgs = append(queryArgs, tenantID)
@@ -1650,19 +1660,19 @@ func (a *Attachments) Pending(ctx context.Context, kind string, limit int) ([]Pe
 		}
 		unions = append(unions, branch)
 	}
-	rows, err := a.host.Query(ctx, fmt.Sprintf(`SELECT "object_key", min("media_type") AS media_type, min("content_hash") AS content_hash FROM (%s) AS files GROUP BY "object_key" ORDER BY min("uploaded_at") LIMIT %d`, strings.Join(unions, " UNION ALL "), limit), queryArgs...)
+	rows, err := a.host.Query(ctx, fmt.Sprintf(`SELECT "object_key", min("media_type") AS media_type, min("content_hash") AS content_hash, "tenant" FROM (%s) AS files GROUP BY "object_key", "tenant" ORDER BY min("uploaded_at") LIMIT %d`, strings.Join(unions, " UNION ALL "), limit), queryArgs...)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]PendingObject, len(rows))
 	for i, one := range rows {
-		out[i] = PendingObject{ObjectKey: text(one, "object_key"), MediaType: text(one, "media_type"), ContentHash: text(one, "content_hash")}
+		out[i] = PendingObject{ObjectKey: text(one, "object_key"), MediaType: text(one, "media_type"), ContentHash: text(one, "content_hash"), TenantID: text(one, "tenant")}
 	}
 	return out, nil
 }
 
 // Processed records what a file processor made of an object, on every
-// file that names it, and answers how many.
+// file of the active tenant that names it, and answers how many.
 func (a *Attachments) Processed(ctx context.Context, in ProcessedInput) (int64, error) {
 	if a == nil {
 		return 0, ErrNoDatabase

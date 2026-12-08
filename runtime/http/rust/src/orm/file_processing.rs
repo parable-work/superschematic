@@ -23,6 +23,11 @@
 //! what is pending or recording a failure, is the pass's own, which its
 //! caller's job or worker retries.
 //!
+//! With tenancy, repositories scoped to a tenant take that tenant's files.
+//! Repositories under the system bypass (`as_system`), as a job's pass
+//! runs, read every tenant's pending files, and each file's result is
+//! recorded on that file's tenant's rows alone (#1080).
+//!
 //! It runs within its caller's invocation, a job's or a worker's, over the
 //! repositories' `attachments()` on Postgres or on a SQLite file, in the
 //! caller's transaction or none:
@@ -81,6 +86,18 @@ pub trait PendingFiles {
         extraction: Option<&Processed>,
         preview: Option<&Processed>,
     ) -> Result<u64, Error>;
+
+    /// Records what a processor made of `file`, inside the tenant
+    /// `pending` named for it when it read every tenant's files under the
+    /// system bypass (#1080); [`Self::processed`] unless overridden.
+    async fn processed_file(
+        &self,
+        file: &PendingFile,
+        extraction: Option<&Processed>,
+        preview: Option<&Processed>,
+    ) -> Result<u64, Error> {
+        self.processed(&file.object_key, extraction, preview).await
+    }
 }
 
 /// What [`process_attachment`] reads and writes for async media sanitization
@@ -129,6 +146,35 @@ impl<C: super::postgres::CoreClient> PendingFiles for super::rowfeatures::Attach
     ) -> Result<u64, Error> {
         super::rowfeatures::Attachments::processed(self, object_key, extraction, preview).await
     }
+
+    async fn processed_file(
+        &self,
+        file: &PendingFile,
+        extraction: Option<&Processed>,
+        preview: Option<&Processed>,
+    ) -> Result<u64, Error> {
+        match &file.tenant_id {
+            Some(tenant) => {
+                super::rowfeatures::Attachments::processed_in_tenant(
+                    self,
+                    tenant,
+                    &file.object_key,
+                    extraction,
+                    preview,
+                )
+                .await
+            }
+            None => {
+                super::rowfeatures::Attachments::processed(
+                    self,
+                    &file.object_key,
+                    extraction,
+                    preview,
+                )
+                .await
+            }
+        }
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -144,6 +190,29 @@ impl PendingFiles for super::rowfeatures::sqlite::Attachments<'_, '_> {
         preview: Option<&Processed>,
     ) -> Result<u64, Error> {
         super::rowfeatures::sqlite::Attachments::processed(self, object_key, extraction, preview)
+    }
+
+    async fn processed_file(
+        &self,
+        file: &PendingFile,
+        extraction: Option<&Processed>,
+        preview: Option<&Processed>,
+    ) -> Result<u64, Error> {
+        match &file.tenant_id {
+            Some(tenant) => super::rowfeatures::sqlite::Attachments::processed_in_tenant(
+                self,
+                tenant,
+                &file.object_key,
+                extraction,
+                preview,
+            ),
+            None => super::rowfeatures::sqlite::Attachments::processed(
+                self,
+                &file.object_key,
+                extraction,
+                preview,
+            ),
+        }
     }
 }
 
@@ -244,12 +313,12 @@ pub async fn process_files<A: PendingFiles + ?Sized>(
                     match kind {
                         ProcessingKind::Extraction => {
                             attachments
-                                .processed(&file.object_key, Some(&failed), None)
+                                .processed_file(&file, Some(&failed), None)
                                 .await?
                         }
                         ProcessingKind::Preview => {
                             attachments
-                                .processed(&file.object_key, None, Some(&failed))
+                                .processed_file(&file, None, Some(&failed))
                                 .await?
                         }
                     };
@@ -325,7 +394,7 @@ async fn process_one<A: PendingFiles + ?Sized>(
                 value: Some(text),
             };
             attachments
-                .processed(&file.object_key, Some(&done), None)
+                .processed_file(file, Some(&done), None)
                 .await
                 .map_err(|err| err.to_string())?;
         }
@@ -359,7 +428,7 @@ async fn process_one<A: PendingFiles + ?Sized>(
                 value: Some(object),
             };
             attachments
-                .processed(&file.object_key, None, Some(&done))
+                .processed_file(file, None, Some(&done))
                 .await
                 .map_err(|err| err.to_string())?;
         }

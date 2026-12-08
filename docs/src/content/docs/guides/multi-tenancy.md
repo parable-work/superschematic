@@ -499,6 +499,23 @@ with a foreign key to the `@tenant` table:
   claim and lifecycle statements run in short transactions with `SET LOCAL`
   bypass so RLS stays enforced with zero connection-pool leakage.
 
+### Jobs
+
+A `@job` runs with no tenant. Nothing resolves a host, a path or a claim for
+it, and it has no message to restore one from. Its reads and writes of
+tenant-scoped tables fail closed, as an unscoped request's do. A job that works
+across tenants runs under the system bypass (`orm.asSystem()` or
+`withSystemBypass` in TypeScript, `tenancy.WithSystemBypass(ctx)` in Go,
+`as_system()` in Rust): it reads, updates and deletes the rows of every tenant,
+and an insert still needs a `TenantContext`.
+
+The file processing pass is such a job's work. Run with no tenant,
+`processPendingFiles` (TypeScript), `ProcessPendingFiles` (Go) and
+`process_pending_files` (Rust) read the pending files of every tenant under the
+system bypass, and record each file's result inside that file's tenant. A pass
+run inside a tenant, as an operation's after an upload, takes that tenant's
+files alone.
+
 ## Closed RFC 9457 error-sanitization boundary
 
 Multi-tenant APIs enforce a closed error boundary across Go, TypeScript, and

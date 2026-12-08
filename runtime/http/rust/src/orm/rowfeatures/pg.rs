@@ -334,6 +334,9 @@ impl<'r, 'a, C: CoreClient> Attachments<'r, 'a, C> {
 
     /// The objects whose extraction or preview a processor has yet to
     /// make, each once, oldest first, at most `limit` (100 unless set).
+    /// Under the system bypass with no tenant, a tenant-scoped table's
+    /// files of every tenant are read, each object once per tenant, with
+    /// `tenant_id` naming the tenant (#1080).
     pub async fn pending(
         &self,
         kind: ProcessingKind,
@@ -343,14 +346,32 @@ impl<'r, 'a, C: CoreClient> Attachments<'r, 'a, C> {
     }
 
     /// Records what a file processor made of an object, its text, its
-    /// preview or both, on every file that names it; answers how many.
+    /// preview or both, on every file of the active tenant that names it;
+    /// answers how many.
     pub async fn processed(
         &self,
         object_key: &str,
         extraction: Option<&Processed>,
         preview: Option<&Processed>,
     ) -> Result<u64, Error> {
-        self.0.processed(object_key, extraction, preview).await
+        self.0
+            .processed(object_key, None, extraction, preview)
+            .await
+    }
+
+    /// [`Self::processed`] on the files of `tenant_id`, a tenant `pending`
+    /// named under the system bypass (#1080): the session holds that
+    /// tenant or the bypass.
+    pub async fn processed_in_tenant(
+        &self,
+        tenant_id: &str,
+        object_key: &str,
+        extraction: Option<&Processed>,
+        preview: Option<&Processed>,
+    ) -> Result<u64, Error> {
+        self.0
+            .processed(object_key, Some(tenant_id), extraction, preview)
+            .await
     }
 }
 

@@ -257,8 +257,10 @@ set whose members each expire (`@key({ use: "set", ttlSeconds, maxMembers
   member immediately returns 403 for that tenant without disturbing their
   global session or other tenants), tenant-namespaced `MemoryStore`
   (`{store}@{tenant}:...`) and `Bucket` (`tenants/<tenantId>/...`),
-  single-tenant queue claim batches with worker tenant restoration, and
-  `PublicDeps` on `@publicRoute` sets (`@publicRoute({ allowTenantGlobalDb:
+  single-tenant queue claim batches with worker tenant restoration, a
+  `@job` that runs with no tenant (the file processing pass it runs reads
+  every tenant's files under the system bypass and records each in its own
+  tenant), and `PublicDeps` on `@publicRoute` sets (`@publicRoute({ allowTenantGlobalDb:
   true })` for `@tenantGlobal` tables only). Every `@query` reading a
   `@tenantScoped` table must place `:tenant(alias)` in `WHERE`/`ON`
   (verified by `check` and `queries verify`). Adding or removing

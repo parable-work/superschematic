@@ -409,6 +409,10 @@ pub struct PendingFile {
     pub object_key: String,
     pub media_type: String,
     pub content_hash: String,
+    /// The tenant whose files name the object, when `pending` read every
+    /// tenant's under the system bypass (#1080); `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
 }
 
 /// What `pending` lists: a file's text or its preview.

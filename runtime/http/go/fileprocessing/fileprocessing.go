@@ -25,6 +25,11 @@
 // It runs within its caller's invocation: a job's or a worker's, or an
 // operation's after a write. Each slot's provider runs as its own
 // principal (D159), as providers.Providers binds every call into it.
+//
+// With tenancy, a pass whose ctx carries a tenant takes that tenant's
+// files. A pass with none, as a job's is, reads every tenant's pending
+// files under the system bypass and records each file's result inside
+// that file's tenant (#1080).
 package fileprocessing
 
 import (
@@ -39,6 +44,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/bucket"
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
@@ -151,13 +157,27 @@ func Process(ctx context.Context, options Options) (Run, error) {
 		}
 		return out, nil
 	}
+	// With no tenant in ctx, every tenant's files are read under the system
+	// bypass, and each result is recorded in its file's tenant (#1080).
+	readCtx := ctx
+	if _, ok := tenancy.FromContext(ctx); !ok && !tenancy.IsSystemBypass(ctx) {
+		readCtx = tenancy.WithSystemBypass(ctx)
+	}
 	for _, kind := range []string{rowrefs.KindExtraction, rowrefs.KindPreview} {
-		pending, err := options.Attachments.Pending(ctx, kind, limit)
+		pending, err := options.Attachments.Pending(readCtx, kind, limit)
 		if err != nil {
 			return run, err
 		}
 		for _, file := range pending {
-			err := processOne(ctx, options, file, kind, maxBytes, preview, processors)
+			fileCtx := readCtx
+			if file.TenantID != "" {
+				tc, err := tenancy.RestoreForWorker(file.TenantID)
+				if err != nil {
+					return run, err
+				}
+				fileCtx = tenancy.WithContext(ctx, tc)
+			}
+			err := processOne(fileCtx, options, file, kind, maxBytes, preview, processors)
 			if err == nil {
 				if kind == rowrefs.KindExtraction {
 					run.Extracted++
@@ -172,7 +192,7 @@ func Process(ctx context.Context, options Options) (Run, error) {
 			if kind == rowrefs.KindPreview {
 				in = rowrefs.ProcessedInput{ObjectKey: file.ObjectKey, Preview: failed}
 			}
-			if _, err := options.Attachments.Processed(ctx, in); err != nil {
+			if _, err := options.Attachments.Processed(fileCtx, in); err != nil {
 				return run, err
 			}
 			run.Failed++

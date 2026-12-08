@@ -2232,25 +2232,40 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             ProcessingKind::Preview => r#""preview""#,
             ProcessingKind::Extraction => r#""extraction""#,
         };
-        let unions = self
-            .definition
-            .holders
-            .values()
-            .map(|holder| {
-                format!(
-                    r#"SELECT "object_key", "media_type", "content_hash", "uploaded_at" FROM {} WHERE {column} = 'pending' AND "state" = 'ready'"#,
-                    holder.table
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
+        let mut args = Vec::new();
+        let mut unions = Vec::new();
+        for (table, holder) in &self.definition.holders {
+            let scoped = self.host.tenant_scoped(table, holder.tenant_scoped);
+            let tenant_id = self
+                .host
+                .require_tenant(table, holder.tenant_scoped, false)?;
+            // Under the system bypass a tenant-scoped table's files of every
+            // tenant are read, each named with its tenant, so the pass
+            // records each file's result inside that tenant (#1080).
+            let (tenant, condition) = match tenant_id {
+                Some(tid) => {
+                    args.push(Value::from(tid));
+                    (
+                        "CAST(NULL AS TEXT)".to_owned(),
+                        format!(r#" AND "tenant_id" = ${}"#, args.len()),
+                    )
+                }
+                None if scoped => (self.host.sql().text(r#""tenant_id""#), String::new()),
+                None => ("CAST(NULL AS TEXT)".to_owned(), String::new()),
+            };
+            unions.push(format!(
+                r#"SELECT "object_key", "media_type", "content_hash", "uploaded_at", {tenant} AS "tenant" FROM {} WHERE {column} = 'pending' AND "state" = 'ready'{condition}"#,
+                holder.table
+            ));
+        }
+        let unions = unions.join(" UNION ALL ");
         let rows = self
             .host
             .rows(
                 &format!(
-                    r#"SELECT "object_key", min("media_type") AS media_type, min("content_hash") AS content_hash FROM ({unions}) AS files GROUP BY "object_key" ORDER BY min("uploaded_at") LIMIT {limit}"#
+                    r#"SELECT "object_key", min("media_type") AS media_type, min("content_hash") AS content_hash, "tenant" FROM ({unions}) AS files GROUP BY "object_key", "tenant" ORDER BY min("uploaded_at") LIMIT {limit}"#
                 ),
-                &[],
+                &args,
             )
             .await?;
         Ok(rows
@@ -2259,13 +2274,19 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                 object_key: text(&r[0]),
                 media_type: text(&r[1]),
                 content_hash: text(&r[2]),
+                tenant_id: optional(&r[3]),
             })
             .collect())
     }
 
+    /// Records what a processor made of an object on every file of the
+    /// active tenant that names it, or of `in_tenant`'s when set: a tenant
+    /// a pass read under the system bypass (#1080), which the session must
+    /// hold or bypass.
     pub(super) async fn processed(
         &self,
         object_key: &str,
+        in_tenant: Option<&str>,
         extraction: Option<&Processed>,
         preview: Option<&Processed>,
     ) -> Result<u64, Error> {
@@ -2290,15 +2311,44 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         let mut n = 0;
         let mut woken: Vec<String> = Vec::new();
         for (table, holder) in &self.definition.holders {
+            let tenant_id = match in_tenant {
+                Some(tid) if self.host.tenant_scoped(table, holder.tenant_scoped) => {
+                    match self.host.inner.tenant() {
+                        Some(active) if active != tid => {
+                            return Err(Error::NoTenant(format!(
+                                "the active tenant is not the tenant of the files of {table} being recorded"
+                            )))
+                        }
+                        Some(_) => {}
+                        None if self.host.inner.system_bypass() => {}
+                        None => {
+                            return Err(Error::NoTenant(format!(
+                                "tenant context is required for {table}"
+                            )))
+                        }
+                    }
+                    Some(tid)
+                }
+                Some(_) => None,
+                None => self
+                    .host
+                    .require_tenant(table, holder.tenant_scoped, false)?,
+            };
+            let mut values = args.clone();
+            let mut condition = String::new();
+            if let Some(tid) = tenant_id {
+                values.push(Value::from(tid));
+                condition = format!(r#" AND "tenant_id" = ${}"#, values.len());
+            }
             let touched = self
                 .host
                 .execute(
                     &format!(
-                        r#"UPDATE {} SET {} WHERE "object_key" = $1"#,
+                        r#"UPDATE {} SET {} WHERE "object_key" = $1{condition}"#,
                         holder.table,
                         sets.join(", ")
                     ),
-                    &args,
+                    &values,
                 )
                 .await?;
             n += touched;

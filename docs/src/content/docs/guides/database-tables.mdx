@@ -1981,6 +1981,11 @@ export const createJobs: JobsConstructor = deps => ({
 });
 ```
 
+With tenancy, a job has no tenant. The pass then reads the pending files of
+every tenant under the system bypass, and records each file's result inside
+that file's tenant ([Jobs](/superschematic/guides/multi-tenancy/#jobs) in
+Multi-tenancy).
+
 The Go and Rust runtimes make the same pass, over the same scenarios
 (`runtime/http/testdata/file_processing_parity.json`): Go's
 `fileprocessing.Process`, which a generated Go API's

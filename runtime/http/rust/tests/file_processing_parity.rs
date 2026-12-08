@@ -205,6 +205,7 @@ impl PendingFiles for MemAttachments {
                 object_key: row.object_key.clone(),
                 media_type: row.media_type.clone(),
                 content_hash: "h".into(),
+                tenant_id: None,
             });
         }
         out.truncate(limit as usize);

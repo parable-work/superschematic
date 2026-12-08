@@ -22,6 +22,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/bucket"
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
@@ -431,5 +432,88 @@ func TestProcessNeedsItsSeams(t *testing.T) {
 	}
 	if _, err := Process(context.Background(), Options{Attachments: &memAttachments{}}); err == nil {
 		t.Error("a pass with no bucket ran")
+	}
+}
+
+// tenantAttachments are one pending file per tenant, as Pending reads them
+// under the system bypass, which record the tenant each call ran in.
+type tenantAttachments struct {
+	files []rowrefs.PendingObject
+	reads []string
+	wrote map[string]string
+}
+
+func scopeOf(ctx context.Context) string {
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		return "tenant:" + tc.TenantID()
+	}
+	if tenancy.IsSystemBypass(ctx) {
+		return "bypass"
+	}
+	return "none"
+}
+
+func (a *tenantAttachments) Pending(ctx context.Context, kind string, _ int) ([]rowrefs.PendingObject, error) {
+	a.reads = append(a.reads, kind+":"+scopeOf(ctx))
+	if kind != rowrefs.KindExtraction {
+		return nil, nil
+	}
+	return a.files, nil
+}
+
+func (a *tenantAttachments) Processed(ctx context.Context, in rowrefs.ProcessedInput) (int64, error) {
+	a.wrote[in.ObjectKey] = scopeOf(ctx) + ":" + in.Extraction.State
+	return 1, nil
+}
+
+// TestProcessWithNoTenantRecordsEachFileInItsTenant runs a pass with no
+// tenant, as a job does (#1080): what is pending is read under the system
+// bypass, and each file's result is recorded inside its own tenant.
+func TestProcessWithNoTenantRecordsEachFileInItsTenant(t *testing.T) {
+	var asked []string
+	registry, err := providers.From(providers.Options{
+		Slots:  map[string]providers.Interface{"FILES": providers.Files},
+		Config: map[string]providers.ConfigValue{"FILES": providers.Text("upper")},
+		Definitions: []providers.Definition{providers.MustDefine(providers.Definition{
+			Name:       "upper",
+			Implements: providers.Files,
+			Create: func(context.Context, providers.Settings, providers.Context) (any, error) {
+				return scenarioProcessor{spec: parityProcessor{Name: "upper", MediaTypes: []string{"text/*"}, Extract: "upper"}, asked: &asked}, nil
+			},
+		})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := &memBucket{objects: map[string]memObject{"a": {data: []byte("alpha")}, "b": {data: []byte("beta")}}}
+	files := &tenantAttachments{
+		files: []rowrefs.PendingObject{
+			{ObjectKey: "a", MediaType: "text/plain", ContentHash: "h", TenantID: "tenant-a"},
+			{ObjectKey: "b", MediaType: "text/plain", ContentHash: "h", TenantID: "tenant-b"},
+		},
+		wrote: map[string]string{},
+	}
+	run, err := Process(context.Background(), Options{Attachments: files, Providers: registry, Bucket: objects})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run != (Run{Extracted: 2}) {
+		t.Fatalf("run = %+v, want two extracted", run)
+	}
+	if want := []string{"extraction:bypass", "preview:bypass"}; !reflect.DeepEqual(files.reads, want) {
+		t.Fatalf("reads = %v, want %v", files.reads, want)
+	}
+	if want := map[string]string{"a": "tenant:tenant-a:done", "b": "tenant:tenant-b:done"}; !reflect.DeepEqual(files.wrote, want) {
+		t.Fatalf("wrote = %v, want %v", files.wrote, want)
+	}
+
+	// A pass with a tenant keeps to it: no bypass.
+	files.reads, files.wrote = nil, map[string]string{}
+	files.files = files.files[:1]
+	if _, err := Process(tenancy.WithContext(context.Background(), tenancy.NewForTest("tenant-a", "")), Options{Attachments: files, Providers: registry, Bucket: objects}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"extraction:tenant:tenant-a", "preview:tenant:tenant-a"}; !reflect.DeepEqual(files.reads, want) {
+		t.Fatalf("reads with a tenant = %v, want %v", files.reads, want)
 	}
 }

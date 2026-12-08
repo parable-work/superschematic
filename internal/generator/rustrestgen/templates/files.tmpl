@@ -15,6 +15,12 @@
 //! ```ignore
 //! let run = api::files::process_pending_files(&deps, Arc::clone(&deps.uploads)).await?;
 //! ```
+{{- if .HasTenancy }}
+//!
+//! With tenancy, a pass has no tenant, as a job has none: it reads the
+//! pending files of every tenant under the system bypass, and records each
+//! file's result on that file's tenant's rows alone (#1080).
+{{- end }}
 
 use std::sync::Arc;
 
@@ -57,7 +63,7 @@ pub async fn process_pending_files(
     let providers = Arc::clone(&deps.providers);
     deps.db
         .write_async(move |connection| {
-            let repositories = database_types::orm::sqlite::Repositories::new(connection)?;
+            let repositories = database_types::orm::sqlite::Repositories::new(connection)?{{ if .HasTenancy }}.as_system(){{ end }};
             let attachments = repositories.attachments()?;
             let options = FileProcessingOptions::new(&providers, bucket.as_ref());
             wait(process_files(&attachments, &options))
@@ -78,6 +84,35 @@ pub async fn process_pending_files(
     deps: &Deps,
     bucket: Arc<dyn Bucket>,
 ) -> Result<FileProcessingRun, Error> {
+{{- if .HasTenancy }}
+    let mut client = deps
+        .db
+        .get()
+        .await
+        .map_err(|err| Error::Database(format!("the database is unreachable: {err}")))?;
+    // Every tenant's files, under the system bypass, in a transaction that
+    // sets it for row-level security (#1080).
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|err| Error::Database(format!("BEGIN failed: {err}")))?;
+    transaction
+        .execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
+        .await
+        .map_err(|err| Error::Database(format!("the system bypass was not set: {err}")))?;
+    let run = {
+        let repositories =
+            database_types::orm::postgres::Repositories::new(&transaction)?.as_system();
+        let attachments = repositories.attachments()?;
+        let options = FileProcessingOptions::new(&deps.providers, bucket.as_ref());
+        process_files(&attachments, &options).await?
+    };
+    transaction
+        .commit()
+        .await
+        .map_err(|err| Error::Database(format!("COMMIT failed: {err}")))?;
+    Ok(run)
+{{- else }}
     let client = deps
         .db
         .get()
@@ -87,5 +122,6 @@ pub async fn process_pending_files(
     let attachments = repositories.attachments()?;
     let options = FileProcessingOptions::new(&deps.providers, bucket.as_ref());
     process_files(&attachments, &options).await
+{{- end }}
 }
 {{- end }}
