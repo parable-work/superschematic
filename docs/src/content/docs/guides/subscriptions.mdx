@@ -25,7 +25,7 @@ stream. #696 records the decision, and #927 the delta protocol.
 | the TypeScript, Go and Rust servers: snapshot and delta streams, the limits, the caller checked on each run, the drain on shutdown | a hub shared between replicas through a [memory store](/superschematic/guides/memory-stores/) (the runtimes have it; no server wires it) |
 | the multiplexed WebSocket on the TypeScript and Go servers | the multiplexed WebSocket on the Rust server (the runtime has the session; the router mounts no route) |
 | the TypeScript, Go, Python and Rust SDKs: `subscribe` with cursor resume and backoff, and a multiplexed client | TLS for the Rust SDK's multiplexed client |
-| the [TypeScript live client and React hooks](#the-typescript-live-client-and-react-hooks) | the live client in other languages |
+| the [TypeScript live client and React hooks](#the-typescript-live-client-and-react-hooks), its reads over one socket | the live client in other languages; stale marks narrowed by a write's key |
 | SQLite under `stack dev` and in the [embedded binary](/superschematic/guides/stacks/#build-one-binary) | |
 | Cloud Run's timeout and concurrency for a server that holds streams | a carrier on Cloudflare Workers (#652), which refuses a subscribable API |
 
@@ -421,6 +421,27 @@ for await (const ev of client.subscribe("listOrders", {}, { cursor })) {
 }
 ```
 
+The TypeScript client opens its socket with the first subscription and
+closes it when the last one ends; the next subscription opens another. A
+reconnect sends each open subscription again, from its cursor. A `closed`
+frame ends its own subscription and no other. A subscribe method takes the
+client as `multiplex` and then sends its subscription over the client's
+socket, with the operation's path and query parameters in the `SUB`
+frame, and yields and calls back as over a stream of its own:
+
+```ts
+for await (const order of sdk.orders.subscribeGetOrder(id, { multiplex: client })) {
+  show(order);
+}
+```
+
+If the client's first socket does not open, because the server mounts no
+socket at the path, refuses the upgrade or cannot be reached, the method
+reads the subscription over a stream of its own, and so does each later
+one through that client (`MultiplexUnavailableError`). A browser's
+`WebSocket` sends no headers: the socket carries the session's cookies,
+and an SDK that sends a token reads each subscription over its own stream.
+
 ### The TypeScript live client and React hooks
 
 Beside the TypeScript SDK of an API with a `@subscribable` operation, the
@@ -446,6 +467,23 @@ build writes a live client (#698), which the SDK's package exports as
   state, `use<Operation>Pages` per `@paginated` one, and a hook per write
   returning `send`, `retry` and the last write's state.
 
+With `multiplexWebSocket` set, the live client's reads share one socket to
+the API, a `subscriptions()` client it makes when the runtime has a
+`WebSocket`. Each read is a subscription on it. The socket opens with the
+first read, closes when the store closes the last one, and sends each read
+again when it reconnects; a read's error is that read's. Without the route,
+with no `WebSocket`, or when the socket does not open (above), each read
+has a stream of its own. A client chooses with `subscriptions`: a
+`SubscriptionClient` of its own, to set its path or backoff, or `"sse"`
+for a stream per read. The server's `maxSubsPerConnection` (64 by default)
+caps the reads one client holds open.
+
+```ts
+const live = new ShopApiLive(sdk);                                         // one socket
+const sse = new ShopApiLive(sdk, { subscriptions: "sse" });                // a stream per read
+const tuned = new ShopApiLive(sdk, { subscriptions: sdk.subscriptions({ retryDelayMs: 500 }) });
+```
+
 A write may show before the server answers. Its hook, or `live.write`,
 takes an `optimistic` change: for each read it touches, a function from
 each cached result of that read, with the result's arguments, to the
@@ -468,6 +506,9 @@ The mark and the change go:
 - or, since a stream sends nothing when the write changed nothing it shows,
   at the end of the result's quiet window: the operation's `minIntervalMs`
   and the store's `staleSettleMs` (1000 by default) after the answer.
+
+The mark goes by table alone: a write to order `o-2` marks `getOrder("o-1")`
+stale too, until its quiet window ends.
 
 A result cached after the write was sent is neither marked nor changed. A
 write hook's `retry` sends the last write again with its arguments and, for

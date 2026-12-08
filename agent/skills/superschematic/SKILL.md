@@ -345,8 +345,10 @@ set whose members each expire (`@key({ use: "set", ttlSeconds, maxMembers
   a delta list's iterator yields one row per `item` frame
   (docs: `guides/subscriptions/`). A React UI over such a route uses the
   TypeScript SDK's live client and hooks (`./live`, `./react`), not a
-  store of your own: a write hook's `optimistic` change shows before the
-  server answers and is taken back on a failure, a `@tableOperation`
+  store of your own: its reads share one socket when `multiplexWebSocket`
+  is set (a stream each otherwise, or with `subscriptions: "sse"`), a write
+  hook's `optimistic` change shows before the server answers and is taken
+  back on a failure, a `@tableOperation`
   write marks the results watching its table stale by itself, and a
   `@paginated` route has a `use<Op>Pages` hook with `loadMore`.
 - **Retries, per-caller budgets and old clients are declared.** A write a
