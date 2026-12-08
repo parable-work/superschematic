@@ -8,10 +8,14 @@
 //! `contentAddressed` gives `Deps` a [`ContentBucket`], which names each
 //! object by the SHA-256 of its bytes (D142). The generated `Deps` holds an
 //! `Arc<dyn Bucket>` per listed bucket, or that content bucket, and the
-//! generated entrypoint opens it with the implementation the bucket's
-//! provider needs: GCS's, the `gcs` feature's [`crate::gcs`], which reaches
-//! the local target's emulator too. Nothing here is a provider's client, so
-//! a crate that names this module needs no feature.
+//! generated entrypoint opens it with [`open`], which picks the
+//! implementation the bucket's provider needs (#1088): GCS's, the `gcs`
+//! feature's [`crate::gcs`], which reaches the local target's emulator too;
+//! S3's and Azure's, the `bucket-s3` and `bucket-azure` features'
+//! `CloudBucket`; and a local directory's, the `bucket-local` feature's
+//! `LocalBucket`; under the connection's prefix as a [`PrefixBucket`]. Nothing
+//! else here is a provider's client, so a crate that names this module
+//! needs no feature.
 //!
 //! Object names are slash-separated paths, such as
 //! `products/7b0e/image.png`; a bucket has no directories, and a list's
@@ -37,12 +41,82 @@ pub use futures_core::Stream;
 use crate::tenancy::{check_tenant_id, TenantContext};
 use crate::BoxError;
 
+#[cfg(any(feature = "bucket-s3", feature = "bucket-azure"))]
+mod cloud;
 mod content;
+#[cfg(feature = "bucket-local")]
+mod local;
+mod prefix;
 
+#[cfg(any(feature = "bucket-s3", feature = "bucket-azure"))]
+pub use cloud::CloudBucket;
 pub use content::{
     content_name, ContentBucket, ContentObject, ContentPutOptions, CONTENT_PREFIX,
     DEFAULT_CONTENT_MAX_BYTES,
 };
+#[cfg(feature = "bucket-local")]
+pub use local::LocalBucket;
+pub use prefix::PrefixBucket;
+
+/// Opens the bucket `connection` names on its provider (#1088): GCS's
+/// through the `gcs` feature's [`crate::gcs::open_bucket`], S3's and
+/// Azure's through the `bucket-s3` and `bucket-azure` features'
+/// [`CloudBucket`], and a local directory through the `bucket-local`
+/// feature's [`LocalBucket`], under the connection's prefix, when it names
+/// one, as a [`PrefixBucket`]. The generated entrypoint of a server, job or
+/// worker opens each bucket its APIs list with it, from the connection its
+/// bucket field derives ([`crate::stackconfig::load_bucket`]). Opening
+/// makes no request; the first operation does.
+///
+/// # Errors
+///
+/// [`BucketError::Failed`] for a provider whose feature this build of the
+/// runtime leaves out, naming the feature, and the provider's own refusal
+/// to open, such as an emulator's endpoint that is no URL.
+pub fn open(connection: &crate::stackconfig::Bucket) -> Result<Arc<dyn Bucket>, BucketError> {
+    let bucket = open_provider(connection)?;
+    match &connection.prefix {
+        Some(prefix) => Ok(Arc::new(PrefixBucket::new(bucket, prefix.clone())?)),
+        None => Ok(bucket),
+    }
+}
+
+/// The bucket `connection` names on its provider, without its prefix.
+fn open_provider(connection: &crate::stackconfig::Bucket) -> Result<Arc<dyn Bucket>, BucketError> {
+    let provider = connection.provider;
+    #[cfg(feature = "gcs")]
+    if provider == crate::stackconfig::BucketProvider::Gcs {
+        return Ok(Arc::new(crate::gcs::open_bucket(connection)?));
+    }
+    #[cfg(feature = "bucket-s3")]
+    if provider == crate::stackconfig::BucketProvider::S3 {
+        return Ok(Arc::new(CloudBucket::open_s3(connection)?));
+    }
+    #[cfg(feature = "bucket-azure")]
+    if provider == crate::stackconfig::BucketProvider::Azure {
+        return Ok(Arc::new(CloudBucket::open_azure(connection)?));
+    }
+    #[cfg(feature = "bucket-local")]
+    if provider == crate::stackconfig::BucketProvider::Local {
+        let root = connection.root.as_deref().ok_or_else(|| {
+            BucketError::failed(
+                &connection.name,
+                "open on local",
+                "the connection names no directory",
+            )
+        })?;
+        return Ok(Arc::new(LocalBucket::new(connection.name.clone(), root)?));
+    }
+    Err(BucketError::failed(
+        &connection.name,
+        &format!("open on {provider}"),
+        format!(
+            "this build of the HTTP runtime leaves out the {} feature, which opens a bucket on \
+             {provider}; turn it on, or bucket-all, in the crate's Cargo.toml",
+            provider.feature()
+        ),
+    ))
+}
 
 /// One bucket.
 #[async_trait]

@@ -18,7 +18,7 @@
 //! |--------|-----------|-------|
 //! | [`load_database`] | `<field>_URL`, or `<field>_CLOUD_SQL_INSTANCE`, `_DATABASE` and `_USER` | [`Database`] |
 //! | [`load_service`] | `<field>_URL`, and `<field>_CREDENTIAL_SOURCE`, `_AUDIENCE`, `_TOKEN_FILE`, `_ISSUER`, `_KEY` or the four `_SLOTS_` variables of two rotating key slots, and `_HEADERS` | [`Service`] |
-//! | [`load_bucket`] | `<field>_NAME` and `<field>_ENDPOINT` | [`Bucket`] |
+//! | [`load_bucket`] | `<field>_NAME` and `<field>_ENDPOINT`, and `_PROVIDER`, `_PREFIX`, `_REGION`, `_PATH_STYLE`, `_ACCOUNT`, `_ROOT` or `_URL` for a bucket on another provider (#1088) | [`Bucket`] |
 //! | [`load_memory_store`] | `<field>_STORE`, `_URL`, `_AUTH`, `_CA` and `_MEMBER` | [`MemoryStore`], `None` when none is set |
 //! | [`load_callers`] | `<field>_ISSUERS` and the members of each issuer under its index | [`crate::ServiceAuthConfig`] |
 //! | [`load_cors`] | `<field>_ORIGINS` | [`Cors`] |
@@ -27,7 +27,9 @@
 //! refuses, with the same messages, all of a field's at once in one
 //! [`StackConfigError`]: the vectors in
 //! `runtime/http/testdata/stackconfig_parity.json` hold the three runtimes
-//! to one encoding. An unset variable and an empty one are alike, as Go's
+//! to one encoding. A bucket's members beside `_NAME` and `_ENDPOINT`
+//! are the Rust runtime's alone so far (#1088), which the vectors leave
+//! out. An unset variable and an empty one are alike, as Go's
 //! `os.Getenv` reads them. Each reader has a twin ending `_from` that reads
 //! a map instead of the process's environment, for tests.
 //!
@@ -44,6 +46,7 @@
 //! `<field>_R2_TOKEN`, `<field>_R2_JURISDICTION`). The TypeScript runtime reads them for its Workers
 //! entry, as Go's refuses them.
 
+mod bucket;
 mod callers;
 mod cors;
 mod credential;
@@ -51,6 +54,7 @@ mod credential;
 use std::collections::HashMap;
 use std::fmt;
 
+pub use bucket::{load_bucket, load_bucket_from, Bucket, BucketProvider};
 pub use callers::{load_callers, load_callers_from, CALLERS_SUFFIX};
 pub use cors::{load_cors, load_cors_from, Cors, CORS_SUFFIX};
 pub use credential::credential_source;
@@ -274,19 +278,6 @@ impl fmt::Debug for Credential {
             .field("headers", &self.headers)
             .finish()
     }
-}
-
-/// A bucket connection: how the server reaches a bucket an API it serves
-/// lists in its buckets (D54). It holds no credential: on gcp the
-/// workload's own account reaches the bucket, and an emulator checks none.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bucket {
-    /// The bucket's name with its provider.
-    pub name: String,
-    /// The base URL of an emulator that serves the provider's API in its
-    /// place, such as the local target's fake-gcs-server, without a
-    /// trailing slash; `None` reaches the provider itself.
-    pub endpoint: Option<String>,
 }
 
 /// A memory store connection: how the server, a job or a worker reaches a
@@ -675,57 +666,6 @@ fn read_service(field: &str, vars: &impl Vars) -> Result<Service, StackConfigErr
     })
 }
 
-/// Reads the bucket field named `field` from the environment:
-/// `<field>_NAME`, and `<field>_ENDPOINT` when an emulator serves the
-/// bucket (D54), its trailing slashes dropped. Refuses no name, and an
-/// endpoint that is no http or https URL with a host.
-pub fn load_bucket(field: &str) -> Result<Bucket, StackConfigError> {
-    read_bucket(field, &process_vars(field)?)
-}
-
-/// [`load_bucket`] over `vars` in place of the environment.
-pub fn load_bucket_from(
-    field: &str,
-    vars: &HashMap<String, String>,
-) -> Result<Bucket, StackConfigError> {
-    read_bucket(field, vars)
-}
-
-fn read_bucket(field: &str, vars: &impl Vars) -> Result<Bucket, StackConfigError> {
-    worker_only(
-        vars,
-        "an R2 binding",
-        &[
-            format!("{field}_BINDING"),
-            format!("{field}_R2_ACCOUNT"),
-            format!("{field}_R2_ACCESS_KEY_ID"),
-            format!("{field}_R2_TOKEN"),
-            format!("{field}_R2_JURISDICTION"),
-        ],
-    )?;
-    let name = vars.get(&format!("{field}_NAME"));
-    let endpoint = vars.get(&format!("{field}_ENDPOINT"));
-    let mut problems = Vec::new();
-    if name.is_empty() {
-        problems.push(format!(
-            "required environment variable {field}_NAME is not set"
-        ));
-    }
-    if !endpoint.is_empty() && !is_endpoint(endpoint) {
-        problems.push(format!(
-            "environment variable {field}_ENDPOINT is {}; want an http or https URL",
-            quote(endpoint)
-        ));
-    }
-    if !problems.is_empty() {
-        return Err(StackConfigError::new(problems));
-    }
-    Ok(Bucket {
-        name: name.to_string(),
-        endpoint: (!endpoint.is_empty()).then(|| endpoint.trim_end_matches('/').to_string()),
-    })
-}
-
 /// Reads the memory store field named `field` from the environment:
 /// `<field>_STORE`, `<field>_URL` and `<field>_AUTH`, and `<field>_CA` and
 /// `<field>_MEMBER` when set (D75). `Ok(None)` when none of them is set: a
@@ -867,16 +807,6 @@ fn is_memory_store_url(url: &str) -> bool {
         && path.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Whether `endpoint` begins as Go's `^https?://[^/?#]+` does: an http or
-/// https URL with a host.
-fn is_endpoint(endpoint: &str) -> bool {
-    let rest = endpoint
-        .strip_prefix("http://")
-        .or_else(|| endpoint.strip_prefix("https://"));
-    rest.and_then(|rest| rest.chars().next())
-        .is_some_and(|first| !matches!(first, '/' | '?' | '#'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -957,23 +887,6 @@ mod tests {
                 "required environment variable {field}_NAME is not set"
             )]
         );
-    }
-
-    #[test]
-    fn an_endpoint_is_an_http_or_https_url_with_a_host() {
-        for ok in ["http://a", "https://a:1/b", "http://127.0.0.1:24443"] {
-            assert!(is_endpoint(ok), "{ok}");
-        }
-        for bad in [
-            "a",
-            "http://",
-            "https:///a",
-            "ftp://a",
-            "http://?a",
-            "HTTP://a",
-        ] {
-            assert!(!is_endpoint(bad), "{bad}");
-        }
     }
 
     #[test]

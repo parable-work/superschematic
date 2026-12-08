@@ -401,6 +401,7 @@ fn connection(name: &str, endpoint: Option<String>) -> stackconfig::Bucket {
     stackconfig::Bucket {
         name: name.to_string(),
         endpoint,
+        ..stackconfig::Bucket::default()
     }
 }
 
