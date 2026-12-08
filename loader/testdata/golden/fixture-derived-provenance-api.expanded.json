@@ -1937,10 +1937,7 @@
             "use": "Derived",
             "behavior": "Derived",
             "operation": "rederive",
-            "writes": true,
-            "permissions": [
-              "tickets.derive"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/derived/rederive",
@@ -2355,10 +2352,7 @@
             "use": "Derived",
             "behavior": "Derived",
             "operation": "rederive",
-            "writes": true,
-            "permissions": [
-              "articles.derive"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "article/{id}/derived/rederive",

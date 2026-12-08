@@ -49,7 +49,7 @@ var seatsStateMisuse = map[string]string{
 	"a string as the row's observed": `var lost = "lost"
 var _ = types.Sandbox{Observed: &lost}`,
 	"a string filter of observed": `var _ = SandboxFilter{Observed: &StringFilter{}}`,
-	"a status state as observed":  `var status = types.SandboxStatusStateRunning
+	"a status state as observed": `var status = types.SandboxStatusStateRunning
 var _ = types.Sandbox{Observed: &status}`,
 }
 
