@@ -341,7 +341,17 @@ func TestAttachments_TenantScopingAndSQLiteHostUnwrap(t *testing.T) {
 	if _, err := att.Pending(withTestBypass(context.Background()), KindExtraction, 10); err != nil {
 		t.Fatalf("Pending with bypass: %v", err)
 	}
-	if len(host.stmts) != 1 || strings.Contains(host.stmts[0].sql, `"tenant_id"`) {
-		t.Fatalf("Pending with bypass should omit tenant filter: %+v", host.stmts)
+	// Under the bypass every tenant's files are read, each named with its
+	// tenant, and none is filtered out (#1080).
+	if len(host.stmts) != 1 || strings.Contains(host.stmts[0].sql, `"tenant_id" =`) || !strings.Contains(host.stmts[0].sql, `CAST("tenant_id" AS TEXT) AS "tenant"`) || !strings.Contains(host.stmts[0].sql, `GROUP BY "object_key", "tenant"`) {
+		t.Fatalf("Pending with bypass should read every tenant, naming each: %+v", host.stmts)
+	}
+	host.stmts = nil
+	host.queryFn = func(string, ...any) ([]Row, error) {
+		return []Row{{"object_key": "k", "media_type": "text/plain", "content_hash": "h", "tenant": "tenant-b"}}, nil
+	}
+	pending, err := att.Pending(withTestBypass(context.Background()), KindExtraction, 10)
+	if err != nil || len(pending) != 1 || pending[0].TenantID != "tenant-b" {
+		t.Fatalf("Pending with bypass = %+v, %v; want the file's tenant", pending, err)
 	}
 }
