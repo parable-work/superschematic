@@ -135,6 +135,28 @@ impl<C: Client> Runner<'_, C> {
         if !self.plan.kept(self.table) {
             return Ok(());
         }
+        self.reached(key, write).await
+    }
+
+    /// [`Self::require_reach`] before a write whose statements name the
+    /// row by its key alone: a command the behaviors' core runs on it
+    /// (D103), and a merge (D147). A statement of the repository's own
+    /// names the tenant too, and these do not, so a `@tenantScoped`
+    /// table's row is read here in the active tenant, whoever the caller
+    /// is (#923): another tenant's row is not there, as for a read of it,
+    /// and with no tenant and no system bypass the read is
+    /// [`Error::NoTenant`], as any read is.
+    pub(crate) async fn require_tenant_reach(&self, key: &Value, write: bool) -> Result<(), Error> {
+        if !self.plan.kept(self.table) && !self.table.tenant_scoped {
+            return Ok(());
+        }
+        self.reached(key, write).await
+    }
+
+    /// Reads the live row whose key is `key` as [`Plan::reach`] finds it,
+    /// in the active tenant and within the caller's reach, and is not
+    /// found when there is none.
+    async fn reached(&self, key: &Value, write: bool) -> Result<(), Error> {
         let found = self.rows(&self.plan.reach(key, write)?, 0).await?;
         if found.is_empty() {
             return Err(self.not_found(key));
@@ -730,9 +752,11 @@ impl<C: Client> Runner<'_, C> {
         update: &Values,
         options: &WriteOptions,
     ) -> Result<Values, Error> {
-        // A row the caller may not write is not there (D156).
-        self.require_reach(key, true).await?;
         if self.table.behaviors.is_some() {
+            // A row the caller may not write is not there (D156), and
+            // neither is another tenant's, which the core's update reads by
+            // its key (#923).
+            self.require_tenant_reach(key, true).await?;
             let core = self.plan.core_update(key, update, options)?;
             if !options.expected_fences.is_empty() {
                 let expected_fences = self.plan.resolve_expected_fences(options, update)?;
@@ -770,6 +794,8 @@ impl<C: Client> Runner<'_, C> {
                 .map_err(|err| self.core_miss(err, key))?;
             return self.read_back(key).await;
         }
+        // A row the caller may not write is not there (D156).
+        self.require_reach(key, true).await?;
         self.plan.refuse_preconditions(options)?;
         match self.plan.update_one(key, update, options)? {
             UpdatePlan::ReadOnly {
@@ -1470,10 +1496,11 @@ impl<C: Client> Runner<'_, C> {
         key: &Value,
         options: &WriteOptions,
     ) -> Result<(), Error> {
-        self.require_reach(key, true).await?;
         if self.table.behaviors.is_some() {
+            self.require_tenant_reach(key, true).await?;
             return self.core_delete(key, options, false).await;
         }
+        self.require_reach(key, true).await?;
         self.plan.refuse_preconditions(options)?;
         let delete = self.plan.delete_one(key, options)?;
         let removed = self.execute(&delete.statement).await?;
@@ -1492,7 +1519,8 @@ impl<C: Client> Runner<'_, C> {
     /// Opened for a caller (D156), it runs only on a row the caller may
     /// write, or for an operation that writes nothing, a row the caller
     /// sees, as an update and a read are held: any other row is not found
-    /// before the core runs.
+    /// before the core runs. A `@tenantScoped` table's row is its tenant's
+    /// (#923): another tenant's is not found in the same words.
     pub(crate) async fn operation(
         &self,
         member: &str,
@@ -1506,7 +1534,7 @@ impl<C: Client> Runner<'_, C> {
             .behaviors
             .as_ref()
             .is_none_or(|behaviors| behaviors.writes(member, operation));
-        self.require_reach(key, writes).await?;
+        self.require_tenant_reach(key, writes).await?;
         let command = self
             .plan
             .core_operation(member, operation, key, params, options)?;
@@ -1600,9 +1628,10 @@ impl<C: Client> Runner<'_, C> {
 
     /// Reads the row of `key` through the core as the caller (#713), and
     /// answers the fields of the use under `member` each reader reads its
-    /// own of. A row the caller may not read (D156) is not found.
+    /// own of. A row the caller may not read (D156) is not found, and
+    /// neither is a `@tenantScoped` table's row of another tenant (#923).
     pub(crate) async fn view(&self, member: &str, key: &Value) -> Result<Values, Error> {
-        self.require_reach(key, false).await?;
+        self.require_tenant_reach(key, false).await?;
         let read = self.plan.core_read(member, key)?;
         match self
             .client
@@ -1658,11 +1687,12 @@ impl<C: Client> Runner<'_, C> {
                 message: format!("{} {from} cannot be merged into itself", self.table.name),
             });
         }
-        // A row the caller may not write is not there (D156, D181): each of
-        // the two, as an update of `into` and a delete of `from` would ask,
-        // before a statement repoints a row of another table.
-        self.require_reach(from, true).await?;
-        self.require_reach(into, true).await?;
+        // A row the caller may not write is not there (D156, D181), and
+        // neither is another tenant's (#923): each of the two, as an update
+        // of `into` and a delete of `from` would ask, before a statement
+        // repoints a row of another table.
+        self.require_tenant_reach(from, true).await?;
+        self.require_tenant_reach(into, true).await?;
         // The merge stamps a row deleted, which records who deleted it.
         if merge.requires_user {
             self.plan.merge_user()?;
@@ -1842,8 +1872,15 @@ impl<C: Client> Runner<'_, C> {
             // sub-table rows and its queues' messages with it (D103). A row
             // the repository holds deleted is none the core sees: its
             // delete ran when the row was stamped, and the repository's own
-            // statement removes it.
-            match self.core_delete(key, &WriteOptions::default(), true).await {
+            // statement removes it. The core's delete names the row by its
+            // key alone, so a `@tenantScoped` table's live row is read in
+            // the active tenant first (#923), and one that is not there is
+            // none the core is asked to delete.
+            let removed = match self.require_tenant_reach(key, true).await {
+                Ok(()) => self.core_delete(key, &WriteOptions::default(), true).await,
+                missed => missed,
+            };
+            match removed {
                 Err(Error::NotFound(_)) if self.table.soft_delete => {}
                 done => return done,
             }
