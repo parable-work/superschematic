@@ -148,6 +148,13 @@ The token ends when the run does. A tool runs as this principal, so no
 tool widens the run's scope. Search across tables, through its `search`
 tool, finds only rows within it.
 
+A run's tool calls reach the behaviors' core as a route's caller does. A
+project with its own `permissionMatcher` gives `createAgents` the same
+matcher, with the permission names its API's catalog lists as
+`behaviorPermissions`. The run then holds, for the core, each of those
+names the matcher grants it, and no other. Without a matcher the core
+checks the run's own permissions by its dotted rule.
+
 Only the dispatcher resolves a run's token. `grantAuthenticator`, the
 authenticator of an app's parties, answers it 401: as its grant's holder
 the run would hold the role's every permission, narrowed to no one and

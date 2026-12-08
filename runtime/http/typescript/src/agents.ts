@@ -1,5 +1,5 @@
 import { isToolAllowed, matchesToolPattern } from './providers/tool-pattern.js';
-import type { Authenticator, GrantReach, Principal } from './auth.js';
+import type { Authenticator, GrantReach, PermissionMatcher, Principal } from './auth.js';
 import { covers } from './auth.js';
 import { accessLogOf, activeGrants, grantAuthenticator, grantAuthenticatorAdmittingRuns, issueGrant, permissionsOf as rolePermissions, reachesOf, revokeGrant, rolesById, rolesByName } from './access.js';
 import {
@@ -858,6 +858,23 @@ export interface AgentsOptions {
   readonly sandboxSpec?: (run: Readonly<Record<string, unknown>>, definition: Readonly<Record<string, unknown>>) => { readonly env?: Readonly<Record<string, string>>; readonly secrets?: Readonly<Record<string, SecretValue<string>>> };
   /** The behaviors' caller the dispatcher writes runs and controls as, and holds a run's lease as. */
   readonly dispatcher?: CoreCaller;
+  /**
+   * The project's own permission matcher, the one its routes take
+   * (RouterRuntimeOptions.permissionMatcher). A run's tool calls then reach
+   * the behaviors' core as a route's caller does (principalCaller): holding
+   * each of behaviorPermissions the matcher grants the run, by name alone,
+   * so the core admits what the project's matcher admits and no more
+   * (D103). Unset, the core checks the run's own permissions by its dotted
+   * rule.
+   */
+  readonly permissionMatcher?: PermissionMatcher;
+  /**
+   * The permission names the core may ask about, which permissionMatcher is
+   * asked about: those the API's catalog lists, as the router's
+   * behaviorPermissions. A run holds none of them for the core when the
+   * matcher is set and this is not.
+   */
+  readonly behaviorPermissions?: readonly string[];
   /** The units a turn's usage costs; its tokens unless set. */
   readonly costOf?: (usage: ModelUsage) => number;
   /** The units an instance costs; its wall seconds unless set. */
@@ -3924,8 +3941,10 @@ export function createAgents(options: AgentsOptions): Agents {
     return run;
   };
   // A run's tool calls reach the core as the run: its Agent and whom it
-  // acts for, which an Approvals requirement counts it by (D200).
-  const callerOf = (principal: Principal): CoreCaller => principalCaller(principal);
+  // acts for, which an Approvals requirement counts it by (D200), with the
+  // permissions the project's matcher grants it, as a route's caller has.
+  const callerMatcher = options.permissionMatcher ? { permissionMatcher: options.permissionMatcher, permissions: options.behaviorPermissions ?? [] } : undefined;
+  const callerOf = (principal: Principal): CoreCaller => principalCaller(principal, callerMatcher);
 
   // ---- autonomy ----
 
