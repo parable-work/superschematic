@@ -1251,7 +1251,7 @@ func byOf(ref ir.BehaviorRef) []string {
 }
 
 // stateRulesBy are the entries the by of the states of ref, a StateRules
-// use, name, in no order; none for a config that does not read.
+// use, name, sorted; none for a config that does not read.
 func stateRulesBy(ref ir.BehaviorRef) []string {
 	var config struct {
 		States map[string]struct {
@@ -1265,6 +1265,7 @@ func stateRulesBy(ref ir.BehaviorRef) []string {
 	for _, rule := range config.States {
 		out = append(out, rule.By...)
 	}
+	slices.Sort(out)
 	return out
 }
 
