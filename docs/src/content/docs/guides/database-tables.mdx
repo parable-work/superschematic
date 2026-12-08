@@ -4202,7 +4202,8 @@ operations are `budget.reserve`, the read-only `checkReserve`,
 - **Limits.** `setLimit` needs `limitPermission`. A meter whose limit
   `limitField` holds takes a new one by an update of that field, held to
   the same permission and to what is used and reserved
-  (`below_committed`); `setLimit` of it is refused. On a table that
+  (`below_committed`); `setLimit` of it writes the field, as that update
+  would. On a table that
   implements Lease, a reservation needs an active lease (`not_leased`),
   and what an ended lease reserved is settled.
 - **Overruns.** `recordUsage` is never refused for its amount: usage past

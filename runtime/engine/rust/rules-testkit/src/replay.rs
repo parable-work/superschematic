@@ -194,10 +194,6 @@ const EVENTS_OF_CALLS: &str = "a read of the engine's event log that holds a wri
 /// whole made of a row is not compared.
 const EVENTS_OF_TABLE_CALLS: &str = "a read of the engine's event log that holds a write an operation of the schema made of an instance through the instance's operation (Derived's settleDerivations through applyDerived, D73), which the engine logged as that operation's own event and a table's change set logs under the operation of the table as a whole that wrote it (D104)";
 
-/// Why a scenario stops at a setLimit of a meter whose limit an own field
-/// holds.
-const LIMIT_FIELD_SET_LIMIT: &str = "setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)";
-
 /// Why a scenario stops at a define the engine refused for another
 /// schema's state.
 const OTHER_SCHEMA_DEFINE: &str = "a define check that reads another schema, which the core's define check cannot make: the build holds a table's releaseLeases to its database (D104)";
@@ -2399,12 +2395,6 @@ impl<'r> Run<'r> {
         if linked && matches!(operation, "link" | "unlink" | "listLinked") {
             return self.link(cx, type_name, key, operation, &params);
         }
-        if self.recording
-            && operation == "setLimit"
-            && sets_limit_field(self.engines[cx.at].host.store(), type_name, &params)
-        {
-            return Done::Halted(LIMIT_FIELD_SET_LIMIT.to_owned());
-        }
         let composes = |behavior: &str| {
             self.engines[cx.at]
                 .host
@@ -3125,28 +3115,6 @@ fn written_by_a_call(logged: &Logged) -> bool {
         logged.command.action,
         Action::Operation { .. } | Action::Deadline { .. }
     ) && logged.command.action.key() != Some(logged.key.as_str())
-}
-
-// sets_limit_field says whether a setLimit names a meter whose live
-// Budget config keeps its limit in an own field (limitField), which the
-// engine's setLimit wrote through update().
-fn sets_limit_field(store: &Store, type_name: &str, params: &Value) -> bool {
-    let meter = params
-        .get("meter")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    store.live(type_name).is_some_and(|spec| {
-        spec.uses.iter().any(|entry| {
-            entry.behavior == "Budget"
-                && entry
-                    .config
-                    .as_ref()
-                    .and_then(|config| config.get("meters"))
-                    .and_then(|meters| meters.get(meter))
-                    .and_then(|spec| spec.get("limitField"))
-                    .is_some()
-        })
-    })
 }
 
 // declares_namespace_operation says whether a behavior the core runs

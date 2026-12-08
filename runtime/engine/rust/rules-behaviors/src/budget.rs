@@ -110,10 +110,12 @@
 //! another. It is a pure answer over the row and its `meters` and `buckets`
 //! as a read across the table gave them ([`Behavior::answer`]).
 //!
-//! `setLimit` of a meter whose limit an own field holds (`limitField`) is
-//! refused: the core writes no own field from an operation (D103), so on a
-//! table the limit is set by an update of the field, which the guard holds
-//! to `limitPermission` and above what is used and reserved.
+//! `setLimit` of a meter whose limit an own field holds (`limitField`)
+//! writes the field through [`Cx::update`], as the engine's did through
+//! `update()`: the write is held to an update's validation and to every
+//! use's guard, Budget's own among them, which holds the field to
+//! `limitPermission` and above what is used and reserved, as it holds a
+//! caller's update of the field.
 //!
 //! Every refusal is a veto with a code the declaration lists, but a
 //! permission the caller lacks, which is forbidden, and a parameter that
@@ -1670,17 +1672,6 @@ fn set_limit(cx: &Cx<'_, BudgetConfig>, params: &Value) -> Hook<Value> {
     }
     let meter = meter_param(params);
     let spec = known_meter(cx, "setLimit", meter)?;
-    if let Some(field) = &spec.limit_field {
-        return Err(params_error(
-            cx,
-            "setLimit",
-            "/meter",
-            format!(
-                "meter {meter} keeps its limit in {field}, an own field of {}: setLimit writes no own field on a table, so update {field}, which needs limitPermission (D104)",
-                cx.type_name()
-            ),
-        ));
-    }
     let limit = amount_of(params, "limit");
     let state = state_of(cx)?;
     let row = meter_row(&state.meters, meter);
@@ -1690,8 +1681,17 @@ fn set_limit(cx: &Cx<'_, BudgetConfig>, params: &Value) -> Hook<Value> {
     if limit < committed {
         return Err(cx.veto(below_committed(meter, committed, limit)));
     }
-    load(cx, meter)?;
-    save(cx, meter, &[("limitValue", Value::from(limit))])?;
+    match &spec.limit_field {
+        // The limit is the row's own field: setLimit writes it as an
+        // update would, held to every use's guard (Cx::update, D103).
+        Some(field) => {
+            cx.update(&json!({ field: limit }))?;
+        }
+        None => {
+            load(cx, meter)?;
+            save(cx, meter, &[("limitValue", Value::from(limit))])?;
+        }
+    }
     Ok(json!({ "meter": meter, "limit": limit, "previous": previous }))
 }
 

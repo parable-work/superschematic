@@ -35903,6 +35903,82 @@
                   "type": "Generic.Int64"
                 }
               ]
+            },
+            {
+              "name": "Step",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "queued",
+                      "running",
+                      "done",
+                      "failed"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "queued",
+                        "to": "running"
+                      },
+                      {
+                        "from": "running",
+                        "to": "queued"
+                      },
+                      {
+                        "from": "running",
+                        "to": "done"
+                      },
+                      {
+                        "from": "running",
+                        "to": "failed"
+                      },
+                      {
+                        "from": "queued",
+                        "to": "failed"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Lease",
+                  "config": {
+                    "onExpiry": {
+                      "transition": "queued",
+                      "from": [
+                        "running"
+                      ]
+                    }
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Budget",
+                  "config": {
+                    "meters": {
+                      "cpu": {
+                        "limitField": "cap"
+                      }
+                    }
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "cap",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "estimate",
+                  "type": "Generic.Int64"
+                }
+              ]
             }
           ]
         }
@@ -36274,6 +36350,683 @@
               }
             }
           }
+        },
+        {
+          "kind": "command",
+          "step": 11,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "opal",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "s2",
+              "useId": "Budget",
+              "operation": "setLimit",
+              "params": {
+                "meter": "cpu",
+                "limit": 120
+              }
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "result": {
+              "meter": "cpu",
+              "limit": 120,
+              "previous": 100
+            },
+            "row": {
+              "own": {
+                "title": "Capped",
+                "cap": 120
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 13,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "lena",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "s2",
+              "useId": "Lease",
+              "operation": "acquire",
+              "params": {}
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "result": {
+              "token": 1,
+              "expiresAt": 1060000,
+              "heartbeatMs": 20000
+            },
+            "row": {
+              "own": {
+                "title": "Capped",
+                "cap": 120
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "lena",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "lena",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "s2",
+              "useId": "Budget",
+              "operation": "reserve",
+              "params": {}
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "result": {
+              "reserved": {
+                "cpu": 60
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Capped",
+                "cap": 120
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "lena",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Budget": {
+                "meters": [
+                  {
+                    "key": "cpu",
+                    "values": {
+                      "used": 0,
+                      "reserved": 60,
+                      "reservation": 60,
+                      "token": 1
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 15,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "lena",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "s2",
+              "useId": "Budget",
+              "operation": "recordUsage",
+              "params": {
+                "meter": "cpu",
+                "amount": 10
+              }
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "result": {
+              "meter": "cpu",
+              "used": 10,
+              "released": 10,
+              "overruns": [],
+              "directed": false
+            },
+            "row": {
+              "own": {
+                "title": "Capped",
+                "cap": 120
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "lena",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Budget": {
+                "meters": [
+                  {
+                    "key": "cpu",
+                    "values": {
+                      "used": 10,
+                      "reserved": 50,
+                      "reservation": 50,
+                      "token": 1
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 16,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "lena",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "update",
+              "key": "s2",
+              "patch": {
+                "cap": 50
+              }
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Budget vetoes update of Step s2: meter cpu has 60 used and reserved, more than the limit 50",
+              "details": {
+                "behavior": "Budget",
+                "action": "update",
+                "reason": "meter cpu has 60 used and reserved, more than the limit 50",
+                "vetoCode": "below_committed",
+                "vetoDetails": {
+                  "meter": "cpu",
+                  "committed": 60
+                }
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Capped",
+                "cap": 120
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "lena",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Budget": {
+                "meters": [
+                  {
+                    "key": "cpu",
+                    "values": {
+                      "used": 10,
+                      "reserved": 50,
+                      "reservation": 50,
+                      "token": 1
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "check",
+          "step": 18,
+          "call": "schemas.define",
+          "database": "{{dir:2}}/engine.db",
+          "spec": {
+            "name": "Step",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "config": {
+                  "onExpiry": {
+                    "transition": "queued",
+                    "from": [
+                      "running"
+                    ]
+                  }
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Budget",
+                "config": {
+                  "meters": {
+                    "cpu": {
+                      "limitField": "cap"
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "cap",
+                "type": "Generic.Int64"
+              },
+              {
+                "name": "estimate",
+                "type": "Generic.Int64"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 19,
+          "call": "schemas.publish",
+          "database": "{{dir:2}}/engine.db",
+          "spec": {
+            "name": "Step",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "config": {
+                  "onExpiry": {
+                    "transition": "queued",
+                    "from": [
+                      "running"
+                    ]
+                  }
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Budget",
+                "config": {
+                  "meters": {
+                    "cpu": {
+                      "limitField": "cap"
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "cap",
+                "type": "Generic.Int64"
+              },
+              {
+                "name": "estimate",
+                "type": "Generic.Int64"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 20,
+          "call": "instances.create",
+          "database": "{{dir:2}}/engine.db",
+          "type": "Step",
+          "version": 1,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "s1",
+              "own": {
+                "title": "Build"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "s1",
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 21,
+          "call": "instances.update",
+          "database": "{{dir:2}}/engine.db",
+          "type": "Step",
+          "version": 1,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "update",
+              "key": "s1",
+              "patch": {
+                "cap": 10
+              }
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Budget vetoes update of Step s1: cap holds the limit of meter cpu, which changes only with limitPermission, and the config names none",
+              "details": {
+                "behavior": "Budget",
+                "action": "update",
+                "reason": "cap holds the limit of meter cpu, which changes only with limitPermission, and the config names none",
+                "vetoCode": "not_configured"
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 22,
+          "call": "instances.update",
+          "database": "{{dir:2}}/engine.db",
+          "type": "Step",
+          "version": 1,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "update",
+              "key": "s1",
+              "patch": {
+                "title": "Renamed"
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Renamed"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
         }
       ],
       "skipped": [
@@ -36298,64 +37051,14 @@
           "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
-          "step": 11,
-          "call": "instances.invoke",
-          "reason": "setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
           "step": 12,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 13,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 14,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 15,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 16,
-          "call": "instances.update",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 17,
           "call": "open",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 18,
-          "call": "schemas.define",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 19,
-          "call": "schemas.publish",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 20,
-          "call": "instances.create",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 21,
-          "call": "instances.update",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 22,
-          "call": "instances.update",
-          "reason": "the scenario stopped at step 11: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
         }
       ]
     },
@@ -36744,6 +37447,533 @@
               }
             }
           }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "opal",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "s1",
+              "useId": "Budget",
+              "operation": "setLimit",
+              "params": {
+                "meter": "cpu",
+                "limit": 90
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "result": {
+              "meter": "cpu",
+              "limit": 90,
+              "previous": 70
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "cap": 90
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 11,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "opal",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "update",
+              "key": "s1",
+              "patch": {
+                "cap": null
+              }
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 13,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "s1",
+              "useId": "Lease",
+              "operation": "acquire",
+              "params": {}
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "result": {
+              "token": 1,
+              "expiresAt": 1060000,
+              "heartbeatMs": 20000
+            },
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "wren",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "s1",
+              "useId": "Budget",
+              "operation": "reserve",
+              "params": {}
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "result": {
+              "reserved": {
+                "cpu": 60
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "wren",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Budget": {
+                "meters": [
+                  {
+                    "key": "cpu",
+                    "values": {
+                      "used": 0,
+                      "reserved": 60,
+                      "reservation": 60,
+                      "token": 1
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 16,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "lena",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "s2",
+              "useId": "Lease",
+              "operation": "acquire",
+              "params": {}
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "result": {
+              "token": 1,
+              "expiresAt": 1060000,
+              "heartbeatMs": 20000
+            },
+            "row": {
+              "own": {
+                "title": "Capped",
+                "cap": 100
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "lena",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "lena",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "s2",
+              "useId": "Budget",
+              "operation": "reserve",
+              "params": {}
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "result": {
+              "reserved": {
+                "cpu": 60
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Capped",
+                "cap": 100
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "lena",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Budget": {
+                "meters": [
+                  {
+                    "key": "cpu",
+                    "values": {
+                      "used": 0,
+                      "reserved": 60,
+                      "reservation": 60,
+                      "token": 1
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 18,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "lena",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "s2",
+              "useId": "Budget",
+              "operation": "recordUsage",
+              "params": {
+                "meter": "cpu",
+                "amount": 75
+              }
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "result": {
+              "meter": "cpu",
+              "used": 75,
+              "released": 60,
+              "overruns": [],
+              "directed": false
+            },
+            "row": {
+              "own": {
+                "title": "Capped",
+                "cap": 100
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "lena",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Budget": {
+                "meters": [
+                  {
+                    "key": "cpu",
+                    "values": {
+                      "used": 75,
+                      "reserved": 0,
+                      "reservation": 0
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 19,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Step",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "lena",
+              "permissions": [
+                "budget.limit"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "update",
+              "key": "s2",
+              "patch": {
+                "cap": null
+              }
+            },
+            "request": "request-10"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Budget vetoes update of Step s2: meter cpu has 75 used and reserved, more than the limit 70",
+              "details": {
+                "behavior": "Budget",
+                "action": "update",
+                "reason": "meter cpu has 75 used and reserved, more than the limit 70",
+                "vetoCode": "below_committed",
+                "vetoDetails": {
+                  "meter": "cpu",
+                  "committed": 75
+                }
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Capped",
+                "cap": 100
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "lena",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Budget": {
+                "meters": [
+                  {
+                    "key": "cpu",
+                    "values": {
+                      "used": 75,
+                      "reserved": 0,
+                      "reservation": 0
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
         }
       ],
       "skipped": [
@@ -36763,69 +37993,29 @@
           "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
-          "step": 8,
-          "call": "instances.invoke",
-          "reason": "setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
           "step": 9,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 10,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 11,
-          "call": "instances.update",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 12,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 13,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 14,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 15,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 16,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 17,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 18,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
-        },
-        {
-          "step": 19,
-          "call": "instances.update",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 20,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 8: setLimit of a meter with limitField writes the field through the engine's update(), and the core writes no own field from an operation (D103): on a table the limit is the field's, set by an update (D104)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         }
       ]
     },

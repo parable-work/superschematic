@@ -10,8 +10,8 @@
 //! around its boundary (a Sunday 23:59 and a Monday 00:00, the last of
 //! February and the first of March, a 31-day month), everyMs, a rolling
 //! window across its boundary with its buckets deleted as they leave and
-//! checkReserve's until, observe and its lapse, setLimit refused for a meter
-//! whose limit an own field holds; the define refusals in their order, the
+//! checkReserve's until, observe and its lapse, setLimit writing a meter's
+//! limitField through update; the define refusals in their order, the
 //! config change, and the config and the operations' parameters held to the
 //! declaration file's schemas; and Capacity's hasRoom, Budget's answer to
 //! the contract Pool asks of it (D104).
@@ -1042,7 +1042,7 @@ fn observe_on_a_config_with_no_observe_permission_is_not_configured() {
 // ---- limits ----
 
 #[test]
-fn set_limit_needs_limit_permission_and_a_limit_field_is_set_by_an_update() {
+fn set_limit_needs_limit_permission_and_writes_a_limit_field_as_an_update_does() {
     let limiter = caller("lim", &["budget.limit"]);
     let mut host = ledger_host(json!({"meters": {"calls": {"limit": 10}}}));
     let error = refused(op(
@@ -1107,23 +1107,36 @@ fn set_limit_needs_limit_permission_and_a_limit_field_is_set_by_an_update() {
         meters_at(&host, "Ledger", "l1", T0)["calls"],
         meter(6, 0, Some(6))
     );
-    // A limitField meter's limit is the field's.
-    let error = refused(op(
+    // A limitField meter's limit is the field's: setLimit writes it, as an
+    // update of the field does.
+    assert_eq!(
+        meters_at(&host, "Ledger", "l1", T0)["cpu"],
+        meter(0, 0, Some(100))
+    );
+    let error = refused(on_ledger(
         &mut host,
-        "Ledger",
-        "l1",
-        &limiter,
         T0,
         "setLimit",
         json!({"meter": "cpu", "limit": 120}),
     ));
+    assert_eq!(error["code"], "forbidden");
+    assert_eq!(host.row("Ledger", "l1").own.get("cap"), None);
     assert_eq!(
-        error["message"],
-        "operation setLimit of behavior Budget: /meter: meter cpu keeps its limit in cap, an own field of Ledger: setLimit writes no own field on a table, so update cap, which needs limitPermission (D104)"
+        result(op(
+            &mut host,
+            "Ledger",
+            "l1",
+            &limiter,
+            T0,
+            "setLimit",
+            json!({"meter": "cpu", "limit": 110}),
+        )),
+        json!({"meter": "cpu", "limit": 110, "previous": 100})
     );
+    assert_eq!(host.row("Ledger", "l1").own["cap"], json!(110));
     assert_eq!(
         meters_at(&host, "Ledger", "l1", T0)["cpu"],
-        meter(0, 0, Some(100))
+        meter(0, 0, Some(110))
     );
     changed(host.update("Ledger", &limiter, T0, "l1", json!({"cap": 120})));
     assert_eq!(
@@ -1146,6 +1159,20 @@ fn set_limit_needs_limit_permission_and_a_limit_field_is_set_by_an_update() {
         (code.as_str(), details),
         ("below_committed", json!({"meter": "cpu", "committed": 90}))
     );
+    let (code, details) = veto_of(op(
+        &mut host,
+        "Ledger",
+        "l1",
+        &limiter,
+        T0,
+        "setLimit",
+        json!({"meter": "cpu", "limit": 80}),
+    ));
+    assert_eq!(
+        (code.as_str(), details),
+        ("below_committed", json!({"meter": "cpu", "committed": 90}))
+    );
+    assert_eq!(host.row("Ledger", "l1").own["cap"], json!(120));
     // Cleared, the config's limit counts.
     changed(host.update("Ledger", &limiter, T0, "l1", json!({"cap": null})));
     assert_eq!(
@@ -1155,6 +1182,16 @@ fn set_limit_needs_limit_permission_and_a_limit_field_is_set_by_an_update() {
     // With no limitPermission a limitField does not change.
     let mut host = ledger_host(json!({"meters": {"cpu": {"limitField": "cap"}}}));
     let (code, _) = veto_of(host.update("Ledger", &limiter, T0, "l1", json!({"cap": 5})));
+    assert_eq!(code, "not_configured");
+    let (code, _) = veto_of(op(
+        &mut host,
+        "Ledger",
+        "l1",
+        &limiter,
+        T0,
+        "setLimit",
+        json!({"meter": "cpu", "limit": 5}),
+    ));
     assert_eq!(code, "not_configured");
     changed(host.update("Ledger", &limiter, T0, "l1", json!({"name": "Other"})));
 }

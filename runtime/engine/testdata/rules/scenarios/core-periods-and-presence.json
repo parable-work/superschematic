@@ -1,6 +1,6 @@
 {
   "name": "core-periods-and-presence",
-  "description": "Budget's meters that start again at each period (hourly, daily, weekly, monthly, everyMs, in UTC), count a rolling window, and take the usage a provider reports (observe, observePermission), with setLimit refused for a meter whose limit an own field holds; and Presence's ttlByState, the deadline a beat and a transition arm by the row's state; with each one's define refusals (D104). An engine type refuses each.",
+  "description": "Budget's meters that start again at each period (hourly, daily, weekly, monthly, everyMs, in UTC), count a rolling window, and take the usage a provider reports (observe, observePermission), with setLimit writing the own field that holds a meter's limit (limitField) as an update does; and Presence's ttlByState, the deadline a beat and a transition arm by the row's state; with each one's define refusals (D104). An engine type refuses each.",
   "source": "written by hand (D104): runtime/engine/testdata/rules/scenarios/core-periods-and-presence.json",
   "shared": {},
   "scenarios": [
@@ -2069,7 +2069,7 @@
       ]
     },
     {
-      "name": "Periods and presence > observe on a config that names no observePermission is not_configured, and setLimit of a meter whose limit an own field holds is refused: on a table the limit is set by an update",
+      "name": "Periods and presence > observe on a config that names no observePermission is not_configured, and setLimit of a meter whose limit an own field holds writes the field, held as an update of it is",
       "behaviors": [
         "Budget"
       ],
@@ -2242,20 +2242,61 @@
             "setLimit",
             {
               "meter": "cpu",
-              "limit": 120
+              "limit": 110
+            }
+          ],
+          "expect": {
+            "meter": "cpu",
+            "limit": 110,
+            "previous": 80
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Step",
+            "s1",
+            "setLimit",
+            {
+              "meter": "cpu",
+              "limit": 130
             }
           ],
           "error": {
-            "class": "OperationParamsError",
-            "code": "invalid_argument",
-            "message": "operation setLimit of behavior Budget: /meter: meter cpu keeps its limit in cap, an own field of Step: setLimit writes no own field on a table, so update cap, which needs limitPermission (D104)",
-            "details": {
-              "issues": [
-                {
-                  "path": "/meter",
-                  "message": "meter cpu keeps its limit in cap, an own field of Step: setLimit writes no own field on a table, so update cap, which needs limitPermission (D104)"
+            "class": "EngineError",
+            "code": "forbidden",
+            "message": "alice may not change a limit of Step s1: it needs permission budget.limit"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Step",
+            "s1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Step",
+            "id": "s1",
+            "data": {
+              "title": "Build",
+              "cap": 110
+            },
+            "behaviors": {
+              "Budget": {
+                "meters": {
+                  "cpu": {
+                    "used": 0,
+                    "reserved": 0,
+                    "limit": 110,
+                    "remaining": 110
+                  }
                 }
-              ]
+              }
             }
           }
         },
@@ -2348,6 +2389,35 @@
             "details": {
               "behavior": "Budget",
               "action": "update",
+              "reason": "meter cpu has 90 used and reserved, more than the limit 80",
+              "vetoCode": "below_committed",
+              "vetoDetails": {
+                "meter": "cpu",
+                "committed": 90
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "lim",
+          "args": [
+            "Step",
+            "s1",
+            "setLimit",
+            {
+              "meter": "cpu",
+              "limit": 80
+            }
+          ],
+          "error": {
+            "class": "BehaviorVetoError",
+            "code": "vetoed",
+            "message": "behavior Budget vetoes setLimit of Step s1: meter cpu has 90 used and reserved, more than the limit 80",
+            "details": {
+              "behavior": "Budget",
+              "action": "setLimit",
               "reason": "meter cpu has 90 used and reserved, more than the limit 80",
               "vetoCode": "below_committed",
               "vetoDetails": {

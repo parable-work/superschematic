@@ -12,12 +12,11 @@
 use superschematic_rules_testkit::{ported, replay_path, scenario_path};
 
 /// The steps of `workqueue-budget.json` the replayer maps and compares:
-/// 613 of its 796, in the 31 scenarios that compose no Queue. The 183 it
-/// skips: the 132 steps of the five scenarios claimed through Queue, which
-/// the core does not run; the 25 steps of the two limitField scenarios
-/// from their setLimit of a meter whose limit an own field holds, which the
-/// engine wrote through update() and a table sets by an update of the
-/// field (D104); 12 of the config scenario, the defines that name Links
+/// 638 of its 796, in the 31 scenarios that compose no Queue, the two
+/// limitField scenarios whole, their setLimit writing the field through
+/// update() as the engine's did. The 158 it skips: the 132 steps of the
+/// five scenarios claimed through Queue, which the core does not run; 12
+/// of the config scenario, the defines that name Links
 /// and from its link that holds a list of targets, which a to-one relation
 /// cannot; three Links' own validations, which a relation's foreign key
 /// holds; six reads of the engine's store; and three reads of the event
@@ -25,7 +24,7 @@ use superschematic_rules_testkit::{ported, replay_path, scenario_path};
 /// engine logged as the scope's own operations and a table's change set
 /// logs under the command that wrote them. The `open` steps count but
 /// compare nothing.
-const FLOOR: usize = 613;
+const FLOOR: usize = 638;
 
 #[test]
 fn budget_scenarios_replay_on_the_core() {

@@ -5,8 +5,8 @@
 //! starting the period, reservations kept), a rolling window across the
 //! boundary a fixed reset starts again at and checkReserve's until, observe
 //! and its lapse at resetsAt and at the meter's next period, observe with no
-//! observePermission, setLimit of a meter whose limit an own field holds
-//! and the update that sets it; Presence's ttlByState on a beat and on a
+//! observePermission, setLimit writing the own field that holds a meter's
+//! limit, held as the update that sets it is; Presence's ttlByState on a beat and on a
 //! transition, the miss falling due at the deadline the state gives and a
 //! missed row arming nothing until its next beat; and each one's define
 //! refusals, which the engine recorded none of. Every step must answer as
@@ -21,10 +21,10 @@
 use superschematic_rules_testkit::{hand_written_path, ported, replay_path};
 
 /// The steps of `core-periods-and-presence.json` the replayer maps and
-/// compares: all 119 of its 8 scenarios', the 8 `open` steps among them,
+/// compares: all 122 of its 8 scenarios', the 8 `open` steps among them,
 /// which count and compare nothing, and the 5 `runner.runDue` steps, whose
 /// counters are the engine's store's. None is left out.
-const FLOOR: usize = 119;
+const FLOOR: usize = 122;
 
 #[test]
 fn periods_and_presence_scenarios_replay_on_the_core() {
