@@ -172,6 +172,12 @@ type Input struct {
 	// sign Claude's connectors in to.
 	MCPServer bool
 
+	// MCPInstructions is outputs.api.mcpInstructions: domain guidance returned
+	// to MCP clients on initialize, which the loader reads from the config.
+	// checkMCPHygiene inspects it for prompt anti-patterns as non-blocking
+	// warnings.
+	MCPInstructions string
+
 	// DatabaseDialects are the SQL dialects the config of the API's
 	// database lists (outputs.sql.dialects), postgres alone when it lists
 	// none, which the loader reads from the config of the DB service beside
@@ -415,6 +421,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkFilters(schema, in, r)
 	checkTableOperations(schema, in, r)
 	checkMCPCollisions(schema, r)
+	checkMCPHygiene(schema, in, r)
 	checkSubscribable(schema, in, r)
 	checkVariants(schema, in, r)
 	if kind, ok := reg.Kind(string(schema.Kind)); ok && kind.Verify != nil {

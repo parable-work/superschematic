@@ -36,6 +36,17 @@ func mcpServer(cfg *schemaconfig.SchemaConfig) bool {
 	return enabled && mcp
 }
 
+// mcpInstructions reads the API server's standing MCP instructions
+// (verify.Input.MCPInstructions): outputs.api.mcpInstructions.
+func mcpInstructions(cfg *schemaconfig.SchemaConfig) string {
+	if cfg == nil || cfg.Kind != ir.SchemaKindAPI {
+		return ""
+	}
+	api, _ := cfg.Outputs["api"].(map[string]any)
+	instructions, _ := api["mcpInstructions"].(string)
+	return instructions
+}
+
 // databaseDialects reads the dialects the config of a TypeScript API's
 // database lists (verify.Input.DatabaseDialects), from the DB service
 // beside the API's, where the build reads a database's config too (its
