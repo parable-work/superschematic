@@ -1,6 +1,8 @@
 import type { SqlDatabase, SqlPreparedStatement, SqlValue } from './d1.js';
 import type { QueueDefinition } from './queue-core.js';
+import { ormDialect } from './orm.js';
 import { enqueue, type QueueQueryable } from './queue-orm.js';
+import { sqliteOrmPool } from './orm-sqlite.js';
 import { enqueueStatement } from './queue-sqlite.js';
 import { postgresPlaceholders, quoteIdentifier } from './sql-text.js';
 import { isHyphenatedUUID, uuidToDb } from './uuid.js';
@@ -39,6 +41,18 @@ export interface McpSqlResult {
   readonly changes: number;
 }
 
+/**
+ * A transaction a write runs in, one statement at a time: a pg
+ * connection's, a SQLite file's (BEGIN IMMEDIATE), or an ORM transaction's
+ * (mcpTxOf), so a write commits with the caller's change.
+ */
+export interface McpSqlTx {
+  readonly dialect: 'postgres' | 'sqlite';
+  query(sql: string, values: readonly SqlValue[]): Promise<McpSqlResult>;
+  /** Writes message into queue in the transaction. */
+  enqueue(queue: QueueDefinition<unknown, unknown>, message: unknown): Promise<void>;
+}
+
 /** The statements of one database, in its dialect. */
 export interface McpSql {
   readonly dialect: 'postgres' | 'sqlite';
@@ -46,6 +60,24 @@ export interface McpSql {
   query(sql: string, values: readonly SqlValue[]): Promise<McpSqlResult>;
   /** Runs steps in order in one transaction; a statement's result, and an empty one for an enqueue, in order. */
   atomic(steps: readonly McpSqlStep[]): Promise<McpSqlResult[]>;
+  /** Runs fn in one transaction, which commits when fn resolves and rolls back when it throws; on D1, which runs none, each statement commits alone. */
+  transaction<T>(fn: (tx: McpSqlTx) => Promise<T>): Promise<T>;
+}
+
+/**
+ * The transaction of an ORM, as its transaction() hands it to a callback
+ * (or the ORM itself, each statement alone): its queries, in its dialect.
+ */
+export function mcpTxOf(tx: QueueQueryable): McpSqlTx {
+  const dialect = ormDialect(tx);
+  return {
+    dialect,
+    async query(sql, values) {
+      const result = await tx.query({ text: dialect === 'postgres' ? postgresPlaceholders(sql) : sql, values: [...values] });
+      return { rows: result.rows as Record<string, unknown>[], changes: result.rowCount ?? 0 };
+    },
+    enqueue: (queue, message) => enqueue(tx, queue, message),
+  };
 }
 
 /** What the Postgres runner needs of a pg Pool: its queries, and a connection of its own for a transaction. */
@@ -102,6 +134,27 @@ export function postgresMcpSql(pool: McpPgPool): McpSql {
         client.release(broken);
       }
     },
+    async transaction(fn) {
+      const client = await pool.connect();
+      let broken = false;
+      try {
+        await client.query({ text: 'BEGIN', values: [] });
+        try {
+          const out = await fn({ dialect: 'postgres', query: (sql, values) => on(client, sql, values), enqueue: (queue, message) => enqueue(client, queue, message) });
+          await client.query({ text: 'COMMIT', values: [] });
+          return out;
+        } catch (error) {
+          try {
+            await client.query({ text: 'ROLLBACK', values: [] });
+          } catch {
+            broken = true;
+          }
+          throw error;
+        }
+      } finally {
+        client.release(broken);
+      }
+    },
   };
 }
 
@@ -122,6 +175,48 @@ export function sqliteMcpSql(db: SqlDatabase): McpSql {
       const results = await db.batch(steps.map(prepared));
       return results.map((result, i) => (isStatement(steps[i]!) ? { rows: result.results, changes: result.meta.changes } : { rows: [], changes: 1 }));
     },
+    // BEGIN IMMEDIATE on a file, in its turn with the repositories over
+    // it; nothing on D1.
+    transaction: fn =>
+      sqliteOrmPool(db).transaction('BEGIN', async client =>
+        fn({
+          dialect: 'sqlite',
+          async query(sql, values) {
+            const result = await client.query({ text: sql, values: [...values] });
+            return { rows: result.rows as Record<string, unknown>[], changes: result.rowCount ?? 0 };
+          },
+          async enqueue(queue, message) {
+            await enqueueStatement(db, queue, message).run();
+          },
+        })
+      ),
+  };
+}
+
+/**
+ * The runner over an ORM (ormOf, sqliteOrm): each statement through its
+ * queries, and a transaction through its transaction(), in its dialect.
+ */
+export function ormMcpSql(db: object): McpSql {
+  const orm = db as QueueQueryable & { transaction<T>(fn: (tx: any) => Promise<T>): Promise<T> };
+  const alone = mcpTxOf(orm);
+  return {
+    dialect: alone.dialect,
+    query: alone.query,
+    atomic: steps =>
+      orm.transaction(async tx => {
+        const on = mcpTxOf(tx);
+        const out: McpSqlResult[] = [];
+        for (const step of steps) {
+          if (isStatement(step)) out.push(await on.query(step.sql, step.values));
+          else {
+            await on.enqueue(step.queue, step.message);
+            out.push({ rows: [], changes: 1 });
+          }
+        }
+        return out;
+      }),
+    transaction: fn => orm.transaction(tx => fn(mcpTxOf(tx))),
   };
 }
 

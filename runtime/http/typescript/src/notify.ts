@@ -282,6 +282,13 @@ export interface NotifierOptions {
       readonly agents?: { request(tx: any, input: Readonly<Record<string, unknown>> & { readonly agent: string }): Promise<unknown> };
     }
   ) => Promise<string | undefined> | string | undefined;
+  /**
+   * Called with each event the notifier routes, in the routing
+   * transaction, before its routes: the MCP event bridge (#1106) writes its
+   * occurrence into the @mcpEvents("log") there, so it commits with the
+   * routing or not at all, and a step that runs again writes it once.
+   */
+  readonly onRouted?: (tx: any, event: RaisedEvent) => Promise<void>;
   /** The clock; Date's unless set, for a test. */
   readonly now?: () => Date;
   readonly log?: Logger;
@@ -1254,6 +1261,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
 
   const route = async (event: RaisedEvent): Promise<void> => {
     await orm.transaction(async (tx: any) => {
+      if (options.onRouted) await options.onRouted(tx, event);
       const routes = repo(sys(tx), parts.routes);
       const candidates = (await routes.findMany({ enabled: { eq: true }, eventKind: { in: [event.kind, '*'] } }, { limit: 1000, count: false })).rows;
       const declared = eventOf(event.table, event.kind);

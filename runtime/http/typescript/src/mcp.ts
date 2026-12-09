@@ -101,22 +101,36 @@ export {
 export type { McpStoredTask, McpTaskTable, McpTaskTool, McpTaskWorkAction, McpTaskWorkMessage, SqlMcpTaskStoreOptions } from './mcp-tasks-sql.js';
 export { intersectPermissions, mcpTaskCallerOf, mcpTaskPrincipal, mcpTaskPrincipalOf, mcpTaskRunner } from './mcp-task-runner.js';
 export type { McpTaskCallResult, McpTaskPrincipalOf, McpTaskRunner, McpTaskRunnerOptions } from './mcp-task-runner.js';
-export type { McpPgPool } from './mcp-sql.js';
+export type { McpPgPool, McpSql, McpSqlTx } from './mcp-sql.js';
+export { mcpTxOf, ormMcpSql } from './mcp-sql.js';
+export {
+  DEFAULT_MCP_WEBHOOK_MAX_DEAD_LETTERS,
+  DEFAULT_MCP_WEBHOOK_TIMEOUT_MS,
+  mcpWebhookDeliverer,
+} from './mcp-webhook-deliveries.js';
+export type { McpWebhookDeliverer, McpWebhookDeliveryClaim, McpWebhookDelivererOptions, McpWebhookTarget } from './mcp-webhook-deliveries.js';
+export { DeadLetter, isDeadLetter } from './queue-core.js';
 export type { PermissionMatcher } from './auth.js';
-/** The database a durable MCP set is built over: a pg Pool, or a SqlDatabase (SQLite, D1). */
-export type McpStoreDatabase = import('./mcp-sql.js').McpPgPool | import('./d1.js').SqlDatabase;
+/** The database a durable MCP set is built over: a pg Pool, a SqlDatabase (SQLite, D1), or a runner (ormMcpSql). */
+export type McpStoreDatabase = import('./mcp-sql.js').McpPgPool | import('./d1.js').SqlDatabase | import('./mcp-sql.js').McpSql;
 export {
   DEFAULT_MCP_EVENT_LOG_TABLE,
   DEFAULT_MCP_EVENT_RETENTION_SECONDS,
   DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE,
   DEFAULT_MCP_EVENT_WAKE_INTERVAL_MS,
   SqlMcpEventStore,
+  mcpEventBridge,
   postgresMcpEventStore,
+  readsSubjectAs,
   sqliteMcpEventStore,
 } from './mcp-events-sql.js';
 export type {
+  McpEventDeliveryMessage,
+  McpEventKinds,
   McpEventLogTable,
   McpEventPublishOptions,
+  McpEventSubjectAuthorizer,
+  McpRaisedEvent,
   McpEventSubject,
   McpEventSubscriptionTable,
   PerMcpEvent,
