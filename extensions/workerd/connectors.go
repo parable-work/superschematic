@@ -19,7 +19,7 @@ func connectD1(ctx registry.ConnectorContext) (registry.Connected, error) {
 }
 
 // connectPostgres derives a direct Postgres TCP connection string reference
-// (`<FIELD>_URL`, consumed by Phase 1's `workersPostgresPool`, #1084) from the
+// (`<FIELD>_URL`, consumed by `workersPostgresPool`, #1084) from the
 // database's node without requiring Cloudflare Hyperdrive.
 func connectPostgres(ctx registry.ConnectorContext) (registry.Connected, error) {
 	return registry.Connected{
