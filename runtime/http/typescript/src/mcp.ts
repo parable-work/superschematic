@@ -94,8 +94,11 @@ export {
   sqliteMcpTaskStore,
 } from './mcp-tasks-sql.js';
 export type { McpStoredTask, McpTaskTable, McpTaskTool, McpTaskWorkAction, McpTaskWorkMessage, SqlMcpTaskStoreOptions } from './mcp-tasks-sql.js';
-export { mcpTaskCallerOf, mcpTaskRunner } from './mcp-task-runner.js';
-export type { McpTaskCallResult, McpTaskRunner, McpTaskRunnerOptions } from './mcp-task-runner.js';
+export { mcpTaskCallerOf, mcpTaskPrincipalOf, mcpTaskRunner } from './mcp-task-runner.js';
+export type { McpTaskCallResult, McpTaskPrincipalOf, McpTaskRunner, McpTaskRunnerOptions } from './mcp-task-runner.js';
+export type { McpPgPool } from './mcp-sql.js';
+/** The database a durable MCP set is built over: a pg Pool, or a SqlDatabase (SQLite, D1). */
+export type McpStoreDatabase = import('./mcp-sql.js').McpPgPool | import('./d1.js').SqlDatabase;
 export {
   DEFAULT_MCP_EVENT_LOG_TABLE,
   DEFAULT_MCP_EVENT_RETENTION_SECONDS,

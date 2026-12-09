@@ -1,7 +1,7 @@
 import type { Principal } from './auth.js';
 import { mcpToolCallResult, type McpCallOutcome, type McpToolSet, type RouterMcpBridgeContext } from './mcp.js';
 import type { McpTaskErrorPayload } from './mcp-tasks.js';
-import type { McpTaskWorkMessage, SqlMcpTaskStore } from './mcp-tasks-sql.js';
+import type { SqlMcpTaskStore } from './mcp-tasks-sql.js';
 import { uuidText } from './mcp-sql.js';
 
 /*
@@ -44,6 +44,24 @@ export function mcpTaskCallerOf(caller: string): { readonly subject: string | nu
   return { subject: caller === '' ? null : caller, deployable: null };
 }
 
+/** How the principal a task runs as is made from its caller. */
+export type McpTaskPrincipalOf = (caller: string) => Principal | null | Promise<Principal | null>;
+
+/**
+ * The principal a server's task worker runs each task as: the
+ * implementation's mcpTaskPrincipal export, when it has one, made with
+ * deps, and fallback otherwise (identityTaskPrincipal for an API that
+ * signs its users in with the identity runtime).
+ */
+export async function mcpTaskPrincipalOf<D>(implementation: object, deps: D, fallback?: McpTaskPrincipalOf): Promise<McpTaskPrincipalOf | undefined> {
+  const own = (implementation as { mcpTaskPrincipal?: unknown }).mcpTaskPrincipal;
+  if (own === undefined) return fallback;
+  if (typeof own !== 'function') throw new Error('the implementation exports mcpTaskPrincipal, which is no function (deps) => (caller) => principal');
+  const made: unknown = await (own as (deps: D) => unknown)(deps);
+  if (typeof made !== 'function') throw new Error('the implementation\'s mcpTaskPrincipal(deps) answered no function (caller) => principal');
+  return made as McpTaskPrincipalOf;
+}
+
 /** The tool results the endpoint answers, as a task's result keeps them. */
 export type McpTaskCallResult = (outcome: McpCallOutcome) => Record<string, unknown>;
 
@@ -55,7 +73,7 @@ export interface McpTaskRunnerOptions {
   /** What a call's outcome is as a tool result; what tools/call answers (mcpToolCallResult) by default. */
   readonly resultOf?: McpTaskCallResult;
   /** The principal a task's caller runs as; none by default. */
-  readonly principalOf?: (caller: string) => Principal | null | Promise<Principal | null>;
+  readonly principalOf?: McpTaskPrincipalOf;
   /** How often a running call's task is looked at for a cancellation, in milliseconds; 1000 by default. */
   readonly checkIntervalMs?: number;
   /** How many expired tasks a prune deletes at most. */
@@ -65,7 +83,8 @@ export interface McpTaskRunnerOptions {
 
 /** What a worker hands each message to, and prunes with. */
 export interface McpTaskRunner {
-  handle(message: McpTaskWorkMessage, signal?: AbortSignal): Promise<void>;
+  /** Runs one message of the work queue: McpTaskWorkMessage, as the queue's generated type carries it. */
+  handle(message: { readonly taskId: string; readonly action: string }, signal?: AbortSignal): Promise<void>;
   prune(limit: number): Promise<number>;
 }
 

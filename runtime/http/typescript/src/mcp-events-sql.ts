@@ -163,8 +163,8 @@ export interface SqlMcpEventStoreOptions {
   readonly definitions: readonly McpEventDefinition[];
   /** The log's names; McpEventLog's by default. */
   readonly log?: McpEventLogTable;
-  /** The subscriptions' names; McpEventSubscription's by default. events/subscribe refuses without keys. */
-  readonly subscriptionTable?: McpEventSubscriptionTable;
+  /** The subscriptions' names; McpEventSubscription's by default, and null for a database without the table, where events/subscribe refuses and events/unsubscribe finds none. */
+  readonly subscriptionTable?: McpEventSubscriptionTable | null;
   /** The keys a subscription's secret is sealed with (outputs.sql.encryption, D85); events/subscribe is refused without them. */
   readonly fieldKeys?: FieldKeys;
   /** How long an event's occurrences are kept, in seconds; DEFAULT_MCP_EVENT_RETENTION_SECONDS by default. */
@@ -212,7 +212,7 @@ export class SqlMcpEventStore implements McpEventSet {
   private readonly log: McpEventLogTable;
   private readonly l: Record<keyof McpEventLogTable['columns'], string>;
   private readonly lt: string;
-  private readonly subs: McpEventSubscriptionTable;
+  private readonly subs: McpEventSubscriptionTable | null;
   private readonly s: Record<keyof McpEventSubscriptionTable['columns'], string>;
   private readonly st: string;
   private readonly keys?: FieldKeyringLike;
@@ -231,9 +231,9 @@ export class SqlMcpEventStore implements McpEventSet {
     this.log = options.log ?? DEFAULT_MCP_EVENT_LOG_TABLE;
     this.lt = quote(this.log.table);
     this.l = quoted(this.log.columns);
-    this.subs = options.subscriptionTable ?? DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE;
-    this.st = quote(this.subs.table);
-    this.s = quoted(this.subs.columns);
+    this.subs = options.subscriptionTable === undefined ? DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE : options.subscriptionTable;
+    this.st = quote(this.subs?.table ?? '');
+    this.s = quoted(this.subs?.columns ?? DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE.columns);
     this.keys = options.fieldKeys !== undefined ? parseWebFieldKeys(options.fieldKeys) : undefined;
     this.now = options.now ?? (() => Date.now());
     this.authorizeEvent = options.authorizeEvent ?? (() => true);
@@ -394,6 +394,9 @@ export class SqlMcpEventStore implements McpEventSet {
     if (!Number.isInteger(requestedTtl) || requestedTtl < 60) {
       throw new McpEventError(INVALID_PARAMS, 'ttlSeconds must be an integer >= 60');
     }
+    if (!this.subs) {
+      throw new McpEventError(INTERNAL_ERROR, 'Webhook delivery needs the @mcpEvents("subscriptions") table, which the database does not declare');
+    }
     if (!this.keys) {
       throw new McpEventError(INTERNAL_ERROR, 'Webhook delivery needs the database encryption keys (outputs.sql.encryption) to keep the signing secret');
     }
@@ -416,7 +419,7 @@ export class SqlMcpEventStore implements McpEventSet {
 
   async unsubscribe(caller: string, subscriptionId: string): Promise<McpEventUnsubscribeResult> {
     const key = uuidOfWireId(SUBSCRIPTION_PREFIX, subscriptionId);
-    if (key === undefined) return { unsubscribed: false };
+    if (key === undefined || !this.subs) return { unsubscribed: false };
     const s = this.s;
     const deleted = await this.sql.query(`DELETE FROM ${this.st} WHERE ${s.id} = ? AND ${s.callerSubject} = ?`, [key, caller]);
     return { unsubscribed: deleted.changes > 0 };
