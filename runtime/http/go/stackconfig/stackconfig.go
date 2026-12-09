@@ -112,19 +112,6 @@ type Credential struct {
 	Headers []string
 }
 
-// Bucket is a bucket connection: how the server reaches a bucket an API it
-// serves lists in its buckets (D54). It holds no credential: on gcp the
-// workload's own account reaches the bucket, and an emulator checks none.
-type Bucket struct {
-	// Name is the bucket's name with its provider.
-	Name string
-
-	// Endpoint is the base URL of an emulator that serves the provider's
-	// API in its place, such as the local target's fake-gcs-server; empty
-	// reaches the provider itself.
-	Endpoint string
-}
-
 // MemoryStore is a memory store connection: how the server, a job or a
 // worker reaches a memory store an API it serves uses (D75). It holds no
 // credential: with AuthIAM the client sends the workload's access token.
@@ -202,14 +189,6 @@ func LoadDatabase(field string) (Database, error) {
 // two compare as strings.
 func LoadService(field string) (Service, error) {
 	return loadService(field, os.Getenv)
-}
-
-// LoadBucket reads the bucket field named field from the environment:
-// field_NAME, and field_ENDPOINT when an emulator serves the bucket (D54).
-// An R2 binding and its credential, which only a Worker reads, are
-// refused.
-func LoadBucket(field string) (Bucket, error) {
-	return loadBucket(field, os.Getenv)
 }
 
 // LoadMemoryStore reads the memory store field named field from the
@@ -316,25 +295,6 @@ func workerOnly(getenv func(string) string, what string, names ...string) error 
 		return fmt.Errorf("environment variable %s is set: only a Worker reads %s (D64)", set[0], what)
 	}
 	return fmt.Errorf("environment variables %s are set: only a Worker reads %s (D64)", strings.Join(set, ", "), what)
-}
-
-func loadBucket(field string, getenv func(string) string) (Bucket, error) {
-	if err := workerOnly(getenv, "an R2 binding", field+"_BINDING", field+"_R2_ACCOUNT", field+"_R2_ACCESS_KEY_ID", field+"_R2_TOKEN", field+"_R2_JURISDICTION"); err != nil {
-		return Bucket{}, err
-	}
-	name := getenv(field + "_NAME")
-	endpoint := getenv(field + "_ENDPOINT")
-	var errs []error
-	if name == "" {
-		errs = append(errs, fmt.Errorf("required environment variable %s_NAME is not set", field))
-	}
-	if endpoint != "" && !endpointPattern.MatchString(endpoint) {
-		errs = append(errs, fmt.Errorf("environment variable %s_ENDPOINT is %q; want an http or https URL", field, endpoint))
-	}
-	if len(errs) > 0 {
-		return Bucket{}, errors.Join(errs...)
-	}
-	return Bucket{Name: name, Endpoint: strings.TrimRight(endpoint, "/")}, nil
 }
 
 func loadDatabase(field string, getenv func(string) string) (Database, error) {

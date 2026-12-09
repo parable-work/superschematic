@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use superschematic_http_runtime::stackconfig::{
     load_bucket_from, load_callers_from, load_cors_from, load_database_from,
-    load_memory_store_from, load_service_from, Database, StackConfigError,
+    load_memory_store_from, load_service_from, BucketProvider, Database, StackConfigError,
 };
 
 const VECTORS: &str = "../testdata/stackconfig_parity.json";
@@ -114,6 +114,18 @@ fn read(vector: &Vector, env: &HashMap<String, String>) -> Result<Value, Option<
             let mut out = Map::new();
             out.insert("name".to_string(), json!(bucket.name));
             put(&mut out, "endpoint", bucket.endpoint.as_ref());
+            // The members beside a name and an endpoint (#1088), with the
+            // provider absent on gcs.
+            if bucket.provider != BucketProvider::Gcs {
+                out.insert("provider".to_string(), json!(bucket.provider.as_str()));
+            }
+            put(&mut out, "prefix", bucket.prefix.as_ref());
+            put(&mut out, "region", bucket.region.as_ref());
+            if let Some(path_style) = bucket.path_style {
+                out.insert("pathStyle".to_string(), json!(path_style));
+            }
+            put(&mut out, "account", bucket.account.as_ref());
+            put(&mut out, "root", bucket.root.as_ref());
             Value::Object(out)
         }
         "memoryStore" => match load_memory_store_from(field, env)? {

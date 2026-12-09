@@ -171,18 +171,34 @@ export interface R2Credential {
   readonly token: string;
 }
 
+/** Where a bucket's objects are (#1088): GCS, S3 or a store that speaks its API, Azure Blob Storage, or a directory on the host. */
+export type BucketProvider = 'gcs' | 's3' | 'azure' | 'local';
+
 /**
  * A bucket connection: how the server reaches a bucket an API it serves
- * lists in its buckets (D54). On gcp and the local target it holds no
- * credential: the workload's own account reaches the bucket, and an
- * emulator checks none. On Workers it names the R2 binding that reaches
- * the bucket and the credential that signs its URLs (D64).
+ * lists in its buckets (D54), on the provider it names (#1088). Off Workers
+ * it holds no credential: on gcp the workload's own account reaches the
+ * bucket, on AWS and Azure the identity their default credential chains
+ * find, and an emulator checks none. On Workers it names the R2 binding
+ * that reaches the bucket and the credential that signs its URLs (D64).
  */
 export interface BucketConnection {
-  /** The bucket's name with its provider. */
+  /** The bucket's name with its provider: an Azure container's on azure, and on local the directory's when field_NAME names none. */
   readonly name: string;
-  /** The base URL of an emulator that serves the provider's API in its place, such as the local target's fake-gcs-server; absent reaches the provider itself. */
+  /** The base URL of an emulator that serves the provider's API in its place, such as the local target's fake-gcs-server, or of an S3-compatible store, without a trailing slash; absent reaches the provider itself. */
   readonly endpoint?: string;
+  /** Where the bucket's objects are; absent is gcs. */
+  readonly provider?: Exclude<BucketProvider, 'gcs'>;
+  /** The segments every object name begins with, ending with a slash, which the bucket adds to each name it is given and strips from each it answers; absent for the whole bucket. */
+  readonly prefix?: string;
+  /** On s3, the bucket's region; absent takes AWS_REGION or AWS_DEFAULT_REGION, or us-east-1. */
+  readonly region?: string;
+  /** On s3, whether the bucket is a path of the endpoint's URL (true) or its host (false); absent is a path. */
+  readonly pathStyle?: boolean;
+  /** On azure, the storage account. */
+  readonly account?: string;
+  /** On local, the absolute path of the directory that holds the objects. */
+  readonly root?: string;
   /** The name of a Worker's r2_bucket binding to the bucket; absent off Workers. */
   readonly binding?: string;
   /** The credential that signs URLs for the bucket's objects on Workers. */
@@ -345,30 +361,164 @@ const ENDPOINT = /^https?:\/\/[^/?#]+/u;
 /** The shape of an R2 jurisdiction: one DNS label of lowercase letters and digits, which the S3 host holds. */
 const JURISDICTION = /^[a-z0-9]+$/u;
 
+/** The members a connection on each provider reads beside PROVIDER, PREFIX and URL, and whether each is required (#1088). */
+const BUCKET_READS: Readonly<Record<BucketProvider, Readonly<Record<string, boolean>>>> = {
+  gcs: { NAME: true, ENDPOINT: false },
+  s3: { NAME: true, ENDPOINT: false, REGION: false, PATH_STYLE: false },
+  azure: { NAME: true, ACCOUNT: true, ENDPOINT: false },
+  local: { ROOT: true, NAME: false },
+};
+
+/** The members a provider may read, in the order the checks name them. */
+const BUCKET_MEMBERS = ['NAME', 'ENDPOINT', 'REGION', 'PATH_STYLE', 'ACCOUNT', 'ROOT'] as const;
+
+/** The members field_URL stands in for. */
+const BUCKET_URL_MEMBERS = ['PROVIDER', 'NAME', 'PREFIX', 'ROOT'] as const;
+
+/** The members a Worker's R2 binding reads none of. */
+const BUCKET_OFF_WORKERS = ['PROVIDER', 'PREFIX', 'REGION', 'PATH_STYLE', 'ACCOUNT', 'ROOT', 'URL'] as const;
+
+/** A control character: Unicode's Cc, as Go's unicode.IsControl and Rust's char::is_control read it. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
+
+/** What a field_URL names: gs://<bucket>[/<prefix>], s3://<bucket>[/<prefix>], az://<container>[/<prefix>] or file:///<directory>. */
+function parseBucketUrl(url: string): { provider: BucketProvider; location: string; prefix: string } | undefined {
+  if (url.startsWith('file://')) {
+    const path = url.slice('file://'.length);
+    if (!path.startsWith('/') || CONTROL.test(path)) return undefined;
+    return { provider: 'local', location: path, prefix: '' };
+  }
+  for (const [scheme, provider] of [
+    ['gs://', 'gcs'],
+    ['s3://', 's3'],
+    ['az://', 'azure'],
+  ] as const) {
+    if (!url.startsWith(scheme)) continue;
+    const rest = url.slice(scheme.length);
+    const slash = rest.indexOf('/');
+    const name = slash < 0 ? rest : rest.slice(0, slash);
+    const prefix = slash < 0 ? '' : rest.slice(slash + 1);
+    if (name === '' || /[?#@:]/u.test(name) || CONTROL.test(name)) return undefined;
+    return { provider, location: name, prefix };
+  }
+  return undefined;
+}
+
+/** A prefix as a connection holds it: '' for none, its segments with a slash after the last, or undefined for one that is no slash-separated segments. */
+function normalizeBucketPrefix(prefix: string): string | undefined {
+  if (prefix === '') return '';
+  const trimmed = prefix.endsWith('/') ? prefix.slice(0, -1) : prefix;
+  if (trimmed === '' || prefix.includes('\\') || CONTROL.test(prefix)) return undefined;
+  if (trimmed.split('/').some(segment => segment === '' || segment === '.' || segment === '..')) return undefined;
+  return `${trimmed}/`;
+}
+
 /**
- * Reads the bucket field named field: field_NAME, field_ENDPOINT when an
- * emulator serves the bucket (D54), and on Workers field_BINDING and the
- * three field_R2_ variables of its credential, with field_R2_JURISDICTION for a
- * bucket in a jurisdiction (D64). Throws
- * StackConfigError without a name, for an endpoint that is no http or
- * https URL, for a binding beside an endpoint, for only some of the R2
+ * Reads the bucket field named field (D54, #1088): field_PROVIDER, gcs
+ * when it is unset, and the members the provider reads: field_NAME,
+ * field_ENDPOINT, field_PREFIX, field_REGION and field_PATH_STYLE on s3,
+ * field_ACCOUNT on azure, field_ROOT on local, or field_URL in place of
+ * the provider, the name, the prefix and the root, as the Go and Rust
+ * runtimes read them; and on Workers field_BINDING and the three
+ * field_R2_ variables of its credential, with field_R2_JURISDICTION for a
+ * bucket in a jurisdiction (D64). Throws StackConfigError for a required
+ * member that is not set, a member the provider does not read, an endpoint
+ * that is no http or https URL, a prefix that is no slash-separated
+ * segments, a region, a path style, an account or a root that is no such
+ * thing, a field_URL beside a member it stands in for; and for a binding
+ * beside an endpoint or a member off Workers, for only some of the R2
  * variables, and for an R2 credential without a binding.
  */
 export function loadBucket(field: string, env: StackEnv = processEnv()): BucketConnection {
-  const name = getenv(env, `${field}_NAME`);
-  const endpoint = getenv(env, `${field}_ENDPOINT`);
-  const binding = getenv(env, `${field}_BINDING`);
-  const r2 = partition(env, [`${field}_R2_ACCOUNT`, `${field}_R2_ACCESS_KEY_ID`, `${field}_R2_TOKEN`]);
-  const jurisdiction = getenv(env, `${field}_R2_JURISDICTION`);
+  const get = (member: string): string => getenv(env, `${field}_${member}`);
+  const values: Record<string, string> = Object.fromEntries(BUCKET_MEMBERS.map(member => [member, get(member)]));
+  let providerName = get('PROVIDER');
+  let prefix = get('PREFIX');
   const problems: string[] = [];
-  if (name === '') problems.push(`required environment variable ${field}_NAME is not set`);
+
+  const url = get('URL');
+  const fromUrl = url !== '';
+  if (fromUrl) {
+    for (const member of BUCKET_URL_MEMBERS) {
+      if (get(member) !== '') {
+        problems.push(`environment variable ${field}_${member} is set beside ${field}_URL, which stands in for it; set one or the other`);
+      }
+    }
+    const parsed = parseBucketUrl(url);
+    if (parsed === undefined) {
+      problems.push(
+        `environment variable ${field}_URL is ${quote(url)}; want gs://<bucket>[/<prefix>], s3://<bucket>[/<prefix>], az://<container>[/<prefix>] or file:///<directory>`
+      );
+      throw new StackConfigError(problems);
+    }
+    providerName = parsed.provider;
+    prefix = parsed.prefix;
+    values[parsed.provider === 'local' ? 'ROOT' : 'NAME'] = parsed.location;
+  }
+
+  if (providerName === '') providerName = 'gcs';
+  if (!Object.hasOwn(BUCKET_READS, providerName)) {
+    problems.push(`environment variable ${field}_PROVIDER is ${quote(providerName)}; want gcs, s3, azure or local`);
+    throw new StackConfigError(problems);
+  }
+  const provider = providerName as BucketProvider;
+  const reads = BUCKET_READS[provider];
+  for (const member of BUCKET_MEMBERS) {
+    const value = values[member]!;
+    const read = Object.hasOwn(reads, member);
+    if (read && reads[member] && value === '') {
+      problems.push(
+        member === 'NAME'
+          ? `required environment variable ${field}_NAME is not set`
+          : `required environment variable ${field}_${member} is not set: a bucket on ${provider} reads it`
+      );
+    } else if (!read && value !== '') {
+      problems.push(`environment variable ${field}_${member} is set, which a bucket on ${provider} does not read`);
+    }
+  }
+  const { NAME: name, ENDPOINT: endpoint, REGION: region, PATH_STYLE: pathStyle, ACCOUNT: account, ROOT: root } = values as Record<
+    (typeof BUCKET_MEMBERS)[number],
+    string
+  >;
   if (endpoint !== '' && !ENDPOINT.test(endpoint)) {
     problems.push(`environment variable ${field}_ENDPOINT is ${quote(endpoint)}; want an http or https URL`);
   }
+  if (region !== '' && !(region.length <= 64 && /^[A-Za-z0-9-]+$/u.test(region))) {
+    problems.push(`environment variable ${field}_REGION is ${quote(region)}; want a region's name, such as us-east-1 or auto`);
+  }
+  if (pathStyle !== '' && pathStyle !== 'true' && pathStyle !== 'false') {
+    problems.push(`environment variable ${field}_PATH_STYLE is ${quote(pathStyle)}; want true or false`);
+  }
+  if (account !== '' && !/^[a-z0-9]{3,24}$/u.test(account)) {
+    problems.push(`environment variable ${field}_ACCOUNT is ${quote(account)}; want a storage account's name: 3 to 24 lowercase letters and digits`);
+  }
+  if (root !== '' && !root.startsWith('/')) {
+    problems.push(`environment variable ${field}_ROOT is ${quote(root)}; want an absolute path`);
+  }
+  const normalized = normalizeBucketPrefix(prefix);
+  if (normalized === undefined) {
+    problems.push(
+      `environment variable ${field}_${fromUrl ? "URL's prefix" : 'PREFIX'} is ${quote(prefix)}; want slash-separated segments, with no empty, . or .. segment, no leading slash, and no backslash or control character`
+    );
+  }
+
+  // A Worker's R2 binding and its credential (D64).
+  const binding = getenv(env, `${field}_BINDING`);
+  const r2 = partition(env, [`${field}_R2_ACCOUNT`, `${field}_R2_ACCESS_KEY_ID`, `${field}_R2_TOKEN`]);
+  const jurisdiction = getenv(env, `${field}_R2_JURISDICTION`);
   if (binding !== '' && endpoint !== '') {
     problems.push(
       `environment variables ${field}_BINDING and ${field}_ENDPOINT are both set; a Worker's binding reaches the bucket, or an emulator serves it, not both`
     );
+  }
+  if (binding !== '') {
+    for (const member of BUCKET_OFF_WORKERS) {
+      if (get(member) !== '') {
+        problems.push(
+          `environment variable ${field}_${member} is set beside ${field}_BINDING; a Worker's binding reaches the bucket on R2, which reads only its name and the R2 credential`
+        );
+      }
+    }
   }
   if (r2.set.length > 0 && r2.unset.length > 0) {
     problems.push(`environment variables ${r2.set.join(', ')} are set and ${r2.unset.join(', ')} is not; an R2 credential sets all three`);
@@ -385,12 +535,18 @@ export function loadBucket(field: string, env: StackEnv = processEnv()): BucketC
     problems.push(`environment variable ${field}_R2_JURISDICTION is ${quote(jurisdiction)}; want a jurisdiction of lowercase letters and digits, eu or fedramp`);
   }
   if (problems.length > 0) throw new StackConfigError(problems);
-  const [account, accessKeyId, token] = r2.values as [string, string, string];
+  const [r2Account, accessKeyId, token] = r2.values as [string, string, string];
   return {
-    name,
+    name: name !== '' ? name : root,
     ...(endpoint !== '' ? { endpoint: endpoint.replace(/\/+$/u, '') } : {}),
+    ...(provider !== 'gcs' ? { provider } : {}),
+    ...(normalized ? { prefix: normalized } : {}),
+    ...(region !== '' ? { region } : {}),
+    ...(pathStyle !== '' ? { pathStyle: pathStyle === 'true' } : {}),
+    ...(account !== '' ? { account } : {}),
+    ...(root !== '' ? { root } : {}),
     ...(binding !== '' ? { binding } : {}),
-    ...(r2.set.length > 0 ? { r2: { account, accessKeyId, token, ...(jurisdiction !== '' ? { jurisdiction } : {}) } } : {}),
+    ...(r2.set.length > 0 ? { r2: { account: r2Account, accessKeyId, token, ...(jurisdiction !== '' ? { jurisdiction } : {}) } } : {}),
   };
 }
 
