@@ -946,6 +946,13 @@ type Field struct {
 	// JSONB[] column, where pgx reads one without an error.
 	IsGenericJSONList bool
 
+	// KeepsNullJSONElements is set on a Generic.JSON list under
+	// go.json_list_null_elements = "keep": the repository keeps a null
+	// element as the JSON null token, on a read of the row or of its
+	// history and on a write, as the generated types do. Without it a
+	// stored list that holds a null fails every read of its row.
+	KeepsNullJSONElements bool
+
 	// OptionalNilCheck is true when the optional/auto-generated insert path
 	// detects a set value with `input.X != nil` (pointer, slice, or map Go
 	// representations); false means reflect.ValueOf(...).IsZero() is used.
@@ -1226,7 +1233,7 @@ func (f Field) NativeList() bool {
 // NativeGenericJSONList reports whether the field is a Generic.JSON list
 // stored in a native JSONB[] column.
 func (f Field) NativeGenericJSONList() bool {
-	return f.IsGenericJSONList && f.NativeList()
+	return f.IsGenericJSONList && f.NativeList() && !f.KeepsNullJSONElements
 }
 
 // ScansElementPointers reports whether the repository scans the field's
@@ -1313,7 +1320,7 @@ func (f Field) GenericJSONNullCheck(value string) string {
 func (r Repository) GenericJSONListFields() []Field {
 	var fields []Field
 	for _, field := range r.Fields {
-		if field.IsGenericJSONList {
+		if field.IsGenericJSONList && !field.KeepsNullJSONElements {
 			fields = append(fields, field)
 		}
 	}
@@ -1374,7 +1381,7 @@ func (f Field) JSONDecodeCall(src, dst string) string {
 	switch {
 	case f.PreservesExplicitJSONNull:
 		return "unmarshalGenericJSONFieldValue(" + src + ", " + dst + ")"
-	case f.JSONListDepth() > 0:
+	case f.JSONListDepth() > 0 && !f.KeepsNullJSONElements:
 		return fmt.Sprintf("unmarshalJSONListFieldValue(%s, %s, %q, %d)", src, dst, f.Name, f.JSONListDepth())
 	default:
 		return "unmarshalJSONFieldValue(" + src + ", " + dst + ")"
@@ -1620,7 +1627,10 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	}
 
 	scalarMap := buildScalarLookup(schema)
-	shapes := codegen.GoOptionalShapes{KeepZero: opts.Naming.Go.KeepsOptionalZero()}
+	shapes := codegen.GoOptionalShapes{
+		KeepZero:                 opts.Naming.Go.KeepsOptionalZero(),
+		KeepNullJSONListElements: opts.Naming.Go.KeepsNullJSONListElements(),
+	}
 	unionNames := sqlutil.UnionNames(schema, opts.Dependencies)
 	enumNames := sqlutil.EnumNames(schema, opts.Dependencies)
 	uuidGoType, err := resolveUUIDGoType(schema, tableTypes, scalarMap)
@@ -1852,7 +1862,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			if field.IsArrayOfArrays && !field.IsTypedEncrypted {
 				hasArraysOfArrays = true
 			}
-			if field.JSONListDepth() > 0 || (field.NativeList() && !field.IsGeoPointList && !field.IsIntervalList && repo.Versioned) {
+			if (field.JSONListDepth() > 0 || (field.NativeList() && !field.IsGeoPointList && !field.IsIntervalList && repo.Versioned)) && !field.KeepsNullJSONElements {
 				hasJSONListFields = true
 			}
 			if field.ScansElementPointers() && !field.IsIntervalList {
@@ -1864,7 +1874,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			if (field.IsInterval || field.IsIntervalList) && repo.Versioned {
 				hasIntervalHistory = true
 			}
-			if field.IsGenericJSONList {
+			if field.IsGenericJSONList && !field.KeepsNullJSONElements {
 				hasGenericJSONLists = true
 			}
 			if field.IsGeoPointList {
@@ -2594,6 +2604,7 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 		IsGivenAtCreate:           fieldDef.GivenAtCreate(),
 		PreservesExplicitJSONNull: preservesExplicitJSONNull,
 		IsGenericJSONList:         class.AnyJSON && isArray && !isMap,
+		KeepsNullJSONElements:     shapes.KeepNullJSONListElements && class.AnyJSON && isArray && !isMap,
 	}
 	field.FilterKind = fieldFilterKind(fieldDef, class)
 	// Default<T, "now"> (D88): the database fills the column in when a
@@ -2634,6 +2645,7 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 			field.IsLocalDateTimeLike = false
 			field.PreservesExplicitJSONNull = false
 			field.IsGenericJSONList = false
+			field.KeepsNullJSONElements = false
 		}
 	}
 
