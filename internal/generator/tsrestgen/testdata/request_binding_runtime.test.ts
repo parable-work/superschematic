@@ -257,8 +257,18 @@ describe('the generated request router', () => {
     const pidsB = new Set(seen.filter(s => s.tenant === b).map(s => s.pid));
     const all = new Set([...pidsA, ...pidsB]);
     expect(all.size).toBeLessThanOrEqual(2);
-    // A connection served both schemas.
-    expect([...pidsA].some(pid => pidsB.has(pid))).toBe(true);
+    // A connection serves both schemas. Concurrent statements may each keep
+    // to a connection of their own, so this is read one statement at a
+    // time, which takes the connection the one before released.
+    const servedBy: { tenant: Tenant; pid: number }[] = [];
+    for (const tenant of [a, b, a, b]) {
+      const { rows } = await tenant.orm.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      servedBy.push({ tenant, pid: rows[0]!.pid });
+      all.add(rows[0]!.pid);
+    }
+    const sharedA = new Set(servedBy.filter(s => s.tenant === a).map(s => s.pid));
+    expect(servedBy.some(s => s.tenant === b && sharedA.has(s.pid))).toBe(true);
+    expect(all.size).toBeLessThanOrEqual(2);
     // Every connection of the pool, held at once: its search_path is what it was.
     expect(pool.totalCount).toBeLessThanOrEqual(2);
     const held = await Promise.all(Array.from({ length: pool.totalCount }, () => pool.connect()));
