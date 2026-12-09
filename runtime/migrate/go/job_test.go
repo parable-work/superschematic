@@ -9,6 +9,30 @@ import (
 	migrate "github.com/parable-work/superschematic/runtime/migrate/go"
 )
 
+// TestReadJobTargetSchemas: a job lists one service once per target
+// schema, and once more without one. Each database carries its schema and
+// its guards, and a database without the members has neither.
+func TestReadJobTargetSchemas(t *testing.T) {
+	job, err := migrate.ReadJob([]byte(`{"version": 1, "phase": "expand", "databases": [
+  {"service": "shop", "databaseUrl": "postgres://h/db", "schema": "app_one", "plan": "p", "widenOnly": true},
+  {"service": "shop", "databaseUrl": "postgres://h/db", "schema": "app_two", "plan": "p", "widenOnly": true, "allowCompensatingReverse": true},
+  {"service": "shop", "databaseUrl": "postgres://h/db", "plan": "p"}
+]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct {
+		schema           string
+		named            bool
+		widen, allowBack bool
+	}{{"app_one", true, true, false}, {"app_two", true, true, true}, {"", false, false, false}} {
+		d := job.Databases[i]
+		if d.TargetSchema() != want.schema || (d.Schema != nil) != want.named || d.WidenOnly != want.widen || d.AllowCompensatingReverse != want.allowBack {
+			t.Errorf("database %d: %+v, want %+v", i, d, want)
+		}
+	}
+}
+
 // TestReadsTheGCPJob reads the job document the gcp target writes for a
 // deploy's expand phase, checked in as its golden: the contract between
 // the target, which does not import the runner, and the runner. Four

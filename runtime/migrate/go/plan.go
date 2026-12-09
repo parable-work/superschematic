@@ -65,7 +65,8 @@ type Step struct {
 	Hazards        []*Hazard `json:"hazards"`
 }
 
-// Hazard is one hazard of a step. The runner does not read it.
+// Hazard is one hazard of a step. The runner reads its class alone, and
+// only on a widen-only run (Runner.WidenOnly).
 type Hazard struct {
 	ID      string `json:"id"`
 	Class   string `json:"class"`

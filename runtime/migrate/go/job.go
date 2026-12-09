@@ -70,6 +70,22 @@ type JobDatabase struct {
 	Database    string `json:"database,omitempty"`
 	DatabaseURL string `json:"databaseUrl,omitempty"`
 
+	// Schema, when set, is the target schema of a Postgres database: the
+	// one schema the plan, the state tables, the record and the read and
+	// write privileges work in (postgres.Options.Schema). It must pass
+	// CheckSchema, so a member that is present and empty is refused, and
+	// the database must hold the schema. Nil leaves the connection's
+	// search_path as it is.
+	Schema *string `json:"schema,omitempty"`
+
+	// WidenOnly refuses the plan, before anything runs, unless its steps
+	// of the job's phase all widen the schema (Runner.WidenOnly), and
+	// AllowCompensatingReverse lets a planned reverse through
+	// (Runner.AllowCompensatingReverse). Both need a plan, and the second
+	// the first.
+	WidenOnly                bool `json:"widenOnly,omitempty"`
+	AllowCompensatingReverse bool `json:"allowCompensatingReverse,omitempty"`
+
 	// Plan is the plan document whose phase to run: a path, or a gs://
 	// URL, read relative to the job document's. Empty runs no plan, for a
 	// job that only gives the servers that connect their privileges.
@@ -87,6 +103,15 @@ type JobDatabase struct {
 	Privileges *Privileges `json:"privileges,omitempty"`
 }
 
+// TargetSchema is the database's target schema, or empty when it has
+// none.
+func (d *JobDatabase) TargetSchema() string {
+	if d.Schema == nil {
+		return ""
+	}
+	return *d.Schema
+}
+
 // Privileges are the privileges a job owns on a DB service's database.
 type Privileges struct {
 	// ReadWrite are the roles that read and write the DB service's
@@ -96,7 +121,8 @@ type Privileges struct {
 	// SELECT on its sequences, and a role the job's user gave privileges
 	// on them that is not listed loses them. The runner's state tables are
 	// left out, and so is the engine's schema, Engine's. An empty list
-	// takes every such privilege back.
+	// takes every such privilege back. A database with a target schema
+	// gives and takes back in that schema alone.
 	ReadWrite []string `json:"readWrite"`
 
 	// ReadState also gives ReadWrite's roles SELECT, and no other
@@ -150,7 +176,9 @@ var cloudSQLInstancePattern = regexp.MustCompile(`^([a-z0-9.-]+:)?[a-z][a-z0-9-]
 
 // ReadJob decodes and checks a job document: its version, its phase, and
 // each database's service and connection, with CloudSQL a name and no URL
-// and without it a URL and no name.
+// and without it a URL and no name. A service is listed once, or once per
+// target schema. A target schema is checked with CheckSchema, and is a
+// Postgres database's alone.
 func ReadJob(doc []byte) (*Job, error) {
 	var job Job
 	decoder := json.NewDecoder(bytes.NewReader(doc))
@@ -179,15 +207,39 @@ func ReadJob(doc []byte) (*Job, error) {
 		if d == nil || d.Service == "" {
 			return nil, fmt.Errorf("job document: a database names no service")
 		}
-		if seen[d.Service] {
+		if d.Schema != nil {
+			if err := CheckSchema(*d.Schema); err != nil {
+				return nil, fmt.Errorf("job document: service %s: %w", d.Service, err)
+			}
+		}
+		// A schema's name holds no NUL, so the key is of one pair.
+		key := d.TargetSchema() + "\x00" + d.Service
+		switch {
+		case seen[key] && d.Schema != nil:
+			return nil, fmt.Errorf("job document: service %s is listed twice in schema %s", d.Service, *d.Schema)
+		case seen[key]:
 			return nil, fmt.Errorf("job document: service %s is listed twice", d.Service)
 		}
-		seen[d.Service] = true
+		seen[key] = true
 		switch {
 		case job.CloudSQL != nil && (d.Database == "" || d.DatabaseURL != ""):
 			return nil, fmt.Errorf("job document: service %s: a Cloud SQL job names each database by its name, not a URL", d.Service)
 		case job.CloudSQL == nil && (d.DatabaseURL == "" || d.Database != ""):
 			return nil, fmt.Errorf("job document: service %s: a job without Cloud SQL names each database by its URL", d.Service)
+		}
+		if d.Schema != nil {
+			if job.CloudSQL == nil && URLDialect(d.DatabaseURL) != Postgres {
+				return nil, fmt.Errorf("job document: service %s: schema %s is a Postgres schema, and the database URL selects %s", d.Service, *d.Schema, URLDialect(d.DatabaseURL))
+			}
+			if p := d.Privileges; p != nil && p.Engine != nil && p.Engine.Schema == *d.Schema {
+				return nil, fmt.Errorf("job document: service %s: schema %s is the engine's, and the DB service's tables are in a schema of their own", d.Service, *d.Schema)
+			}
+		}
+		switch {
+		case d.AllowCompensatingReverse && !d.WidenOnly:
+			return nil, fmt.Errorf("job document: service %s: allowCompensatingReverse is the exception to widenOnly, which is not set", d.Service)
+		case d.WidenOnly && d.Plan == "":
+			return nil, fmt.Errorf("job document: service %s has widenOnly and no plan to hold to it", d.Service)
 		}
 		if p := d.Privileges; p != nil {
 			for _, role := range p.ReadWrite {

@@ -1,6 +1,8 @@
 // Package postgres is the runner's Postgres driver. It runs a whole apply on
 // one dedicated pgx connection: the connection holds the service's session
-// advisory lock for the run, and every step runs on it.
+// advisory lock for the run, and every step runs on it. With a target
+// schema (Options.Schema) that connection's search_path is the schema
+// alone, so the state tables and a plan's unqualified names are its.
 package postgres
 
 import (
@@ -41,6 +43,23 @@ type Options struct {
 	// dials an instance by its connection name and authenticates with IAM
 	// (package cloudsql).
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	// Schema, when set, is the target schema: the one schema the driver's
+	// connection works in. The driver sets the connection's search_path to
+	// it alone, with no public behind it, before any other statement, and
+	// again in every transaction and every step outside one, so the state
+	// tables, their reads and writes and every unqualified name of a
+	// plan's statements are that schema's. Lock takes the advisory lock
+	// migrate.SchemaLockKey names, of the schema and the service, so runs
+	// in two schemas of one database do not wait for each other, and the
+	// grants of GrantReadWrite stay in the schema. The name must pass
+	// migrate.CheckSchema, and the database must hold the schema: the
+	// driver creates none. Either failure is a *migrate.SchemaError, made
+	// before any statement but the one that looks the schema up. Empty
+	// leaves the connection's search_path as it is and the lock
+	// migrate.LockKey's, which is another lock: every run of a schema
+	// names it, or none does.
+	Schema string
 }
 
 // Driver is a migrate.Driver over one pgx connection.
@@ -48,9 +67,18 @@ type Driver struct {
 	conn        *pgx.Conn
 	lockTimeout string
 	lockPoll    time.Duration
+	// schema is the target schema, empty for none, and searchPath what
+	// follows SET to make the search_path that schema alone.
+	schema     string
+	searchPath string
+	// scoped is true once the connection's search_path is the schema.
+	scoped bool
 }
 
 // New binds the driver to conn, which it uses alone until the run ends.
+// With Options.Schema the driver checks the schema and sets the
+// connection's search_path at its first use, and that use fails when the
+// schema is refused.
 func New(conn *pgx.Conn, opts Options) *Driver {
 	timeout := opts.LockTimeout
 	if timeout <= 0 {
@@ -60,11 +88,21 @@ func New(conn *pgx.Conn, opts Options) *Driver {
 	if poll <= 0 {
 		poll = DefaultLockPoll
 	}
-	return &Driver{conn: conn, lockTimeout: fmt.Sprintf("%dms", timeout.Milliseconds()), lockPoll: poll}
+	return &Driver{
+		conn: conn, lockTimeout: fmt.Sprintf("%dms", timeout.Milliseconds()), lockPoll: poll,
+		schema: opts.Schema, searchPath: "search_path TO " + pgx.Identifier{opts.Schema}.Sanitize(),
+	}
 }
 
 // Open connects to a postgres:// URL. Close the driver when the run ends.
+// With Options.Schema it refuses a name migrate.CheckSchema does before it
+// connects, and a schema the database does not hold before it returns.
 func Open(ctx context.Context, url string, opts Options) (*Driver, error) {
+	if opts.Schema != "" {
+		if err := migrate.CheckSchema(opts.Schema); err != nil {
+			return nil, fmt.Errorf("postgres: %w", err)
+		}
+	}
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: %w", err)
@@ -83,7 +121,43 @@ func Open(ctx context.Context, url string, opts Options) (*Driver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("postgres: connect: %w", err)
 	}
-	return New(conn, opts), nil
+	d := New(conn, opts)
+	if err := d.scope(ctx); err != nil {
+		_ = conn.Close(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	return d, nil
+}
+
+// scope makes the connection's search_path the target schema alone, once.
+// It checks the name first and then that the database holds the schema,
+// and refuses either with a *migrate.SchemaError before it sets anything.
+// The driver creates no schema: one that is missing is a name mistyped or
+// a schema whose owner and grants are the caller's to choose, and an
+// initial plan applied to a schema made by mistake would leave a second
+// copy of the database's tables. Without a target schema it does nothing.
+func (d *Driver) scope(ctx context.Context) error {
+	if d.schema == "" || d.scoped {
+		return nil
+	}
+	if err := migrate.CheckSchema(d.schema); err != nil {
+		return fmt.Errorf("postgres: %w", err)
+	}
+	var exists bool
+	if err := d.conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)", d.schema).Scan(&exists); err != nil {
+		return fmt.Errorf("postgres: look for schema %s: %w", d.schema, err)
+	}
+	if !exists {
+		return fmt.Errorf("postgres: %w", &migrate.SchemaError{
+			Name: d.schema, Missing: true,
+			Reason: "does not exist in the database; create it first, since the runner creates no schema",
+		})
+	}
+	if _, err := d.conn.Exec(ctx, "SET "+d.searchPath); err != nil {
+		return fmt.Errorf("postgres: set the search_path to schema %s: %w", d.schema, err)
+	}
+	d.scoped = true
+	return nil
 }
 
 // Close closes the connection, which releases any lock it still holds.
@@ -94,13 +168,21 @@ func (d *Driver) Close(ctx context.Context) error {
 // Dialect is migrate.Postgres.
 func (d *Driver) Dialect() migrate.Dialect { return migrate.Postgres }
 
-// Lock takes the session advisory lock migrate.LockKey(service) names,
-// waiting for a runner that holds it. It waits by trying the lock again
-// every LockPoll rather than in pg_advisory_lock: a session waiting there
-// holds a snapshot, and a CREATE INDEX CONCURRENTLY the holder runs waits
-// for that snapshot, which Postgres reports as a deadlock.
+// Lock takes the session advisory lock migrate.LockKey(service) names, or
+// with a target schema the one migrate.SchemaLockKey names for the schema
+// and the service, waiting for a runner that holds it. It waits by trying
+// the lock again every LockPoll rather than in pg_advisory_lock: a session
+// waiting there holds a snapshot, and a CREATE INDEX CONCURRENTLY the
+// holder runs waits for that snapshot, which Postgres reports as a
+// deadlock.
 func (d *Driver) Lock(ctx context.Context, service string) (func(context.Context) error, error) {
+	if err := d.scope(ctx); err != nil {
+		return nil, err
+	}
 	key := migrate.LockKey(service)
+	if d.schema != "" {
+		key = migrate.SchemaLockKey(d.schema, service)
+	}
 	for {
 		var locked bool
 		if err := d.conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&locked); err != nil {
@@ -123,10 +205,15 @@ func (d *Driver) Lock(ctx context.Context, service string) (func(context.Context
 	}, nil
 }
 
-// Transact runs fn in a transaction whose lock_timeout is the driver's.
+// Transact runs fn in a transaction whose lock_timeout is the driver's,
+// and whose search_path is the target schema alone when the driver has
+// one, whatever an earlier statement left the session's at.
 func (d *Driver) Transact(ctx context.Context, opts migrate.TxOptions, fn func(ctx context.Context, conn migrate.Conn) error) (err error) {
 	if opts.ForeignKeysOff {
 		return errors.New("postgres: a step cannot turn foreign keys off")
+	}
+	if err := d.scope(ctx); err != nil {
+		return err
 	}
 	txOptions := pgx.TxOptions{}
 	if opts.ReadOnly {
@@ -142,6 +229,12 @@ func (d *Driver) Transact(ctx context.Context, opts migrate.TxOptions, fn func(c
 			panic(p)
 		}
 	}()
+	if d.schema != "" {
+		if _, err := tx.Exec(ctx, "SET LOCAL "+d.searchPath); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return fmt.Errorf("postgres: set the search_path to schema %s: %w", d.schema, err)
+		}
+	}
 	if !opts.ReadOnly {
 		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+d.lockTimeout+"'"); err != nil {
 			_ = tx.Rollback(context.WithoutCancel(ctx))
@@ -161,8 +254,17 @@ func (d *Driver) Transact(ctx context.Context, opts migrate.TxOptions, fn func(c
 }
 
 // Session runs fn on the connection outside a transaction with the driver's
-// lock_timeout, and resets lock_timeout after it.
+// lock_timeout, and resets lock_timeout after it. With a target schema it
+// sets the session's search_path to the schema alone first.
 func (d *Driver) Session(ctx context.Context, fn func(ctx context.Context, conn migrate.Conn) error) error {
+	if err := d.scope(ctx); err != nil {
+		return err
+	}
+	if d.schema != "" {
+		if _, err := d.conn.Exec(ctx, "SET "+d.searchPath); err != nil {
+			return fmt.Errorf("postgres: set the search_path to schema %s: %w", d.schema, err)
+		}
+	}
 	if _, err := d.conn.Exec(ctx, "SET lock_timeout = '"+d.lockTimeout+"'"); err != nil {
 		return fmt.Errorf("postgres: set lock_timeout: %w", err)
 	}

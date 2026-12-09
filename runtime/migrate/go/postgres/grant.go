@@ -18,7 +18,8 @@ var _ migrate.Granter = (*Driver)(nil)
 // sequences outside the system schemas, owned by the user or a role it
 // inherits, which no extension owns, with the schema of each and whether
 // the user may give USAGE on that schema. $1 lists the tables to leave
-// out, and $2 the schemas.
+// out, and $2 the schemas. $3, when it is not empty, is the one schema
+// whose objects are listed: the driver's target schema.
 const grantable = `
 SELECT n.nspname, c.relname, c.relkind::text,
        has_schema_privilege(n.oid, 'USAGE WITH GRANT OPTION')
@@ -29,6 +30,7 @@ WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S')
   AND pg_has_role(c.relowner, 'USAGE')
   AND NOT (c.relname = ANY($1::text[]) AND c.relkind IN ('r', 'p'))
   AND NOT n.nspname = ANY($2::text[])
+  AND ($3::text = '' OR n.nspname = $3::text)
   AND NOT EXISTS (
     SELECT 1 FROM pg_depend d
     WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
@@ -43,6 +45,7 @@ ORDER BY n.nspname, c.relname`
 // migrator is granted, holds CREATE on the public schema from
 // pg_database_owner: that grant is the platform's, not one a job gave.
 // $1 lists the schemas to leave out, their objects' grants and their own.
+// $2, when it is not empty, is the one schema whose grants are listed.
 const grantees = `
 WITH RECURSIVE mine(oid) AS (
   SELECT oid FROM pg_roles WHERE rolname = current_user
@@ -61,6 +64,7 @@ WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S')
   AND a.grantee <> c.relowner
   AND a.grantee NOT IN (SELECT oid FROM mine)
   AND NOT n.nspname = ANY($1::text[])
+  AND ($2::text = '' OR n.nspname = $2::text)
 UNION
 SELECT r.rolname
 FROM pg_namespace n
@@ -73,6 +77,7 @@ WHERE n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\_%'
   AND a.privilege_type = 'USAGE'
   AND a.grantee NOT IN (SELECT oid FROM mine)
   AND NOT n.nspname = ANY($1::text[])
+  AND ($2::text = '' OR n.nspname = $2::text)
 ORDER BY 1`
 
 // GrantReadWrite gives each role USAGE on the schemas that hold the
@@ -82,7 +87,9 @@ ORDER BY 1`
 // gave privileges to, all in one transaction. It leaves out the tables
 // and the schemas of except, extensions' objects and objects of system
 // schemas, and a schema the user may not give USAGE on, such as one only
-// PUBLIC may use.
+// PUBLIC may use. With a target schema (Options.Schema) the objects, the
+// schema and the grants taken back are that schema's alone: what another
+// schema of the database holds, and who may use it, is left as it is.
 func (d *Driver) GrantReadWrite(ctx context.Context, roles []string, except migrate.Except) (*migrate.Grants, error) {
 	var out *migrate.Grants
 	err := d.Transact(ctx, migrate.TxOptions{}, func(ctx context.Context, c migrate.Conn) error {
@@ -124,7 +131,7 @@ func (d *Driver) GrantReadWriteIn(ctx context.Context, c migrate.Conn, roles []s
 	out := &migrate.Grants{}
 	err := func() error {
 		var tables, views, sequences, schemas []string
-		err := c.Query(ctx, grantable, []any{exceptArray(except.Tables), exceptArray(except.Schemas)}, func(scan func(dest ...any) error) error {
+		err := c.Query(ctx, grantable, []any{exceptArray(except.Tables), exceptArray(except.Schemas), d.schema}, func(scan func(dest ...any) error) error {
 			var schema, name, kind string
 			var schemaGrant bool
 			if err := scan(&schema, &name, &kind, &schemaGrant); err != nil {
@@ -149,7 +156,7 @@ func (d *Driver) GrantReadWriteIn(ctx context.Context, c migrate.Conn, roles []s
 			return fmt.Errorf("postgres: list the objects to grant on: %w", err)
 		}
 		var others []string
-		err = c.Query(ctx, grantees, []any{exceptArray(except.Schemas)}, func(scan func(dest ...any) error) error {
+		err = c.Query(ctx, grantees, []any{exceptArray(except.Schemas), d.schema}, func(scan func(dest ...any) error) error {
 			var role string
 			if err := scan(&role); err != nil {
 				return err
