@@ -97,6 +97,23 @@ CREATE TABLE mcp_task_work_queue (
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_mcp_task_work_queue_action CHECK ("action" ~ '^(start|resume|cancel|prune)$')
 );
+CREATE TABLE mcp_event_delivery_queue (
+  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  subscription_id UUID NOT NULL,
+  event_id UUID NOT NULL,
+  event_name TEXT NOT NULL,
+  payload_json JSONB NOT NULL,
+  "cursor" TEXT NOT NULL,
+  state TEXT DEFAULT 'ready' NOT NULL,
+  attempts INTEGER DEFAULT 0 NOT NULL,
+  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  claim_expires_at TIMESTAMPTZ,
+  claim_token UUID,
+  last_error TEXT,
+  traceparent TEXT,
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
 CREATE INDEX idx_mcp_event_log_name_seq ON mcp_event_log USING BTREE ("name", seq);
 CREATE INDEX idx_mcp_task_caller_id ON mcp_task USING BTREE (caller_subject, id);
 `
@@ -152,6 +169,24 @@ CREATE TABLE "mcp_task_work_queue" (
   "id" TEXT DEFAULT (lower(hex(randomblob(16)))) NOT NULL,
   "task_id" TEXT NOT NULL,
   "action" TEXT NOT NULL,
+  "state" TEXT DEFAULT 'ready' NOT NULL,
+  "attempts" INTEGER DEFAULT 0 NOT NULL,
+  "due_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+  "claim_expires_at" TEXT,
+  "claim_token" TEXT,
+  "last_error" TEXT,
+  "traceparent" TEXT,
+  "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+  "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+  PRIMARY KEY ("id")
+);
+CREATE TABLE "mcp_event_delivery_queue" (
+  "id" TEXT NOT NULL,
+  "subscription_id" TEXT NOT NULL,
+  "event_id" TEXT NOT NULL,
+  "event_name" TEXT NOT NULL,
+  "payload_json" TEXT NOT NULL,
+  "cursor" TEXT NOT NULL,
   "state" TEXT DEFAULT 'ready' NOT NULL,
   "attempts" INTEGER DEFAULT 0 NOT NULL,
   "due_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
