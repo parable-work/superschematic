@@ -8,8 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -186,55 +186,25 @@ func decodeStandardWebhookSecret(secret string) ([]byte, error) {
 
 // ValidateWebhookCallbackURL validates an outbound webhook callback URL against
 // SSRF rules (HTTPS required, no embedded credentials, no localhost / private /
-// link-local / CGNAT / metadata IP ranges).
+// link-local / CGNAT / metadata IP ranges): WebhookPolicy's default, with
+// http and https to localhost, 127.0.0.1 and ::1 when allowInsecureLocalhost.
 func ValidateWebhookCallbackURL(rawURL string, allowInsecureLocalhost bool) (*url.URL, error) {
-	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return nil, &EventError{Code: invalidParams, Message: fmt.Sprintf("Invalid callbackUrl: %q", rawURL)}
-	}
-	if parsed.User != nil {
-		return nil, &EventError{Code: invalidParams, Message: "callbackUrl must not contain credentials"}
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "https" && (!allowInsecureLocalhost || scheme != "http") {
-		return nil, &EventError{Code: invalidParams, Message: "callbackUrl must use https://"}
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if host == "" {
-		return nil, &EventError{Code: invalidParams, Message: "callbackUrl must include a hostname"}
-	}
-	if allowInsecureLocalhost && (host == "localhost" || host == "127.0.0.1" || host == "::1") {
-		return parsed, nil
-	}
-	if isBlockedWebhookHost(host) {
-		return nil, &EventError{Code: invalidParams, Message: fmt.Sprintf("callbackUrl host %q is not permitted (SSRF protection)", host)}
-	}
-	return parsed, nil
+	return ValidateWebhookCallbackURLWithPolicy(rawURL, WebhookPolicy{AllowInsecureLocalhost: allowInsecureLocalhost})
 }
 
-func isBlockedWebhookHost(host string) bool {
-	if host == "localhost" ||
-		strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") ||
-		strings.HasSuffix(host, ".internal") ||
-		host == "metadata.google.internal" {
-		return true
-	}
-	addr, err := netip.ParseAddr(host)
+// ValidateWebhookCallbackURLWithPolicy validates a callback URL against a
+// policy, refusing it as invalid params.
+func ValidateWebhookCallbackURLWithPolicy(rawURL string, policy WebhookPolicy) (*url.URL, error) {
+	parsed, err := policy.CheckURL(rawURL)
 	if err != nil {
-		return false
-	}
-	addr = addr.Unmap()
-	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
-		return true
-	}
-	if addr.Is4() {
-		b := addr.As4()
-		if b[0] == 0 || (b[0] == 100 && b[1] >= 64 && b[1] <= 127) || b[0] >= 224 {
-			return true
+		data := any(nil)
+		var refusal *WebhookRefusal
+		if errors.As(err, &refusal) {
+			data = map[string]any{"reason": refusal.Reason}
 		}
+		return nil, &EventError{Code: invalidParams, Message: "callbackUrl refused: " + err.Error(), Data: data}
 	}
-	return false
+	return parsed, nil
 }
 
 type storedEvent struct {
@@ -262,6 +232,7 @@ type MemoryEventStoreOptions struct {
 	MaxRetainedEvents      int
 	WebhookMaxTTL          time.Duration
 	AllowInsecureLocalhost bool
+	WebhookPolicy          *WebhookPolicy // SSRF policy for callback URLs; nil is the default, AllowInsecureLocalhost adds to it
 	Now                    func() time.Time
 	AuthorizeEvent         func(caller string, def EventDefinition) bool
 	MatchFilter            func(args map[string]any, data any) bool
@@ -272,21 +243,21 @@ type MemoryEventStoreOptions struct {
 // events/unsubscribe with cursor resumption, retention truncation, caller
 // authorization, and SSRF protection.
 type MemoryEventStore struct {
-	mu                     sync.Mutex
-	order                  []string
-	defs                   map[string]EventDefinition
-	log                    []storedEvent
-	subscriptions          map[string]*storedSubscription
-	listeners              map[int]chan storedEvent
-	nextListenerID         int
-	nextSeq                int64
-	minSeq                 int64
-	maxRetained            int
-	webhookMaxTTL          time.Duration
-	allowInsecureLocalhost bool
-	now                    func() time.Time
-	authorizeEvent         func(caller string, def EventDefinition) bool
-	matchFilter            func(args map[string]any, data any) bool
+	mu             sync.Mutex
+	order          []string
+	defs           map[string]EventDefinition
+	log            []storedEvent
+	subscriptions  map[string]*storedSubscription
+	listeners      map[int]chan storedEvent
+	nextListenerID int
+	nextSeq        int64
+	minSeq         int64
+	maxRetained    int
+	webhookMaxTTL  time.Duration
+	webhookPolicy  WebhookPolicy
+	now            func() time.Time
+	authorizeEvent func(caller string, def EventDefinition) bool
+	matchFilter    func(args map[string]any, data any) bool
 }
 
 // NewMemoryEventStore creates a new MemoryEventStore.
@@ -299,6 +270,11 @@ func NewMemoryEventStore(opts MemoryEventStoreOptions) *MemoryEventStore {
 	if maxTTL <= 0 {
 		maxTTL = DefaultEventWebhookMaxTTL
 	}
+	var policy WebhookPolicy
+	if opts.WebhookPolicy != nil {
+		policy = *opts.WebhookPolicy
+	}
+	policy.AllowInsecureLocalhost = policy.AllowInsecureLocalhost || opts.AllowInsecureLocalhost
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -318,18 +294,18 @@ func NewMemoryEventStore(opts MemoryEventStoreOptions) *MemoryEventStore {
 		order = append(order, d.Name)
 	}
 	return &MemoryEventStore{
-		order:                  order,
-		defs:                   defs,
-		subscriptions:          map[string]*storedSubscription{},
-		listeners:              map[int]chan storedEvent{},
-		nextSeq:                1,
-		minSeq:                 1,
-		maxRetained:            maxRet,
-		webhookMaxTTL:          maxTTL,
-		allowInsecureLocalhost: opts.AllowInsecureLocalhost,
-		now:                    nowFn,
-		authorizeEvent:         authFn,
-		matchFilter:            matchFn,
+		order:          order,
+		defs:           defs,
+		subscriptions:  map[string]*storedSubscription{},
+		listeners:      map[int]chan storedEvent{},
+		nextSeq:        1,
+		minSeq:         1,
+		maxRetained:    maxRet,
+		webhookMaxTTL:  maxTTL,
+		webhookPolicy:  policy,
+		now:            nowFn,
+		authorizeEvent: authFn,
+		matchFilter:    matchFn,
 	}
 }
 
@@ -555,7 +531,7 @@ func (s *MemoryEventStore) Subscribe(_ context.Context, caller string, req Event
 	if _, err := s.requireEventLocked(caller, req.Name, EventDeliveryWebhook); err != nil {
 		return EventSubscribeResult{}, err
 	}
-	if _, err := ValidateWebhookCallbackURL(req.CallbackURL, s.allowInsecureLocalhost); err != nil {
+	if _, err := ValidateWebhookCallbackURLWithPolicy(req.CallbackURL, s.webhookPolicy); err != nil {
 		return EventSubscribeResult{}, err
 	}
 	if len(req.Secret) < 16 {

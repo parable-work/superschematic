@@ -69,6 +69,7 @@ mod tasks;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod tasks_sql;
 mod transport;
+mod webhook_policy;
 
 use crate::BoxError;
 use async_trait::async_trait;
@@ -86,10 +87,10 @@ pub use confirm::{
 };
 pub use events::{
     default_event_filter_match, sign_standard_webhook, validate_webhook_callback_url,
-    verify_standard_webhook, EventAuthorizer, EventClock, EventDefinition, EventError,
-    EventFilterMatcher, EventOccurrence, EventPollRequest, EventPollResult, EventSet,
-    EventStreamRequest, EventStreamResult, EventSubscribeRequest, EventSubscribeResult,
-    EventUnsubscribeResult, MemoryEventStore, StandardWebhookHeaders,
+    validate_webhook_callback_url_with_policy, verify_standard_webhook, EventAuthorizer,
+    EventClock, EventDefinition, EventError, EventFilterMatcher, EventOccurrence, EventPollRequest,
+    EventPollResult, EventSet, EventStreamRequest, EventStreamResult, EventSubscribeRequest,
+    EventSubscribeResult, EventUnsubscribeResult, MemoryEventStore, StandardWebhookHeaders,
     DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS, DEFAULT_STANDARD_WEBHOOK_TOLERANCE_SECONDS,
     EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH, EVENT_DELIVERY_WEBHOOK, MCP_EVENTS_EXTENSION,
 };
@@ -131,6 +132,14 @@ pub use tasks_sql::{
     NoMcpTaskRunner, SqlTaskSet, DEFAULT_TASK_CHECK_INTERVAL,
 };
 pub use transport::serve;
+#[cfg(feature = "http-client")]
+pub use webhook_policy::{
+    webhook_http_client, webhook_http_client_with, WebhookLookup, WebhookResolver,
+};
+pub use webhook_policy::{
+    WebhookCidr, WebhookPolicy, WebhookPolicyError, WebhookRefusal, WebhookRefusalReason,
+    MCP_WEBHOOK_ALLOW_CIDRS, MCP_WEBHOOK_ALLOW_HOSTS, MCP_WEBHOOK_ALLOW_HTTP,
+};
 
 /// The 2025 revisions `initialize` negotiates, the newest first: the one a
 /// client asks for when it is here, else the first.
