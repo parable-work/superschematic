@@ -78,6 +78,10 @@ func (w *TypeScriptWorker) planRuntimeHandler(o *tsrestgen.APIOutput, info tsres
 	case tsrestgen.WorkerMCPTasks:
 		// The runner, which worker.ts builds over the API's router.
 		w.MCPTasks = true
+	case tsrestgen.WorkerMCPDeliveries:
+		// The API's mcpEventDeliverer, which worker.ts builds over the
+		// database.
+		w.MCPDeliveries = true
 	}
 }
 
@@ -96,6 +100,9 @@ func (w *TypeScriptWorker) HandlerPiece() string {
 	}
 	if w.MCPTasks {
 		return "the MCP endpoint's durable tasks (#1106)"
+	}
+	if w.MCPDeliveries {
+		return "the MCP endpoint's webhook deliveries (#1106)"
 	}
 	return ""
 }

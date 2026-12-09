@@ -1,14 +1,20 @@
 package servergen_test
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -29,14 +35,22 @@ import (
 
 // The durable MCP tasks and events fixture (#1106): ts-tasks, a TypeScript
 // API whose MCP endpoint runs run_report's calls as durable tasks and
-// serves report.ready from the log, on ts-tasks-db, whose DB service lists
-// sqlite first and declares @mcpTasks("tasks"), @queue() @mcpTasks("work")
-// and @mcpEvents("log"), deployed by ts-tasks-stack with its worker
-// RunTasks, which claims the work queue.
+// serves report.ready and report.filed from the log, on ts-tasks-db, whose
+// DB service lists sqlite first and declares @mcpTasks("tasks"), @queue()
+// @mcpTasks("work"), @mcpEvents("log"), @mcpEvents("subscriptions") and
+// @queue() @mcpEvents("deliveries"), and the notifier, which routes the
+// DB @event report.filed that filing a Report raises; deployed by
+// ts-tasks-stack with its workers RunTasks, which claims the work queue,
+// Notify, the notifier's, and DeliverEvents, the deliveries'.
 var tsTasksOrder = []string{"ts-tasks-db", "ts-tasks", "ts-tasks-stack"}
 
-// tsRunTasks is the deployable of ts-tasks' worker RunTasks.
-const tsRunTasks = "ts-tasks-run-tasks"
+// tsRunTasks, tsNotify and tsDeliverEvents are the deployables of
+// ts-tasks' workers RunTasks, Notify and DeliverEvents.
+const (
+	tsRunTasks      = "ts-tasks-run-tasks"
+	tsNotify        = "ts-tasks-notify"
+	tsDeliverEvents = "ts-tasks-deliver-events"
+)
 
 func loadTypeScriptTasksFixture(t *testing.T) fixture {
 	t.Helper()
@@ -76,11 +90,15 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 	}
 	mcp := read(filepath.Join(out, "api", "ts-tasks", tsrestgen.MCPFile))
 	for _, want := range []string{
-		`import { mcpTaskWorkQueue } from '@schemas/ts-tasks-db-types/queues';`,
+		`import { mcpTaskWorkQueue, mcpEventDeliveryQueue } from '@schemas/ts-tasks-db-types/queues';`,
 		`export const mcpTaskTable: McpTaskTable = { table: 'mcp_task', columns: { id: 'id', callerSubject: 'caller_subject'`,
 		`return new SqlMcpTaskStore(db, { table: mcpTaskTable, work: mcpTaskWorkQueue, tools: mcpTools });`,
 		`export const mcpEventLog: McpEventLogTable = { table: 'mcp_event_log', columns: { id: 'id', seq: 'seq', eventId: 'event_id'`,
-		`retentionSeconds: { 'report.audited': 86400, 'report.ready': 86400 },`,
+		`retentionSeconds: { 'report.audited': 86400, 'report.filed': 86400, 'report.ready': 86400 },`,
+		"deliveries: mcpEventDeliveryQueue,",
+		"webhookPolicy: rest.webhookPolicy ?? loadWebhookPolicy(),",
+		`{ name: 'report.filed', table: 'Report', kind: 'report.filed', project: row => maskSecretsReportFiled(row as unknown as ReportFiled) },`,
+		"return mcpWebhookDeliverer({ ...options, db, deliveries: mcpEventDeliveryQueue, subscriptionTable: mcpEventSubscriptions, policy: options.policy ?? loadWebhookPolicy() });",
 		`export const mcpEventRequirements: Readonly<Record<string, McpEventRequirement>> = { 'report.audited': { required: true, permissions: ['reports.audit'] } };`,
 		`authorizeEvent: (caller, def, who) => permitted(caller, def, who) && (authorizeEvent?.(caller, def, who) ?? true),`,
 		`callerJson: 'caller_json'`,
@@ -92,7 +110,7 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 	main := read(filepath.Join(servergen.ServerDir(out, "ts-tasks-stack", "ts-tasks"), servergen.TypeScriptMainFile))
 	for _, want := range []string{
 		"tasks: tsTasksApi.mcpTaskStore(tsTasksDbDatabase)",
-		"events: tsTasksApi.mcpEventStore(tsTasksDbDatabase, { subscriptions: tsTasksDbSubscriptions, permissionMatcher: tsTasksApi.matcherOptionsOf(tsTasksImpl).permissionMatcher })",
+		"events: tsTasksApi.mcpEventStore(tsTasksDbDatabase, { fieldKeys: tsTasksConfig.TS_TASKS_FIELD_KEYS, subscriptions: tsTasksDbSubscriptions, subjects: tsTasksDeps.orm, permissionMatcher: tsTasksApi.matcherOptionsOf(tsTasksImpl).permissionMatcher })",
 		"attachSqliteSubscriptions(tsTasksDbDatabase, tsTasksDbSubscriptions)",
 	} {
 		if !strings.Contains(main, want) {
@@ -114,6 +132,26 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 	if strings.Contains(worker, ".createWorkers(") || strings.Contains(worker, ".attachMcp(") {
 		t.Errorf("the task worker builds the implementation's workers or attaches an agent bridge:\n%s", worker)
 	}
+	// The notifier writes report.filed into the log as it routes it.
+	runtime := read(filepath.Join(out, "api", "ts-tasks", "runtime.ts"))
+	if want := "onRouted: mcpEventBridge(mcpEventStore(ormMcpSql(base.orm), { subjects: base.orm }), mcpEventSources),"; !strings.Contains(runtime, want) {
+		t.Errorf("runtime.ts lacks %s:\n%s", want, runtime)
+	}
+	// The deliveries worker POSTs each delivery through the deliverer,
+	// and buries one that failed for good.
+	deliver := read(filepath.Join(servergen.ServerDir(out, "ts-tasks-stack", tsDeliverEvents), servergen.TypeScriptMainFile))
+	for _, want := range []string{
+		"const mcpDeliveries = tsTasksApi.mcpEventDeliverer(tsTasksDbDatabase, { fieldKeys: tsTasksConfig.TS_TASKS_FIELD_KEYS });",
+		"() => mcpDeliveries.handle(claim, handlerSignal)),",
+		"bury: (id, token, cause) => queue.bury!(id, token, cause),",
+	} {
+		if !strings.Contains(deliver, want) {
+			t.Errorf("the deliveries worker's main.ts lacks %s:\n%s", want, deliver)
+		}
+	}
+	if strings.Contains(deliver, ".createWorkers(") {
+		t.Errorf("the deliveries worker builds the implementation's workers:\n%s", deliver)
+	}
 }
 
 // tsTasksImplementation keeps each report in Deps.db, the SQLite file:
@@ -122,10 +160,11 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 const tsTasksImplementation = `import { notFound } from '@superschematic/http-runtime';
 import type { AuthenticatorFactory, Constructor } from '@schemas/ts-tasks-api';
 
-// Every caller is signed in, with the permissions its x-permissions header
-// names.
+// Every caller is signed in, as the user its x-user header names, a UUID
+// the repositories act as, or user:guest, with the permissions its
+// x-permissions header names.
 export const authenticate: AuthenticatorFactory = () => async ctx => ({
-  subject: 'user:' + (ctx.headers.get('x-user') ?? 'guest'),
+  subject: ctx.headers.get('x-user') ?? 'user:guest',
   permissions: (ctx.headers.get('x-permissions') ?? '').split(',').filter(Boolean),
 });
 
@@ -211,12 +250,21 @@ func TestTypeScriptDurableMCPTasksServe(t *testing.T) {
 	}
 	serverDir := servergen.ServerDir(out, "ts-tasks-stack", "ts-tasks")
 	workerDir := servergen.ServerDir(out, "ts-tasks-stack", tsRunTasks)
-	for _, dir := range []string{impl, serverDir, workerDir} {
+	for _, dir := range []string{impl, serverDir, workerDir, servergen.ServerDir(out, "ts-tasks-stack", tsNotify), servergen.ServerDir(out, "ts-tasks-stack", tsDeliverEvents)} {
 		check(dir)
 	}
 
 	file := filepath.Join(t.TempDir(), "tasks_db.sqlite")
-	url := "TS_TASKS_DB_DATABASE_URL=sqlite:" + filepath.ToSlash(file)
+	// The database, the field keys its subscriptions' secrets are sealed
+	// with, the notifier's channel, and a webhook target policy that lets
+	// 127.0.0.1 through over plain http, which the receivers listen on.
+	env := []string{
+		"TS_TASKS_DB_DATABASE_URL=sqlite:" + filepath.ToSlash(file),
+		"TS_TASKS_FIELD_KEYS=" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
+		"CHANNEL=ts-tasks-channel",
+		"MCP_WEBHOOK_ALLOW_CIDRS=127.0.0.1/32",
+		"MCP_WEBHOOK_ALLOW_HTTP=true",
+	}
 	model, err := sqlmigrate.BuildModel(f.schemas["ts-tasks-db"], sqlgen.Options{SchemaName: "ts-tasks-db"}, sqlmigrate.SQLite)
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +275,7 @@ func TestTypeScriptDurableMCPTasksServe(t *testing.T) {
 	}
 	liteSQL(t, bun, file)(ddl)
 
-	server := bunServer(t, bun, serverDir, url)
+	server := bunServer(t, bun, serverDir, env...)
 	call := func(name, key string) map[string]any {
 		t.Helper()
 		args := map[string]any{"name": name}
@@ -258,12 +306,12 @@ func TestTypeScriptDurableMCPTasksServe(t *testing.T) {
 	}
 	server.stop(t)
 
-	runTaskWorker(t, bun, workerDir, url, func() bool {
+	runTaskWorker(t, bun, workerDir, env, func() bool {
 		rows := liteSQL(t, bun, file)("SELECT status FROM mcp_task WHERE status = 'working'")
 		return strings.TrimSpace(rows) == "[]"
 	})
 
-	server = bunServer(t, bun, serverDir, url)
+	server = bunServer(t, bun, serverDir, env...)
 	if got := server.modern(t, "tasks/get", map[string]any{"taskId": sales}, false); got["status"] != "completed" {
 		t.Errorf("tasks/get of sales after the worker ran answered %v", got)
 	}
@@ -292,7 +340,7 @@ func TestTypeScriptDurableMCPTasksServe(t *testing.T) {
 	for _, name := range []string{"sales", "costs"} {
 		cmd := exec.Command(bun, "publish.ts", name)
 		cmd.Dir = serverDir
-		cmd.Env = append(os.Environ(), url)
+		cmd.Env = append(os.Environ(), env...)
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("publish %s: %v\n%s", name, err, output)
@@ -304,14 +352,14 @@ func TestTypeScriptDurableMCPTasksServe(t *testing.T) {
 		published = append(published, occurrence)
 	}
 	listed := server.modern(t, "events/list", map[string]any{}, false)
-	if events, _ := listed["events"].([]any); len(events) != 1 || events[0].(map[string]any)["name"] != "report.ready" {
+	if events, _ := listed["events"].([]any); len(events) != 2 || events[0].(map[string]any)["name"] != "report.filed" || events[1].(map[string]any)["name"] != "report.ready" {
 		t.Errorf("events/list to a caller without reports.audit answered %v", listed)
 	}
 	// report.audited is an auditor's alone: a caller without the
 	// permission neither lists it nor reads its occurrences.
 	auditor := map[string]string{"x-permissions": "reports.audit"}
-	if events, _ := server.modernAs(t, "events/list", map[string]any{}, auditor)["events"].([]any); len(events) != 2 {
-		t.Errorf("events/list to an auditor answered %v, want report.ready and report.audited", events)
+	if events, _ := server.modernAs(t, "events/list", map[string]any{}, auditor)["events"].([]any); len(events) != 3 {
+		t.Errorf("events/list to an auditor answered %v, want report.audited, report.filed and report.ready", events)
 	}
 	if page := server.modernAs(t, "events/poll", map[string]any{"name": "report.audited", "cursor": "0"}, auditor); page["cursor"] == nil {
 		t.Errorf("events/poll of report.audited to an auditor answered %v", page)
@@ -338,7 +386,200 @@ func TestTypeScriptDurableMCPTasksServe(t *testing.T) {
 	if got := server.modern(t, "events/unsubscribe", map[string]any{"subscriptionId": "sub_00000000000000000000000000000000"}, false); got["unsubscribed"] != false {
 		t.Errorf("events/unsubscribe of no subscription answered %v", got)
 	}
+
+	// Out of the database: report.filed, the DB @event that filing a
+	// report raises, goes into the log as the notifier routes it, and out
+	// to its webhook subscriptions.
+	tsTasksWebhooks(t, bun, server, env, file, out, serverDir)
 	server.stop(t)
+}
+
+// tsTasksSecret signs ts-tasks' webhook deliveries in the test.
+const tsTasksSecret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+
+// tsTasksVerify verifies a delivery with the runtime's Standard Webhooks
+// verifier: the secret, the headers as JSON and the body.
+const tsTasksVerify = `import { verifyStandardWebhook } from '@superschematic/http-runtime/mcp';
+
+const [secret, headers, body] = process.argv.slice(2);
+console.log(String(await verifyStandardWebhook(secret!, JSON.parse(headers!), body!)));
+`
+
+// hookReceiver is a webhook endpoint on 127.0.0.1 that answers status and
+// keeps each POST.
+type hookReceiver struct {
+	*httptest.Server
+	mu    sync.Mutex
+	posts []hookPost
+}
+
+type hookPost struct {
+	header http.Header
+	body   string
+}
+
+func newHookReceiver(t *testing.T, status int) *hookReceiver {
+	t.Helper()
+	h := &hookReceiver{}
+	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		h.mu.Lock()
+		h.posts = append(h.posts, hookPost{header: r.Header.Clone(), body: string(body)})
+		h.mu.Unlock()
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(h.Close)
+	return h
+}
+
+func (h *hookReceiver) received() []hookPost {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.posts)
+}
+
+// tsTasksWebhooks: the server refuses a subscription whose callback the
+// policy refuses, and takes three of report.filed: one filtered to the
+// report filed, one whose endpoint answers 503, and one whose callback,
+// changed in the database since, names a local host the policy refuses.
+// Two reports are filed. The notifier's worker routes report.filed for
+// them and for sales, which the task worker filed, writing each into the
+// log, where a stream the server opened before wakes on them, and
+// fanning each out to the subscriptions. The deliveries worker POSTs the
+// filed report to the first endpoint, signed so the runtime's verifier
+// accepts it, and moves its subscription's lastSeq; retries each 503 once
+// and then holds it dead; never contacts the refused endpoint, whose
+// deliveries are dead at once; and disables both failing subscriptions
+// after their third dead delivery.
+func tsTasksWebhooks(t *testing.T, bun string, server *started, env []string, file, out, serverDir string) {
+	t.Helper()
+	sql := liteSQL(t, bun, file)
+	if refused := server.modernError(t, "events/subscribe", map[string]any{"name": "report.filed", "callbackUrl": "http://10.1.2.3/hook", "secret": tsTasksSecret}); !strings.Contains(refused, "private") {
+		t.Errorf("events/subscribe of a private callback answered %s", refused)
+	}
+	// A user the repositories act as, who reads every report: Report
+	// has no audience.
+	reader := map[string]string{"x-user": "6f9619ff-8b86-4d01-b42d-00cf4fc964ff"}
+	ok := newHookReceiver(t, http.StatusNoContent)
+	failing := newHookReceiver(t, http.StatusServiceUnavailable)
+	refused := newHookReceiver(t, http.StatusNoContent)
+	subscribe := func(url string, arguments map[string]any) string {
+		t.Helper()
+		params := map[string]any{"name": "report.filed", "callbackUrl": url, "secret": tsTasksSecret}
+		if arguments != nil {
+			params["arguments"] = arguments
+		}
+		id, _ := server.modernAs(t, "events/subscribe", params, reader)["subscriptionId"].(string)
+		if !strings.HasPrefix(id, "sub_") {
+			t.Fatalf("events/subscribe of %s answered no subscription", url)
+		}
+		return id
+	}
+	okID := subscribe(ok.URL+"/hook", map[string]any{"id": "filed"})
+	subscribe(failing.URL+"/hook", nil)
+	subscribe(refused.URL+"/hook", nil)
+	if secrets := sql("SELECT secret FROM mcp_event_subscription"); strings.Contains(secrets, tsTasksSecret) {
+		t.Errorf("a subscription's secret is kept in the clear: %s", secrets)
+	}
+	// callerSubject records the subscriber as JSON, as the Go server does.
+	if subscribers := sql("SELECT caller_subject FROM mcp_event_subscription"); !strings.Contains(subscribers, `\"subject\":\"`+reader["x-user"]+`\",\"kind\":\"user\"`) {
+		t.Errorf("the subscriptions record their subscribers as %s", subscribers)
+	}
+	refusedPort := strings.TrimPrefix(refused.URL, "http://127.0.0.1:")
+	sql("UPDATE mcp_event_subscription SET callback_url = 'http://localhost:" + refusedPort + "/hook' WHERE callback_url LIKE '%:" + refusedPort + "/hook'")
+
+	streamed := make(chan string, 1)
+	streamErr := make(chan error, 1)
+	go func() {
+		frames, err := server.streamFrames("report.filed", "2", `"id":"other"`, 60*time.Second, reader)
+		streamed <- frames
+		streamErr <- err
+	}()
+	time.Sleep(500 * time.Millisecond)
+	sql("INSERT INTO report (id, rows) VALUES ('filed', 5)")
+	sql("INSERT INTO report (id, rows) VALUES ('other', 3)")
+	filed := func() bool {
+		return strings.TrimSpace(sql("SELECT COUNT(*) AS n FROM mcp_event_log WHERE name = 'report.filed'")) == `[{"n":3}]`
+	}
+	runTaskWorker(t, bun, servergen.ServerDir(out, "ts-tasks-stack", tsNotify), env, filed)
+	frames := <-streamed
+	if err := <-streamErr; err != nil {
+		t.Errorf("events/stream of report.filed: %v\n%s", err, server.out.String())
+	}
+	for _, want := range []string{`"id":"sales"`, `"id":"filed"`, `"id":"other"`} {
+		if !strings.Contains(frames, want) {
+			t.Errorf("events/stream of report.filed lacks %s:\n%s", want, frames)
+		}
+	}
+	// A caller the repositories cannot act as reads no occurrence about a
+	// row.
+	if page := server.modern(t, "events/poll", map[string]any{"name": "report.filed", "cursor": "0"}, false); len(page["events"].([]any)) != 0 {
+		t.Errorf("events/poll of report.filed to user:guest answered %v", page)
+	}
+	if page := server.modernAs(t, "events/poll", map[string]any{"name": "report.filed", "cursor": "0"}, reader); len(page["events"].([]any)) != 3 {
+		t.Errorf("events/poll of report.filed to a reader answered %v", page)
+	}
+	if subjects := sql("SELECT subject_table, subject_key FROM mcp_event_log WHERE name = 'report.filed' ORDER BY seq"); !strings.Contains(subjects, `{"subject_table":"Report","subject_key":"filed"}`) {
+		t.Errorf("the log's report.filed occurrences carry subjects %s, want each its Report", subjects)
+	}
+	if queued := strings.TrimSpace(sql("SELECT COUNT(*) AS n FROM mcp_event_delivery_queue")); queued != `[{"n":7}]` {
+		t.Errorf("the fan-out enqueued %s deliveries, want 7: one to the filtered subscription and three to each other", queued)
+	}
+
+	settled := func() bool {
+		return len(ok.received()) == 1 && len(failing.received()) == 6 &&
+			strings.TrimSpace(sql("SELECT COUNT(*) AS n FROM mcp_event_delivery_queue WHERE state = 'dead'")) == `[{"n":6}]`
+	}
+	runTaskWorker(t, bun, servergen.ServerDir(out, "ts-tasks-stack", tsDeliverEvents), append(slices.Clone(env), "WORKER_CONCURRENCY=1"), settled)
+	if got := refused.received(); len(got) != 0 {
+		t.Errorf("the refused endpoint was contacted %d times", len(got))
+	}
+	if errors := sql("SELECT last_error FROM mcp_event_delivery_queue WHERE state = 'dead' AND last_error LIKE '%refused%'"); strings.Count(errors, "last_error") != 3 {
+		t.Errorf("the refused deliveries' errors are %s, want three refusals", errors)
+	}
+	post := ok.received()[0]
+	// The body is the Go server's: the occurrence and its subscriptionId.
+	var occurrence map[string]any
+	if err := json.Unmarshal([]byte(post.body), &occurrence); err != nil || occurrence["name"] != "report.filed" || !strings.HasPrefix(fmt.Sprint(occurrence["eventId"]), "evt_") || post.header.Get("webhook-id") != occurrence["eventId"] || occurrence["subscriptionId"] != okID {
+		t.Errorf("the delivery posted %s with webhook-id %s", post.body, post.header.Get("webhook-id"))
+	}
+	if keys := slices.Sorted(maps.Keys(occurrence)); !slices.Equal(keys, []string{"cursor", "data", "eventId", "name", "subscriptionId", "timestamp"}) {
+		t.Errorf("the delivery's body has members %v", keys)
+	}
+	if data, _ := occurrence["data"].(map[string]any); data["id"] != "filed" {
+		t.Errorf("the filtered subscription received %s, want the filed report alone", post.body)
+	}
+	if err := os.WriteFile(filepath.Join(serverDir, "verify.ts"), []byte(tsTasksVerify), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	verify := func(secret string) string {
+		t.Helper()
+		headers, _ := json.Marshal(map[string]string{
+			"webhook-id":        post.header.Get("webhook-id"),
+			"webhook-timestamp": post.header.Get("webhook-timestamp"),
+			"webhook-signature": post.header.Get("webhook-signature"),
+		})
+		cmd := exec.Command(bun, "verify.ts", secret, string(headers), post.body)
+		cmd.Dir = serverDir
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("verify.ts: %v\n%s", err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	if got := verify(tsTasksSecret); got != "true" {
+		t.Errorf("the runtime's verifier answered %s for the delivery's signature", got)
+	}
+	if got := verify("whsec_" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 24))); got != "false" {
+		t.Errorf("the runtime's verifier answered %s for another secret", got)
+	}
+	cursor := fmt.Sprint(occurrence["cursor"])
+	if lastSeq := sql("SELECT last_seq FROM mcp_event_subscription WHERE callback_url LIKE '%" + strings.TrimPrefix(ok.URL, "http://") + "%'"); !strings.Contains(lastSeq, `"last_seq":`+cursor) {
+		t.Errorf("the delivered subscription's lastSeq is %s, want %s", lastSeq, cursor)
+	}
+	if disabled := strings.TrimSpace(sql("SELECT COUNT(*) AS n FROM mcp_event_subscription WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")); disabled != `[{"n":2}]` {
+		t.Errorf("%s subscriptions are disabled, want the two failing ones", disabled)
+	}
 }
 
 // modernBody is a stateless 2026-07-28 MCP message of method with params,
@@ -440,14 +681,45 @@ func (s *started) modernError(t *testing.T, method string, params map[string]any
 // frames until one carries until, or five seconds pass.
 func (s *started) streamEvents(t *testing.T, name, cursor, until string) string {
 	t.Helper()
-	resp, err := s.modernPost(t, "events/stream", modernBody("events/stream", map[string]any{"name": name, "cursor": cursor}, false))
+	return s.streamEventsWithin(t, name, cursor, until, 5*time.Second)
+}
+
+// streamEventsWithin is streamEvents, reading for up to within.
+func (s *started) streamEventsWithin(t *testing.T, name, cursor, until string, within time.Duration, headers ...map[string]string) string {
+	t.Helper()
+	frames, err := s.streamFrames(name, cursor, until, within, headers...)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return frames
+}
+
+// streamFrames opens events/stream of name from cursor and reads its
+// frames until one carries until, or within passes. It calls no t
+// method, so a goroutine may run it.
+func (s *started) streamFrames(name, cursor, until string, within time.Duration, headers ...map[string]string) (string, error) {
+	req, err := http.NewRequest(http.MethodPost, s.base+"/api/mcp", strings.NewReader(modernBody("events/stream", map[string]any{"name": name, "cursor": cursor}, false)))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "events/stream")
+	for _, set := range headers {
+		for k, v := range set {
+			req.Header.Set(k, v)
+		}
+	}
+	client := &http.Client{Timeout: within + 5*time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
 	}
 	defer resp.Body.Close()
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
 		text, _ := io.ReadAll(resp.Body)
-		t.Fatalf("events/stream answered %s %s", ct, text)
+		return "", fmt.Errorf("events/stream answered %s %s", ct, text)
 	}
 	var got strings.Builder
 	done := make(chan struct{})
@@ -464,11 +736,11 @@ func (s *started) streamEvents(t *testing.T, name, cursor, until string) string 
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(within):
 		resp.Body.Close()
 		<-done
 	}
-	return got.String()
+	return got.String(), nil
 }
 
 // liteSQL returns a runner of SQL on the SQLite file through bun:sqlite: a
@@ -498,11 +770,11 @@ db.close();
 
 // runTaskWorker runs the task worker until settled reports no task left
 // working, then stops it with SIGTERM, which it exits 0 on.
-func runTaskWorker(t *testing.T, bun, workerDir, url string, settled func() bool) {
+func runTaskWorker(t *testing.T, bun, workerDir string, env []string, settled func() bool) {
 	t.Helper()
 	worker := exec.Command(bun, servergen.TypeScriptMainFile)
 	worker.Dir = workerDir
-	worker.Env = append(os.Environ(), url)
+	worker.Env = append(os.Environ(), env...)
 	var logs lockedBuffer
 	worker.Stdout, worker.Stderr = &logs, &logs
 	if err := worker.Start(); err != nil {
@@ -511,7 +783,7 @@ func runTaskWorker(t *testing.T, bun, workerDir, url string, settled func() bool
 	exited := make(chan error, 1)
 	go func() { exited <- worker.Wait() }()
 	t.Cleanup(func() { _ = worker.Process.Kill() })
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(60 * time.Second)
 	for !settled() {
 		select {
 		case err := <-exited:
@@ -519,7 +791,7 @@ func runTaskWorker(t *testing.T, bun, workerDir, url string, settled func() bool
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the task worker did not run the tasks:\n%s", logs.String())
+			t.Fatalf("the worker in %s did not settle:\n%s", filepath.Base(workerDir), logs.String())
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

@@ -1,0 +1,17 @@
+{
+  "name": "@fixture-providers/ts-tasks-channel",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A channel adapter that sends nowhere, for ts-tasks' notifier (#1106).",
+  "type": "module",
+  "main": "./index.ts",
+  "license": "Apache-2.0",
+  "superschematic": {
+    "provider": {
+      "name": "ts-tasks-channel",
+      "implements": "channel",
+      "channelKind": "nowhere",
+      "config": {}
+    }
+  }
+}

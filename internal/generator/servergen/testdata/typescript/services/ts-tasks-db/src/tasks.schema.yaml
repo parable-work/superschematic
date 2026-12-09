@@ -10,6 +10,12 @@ types:
     name: Report
     role: DBTable
     notifyChanges: {}
+    # Filing a report raises report.filed, which the notifier routes and
+    # ts-tasks serves as an MCP event.
+    events:
+      - kind: report.filed
+        payload: [id, rows]
+        raise: { on: [insert, update] }
     fields:
       - name: id
         typeRef: { name: string }
@@ -39,3 +45,33 @@ types:
     name: McpEventLog
     role: DBTable
     mcpEvents: { part: log }
+  # The webhook subscriptions of events/subscribe, and the queue each
+  # occurrence's POST to one of them is a message of.
+  McpEventSubscription:
+    name: McpEventSubscription
+    role: DBTable
+    mcpEvents: { part: subscriptions }
+  McpEventDelivery:
+    name: McpEventDelivery
+    role: EmbeddedStruct
+    queue: { retries: 1, backoff: 1s, lease: 30s }
+    mcpEvents: { part: deliveries }
+  # The notifier (D153), which routes report.filed: what routing and
+  # sending an event write, and the queue its worker drains.
+  Notice:
+    name: Notice
+    role: DBTable
+    notifier: { part: inbox }
+  NoticeDelivery:
+    name: NoticeDelivery
+    role: DBTable
+    notifier: { part: deliveries }
+  NoticeRoute:
+    name: NoticeRoute
+    role: DBTable
+    notifier: { part: routes }
+  NoticeWork:
+    name: NoticeWork
+    role: EmbeddedStruct
+    queue: { retries: 2, backoff: 1s, lease: 30s }
+    notifier: { part: dispatch }

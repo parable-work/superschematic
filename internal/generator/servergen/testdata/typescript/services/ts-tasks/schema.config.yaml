@@ -1,10 +1,15 @@
 # A TypeScript API on a sqlite-first database whose MCP endpoint runs a
 # tool's calls as durable tasks and serves an event from the database's
-# log (#1106): its worker RunTasks claims the @mcpTasks("work") queue.
+# log (#1106): its worker RunTasks claims the @mcpTasks("work") queue,
+# Notify the notifier's, which routes report.filed into the log, and
+# DeliverEvents the webhook deliveries'. Its notifier sends on
+# ts-tasks-channel, which sends nowhere.
 name: ts-tasks
 kind: API
 dependencies:
   - { name: ts-tasks-db, kind: DB }
+providers:
+  - "../ts-tasks-channel"
 outputs:
   types:
     typescript: { enabled: true }

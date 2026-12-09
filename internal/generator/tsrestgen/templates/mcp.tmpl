@@ -19,8 +19,12 @@ import type { {{ if .MCP.Events }}McpEventDefinition, {{ end }}McpRouteTool } fr
 {{- if .MCPDurableImports }}
 import { {{ join .MCPDurableImports ", " }} } from '{{ .RuntimePackage }}/mcp';
 {{- end }}
-{{- if .DurableMCPTasks }}
-import { {{ .MCPTaskWorkConst }} } from '{{ .Deps.DatabaseTypesPackage }}{{ .QueuesEntry }}';
+{{- with .MCPEventSourceViews }}
+import { {{ range $i, $v := . }}{{ if $i }}, {{ end }}maskSecrets{{ $v }}{{ end }} } from '{{ $.TypesPackage }}';
+import type { {{ join . ", " }} } from '{{ $.TypesPackage }}/types';
+{{- end }}
+{{- if or .DurableMCPTasks .WebhookMCPEvents }}
+import { {{ if .DurableMCPTasks }}{{ .MCPTaskWorkConst }}{{ end }}{{ if and .DurableMCPTasks .WebhookMCPEvents }}, {{ end }}{{ if .WebhookMCPEvents }}{{ .MCPEventDeliveriesConst }}{{ end }} } from '{{ .Deps.DatabaseTypesPackage }}{{ .QueuesEntry }}';
 {{- end }}
 
 export const mcpTools: readonly McpRouteTool[] = {{ .MCP.ToolsLiteral }};
@@ -57,6 +61,21 @@ export const mcpEventLog: McpEventLogTable = {{ .MCPEventLogLiteral }};
 export const mcpEventSubscriptions: McpEventSubscriptionTable = {{ .MCPEventSubscriptionsLiteral }};
 {{- end }}
 
+{{- with .MCPEventSources }}
+
+/**
+ * The MCP events that are DB @event kinds of a table (@mcpEvents(Table)
+ * @mcpEvent({ event })): the notifier writes each event it routes of these
+ * into mcpEventLog, the row it is about projected into the event's
+ * payload with its secrets masked (mcpEventBridge).
+ */
+export const mcpEventSources: readonly McpEventSource[] = [
+{{- range . }}
+  { name: {{ tsString .Name }}, table: {{ tsString .Table }}, kind: {{ tsString .Kind }}, project: row => maskSecrets{{ .View }}(row as unknown as {{ .View }}) },
+{{- end }}
+];
+{{- end }}
+
 /**
  * What each event asks of its reader, as its operation's route asks its
  * caller: a principal, and one of the permissions named.
@@ -72,7 +91,11 @@ export const mcpEventRequirements: Readonly<Record<string, McpEventRequirement>>
  * notices, wakes a stream when another replica publishes. A reader sees
  * only the events whose mcpEventRequirements its principal meets, by
  * options.permissionMatcher, the implementation's, as its routes are
- * checked.
+ * checked.{{ if .MCPEventSubscriptionsLiteral }} events/subscribe refuses a callback the webhook target
+ * policy refuses: options.webhookPolicy, or the MCP_WEBHOOK_ALLOW_*
+ * settings' (loadWebhookPolicy).{{ end }}{{ if .WebhookMCPEvents }} Each occurrence of an event with webhook
+ * delivery is fanned out, in its write's transaction, to a message of
+ * {{ .Deps.MCPEvents.Deliveries }} per matching subscription.{{ end }}
  */
 export function mcpEventStore(
   db: McpStoreDatabase,
@@ -86,8 +109,32 @@ export function mcpEventStore(
     subscriptionTable: {{ if .MCPEventSubscriptionsLiteral }}mcpEventSubscriptions{{ else }}null{{ end }},
     retentionSeconds: {{ .MCPEventRetentionLiteral }},
     webhookMaxTtlSeconds: {{ .MCPEventWebhookMaxTTLLiteral }},
+{{- if .WebhookMCPEvents }}
+    deliveries: {{ .MCPEventDeliveriesConst }},
+{{- end }}
     ...rest,
+{{- if .MCPEventSubscriptionsLiteral }}
+    webhookPolicy: rest.webhookPolicy ?? loadWebhookPolicy(),
+{{- end }}
     authorizeEvent: (caller, def, who) => permitted(caller, def, who) && (authorizeEvent?.(caller, def, who) ?? true),
   });
 }
+{{- if .WebhookMCPEvents }}
+
+/**
+ * The handler of the deliveries queue {{ .Deps.MCPEvents.Deliveries }} over db, {{ .Deps.Database }}'s
+ * connection: it reads each delivery's subscription from
+ * mcpEventSubscriptions, opens its secret with options.fieldKeys, signs the
+ * occurrence by Standard Webhooks and POSTs it under options.policy, or
+ * the MCP_WEBHOOK_ALLOW_* settings' (loadWebhookPolicy). A transient
+ * failure is retried by the queue; a permanent one, or the last retry's,
+ * is dead, and a subscription whose deliveries keep dying is disabled.
+ */
+export function mcpEventDeliverer(
+  db: McpStoreDatabase,
+  options: Omit<McpWebhookDelivererOptions, 'db' | 'deliveries' | 'subscriptionTable'>,
+): McpWebhookDeliverer {
+  return mcpWebhookDeliverer({ ...options, db, deliveries: {{ .MCPEventDeliveriesConst }}, subscriptionTable: mcpEventSubscriptions, policy: options.policy ?? loadWebhookPolicy() });
+}
+{{- end }}
 {{- end }}

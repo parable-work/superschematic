@@ -2,8 +2,34 @@ name: ts-tasks
 kind: API
 imports:
   - package: "@schemas/ts-tasks-db"
-    types: [McpTaskWork]
+    types: [McpTaskWork, McpEventDelivery, NoticeWork, Report]
 types:
+  # The keys the database seals a webhook's signing secret with (D85),
+  # and the notifier's channel.
+  TsTasksKeys:
+    name: TsTasksKeys
+    role: EmbeddedStruct
+    envVars: true
+    providerSlots: { CHANNEL: channel }
+    fields:
+      - name: CHANNEL
+        typeRef: { name: string }
+      - name: TS_TASKS_FIELD_KEYS
+        typeRef: { name: string }
+        required: true
+        secret: true
+  # A filed report as report.filed carries it: Report's own fields.
+  ReportFiled:
+    name: ReportFiled
+    role: APIView
+    source: { target: ts-tasks-db.Report }
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+      - name: rows
+        typeRef: { name: number }
+        required: true
   ReportView:
     name: ReportView
     role: APIView
@@ -75,8 +101,30 @@ operationSets:
           mode: delta
           cursorField: rows
           mcpEvent: { name: report.audited, description: A report was audited. }
+  # The DB @event report.filed of Report, served as the MCP event
+  # report.filed, which a webhook subscription may take too.
+  - name: ReportEvents
+    mcpEvents: { table: Report }
+    operations:
+      - name: reportFiled
+        typeRef: { name: ReportFiled }
+        required: true
+        arguments:
+          - name: id
+            typeRef: { name: string }
+        mcpEvent: { name: report.filed, event: report.filed, description: A report was filed., modes: [poll, push, webhook] }
 workers:
   - name: RunTasks
     queue: McpTaskWork
+    concurrency: 2
+    grace: 2s
+  # Routes each event the notifier raises, report.filed into the log.
+  - name: Notify
+    queue: NoticeWork
+    concurrency: 1
+    grace: 2s
+  # Posts each webhook delivery, signed, to its subscription's callback.
+  - name: DeliverEvents
+    queue: McpEventDelivery
     concurrency: 2
     grace: 2s
