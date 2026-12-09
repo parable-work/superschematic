@@ -37,6 +37,11 @@
 {{- if .WiresMcpEvents }}
 //! - the MCP endpoint's event set, over the `@mcpEvents("log")` table (#1106);
 {{- end }}
+{{- if .BridgesMcpEvents }}
+//! - the bridge of the database's `@event` into that log, which the notifier
+//!   runs in each route's transaction, and the check of an occurrence's row
+//!   against its reader's read of it (#1106);
+{{- end }}
 //!
 //! each built in the order the parts take each other and handed to the
 //! implementation's `Wire`, whose methods' defaults are the generated
@@ -60,6 +65,12 @@
 //! With no @worker of the `@mcpTasks("work")` queue, the server runs the MCP
 //! endpoint's tasks in process, `Wired::run_mcp_tasks`, where it mounts the
 //! endpoint whose routes each task's call runs through (#1106).
+{{- end }}
+{{- if .ServerRunsMcpWebhooks }}
+//!
+//! With no @worker of the `@mcpEvents("deliveries")` queue, the server
+//! delivers the MCP endpoint's events to their webhooks in process,
+//! `Wired::run_mcp_webhook_deliveries` (#1106).
 {{- end }}
 
 {{ if $w.SearchEnvironment -}}
@@ -208,7 +219,7 @@ use crate::runtime::providers::Providers;
 #[cfg(feature = "server")]
 use crate::runtime::subscribe::SubscriptionHub;
 {{ end -}}
-{{ if or .RuntimeWorkers .ServerRunsMcpTasks -}}
+{{ if or .RuntimeWorkers .ServerRunsMcpTasks .ServerRunsMcpWebhooks -}}
 use crate::runtime::worker::{run_worker, Options};
 use crate::runtime::{Authenticator, BoxError, Shutdown};
 {{ else -}}
@@ -406,6 +417,10 @@ pub struct Wired {
     /// The MCP endpoint's events (#1106).
     pub mcp_events: SqlEventSet,
 {{- end }}
+{{- if .DeliversMcpWebhooks }}
+    /// What delivers the events to their webhook subscriptions (#1106).
+    pub mcp_webhook_deliveries: McpWebhookDeliveries,
+{{- end }}
 {{- if .WiringAuthenticates }}
     /// The implementation's `Wire`, which `wrap_authenticator` asks for the
     /// authenticator; a wiring that wraps none has no use for it.
@@ -433,6 +448,9 @@ impl Wired {
             .with_providers(Arc::clone(&deps.providers)){{ end }};
         let agents = wire.agents(agents)?;
 {{- end }}
+{{- if .BridgesMcpEvents }}
+{{- template "mcp-event-set" . }}
+{{- end }}
 {{- if $w.Notifier }}
         let dispatch = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ $w.DispatchConst }})?;
 {{- if $w.Agents }}
@@ -451,7 +469,21 @@ impl Wired {
         let notifier = Notifier::new(tables.clone(), dispatch)?{{ if .Providers }}
             .with_providers(Arc::clone(&deps.providers)){{ end }};
 {{- end }}
+{{- if .BridgesMcpEvents }}
+        // Each event the notifier routes is bridged into the MCP event log
+        // in the route's transaction.
+        let notifier = notifier.with_routed_events(Arc::new(mcp_bridge));
+{{- end }}
         let notifier = wire.notifier(notifier)?;
+{{- if .BridgesMcpEvents }}
+        // A reader sees an occurrence while it reads the occurrence's row.
+        let mcp_events = mcp_events
+            .with_subject_authorizer(Arc::new(NotifierSubjectAuthorizer::new(notifier.clone())));
+{{- end }}
+{{- if .DeliversMcpWebhooks }}
+        let mcp_webhook_deliveries =
+            mcp_events.webhook_deliveries(&deliveries, mcp_webhook_policy)?;
+{{- end }}
 {{- end }}
 {{- if $w.Inbound }}
         let runs = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ $w.RunRequestsConst }})?;
@@ -477,24 +509,8 @@ impl Wired {
             .with_tools_json(crate::router::mcp::TOOLS)?{{ end }};
         let mcp_route_runner = McpRouteTaskRunner::new();
 {{- end }}
-{{- if .WiresMcpEvents }}
-        let mcp_event_definitions: Vec<EventDefinition> =
-            serde_json::from_str(crate::router::mcp::EVENTS)?;
-        let mcp_events = SqlEventSet::{{ if $w.SQLite }}sqlite{{ else }}postgres{{ end }}(
-            deps.db.clone(),
-            {{ $w.McpEventLogTableExpr }},
-            mcp_event_definitions,
-        );
-{{- if $w.McpEventSubscriptions }}
-        // A webhook subscription's secret is sealed with the field keys.
-        let mcp_events = match tables.keys() {
-            Some(keys) => mcp_events.with_subscriptions(
-                {{ $w.McpEventSubscriptionTableExpr }},
-                Arc::clone(keys),
-            ),
-            None => mcp_events,
-        };
-{{- end }}
+{{- if and .WiresMcpEvents (not .BridgesMcpEvents) }}
+{{- template "mcp-event-set" . }}
 {{- end }}
 {{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .WiringAuthenticates .WiresMcpStores) }}
         // No part asks `wire` for anything, nor does `handlers`.
@@ -533,6 +549,9 @@ impl Wired {
 {{- end }}
 {{- if .WiresMcpEvents }}
             mcp_events,
+{{- end }}
+{{- if .DeliversMcpWebhooks }}
+            mcp_webhook_deliveries,
 {{- end }}
 {{- if .WiringAuthenticates }}
             wire,
@@ -830,6 +849,21 @@ impl Wired {
     }
 {{- end }}
 {{- end }}
+{{- if .ServerRunsMcpWebhooks }}
+
+    /// Delivers the MCP endpoint's events to their webhook subscriptions{{ if $w.SQLite }} on
+    /// the file{{ end }}, which the server runs in process (#1106): each message of the
+    /// queue {{ $w.McpDeliveries }} is signed and POSTed to its subscription's callback
+    /// (`McpWebhookDeliveries::deliver`).
+    pub async fn run_mcp_webhook_deliveries(
+        &self,
+        options: Options,
+        shutdown: Shutdown,
+    ) -> Result<(), QueueError> {
+        let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ $w.McpDeliveriesConst }})?;
+{{- template "mcp-webhook-worker" $w }}
+    }
+{{- end }}
 {{- range .RuntimeWorkers }}
 {{- if eq .Runtime "notifier" }}
 
@@ -896,6 +930,19 @@ impl Wired {
     ) -> Result<(), QueueError> {
         let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ .QueueConst }})?;
 {{- template "mcp-task-worker" $w }}
+    }
+{{- else if eq .Runtime "mcpwebhooks" }}
+
+    /// Runs the worker {{ .Name }} of the queue {{ .Queue }}{{ if $w.SQLite }} on the file{{ end }}: each message
+    /// is a delivery of an MCP event to a webhook, signed and POSTed to its
+    /// subscription's callback (`McpWebhookDeliveries::deliver`, #1106).
+    pub async fn {{ .RunFunc }}(
+        &self,
+        options: Options,
+        shutdown: Shutdown,
+    ) -> Result<(), QueueError> {
+        let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ .QueueConst }})?;
+{{- template "mcp-webhook-worker" $w }}
     }
 {{- else if and (eq .Runtime "audience") (not $w.SQLite) }}
 
@@ -1046,4 +1093,67 @@ impl Wired {
             async move { worker.handle(message).await }
         };
         run_worker(queue, handle, options, shutdown).await
+{{- end }}
+{{- define "mcp-webhook-worker" }}
+{{- if .SQLite }}
+        let queue =
+            PartQueue::<McpEventDelivery>::of(&Store::from(self.tables.clone()), definition)?;
+{{- else }}
+        let queue = PostgresQueue::<McpEventDelivery>::new(self.tables.pool().clone(), definition);
+{{- end }}
+        let deliveries = self.mcp_webhook_deliveries.clone();
+        let handle = move |claimed| {
+            let deliveries = deliveries.clone();
+            async move { deliveries.deliver(claimed).await }
+        };
+        run_worker(
+            self.mcp_webhook_deliveries.worker_queue(queue),
+            handle,
+            options,
+            shutdown,
+        )
+        .await
+{{- end }}
+{{- define "mcp-event-set" }}
+{{- $w := .Wiring }}
+        let mcp_event_definitions: Vec<EventDefinition> =
+            serde_json::from_str(crate::router::mcp::EVENTS)?;
+        let mcp_events = SqlEventSet::{{ if $w.SQLite }}sqlite{{ else }}postgres{{ end }}(
+            deps.db.clone(),
+            {{ $w.McpEventLogTableExpr }},
+            mcp_event_definitions,
+        );
+{{- if $w.McpEventSubscriptions }}
+        // A webhook's callback, and each address it resolves to, is checked
+        // against the policy the environment sets (MCP_WEBHOOK_*), read once.
+        let mcp_webhook_policy = WebhookPolicy::from_env()?;
+        // A webhook subscription's secret is sealed with the field keys.
+        let mcp_events = match tables.keys() {
+            Some(keys) => {
+                mcp_events.with_subscriptions({{ $w.McpEventSubscriptionTableExpr }}, Arc::clone(keys))
+            }
+            None => mcp_events,
+        };
+        let mcp_events = mcp_events.with_webhook_policy(mcp_webhook_policy{{ if .DeliversMcpWebhooks }}.clone(){{ end }});
+{{- end }}
+{{- if .BridgesMcpEvents }}
+{{- if .DeliversMcpWebhooks }}
+        let deliveries = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ $w.McpDeliveriesConst }})?;
+{{- end }}
+        // The database's @event each @mcpEvents set's events bridge.
+        let mcp_bridge = mcp_events
+            .bridge()
+{{- range .MCP.Bridged }}
+            .with_source(
+                EventSource::new({{ printf "%q" .Name }}, {{ printf "%q" .Table }}, {{ printf "%q" .Event }}){{ if .View }}
+                    .viewed_as::<crate::types::{{ .View }}>(){{ end }},
+            )?
+{{- end }}
+{{- with .MCP.BridgedAuth }}
+            .requiring_auth([{{ . }}])
+{{- end }}
+{{- if .DeliversMcpWebhooks }}
+            .with_deliveries(deliveries.clone())
+{{- end }};
+{{- end }}
 {{- end }}

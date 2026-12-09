@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -42,6 +44,67 @@ type MCPInfo struct {
 	// definition, by its name (#1106): the permissions a caller needs to
 	// see it and how long a durable log keeps its occurrences.
 	EventAccess map[string]rustEventAccess
+	// Bridged are the events of the API's @mcpEvents(Table) sets (#1106),
+	// each an occurrence of a database @event, which the notifier bridges
+	// into the log, in the order the API declares them.
+	Bridged []BridgedEvent
+}
+
+// BridgedEvent is an @mcpEvent of an @mcpEvents(Table) set (#1106): its
+// name, its table's type and the table's @event kind, the API's view its
+// row is projected into (empty for the row itself), whether its route
+// needs a caller, and whether it offers webhook delivery.
+type BridgedEvent struct {
+	Name, Table, Event, View string
+	RequiresAuth, Webhook    bool
+}
+
+// bridgedEventsOf is the @mcpEvent of each @mcpEvents(Table) set of
+// schema, the API's. An @subscribable({ mcpEvent }) row change is not
+// bridged: its occurrence's id and its payload per caller are undecided.
+func bridgedEventsOf(schema *ir.Schema) []BridgedEvent {
+	var out []BridgedEvent
+	for _, set := range schema.OperationSets {
+		if !set.IsMCPEvents() {
+			continue
+		}
+		for _, op := range set.Operations {
+			if op.MCPEvent == nil || op.MCPEvent.Event == "" {
+				continue
+			}
+			b := BridgedEvent{
+				Name:         op.MCPEvent.Name,
+				Table:        set.MCPEvents.Table,
+				Event:        op.MCPEvent.Event,
+				RequiresAuth: (op.Auth || len(op.Permissions) > 0) && !op.Public,
+				Webhook:      slices.Contains(op.MCPEvent.EffectiveModes(), ir.MCPEventModeWebhook),
+			}
+			if ref := op.TypeRef; !ref.IsArray && !ref.IsMap {
+				if td := schema.Types[ref.Name]; td != nil && td.Role == ir.RoleAPIView {
+					b.View = ref.Name
+				}
+			}
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// BridgedAuth is the names of the bridged events whose route needs a
+// caller, as a Rust array's items.
+func (m *MCPInfo) BridgedAuth() string {
+	var names []string
+	for _, b := range m.Bridged {
+		if b.RequiresAuth {
+			names = append(names, strconv.Quote(b.Name))
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+// BridgesWebhooks reports whether a bridged event offers webhook delivery.
+func (m *MCPInfo) BridgesWebhooks() bool {
+	return slices.ContainsFunc(m.Bridged, func(b BridgedEvent) bool { return b.Webhook })
 }
 
 // rustEventAccess is an event's required permissions and retention, which

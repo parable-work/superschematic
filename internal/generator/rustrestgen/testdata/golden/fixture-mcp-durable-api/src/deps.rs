@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use crate::interfaces::Implementations;
-use superschematic_http_runtime::{postgres::Pool, Authenticator};
+use superschematic_http_runtime::{orm::notify::Notifier, postgres::Pool, Authenticator};
 
 /// What the implementation of fixture-mcp-durable-api is built from. The server's
 /// entrypoint fills it from the connections and clients the server shares
@@ -26,6 +26,11 @@ use superschematic_http_runtime::{postgres::Pool, Authenticator};
 pub struct Deps {
     /// A pool of connections to fixture-mcp-durable-db, the API's database.
     pub db: Pool,
+    /// The notifier of fixture-mcp-durable-db (D153, D191, #620), which the entrypoint
+    /// builds as the implementation's `create_wiring` shapes it: raise an
+    /// event in the transaction of the change that caused it
+    /// (`notifier.raise(&tx, RaiseInput::of(table, key, kind))`).
+    pub notifier: Notifier,
     /// The API's span: the implementation logs inside it, so each event
     /// names the API.
     pub span: tracing::Span,
@@ -47,10 +52,18 @@ impl Implementations {
     ///
     /// `db` is fixture-mcp-durable-db, from whose repositories the table operations
     /// are served (D106): what `Deps.db` holds.
-    pub fn new(handlers: Handlers, db: Pool) -> Self {
+    ///
+    /// `field_keys` are the keys of the `Encrypted<T>` fields of fixture-mcp-durable-db
+    /// (D85), which the repositories seal and open with:
+    /// `tables::field_keys` reads them from the API's config.
+    pub fn new(
+        handlers: Handlers,
+        db: Pool,
+        field_keys: Arc<crate::runtime::orm::FieldKeyring>,
+    ) -> Self {
         Self {
             authenticator: handlers.authenticator,
-            tables: crate::tables::tables(db),
+            tables: crate::tables::tables(db, field_keys),
         }
     }
 }

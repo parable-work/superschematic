@@ -1434,6 +1434,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 			return nil, err
 		}
 		output.MCP.Instructions = opts.MCPInstructions
+		output.MCP.Bridged = bridgedEventsOf(schema)
 	}
 
 	return output, nil
