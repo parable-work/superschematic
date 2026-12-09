@@ -1342,8 +1342,65 @@ export class OrderEvents {
 - `@mcpEvents("log")` backs cursor-resumable `events/poll` and `events/stream` backfill in the API's database schema.
 - Delivery modes default to `["poll", "push"]`.
 - `"webhook"` (Standard Webhooks) is **opt-in**: enabling `"webhook"` requires `@mcpEvents("subscriptions")`, `@queue() @mcpEvents("deliveries")`, and `outputs.sql.encryption` so client webhook signing secrets are encrypted at rest.
-- `events/subscribe` validates every `callbackUrl` against SSRF rules (HTTPS required, no embedded credentials, no localhost, private RFC1918/ULA, link-local, CGNAT, or cloud metadata hosts) and clamps `ttlSeconds` to `webhookMaxTtlSeconds`.
+- `events/subscribe` checks every `callbackUrl` against the webhook target policy (below) and clamps `ttlSeconds` to `webhookMaxTtlSeconds`.
 - Outbound deliveries are signed per the Standard Webhooks specification (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64(HMAC-SHA256)>`).
+
+### Webhook targets
+
+A callback URL is checked twice. `events/subscribe` checks its text. The
+delivery worker checks every address the host resolves to, as it
+connects, so a name that passed the first check and now resolves to a
+refused address (DNS rebinding) is not reached.
+
+By default a target must use `https://` and carry no credentials. It must
+not be, or resolve to, a private, loopback, link-local, CGNAT, multicast,
+unspecified, reserved or cloud metadata address. It must not be a local
+name: `localhost`, `*.localhost`, `*.local`, `*.internal`, or a name
+without a dot.
+
+Three environment variables open internal targets, for consumers in a
+private network or the same cluster. The runtimes read them with the
+loaders in the table further down, which a server calls at start:
+
+| Variable | Value |
+|---|---|
+| `MCP_WEBHOOK_ALLOW_HOSTS` | Host names, separated by commas. An entry is an exact name (`hooks.corp.example`) or `.suffix` for every name under the suffix (`.svc.cluster.local`). A listed host may be a local name and may resolve to a private, loopback, CGNAT or reserved address. |
+| `MCP_WEBHOOK_ALLOW_CIDRS` | Ranges, separated by commas, such as `10.20.0.0/16,fd12:3456::/32`. An address in a listed range passes. |
+| `MCP_WEBHOOK_ALLOW_HTTP` | `true` or `false` (the default). With `true`, plain `http://` is allowed to a listed host or an address in a listed range, never to other targets. |
+
+A value the loader cannot read is an error that names the variable, so
+the server does not start.
+
+Cloud metadata is refused whatever the lists say: `169.254.169.254`,
+`fd00:ec2::254`, `metadata.google.internal`, and the link-local ranges
+`169.254.0.0/16` and `fe80::/10` where metadata services answer. So are
+multicast and unspecified addresses.
+
+A refused URL answers invalid params (`-32602`) whose `data.reason` says
+why: `invalid_url`, `credentials`, `https_required`, `metadata`,
+`link_local`, `loopback`, `private`, `cgnat`, `multicast`, `unspecified`,
+`reserved` or `local_name`. A delivery refused at connect time fails with
+one of the address reasons, or `unresolved` when the name resolves to no
+address. The three runtimes decide alike
+(`runtime/http/testdata/mcp_webhook_policy_parity.json`).
+
+| | TypeScript (`./mcp`) | Go (`mcp`) | Rust (`mcp`) |
+|---|---|---|---|
+| Policy | `McpWebhookPolicy` | `WebhookPolicy` | `WebhookPolicy` |
+| Read the variables | `loadWebhookPolicy()` | `LoadWebhookPolicy()` | `WebhookPolicy::from_env()` |
+| Check a URL | `checkWebhookUrl` | `WebhookPolicy.CheckURL` | `WebhookPolicy::check_url` |
+| Check a resolved address | `checkWebhookAddress` | `WebhookPolicy.CheckAddress` | `WebhookPolicy::check_address` |
+| Deliver | `postWebhook` | `NewWebhookHTTPClient` | `webhook_http_client` (`http-client` feature) |
+
+The delivery helpers resolve the name once, check every address, and
+connect to a checked address. They use no proxy and follow no redirect.
+In TypeScript, deliver with `postWebhook`, not `fetch`: Bun's `fetch`
+resolves the name again on its own, after any check.
+
+The event stores take the policy as an option: `webhookPolicy` in
+TypeScript, `WebhookPolicy` in Go and `with_webhook_policy` in Rust. The
+older `allowInsecureLocalhost` option still allows `http://` and
+`https://` to `localhost`, `127.0.0.1` and `::1`, for local tests.
 
 ### Runtime endpoints
 
@@ -1378,8 +1435,34 @@ readers. On SQLite, the file's commit hook wakes them. `events/subscribe` stores
 the caller's subscription with its signing secret sealed by the database's
 field keys. An event whose operation names permissions is listed and served
 only to a caller who passes the same permission check as a route with those
-permissions. The Go server does not yet write the log from database `@event`
-rows or deliver webhooks.
+permissions.
+
+In Go, the notifier's worker bridges the database's `@event` into the log. Each
+`@mcpEvent({ event })` of an `@mcpEvents(Table)` set whose payload is an object
+type is bridged, when the database has the notifier's dispatch queue. When a
+write raises the event, the worker routes it from that queue. In the route's
+transaction, it reads the row and projects it into the payload type, with
+secrets masked. It then appends one occurrence whose subject is the row. A
+caller sees the occurrence only while it reads the row. A route that runs
+again appends nothing twice.
+
+An event that offers `"webhook"` fans out in the same transaction. Each
+subscription that has not expired gets a delivery on `@mcpEvents("deliveries")`
+when three things hold:
+
+- its subscriber's permissions, narrowed to the roles a user holds now, pass the
+  event's check;
+- the subscriber reads the row;
+- its filter matches.
+
+`main.go` runs the deliveries worker. It POSTs the occurrence and the
+`subscriptionId`, signed with the subscription's secret (`webhook-id` is the
+`eventId`), through `NewWebhookHTTPClient` under `LoadWebhookPolicy()`, with a
+10 second timeout. A 2xx delivers it. A network error, 408, 429 or 5xx is
+retried with the queue's backoff until its retries are spent. Any other
+answer, or a refused target, makes the delivery dead at once. Three dead
+deliveries since a subscription last took one disable it: it expires.
+`@subscribable({ mcpEvent })` row changes are not bridged yet.
 
 In Rust, a generated server keeps its events' occurrences in the database
 when the API's database declares `@mcpEvents("log")`. The crate's `Wired`

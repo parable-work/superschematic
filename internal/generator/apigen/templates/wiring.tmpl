@@ -230,6 +230,17 @@ func Wire(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (Deps, error) {
 	replies["approval.requested"] = approvals
 	notifierOptions.Replies = replies
 {{- end }}
+{{- if and .MCP .MCP.EventsBridged }}
+	if notifierOptions.Events == nil {
+		// The notifier bridges each event it routes into the MCP event
+		// log (#1106).
+		events, err := mcpNotifierEvents()
+		if err != nil {
+			return deps, fmt.Errorf("the MCP event bridge of {{ .SchemaName }}: %w", err)
+		}
+		notifierOptions.Events = events
+	}
+{{- end }}
 	notifier, err := notify.New(host, notifierOptions)
 	if err != nil {
 		return deps, fmt.Errorf("the notifier of {{ .SchemaName }}: %w", err)

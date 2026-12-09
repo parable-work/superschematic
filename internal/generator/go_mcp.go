@@ -126,6 +126,14 @@ func (r run) goMCPStores(mcp *apigen.GoMCP, built *mcptools.Endpoint, output *ap
 			events.Subscriptions, events.SubscriptionType, events.SubscriptionColumns = sqlutil.TableName(sub), sub.Name, renamedColumns(sub)
 			events.FieldKeys = output.Deps.FieldKeys
 		}
+		if deliveries := schema.MCPEventsPart(ir.MCPEventsPartDeliveries); deliveries != nil && deliveries.Queue != nil {
+			events.Deliveries, events.DeliveryQueue, events.DeliveryColumns = sqlutil.QueueTableName(deliveries), deliveries.Name, renamedColumns(deliveries)
+		}
+		// The notifier's routes bridge the database's @event into the log
+		// (#1106): its dispatch queue is the outbox a write raises an
+		// event on.
+		bridges := output.Deps.Wiring.Builds()
+		events.UserRoles = bridges && schema.UserRoleTable() != nil
 		for _, ev := range output.MCPEvents {
 			events.Events = append(events.Events, apigen.GoMCPEvent{
 				Name:                 ev.Name,
@@ -133,7 +141,11 @@ func (r run) goMCPStores(mcp *apigen.GoMCP, built *mcptools.Endpoint, output *ap
 				WebhookMaxTTLSeconds: ev.WebhookMaxTTLSeconds,
 				RequiresAuth:         ev.RequiresAuth,
 				Permissions:          ev.RequiredPerms,
+				Webhook:              slices.Contains(ev.DeliveryModes, ir.MCPEventModeWebhook),
 			})
+			if table := schema.Types[ev.Table]; bridges && !ev.Subscribable && ev.View != "" && table != nil && table.EventOf(ev.Event) != nil {
+				events.Bridge = append(events.Bridge, apigen.GoMCPEventSource{Name: ev.Name, Table: ev.Table, Kind: ev.Event, View: ev.View})
+			}
 		}
 		mcp.Events = events
 	}

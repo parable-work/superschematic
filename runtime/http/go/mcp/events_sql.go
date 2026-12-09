@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -46,6 +47,11 @@ type EventTables struct {
 	// SubscriptionType is the subscriptions class's name, which a sealed
 	// secret's envelope is bound to.
 	SubscriptionType string
+	// Deliveries is the table of @queue() @mcpEvents("deliveries"), which
+	// the bridge enqueues a webhook's deliveries on (EventBridge); empty
+	// when the database declares none.
+	Deliveries      string
+	DeliveryColumns map[string]string
 }
 
 // SQLEventStoreOptions configure a SQLEventStore.
@@ -60,8 +66,16 @@ type SQLEventStoreOptions struct {
 	MaxRetainedEvents int
 	// WebhookMaxTTL caps an events/subscribe TTL, by event name;
 	// DefaultEventWebhookMaxTTL for one it does not name.
-	WebhookMaxTTL          map[string]time.Duration
+	WebhookMaxTTL map[string]time.Duration
+	// WebhookPolicy is what events/subscribe checks a callback URL
+	// against (LoadWebhookPolicy reads it from the environment); the
+	// default policy unless set. AllowInsecureLocalhost adds to it.
+	WebhookPolicy          *WebhookPolicy
 	AllowInsecureLocalhost bool
+	// Subscriber is who a webhook subscription is for, which its row
+	// records (callerSubject) and the bridge authorizes each delivery
+	// against (EventBridge); EventSubscriberOf unless set.
+	Subscriber func(ctx context.Context, caller string) EventSubscriber
 	// Now is the store's clock; time.Now unless set.
 	Now func() time.Time
 	// AuthorizeEvent reports whether the caller may see the event at all:
@@ -180,6 +194,7 @@ const eventPage = 200
 type SQLEventStore struct {
 	sqlStore
 	log              sqlTable
+	appender         eventLog
 	subscriptions    *sqlTable
 	subscriptionType string
 	order            []string
@@ -187,11 +202,12 @@ type SQLEventStore struct {
 	retention        map[string]time.Duration
 	maxRetained      int
 	webhookMaxTTL    map[string]time.Duration
-	allowInsecure    bool
+	webhookPolicy    WebhookPolicy
 	authorizeEvent   func(ctx context.Context, caller string, def EventDefinition) bool
 	authorizeSubject func(ctx context.Context, caller, subjectTable, subjectKey string) bool
 	matchFilter      func(args map[string]any, data any) bool
 	sealSecret       func(row, secret string) (string, error)
+	subscriber       func(ctx context.Context, caller string) EventSubscriber
 	streamPoll       time.Duration
 	stopWake         func()
 
@@ -220,11 +236,11 @@ func NewSQLEventStore(db *sql.DB, opts SQLEventStoreOptions) (*SQLEventStore, er
 		retention:        opts.Retention,
 		maxRetained:      opts.MaxRetainedEvents,
 		webhookMaxTTL:    opts.WebhookMaxTTL,
-		allowInsecure:    opts.AllowInsecureLocalhost,
 		authorizeEvent:   opts.AuthorizeEvent,
 		authorizeSubject: opts.AuthorizeSubject,
 		matchFilter:      opts.MatchFilter,
 		sealSecret:       opts.SealSecret,
+		subscriber:       opts.Subscriber,
 		streamPoll:       opts.StreamPoll,
 		listeners:        map[int]chan struct{}{},
 	}
@@ -247,6 +263,14 @@ func NewSQLEventStore(db *sql.DB, opts SQLEventStoreOptions) (*SQLEventStore, er
 		}
 		s.defs[def.Name] = def
 	}
+	if opts.WebhookPolicy != nil {
+		s.webhookPolicy = *opts.WebhookPolicy
+	}
+	s.webhookPolicy.AllowInsecureLocalhost = s.webhookPolicy.AllowInsecureLocalhost || opts.AllowInsecureLocalhost
+	if s.subscriber == nil {
+		s.subscriber = EventSubscriberOf
+	}
+	s.appender = eventLog{table: s.log, order: s.order, retention: s.retention, maxRetained: s.maxRetained}
 	if opts.Wake != nil {
 		s.stopWake = opts.Wake(s.wakeAll)
 	}
@@ -315,7 +339,9 @@ type PublishRequest struct {
 }
 
 // Publish appends an occurrence to the log under the next seq and wakes
-// every stream, on every replica.
+// every stream, on every replica. An occurrence whose event id the log
+// already holds under its name is not appended again: Publish returns the
+// one there, its cursor the seq it was appended under.
 func (s *SQLEventStore) Publish(ctx context.Context, req PublishRequest) (EventOccurrence, error) {
 	now := s.clock()
 	at := now
@@ -329,60 +355,31 @@ func (s *SQLEventStore) Publish(ctx context.Context, req PublishRequest) (EventO
 		return EventOccurrence{}, err
 	}
 	defer rollback(tx)
-	if s.dialect == Postgres {
-		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", EventsNotifyChannel+":"+s.log.name); err != nil {
-			return EventOccurrence{}, fmt.Errorf("mcp: lock the event log: %w", err)
-		}
+	eventID := req.EventID
+	if eventID == "" {
+		eventID = newRowID()
 	}
-	t := s.log
-	eventID := EventRowID(req.EventID)
-	var seq any
-	err = s.queryRow(ctx, tx, "INSERT INTO "+t.name+" ("+t.c("id")+", "+t.c("seq")+", "+t.c("eventId")+", "+t.c("name")+", "+t.c("subjectTable")+", "+t.c("subjectKey")+", "+t.c("payloadJson")+", "+t.c("createdAt")+") SELECT "+s.cast("?", "UUID")+", COALESCE(MAX("+t.c("seq")+"), 0) + 1, "+s.cast("?", "UUID")+", "+s.cast("?", "TEXT")+", "+s.cast("?", "TEXT")+", "+s.cast("?", "TEXT")+", "+s.cast("?", "JSONB")+", "+s.cast("?", "TIMESTAMPTZ")+" FROM "+t.name+" RETURNING "+t.c("seq"),
-		newRowID(), eventID, req.Name, req.SubjectTable, req.SubjectKey, jsonArg(req.Data), s.at(at)).Scan(&seq)
-	if err != nil {
-		return EventOccurrence{}, fmt.Errorf("mcp: append to the event log: %w", err)
-	}
-	n := int64Of(seq)
-	if err := s.retain(ctx, tx, now, n); err != nil {
+	r := txRunner{s: s.sqlStore, tx: tx}
+	if err := s.appender.lock(ctx, r); err != nil {
 		return EventOccurrence{}, err
 	}
-	if s.dialect == Postgres {
-		if _, err := tx.ExecContext(ctx, "SELECT pg_notify($1, $2)", EventsNotifyChannel, strconv.FormatInt(n, 10)); err != nil {
-			return EventOccurrence{}, err
-		}
+	n, appended, err := s.appender.append(ctx, r, now, logEntry{name: req.Name, eventID: eventID, subjectTable: req.SubjectTable, subjectKey: req.SubjectKey, data: req.Data, at: at})
+	if err != nil {
+		return EventOccurrence{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return EventOccurrence{}, err
 	}
-	s.wakeAll()
+	if appended {
+		s.wakeAll()
+	}
 	return EventOccurrence{
-		EventID:   wireIDOf(eventID),
+		EventID:   wireIDOf(EventRowID(eventID)),
 		Name:      req.Name,
 		Timestamp: at.Format(time.RFC3339Nano),
 		Data:      req.Data,
 		Cursor:    strconv.FormatInt(n, 10),
 	}, nil
-}
-
-// retain deletes the occurrences past their event's retention and past
-// MaxRetainedEvents, keeping last, the seq just appended, always.
-func (s *SQLEventStore) retain(ctx context.Context, tx *sql.Tx, now time.Time, last int64) error {
-	t := s.log
-	for _, name := range s.order {
-		keep := s.retention[name]
-		if keep <= 0 {
-			keep = DefaultEventRetention
-		}
-		if _, err := s.exec(ctx, tx, "DELETE FROM "+t.name+" WHERE "+t.c("name")+" = ? AND "+t.c("createdAt")+" < ? AND "+t.c("seq")+" < ?", name, s.at(now.Add(-keep)), last); err != nil {
-			return fmt.Errorf("mcp: retain the event log: %w", err)
-		}
-	}
-	if s.maxRetained > 0 {
-		if _, err := s.exec(ctx, tx, "DELETE FROM "+t.name+" WHERE "+t.c("seq")+" <= ?", last-int64(s.maxRetained)); err != nil {
-			return fmt.Errorf("mcp: retain the event log: %w", err)
-		}
-	}
-	return nil
 }
 
 // bounds are the log's lowest and highest seq; 0, 0 for an empty log.
@@ -597,8 +594,10 @@ func (s *SQLEventStore) wakeAll() {
 }
 
 // Subscribe implements EventSet: the caller's webhook subscription, its
-// callback URL checked against SSRF and its secret sealed, for the TTL
-// asked, capped at the event's maximum.
+// callback URL checked against the webhook policy and its secret sealed,
+// for the TTL asked, capped at the event's maximum. Its callerSubject
+// records the subscriber (EventSubscriber), whom the bridge authorizes
+// each delivery against.
 func (s *SQLEventStore) Subscribe(ctx context.Context, caller string, req EventSubscribeRequest) (EventSubscribeResult, error) {
 	if _, err := s.require(ctx, caller, req.Name, EventDeliveryWebhook); err != nil {
 		return EventSubscribeResult{}, err
@@ -609,7 +608,7 @@ func (s *SQLEventStore) Subscribe(ctx context.Context, caller string, req EventS
 	if s.sealSecret == nil {
 		return EventSubscribeResult{}, &EventError{Code: internalError, Message: "Webhook subscriptions need the database's field keys, which seal their signing secrets"}
 	}
-	if _, err := ValidateWebhookCallbackURL(req.CallbackURL, s.allowInsecure); err != nil {
+	if _, err := ValidateWebhookCallbackURLWithPolicy(req.CallbackURL, s.webhookPolicy); err != nil {
 		return EventSubscribeResult{}, err
 	}
 	if len(req.Secret) < 16 {
@@ -648,7 +647,7 @@ func (s *SQLEventStore) Subscribe(ctx context.Context, caller string, req EventS
 		filter = jsonArg(req.Arguments)
 	}
 	if _, err := s.exec(ctx, s.db, "INSERT INTO "+t.name+" ("+t.c("id")+", "+t.c("callerSubject")+", "+t.c("eventName")+", "+t.c("filterJson")+", "+t.c("callbackUrl")+", "+t.c("secret")+", "+t.c("expiresAt")+", "+t.c("lastSeq")+", "+t.c("createdAt")+", "+t.c("updatedAt")+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		id, caller, req.Name, filter, req.CallbackURL, sealed, s.at(expires), high, s.at(now), s.at(now)); err != nil {
+		id, string(marshal(s.subscriber(ctx, caller))), req.Name, filter, req.CallbackURL, sealed, s.at(expires), high, s.at(now), s.at(now)); err != nil {
 		return EventSubscribeResult{}, fmt.Errorf("mcp: write the webhook subscription: %w", err)
 	}
 	return EventSubscribeResult{
@@ -665,7 +664,18 @@ func (s *SQLEventStore) Unsubscribe(ctx context.Context, caller, subscriptionID 
 		return EventUnsubscribeResult{Unsubscribed: false}, nil
 	}
 	t := *s.subscriptions
-	n, err := s.exec(ctx, s.db, "DELETE FROM "+t.name+" WHERE "+t.c("id")+" = ? AND "+t.c("callerSubject")+" = ?", id, caller)
+	var recorded any
+	err := s.queryRow(ctx, s.db, "SELECT "+t.c("callerSubject")+" FROM "+t.name+" WHERE "+t.c("id")+" = ?", id).Scan(&recorded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return EventUnsubscribeResult{Unsubscribed: false}, nil
+	}
+	if err != nil {
+		return EventUnsubscribeResult{}, err
+	}
+	if subscriberOf(textOf(recorded)).Caller != caller {
+		return EventUnsubscribeResult{Unsubscribed: false}, nil
+	}
+	n, err := s.exec(ctx, s.db, "DELETE FROM "+t.name+" WHERE "+t.c("id")+" = ?", id)
 	if err != nil {
 		return EventUnsubscribeResult{}, err
 	}

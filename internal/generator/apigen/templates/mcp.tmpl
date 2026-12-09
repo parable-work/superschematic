@@ -23,8 +23,9 @@
 package {{ toPackageName .SchemaName }}
 
 {{- $served := and .Deps.Wiring .Deps.Wiring.CrossTables }}
+{{- $bridged := $m.EventsBridged }}
 import (
-{{- if $served }}
+{{- if or $served $bridged }}
 	"context"
 {{- end }}
 {{- if $m.HasStores }}
@@ -50,8 +51,15 @@ import (
 	mcpsession "{{ .Naming.HTTPRuntimeGoModule }}/session"
 	"{{ .Naming.SchemaRuntimeGoModule }}/crosstable"
 {{- end }}
+{{- if $bridged }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/notify"
+{{- end }}
 {{- if $m.EventsSealed }}
 	"{{ .Naming.SchemaRuntimeGoModule }}/fieldcrypt"
+{{- end }}
+{{- if $bridged }}
+	"{{ .Naming.SchemaRuntimeGoModule }}/notifications"
+	types "{{ .TypesModule }}"
 {{- end }}
 {{- if $m.ProviderPermits }}
 {{- authSnippet "routesImports" .WithEventPermits }}
@@ -101,8 +109,8 @@ func MCPTaskStore(db *sql.DB, dialect runtimemcp.Dialect, opts runtimemcp.SQLTas
 {{- with $m.Events }}
 
 // MCPEventTables are the tables of {{ .Database }} its durable event set keeps
-// the endpoint's events in (#1106): @mcpEvents("log"){{ if .Subscriptions }} and
-// @mcpEvents("subscriptions"){{ end }}.
+// the endpoint's events in (#1106): @mcpEvents("log"){{ if .Subscriptions }}{{ if .Deliveries }},{{ else }} and{{ end }}
+// @mcpEvents("subscriptions"){{ end }}{{ if .Deliveries }} and @queue() @mcpEvents("deliveries"){{ end }}.
 var MCPEventTables = {{ .Literal }}
 
 // MCPEventStore is the endpoint's durable event set over db, the handle of
@@ -153,6 +161,84 @@ func MCPEventStore(db *sql.DB, dialect runtimemcp.Dialect{{ if .Sealed }}, field
 {{- end }}
 	return runtimemcp.NewSQLEventStore(db, opts)
 }
+{{- if .Bridge }}
+
+// mcpEventAccess is each event's access as the bridge checks a webhook
+// subscriber against it: a caller, and the permissions a route needs.
+var mcpEventAccess = map[string]runtimemcp.EventAccess{
+{{- range .Events }}
+{{- if or .RequiresAuth .Permissions }}
+	{{ printf "%q" .Name }}: {RequiresAuth: {{ .RequiresAuth }}{{ if .Permissions }}, Permissions: []string{ {{- range $i, $p := .Permissions }}{{ if $i }}, {{ end }}{{ printf "%q" $p }}{{ end -}} }{{ end }}},
+{{- end }}
+{{- end }}
+}
+
+// MCPEventBridge is the bridge of {{ .Database }}'s @event into the event log
+// (#1106): Wire gives the notifier its Bridge, which appends each event of
+// {{ range $i, $s := .Bridge }}{{ if $i }}, {{ end }}{{ $s.Table }}'s {{ $s.Kind }} as {{ $s.Name }}{{ end }}, its row projected
+// into the event's payload with its secrets masked{{ if .Webhooks }}, and fans it out to the
+// webhook subscriptions whose subscriber may see it{{ end }}.
+func MCPEventBridge() (*runtimemcp.EventBridge, error) {
+	defs, err := runtimemcp.ParseEventDefinitions(mcpEvents)
+	if err != nil {
+		return nil, err
+	}
+	return runtimemcp.NewEventBridge(runtimemcp.EventBridgeOptions{
+		Tables:      MCPEventTables,
+		Definitions: defs,
+		Sources: []runtimemcp.EventSource{
+{{- range .Bridge }}
+			{Name: {{ printf "%q" .Name }}, Table: {{ printf "%q" .Table }}, Kind: {{ printf "%q" .Kind }}, Project: func(record map[string]any) (any, error) {
+				view, err := types.{{ .View }}FromMap(record)
+				if err != nil {
+					return nil, err
+				}
+				return view.MaskSecrets().ToMap()
+			}},
+{{- end }}
+		},
+		Access:    mcpEventAccess,
+		UserRoles: {{ .UserRoles }},
+		Retention: map[string]time.Duration{
+{{- range .Events }}
+			{{ printf "%q" .Name }}: {{ .RetentionSeconds }} * time.Second,
+{{- end }}
+		},
+	})
+}
+
+// mcpNotifierEvents is notify.Options.Events over MCPEventBridge: the
+// notifier hands it each event it routes, in the route's transaction.
+func mcpNotifierEvents() (func(context.Context, notifications.Host, notify.RoutedEvent) error, error) {
+	bridge, err := MCPEventBridge()
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, h notifications.Host, event notify.RoutedEvent) error {
+		return bridge.Bridge(ctx, h, runtimemcp.BridgedEvent{ID: event.ID, Table: event.Table, Key: event.Key, Kind: event.Kind, At: event.At})
+	}, nil
+}
+{{- end }}
+{{- if .Webhooks }}
+
+// MCPWebhookDeliveries is the handler of the deliveries worker of
+// {{ .Database }}'s @queue() @mcpEvents("deliveries") (#1106) over db, the handle
+// of {{ .Database }} on dialect: fieldKeys open each subscription's signing
+// secret. The server sets opts.Policy to the policy it loads at start.
+func MCPWebhookDeliveries(db *sql.DB, dialect runtimemcp.Dialect, fieldKeys string, opts runtimemcp.WebhookDeliveryOptions) (*runtimemcp.WebhookDeliveries, error) {
+	keys, err := fieldcrypt.ParseKeys(fieldKeys)
+	if err != nil {
+		return nil, err
+	}
+	opts.Dialect, opts.Tables = dialect, MCPEventTables
+	if opts.OpenSecret == nil {
+		opts.OpenSecret = func(row, sealed string) (string, error) {
+			return keys.Open(fieldcrypt.Cell{Table: {{ printf "%q" .SubscriptionType }}, Field: "secret", Row: row}, sealed)
+		}
+	}
+	return runtimemcp.NewWebhookDeliveries(db, opts)
+}
+{{- end }}
 {{- end }}
 
 // mcpEndpoint is the API's MCP endpoint over root, the router a call of a

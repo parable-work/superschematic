@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,9 +28,11 @@ import (
 
 // The generated Go server's durable MCP tasks and events (#1106):
 // fixture-agent-runs-db with @mcpTasks("tasks"), @queue()
-// @mcpTasks("work"), @mcpEvents("log") and @mcpEvents("subscriptions"),
-// and fixture-agent-runs-go-api with get_task a task-enabled tool, a slow
-// tool a task's cancel stops, and an @mcpEvents set of Task.
+// @mcpTasks("work"), @mcpEvents("log"), @mcpEvents("subscriptions") and
+// @queue() @mcpEvents("deliveries"), and Task's @event task.changed, which
+// an update raises; and fixture-agent-runs-go-api with get_task a
+// task-enabled tool, a slow tool a task's cancel stops, and an
+// @mcpEvents set of Task that bridges task.changed.
 
 // durableFieldKeys is the database's field keys in the test's
 // environment: one 32-byte key, base64.
@@ -55,6 +60,17 @@ func withDurableMCP(schemas map[string]*ir.Schema, configs map[string]*schemacon
 	add("McpTaskWork", true, ir.MCPTasksPartWork, "")
 	add("McpEventLog", false, "", ir.MCPEventsPartLog)
 	add("McpEventSubscription", false, "", ir.MCPEventsPartSubscriptions)
+	// The deliveries queue retries a failed delivery once, a second
+	// later, then marks it dead.
+	add("McpEventDelivery", true, "", ir.MCPEventsPartDeliveries)
+	once := 1
+	db.Types["McpEventDelivery"].Queue = &ir.QueueDef{Retries: &once, Backoff: "1s", MaxBackoff: "1s"}
+	// A change of a task's state raises task.changed, which the
+	// notifier's worker bridges into the log (#1106). (With no fields,
+	// SQLite's version bump, an update of its own, would raise it again.)
+	if task := db.Types["Task"]; task.EventOf("task.changed") == nil {
+		task.Events = append(task.Events, &ir.EventDef{Kind: "task.changed", Raise: &ir.EventRaise{On: []string{ir.EnqueueOnUpdate}, Fields: []string{"state"}}})
+	}
 	mcptasks.Expand(db)
 	mcpevents.Expand(db)
 	dbConfig := *configs[wiringDB]
@@ -93,7 +109,7 @@ func withDurableMCP(schemas map[string]*ir.Schema, configs map[string]*schemacon
 			Auth:        true,
 			Permissions: []string{"tasks.read"},
 			TypeRef:     ir.TypeRef{Name: "TaskView"},
-			MCPEvent:    &ir.MCPEventConfig{Name: "task.changed", Event: "changed", Description: "A task changed.", Modes: []string{ir.MCPEventModePoll, ir.MCPEventModePush, ir.MCPEventModeWebhook}},
+			MCPEvent:    &ir.MCPEventConfig{Name: "task.changed", Event: "task.changed", Description: "A task changed.", Modes: []string{ir.MCPEventModePoll, ir.MCPEventModePush, ir.MCPEventModeWebhook}},
 		}, {
 			// An event the customer's grant, which holds tasks.read, does
 			// not reach.
@@ -101,7 +117,7 @@ func withDurableMCP(schemas map[string]*ir.Schema, configs map[string]*schemacon
 			Auth:        true,
 			Permissions: []string{"agents.approve"},
 			TypeRef:     ir.TypeRef{Name: "TaskView"},
-			MCPEvent:    &ir.MCPEventConfig{Name: "task.audited", Event: "changed", Description: "A task was audited.", Modes: []string{ir.MCPEventModePoll, ir.MCPEventModePush, ir.MCPEventModeWebhook}},
+			MCPEvent:    &ir.MCPEventConfig{Name: "task.audited", Event: "task.changed", Description: "A task was audited.", Modes: []string{ir.MCPEventModePoll, ir.MCPEventModePush, ir.MCPEventModeWebhook}},
 		}},
 	})
 }
@@ -176,6 +192,9 @@ func runDurableMCPEndToEnd(t *testing.T, d wiringDialect, postgres bool) {
 		"Tasks: fixtureAgentRunsGoApiMCPTasks,",
 		"Events: fixtureAgentRunsGoApiMCPEvents,",
 		"return fixtureAgentRunsGoApiMCPTasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)",
+		"AuthorizeSubject: runtimemcp.AuthorizeSubjectsIn(fixtureAgentRunsDb.Notifications()),",
+		"WebhookPolicy: &fixtureAgentRunsGoApiWebhookPolicy,",
+		"return fixtureAgentRunsGoApiMCPDeliveries.Deliver(ctx, claim.ID)",
 	} {
 		if !strings.Contains(words, want) {
 			t.Errorf("main.go lacks %s:\n%s", want, main)
@@ -202,6 +221,9 @@ func runDurableMCPEndToEnd(t *testing.T, d wiringDialect, postgres bool) {
 	goIn(t, serverDir, env, "vet", ".", "./probe")
 	goIn(t, serverDir, env, "build", "-o", filepath.Join(bin, "server"), ".")
 	goIn(t, serverDir, env, "build", "-o", filepath.Join(bin, "probe"), "./probe")
+	notifyDir := servergen.ServerDir(outputRoot, wiringStack, wiringWorkers["Notify"])
+	goIn(t, notifyDir, env, "mod", "tidy")
+	goIn(t, notifyDir, env, "build", "-o", filepath.Join(bin, "notify"), ".")
 
 	probeCmd := func(database string, args ...string) *exec.Cmd {
 		cmd := exec.Command(filepath.Join(bin, "probe"), args...)
@@ -233,6 +255,10 @@ func runDurableMCPEndToEnd(t *testing.T, d wiringDialect, postgres bool) {
 		"AGENT_ENDPOINT="+base+"/api/agents",
 		"MCP_CONFIRMATION_KEY="+mcpWiringKey,
 		"FIELD_KEYS="+durableFieldKeys,
+		// The webhook policy admits the test's receivers, on 127.0.0.1
+		// over plain HTTP, and nothing else internal.
+		"MCP_WEBHOOK_ALLOW_CIDRS=127.0.0.1/32",
+		"MCP_WEBHOOK_ALLOW_HTTP=true",
 	)
 	output := &syncBuffer{}
 	var server *exec.Cmd
@@ -506,6 +532,28 @@ func runDurableMCPEndToEnd(t *testing.T, d wiringDialect, postgres bool) {
 		t.Errorf("a second events/unsubscribe answered %v", got)
 	}
 
+	runBridgedEventsAndWebhooks(t, bridgeHarness{
+		postgres: postgres,
+		database: database,
+		output:   output,
+		probe:    probe,
+		rpc:      rpc,
+		rpcError: rpcError,
+		stream: func(ctx context.Context, params map[string]any) (*http.Response, error) {
+			return http.DefaultClient.Do(request(ctx, token, "events/stream", params))
+		},
+		startNotify: func() {
+			t.Helper()
+			notify := exec.Command(filepath.Join(bin, "notify"))
+			notify.Env = runEnv
+			notify.Stdout, notify.Stderr = output, output
+			if err := notify.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = notify.Process.Kill(); _, _ = notify.Process.Wait() })
+		},
+	})
+
 	// The task's TTL, 8s, ends it.
 	time.Sleep(time.Until(firstAt.Add(8500 * time.Millisecond)))
 	if failure := rpcError(t, "tasks/get", map[string]any{"taskId": first}); failure["code"] != float64(-32602) {
@@ -513,5 +561,185 @@ func runDurableMCPEndToEnd(t *testing.T, d wiringDialect, postgres bool) {
 	}
 	if strings.Contains(output.String(), durableFieldKeys) || strings.Contains(output.String(), secret) {
 		t.Errorf("a key or a webhook secret reached the logs")
+	}
+}
+
+// bridgeHarness is what runBridgedEventsAndWebhooks takes of the durable
+// e2e: the database and the probe over it, the server's output and its
+// RPCs as the customer, an events/stream request, and the start of the
+// notifier's worker.
+type bridgeHarness struct {
+	postgres    bool
+	database    string
+	output      *syncBuffer
+	probe       func(database string, args ...string) string
+	rpc         func(t *testing.T, method string, params map[string]any) map[string]any
+	rpcError    func(t *testing.T, method string, params map[string]any) map[string]any
+	stream      func(ctx context.Context, params map[string]any) (*http.Response, error)
+	startNotify func()
+}
+
+// webhookReceiver is a test's webhook endpoint on 127.0.0.1: it answers
+// each POST with status and keeps what it got.
+type webhookReceiver struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	got    []receivedWebhook
+}
+
+type receivedWebhook struct {
+	id, timestamp, signature string
+	body                     []byte
+}
+
+func newWebhookReceiver(t *testing.T, status int) *webhookReceiver {
+	t.Helper()
+	r := &webhookReceiver{}
+	r.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		r.mu.Lock()
+		r.got = append(r.got, receivedWebhook{id: req.Header.Get("webhook-id"), timestamp: req.Header.Get("webhook-timestamp"), signature: req.Header.Get("webhook-signature"), body: body})
+		r.mu.Unlock()
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(r.server.Close)
+	return r
+}
+
+func (r *webhookReceiver) received() []receivedWebhook {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.got)
+}
+
+// runBridgedEventsAndWebhooks: a write of the task raises its @event,
+// which the notifier's worker bridges into the log, with the task as its
+// subject: a stream of the server hears it, woken on Postgres by the
+// worker's NOTIFY, and a poll reads it. It fans out to the customer's
+// webhook subscriptions: a receiver the policy's allowlist admits gets
+// one POST, which the runtime's verifier accepts; a failing receiver is
+// retried, then the delivery is dead; a subscription whose callback moved
+// to an address the policy refuses is never contacted, and its delivery
+// is dead; and events/subscribe refuses a callback the policy refuses.
+func runBridgedEventsAndWebhooks(t *testing.T, h bridgeHarness) {
+	t.Helper()
+	const secret = "whsec-bridged-e2e-0123456789"
+	ok, failing, moved := newWebhookReceiver(t, http.StatusNoContent), newWebhookReceiver(t, http.StatusInternalServerError), newWebhookReceiver(t, http.StatusNoContent)
+	subscribe := func(url string) map[string]any {
+		t.Helper()
+		return h.rpc(t, "events/subscribe", map[string]any{"name": "task.changed", "callbackUrl": url, "secret": secret, "ttlSeconds": 600})
+	}
+	okSub := subscribe(ok.server.URL + "/hook")
+	subscribe(failing.server.URL + "/hook")
+	subscribe(moved.server.URL + "/hook")
+	_, port, _ := strings.Cut(strings.TrimPrefix(moved.server.URL, "http://"), ":")
+	h.probe(h.database, "query", `UPDATE mcp_event_subscription SET callback_url = $1 WHERE callback_url = $2`, "http://[::1]:"+port+"/hook", moved.server.URL+"/hook")
+	refused := h.rpcError(t, "events/subscribe", map[string]any{"name": "task.changed", "callbackUrl": "http://10.0.0.7/hook", "secret": secret, "ttlSeconds": 600})
+	if data, _ := refused["data"].(map[string]any); refused["code"] != float64(-32602) || data["reason"] != "private" {
+		t.Errorf("events/subscribe of a private callback answered %v", refused)
+	}
+
+	h.startNotify()
+	cursor, _ := okSub["cursor"].(string)
+	streamCtx, stopStream := context.WithCancel(context.Background())
+	defer stopStream()
+	heard := make(chan string, 1)
+	go func() {
+		resp, err := h.stream(streamCtx, map[string]any{"name": "task.changed", "cursor": cursor})
+		if err != nil {
+			heard <- err.Error()
+			return
+		}
+		defer resp.Body.Close()
+		var seen strings.Builder
+		buf := make([]byte, 4096)
+		for {
+			n, err := resp.Body.Read(buf)
+			seen.Write(buf[:n])
+			if strings.Contains(seen.String(), "blocked") || err != nil {
+				heard <- seen.String()
+				return
+			}
+		}
+	}()
+	time.Sleep(500 * time.Millisecond)
+	h.probe(h.database, "query", `UPDATE task SET state = 'blocked' WHERE title = 'Pump overhaul'`)
+
+	// Postgres wakes the stream by the worker's NOTIFY; a SQLite file the
+	// worker's process writes, by the stream's poll.
+	wait := 15 * time.Second
+	if !h.postgres {
+		wait = 35 * time.Second
+	}
+	select {
+	case frames := <-heard:
+		if !strings.Contains(frames, "blocked") {
+			t.Errorf("the stream answered %q", frames)
+		}
+	case <-time.After(wait):
+		t.Errorf("the stream did not hear the bridged event within %s:\n%s", wait, h.output.String())
+	}
+	stopStream()
+	polled := h.rpc(t, "events/poll", map[string]any{"name": "task.changed", "cursor": cursor})
+	if events, _ := polled["events"].([]any); len(events) != 1 || events[0].(map[string]any)["data"].(map[string]any)["state"] != "blocked" {
+		t.Errorf("a poll past the subscription = %v, want the bridged occurrence", polled)
+	}
+	var logged []map[string]string
+	if err := json.Unmarshal([]byte(h.probe(h.database, "query", `SELECT subject_table, "name" FROM mcp_event_log WHERE subject_table <> '' ORDER BY seq`)), &logged); err != nil {
+		t.Fatal(err)
+	}
+	if len(logged) != 2 || logged[0]["subject_table"] != "Task" {
+		t.Errorf("the log's bridged occurrences = %v, want task.changed and task.audited of the task", logged)
+	}
+
+	eventually := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); !done(); {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s within 30s:\n%s", what, h.output.String())
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	states := func() map[string]string {
+		var rows []map[string]string
+		if err := json.Unmarshal([]byte(h.probe(h.database, "query", `SELECT s.callback_url, d.state FROM mcp_event_delivery_queue d JOIN mcp_event_subscription s ON s.id = d.subscription_id`)), &rows); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, row := range rows {
+			out[row["callback_url"]] = row["state"]
+		}
+		return out
+	}
+	eventually("the allowed receiver got its delivery", func() bool { return len(ok.received()) > 0 })
+	hook := ok.received()[0]
+	bodyFile := filepath.Join(t.TempDir(), "body.json")
+	if err := os.WriteFile(bodyFile, hook.body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := h.probe(h.database, "verify", secret, hook.id, hook.timestamp, hook.signature, bodyFile); !strings.Contains(out, "verified") {
+		t.Errorf("the runtime's verifier answered %q", out)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(hook.body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := body["data"].(map[string]any); body["name"] != "task.changed" || body["subscriptionId"] != okSub["subscriptionId"] || body["eventId"] != hook.id || data["state"] != "blocked" || data["title"] != "Pump overhaul" {
+		t.Errorf("the webhook's body = %s", hook.body)
+	}
+	eventually("the failing receiver's delivery is dead", func() bool { return states()[failing.server.URL+"/hook"] == "dead" })
+	if n := len(failing.received()); n != 2 {
+		t.Errorf("the failing receiver got %d POSTs, want 2: the delivery and its retry", n)
+	}
+	eventually("the moved subscription's delivery is dead", func() bool { return states()["http://[::1]:"+port+"/hook"] == "dead" })
+	if n := len(moved.received()); n != 0 {
+		t.Errorf("a callback the policy refuses got %d POSTs", n)
+	}
+	if got := states()[ok.server.URL+"/hook"]; got != "done" {
+		t.Errorf("the delivered delivery is %q, want done", got)
+	}
+	if n := len(ok.received()); n != 1 {
+		t.Errorf("the allowed receiver got %d POSTs, want 1", n)
 	}
 }

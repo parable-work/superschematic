@@ -6,6 +6,7 @@
 //! validation on outbound webhook callback URLs.
 
 use super::tasks::{rfc3339_ms, system_now_ms};
+use super::webhook_policy::WebhookPolicy;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -14,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The SEP-3415 MCP Events extension identifier.
@@ -283,140 +283,32 @@ pub fn verify_standard_webhook(
 /// Validates an outbound webhook callback URL against SSRF rules:
 /// HTTPS required (unless `allow_insecure_localhost`), no embedded credentials,
 /// and no localhost, private, link-local, CGNAT, multicast, or cloud metadata
-/// hosts/IPs.
+/// hosts/IPs: [`WebhookPolicy`]'s default, with http and https to
+/// localhost, 127.0.0.1 and ::1 when `allow_insecure_localhost`.
 pub fn validate_webhook_callback_url(
     raw_url: &str,
     allow_insecure_localhost: bool,
 ) -> Result<(), EventError> {
-    let Some((scheme, rest)) = raw_url.split_once("://") else {
-        return Err(EventError::invalid_params(format!(
-            "Invalid callbackUrl: {raw_url:?}"
-        )));
-    };
-    let scheme_lower = scheme.to_ascii_lowercase();
-    if scheme_lower.is_empty()
-        || !scheme_lower
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
-    {
-        return Err(EventError::invalid_params(format!(
-            "Invalid callbackUrl: {raw_url:?}"
-        )));
-    }
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    if authority.is_empty() {
-        return Err(EventError::invalid_params(format!(
-            "Invalid callbackUrl: {raw_url:?}"
-        )));
-    }
-    if authority.contains('@') {
-        return Err(EventError::invalid_params(
-            "callbackUrl must not contain credentials",
-        ));
-    }
-    if scheme_lower != "https" && !(allow_insecure_localhost && scheme_lower == "http") {
-        return Err(EventError::invalid_params("callbackUrl must use https://"));
-    }
-
-    let host = extract_hostname(authority)?;
-    let host_lower = host.to_ascii_lowercase();
-    if host_lower.is_empty() {
-        return Err(EventError::invalid_params(
-            "callbackUrl must include a hostname",
-        ));
-    }
-    if allow_insecure_localhost && matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "::1")
-    {
-        return Ok(());
-    }
-    if is_blocked_webhook_host(&host_lower) {
-        return Err(EventError::invalid_params(format!(
-            "callbackUrl host {host_lower:?} is not permitted (SSRF protection)"
-        )));
-    }
-    Ok(())
+    validate_webhook_callback_url_with_policy(
+        raw_url,
+        &WebhookPolicy {
+            allow_insecure_localhost,
+            ..WebhookPolicy::default()
+        },
+    )
 }
 
-fn extract_hostname(authority: &str) -> Result<&str, EventError> {
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((ipv6, trailing)) = after_open.split_once(']') else {
-            return Err(EventError::invalid_params(format!(
-                "Invalid callbackUrl authority: {authority:?}"
-            )));
-        };
-        if !trailing.is_empty() {
-            let Some(port) = trailing.strip_prefix(':') else {
-                return Err(EventError::invalid_params(format!(
-                    "Invalid callbackUrl authority: {authority:?}"
-                )));
-            };
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(EventError::invalid_params(format!(
-                    "Invalid callbackUrl port: {port:?}"
-                )));
-            }
-        }
-        return Ok(ipv6);
-    }
-    if let Some((host, port)) = authority.rsplit_once(':') {
-        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(EventError::invalid_params(format!(
-                "Invalid callbackUrl port: {port:?}"
-            )));
-        }
-        return Ok(host);
-    }
-    Ok(authority)
-}
-
-fn is_blocked_webhook_host(host: &str) -> bool {
-    if host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-        || host == "metadata.google.internal"
-    {
-        return true;
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return is_blocked_ip(ip);
-    }
-    false
-}
-
-fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_blocked_ipv4(v4),
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_blocked_ipv4(mapped);
-            }
-            is_blocked_ipv6(v6)
-        }
-    }
-}
-
-fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
-    let o = v4.octets();
-    v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local()
-        || v4.is_multicast()
-        || v4.is_broadcast()
-        || v4.is_unspecified()
-        || o[0] == 0
-        || (o[0] == 100 && (64..=127).contains(&o[1])) // CGNAT 100.64.0.0/10
-        || o[0] >= 224 // multicast + reserved
-}
-
-fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
-    let seg = v6.segments();
-    v6.is_loopback()
-        || v6.is_unspecified()
-        || v6.is_multicast()
-        || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 ULA
-        || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+/// Validates a callback URL against a policy, refusing it as invalid
+/// params whose data names the refusal's reason.
+pub fn validate_webhook_callback_url_with_policy(
+    raw_url: &str,
+    policy: &WebhookPolicy,
+) -> Result<(), EventError> {
+    policy.check_url(raw_url).map_err(|refusal| EventError {
+        code: INVALID_PARAMS,
+        message: format!("callbackUrl refused: {refusal}"),
+        data: Some(serde_json::json!({ "reason": refusal.reason.as_str() })),
+    })
 }
 
 /// Clock returning Unix milliseconds.
@@ -462,7 +354,7 @@ pub struct MemoryEventStore {
     defs: HashMap<String, EventDefinition>,
     max_retained: usize,
     webhook_max_ttl_seconds: u64,
-    allow_insecure_localhost: bool,
+    webhook_policy: WebhookPolicy,
     clock: EventClock,
     authorize: EventAuthorizer,
     match_filter: EventFilterMatcher,
@@ -482,7 +374,7 @@ impl MemoryEventStore {
             defs,
             max_retained: 1000,
             webhook_max_ttl_seconds: DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS,
-            allow_insecure_localhost: false,
+            webhook_policy: WebhookPolicy::default(),
             clock: Arc::new(system_now_ms),
             authorize: Arc::new(|_, _| true),
             match_filter: Arc::new(default_event_filter_match),
@@ -513,7 +405,17 @@ impl MemoryEventStore {
 
     #[must_use]
     pub fn with_allow_insecure_localhost(mut self, allow: bool) -> Self {
-        self.allow_insecure_localhost = allow;
+        self.webhook_policy.allow_insecure_localhost = allow;
+        self
+    }
+
+    /// Checks callback URLs against `policy` (the default policy unless
+    /// set); [`Self::with_allow_insecure_localhost`] adds to it.
+    #[must_use]
+    pub fn with_webhook_policy(mut self, policy: WebhookPolicy) -> Self {
+        let localhost = self.webhook_policy.allow_insecure_localhost;
+        self.webhook_policy = policy;
+        self.webhook_policy.allow_insecure_localhost |= localhost;
         self
     }
 
@@ -735,7 +637,7 @@ impl EventSet for MemoryEventStore {
         req: EventSubscribeRequest,
     ) -> Result<EventSubscribeResult, EventError> {
         self.require_event(caller, &req.name, EVENT_DELIVERY_WEBHOOK)?;
-        validate_webhook_callback_url(&req.callback_url, self.allow_insecure_localhost)?;
+        validate_webhook_callback_url_with_policy(&req.callback_url, &self.webhook_policy)?;
         if req.secret.len() < 16 {
             return Err(EventError::invalid_params(
                 "Webhook signing secret must be at least 16 characters",

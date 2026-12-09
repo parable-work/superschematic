@@ -2137,6 +2137,9 @@ func templateFuncs() template.FuncMap {
 		"anyMCPTasks": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.MCPTasks != nil })
 		},
+		"anyMCPWebhooks": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.MCPEvents.Webhooks() })
+		},
 		"anyMCPEventsListener": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.MCPEventsListener != "" })
 		},

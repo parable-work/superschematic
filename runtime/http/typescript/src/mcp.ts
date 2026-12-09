@@ -139,6 +139,20 @@ export type {
   MemoryMcpEventStoreOptions,
   StandardWebhookHeaders,
 } from './mcp-events.js';
+export {
+  checkWebhookAddress,
+  checkWebhookUrl,
+  loadWebhookPolicy,
+  MCP_WEBHOOK_ALLOW_CIDRS,
+  MCP_WEBHOOK_ALLOW_HOSTS,
+  MCP_WEBHOOK_ALLOW_HTTP,
+  parseWebhookPolicy,
+  postWebhook,
+  WEBHOOK_REFUSAL_REASONS,
+  webhookLookup,
+  WebhookRefusal,
+} from './mcp-webhook-policy.js';
+export type { McpWebhookPolicy, WebhookPost, WebhookRefusalReason, WebhookResolver, WebhookResponse } from './mcp-webhook-policy.js';
 
 /*
 The MCP endpoint of a generated API (D81): POST /api/mcp serves the API's

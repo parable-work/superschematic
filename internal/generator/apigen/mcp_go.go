@@ -86,16 +86,57 @@ type GoMCPEvents struct {
 	// webhook's signing secret is sealed with: Deps.FieldKeys, set when
 	// Subscriptions is.
 	FieldKeys string
+	// Deliveries is the table of @queue() @mcpEvents("deliveries"), and
+	// DeliveryQueue its class, whose ORM queue the server's deliveries
+	// worker claims (<DeliveryQueue>Queue, New<DeliveryQueue>SQLiteQueue);
+	// empty when the database declares none.
+	Deliveries      string
+	DeliveryQueue   string
+	DeliveryColumns map[string]string
+	// Bridge are the events the notifier's routes bridge into the log
+	// from the database's @event (#1106): each @mcpEvent of an
+	// @mcpEvents(Table) set whose payload is an object type and whose
+	// Table declares its @event, when the database has the notifier's
+	// dispatch queue. UserRoles is true when the database holds its
+	// users' roles, which narrow a user's webhook subscription.
+	Bridge    []GoMCPEventSource
+	UserRoles bool
 	Events    []GoMCPEvent
 }
 
-// GoMCPEvent is an event's retention, webhook TTL and access.
+// GoMCPEvent is an event's retention, webhook TTL and access, and
+// whether it offers webhook delivery.
 type GoMCPEvent struct {
 	Name                 string
 	RetentionSeconds     int
 	WebhookMaxTTLSeconds int
 	RequiresAuth         bool
 	Permissions          []string
+	Webhook              bool
+}
+
+// GoMCPEventSource is an event the bridge appends from a database @event:
+// the MCP event's name, the @event's table and kind, and the payload type
+// a row is projected into.
+type GoMCPEventSource struct {
+	Name  string
+	Table string
+	Kind  string
+	View  string
+}
+
+// Bridged reports whether the notifier bridges database events into the
+// log.
+func (e *GoMCPEvents) Bridged() bool { return e != nil && len(e.Bridge) > 0 }
+
+// Webhooks reports whether the server delivers webhooks: an event offers
+// them, and the database has the subscriptions and the deliveries queue,
+// whose secrets the field keys open.
+func (e *GoMCPEvents) Webhooks() bool {
+	if !e.Sealed() || e.Deliveries == "" {
+		return false
+	}
+	return slices.ContainsFunc(e.Events, func(ev GoMCPEvent) bool { return ev.Webhook })
 }
 
 // PermitEndpoint is the event as the auth provider's routePermissions
@@ -129,6 +170,9 @@ func (e *GoMCPEvents) Literal() string {
 	if e.Subscriptions != "" {
 		out += ", " + tableMembers("Subscriptions", e.Subscriptions, "SubscriptionColumns", e.SubscriptionColumns) + ", SubscriptionType: " + strconv.Quote(e.SubscriptionType)
 	}
+	if e.Deliveries != "" {
+		out += ", " + tableMembers("Deliveries", e.Deliveries, "DeliveryColumns", e.DeliveryColumns)
+	}
 	return out + "}"
 }
 
@@ -148,6 +192,14 @@ func tableMembers(table, name, columns string, byField map[string]string) string
 
 // EventsSealed reports whether the event set seals webhook secrets.
 func (m *GoMCP) EventsSealed() bool { return m.Events.Sealed() }
+
+// EventsBridged reports whether mcp.go holds the bridge of database
+// events into the log, which Wire gives the notifier.
+func (m *GoMCP) EventsBridged() bool { return m != nil && m.Events.Bridged() }
+
+// EventsWebhooks reports whether mcp.go holds the webhook deliveries'
+// handler.
+func (m *GoMCP) EventsWebhooks() bool { return m != nil && m.Events != nil && m.Events.Webhooks() }
 
 // HasStores reports whether mcp.go builds a durable task or event set.
 func (m *GoMCP) HasStores() bool { return m.Tasks != nil || m.Events != nil }

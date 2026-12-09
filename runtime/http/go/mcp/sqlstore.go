@@ -133,22 +133,7 @@ func (s sqlStore) clock() time.Time {
 }
 
 // at is t as a statement's parameter in the dialect.
-func (s sqlStore) at(t time.Time) any {
-	t = t.UTC().Truncate(time.Millisecond)
-	if s.dialect == SQLite {
-		return t.Format("2006-01-02T15:04:05.000Z")
-	}
-	return t
-}
-
-// cast is a parameter expr as the Postgres type typ, where nothing else
-// types it (a SELECT list); itself on SQLite.
-func (s sqlStore) cast(expr, typ string) string {
-	if s.dialect == Postgres {
-		return "CAST(" + expr + " AS " + typ + ")"
-	}
-	return expr
-}
+func (s sqlStore) at(t time.Time) any { return atIn(s.dialect, t) }
 
 // jsonArg is v's JSON text as a parameter: null for nil.
 func jsonArg(v any) any {
