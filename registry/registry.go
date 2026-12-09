@@ -97,6 +97,13 @@ type Registry struct {
 	scalars      ScalarCatalog
 	scalarsOwner string
 
+	// typeWrappers holds the core's type wrapper names (type_wrappers.go).
+	typeWrappers map[string]bool
+	// profile is the capability profile RegisterCapabilityProfile
+	// installed; nil means the core is not narrowed
+	// (capability_profile.go).
+	profile *CapabilityProfile
+
 	// registering is the name of the extension whose Register Use is
 	// running, so RegisterBehavior can hold a behavior's name to it.
 	registering string
@@ -130,6 +137,10 @@ func New(n naming.Naming) *Registry {
 		authoring:     map[string]bool{},
 		extensions:    map[string]bool{},
 		namingReads:   map[string][]string{},
+		typeWrappers:  map[string]bool{},
+	}
+	for _, name := range coreTypeWrappers {
+		r.typeWrappers[name] = true
 	}
 	for _, pkg := range r.naming.AuthoringPackages {
 		r.authoring[pkg] = true
@@ -232,7 +243,9 @@ func (r *Registry) noteExtension(name string) {
 // name registered behaviors and its operations' invocation policies are
 // values of the policy in force, and the stack specs name registered
 // platforms, DNS platforms and provisioners of the right kinds
-// (checkStackReferences). Registration after Finalize is an error.
+// (checkStackReferences), and a capability profile names registered
+// constructs alone (checkCapabilityProfile). A second capability profile
+// fails here too. Registration after Finalize is an error.
 func (r *Registry) Finalize() error {
 	if r.failed != nil {
 		return r.failed
@@ -272,6 +285,9 @@ func (r *Registry) Finalize() error {
 		return err
 	}
 	if err := r.checkStackReferences(); err != nil {
+		return err
+	}
+	if err := r.checkCapabilityProfile(); err != nil {
 		return err
 	}
 	r.finalized = true
