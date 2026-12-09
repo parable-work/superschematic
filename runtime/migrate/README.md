@@ -44,7 +44,7 @@ A step:
 | `transactional` | boolean | Whether the step runs in one transaction. |
 | `recovery` | array of strings | Absent unless `transactional` is false. Statements to run before a step that started and did not finish is run again. |
 | `foreignKeysOff` | boolean | SQLite only, absent when false. Run the step with foreign key enforcement off and check every foreign key before the commit. Only plans written before D27's amendment on foreign keys set it: the compiler now writes every SQLite step to run with enforcement on, a rebuild deferring the checks to its commit with `PRAGMA defer_foreign_keys = ON` as its first statement. D1 cannot turn enforcement off, and its driver refuses a plan that sets it. |
-| `hazards` | array | The step's hazards: `id`, `class`, `subject`, `reader`, `reason`. Informational to the runner. |
+| `hazards` | array | The step's hazards: `id`, `class`, `subject`, `reader`, `reason`. Informational to the runner, but for each `class` on a widen-only run (Widen-only, below). |
 
 ### Canonical JSON and hashes
 
@@ -73,7 +73,8 @@ is not transactional, and `foreignKeysOff` on a Postgres step.
 ## State
 
 The runner keeps two tables in the connection's current schema
-(Postgres) or in the file (SQLite). It creates them when they are
+(Postgres), which is the target schema when the run has one (A target
+schema, below), or in the file (SQLite). It creates them when they are
 missing. A Postgres database whose queue a scaled worker claims from
 holds a third, the scaler's, `superschematic_scaler` (see Scaling).
 
@@ -118,16 +119,77 @@ SQLite has no `now()`: its `updated_at` defaults to
 there as RFC 3339 UTC text with microseconds
 (`2026-10-04T16:42:18.146632Z`).
 
+## A target schema
+
+A Postgres database may host many applications, each in a schema of its
+own. `--schema NAME` on `apply`, `status`, `adopt` and `record`, the
+`schema` member of a job's database, and `postgres.Options.Schema` name
+the target schema: the one schema a run works in. Without one the runner
+works as it always has, on the connection's own `search_path` and under
+the service's lock alone.
+
+- The name is checked before any SQL (`migrate.CheckSchema`): it matches
+  `^[a-z_][a-z0-9_]*$`, is at most 63 bytes, does not start with `pg_` and
+  is not `information_schema`. Any other name, the empty one included, is
+  refused: a usage error of the command line (exit code 2), an error of
+  `ReadJob`, and a `*migrate.SchemaError`, which is a refusal, from the
+  driver, which checks before it connects. `public` is a valid name. The
+  name is quoted as an identifier wherever SQL holds it.
+- The database must hold the schema. The runner creates none: a schema
+  that is missing is a name mistyped, or a schema whose owner and grants
+  are the caller's to choose, and an initial plan applied to a schema made
+  by mistake would leave a second copy of the application's tables. The
+  driver looks the schema up in `pg_namespace` first, and refuses one
+  that is not there with a `*migrate.SchemaError` whose `Missing` is
+  true, before it sets or creates anything.
+- The connection's `search_path` is the schema alone:
+  `SET search_path TO "<schema>"`, with no `public` behind it. The driver
+  sets it before any other statement, and again at the start of every
+  transaction (`SET LOCAL`) and of every step outside one, so a statement
+  that left the session's `search_path` elsewhere does not move the next
+  step or the runner's own writes. The state tables, the record's table,
+  their reads and writes, the drift check of `adopt --diff` and every
+  unqualified name of a plan's statements are the schema's. `public` is
+  never a fallback: a database whose `public` schema holds the same
+  service's tables and state is not what a run in another schema reads.
+- The runner rewrites no SQL. A statement that names another schema
+  reaches it, and so does what follows a `SET search_path` in the same
+  step. The compiler's plans name a service's tables without a schema,
+  so they are the target schema's. Two things a plan may hold are the
+  database's, not the schema's. `CREATE SCHEMA IF NOT EXISTS` of a pool
+  schema makes a schema beside the target schema, which two applications
+  with a pool of one name would share. `CREATE EXTENSION IF NOT EXISTS`
+  does nothing when another schema already holds the extension, and the
+  plan's unqualified names do not find its types and functions there: an
+  application in a target schema needs each extension its schema uses
+  where its `search_path` reaches it.
+- The lock is the schema's and the service's (`apply`, step 2), so runs
+  in two schemas of one database do not wait for each other, and two
+  runs of one service in one schema still take turns. A run without a
+  target schema takes the service's lock, which is another: every run of
+  a schema names it, or none does, since a run with `--schema public`
+  and a run without the flag on a connection whose schema is `public`
+  do not wait for each other.
+- A job's `privileges` give and take back in the schema alone (Jobs,
+  below).
+
+SQLite and D1 have no schemas: `--schema` with either is refused, and so
+is `inspect --schema`, which reads a SQLite file. `queue`, `scale`,
+`read` and `describe` take no target schema.
+
 ## `apply`
 
 ```
-superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json] [--database-url URL]
+superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json]
+    [--schema NAME] [--widen-only [--allow-compensating-reverse]] [--database-url URL]
 ```
 
 `--plan -` reads the plan from stdin, as a runtime environment's publish
 hands it over (D117). `--record` writes runtime mode's record of the
 publish in the transaction that finishes the plan (Runtime records,
-below); it takes a file, since stdin is the plan's. `--database-url`
+below); it takes a file, since stdin is the plan's. `--schema` names the
+target schema (above), and `--widen-only` holds the plan to additive
+steps (Widen-only, below). `--database-url`
 defaults to `$DATABASE_URL`. A
 `postgres://` or `postgresql://` URL selects Postgres; a `sqlite:` URL, a
 `file:` URI or a path selects a SQLite file; a
@@ -170,11 +232,19 @@ on D1):
   documents a Worker's batch as a transaction, not a REST request's.
 
 1. Read the plan and check its version, its `hash`, its `to` and, when
-   it has one, its `expanded`.
+   it has one, its `expanded`. With `--widen-only`, refuse a plan whose
+   steps of the phase asked for do not all widen (Widen-only, below).
 2. Take the lock. On Postgres, one connection holds
    `pg_advisory_lock(key)` for the whole run, where `key` is the first
    eight bytes, big-endian, of the SHA-256 of
    `superschematic_migrate:<service>`; every step runs on that connection.
+   With a target schema the key is of the schema and the service: the
+   first eight bytes, big-endian, of the SHA-256 of
+   `superschematic_migrate_schema:<n>:<schema>:<service>`, where `<n>` is
+   the schema's length in bytes, in decimal
+   (`superschematic_migrate_schema:7:app_one:shop`). The length keeps two
+   pairs apart whatever their names, `a` with `b_c` from `a_b` with `c`,
+   and no service's key without a schema hashes the same text.
    A second runner waits. It waits by calling `pg_try_advisory_lock(key)`
    again every half second, not inside `pg_advisory_lock`: a session
    blocked there holds a snapshot, a `CREATE INDEX CONCURRENTLY` the first
@@ -255,6 +325,60 @@ on D1):
    state; a failure there rolls the transaction back, as a failed step
    does.
 
+## Widen-only
+
+`apply --widen-only`, the `widenOnly` member of a job's database and
+`Runner.WidenOnly` hold a run to plans that only widen the schema. Before
+the lock, and so before any SQL, the runner reads every step of the phase
+asked for (`--phase all`, the default, is every step) and refuses the
+plan at the first step that
+
+- is a `contract` step, or
+- carries a hazard whose class is not `blocking`: `destructive`,
+  `compat`, `data-dependent`, `copy-table`, `api-breaking`, `history` or
+  `raw-sql`. A class the runner does not know, which a newer compiler may
+  write, is refused with them.
+
+`blocking` is the one class a widen-only run takes: such a step holds a
+lock for time that grows with the table, and removes or narrows nothing.
+A step with no hazard widens.
+
+The refusal is exit code 1 and a `*migrate.WidenOnlyError`, which is a
+refusal (`errors.Is(err, migrate.ErrRefused)`). It names the plan, the
+step's index and subject, and its phase or its hazard's class:
+
+```
+widen-only refuses plan <hash>: step 4 (table/customer/column/name) is a contract step; a widen-only run takes expand steps with no hazard but blocking
+widen-only refuses plan <hash>: step 1 (table/order/index/order_total_key) is an expand step that carries the hazard data-dependent; a widen-only run takes expand steps with no hazard but blocking
+```
+
+Nothing has run: no lock is taken, no state table is made and no step is
+logged, whatever came before the step in the plan. The guard reads the
+phase asked for, so `--phase expand --widen-only` runs the expand steps
+of a plan whose contract steps drop something, when those expand steps
+all widen, and leaves the contract pending; `--phase contract
+--widen-only` refuses any contract step.
+
+There are no down plans: rolling back is a plan from the applied model
+to an earlier one, which drops what the plan before it added, in contract
+steps a widen-only run refuses. `--allow-compensating-reverse`
+(`allowCompensatingReverse`, `Runner.AllowCompensatingReverse`) lets one
+such plan through, for a caller that applied a plan and must undo it when
+the larger change it was part of did not complete. The plan is checked as
+every plan is: it starts from the applied model, or from the expanded
+model of a plan whose contract is pending, which it supersedes (step 4).
+The runner says that it runs as a compensating reverse, and which step a
+widen-only run refuses it for.
+
+- The exception is one run's: an apply without the flag stays widen-only.
+- It needs `--widen-only`. Alone it is a usage error, an error of
+  `ReadJob`, and a refusal from `Runner.Apply`.
+- A plan from an empty database reverses nothing, and is still refused.
+- The runner keeps the applied model and no earlier one, so it cannot
+  tell a plan back from a plan onward that also drops something. The
+  caller says which it is by passing the flag, and passes it for no other
+  run.
+
 ## Runtime records
 
 A runtime environment's servers (D117's runtime mode,
@@ -280,7 +404,7 @@ primary key, `model_hash`, `documents`, `layout` and `versions` as text,
 `published_at` the time of the write) and replaces its one row.
 
 ```
-superschematic-migrate record [--model] [--database-url URL]
+superschematic-migrate record [--model] [--schema NAME] [--database-url URL]
 ```
 
 `record` prints the record a database holds (`LoadRecord`), as the
@@ -297,7 +421,7 @@ compiled server reads it, and no plan of a build drops it.
 ## `status`
 
 ```
-superschematic-migrate status --service NAME [--model | --json] [--database-url URL]
+superschematic-migrate status --service NAME [--model | --json] [--schema NAME] [--database-url URL]
 ```
 
 Prints the applied model's hash, the plan in progress and its phase, and
@@ -318,7 +442,7 @@ database the runner never touched has no state.
 ## `adopt`
 
 ```
-superschematic-migrate adopt --model model.json [--database-url URL]
+superschematic-migrate adopt --model model.json [--diff] [--schema NAME] [--database-url URL]
 ```
 
 Records a model as applied without running anything, for a database built
@@ -357,9 +481,17 @@ A database:
 | `service` | string | The DB service. |
 | `database` | string | With `cloudSql`: the database's name on the instance. |
 | `databaseUrl` | string | Without `cloudSql`: the database's URL, as `--database-url` takes it. |
+| `schema` | string | Optional, Postgres only. The target schema (A target schema, above), as `--schema` takes it: the plan, the state, the record and `privileges` work in it alone. A member that is present and empty is refused. |
+| `widenOnly` | boolean | Optional, with `plan`. Holds the plan to steps that widen, as `--widen-only` does (Widen-only, above). |
+| `allowCompensatingReverse` | boolean | Optional, with `widenOnly`. Lets a planned reverse through, as `--allow-compensating-reverse` does. |
 | `plan` | string | Optional. The plan whose phase to run: a path or a `gs://` URL, read relative to the job document's. |
 | `record` | string | Optional, with `plan`. Runtime mode's record of a publish (Runtime records, above), read as `plan` is: the job writes it, and gives `privileges`' roles theirs, in the transaction that finishes the plan. |
 | `privileges` | object | Optional. `readWrite`, the roles that read and write the DB service's tables; `readState`, optional, which gives those roles SELECT alone on `superschematic_schema_state` and `superschematic_runtime`, the reads a runtime server follows a publish by; and `engine`, optional, the engine's schema for the deployables that open the engine (D58): `schema`, the engine's schema (`engine`), `role`, the role that owns it, and `members`, the roles that open the engine. |
+
+A service is listed once, or once for each target schema: one service in
+two schemas of a database is two databases of the job, each with its own
+state. A database whose plan `widenOnly` refuses fails the job there, as
+a failed step does, before its privileges and the databases after it.
 
 With `cloudSql`, the runner reaches each database through the Cloud SQL Go
 connector, which dials the instance by its connection name over TLS with
@@ -384,7 +516,11 @@ and nothing more on it and on the state table, which every other role
 loses. A database with a `record` makes these grants in the transaction
 that finishes its plan as well, so a server that follows the publish may
 already read and write the plan's new tables. Only the Postgres driver
-gives privileges.
+gives privileges. A database with a `schema` gives the roles the objects
+of that schema and USAGE on it, and takes back only what other roles hold
+there: the tables of another schema, and who may use it, stay as they
+are, so each schema's job lists that schema's roles alone. `engine` names
+a schema of its own, which is not the database's `schema`.
 
 Then `engine` readies the engine's schema for the deployables that open
 the engine, each as a database user of its own, in one transaction. It
@@ -564,8 +700,11 @@ read and write.
 ## Inspect
 
 ```
-superschematic-migrate inspect [--database-url URL]
+superschematic-migrate inspect [--schema NAME] [--database-url URL]
 ```
+
+`--schema` is checked as every command checks it and then refused: a
+SQLite file has no schemas.
 
 Prints what the catalog of a SQLite file holds, for `superschematic
 migrate plan --from-database` (D116): the compiler reads a file built by
@@ -788,6 +927,27 @@ On D1, the driver is:
 driver, err := d1.Open(ctx, databaseURL, d1.Options{Token: os.Getenv("CLOUDFLARE_API_TOKEN")})
 ```
 
+An application in a schema of its own, held to plans that widen:
+
+```sh
+psql "$DATABASE_URL" -c 'CREATE SCHEMA app_one'
+superschematic-migrate apply --plan shop.plan.json --schema app_one --widen-only
+superschematic-migrate status --service shop --schema app_one
+# the larger change this was part of did not complete: apply the plan back
+superschematic-migrate apply --plan shop-back.plan.json --schema app_one --widen-only --allow-compensating-reverse
+```
+
+```go
+driver, err := postgres.Open(ctx, databaseURL, postgres.Options{Schema: "app_one"})
+// ...
+runner := &migrate.Runner{Driver: driver, Log: os.Stdout, WidenOnly: true}
+result, err := runner.Apply(ctx, plan, migrate.All)
+var narrowing *migrate.WidenOnlyError
+if errors.As(err, &narrowing) {
+	// the plan's step narrowing.Index is not additive; nothing ran
+}
+```
+
 ## Tests
 
 `go test ./...` in `go/` runs every test against SQLite in temporary
@@ -795,7 +955,11 @@ files, and against D1 through a fake of its REST API
 (`go/internal/d1fake`) that runs each request in one SQLite transaction
 with foreign keys on. With `SUPERSCHEMATIC_MIGRATE_TEST_DATABASE_URL` set
 to a Postgres whose role may create databases, the tests run against
-Postgres too; each creates and drops a database of its own.
+Postgres too; each creates and drops a database of its own. The tests of
+a target schema (`TestPostgresTargetSchema`, `TestPostgresPublicIsNoFallback`,
+`TestPostgresTargetSchemaRefused`, `TestPostgresSchemaLocks`, which runs
+two applies in two schemas at once, and the command line's
+`TestSchemaCommands` and `TestJobInTargetSchemas`) run only there.
 `TestCompilerVectors` applies every case under `testdata/plans` and skips
 while there is none; on D1 it skips a case with a step that turns foreign
 keys off.

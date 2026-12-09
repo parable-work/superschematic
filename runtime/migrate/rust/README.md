@@ -18,7 +18,8 @@ values, so either goes on from a file the other migrated.
 - It runs `sqlite` plans alone, over rusqlite and the SQLite rusqlite
   bundles. It reads a `postgres` plan, so that it can refuse it by name. It
   has no Postgres or D1 driver, no jobs, no queues and no describe, and
-  `adopt` has no `--diff`.
+  `adopt` has no `--diff`. It has no target schema, which is Postgres's,
+  and no widen-only guard.
 - It is a library, not a binary. A host calls it on a connection, or calls
   `start` on a file.
 - It adds the chain start, the copy before a contract step and the
