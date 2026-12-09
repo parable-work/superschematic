@@ -2,9 +2,14 @@
 //!
 //! The runtime parts of fixture-mcp-durable-db, the database of fixture-mcp-durable-api: what
 //! a generated server, job and worker build (#620, #622, #617, #610),
+//! - the notifier (D153, D191), with the in-app inbox's routes and the
+//!   routes a channel adapter's relay posts replies and statuses to;
 //! - the MCP endpoint's task set, over the `@mcpTasks("tasks")` table, whose
 //!   tasks the `@mcpTasks("work")` queue's worker runs (#1106);
 //! - the MCP endpoint's event set, over the `@mcpEvents("log")` table (#1106);
+//! - the bridge of the database's `@event` into that log, which the notifier
+//!   runs in each route's transaction, and the check of an occurrence's row
+//!   against its reader's read of it (#1106);
 //!
 //! each built in the order the parts take each other and handed to the
 //! implementation's `Wire`, whose methods' defaults are the generated
@@ -16,9 +21,17 @@
 //!
 //! which the entrypoint calls before it builds Deps, which holds the parts.
 //!
+//! A @worker of a queue a part handles runs through it, with no method of
+//! the Workers trait:
+//! - Notify, `Wired::run_notice_work`;
+//!
 //! With no @worker of the `@mcpTasks("work")` queue, the server runs the MCP
 //! endpoint's tasks in process, `Wired::run_mcp_tasks`, where it mounts the
 //! endpoint whose routes each task's call runs through (#1106).
+//!
+//! With no @worker of the `@mcpEvents("deliveries")` queue, the server
+//! delivers the MCP endpoint's events to their webhooks in process,
+//! `Wired::run_mcp_webhook_deliveries` (#1106).
 
 use std::sync::Arc;
 
@@ -27,9 +40,14 @@ use axum::Router;
 
 use crate::database_types;
 use crate::runtime::mcp::{
-    EventDefinition, EventSet, McpEventLogTable, McpRouteTaskRunner, McpTaskPermissions,
-    McpTaskRunner, McpTaskTable, McpTaskWork, McpTaskWorker, SqlEventSet, SqlTaskSet, TaskSet,
+    EventDefinition, EventSet, EventSource, McpEventDelivery, McpEventLogTable,
+    McpEventSubscriptionTable, McpRouteTaskRunner, McpTaskPermissions, McpTaskRunner, McpTaskTable,
+    McpTaskWork, McpTaskWorker, McpWebhookDeliveries, NotifierSubjectAuthorizer, SqlEventSet,
+    SqlTaskSet, TaskSet, WebhookPolicy,
 };
+use crate::runtime::orm::notify::Notifier;
+#[cfg(feature = "server")]
+use crate::runtime::orm::notify::NotifierRoutes;
 use crate::runtime::orm::postgres::Tables;
 use crate::runtime::postgres::Pool;
 use crate::runtime::queue::{PostgresQueue, QueueDefinition, QueueError};
@@ -53,6 +71,12 @@ pub struct WiringDeps {
 /// each other, and answers the part the server runs; each default answers
 /// it as built.
 pub trait Wire: Send + Sync {
+    /// The notifier, built over the database and the providers the
+    /// environment configures: add its reply actions.
+    fn notifier(&self, notifier: Notifier) -> Result<Notifier, BoxError> {
+        Ok(notifier)
+    }
+
     /// What runs the tasks of the API's MCP endpoint (#1106), each
     /// task-backed tool call, which the `@mcpTasks("work")` queue's worker
     /// takes: `runner` by default, the generated runner, which runs the
@@ -78,6 +102,7 @@ pub trait Wire: Send + Sync {
 pub struct Wired {
     /// The database's tables, which each part runs over.
     pub tables: Tables,
+    pub notifier: Notifier,
     /// The MCP endpoint's tasks (#1106), and what runs them.
     pub mcp_tasks: SqlTaskSet,
     pub mcp_task_runner: Arc<dyn McpTaskRunner>,
@@ -85,17 +110,19 @@ pub struct Wired {
     pub mcp_task_permissions: Option<Arc<dyn McpTaskPermissions>>,
     /// The MCP endpoint's events (#1106).
     pub mcp_events: SqlEventSet,
+    /// What delivers the events to their webhook subscriptions (#1106).
+    pub mcp_webhook_deliveries: McpWebhookDeliveries,
 }
 
 impl Wired {
-    /// Builds the parts over `deps`, each handed to `wire`.
+    /// Builds the parts over `deps`, each handed to `wire` in turn: the
+    /// dispatcher first, whose reply actions and queue the notifier takes,
+    /// then the notifier, which the inbound path takes, then the inbound
+    /// path, which takes the dispatcher's send approval; the dispatcher is
+    /// given the notifier and the inbound path last.
     pub fn new(deps: &WiringDeps, wire: Arc<dyn Wire>) -> Result<Self, BoxError> {
-        let tables = database_types::orm::postgres::tables(deps.db.clone());
-        let mcp_work = QueueDefinition::parse(database_types::queues::MCP_TASK_WORK_QUEUE)?;
-        let mcp_tasks = SqlTaskSet::postgres(deps.db.clone(), &McpTaskTable::DEFAULT)
-            .with_work_queue(mcp_work)
-            .with_tools_json(crate::router::mcp::TOOLS)?;
-        let mcp_route_runner = McpRouteTaskRunner::new();
+        let tables = database_types::orm::postgres::tables(deps.db.clone())
+            .with_keys(crate::tables::field_keys(&deps.config)?);
         let mcp_event_definitions: Vec<EventDefinition> =
             serde_json::from_str(crate::router::mcp::EVENTS)?;
         let mcp_events = SqlEventSet::postgres(
@@ -103,13 +130,51 @@ impl Wired {
             &McpEventLogTable::DEFAULT,
             mcp_event_definitions,
         );
+        // A webhook's callback, and each address it resolves to, is checked
+        // against the policy the environment sets (MCP_WEBHOOK_*), read once.
+        let mcp_webhook_policy = WebhookPolicy::from_env()?;
+        // A webhook subscription's secret is sealed with the field keys.
+        let keys = tables
+            .keys()
+            .ok_or("the MCP webhook subscriptions' secrets need the database's field keys")?;
+        let mcp_events =
+            mcp_events.with_subscriptions(&McpEventSubscriptionTable::DEFAULT, Arc::clone(keys));
+        let mcp_events = mcp_events.with_webhook_policy(mcp_webhook_policy.clone());
+        let deliveries = QueueDefinition::parse(database_types::queues::MCP_EVENT_DELIVERY_QUEUE)?;
+        // The database's @event each @mcpEvents set's events bridge.
+        let mcp_bridge = mcp_events
+            .bridge()
+            .with_source(
+                EventSource::new("ticket.changed", "Ticket", "ticket.changed")
+                    .viewed_as::<crate::types::TicketView>(),
+            )?
+            .requiring_auth(["ticket.changed"])
+            .with_deliveries(deliveries.clone());
+        let dispatch = QueueDefinition::parse(database_types::queues::NOTICE_WORK_QUEUE)?;
+        let notifier = Notifier::new(tables.clone(), dispatch)?;
+        // Each event the notifier routes is bridged into the MCP event log
+        // in the route's transaction.
+        let notifier = notifier.with_routed_events(Arc::new(mcp_bridge));
+        let notifier = wire.notifier(notifier)?;
+        // A reader sees an occurrence while it reads the occurrence's row.
+        let mcp_events = mcp_events
+            .with_subject_authorizer(Arc::new(NotifierSubjectAuthorizer::new(notifier.clone())));
+        let mcp_webhook_deliveries =
+            mcp_events.webhook_deliveries(&deliveries, mcp_webhook_policy)?;
+        let mcp_work = QueueDefinition::parse(database_types::queues::MCP_TASK_WORK_QUEUE)?;
+        let mcp_tasks = SqlTaskSet::postgres(deps.db.clone(), &McpTaskTable::DEFAULT)
+            .with_work_queue(mcp_work)
+            .with_tools_json(crate::router::mcp::TOOLS)?;
+        let mcp_route_runner = McpRouteTaskRunner::new();
         Ok(Self {
             tables,
+            notifier,
             mcp_tasks,
             mcp_task_runner: wire.mcp_task_runner(Arc::new(mcp_route_runner.clone())),
             mcp_route_runner,
             mcp_task_permissions: wire.mcp_task_permissions(),
             mcp_events,
+            mcp_webhook_deliveries,
         })
     }
 
@@ -120,6 +185,11 @@ impl Wired {
         let authenticator: Option<Arc<dyn Authenticator>> =
             Some(implementations.authenticator.clone());
         let router = Router::new();
+        // The inbox, with a caller, and the relays' routes.
+        let router = router.merge(self.notifier.routes(NotifierRoutes {
+            authenticator: authenticator.clone(),
+            ..NotifierRoutes::default()
+        }));
         let _ = authenticator;
         router
     }
@@ -185,5 +255,45 @@ impl Wired {
     #[cfg(feature = "server")]
     pub fn mcp_events_on(&self, hub: &SubscriptionHub) -> Arc<dyn EventSet> {
         Arc::new(self.mcp_events.clone().with_hub(hub))
+    }
+
+    /// Delivers the MCP endpoint's events to their webhook subscriptions, which the server runs in process (#1106): each message of the
+    /// queue McpEventDelivery is signed and POSTed to its subscription's callback
+    /// (`McpWebhookDeliveries::deliver`).
+    pub async fn run_mcp_webhook_deliveries(
+        &self,
+        options: Options,
+        shutdown: Shutdown,
+    ) -> Result<(), QueueError> {
+        let definition = QueueDefinition::parse(database_types::queues::MCP_EVENT_DELIVERY_QUEUE)?;
+        let queue = PostgresQueue::<McpEventDelivery>::new(self.tables.pool().clone(), definition);
+        let deliveries = self.mcp_webhook_deliveries.clone();
+        let handle = move |claimed| {
+            let deliveries = deliveries.clone();
+            async move { deliveries.deliver(claimed).await }
+        };
+        run_worker(
+            self.mcp_webhook_deliveries.worker_queue(queue),
+            handle,
+            options,
+            shutdown,
+        )
+        .await
+    }
+
+    /// Runs the worker Notify of the queue NoticeWork: the notifier routes,
+    /// delivers, escalates or batches each message (`Notifier::handle`), and
+    /// a prune deletes the deliveries past their retention.
+    pub async fn run_notice_work(
+        &self,
+        options: Options,
+        shutdown: Shutdown,
+    ) -> Result<(), QueueError> {
+        let notifier = self.notifier.clone();
+        let handle = move |message| {
+            let notifier = notifier.clone();
+            async move { notifier.handle(message).await.map_err(BoxError::from) }
+        };
+        run_worker(self.notifier.worker_queue(), handle, options, shutdown).await
     }
 }

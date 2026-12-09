@@ -1,7 +1,6 @@
 package rustrestgen
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,16 +8,19 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
-	"github.com/parable-work/superschematic/internal/generator/mcptools"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
 
 // The fixture of an MCP endpoint's durable tasks and events (#1106):
-// fixture-mcp-durable-api, whose tool runs as a task, over fixture-mcp-durable-db, which declares
-// @mcpTasks("tasks"), the @mcpTasks("work") queue and @mcpEvents("log").
-// The API declares no @worker of the work queue, so the server runs it.
+// fixture-mcp-durable-api, whose tool runs as a task and whose
+// @mcpEvents(Ticket) set offers ticket.changed by webhook too, over
+// fixture-mcp-durable-db, which declares @mcpTasks("tasks"), the
+// @mcpTasks("work") queue, @mcpEvents("log"), its subscriptions and
+// deliveries' queue, and the notifier, whose worker the API declares. The
+// API declares no @worker of the work queue or the deliveries' queue, so
+// the server runs them.
 const (
 	mcpDurableAPI = "fixture-mcp-durable-api"
 	mcpDurableDB  = "fixture-mcp-durable-db"
@@ -28,6 +30,17 @@ const (
 // on and its Deps set, over Postgres or, with sqlite, the SQLite file.
 func mcpDurableOutput(t *testing.T, sqlite bool, workers ...WorkerInfo) *APIOutput {
 	t.Helper()
+	output, err := mcpDurableDeps(t, sqlite, nil, "mcp_durable_field_keys", workers...)
+	if err != nil {
+		t.Fatalf("set deps: %v", err)
+	}
+	return output
+}
+
+// mcpDurableDeps is mcpDurableOutput with the API changed by mutate, when
+// set, and fieldKeys its Deps' field of the field keys: SetDeps' error.
+func mcpDurableDeps(t *testing.T, sqlite bool, mutate func(api *ir.Schema), fieldKeys string, workers ...WorkerInfo) (*APIOutput, error) {
+	t.Helper()
 	db, err := loader.LoadService(filepath.Join(fixturesDir, mcpDurableDB))
 	if err != nil {
 		t.Fatalf("load %s: %v", mcpDurableDB, err)
@@ -35,6 +48,9 @@ func mcpDurableOutput(t *testing.T, sqlite bool, workers ...WorkerInfo) *APIOutp
 	api, err := loader.LoadService(filepath.Join(fixturesDir, mcpDurableAPI))
 	if err != nil {
 		t.Fatalf("load %s: %v", mcpDurableAPI, err)
+	}
+	if mutate != nil {
+		mutate(api)
 	}
 	outDir := t.TempDir()
 	output, err := generateFrom(api, apiSource{upstream: mcpDurableDB, upstreamIR: db}, Options{
@@ -49,23 +65,55 @@ func mcpDurableOutput(t *testing.T, sqlite bool, workers ...WorkerInfo) *APIOutp
 	if err != nil || output == nil {
 		t.Fatalf("generate %s: %v, %v", mcpDurableAPI, output, err)
 	}
-	// An event of the endpoint's, as an @mcpEvent declares one.
-	output.MCP.Events = append(output.MCP.Events, mcptools.Event{
-		Name:          "ticket.changed",
-		InputSchema:   json.RawMessage(`{"type":"object"}`),
-		PayloadSchema: json.RawMessage(`{"type":"object"}`),
-		DeliveryModes: []string{"poll", "push"},
-	})
 	output.Workers = append(output.Workers, workers...)
-	if err := output.SetDeps(DepsInfo{
+	return output, output.SetDeps(DepsInfo{
 		Database:           mcpDurableDB,
 		SQLite:             sqlite,
 		DatabaseTypesCrate: naming.Default().RustTypesCrate(mcpDurableDB),
 		DatabaseTypesPath:  "../../types/rust/" + mcpDurableDB,
-	}); err != nil {
+		FieldKeys:          fieldKeys,
+	})
+}
+
+// TestMcpWebhooksTakeTheFieldKeys: an API that serves no table operation
+// still reads the field keys from its config for its webhook
+// subscriptions, and delivers them, and one whose Deps names no field keys
+// is refused, since its webhooks would never be kept (#1106).
+func TestMcpWebhooksTakeTheFieldKeys(t *testing.T) {
+	noTableOperations := func(api *ir.Schema) {
+		for _, set := range api.OperationSets {
+			for _, op := range set.Operations {
+				op.TableOperation = nil
+			}
+		}
+	}
+	output, err := mcpDurableDeps(t, false, noTableOperations, "mcp_durable_field_keys")
+	if err != nil {
 		t.Fatalf("set deps: %v", err)
 	}
-	return output
+	if output.TableFieldKeys() || !output.McpSubscriptionKeys() || !output.ServerRunsMcpWebhooks() {
+		t.Fatalf("table keys %v, subscription keys %v, webhooks %v: want the subscriptions' keys and their deliveries", output.TableFieldKeys(), output.McpSubscriptionKeys(), output.ServerRunsMcpWebhooks())
+	}
+	outDir := t.TempDir()
+	if err := WriteAPI(output, outDir); err != nil {
+		t.Fatal(err)
+	}
+	wiring, err := os.ReadFile(filepath.Join(outDir, "src", WiringFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		".with_keys(Arc::new(crate::runtime::orm::FieldKeyring::parse(&deps.config.mcp_durable_field_keys)?))",
+		"mcp_events.with_subscriptions(&McpEventSubscriptionTable::DEFAULT, Arc::clone(keys));",
+		"pub async fn run_mcp_webhook_deliveries(",
+	} {
+		if !strings.Contains(string(wiring), want) {
+			t.Errorf("src/wiring.rs lacks %q:\n%s", want, wiring)
+		}
+	}
+	if _, err := mcpDurableDeps(t, false, noTableOperations, ""); err == nil || !strings.Contains(err.Error(), "offers webhook delivery") {
+		t.Errorf("no field keys: %v, want the build refused", err)
+	}
 }
 
 // TestWriteRustAPIGoldenMcpDurableWiring pins the wiring of
@@ -100,8 +148,11 @@ func TestWriteRustAPIGoldenMcpDurableWiring(t *testing.T) {
 		if w == nil || w.McpTasks != "mcp_task" || w.McpWork != "McpTaskWork" || w.McpWorkConst != "MCP_TASK_WORK_QUEUE" || w.McpEventLog != "mcp_event_log" || w.SQLite != c.sqlite {
 			t.Fatalf("wiring = %+v, want the tasks, the work queue and the log", w)
 		}
-		if len(output.RuntimeWorkers) != 0 || len(output.Workers) != 0 || !output.ServerRunsMcpTasks() {
-			t.Fatalf("runtime workers %+v, workers %+v, want none: the server runs the tasks", output.RuntimeWorkers, output.Workers)
+		if len(output.RuntimeWorkers) != 1 || output.RuntimeWorkers[0].Runtime != RuntimeNotifier || len(output.Workers) != 0 || !output.ServerRunsMcpTasks() || !output.ServerRunsMcpWebhooks() {
+			t.Fatalf("runtime workers %+v, workers %+v, want the notifier's: the server runs the tasks and the webhooks", output.RuntimeWorkers, output.Workers)
+		}
+		if w.McpDeliveries != "McpEventDelivery" || len(output.MCP.Bridged) != 1 || output.MCP.Bridged[0] != (BridgedEvent{Name: "ticket.changed", Table: "Ticket", Event: "ticket.changed", View: "TicketView", RequiresAuth: true, Webhook: true}) {
+			t.Fatalf("deliveries %q, bridged %+v, want ticket.changed bridged with webhooks", w.McpDeliveries, output.MCP.Bridged)
 		}
 		generated := writeWiringGolden(t, c.root, mcpDurableAPI, output, "src/wiring.rs", "src/deps.rs", "src/router.rs")
 		for _, want := range append([]string{
@@ -119,6 +170,14 @@ func TestWriteRustAPIGoldenMcpDurableWiring(t *testing.T) {
 			"McpTaskWorker::new(self.mcp_tasks.clone(), Arc::clone(&self.mcp_task_runner));",
 			"fn mcp_task_permissions(&self) -> Option<Arc<dyn McpTaskPermissions>> {",
 			"worker = worker.with_current_permissions(Arc::clone(permissions));",
+			"let mcp_webhook_policy = WebhookPolicy::from_env()?;",
+			"EventSource::new(\"ticket.changed\", \"Ticket\", \"ticket.changed\")",
+			".viewed_as::<crate::types::TicketView>(),",
+			".requiring_auth([\"ticket.changed\"])",
+			"let notifier = notifier.with_routed_events(Arc::new(mcp_bridge));",
+			"Arc::new(NotifierSubjectAuthorizer::new(notifier.clone()))",
+			"pub async fn run_mcp_webhook_deliveries(",
+			"self.mcp_webhook_deliveries.worker_queue(queue),",
 		}, c.want...) {
 			if !strings.Contains(generated["src/wiring.rs"], want) {
 				t.Errorf("src/wiring.rs does not contain %q:\n%s", want, generated["src/wiring.rs"])
@@ -133,8 +192,8 @@ func TestWriteRustAPIGoldenMcpDurableWiring(t *testing.T) {
 		// With a @worker of the work queue, the worker runs the tasks
 		// through Wired, and the server does not.
 		worker := mcpDurableOutput(t, c.sqlite, WorkerInfo{Name: "RunMcpTasks", Method: "run_mcp_tasks", Queue: "McpTaskWork", QueueConst: "MCP_TASK_WORK_QUEUE"})
-		if len(worker.RuntimeWorkers) != 1 || worker.RuntimeWorkers[0].Runtime != RuntimeMcpTasks || worker.ServerRunsMcpTasks() {
-			t.Fatalf("runtime workers %+v: want RunMcpTasks the runtime's", worker.RuntimeWorkers)
+		if len(worker.RuntimeWorkers) != 2 || worker.RuntimeWorkers[0].Runtime != RuntimeNotifier || worker.RuntimeWorkers[1].Runtime != RuntimeMcpTasks || worker.ServerRunsMcpTasks() {
+			t.Fatalf("runtime workers %+v: want Notify and RunMcpTasks the runtime's", worker.RuntimeWorkers)
 		}
 		outDir := t.TempDir()
 		if err := WriteAPI(worker, outDir); err != nil {
@@ -144,12 +203,12 @@ func TestWriteRustAPIGoldenMcpDurableWiring(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if run := "pub async fn " + worker.RuntimeWorkers[0].RunFunc() + "("; !strings.Contains(string(wiring), run) || strings.Contains(string(wiring), "pub async fn run_mcp_tasks(") {
+		if run := "pub async fn " + worker.RuntimeWorkers[1].RunFunc() + "("; !strings.Contains(string(wiring), run) || strings.Contains(string(wiring), "pub async fn run_mcp_tasks(") {
 			t.Errorf("src/wiring.rs with a @worker of the work queue lacks %s, or has run_mcp_tasks:\n%s", run, wiring)
 		}
 	}
-	if !RuntimeQueues(mustLoad(t, mcpDurableDB))["McpTaskWork"] {
-		t.Errorf("RuntimeQueues leaves the work queue to the implementation")
+	if queues := RuntimeQueues(mustLoad(t, mcpDurableDB)); !queues["McpTaskWork"] || !queues["McpEventDelivery"] {
+		t.Errorf("RuntimeQueues %v leaves the work or the deliveries' queue to the implementation", queues)
 	}
 }
 
@@ -166,7 +225,9 @@ func TestMcpStoresWiringNeedsTheTables(t *testing.T) {
 	if w := wiringOf(db, false); w == nil || w.McpTasks != "" || w.McpWork != "" || w.McpEventLog != "mcp_event_log" {
 		t.Errorf("an event log alone: %+v", w)
 	}
-	delete(db.Types, "McpEventLog")
+	for _, name := range []string{"McpEventLog", "Notice", "Delivery", "NoticeRoute", "NoticeWork"} {
+		delete(db.Types, name)
+	}
 	if w := wiringOf(db, false); w != nil {
 		t.Errorf("no MCP table: wiring %+v, want none", w)
 	}

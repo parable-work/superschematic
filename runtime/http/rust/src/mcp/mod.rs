@@ -61,6 +61,8 @@
 mod confirm;
 mod events;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod events_bridge;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod events_sql;
 mod json;
 mod mount;
@@ -69,6 +71,8 @@ mod tasks;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod tasks_sql;
 mod transport;
+#[cfg(all(feature = "http-client", any(feature = "postgres", feature = "sqlite")))]
+mod webhook_deliveries;
 mod webhook_policy;
 
 use crate::BoxError;
@@ -86,13 +90,19 @@ pub use confirm::{
     DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_MAX_CONFIRMATION_CLAIMS, MIN_CONFIRMATION_KEY_BYTES,
 };
 pub use events::{
-    default_event_filter_match, sign_standard_webhook, validate_webhook_callback_url,
+    default_event_filter_match, event_row_id, sign_standard_webhook, validate_webhook_callback_url,
     validate_webhook_callback_url_with_policy, verify_standard_webhook, EventAuthorizer,
     EventClock, EventDefinition, EventError, EventFilterMatcher, EventOccurrence, EventPollRequest,
     EventPollResult, EventSet, EventStreamRequest, EventStreamResult, EventSubscribeRequest,
-    EventSubscribeResult, EventUnsubscribeResult, MemoryEventStore, StandardWebhookHeaders,
-    DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS, DEFAULT_STANDARD_WEBHOOK_TOLERANCE_SECONDS,
-    EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH, EVENT_DELIVERY_WEBHOOK, MCP_EVENTS_EXTENSION,
+    EventSubscribeResult, EventSubscriber, EventUnsubscribeResult, MemoryEventStore,
+    StandardWebhookHeaders, WebhookBody, DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS,
+    DEFAULT_STANDARD_WEBHOOK_TOLERANCE_SECONDS, EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH,
+    EVENT_DELIVERY_WEBHOOK, EVENT_ID_NAMESPACE, MCP_EVENTS_EXTENSION,
+};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use events_bridge::{
+    EventProjection, EventSource, McpEventBridge, McpEventDelivery, NotifierSubjectAuthorizer,
+    SecretMask, SecretRule,
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use events_sql::{
@@ -132,6 +142,11 @@ pub use tasks_sql::{
     NoMcpTaskRunner, SqlTaskSet, DEFAULT_TASK_CHECK_INTERVAL,
 };
 pub use transport::serve;
+#[cfg(all(feature = "http-client", any(feature = "postgres", feature = "sqlite")))]
+pub use webhook_deliveries::{
+    McpWebhookDeliveries, WebhookDeliveryError, WebhookDeliveryQueue,
+    DEFAULT_WEBHOOK_DISABLE_AFTER, DEFAULT_WEBHOOK_TIMEOUT,
+};
 #[cfg(feature = "http-client")]
 pub use webhook_policy::{
     webhook_http_client, webhook_http_client_with, WebhookLookup, WebhookResolver,
@@ -217,6 +232,10 @@ pub struct Options {
     pub event_permits: Option<EventPermits>,
     /// The caller's principal, which a task created for the request keeps.
     pub caller_principal: Option<TaskCaller>,
+    /// Who the caller is to the events extension (#1106): a webhook
+    /// subscription records it, and a set that checks an occurrence's row
+    /// reads it as its principal. The caller alone unless set.
+    pub event_subscriber: Option<EventSubscriber>,
 }
 
 /// Whether a request's caller holds permissions a definition requires,
@@ -235,6 +254,7 @@ impl fmt::Debug for Options {
             .field("events", &self.events.as_ref().map(|_| ".."))
             .field("event_permits", &self.event_permits.as_ref().map(|_| ".."))
             .field("caller_principal", &self.caller_principal)
+            .field("event_subscriber", &self.event_subscriber)
             .finish()
     }
 }
@@ -253,6 +273,7 @@ impl Options {
             events: None,
             event_permits: None,
             caller_principal: None,
+            event_subscriber: None,
         }
     }
 
@@ -311,6 +332,25 @@ impl Options {
     pub fn with_caller_principal(mut self, principal: TaskCaller) -> Self {
         self.caller_principal = Some(principal);
         self
+    }
+
+    /// The options of a request whose caller is `subscriber` to the events
+    /// extension.
+    #[must_use]
+    pub fn with_event_subscriber(mut self, subscriber: EventSubscriber) -> Self {
+        self.event_subscriber = Some(subscriber);
+        self
+    }
+
+    /// Who the caller is to the events extension: its subscriber, whose
+    /// caller is always the request's.
+    pub(crate) fn event_reader(&self) -> EventSubscriber {
+        let mut reader = self
+            .event_subscriber
+            .clone()
+            .unwrap_or_else(|| EventSubscriber::caller_only(""));
+        reader.caller.clone_from(&self.caller);
+        reader
     }
 
     /// Whether the caller may see `def`: it requires no permission, or

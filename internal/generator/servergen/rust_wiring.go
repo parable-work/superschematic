@@ -56,6 +56,11 @@ type RustWiring struct {
 	// server's process (Wired::run_mcp_tasks), when the API declares no
 	// @worker of their work queue (#1106); empty otherwise.
 	McpTasksRun string
+	// McpWebhooksRun is the task that delivers the endpoint's events to
+	// their webhooks in the server's process
+	// (Wired::run_mcp_webhook_deliveries), when the API declares no @worker
+	// of the deliveries' queue (#1106); empty otherwise.
+	McpWebhooksRun string
 
 	// EnvironmentSearch holds stack-level environment search wiring when the
 	// stack names a search database (@stack({ search }), #740).
@@ -104,6 +109,9 @@ func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken rustNames, stem 
 		wiring.McpEvents = o.WiresMcpEvents()
 		if wiring.McpTasks && o.ServerRunsMcpTasks() {
 			wiring.McpTasksRun = taken.take(stem + "_mcp_tasks")
+		}
+		if wiring.McpEvents && o.ServerRunsMcpWebhooks() {
+			wiring.McpWebhooksRun = taken.take(stem + "_mcp_webhooks")
 		}
 	}
 	a.Wiring = wiring
@@ -300,10 +308,12 @@ func (a *RustAPI) McpTaskPermissionsLet() string {
 		indent + "// does not hold now: the roles its user holds in the identity store.\n" + let
 }
 
-// RunsMcpTasks reports whether the server runs an API's MCP tasks in its
-// process (#1106).
+// RunsMcpTasks reports whether the server runs an API's MCP tasks, or
+// delivers its MCP events to their webhooks, in its process (#1106).
 func (s *RustServer) RunsMcpTasks() bool {
-	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.Wiring != nil && a.Wiring.McpTasksRun != "" })
+	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool {
+		return a.Wiring != nil && (a.Wiring.McpTasksRun != "" || a.Wiring.McpWebhooksRun != "")
+	})
 }
 
 // McpTaskPermissions reports whether an API narrows its MCP tasks with the

@@ -47,6 +47,9 @@ const (
 	RuntimeSearch   = "search"
 	RuntimeAudience = "audience"
 	RuntimeMcpTasks = "mcptasks"
+	// RuntimeMcpWebhooks is the @mcpEvents("deliveries") queue's: each
+	// message a webhook delivery (#1106).
+	RuntimeMcpWebhooks = "mcpwebhooks"
 )
 
 // DepsWiring is what src/wiring.rs builds over the API's database.
@@ -123,6 +126,13 @@ type DepsWiring struct {
 	McpEventSubscriptions string
 	McpEventSubscription  string
 
+	// McpDeliveries is the @queue() @mcpEvents("deliveries") class
+	// (#1106), empty without one or without the subscriptions, with
+	// McpDeliveriesConst its descriptor's constant: each message a
+	// delivery of an occurrence to a webhook.
+	McpDeliveries      string
+	McpDeliveriesConst string
+
 	// ModerationRestrictionsTable is the SQL table name of the database's
 	// @moderation("restrictions") table (#931), which wrap_authenticator
 	// enforces via ModerationAuthenticator when non-empty.
@@ -196,6 +206,9 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 		w.McpEventLog = sqlNameOf(t)
 		if s := db.MCPEventsPart(ir.MCPEventsPartSubscriptions); s != nil {
 			w.McpEventSubscriptions, w.McpEventSubscription = sqlNameOf(s), s.Name
+			if d := db.MCPEventsPart(ir.MCPEventsPartDeliveries); d != nil {
+				w.McpDeliveries, w.McpDeliveriesConst = d.Name, rustgen.QueueConst(d.Name)
+			}
 		}
 	}
 	if !w.Notifier() && !w.Agents() && len(w.Search) == 0 && len(w.Audience) == 0 && !w.Calendar && !w.Grants && !w.AccessLog && !w.Teams && w.ModerationRestrictionsTable == "" && w.McpTasks == "" && w.McpEventLog == "" {
@@ -242,6 +255,8 @@ func (w *DepsWiring) RuntimeOf(queue string) string {
 		return RuntimeAudience
 	case queue == w.McpWork:
 		return RuntimeMcpTasks
+	case queue == w.McpDeliveries:
+		return RuntimeMcpWebhooks
 	}
 	return ""
 }
@@ -252,7 +267,7 @@ func (w *DepsWiring) RuntimeOf(queue string) string {
 func RuntimeQueues(db *ir.Schema) map[string]bool {
 	out := map[string]bool{}
 	w := wiringOf(db, false)
-	for _, q := range []string{w.dispatchOf(), w.requestsOf(), w.runRequestsOf(), w.mcpWorkOf()} {
+	for _, q := range []string{w.dispatchOf(), w.requestsOf(), w.runRequestsOf(), w.mcpWorkOf(), w.mcpDeliveriesOf()} {
 		if q != "" && w.RuntimeOf(q) != "" {
 			out[q] = true
 		}
@@ -270,6 +285,13 @@ func (w *DepsWiring) mcpWorkOf() string {
 		return ""
 	}
 	return w.McpWork
+}
+
+func (w *DepsWiring) mcpDeliveriesOf() string {
+	if w == nil {
+		return ""
+	}
+	return w.McpDeliveries
 }
 
 func (w *DepsWiring) dispatchOf() string {
@@ -381,14 +403,14 @@ func (o *APIOutput) RunsRuntime(runtime string) bool {
 func (o *APIOutput) WiringQueueUse() string {
 	w := o.Wiring()
 	var names []string
-	claims := o.RunsRuntime(RuntimeSearch) || o.RunsRuntime(RuntimeAudience) || o.RunsMcpTasks()
+	claims := o.RunsRuntime(RuntimeSearch) || o.RunsRuntime(RuntimeAudience) || o.RunsMcpTasks() || o.DeliversMcpWebhooks()
 	if claims && !w.SQLite {
 		names = append(names, "PostgresQueue")
 	}
 	if w.Agents() || w.Notifier() || claims || w.McpWork != "" {
 		names = append(names, "QueueDefinition")
 	}
-	if len(o.RuntimeWorkers) > 0 || o.ServerRunsMcpTasks() {
+	if len(o.RuntimeWorkers) > 0 || o.ServerRunsMcpTasks() || o.ServerRunsMcpWebhooks() {
 		names = append(names, "QueueError")
 	}
 	if len(names) == 0 {
@@ -401,7 +423,7 @@ func (o *APIOutput) WiringQueueUse() string {
 // SQLite file: the PartQueue a search worker (#725) or an audience
 // worker (#734) claims on the file.
 func (o *APIOutput) WiringStoreUse() string {
-	if w := o.Wiring(); w == nil || !w.SQLite || (!o.RunsRuntime(RuntimeSearch) && !o.RunsRuntime(RuntimeAudience) && !o.RunsMcpTasks()) {
+	if w := o.Wiring(); w == nil || !w.SQLite || (!o.RunsRuntime(RuntimeSearch) && !o.RunsRuntime(RuntimeAudience) && !o.RunsMcpTasks() && !o.DeliversMcpWebhooks()) {
 		return ""
 	}
 	return "use crate::runtime::orm::store::{PartQueue, Store};"
@@ -413,6 +435,54 @@ func (o *APIOutput) WiringStoreUse() string {
 func (o *APIOutput) WiresMcpEvents() bool {
 	w := o.Wiring()
 	return w != nil && w.McpEventLog != "" && o.MCP != nil && len(o.MCP.Events) > 0
+}
+
+// BridgesMcpEvents reports whether src/wiring.rs bridges the database's
+// @event into the MCP event log (#1106): it builds the event set and the
+// notifier, which routes each event, and the API declares an @mcpEvents
+// set.
+func (o *APIOutput) BridgesMcpEvents() bool {
+	return o.WiresMcpEvents() && o.Wiring().Notifier() && len(o.MCP.Bridged) > 0
+}
+
+// DeliversMcpWebhooks reports whether src/wiring.rs delivers the bridged
+// events to their webhook subscriptions (#1106): an event offers webhook
+// delivery, the database has the subscriptions and their deliveries'
+// queue, and the crate reads the field keys their secrets are sealed with.
+func (o *APIOutput) DeliversMcpWebhooks() bool {
+	return o.BridgesMcpEvents() && o.MCP.BridgesWebhooks() && o.Wiring().McpDeliveries != "" && o.McpSubscriptionKeys()
+}
+
+// McpSubscriptionKeys reports whether src/wiring.rs keeps the MCP
+// endpoint's webhook subscriptions (#1106): the database has them, and the
+// crate reads the field keys their secrets are sealed with. Tables takes the
+// keys from the config even when no table or row feature operation does.
+func (o *APIOutput) McpSubscriptionKeys() bool {
+	w := o.Wiring()
+	return o.WiresMcpEvents() && w.McpEventSubscriptions != "" && o.FieldKeysField() != ""
+}
+
+// checkMcpWebhookKeys refuses a crate whose MCP endpoint offers an event by
+// webhook over a database with webhook subscriptions, and whose Deps names
+// no field keys to seal and open their secrets with (#1106): its webhooks
+// would never be kept or delivered.
+func (o *APIOutput) checkMcpWebhookKeys(deps *DepsInfo) error {
+	if deps.Wiring == nil || deps.Wiring.McpEventLog == "" || deps.Wiring.McpEventSubscriptions == "" || o.MCP == nil || deps.FieldKeys != "" {
+		return nil
+	}
+	for _, ev := range o.MCP.Events {
+		if slices.Contains(ev.DeliveryModes, ir.MCPEventModeWebhook) {
+			return fmt.Errorf("rustrestgen: %s's MCP event %s offers webhook delivery over %s's @mcpEvents(\"subscriptions\"), whose signing secrets are sealed with the database's field keys, and its Deps names no field of its config that holds them; set outputs.sql.encryption.key in %s's config and declare that secret in the API's @envVars class", o.SchemaName, ev.Name, deps.Database, deps.Database)
+		}
+	}
+	return nil
+}
+
+// ServerRunsMcpWebhooks reports whether the server delivers the webhooks
+// in process, through Wired::run_mcp_webhook_deliveries: with no @worker
+// of the deliveries' queue (#1106).
+func (o *APIOutput) ServerRunsMcpWebhooks() bool {
+	return o.DeliversMcpWebhooks() && !o.RunsRuntime(RuntimeMcpWebhooks)
 }
 
 // WiresMcpStores reports whether src/wiring.rs builds a store of the MCP
@@ -442,8 +512,17 @@ func (o *APIOutput) WiringMcpUse() string {
 	}
 	if o.WiresMcpEvents() {
 		names = append(names, "EventDefinition", "EventSet", "McpEventLogTable", "SqlEventSet")
-		if w.McpEventSubscriptions != "" {
-			names = append(names, "McpEventSubscriptionTable")
+		if o.McpSubscriptionKeys() {
+			names = append(names, "McpEventSubscriptionTable", "WebhookPolicy")
+		}
+		if o.BridgesMcpEvents() {
+			names = append(names, "EventSource", "NotifierSubjectAuthorizer")
+			if o.MCP.BridgesMasks() {
+				names = append(names, "SecretMask")
+			}
+		}
+		if o.DeliversMcpWebhooks() {
+			names = append(names, "McpEventDelivery", "McpWebhookDeliveries")
 		}
 	}
 	if len(names) == 0 {

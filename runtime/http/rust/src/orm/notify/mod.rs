@@ -81,7 +81,7 @@ mod verify;
 pub use notifier::{
     AddIdentity, ChannelHealthOf, Clock, Expand, NoticeWork, Notifier, NotifierError,
     NotifierQueue, PasswordReset, PermissionsOf, RaiseInput, RecipientRef, Render, ReplyInput,
-    ReplyOutcome, ResetIdentity, SendDirect,
+    ReplyOutcome, ResetIdentity, RoutedEvent, RoutedEvents, RoutedHost, SendDirect,
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use push_devices::{

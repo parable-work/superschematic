@@ -1,14 +1,26 @@
 import { Identity } from "superscalar";
+import { Secret } from "@superschematic/schema";
 import {
   Authenticated,
   HttpMethod,
   mcp,
+  mcpEvent,
+  mcpEvents,
   requirePermission,
   rest,
   source,
-  tableOperation
+  tableOperation,
+  worker
 } from "@superschematic/api";
-import { Ticket } from "@schemas/fixture-mcp-durable-db";
+import { envVars } from "@superschematic/schema-config";
+import { NoticeWork, Ticket } from "@schemas/fixture-mcp-durable-db";
+
+// The keys of fixture-mcp-durable-db's sealed fields (D85): the webhook
+// subscriptions' signing secrets.
+@envVars
+export abstract class McpDurableKeys {
+  MCP_DURABLE_FIELD_KEYS: Secret<string>;
+}
 
 // A ticket as the API answers it.
 @source(Ticket)
@@ -31,3 +43,25 @@ export class Tickets extends Authenticated {
   }
 }
 
+
+// A ticket's change, which the database's @event raises and the notifier
+// bridges into the MCP event log, for a caller who may read tickets: by
+// poll, stream or a signed webhook.
+@mcpEvents(Ticket)
+export class TicketEvents extends Authenticated {
+  @requirePermission(["tickets.read"])
+  @mcpEvent({
+    name: "ticket.changed",
+    event: "ticket.changed",
+    description: "A ticket's status changed.",
+    modes: ["poll", "push", "webhook"]
+  })
+  changed(): TicketView {
+    throw new Error("schema declaration only");
+  }
+}
+
+// The notifier's queue: the generated worker hands each message to the
+// notifier, which routes it and bridges its event into the log.
+@worker({ queue: NoticeWork })
+export abstract class Notify {}

@@ -235,7 +235,8 @@ async fn run() -> Result<(), Failure> {
 {{- end }}
 {{- if .RunsMcpTasks }}
 
-    // What stops the MCP tasks this process runs, once the server stops.
+    // What stops the MCP tasks and webhook deliveries this process runs,
+    // once the server stops.
     let mcp_tasks_shutdown = Shutdown::new();
 {{- end }}
 {{- range .APIs }}
@@ -367,6 +368,20 @@ async fn run() -> Result<(), Failure> {
         }
     });
 {{- end }}
+{{- if and .Wiring .Wiring.McpWebhooksRun }}
+    // Its MCP events are delivered to their webhooks in this process
+    // (#1106), each signed and POSTed through the checked client, until the
+    // server stops.
+    let {{ .Wiring.McpWebhooksRun }} = tokio::spawn({
+        let wired = {{ .Wiring.Wired }}.clone();
+        let shutdown = mcp_tasks_shutdown.clone();
+        async move {
+            wired
+                .run_mcp_webhook_deliveries(worker::Options::default(), shutdown)
+                .await
+        }
+    });
+{{- end }}
 {{- end }}
 
     let readiness = Arc::new(Readiness {
@@ -455,12 +470,18 @@ async fn run() -> Result<(), Failure> {
 {{- end }}
 {{- end }}
 {{- if .RunsMcpTasks }}
-    // The MCP tasks running here stop, within their worker's grace.
+    // The MCP tasks and deliveries running here stop, within their
+    // worker's grace.
     mcp_tasks_shutdown.cancel();
 {{- range .APIs }}
 {{- if and .Wiring .Wiring.McpTasksRun }}
     if let Ok(Err(err)) = {{ .Wiring.McpTasksRun }}.await {
         tracing::warn!(api = {{ rustString .Service }}, error = %err, "MCP tasks stopped");
+    }
+{{- end }}
+{{- if and .Wiring .Wiring.McpWebhooksRun }}
+    if let Ok(Err(err)) = {{ .Wiring.McpWebhooksRun }}.await {
+        tracing::warn!(api = {{ rustString .Service }}, error = %err, "MCP webhook deliveries stopped");
     }
 {{- end }}
 {{- end }}
