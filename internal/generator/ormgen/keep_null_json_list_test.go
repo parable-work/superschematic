@@ -27,8 +27,8 @@ const keepNullJSONListSchema = `{
     "Generic.JSON": { "name": "Generic.JSON", "languagePrimitive": "string" }
   },
   "types": {
-    "Plot": {
-      "name": "Plot",
+    "Sample": {
+      "name": "Sample",
       "role": "DBTable",
       "versioned": true,
       "fields": [
@@ -51,8 +51,8 @@ const keepNullJSONListOnlySchema = `{
     "Generic.JSON": { "name": "Generic.JSON", "languagePrimitive": "string" }
   },
   "types": {
-    "Plot": {
-      "name": "Plot",
+    "Sample": {
+      "name": "Sample",
       "role": "DBTable",
       "versioned": true,
       "fields": [
@@ -76,7 +76,7 @@ func generateKeepNullORM(t *testing.T, schemaName, schemaJSON string, n naming.N
 	if err := os.WriteFile(filepath.Join(serviceDir, "schema.config.json"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(serviceDir, "src", "plots.schema.json"), []byte(schemaJSON), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(serviceDir, "src", "samples.schema.json"), []byte(schemaJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	schema, err := loader.LoadService(serviceDir)
@@ -157,17 +157,17 @@ func TestGenericJSONListNullElementsFollowTheNamingKey(t *testing.T) {
 		t.Error(`under "refuse" HasGenericJSONLists is false`)
 	}
 
-	refuseRepoSrc := readGeneratedFile(t, refuseDir, "repository_plot.go")
+	refuseRepoSrc := readGeneratedFile(t, refuseDir, "repository_sample.go")
 	for _, want := range []string{
 		`unmarshalJSONListFieldValue(rawValue, &result.Parameters, "parameters", 1)`,
 		`unmarshalJSONListFieldValue(rawValue, &result.Payloads, "payloads", 1)`,
 		`unmarshalJSONListFieldValue(rawValue, &result.Grid, "grid", 2)`,
 		`unmarshalJSONListFieldValue(rawValue, &result.Tags, "tags", 1)`,
 		`refuseNullGenericJSONElements("parameters", result.Parameters)`,
-		`refuseNullPlotGenericJSONElements(`,
+		`refuseNullSampleGenericJSONElements(`,
 	} {
 		if !strings.Contains(refuseRepoSrc, want) {
-			t.Errorf(`under "refuse" repository_plot.go is missing %q`, want)
+			t.Errorf(`under "refuse" repository_sample.go is missing %q`, want)
 		}
 	}
 
@@ -205,7 +205,7 @@ func TestGenericJSONListNullElementsFollowTheNamingKey(t *testing.T) {
 		t.Error(`under "keep" HasJSONListFields is false despite versioned string[] tags`)
 	}
 
-	keepRepoSrc := readGeneratedFile(t, keepDir, "repository_plot.go")
+	keepRepoSrc := readGeneratedFile(t, keepDir, "repository_sample.go")
 	for _, want := range []string{
 		`unmarshalJSONFieldValue(rawValue, &result.Parameters)`,
 		`unmarshalJSONFieldValue(rawValue, &result.Payloads)`,
@@ -213,7 +213,7 @@ func TestGenericJSONListNullElementsFollowTheNamingKey(t *testing.T) {
 		`unmarshalJSONListFieldValue(rawValue, &result.Tags, "tags", 1)`,
 	} {
 		if !strings.Contains(keepRepoSrc, want) {
-			t.Errorf(`under "keep" repository_plot.go is missing %q`, want)
+			t.Errorf(`under "keep" repository_sample.go is missing %q`, want)
 		}
 	}
 	for _, forbid := range []string{
@@ -222,10 +222,10 @@ func TestGenericJSONListNullElementsFollowTheNamingKey(t *testing.T) {
 		`unmarshalJSONListFieldValue(rawValue, &result.Grid`,
 		`refuseNullGenericJSONElements`,
 		`refuseNullGenericJSONGridElements`,
-		`refuseNullPlotGenericJSONElements`,
+		`refuseNullSampleGenericJSONElements`,
 	} {
 		if strings.Contains(keepRepoSrc, forbid) {
-			t.Errorf(`under "keep" repository_plot.go unexpectedly contains %q`, forbid)
+			t.Errorf(`under "keep" repository_sample.go unexpectedly contains %q`, forbid)
 		}
 	}
 
@@ -262,7 +262,7 @@ func hasField(fields []Field, name string) bool {
 
 // TestGenericJSONListNullElementsHistoryDecode generates Go types and ORM for a
 // versioned table holding all three Generic.JSON list shapes and a string[],
-// builds them under both "refuse" and "keep", and runs decodePlotHistoryData on
+// builds them under both "refuse" and "keep", and runs decodeSampleHistoryData on
 // payloads containing null elements.
 func TestGenericJSONListNullElementsHistoryDecode(t *testing.T) {
 	if testing.Short() {
@@ -309,7 +309,7 @@ func TestGenericJSONListNullElementsHistoryDecode(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(serviceDir, "schema.config.json"), []byte(cfg), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(serviceDir, "src", "plots.schema.json"), []byte(tc.schemaJSON), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(serviceDir, "src", "samples.schema.json"), []byte(tc.schemaJSON), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			schema, err := loader.LoadService(serviceDir)
@@ -393,7 +393,7 @@ func TestKeepNullHistoryDecode(t *testing.T) {
 		{"grid", ` + "`" + `{"grid":[[null,"x"]]}` + "`" + `, "grid[0][0]: null element"},
 		{"tags", ` + "`" + `{"tags":["a",null]}` + "`" + `, "tags[1]: null element"},
 	} {
-		_, err := decodePlotHistoryData([]byte(tc.raw))
+		_, err := decodeSampleHistoryData([]byte(tc.raw))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
 		}
@@ -409,9 +409,9 @@ import (
 )
 
 func TestKeepNullHistoryDecode(t *testing.T) {
-	got, err := decodePlotHistoryData([]byte(` + "`" + `{"parameters":[null,{"a":1}],"payloads":[null,2],"grid":[[null,"x"]],"tags":["a"]}` + "`" + `))
+	got, err := decodeSampleHistoryData([]byte(` + "`" + `{"parameters":[null,{"a":1}],"payloads":[null,2],"grid":[[null,"x"]],"tags":["a"]}` + "`" + `))
 	if err != nil {
-		t.Fatalf("decodePlotHistoryData failed: %v", err)
+		t.Fatalf("decodeSampleHistoryData failed: %v", err)
 	}
 	if len(got.Parameters) != 2 || string(got.Parameters[0]) != "null" {
 		t.Errorf("parameters = %q, want [null, ...]", got.Parameters)
@@ -422,7 +422,7 @@ func TestKeepNullHistoryDecode(t *testing.T) {
 	if len(got.Grid) != 1 || len(got.Grid[0]) != 2 || string(got.Grid[0][0]) != "null" {
 		t.Errorf("grid = %q, want [[null, \"x\"]]", got.Grid)
 	}
-	if _, err := decodePlotHistoryData([]byte(` + "`" + `{"tags":["a",null]}` + "`" + `)); err == nil || !strings.Contains(err.Error(), "tags[1]: null element") {
+	if _, err := decodeSampleHistoryData([]byte(` + "`" + `{"tags":["a",null]}` + "`" + `)); err == nil || !strings.Contains(err.Error(), "tags[1]: null element") {
 		t.Errorf("tags with null: err = %v, want tags[1]: null element", err)
 	}
 }
@@ -433,9 +433,9 @@ const generatedHistoryDecodeKeepOnlyTest = `package orm
 import "testing"
 
 func TestKeepNullHistoryDecode(t *testing.T) {
-	got, err := decodePlotHistoryData([]byte(` + "`" + `{"parameters":[null,{"a":1}],"payloads":[null,2],"grid":[[null,"x"]]}` + "`" + `))
+	got, err := decodeSampleHistoryData([]byte(` + "`" + `{"parameters":[null,{"a":1}],"payloads":[null,2],"grid":[[null,"x"]]}` + "`" + `))
 	if err != nil {
-		t.Fatalf("decodePlotHistoryData failed: %v", err)
+		t.Fatalf("decodeSampleHistoryData failed: %v", err)
 	}
 	if len(got.Parameters) != 2 || string(got.Parameters[0]) != "null" {
 		t.Errorf("parameters = %q, want [null, ...]", got.Parameters)
