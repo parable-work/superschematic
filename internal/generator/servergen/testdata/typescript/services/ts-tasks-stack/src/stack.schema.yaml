@@ -1,0 +1,16 @@
+# ts-tasks and its task worker on a SQLite file (#1106).
+kind: Stack
+types:
+  Tasks:
+    name: Tasks
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: ts-tasks, kind: API }
+      expose:
+        - service: { name: ts-tasks, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local

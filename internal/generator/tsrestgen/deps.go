@@ -120,6 +120,12 @@ type DepsInfo struct {
 	// the grants and the access log around its router (D152, D155, D156).
 	Routes DepsRoutes
 
+	// MCPTasks are Database's @mcpTasks tables and MCPEvents its
+	// @mcpEvents tables (#1106), which back the MCP endpoint's durable
+	// task and event sets (mcp_durable.go); nil for none.
+	MCPTasks  *DepsMCPTasks
+	MCPEvents *DepsMCPEvents
+
 	// Apps are the API's `@app` declarations, sorted by name (D78, #654):
 	// each gets a Parts interface in apps.ts.
 	Apps []AppInfo

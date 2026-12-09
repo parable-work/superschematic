@@ -1,0 +1,11 @@
+# A TypeScript API on a sqlite-first database whose MCP endpoint runs a
+# tool's calls as durable tasks and serves an event from the database's
+# log (#1106): its worker RunTasks claims the @mcpTasks("work") queue.
+name: ts-tasks
+kind: API
+dependencies:
+  - { name: ts-tasks-db, kind: DB }
+outputs:
+  types:
+    typescript: { enabled: true }
+  api: { enabled: true, language: TYPESCRIPT, mcp: true }

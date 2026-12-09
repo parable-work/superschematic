@@ -1,0 +1,41 @@
+name: ts-tasks-db
+kind: DB
+scalars:
+  Identity.UUID:
+    name: Identity.UUID
+    languagePrimitive: string
+types:
+  # A report a task writes, which ts-tasks' report.ready watches.
+  Report:
+    name: Report
+    role: DBTable
+    notifyChanges: {}
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+        key: true
+      - name: rows
+        typeRef: { name: number }
+        required: true
+  # The keys of ts-tasks' @idempotent operations (D140).
+  IdempotencyKey:
+    name: IdempotencyKey
+    role: DBTable
+    idempotencyKeys: {}
+  # The MCP endpoint's durable tasks (SEP-2663): the loader adds every
+  # field of both.
+  McpTask:
+    name: McpTask
+    role: DBTable
+    mcpTasks: { part: tasks }
+  McpTaskWork:
+    name: McpTaskWork
+    role: EmbeddedStruct
+    queue: { retries: 2, backoff: 1s, lease: 30s }
+    mcpTasks: { part: work }
+  # The log the MCP events are read from (SEP-3415).
+  McpEventLog:
+    name: McpEventLog
+    role: DBTable
+    mcpEvents: { part: log }

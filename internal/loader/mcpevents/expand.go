@@ -131,7 +131,11 @@ func logFields() ([]*ir.FieldDef, []ir.IndexDef) {
 func subscriptionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 	zero := "0"
 	secret := fielddef.Required("secret", "string", "Client Standard Webhooks signing secret, encrypted at rest.")
-	secret.Encrypted = true
+	// Encrypted<string> (D85): the ORMs seal it with the database's field
+	// keys, which verification requires of a database with webhook
+	// subscriptions. Not Encrypted, a request body's envelope (D20).
+	secret.EncryptedAtRest = true
+	secret.Secret = true
 	fields := []*ir.FieldDef{
 		fielddef.Key(),
 		fielddef.Required("callerSubject", "string", "Authenticated principal subject owning this webhook subscription."),

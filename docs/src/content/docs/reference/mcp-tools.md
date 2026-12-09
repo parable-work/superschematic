@@ -1223,6 +1223,34 @@ status message, `input_requests`, terminal result/error, and TTL expiry) and
 `McpTaskWork` (transactional work queue) automatically so `sqlgen`, `ormgen`,
 and workers persist and resume tasks across restarts and replicas.
 
+In TypeScript the tasks are durable now. A server whose database declares both
+classes, and whose endpoint serves a task tool, builds the runtime's
+`SqlMcpTaskStore` over them (`mcpTaskStore` in the API package's `mcp.ts`), on
+Postgres or SQLite. `tools/call` writes the task and its first work message in
+one transaction. A repeat with the same `idempotencyKey` answers the same task.
+Declare a `@worker` of the work queue to run the tasks:
+
+```ts
+@worker({ queue: McpTaskWork })
+export abstract class RunMcpTasks {}
+```
+
+Its entrypoint runs each task's tool call through the API's router, as the
+task's caller, and records the result, a tool error, a failure, or nothing for
+a task cancelled meanwhile.
+
+A task never runs with more than its caller could do. `tools/call` records the
+caller's principal in the task's `callerJson`: its subject, the calling
+service, and the permissions it was granted, an API key's narrowed ones among
+them. The worker runs the call with exactly those. When the API uses the
+identity runtime, the worker also looks the user up and keeps only the
+permissions the user's roles still grant, so a role revoked since takes
+effect. A user since disabled fails the task. An implementation may export
+`mcpTaskPrincipal(deps)`, which answers a function from the task's caller to
+the principal, to look the caller up instead. Its answer is narrowed the same
+way. A task whose row has no `callerJson` fails and runs nothing. A Workers
+drain does not run tasks yet.
+
 ### Protocol behavior
 
 - `server/discover` advertises `capabilities.extensions["io.modelcontextprotocol/tasks"] = {}` whenever a `TaskSet` is wired on the MCP endpoint (`options.mcp.tasks` in TypeScript, `Config.MCP.Tasks` in Go, `RouterOptions.mcp.tasks` in Rust).
@@ -1271,4 +1299,21 @@ export class OrderEvents {
 ### Runtime endpoints
 
 Wire an `EventSet` (`options.mcp.events` in TypeScript, `Config.MCP.Events` in Go, `RouterOptions.mcp.events` in Rust) to advertise `capabilities.extensions["io.modelcontextprotocol/events"] = { deliveryModes }` in `server/discover` and serve `events/list`, `events/poll`, `events/stream` (SSE), `events/subscribe`, and `events/unsubscribe`.
+
+In TypeScript a server whose database declares `@mcpEvents("log")` builds the
+runtime's `SqlMcpEventStore` over it (`mcpEventStore` in `mcp.ts`) and wires it
+for you. `events/poll` and `events/stream` read the log, so every replica
+answers the same cursors. A stream wakes on the database's change notices
+(Postgres `LISTEN` on `superschematic_changes`, a SQLite file's commits in the
+process), and looks again every 30 seconds. Each event's occurrences are kept
+for its `retentionSeconds`. A cursor older than that is answered
+`truncated: true`. `events/subscribe` keeps a subscription in
+`@mcpEvents("subscriptions")` with its secret encrypted. Writing database
+events into the log, and delivering webhooks, are not built yet.
+
+An event is read only by a caller its operation's route would admit. An event
+whose operation needs a signed-in caller, or names permissions, is left out of
+`events/list` for any other caller, and `events/poll`, `events/stream` and
+`events/subscribe` answer it as an unknown event. The check is the route's:
+the implementation's `permissionMatcher` when it exports one.
 

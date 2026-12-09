@@ -1,3 +1,5 @@
+import { authorize, hasAnyPermission, type PermissionMatcher, type Principal } from './auth.js';
+
 /** Extension identifier for MCP Events (SEP-3415). */
 export const MCP_EVENTS_EXTENSION = 'io.modelcontextprotocol/events';
 
@@ -97,13 +99,47 @@ export class McpEventError extends Error {
 }
 
 /** Event backend wired into `serveMcp` / `mountMcp` for SEP-3415 (`events/*`). */
+/** Whether caller, with who's principal, may see event def at all. */
+export type McpEventAuthorizer = (caller: string, def: McpEventDefinition, who?: McpEventCaller) => boolean;
+
+/** What an event asks of its reader, as an operation's auth: a principal, and one of permissions. */
+export interface McpEventRequirement {
+  readonly required: boolean;
+  readonly permissions: readonly string[];
+}
+
+/**
+ * The authorizeEvent of an endpoint whose events ask what requirements
+ * name, checked as a tool's route checks its caller (authorize): an event
+ * that needs a principal admits none without one, and one that names
+ * permissions admits a principal matches finds holding one. An event
+ * requirements does not name is admitted.
+ */
+export function mcpEventAuthorizer(requirements: Readonly<Record<string, McpEventRequirement>>, matches: PermissionMatcher = hasAnyPermission): McpEventAuthorizer {
+  return (_caller, def, who) => {
+    const need = Object.hasOwn(requirements, def.name) ? requirements[def.name]! : undefined;
+    if (!need) return true;
+    try {
+      authorize(who?.principal ?? null, { public: !need.required && need.permissions.length === 0, required: need.required || need.permissions.length > 0, permissions: need.permissions }, matches);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+/** Who reads an event set beside its caller key: the request's principal, which authorizeEvent checks an event's permissions against. */
+export interface McpEventCaller {
+  readonly principal: Principal | null;
+}
+
 export interface McpEventSet {
   /** Supported delivery modes advertised in `server/discover` capabilities. */
   deliveryModes(): readonly McpEventDeliveryMode[];
-  list(caller: string): Promise<readonly McpEventDefinition[]> | readonly McpEventDefinition[];
-  poll(caller: string, req: McpEventPollRequest): Promise<McpEventPollResult>;
-  stream?(caller: string, req: McpEventStreamRequest, signal?: AbortSignal): AsyncIterable<McpEventOccurrence>;
-  subscribe?(caller: string, req: McpEventSubscribeRequest): Promise<McpEventSubscribeResult>;
+  list(caller: string, who?: McpEventCaller): Promise<readonly McpEventDefinition[]> | readonly McpEventDefinition[];
+  poll(caller: string, req: McpEventPollRequest, who?: McpEventCaller): Promise<McpEventPollResult>;
+  stream?(caller: string, req: McpEventStreamRequest, signal?: AbortSignal, who?: McpEventCaller): AsyncIterable<McpEventOccurrence>;
+  subscribe?(caller: string, req: McpEventSubscribeRequest, who?: McpEventCaller): Promise<McpEventSubscribeResult>;
   unsubscribe?(caller: string, subscriptionId: string): Promise<McpEventUnsubscribeResult>;
 }
 
@@ -316,7 +352,7 @@ export interface MemoryMcpEventStoreOptions {
   readonly webhookMaxTtlSeconds?: number;
   readonly allowInsecureLocalhost?: boolean;
   readonly now?: () => number;
-  readonly authorizeEvent?: (caller: string, def: McpEventDefinition) => boolean;
+  readonly authorizeEvent?: McpEventAuthorizer;
   readonly matchFilter?: (args: Readonly<Record<string, unknown>>, data: unknown) => boolean;
 }
 
@@ -334,7 +370,7 @@ export class MemoryMcpEventStore implements McpEventSet {
   private readonly webhookMaxTtlSeconds: number;
   private readonly allowInsecureLocalhost: boolean;
   private readonly now: () => number;
-  private readonly authorizeEvent: (caller: string, def: McpEventDefinition) => boolean;
+  private readonly authorizeEvent: McpEventAuthorizer;
   private readonly matchFilter: (args: Readonly<Record<string, unknown>>, data: unknown) => boolean;
   private nextSeq = 1;
   private minSeq = 1;
@@ -388,16 +424,16 @@ export class MemoryMcpEventStore implements McpEventSet {
     };
   }
 
-  list(caller: string): readonly McpEventDefinition[] {
+  list(caller: string, who?: McpEventCaller): readonly McpEventDefinition[] {
     const out: McpEventDefinition[] = [];
     for (const def of this.defs.values()) {
-      if (this.authorizeEvent(caller, def)) out.push(def);
+      if (this.authorizeEvent(caller, def, who)) out.push(def);
     }
     return out;
   }
 
-  async poll(caller: string, req: McpEventPollRequest): Promise<McpEventPollResult> {
-    const def = this.requireEvent(caller, req.name, 'poll');
+  async poll(caller: string, req: McpEventPollRequest, who?: McpEventCaller): Promise<McpEventPollResult> {
+    const def = this.requireEvent(caller, req.name, 'poll', who);
     void def;
     const args = req.arguments ?? {};
     const currentWatermark = String(this.nextSeq - 1);
@@ -432,8 +468,8 @@ export class MemoryMcpEventStore implements McpEventSet {
     };
   }
 
-  async *stream(caller: string, req: McpEventStreamRequest, signal?: AbortSignal): AsyncIterable<McpEventOccurrence> {
-    this.requireEvent(caller, req.name, 'push');
+  async *stream(caller: string, req: McpEventStreamRequest, signal?: AbortSignal, who?: McpEventCaller): AsyncIterable<McpEventOccurrence> {
+    this.requireEvent(caller, req.name, 'push', who);
     const args = req.arguments ?? {};
     let lastSeq = req.cursor !== null && req.cursor !== undefined ? parseCursor(req.cursor) : this.nextSeq - 1;
 
@@ -497,8 +533,8 @@ export class MemoryMcpEventStore implements McpEventSet {
     }
   }
 
-  async subscribe(caller: string, req: McpEventSubscribeRequest): Promise<McpEventSubscribeResult> {
-    this.requireEvent(caller, req.name, 'webhook');
+  async subscribe(caller: string, req: McpEventSubscribeRequest, who?: McpEventCaller): Promise<McpEventSubscribeResult> {
+    this.requireEvent(caller, req.name, 'webhook', who);
     validateWebhookCallbackUrl(req.callbackUrl, { allowInsecureLocalhost: this.allowInsecureLocalhost });
     if (!req.secret || req.secret.length < 16) {
       throw new McpEventError(INVALID_PARAMS, 'Webhook signing secret must be at least 16 characters');
@@ -547,9 +583,9 @@ export class MemoryMcpEventStore implements McpEventSet {
     return out;
   }
 
-  private requireEvent(caller: string, name: string, mode: McpEventDeliveryMode): McpEventDefinition {
+  private requireEvent(caller: string, name: string, mode: McpEventDeliveryMode, who?: McpEventCaller): McpEventDefinition {
     const def = this.defs.get(name);
-    if (!def || !this.authorizeEvent(caller, def)) {
+    if (!def || !this.authorizeEvent(caller, def, who)) {
       throw new McpEventError(INVALID_PARAMS, `Unknown event: ${JSON.stringify(name)}`);
     }
     if (!def.deliveryModes.includes(mode)) {

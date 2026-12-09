@@ -75,6 +75,9 @@ func (w *TypeScriptWorker) planRuntimeHandler(o *tsrestgen.APIOutput, info tsres
 		w.HandlerOptions = true
 	case tsrestgen.WorkerAudience:
 		w.Handler = "resolveAudienceMessage"
+	case tsrestgen.WorkerMCPTasks:
+		// The runner, which worker.ts builds over the API's router.
+		w.MCPTasks = true
 	}
 }
 
@@ -90,6 +93,9 @@ func (w *TypeScriptWorker) HandlerPiece() string {
 		return "search's indexing (D155)"
 	case "resolveAudienceMessage":
 		return "the audience's resolving (D156)"
+	}
+	if w.MCPTasks {
+		return "the MCP endpoint's durable tasks (#1106)"
 	}
 	return ""
 }
