@@ -376,6 +376,20 @@ CREATE SCHEMA IF NOT EXISTS {{ $view.QuotedPool }};
 {{ projectionViewDDL $view }}
 {{- end }}
 {{- end }}
+{{- if .RowRuleViews }}
+
+-- Create row-rule views: a table's rows as its row rule reaches them for
+-- the caller the session's settings name, and none while one is unset
+-- (#1097)
+{{- range $function := .RowRuleFunctions }}
+
+{{ $function.FunctionSQL }};
+{{- end }}
+{{- range $view := .RowRuleViews }}
+
+{{ rowRuleViewDDL $view }}
+{{- end }}
+{{- end }}
 {{- if .RoleSeeds }}
 
 -- Seed the roles a UserRole table's @seedRoles declares: a role of the

@@ -1,0 +1,71 @@
+{
+  "dialect": "postgres",
+  "from": "b2ee578f080fde8554e8cbb4020417f75ef437f074e7cdf3f1726ef78a6684b1",
+  "hash": "651078b14e49033364dc170fd1b74a26794855a90d988fa852d35ecbf9ef415c",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_total"
+      ],
+      "subject": "table/order/constraint/ck_order_total",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order/column/total",
+          "reason": "Order.total changes from BIGINT to DOUBLE PRECISION: the cast truncates or rounds values DOUBLE PRECISION cannot hold exactly.",
+          "subject": "table/order/column/total"
+        },
+        {
+          "class": "blocking",
+          "id": "blocking:table/order/column/total",
+          "reason": "The change rewrites order and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
+          "subject": "table/order/column/total"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/order/column/total",
+          "reason": "Order.total changes from BIGINT to DOUBLE PRECISION: servers built from the previous version still read and write BIGINT.",
+          "subject": "table/order/column/total"
+        },
+        {
+          "class": "api-breaking",
+          "id": "api-breaking:view/order_row_rule@order_row_rule",
+          "reader": "order_row_rule",
+          "reason": "The row-rule view order_row_rule no longer publishes total BIGINT as it did: a reader of it breaks.",
+          "subject": "view/order_row_rule"
+        },
+        {
+          "class": "api-breaking",
+          "id": "api-breaking:view/report.order_summary@report.order_summary",
+          "reader": "report.order_summary",
+          "reason": "The projection view report.order_summary publishes (code VARCHAR(80), total BIGINT, customer_name VARCHAR(80)) and now publishes (code VARCHAR(80), total DOUBLE PRECISION, customer_name VARCHAR(80)): its readers' Arrow schema changes.",
+          "subject": "view/report.order_summary"
+        }
+      ],
+      "index": 2,
+      "op": "alterColumnType",
+      "phase": "expand",
+      "statements": [
+        "DROP VIEW order_row_rule",
+        "DROP VIEW report.order_summary",
+        "ALTER TABLE \"order\"\n  ALTER COLUMN total TYPE DOUBLE PRECISION USING total::DOUBLE PRECISION",
+        "CREATE VIEW order_row_rule WITH (security_barrier = true) AS\n-- The rows of order its row rule reaches for the caller the settings name\n-- (app.subject, app.permissions): none while a setting is unset or empty.\nSELECT\n  \"order\".id,\n  \"order\".code,\n  \"order\".customer_id,\n  \"order\".total,\n  \"order\".reference,\n  \"order\".note,\n  \"order\".placed_at\nFROM \"order\"\nWHERE NULLIF(current_setting('app.subject', true), '') IS NOT NULL\n  AND NULLIF(current_setting('app.permissions', true), '') IS NOT NULL\n  AND (\n    (SELECT CASE WHEN jsonb_typeof(held.permissions) = 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(held.permissions) AS permission(name) WHERE permission.name IN ('orders', 'orders.admin')) ELSE false END FROM (SELECT NULLIF(current_setting('app.permissions', true), '')::jsonb AS permissions) AS held)\n    OR \"order\".customer_id = (SELECT row_rule_subject_uuid(NULLIF(current_setting('app.subject', true), '')))\n    OR \"order\".reference = NULLIF(current_setting('app.subject', true), '')::TEXT\n    OR \"order\".customer_id IN (SELECT customer.id FROM customer WHERE customer.referrer_id = (SELECT row_rule_subject_uuid(NULLIF(current_setting('app.subject', true), ''))))\n  )",
+        "COMMENT ON VIEW order_row_rule IS 'Rows of order its row rule reaches (by customerId, reference, customer.referrerId, overridePermission orders.admin); reads app.subject, app.permissions'",
+        "CREATE VIEW report.order_summary WITH (security_barrier = true) AS\n-- Projection column order is the published Arrow contract.\nSELECT -- noqa: ST06\n  base.code,\n  base.total,\n  customer.\"name\" AS customer_name\nFROM \"order\" AS base\n  INNER JOIN customer AS customer ON base.customer_id = customer.id\n",
+        "COMMENT ON VIEW report.order_summary IS 'Orders with their customer''s name, for reporting.'"
+      ],
+      "subject": "table/order/column/total",
+      "transactional": true
+    }
+  ],
+  "to": "7f462547c06086e9ca7824c2034316f488b68ca42b3a3835557c4f1f3525af60",
+  "toModel": null,
+  "version": 1
+}

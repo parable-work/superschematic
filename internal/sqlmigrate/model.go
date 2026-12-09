@@ -581,6 +581,10 @@ type View struct {
 	Columns []*ViewColumn `json:"columns"`
 	// Reads are the table columns the view reads, sorted.
 	Reads []*ColumnRef `json:"reads,omitempty"`
+	// RowRule is true for a table's row-rule view (#1097), which publishes
+	// its table's columns by name: a reader names the ones it reads, so a
+	// column the view gains breaks none.
+	RowRule bool `json:"rowRule,omitempty"`
 }
 
 // ViewColumn is one column a view publishes.

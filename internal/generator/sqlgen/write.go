@@ -183,6 +183,13 @@ func projectionViewDDL(view ProjectionView) string {
 	return statements[0] + ";\n\n" + strings.Join(statements[1:], ";\n") + ";"
 }
 
+// rowRuleViewDDL is a row-rule view's statements as create.sql writes
+// them: the view, a blank line, then its comment.
+func rowRuleViewDDL(view RowRuleView) string {
+	statements := RowRuleViewStatements(view)
+	return statements[0] + ";\n\n" + strings.Join(statements[1:], ";\n") + ";"
+}
+
 // oneLine folds a schema comment onto one line for a SQL COMMENT.
 func oneLine(doc string) string {
 	return strings.Join(strings.Fields(doc), " ")
@@ -230,6 +237,7 @@ func customTemplateFuncs() template.FuncMap {
 		"pgQuote":           pgQuote,
 		"searchIndexName":   SearchIndexName,
 		"projectionViewDDL": projectionViewDDL,
+		"rowRuleViewDDL":    rowRuleViewDDL,
 		"rawSQLAt":          rawSQLAt,
 		"rawSQLDowns":       rawSQLDowns,
 		"reverse": func(tables []Table) []Table {

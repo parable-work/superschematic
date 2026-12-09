@@ -1,0 +1,23 @@
+{
+  "dialect": "postgres",
+  "from": "b2ee578f080fde8554e8cbb4020417f75ef437f074e7cdf3f1726ef78a6684b1",
+  "hash": "3c20b021beffe1f69e9db263933ed8e0e237ade5f8ab25fe9161387aef66de2c",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceView",
+      "phase": "expand",
+      "statements": [
+        "DROP VIEW order_row_rule",
+        "CREATE VIEW order_row_rule WITH (security_barrier = true) AS\n-- The rows of order its row rule reaches for the caller the settings name\n-- (app.subject): none while a setting is unset or empty.\nSELECT\n  \"order\".id,\n  \"order\".code,\n  \"order\".customer_id,\n  \"order\".total,\n  \"order\".reference,\n  \"order\".note,\n  \"order\".placed_at\nFROM \"order\"\nWHERE NULLIF(current_setting('app.subject', true), '') IS NOT NULL\n  AND (\n    \"order\".customer_id = (SELECT row_rule_subject_uuid(NULLIF(current_setting('app.subject', true), '')))\n  )",
+        "COMMENT ON VIEW order_row_rule IS 'Rows of order its row rule reaches (by customerId); reads app.subject'"
+      ],
+      "subject": "view/order_row_rule",
+      "transactional": true
+    }
+  ],
+  "to": "bb279a566758fd1050b78327ef427b8cc074d40a47e307e953a6690a751621b5",
+  "toModel": null,
+  "version": 1
+}

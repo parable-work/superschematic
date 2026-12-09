@@ -11,8 +11,8 @@ import (
 
 // SQLOptions returns the sqlgen options a build passes for the DB service
 // cfg configures: its name, its declared dependencies (deps, keyed by
-// service name), outputs.sql.viewOwner, sourceSchema and behaviorWake,
-// and the naming's
+// service name), outputs.sql.viewOwner, sourceSchema, behaviorWake and
+// rowRuleViews, and the naming's
 // metadata key prefix, history actor setting and [sql] table, its
 // projection_timestamptz included. The clock is
 // left to the caller.
@@ -35,5 +35,19 @@ func SQLOptions(cfg *schemaconfig.SchemaConfig, outputs *registry.Outputs, deps 
 		NaiveProjectionTimestamps: n.SQL.ProjectionTimestamptz == naming.SQLTimestamptzNaive,
 
 		BehaviorWakeSchema: outputs.SQLBehaviorWakeSchema(),
+		RowRuleViews:       rowRuleViews(outputs),
 	}
+}
+
+// rowRuleViews are outputs.sql.rowRuleViews as sqlgen takes them.
+func rowRuleViews(outputs *registry.Outputs) map[string]sqlgen.RowRule {
+	views := outputs.SQLRowRuleViews()
+	if len(views) == 0 {
+		return nil
+	}
+	out := make(map[string]sqlgen.RowRule, len(views))
+	for name, view := range views {
+		out[name] = sqlgen.RowRule{By: view.By, OverridePermission: view.OverridePermission}
+	}
+	return out
 }

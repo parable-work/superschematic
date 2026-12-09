@@ -1,0 +1,32 @@
+{
+  "dialect": "postgres",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "9600d6be88d717dca8b2dcf8adf7378501f544e02c8f0e0eeae5126166fbd51a",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION row_rule_subject_uuid(subject pg_catalog.text) RETURNS pg_catalog.uuid AS $$\nDECLARE\n  n pg_catalog.numeric := 0;\n  digit pg_catalog.int4;\n  hex pg_catalog.text := '';\nBEGIN\n  -- A subject as a UUID, from its hyphenated or its base62 form (D79), or\n  -- NULL for a subject that is neither (#1097).\n  IF subject IS NULL THEN\n    RETURN NULL;\n  END IF;\n  IF subject ~ '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$' THEN\n    RETURN subject::pg_catalog.uuid;\n  END IF;\n  IF pg_catalog.length(subject) \u003c 1 OR pg_catalog.length(subject) \u003e 22 THEN\n    RETURN NULL;\n  END IF;\n  FOR i IN 1..pg_catalog.length(subject) LOOP\n    digit := pg_catalog.strpos('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', pg_catalog.substr(subject, i, 1));\n    IF digit = 0 THEN\n      RETURN NULL;\n    END IF;\n    n := n * 62 + (digit - 1);\n  END LOOP;\n  IF n \u003e 340282366920938463463374607431768211455 THEN\n    RETURN NULL;\n  END IF;\n  FOR i IN 1..32 LOOP\n    hex := pg_catalog.substr('0123456789abcdef', pg_catalog.mod(n, 16)::pg_catalog.int4 + 1, 1) || hex;\n    n := pg_catalog.div(n, 16);\n  END LOOP;\n  RETURN hex::pg_catalog.uuid;\nEND;\n$$ LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp"
+      ],
+      "subject": "function/row_rule_subject_uuid",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "createView",
+      "phase": "expand",
+      "statements": [
+        "CREATE VIEW order_row_rule WITH (security_barrier = true) AS\n-- The rows of order its row rule reaches for the caller the settings name\n-- (app.subject, app.permissions): none while a setting is unset or empty.\nSELECT\n  \"order\".id,\n  \"order\".code,\n  \"order\".customer_id,\n  \"order\".total,\n  \"order\".reference,\n  \"order\".note,\n  \"order\".placed_at\nFROM \"order\"\nWHERE NULLIF(current_setting('app.subject', true), '') IS NOT NULL\n  AND NULLIF(current_setting('app.permissions', true), '') IS NOT NULL\n  AND (\n    (SELECT CASE WHEN jsonb_typeof(held.permissions) = 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(held.permissions) AS permission(name) WHERE permission.name IN ('orders', 'orders.admin')) ELSE false END FROM (SELECT NULLIF(current_setting('app.permissions', true), '')::jsonb AS permissions) AS held)\n    OR \"order\".customer_id = (SELECT row_rule_subject_uuid(NULLIF(current_setting('app.subject', true), '')))\n    OR \"order\".reference = NULLIF(current_setting('app.subject', true), '')::TEXT\n    OR \"order\".customer_id IN (SELECT customer.id FROM customer WHERE customer.referrer_id = (SELECT row_rule_subject_uuid(NULLIF(current_setting('app.subject', true), ''))))\n  )",
+        "COMMENT ON VIEW order_row_rule IS 'Rows of order its row rule reaches (by customerId, reference, customer.referrerId, overridePermission orders.admin); reads app.subject, app.permissions'"
+      ],
+      "subject": "view/order_row_rule",
+      "transactional": true
+    }
+  ],
+  "to": "b2ee578f080fde8554e8cbb4020417f75ef437f074e7cdf3f1726ef78a6684b1",
+  "toModel": null,
+  "version": 1
+}

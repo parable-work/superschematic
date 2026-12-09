@@ -214,8 +214,19 @@ func viewHazard(c *change, before, after *View) {
 		Reader:  reader,
 	}
 	switch {
+	case after == nil && before.RowRule:
+		h.Reason = fmt.Sprintf("The row-rule view %s is dropped: its readers lose the relation.", reader)
 	case after == nil:
 		h.Reason = fmt.Sprintf("The projection view %s is dropped: its readers lose the relation and its Arrow schema.", reader)
+	case before.RowRule && after.RowRule:
+		// A reader of a row-rule view names the columns it reads, so one
+		// the view gains breaks none: only a column it loses, or one whose
+		// type changes, does (#1097).
+		lost := lostViewColumns(before, after)
+		if len(lost) == 0 {
+			return
+		}
+		h.Reason = fmt.Sprintf("The row-rule view %s no longer publishes %s as it did: a reader of it breaks.", reader, strings.Join(lost, ", "))
 	case viewColumns(before) != viewColumns(after):
 		h.Reason = fmt.Sprintf("The projection view %s publishes (%s) and now publishes (%s): its readers' Arrow schema changes.",
 			reader, viewColumns(before), viewColumns(after))
@@ -228,6 +239,22 @@ func viewHazard(c *change, before, after *View) {
 		}
 	}
 	c.hazards = append(c.hazards, h)
+}
+
+// lostViewColumns lists the columns before publishes that after does not,
+// by name and type, in before's order.
+func lostViewColumns(before, after *View) []string {
+	kept := map[string]bool{}
+	for _, col := range after.Columns {
+		kept[col.Name+" "+col.Type] = true
+	}
+	var lost []string
+	for _, col := range before.Columns {
+		if !kept[col.Name+" "+col.Type] {
+			lost = append(lost, col.Name+" "+col.Type)
+		}
+	}
+	return lost
 }
 
 // viewColumns lists a view's published columns by name and type, in order.

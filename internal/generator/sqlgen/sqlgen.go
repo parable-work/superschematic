@@ -455,6 +455,11 @@ type DDLOutput struct {
 	// a service whose outputs.sql.behaviorWake names its schema (wake.go,
 	// #1095); nil for every other.
 	BehaviorWake *BehaviorWake
+
+	// RowRuleViews are the tables' row-rule views, by table, and
+	// RowRuleFunctions the functions they call (rowrule.go, #1097).
+	RowRuleViews     []RowRuleView
+	RowRuleFunctions []RowRuleFunction
 }
 
 // RLSPolicies returns all non-nil RLS policies across entity/queue tables,
@@ -543,6 +548,11 @@ type Options struct {
 	// database's behavior wake table (outputs.sql.behaviorWake.schema,
 	// #1095). Empty writes no wake table and no wake trigger.
 	BehaviorWakeSchema string
+
+	// RowRuleViews are the row rules of the tables that take a row-rule
+	// view, by table type (outputs.sql.rowRuleViews, #1097). Empty writes
+	// none.
+	RowRuleViews map[string]RowRule
 }
 
 // plainIdentifierPattern constrains Options.ViewOwner to a plain role name
@@ -936,6 +946,10 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	}
 	output.TargetChangeTriggers = targetChangeTriggers
 	output.BehaviorWake = behaviorWake
+	output.RowRuleViews, output.RowRuleFunctions, err = buildRowRuleViews(opts.RowRuleViews, schema, opts.Dependencies, tables, joinTables, historyTables, projections)
+	if err != nil {
+		return nil, err
+	}
 
 	return output, nil
 }

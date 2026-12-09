@@ -668,8 +668,13 @@ func (d *differ) enumViewHazards(c *change, enumName string, surviving []survivi
 	}
 	var matched []string
 	seen := map[string]bool{}
+	kind := map[string]string{}
 	for _, fv := range d.from.Views {
 		rel := viewRelation(fv)
+		kind[rel] = "Projection view"
+		if fv.RowRule {
+			kind[rel] = "Row-rule view"
+		}
 		if toViews[rel] == nil || seen[rel] {
 			continue
 		}
@@ -689,6 +694,6 @@ func (d *differ) enumViewHazards(c *change, enumName string, surviving []survivi
 	}
 	sort.Strings(matched)
 	for _, rel := range matched {
-		c.addHazard(HazardAPIBreaking, rel, fmt.Sprintf("Projection view %s exposes %s, which %s", rel, enumName, detail))
+		c.addHazard(HazardAPIBreaking, rel, fmt.Sprintf("%s %s exposes %s, which %s", kind[rel], rel, enumName, detail))
 	}
 }

@@ -1,0 +1,41 @@
+{
+  "dialect": "postgres",
+  "expanded": "b2ee578f080fde8554e8cbb4020417f75ef437f074e7cdf3f1726ef78a6684b1",
+  "from": "b2ee578f080fde8554e8cbb4020417f75ef437f074e7cdf3f1726ef78a6684b1",
+  "hash": "97c1fd7c8b3f576d53e26337ad5394ceca2575d8af77b66aa63eb72261e5de03",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "api-breaking",
+          "id": "api-breaking:view/order_row_rule@order_row_rule",
+          "reader": "order_row_rule",
+          "reason": "The row-rule view order_row_rule is dropped: its readers lose the relation.",
+          "subject": "view/order_row_rule"
+        }
+      ],
+      "index": 1,
+      "op": "dropView",
+      "phase": "contract",
+      "statements": [
+        "DROP VIEW order_row_rule"
+      ],
+      "subject": "view/order_row_rule",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropFunction",
+      "phase": "contract",
+      "statements": [
+        "DROP FUNCTION row_rule_subject_uuid(TEXT)"
+      ],
+      "subject": "function/row_rule_subject_uuid",
+      "transactional": true
+    }
+  ],
+  "to": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "toModel": null,
+  "version": 1
+}

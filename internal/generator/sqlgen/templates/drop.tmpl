@@ -10,6 +10,16 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if .RowRuleViews }}
+
+-- Drop row-rule views and the functions they call (#1097)
+{{- range $view := .RowRuleViews }}
+DROP VIEW IF EXISTS {{ $view.QuotedName }};
+{{- end }}
+{{- range $function := .RowRuleFunctions }}
+DROP FUNCTION IF EXISTS {{ quote $function.Name }}(TEXT);
+{{- end }}
+{{- end }}
 {{- if .Projections }}
 
 -- Drop projection views first (they read the tables below)

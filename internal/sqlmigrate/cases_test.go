@@ -101,7 +101,8 @@ type planCase struct {
 	// viewOwner is the new version's outputs.sql.viewOwner.
 	viewOwner string
 	// optsBefore and optsAfter change each version's sqlgen options, as
-	// its outputs.sql would: a wake table's schema (#1095).
+	// its outputs.sql would: a wake table's schema (#1095), a table's
+	// row-rule view (#1097).
 	optsBefore, optsAfter func(o *sqlgen.Options)
 	// noConverge leaves the case out of the convergence tests, and
 	// noSeed applies it to tables with no rows, each with the reason.
@@ -1021,11 +1022,48 @@ var planCases = []planCase{
 		noSeed:     "the fixture's tables are the behaviors' core's to write",
 		noConverge: "the wake table is the database's and stays, so the database holds a schema and a table the new version's create.sql does not create",
 		optsBefore: behaviorWake("coordination")},
+	// A table's row-rule view (#1097): created in expand with the
+	// functions it calls, replaced when its rule changes or its table
+	// gains a column, and dropped in contract, which breaks its readers.
+	{name: "add-row-rule-view", noSQLite: "SQLite has no row-rule view",
+		optsAfter: rowRuleView(orderRule)},
+	{name: "change-row-rule-view", noSQLite: "SQLite has no row-rule view",
+		optsBefore: rowRuleView(orderRule),
+		optsAfter:  rowRuleView(sqlgen.RowRule{By: []string{"customerId"}})},
+	{name: "row-rule-view-gains-a-column", noSQLite: "SQLite has no row-rule view",
+		after: func(s *ir.Schema) {
+			addField(s, "Order", &ir.FieldDef{Name: "channel", TypeRef: ir.TypeRef{Name: "string"}})
+		},
+		optsBefore: rowRuleView(orderRule),
+		optsAfter:  rowRuleView(orderRule)},
+	{name: "row-rule-view-loses-a-column", noSQLite: "SQLite has no row-rule view",
+		after:      func(s *ir.Schema) { dropField(s, "Order", "note") },
+		optsBefore: rowRuleView(orderRule),
+		optsAfter:  rowRuleView(orderRule)},
+	{name: "row-rule-view-column-retyped", noSQLite: "SQLite has no row-rule view",
+		after: func(s *ir.Schema) {
+			fieldNamed(s, "Order", "total").TypeRef = ir.TypeRef{Name: "number"}
+			fieldNamed(s, "OrderSummary", "total").TypeRef = ir.TypeRef{Name: "number"}
+		},
+		optsBefore: rowRuleView(orderRule),
+		optsAfter:  rowRuleView(orderRule)},
+	{name: "drop-row-rule-view", noSQLite: "SQLite has no row-rule view",
+		optsBefore: rowRuleView(orderRule)},
 }
 
 // behaviorWake names the coordination schema of a version's wake table.
 func behaviorWake(schema string) func(*sqlgen.Options) {
 	return func(o *sqlgen.Options) { o.BehaviorWakeSchema = schema }
+}
+
+// orderRule holds Order to its customer's orders, the ones that name the
+// caller as their reference, and those of the customers the caller
+// referred, and lets an orders admin read every one.
+var orderRule = sqlgen.RowRule{By: []string{"customerId", "reference", "customer.referrerId"}, OverridePermission: "orders.admin"}
+
+// rowRuleView gives Order a row-rule view of rule.
+func rowRuleView(rule sqlgen.RowRule) func(*sqlgen.Options) {
+	return func(o *sqlgen.Options) { o.RowRuleViews = map[string]sqlgen.RowRule{"Order": rule} }
 }
 
 // waitingTwice are two ready messages of one order, which the plan that

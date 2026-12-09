@@ -1,0 +1,33 @@
+{
+  "dialect": "postgres",
+  "from": "b2ee578f080fde8554e8cbb4020417f75ef437f074e7cdf3f1726ef78a6684b1",
+  "hash": "d09aa08ee0e6aab30c850feb5c2a509761201c2b95bbc0be0f7c43749f806a84",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" ADD COLUMN channel TEXT"
+      ],
+      "subject": "table/order/column/channel",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "replaceView",
+      "phase": "expand",
+      "statements": [
+        "DROP VIEW order_row_rule",
+        "CREATE VIEW order_row_rule WITH (security_barrier = true) AS\n-- The rows of order its row rule reaches for the caller the settings name\n-- (app.subject, app.permissions): none while a setting is unset or empty.\nSELECT\n  \"order\".id,\n  \"order\".code,\n  \"order\".customer_id,\n  \"order\".total,\n  \"order\".reference,\n  \"order\".note,\n  \"order\".placed_at,\n  \"order\".channel\nFROM \"order\"\nWHERE NULLIF(current_setting('app.subject', true), '') IS NOT NULL\n  AND NULLIF(current_setting('app.permissions', true), '') IS NOT NULL\n  AND (\n    (SELECT CASE WHEN jsonb_typeof(held.permissions) = 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(held.permissions) AS permission(name) WHERE permission.name IN ('orders', 'orders.admin')) ELSE false END FROM (SELECT NULLIF(current_setting('app.permissions', true), '')::jsonb AS permissions) AS held)\n    OR \"order\".customer_id = (SELECT row_rule_subject_uuid(NULLIF(current_setting('app.subject', true), '')))\n    OR \"order\".reference = NULLIF(current_setting('app.subject', true), '')::TEXT\n    OR \"order\".customer_id IN (SELECT customer.id FROM customer WHERE customer.referrer_id = (SELECT row_rule_subject_uuid(NULLIF(current_setting('app.subject', true), ''))))\n  )",
+        "COMMENT ON VIEW order_row_rule IS 'Rows of order its row rule reaches (by customerId, reference, customer.referrerId, overridePermission orders.admin); reads app.subject, app.permissions'"
+      ],
+      "subject": "view/order_row_rule",
+      "transactional": true
+    }
+  ],
+  "to": "5430820da7e4470baa79b4623275658dd378034017276530da98c181691305d2",
+  "toModel": null,
+  "version": 1
+}

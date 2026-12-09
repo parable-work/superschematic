@@ -368,6 +368,7 @@ export default defineConfig({
 | `viewOwners` | Per-pool Postgres view owner overrides, keyed by pool schema name (for example `{ admin: "admin_view_owner" }`). When a projection's `pool` appears here, its migration switches to that role instead of `viewOwner`. Pools absent from the map fall back to `viewOwner`. Both pool keys and role values must be lowercase identifiers. |
 | `sourceSchema` | The Postgres schema that holds the tables the view reads. The view selects `<sourceSchema>.<table>` for its source table and every joined table, in `create.sql`, the migration pair and a migration plan, so it does not depend on the migration runner's `search_path`. A lowercase identifier. Unset leaves the tables unqualified. |
 | `dialects` | The databases the service is built for: `postgres`, and `sqlite` to also write `<out>/sql/<service>/sqlite/create.sql` and plan SQLite migrations ([Schema migrations](/superschematic/reference/migrations/#sqlite)). The list must hold `postgres`, since the Go ORM the kind always generates runs on Postgres. Unset is `["postgres"]`. A service that lists `sqlite` cannot have projections: SQLite refuses them. |
+| `rowRuleViews` | A `security_barrier` view of a table that holds a reader of the database's SQL to a row rule, by the table's type: `{ Note: { by: ["owner"], overridePermission: "notes.admin" } }` ([Row-rule views](#row-rule-views), #1097). Unset writes none. |
 | `behaviorWake` | `{ schema }`: the coordination schema that holds the database's behavior wake table, which a worker of many schemas reads to learn which queue is due ([The wake table](/superschematic/guides/api-routes/#one-worker-for-many-schemas-the-wake-table), #1095). Unset writes none. |
 
 An unknown key in the block fails the build, as does a `dialects` list
@@ -378,6 +379,38 @@ Replacing a view drops the grants on it. Roles, grants on the pool schema,
 default privileges and row-level security on the source tables stay with
 the service's hand-written migrations; the generator writes the view and
 its rules only.
+
+## Row-rule views
+
+A projection is a view you declare: its columns, its joins and its rules
+are yours. A row-rule view is a view the build derives from a table and a
+row rule: the table's own columns, held to the rows an API's
+`@tableOperation({ by, overridePermission })` would reach for the caller
+the session's settings name (#1097). `outputs.sql.rowRuleViews` names
+the tables and their rules:
+
+```ts
+outputs: {
+  sql: { rowRuleViews: { Note: { by: ["owner", "sharedWith"], overridePermission: "notes.admin" } } }
+}
+```
+
+| | A projection | A row-rule view |
+| --- | --- | --- |
+| Declared by | a `@projection` class | an entry of `outputs.sql.rowRuleViews` |
+| Created as | `"pool"."name"`, or `name` beside the tables | `<table>_row_rule` beside the tables |
+| Columns | the class's fields, the Arrow contract | the table's, but a secret's and an encrypted one's |
+| Rules | `where`, each a setting you name | the row rule's members, over `app.subject`, `app.permissions` and `app.tenant_id` |
+| A setting that is unset | raises, or matches no row with `optional` | matches no row, always |
+| Migration pair, Arrow schema, docs file | written | none: `create.sql`, `drop.sql` and a migration plan hold it |
+| Read by the ORMs | through a read-only repository | no: it is for a reader of the database's SQL |
+
+Both are created `WITH (security_barrier = true)`, and both lose their
+grants when a plan replaces them. A row-rule view names its table with no
+schema whatever `sourceSchema` says, so apply the DDL with the tables'
+schema first on the `search_path`, as `create.sql` needs for its tables.
+[A row rule for readers of the database's SQL](/superschematic/guides/api-routes/#a-row-rule-for-readers-of-the-databases-sql)
+has the settings, what each member reaches and what the build refuses.
 
 ## What verification refuses
 

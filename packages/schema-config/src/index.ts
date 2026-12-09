@@ -240,6 +240,10 @@ export type SqlOutputConfig = {
    * Keep the database's behavior wake table (#1095), for one worker that drains the behavior queues of many schemas of one Postgres database: each behavior queue's table gets a trigger that lowers its queue's row to a ready message's due time in the writer's own transaction, at its commit, and the schema gets behavior_wake_settle(queue), which the worker calls once it has drained a queue. The table is the database's: it is created when it is missing and never dropped. Postgres alone. Unset writes none.
    */
   readonly behaviorWake?: SqlBehaviorWakeConfig;
+  /**
+   * A security_barrier view of a table that holds a reader of the database's SQL to a row rule (#1097), by the table's type: <table>_row_rule publishes the table's columns, but a secret's, and serves the rows the rule reaches for the caller the session's settings name (app.subject, app.permissions as a JSON array, app.tenant_id on a tenant-scoped table), and none while one of them is unset or empty. Postgres alone. Unset writes none.
+   */
+  readonly rowRuleViews?: Readonly<Record<string, SqlRowRuleViewConfig>>;
 };
 
 /**
@@ -252,6 +256,22 @@ export type SqlBehaviorWakeConfig = {
    * @maxLength 63
    */
   readonly schema: string;
+};
+
+/**
+ * The row rule a table's row-rule view holds its rows to (#1097), in the words of an operation's row rule (D108).
+ */
+export type SqlRowRuleViewConfig = {
+  /**
+   * The members of the row that name who may reach it: a member that holds a subject (a UUID, text, a to-one relation's key, createdBy), a list of ids, a path through the table's relations ("unit.contract.parties.party"), or a seat of its Seats behavior ("seat:accountable"). A row is reached when any one names the caller.
+   * @minItems 1
+   */
+  readonly by: readonly string[];
+  /**
+   * The permission whose holder by does not hold back: they read every row. A held permission covers it when they are equal or it is nested under the held one with a dot. Unset holds every caller to by.
+   * @minLength 1
+   */
+  readonly overridePermission?: string;
 };
 
 /**

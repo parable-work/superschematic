@@ -1,0 +1,51 @@
+{
+  "dialect": "postgres",
+  "expanded": "84927177436ff16fed0750e0fd97e07596b540bb7d348d9092196129144c1905",
+  "from": "b2ee578f080fde8554e8cbb4020417f75ef437f074e7cdf3f1726ef78a6684b1",
+  "hash": "26bfd982b05104670776ab560fcd8e6014dea0d52c9dc7195941f8209824f5ba",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "api-breaking",
+          "id": "api-breaking:view/order_row_rule@order_row_rule",
+          "reader": "order_row_rule",
+          "reason": "The row-rule view order_row_rule no longer publishes note TEXT as it did: a reader of it breaks.",
+          "subject": "view/order_row_rule"
+        }
+      ],
+      "index": 1,
+      "op": "replaceView",
+      "phase": "expand",
+      "statements": [
+        "DROP VIEW order_row_rule",
+        "CREATE VIEW order_row_rule WITH (security_barrier = true) AS\n-- The rows of order its row rule reaches for the caller the settings name\n-- (app.subject, app.permissions): none while a setting is unset or empty.\nSELECT\n  \"order\".id,\n  \"order\".code,\n  \"order\".customer_id,\n  \"order\".total,\n  \"order\".reference,\n  \"order\".placed_at\nFROM \"order\"\nWHERE NULLIF(current_setting('app.subject', true), '') IS NOT NULL\n  AND NULLIF(current_setting('app.permissions', true), '') IS NOT NULL\n  AND (\n    (SELECT CASE WHEN jsonb_typeof(held.permissions) = 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(held.permissions) AS permission(name) WHERE permission.name IN ('orders', 'orders.admin')) ELSE false END FROM (SELECT NULLIF(current_setting('app.permissions', true), '')::jsonb AS permissions) AS held)\n    OR \"order\".customer_id = (SELECT row_rule_subject_uuid(NULLIF(current_setting('app.subject', true), '')))\n    OR \"order\".reference = NULLIF(current_setting('app.subject', true), '')::TEXT\n    OR \"order\".customer_id IN (SELECT customer.id FROM customer WHERE customer.referrer_id = (SELECT row_rule_subject_uuid(NULLIF(current_setting('app.subject', true), ''))))\n  )",
+        "COMMENT ON VIEW order_row_rule IS 'Rows of order its row rule reaches (by customerId, reference, customer.referrerId, overridePermission orders.admin); reads app.subject, app.permissions'"
+      ],
+      "subject": "view/order_row_rule",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order/column/note",
+          "reason": "Dropping order.note deletes the values of Order.note.",
+          "subject": "table/order/column/note"
+        }
+      ],
+      "index": 2,
+      "op": "dropColumn",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" DROP COLUMN note"
+      ],
+      "subject": "table/order/column/note",
+      "transactional": true
+    }
+  ],
+  "to": "cf1b4929328a3681306aa5da66676809c66fc562537c17817a8f8502e978df24",
+  "toModel": null,
+  "version": 1
+}
