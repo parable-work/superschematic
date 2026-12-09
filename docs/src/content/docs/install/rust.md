@@ -807,7 +807,7 @@ one line each.
 | --- | --- | --- |
 | `<db>_database` | `stackconfig::Database` | the API's database, its `authDb` or its one DB dependency |
 | `<api>_service` | `stackconfig::Service` | each API it `calls` |
-| `<bucket>_bucket` | `stackconfig::Bucket` | each bucket it lists in `buckets` (D54): `<FIELD>_NAME` and `_ENDPOINT` on GCS, or `_PROVIDER`, `_PREFIX`, `_REGION`, `_PATH_STYLE`, `_ACCOUNT`, `_ROOT` or `_URL` on S3, Azure or a local directory ([Rust on another provider](/superschematic/guides/buckets/#rust-on-another-provider)) |
+| `<bucket>_bucket` | `stackconfig::Bucket` | each bucket it lists in `buckets` (D54): `<FIELD>_NAME` and `_ENDPOINT` on GCS, or `_PROVIDER`, `_PREFIX`, `_REGION`, `_PATH_STYLE`, `_ACCOUNT`, `_ROOT` or `_URL` on S3, Azure or a local directory ([On another provider](/superschematic/guides/buckets/#on-another-provider)) |
 | `<store>_memory_store` | `Option<stackconfig::MemoryStore>` | each memory store it lists in `memoryStores` (D75); `None` when the field is unset, a disabled store |
 | `<api>_callers` | `ServiceAuthConfig` | an API with `@requireService` or `@allowService`; `values-schema.json` lists its variables, which a deployment outside a stack sets |
 | `<api>_cors` | `stackconfig::Cors` | every API: the origins of the sites that call it, none where no site does |

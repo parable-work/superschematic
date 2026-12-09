@@ -3980,16 +3980,27 @@ export default defineConfig({ name: "shop-api", kind: SchemaKind.API, authDb: Sh
   bucket links nothing of Google's. Every bucket connection is GCS's
   today, gcp's and the local emulator's, so the build decides by the
   bucket alone, where Cloud SQL's connector is decided per environment.
-  A TypeScript server opens each bucket with `openBucket` from the HTTP
-  runtime's `./gcs` entry, whose `@google-cloud/storage` is an optional
-  peer, and its `package.json` depends on it only with a bucket. A Rust
-  server, job or worker opens each with `bucket::open`, which calls
-  `gcs::open_bucket` behind the runtime's `gcs` feature, which its crate
-  turns on only with a bucket; a connection whose `<field>_PROVIDER` names
-  s3, azure or local opens through the runtime's `bucket-s3`,
-  `bucket-azure` or `bucket-local` feature instead (#1088), which no
-  target derives yet.
-  It links no Google library, as Rust's Cloud SQL connection links none
+  `buckets.go` opens each bucket with the runtime's `bucket.Open`, handing
+  it the GCS opener it writes. A TypeScript server opens each with
+  `openBucket` from the HTTP runtime's `./buckets` entry, which imports
+  the `./gcs` entry, whose `@google-cloud/storage` is an optional peer,
+  only for a connection on GCS, and its `package.json` depends on it only
+  with a bucket. A Rust server, job or worker opens each with
+  `bucket::open`, which calls `gcs::open_bucket` behind the runtime's
+  `gcs` feature, which its crate turns on only with a bucket.
+- **Other providers (#1088).** A connection whose `<field>_PROVIDER`
+  names s3, azure or local, which no target derives yet, opens on that
+  provider in all three languages, under the `<field>_PREFIX` it names:
+  Go's `bucket.Open` and TypeScript's `openBucket` call S3's and Azure's
+  REST APIs with no SDK, signing S3's requests and URLs with SigV4 and
+  Azure's with Shared Key or a SAS, and keep a local directory's objects
+  on Rust's layout; TypeScript imports each provider's module only when a
+  connection names it; Rust opens them through the runtime's `bucket-s3`,
+  `bucket-azure` and `bucket-local` features, over `object_store`. The
+  three readers hold the variables to the shared vectors, and each
+  runtime's provider tests run one contract against a temporary
+  directory, versitygw and Azurite.
+- **GCS from Rust.** Rust's GCS bucket links no Google library, as Rust's Cloud SQL connection links none
   (D57): it calls Cloud Storage's JSON API over the runtime's reqwest
   client with an OAuth access token for the workload's account from the
   metadata server, kept until 3 minutes 45 seconds before it expires,

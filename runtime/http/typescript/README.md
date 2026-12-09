@@ -286,6 +286,10 @@ Its entry points:
   `Injection` and `useCredential`, through which a credential reaches only
   the runner. It imports node:async_hooks alone, as a Worker has it.
   `examples/runtime-providers` holds six provider packages.
+- `@superschematic/http-runtime/buckets`, `openBucket`, which opens a
+  `Bucket` on the provider a bucket connection names, under its prefix
+  (#1088, below), importing that provider's module only when it opens
+  one.
 - `@superschematic/http-runtime/gcs`, a `Bucket` on GCS, or on an
   emulator that serves its API, over a derived bucket connection (below).
   It is the only entry that imports `@google-cloud/storage`.
@@ -994,7 +998,19 @@ whole, names it `sha256/<hex>` by its SHA-256 and writes it if absent,
 and `has`, `missing`, `get` and `signedUrl` read by hash, as the Go
 runtime's `bucket.ContentBucket` does
 (`runtime/http/testdata/content_bucket_parity.json`).
-`openBucket(connection, { env })`, from `@superschematic/http-runtime/gcs`,
+`openBucket(connection, { env })`, from `@superschematic/http-runtime/buckets`,
+opens one over a `BucketConnection` on the provider it names, as Go's
+`bucket.Open` and Rust's `bucket::open` do (#1088), and resolves to it:
+on S3, over the REST API with SigV4 and AWS's credential chain
+(`src/bucket-s3.ts`); on Azure Blob Storage, over the REST API with an
+account key, a SAS or an Entra token (`src/bucket-azure.ts`); on a local
+directory, on the Go and Rust runtimes' layout (`src/bucket-local.ts`);
+and under the connection's prefix, through `prefixBucket`. Each is
+imported only when a connection names it. `src/bucket-providers.test.ts`
+runs the contract on a temporary directory, and on versitygw and Azurite
+when `SUPERSCHEMATIC_TEST_S3_ENDPOINT` and
+`SUPERSCHEMATIC_TEST_AZURE_ENDPOINT` name them.
+On GCS, the `./gcs` entry's `openBucket(connection, { env })`
 opens one over a `BucketConnection` with `@google-cloud/storage`, an
 optional peer dependency that a server installs only when its APIs list a
 bucket. A connection with an endpoint, or `STORAGE_EMULATOR_HOST`,

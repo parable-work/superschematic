@@ -19,8 +19,8 @@ and D54 in the [decision log](https://github.com/parable-work/superschematic/blo
 | Built | Not built yet |
 | --- | --- |
 | the `Bucket` kind, `buckets` in an API's config, and the `bucket` deployable and edge | |
-| `Deps` gains a bucket per listed bucket, in Go, TypeScript and Rust, implemented over GCS, in TypeScript over an R2 binding on Workers, and in Rust over S3, Azure Blob Storage or a local directory too, under a prefix the environment names ([Rust on another provider](#rust-on-another-provider)) | a bucket on another provider from Go |
-| | a target that places a bucket on S3, Azure or a local directory: Rust reads the variables, and the environment sets them |
+| `Deps` gains a bucket per listed bucket, in Go, TypeScript and Rust, implemented over GCS, over S3, Azure Blob Storage or a local directory, under a prefix the environment names ([On another provider](#on-another-provider)), and in TypeScript over an R2 binding on Workers | |
+| | a target that places a bucket on S3, Azure or a local directory: the runtimes read the variables, and the environment sets them |
 | signed URLs to upload or download an object directly | |
 | `stack dev` runs fake-gcs-server with a bucket per Bucket service | |
 | on gcp, a private Cloud Storage bucket per Bucket service, with its grants | |
@@ -315,11 +315,14 @@ job, which puts objects in its bucket on the emulator, its worker, which
 reads and deletes them, and its server, which lists the rest and signs a
 URL that downloads one.
 
-## Rust on another provider
+## On another provider
 
-A Rust server, job or worker opens each bucket with the HTTP runtime's
-`bucket::open`, which reads the provider from the bucket field's
-variables. Without `<field>_PROVIDER` the bucket is on GCS, as every
+A server, job or worker opens each bucket with its HTTP runtime's open
+function, which reads the provider from the bucket field's variables:
+`bucket.Open` in Go, `openBucket` from
+`@superschematic/http-runtime/buckets` in TypeScript, and `bucket::open`
+in Rust. The three read the variables alike and refuse the same
+mistakes. Without `<field>_PROVIDER` the bucket is on GCS, as every
 connection the gcp and local targets derive is, so nothing changes there.
 An environment the targets do not set up, such as a Kubernetes cluster
 you run, sets the variables itself:
@@ -350,14 +353,22 @@ the instance's metadata. On Azure it is the identity Azure's chain finds: a
 workload or managed identity, a client secret, or an account key or SAS
 in the `AZURE_STORAGE_*` variables.
 
-Each provider is a feature of the HTTP runtime, off by default, so a
-GCS build compiles none of them: `bucket-s3` and `bucket-azure`, over the
-`object_store` crate, and `bucket-local`, or `bucket-all` for every one.
-The Cargo.toml superschematic writes for an entrypoint that opens a bucket
-forwards the four, so `cargo build --features bucket-all` in its directory
-builds a binary that runs on any of them. The image the Dockerfile builds
-takes GCS's alone. A provider the build leaves out fails at start, naming
-the feature.
+Go and TypeScript call S3's and Azure's REST APIs themselves, signing
+each request, and depend on neither cloud's SDK. A Go binary links every
+provider; it adds no module. A TypeScript server imports a provider's code
+only when a connection names it, so one on GCS loads none of the others,
+and one on S3, Azure or a directory needs no GCS client at run time. A
+Worker opens its buckets with `openR2Bucket` from
+`@superschematic/http-runtime/r2` and reads no provider.
+
+In Rust each provider is a feature of the HTTP runtime, off by default, so
+a GCS build compiles none of them: `bucket-s3` and `bucket-azure`, over
+the `object_store` crate, and `bucket-local`, or `bucket-all` for every
+one. The Cargo.toml superschematic writes for an entrypoint that opens a
+bucket forwards the four, so `cargo build --features bucket-all` in its
+directory builds a binary that runs on any of them. The image the
+Dockerfile builds takes GCS's alone. A provider the build leaves out
+fails at start, naming the feature.
 
 What differs by provider:
 
@@ -366,7 +377,8 @@ What differs by provider:
   system does only when the name is free.
 - **A put** on S3 and Azure reads a streamed body whole, then sends one
   request; GCS's streams it. Its answer has no `updated`.
-- **A list** on S3 and Azure answers no content type for its objects.
+- **A list** on S3 answers no content type for its objects, nor does
+  Rust's on Azure. A list on every provider answers names in byte order.
 - **A delete** on S3 heads the object first, since S3 deletes a missing
   object without a word.
 - **A signed URL** on S3 is a V4 presigned URL, with a `PUT`'s content type
@@ -377,7 +389,7 @@ What differs by provider:
   one, needs another provider.
 - **A name** on S3, Azure and a directory is slash-separated segments
   with no empty, `.` or `..` segment and no leading or trailing slash, as
-  `object_store` and a file's path take it. On a directory a name is a
+  `object_store` and a file's path take it, in all three languages. On a directory a name is a
   file under the root, its content type a file of the same name under
   `<root>/.superschematic/types/`, and no object's name is a directory of
   another's.
