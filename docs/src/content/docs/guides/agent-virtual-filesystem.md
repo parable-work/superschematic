@@ -172,7 +172,7 @@ echo '{"id":"ord_123"}' | api get_order           # JSON on stdin
   (including `confirmationToken`) on `stdout` so the agent can ask the user for
   explicit confirmation before re-calling with `--confirmation-token <token>`.
 
-## A checklist and memory
+## A checklist, live budget, and prompt style
 
 `checklist: true` adds `/tmp/todo.json` and a `todo` command the model keeps
 its plan in, with the hidden `_Stop` and `_PostCompact` lifecycle hooks
@@ -180,6 +180,19 @@ that remind it of open items (#941). `memory: { store, scope }` mounts an
 agent's [durable memory](/superschematic/guides/agent-runs/#durable-memory)
 read-only at `/memory/`: `INDEX.tsv`, `core.md`, and each cold entry as
 `/memory/<slug>.md`, read when first opened (#942).
+
+Pass `context: { budget: () => ({ elapsedSeconds, maxSeconds, remainingSeconds, turnsUsed, maxTurns, pacing }) }`
+(or a static snapshot object) to mount `/context/budget.json` read-only. When
+`budget` is a function, every read (`cat /context/budget.json`) evaluates the
+provider fresh so the agent can check real elapsed time and remaining budget
+before planning parallel work.
+
+For frontier models that need environment facts without prescriptive
+turn-batching rules, pass `promptStyle: 'minimal'` on `createVfsSession` or
+`vfs.systemPrompt({ promptStyle: 'minimal' })`. Minimal mode emits
+`[ENVIRONMENT_NOTES]` (the `just-bash` `jq` caveat, `api` shaping flags,
+HTTP `428` confirmation handling, and grounding) instead of
+`[FAST_EXECUTION_RULES]`.
 
 ## Security boundaries and limits
 

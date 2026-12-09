@@ -584,4 +584,82 @@ describe('Untrusted api tool taint propagation & untrusted spill checkpoint excl
     expect(files).toContain('artifacts-projection.ts');
     expect(files).toContain('index.ts');
   });
+
+  it('mounts dynamic /context/budget.json re-evaluated on every read and enforces EROFS', async () => {
+    const mock = makeMockToolSet(BASE_TOOLS, { get_metrics: () => ({ ok: true }) });
+    let turns = 1;
+    let elapsed = 12;
+
+    const session = await createVfsSession({
+      toolSet: mock.set,
+      mode: 'thin',
+      context: {
+        budget: () => ({
+          elapsedSeconds: elapsed,
+          maxSeconds: 300,
+          remainingSeconds: 300 - elapsed,
+          turnsUsed: turns,
+          maxTurns: 10,
+          remainingTurns: 10 - turns,
+          pacing: 'fast',
+        }),
+      },
+    });
+
+    expect(session.contextPaths).toContain('/context/budget.json');
+    const ls = await session.exec('ls /context');
+    expect(ls.exitCode).toBe(0);
+    expect(ls.stdout).toContain('budget.json');
+
+    const first = await session.exec('cat /context/budget.json');
+    expect(first.exitCode).toBe(0);
+    expect(JSON.parse(first.stdout)).toMatchObject({
+      elapsedSeconds: 12,
+      remainingSeconds: 288,
+      turnsUsed: 1,
+      remainingTurns: 9,
+      pacing: 'fast',
+    });
+
+    // Advance live counters; next read reflects fresh values without recreating the session.
+    turns = 4;
+    elapsed = 95;
+    const second = await session.exec('cat /context/budget.json');
+    expect(second.exitCode).toBe(0);
+    expect(JSON.parse(second.stdout)).toMatchObject({
+      elapsedSeconds: 95,
+      remainingSeconds: 205,
+      turnsUsed: 4,
+      remainingTurns: 6,
+      pacing: 'fast',
+    });
+
+    // Writes to /context/budget.json fail read-only.
+    const writeAttempt = await session.exec('echo "{}" > /context/budget.json');
+    expect(writeAttempt.exitCode).not.toBe(0);
+    expect(writeAttempt.stderr).toContain('EROFS');
+  });
+
+  it('supports promptStyle minimal vs standard on createVfsSession and systemPrompt()', async () => {
+    const mock = makeMockToolSet(BASE_TOOLS, { get_metrics: () => ({ ok: true }) });
+    const session = await createVfsSession({
+      toolSet: mock.set,
+      mode: 'thin',
+      promptStyle: 'minimal',
+    });
+
+    const minimalPrompt = session.systemPrompt({ extraRules: ['- Custom boundary note.'] });
+    expect(minimalPrompt).toContain('[VIRTUAL_WORKSPACE]');
+    expect(minimalPrompt).toContain('[ENVIRONMENT_NOTES]');
+    expect(minimalPrompt).toContain('--slurpfile');
+    expect(minimalPrompt).toContain('HTTP 428');
+    expect(minimalPrompt).toContain('Custom boundary note.');
+    expect(minimalPrompt).not.toContain('[FAST_EXECUTION_RULES]');
+    expect(minimalPrompt).not.toContain('Minimize turns');
+
+    // Explicit per-call override back to standard restores [FAST_EXECUTION_RULES].
+    const standardPrompt = session.systemPrompt({ promptStyle: 'standard' });
+    expect(standardPrompt).toContain('[FAST_EXECUTION_RULES]');
+    expect(standardPrompt).not.toContain('[ENVIRONMENT_NOTES]');
+  });
 });

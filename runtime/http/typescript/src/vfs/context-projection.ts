@@ -2,10 +2,27 @@
 // Eliminates turn-1 boilerplate by surfacing task prompt, target records,
 // run metadata, and caller-supplied app context documents under `/context/`.
 // Zero `node:*` imports — compatible with Node, Bun, and Cloudflare Workers.
-import { InMemoryFs, type InitialFiles } from 'just-bash/browser';
+import { InMemoryFs, type FsStat, type InitialFiles } from 'just-bash/browser';
 import { ReadOnlyFs } from './readonly-fs.js';
 
 type ReadFileOpts = Parameters<ReadOnlyFs['readFile']>[1];
+
+export interface VfsContextBudgetSnapshot {
+  readonly elapsedSeconds?: number;
+  readonly maxSeconds?: number;
+  readonly remainingSeconds?: number;
+  readonly turnsUsed?: number;
+  readonly maxTurns?: number;
+  readonly remainingTurns?: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly pacing?: 'fast' | 'balanced' | 'thorough';
+  readonly [k: string]: unknown;
+}
+
+export type VfsContextBudgetProvider =
+  | VfsContextBudgetSnapshot
+  | (() => VfsContextBudgetSnapshot | Promise<VfsContextBudgetSnapshot>);
 
 export interface VfsContextTarget {
   readonly table: string;
@@ -34,6 +51,8 @@ export interface VfsContextConfig {
   readonly targets?: readonly VfsContextTarget[];
   /** Run metadata and limits; mounted at `/context/run.json`. */
   readonly run?: VfsContextRunMeta;
+  /** Live or static resource budget snapshot; mounted at `/context/budget.json` and re-evaluated on every read when a function is provided. */
+  readonly budget?: VfsContextBudgetProvider;
   /** Caller-supplied read-only context documents mounted at `/context/app/<safeName>.json`. */
   readonly app?: Readonly<Record<string, unknown>>;
   /** Optional hook fired on every read of `/context/task.md` (including cached re-reads). */
@@ -121,29 +140,63 @@ function stringifyJsonPretty(value: unknown): string {
   return `${serialized ?? 'null'}\n`;
 }
 
+const textEncoder = new TextEncoder();
+
 class ContextFs extends ReadOnlyFs {
   constructor(
     inner: InMemoryFs,
     private readonly onTaskRead: (() => void) | undefined,
+    private readonly budgetProvider: (() => VfsContextBudgetSnapshot | Promise<VfsContextBudgetSnapshot>) | undefined,
     reason: string
   ) {
     super(inner, reason);
   }
 
+  private async renderLiveBudget(): Promise<string> {
+    const snap = await this.budgetProvider!();
+    return stringifyJsonPretty(snap);
+  }
+
   override async readFile(path: string, options?: ReadFileOpts): Promise<string> {
+    const norm = normalizeMountPath(path);
+    if (norm === '/budget.json' && this.budgetProvider) {
+      return this.renderLiveBudget();
+    }
     const content = await super.readFile(path, options);
-    if (normalizeMountPath(path) === '/task.md') {
+    if (norm === '/task.md') {
       this.onTaskRead?.();
     }
     return content;
   }
 
   override async readFileBuffer(path: string): Promise<Uint8Array> {
+    const norm = normalizeMountPath(path);
+    if (norm === '/budget.json' && this.budgetProvider) {
+      return textEncoder.encode(await this.renderLiveBudget());
+    }
     const buf = await super.readFileBuffer(path);
-    if (normalizeMountPath(path) === '/task.md') {
+    if (norm === '/task.md') {
       this.onTaskRead?.();
     }
     return buf;
+  }
+
+  override async stat(path: string): Promise<FsStat> {
+    const st = await super.stat(path);
+    if (normalizeMountPath(path) === '/budget.json' && this.budgetProvider) {
+      const bytes = textEncoder.encode(await this.renderLiveBudget());
+      return { ...st, size: bytes.byteLength };
+    }
+    return st;
+  }
+
+  override async lstat(path: string): Promise<FsStat> {
+    const st = await super.lstat(path);
+    if (normalizeMountPath(path) === '/budget.json' && this.budgetProvider) {
+      const bytes = textEncoder.encode(await this.renderLiveBudget());
+      return { ...st, size: bytes.byteLength };
+    }
+    return st;
   }
 }
 
@@ -171,6 +224,12 @@ export function createVfsContextFs(config: VfsContextConfig): BuiltVfsContextFs 
   if (config.run !== undefined) {
     files['/run.json'] = stringifyJsonPretty(config.run);
     advertisedPaths.push('/context/run.json');
+  }
+
+  const budgetProvider = typeof config.budget === 'function' ? config.budget : undefined;
+  if (config.budget !== undefined) {
+    files['/budget.json'] = budgetProvider ? '{}\n' : stringifyJsonPretty(config.budget);
+    advertisedPaths.push('/context/budget.json');
   }
 
   if (config.app !== undefined) {
@@ -208,6 +267,7 @@ export function createVfsContextFs(config: VfsContextConfig): BuiltVfsContextFs 
   const fs = new ContextFs(
     mem,
     config.onTaskRead,
+    budgetProvider,
     config.readOnlyReason ?? '/context is read-only run context; use /tmp for scratch files'
   );
 

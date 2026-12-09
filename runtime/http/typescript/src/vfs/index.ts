@@ -82,6 +82,13 @@ import {
 
 export type VfsMode = 'thin' | 'full';
 
+/**
+ * Controls how prescriptive `systemPrompt()` is:
+ * - `'standard'` (default): includes `[FAST_EXECUTION_RULES]` guidance for smaller or older models.
+ * - `'minimal'`: omits prescriptive turn-batching rules and keeps only factual environment constraints and safety boundaries.
+ */
+export type VfsPromptStyle = 'minimal' | 'standard';
+
 export interface VfsSkillDoc {
   /** Filename slug mounted at `/skills/<slug>.md`. */
   readonly slug: string;
@@ -212,12 +219,16 @@ export interface CreateVfsSessionOptions {
   readonly artifacts?: VfsArtifactsConfig;
   /** Optional composable virtual CLI commands registered inside the virtual bash session alongside `api`. */
   readonly commands?: readonly VfsVirtualCommand[];
+  /** Default prompt style used by `systemPrompt()` (`'standard'` unless set to `'minimal'`). */
+  readonly promptStyle?: VfsPromptStyle;
 }
 
 export interface VfsSystemPromptOptions {
   /** Optional role/persona introduction placed above the virtual workspace guide. */
   readonly intro?: string;
-  /** Optional additional rules appended under `[FAST_EXECUTION_RULES]`. */
+  /** Prompt verbosity style (`'minimal'` omits prescriptive micro-rules; defaults to session's `promptStyle` or `'standard'`). */
+  readonly promptStyle?: VfsPromptStyle;
+  /** Optional additional rules appended under `[FAST_EXECUTION_RULES]` or `[ENVIRONMENT_NOTES]`. */
   readonly extraRules?: readonly string[];
   /** Optional trailing section appended after the workspace rules. */
   readonly outro?: string;
@@ -983,6 +994,28 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
       '`/skills`',
     ];
 
+    const promptStyle: VfsPromptStyle = promptOpts.promptStyle ?? options.promptStyle ?? 'standard';
+    const rulesSection =
+      promptStyle === 'minimal'
+        ? [
+            '[ENVIRONMENT_NOTES]',
+            `- \`just-bash\` \`jq\` does not support \`--slurpfile\` (run \`jq -s\` per file).`,
+            `- \`${commandName} <handle>\` supports \`--fields a,b.c\` (or \`--select\`), \`--count\`, and \`--compact\` (JSONL) when the operation does not define those parameter names.`,
+            `- Exit code 2 from \`${commandName}\` means HTTP 428 confirmation/approval required: stop and obtain explicit confirmation before re-calling with \`--confirmation-token\`.`,
+            `- Ground every claim in real output from \`${toolName}\`; never invent records, IDs, or values.`,
+            ...(promptOpts.extraRules ?? []),
+          ]
+        : [
+            '[FAST_EXECUTION_RULES]',
+            `- **Minimize turns:** Do NOT spend separate turns running \`ls\` before reading files. You already know the layout above — chain guide reads, data reads, \`${commandName}\` calls, and \`jq\` aggregations into **one compound \`${toolName}\` call** whenever possible.`,
+            `- **Use exact flags & inspect before \`jq\` projection:** Check \`/ops/INDEX.tsv\` \`params\` column (\`*\` = required) so you pass exact flag names on the first try. Do NOT filter small JSON responses through guessed \`jq\` field names before seeing them — print them raw or inspect \`keys\`. Note: \`just-bash\` \`jq\` does not support \`--slurpfile\` (run \`jq -s\` per file).`,
+            `- **Shape large \`${commandName}\` responses inline:** Use \`--fields a,b.c\` (or \`--select a,b.c\`), \`--count\`, and \`--compact\` (JSONL for \`grep\`/\`awk\`/\`wc\`) on \`${commandName} <handle>\` to keep outputs concise when the operation does not define those parameter names.`,
+            `- **Do exact math in \`jq\`/\`awk\`:** Compute sums, averages, counts, deltas, and rankings with \`jq\` or \`awk\` instead of mental arithmetic.`,
+            `- **Never invent records, IDs, or values.** Ground every claim in real output from \`${toolName}\`.`,
+            `- **Confirm writes:** If an \`${commandName}\` call returns exit code 2 (HTTP 428 confirmation/approval required), stop and present the proposed action clearly for explicit confirmation before re-calling with \`--confirmation-token\`.`,
+            ...(promptOpts.extraRules ?? []),
+          ];
+
     sections.push(
       ...contextSectionLines,
       '[VIRTUAL_WORKSPACE]',
@@ -996,14 +1029,7 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
       ...memoryLines,
       `- \`/tmp/\` — writable scratchpad (nothing in ${roMounts.slice(0, -1).join(', ')}, or ${roMounts[roMounts.length - 1]} is writable).`,
       '',
-      '[FAST_EXECUTION_RULES]',
-      `- **Minimize turns:** Do NOT spend separate turns running \`ls\` before reading files. You already know the layout above — chain guide reads, data reads, \`${commandName}\` calls, and \`jq\` aggregations into **one compound \`${toolName}\` call** whenever possible.`,
-      `- **Use exact flags & inspect before \`jq\` projection:** Check \`/ops/INDEX.tsv\` \`params\` column (\`*\` = required) so you pass exact flag names on the first try. Do NOT filter small JSON responses through guessed \`jq\` field names before seeing them — print them raw or inspect \`keys\`. Note: \`just-bash\` \`jq\` does not support \`--slurpfile\` (run \`jq -s\` per file).`,
-      `- **Shape large \`${commandName}\` responses inline:** Use \`--fields a,b.c\` (or \`--select a,b.c\`), \`--count\`, and \`--compact\` (JSONL for \`grep\`/\`awk\`/\`wc\`) on \`${commandName} <handle>\` to keep outputs concise when the operation does not define those parameter names.`,
-      `- **Do exact math in \`jq\`/\`awk\`:** Compute sums, averages, counts, deltas, and rankings with \`jq\` or \`awk\` instead of mental arithmetic.`,
-      `- **Never invent records, IDs, or values.** Ground every claim in real output from \`${toolName}\`.`,
-      `- **Confirm writes:** If an \`${commandName}\` call returns exit code 2 (HTTP 428 confirmation/approval required), stop and present the proposed action clearly for explicit confirmation before re-calling with \`--confirmation-token\`.`,
-      ...(promptOpts.extraRules ?? [])
+      ...rulesSection
     );
 
     if (promptOpts.outro?.trim()) {
@@ -1076,6 +1102,8 @@ export {
   createVfsContextFs,
   sanitizeContextAppKey,
   type BuiltVfsContextFs,
+  type VfsContextBudgetProvider,
+  type VfsContextBudgetSnapshot,
   type VfsContextConfig,
   type VfsContextRunMeta,
   type VfsContextTarget,
