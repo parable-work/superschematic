@@ -933,9 +933,10 @@ func buildWorkerdSpec(
 
 	translateDeployable := func(deployable, kind string, port int, entries []EnvVar) (workerdWorker, error) {
 		svcPrefix := "srv-"
-		if kind == "job" {
+		switch kind {
+		case "job":
 			svcPrefix = "job-"
-		} else if kind == "worker" {
+		case "worker":
 			svcPrefix = "wrk-"
 		}
 		w := workerdWorker{
@@ -1036,11 +1037,12 @@ func buildWorkerdSpec(
 		slices.Sort(w.MemoryStoreBindings)
 
 		// Attach Workflows & Crons for workers and jobs.
-		if kind == "worker" {
+		switch kind {
+		case "worker":
 			wfName := capnpServiceID("wake-", deployable)
 			w.Workflows = append(w.Workflows, workerdWorkflow{Name: wfName, ClassName: ir.QueueWakeClass})
 			w.Crons = []string{"* * * * *"}
-		} else if kind == "job" {
+		case "job":
 			wfName := capnpServiceID("job-", deployable)
 			w.Workflows = append(w.Workflows, workerdWorkflow{Name: wfName, ClassName: ir.JobRunClass})
 		}
@@ -1362,7 +1364,7 @@ func (p *Provisioner) runStandaloneWorkerdJob(ctx context.Context, req registry.
 		}
 	}
 	// Append a one-shot test runner worker that invokes the job's scheduled().
-	runnerJS := fmt.Sprintf("export default { async test(ctrl, env) { const res = await env.TARGET_JOB.scheduled({ cron: 'manual', scheduledTime: Date.now() }); if (res && res.outcome && res.outcome !== 'ok') throw new Error('job failed: ' + res.outcome); } };\n")
+	const runnerJS = "export default { async test(ctrl, env) { const res = await env.TARGET_JOB.scheduled({ cron: 'manual', scheduledTime: Date.now() }); if (res && res.outcome && res.outcome !== 'ok') throw new Error('job failed: ' + res.outcome); } };\n"
 	runnerFile := "job-runner-" + capnpServiceID("", j.Deployable) + ".js"
 	if err := os.WriteFile(filepath.Join(workDir, runnerFile), []byte(runnerJS), 0o644); err != nil {
 		return err
