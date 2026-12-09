@@ -3,12 +3,15 @@
 package main
 
 // The buckets of server Storefront, which its APIs list
-// (docs/stack-model.md, section 8.9, D54), are on GCS, or on an emulator
-// that serves GCS's API in its place, such as the local target's
-// fake-gcs-server. The build writes this file only into an entrypoint whose
-// APIs list a bucket, so only such a module requires GCS's Go client.
+// (docs/stack-model.md, section 8.9, D54), are on the provider each
+// connection names (#1088), which the HTTP runtime's bucket.Open picks: on
+// S3, Azure Blob Storage or a local directory with the runtime's own, and
+// on GCS, or on an emulator that serves GCS's API in its place, such as the
+// local target's fake-gcs-server, with openGCSBucket. The build writes this
+// file only into an entrypoint whose APIs list a bucket, so only such a
+// module requires GCS's Go client.
 //
-// A connection with an endpoint, or a process with STORAGE_EMULATOR_HOST
+// A GCS connection with an endpoint, or a process with STORAGE_EMULATOR_HOST
 // set, reaches an emulator, with no credential. On GCS the client takes the
 // application default credentials: on Cloud Run, the workload's own account.
 //
@@ -58,20 +61,30 @@ var gcsClients = struct {
 	emulatorKey []byte
 }{byEndpoint: map[string]*storage.Client{}}
 
-// openBucket opens the bucket field named field, which the environment sets
-// as field_NAME, and field_ENDPOINT when an emulator serves the bucket.
-// Opening makes no request; the first operation does.
+// openBucket opens the bucket field named field on the provider its
+// connection names, under its prefix. Opening makes no request; the first
+// operation does.
 func openBucket(ctx context.Context, field string, conn stackconfig.Bucket) (bucket.Bucket, error) {
+	b, err := bucket.Open(ctx, conn, openGCSBucket)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", field, err)
+	}
+	return b, nil
+}
+
+// openGCSBucket opens a bucket on GCS, which the environment names as
+// field_NAME, and field_ENDPOINT when an emulator serves the bucket.
+func openGCSBucket(ctx context.Context, conn stackconfig.Bucket) (bucket.Bucket, error) {
 	endpoint := emulatorEndpoint(conn)
 	client, err := gcsClient(ctx, endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", field, err)
+		return nil, err
 	}
 	b := &gcsBucket{name: conn.Name, handle: client.Bucket(conn.Name)}
 	if endpoint != "" {
 		u, err := url.Parse(endpoint)
 		if err != nil {
-			return nil, fmt.Errorf("%s_ENDPOINT: %w", field, err)
+			return nil, fmt.Errorf("endpoint: %w", err)
 		}
 		key, err := emulatorKey()
 		if err != nil {

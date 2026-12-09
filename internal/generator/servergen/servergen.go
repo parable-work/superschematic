@@ -970,7 +970,7 @@ var reserved = []string{
 	"connectCloudSQL", "cloudSQLDialer", "cloudSQLDial", "cloudSQLConfig",
 	"identity", "identityConfig", "stdlib", "method", "requested", "idempotency",
 	"jobs", "started",
-	"openBucket", "contentBucket", "closeBuckets", "gcsBucket", "gcsClient", "gcsClients", "emulatorEndpoint", "emulatorSigner",
+	"openBucket", "openGCSBucket", "contentBucket", "closeBuckets", "gcsBucket", "gcsClient", "gcsClients", "emulatorEndpoint", "emulatorSigner",
 	"emulatorSigning", "emulatorKey", "objectOf", "bucket", "storage", "iterator", "option", "io", "rand", "rsa",
 	"x509", "pem", "strings", "sync", "url",
 	"workers", "worker", "queue", "concurrency",

@@ -1169,8 +1169,9 @@ func bucketVariables(t *testing.T, field, endpoint string) []string {
 // bucket gets builds with GCS's Go client and reaches fake-gcs-server,
 // which a container runs, through the derived variables of a bucket
 // connection to it: it puts, gets, lists and deletes objects and signs
-// URLs the emulator takes (testdata/buckets_test.go, run in Storefront's
-// module). It needs Docker and the module proxy, and skips without them.
+// URLs the emulator takes, and opens a connection on a local directory
+// through the HTTP runtime's bucket.Open (testdata/buckets_test.go, run in
+// Storefront's module). It needs Docker and the module proxy, and skips without them.
 func TestBucketsReachTheEmulator(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
@@ -1222,13 +1223,14 @@ func TestBucketsReachTheEmulator(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	test := exec.Command("go", "test", "-v", "-count=1", "-run", "^(TestBucketOnTheEmulator|TestPutIfAbsentFindsATakenObjectPastAChunk)$", ".")
+	test := exec.Command("go", "test", "-v", "-count=1", "-run", "^(TestBucketOnTheEmulator|TestPutIfAbsentFindsATakenObjectPastAChunk|TestBucketOnALocalDirectory)$", ".")
 	test.Dir = dir
 	// PWD keeps go in dir as the build saw it, through a symlinked
 	// temporary directory, which the replaces' relative paths count from.
 	test.Env = append(os.Environ(), append(bucketVariables(t, "SHOP_MEDIA_BUCKET", endpoint), "PWD="+dir)...)
 	if out, err := test.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS: TestBucketOnTheEmulator") ||
-		!strings.Contains(string(out), "--- PASS: TestPutIfAbsentFindsATakenObjectPastAChunk") {
+		!strings.Contains(string(out), "--- PASS: TestPutIfAbsentFindsATakenObjectPastAChunk") ||
+		!strings.Contains(string(out), "--- PASS: TestBucketOnALocalDirectory") {
 		t.Fatalf("go test in %s: %v\n%s", dir, err, out)
 	}
 }

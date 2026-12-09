@@ -270,3 +270,33 @@ func TestPutIfAbsentFindsATakenObjectPastAChunk(t *testing.T) {
 		t.Errorf("the put sent %d upload requests, %d of them resumable, want one that is not", uploads.Load(), resumable.Load())
 	}
 }
+
+// TestBucketOnALocalDirectory: openBucket opens a connection on another
+// provider through the HTTP runtime's bucket.Open, here a local directory,
+// under its prefix (#1088).
+func TestBucketOnALocalDirectory(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	b, err := openBucket(ctx, "SHOP_MEDIA_BUCKET", stackconfig.Bucket{Name: "media", Provider: stackconfig.BucketLocal, Root: root, Prefix: "shop/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Put(ctx, "x.txt", strings.NewReader("x"), bucket.PutOptions{ContentType: "text/plain"}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := b.List(ctx, bucket.ListOptions{})
+	if err != nil || len(page.Objects) != 1 || page.Objects[0].Name != "x.txt" || page.Objects[0].ContentType != "text/plain" {
+		t.Fatalf("List = %+v, %v", page, err)
+	}
+	r, err := b.Get(ctx, "x.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if data, _ := io.ReadAll(r); string(data) != "x" {
+		t.Errorf("Get = %q", data)
+	}
+	if _, err := openBucket(ctx, "SHOP_MEDIA_BUCKET", stackconfig.Bucket{Name: "media", Provider: stackconfig.BucketLocal}); err == nil || !strings.HasPrefix(err.Error(), "SHOP_MEDIA_BUCKET: ") {
+		t.Errorf("a local connection without a root opened: %v", err)
+	}
+}

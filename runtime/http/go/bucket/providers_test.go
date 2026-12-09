@@ -306,7 +306,10 @@ func TestOpenRefusesGCSWithoutAnOpener(t *testing.T) {
 		t.Errorf("Open = %v", err)
 	}
 	opened := false
-	gcs := func(context.Context, stackconfig.Bucket) (Bucket, error) { opened = true; return NewMemory("media"), nil }
+	gcs := func(context.Context, stackconfig.Bucket) (Bucket, error) {
+		opened = true
+		return NewMemory("media"), nil
+	}
 	b, err := Open(context.Background(), stackconfig.Bucket{Name: "media", Provider: stackconfig.BucketGCS, Prefix: "a/"}, gcs)
 	if err != nil || !opened {
 		t.Fatalf("Open = %v, %v", b, err)
