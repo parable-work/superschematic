@@ -66,6 +66,8 @@ export type {
   VersionedRepository,
 } from './orm.js';
 export { AccessRefusedError, ImportForbiddenError, ListLimitError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, VersionConflictError, audienceConditions, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
+// SQLite has no schemas: createOrm throws it for OrmOptions.schema (#1094).
+export { SchemaBindingError, type SchemaBindingReason } from './schema-binding.js';
 export { queriesOf } from './queries.js';
 export type { QueryDefinition, QueryOrderDefinition, QueryPageDefinition, QueryPageOptions, QueryRun, QueryTenant, QueryTenantMark, QueryTenantScope } from './queries.js';
 export { NoTenantError, TenantContext, currentTenant, isSystemBypass, isTenantContext, restoreWorkerTenantContext, withSystemBypass, withTenant, type TenantResolvedFrom } from './tenancy.js';

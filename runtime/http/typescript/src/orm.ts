@@ -37,6 +37,7 @@ import { SecretValue, revealed } from './secret.js';
 import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
 import type { CalendarSourceDefinition } from './calendar.js';
 import type { SqlDatabase } from './d1.js';
+import { SchemaBindingError, boundSchemaOf, runTransaction, schemaPool } from './schema-binding.js';
 
 /*
 The generated repositories' runtime (D79): a DB service's TypeScript types
@@ -206,6 +207,18 @@ The @versioned history readers (getVersion, getVersions, listVersions,
 getAsOf, listAsOfBy, pruneHistory) read each version's JSON/JSONB image
 through decodeRow, enforcing per-record access and tenant scoping; pruneHistory
 runs the generated Postgres prune function (and refuses on SQLite).
+
+An ORM opened with a schema (OrmOptions.schema, #1094) runs every
+statement in a transaction whose first statement sets the transaction's
+search_path to that schema alone (./schema-binding): a transaction of its
+own, a nested one's savepoints, a write of more than one statement, and a
+single statement, a raw query's among them, which it wraps in one. A
+tenant's set_config follows the search_path in the same transaction. The
+name is checked when the ORM is opened, and SchemaBindingError is thrown
+there, before any statement: for a name that is no schema's, for none
+where requireSchema says one is required, and for a definition of
+SQLite's, which has no schemas. Without a schema the statements and their
+transactions are what they were.
 */
 
 /** A column of a table, as a types package's ./orm entry describes it: a RowField, and what the repositories write and filter. */
@@ -1974,6 +1987,28 @@ export interface OrmOptions {
    * (withRulesCore).
    */
   readonly rules?: RulesCore;
+  /**
+   * The Postgres schema every statement of the ORM runs in (#1094): each
+   * in a transaction whose first statement is SET LOCAL search_path TO
+   * that schema alone, so the connection returns to its pool as it left
+   * it, behind a pooler in transaction mode too. A statement outside a
+   * transaction runs in one of its own. The name is checked here
+   * (checkSchemaName), and createOrm throws SchemaBindingError for one
+   * that is no schema's, the empty string among them, and for a
+   * definition of SQLite's, which has no schemas.
+   *
+   * A member that is there and undefined or null is a schema that is
+   * missing, and throws: leave the member out to open an ORM bound to no
+   * schema, which runs on the connection's own search_path.
+   */
+  readonly schema?: string;
+  /**
+   * True throws SchemaBindingError unless the ORM is bound to a schema:
+   * by schema, or by a pool schemaPool bound. A host that serves a schema
+   * per request sets it, so a schema it failed to resolve opens no ORM on
+   * the connection's own search_path.
+   */
+  readonly requireSchema?: boolean;
 }
 
 /** Who acts: a principal, as ctx.principal holds one, with its kind, whom it acts for and its grants, which its reads keep to (D156). */
@@ -2253,7 +2288,11 @@ function beginStatement(options: TransactionOptions = {}): string {
 /**
  * Runs fn on a connection of pool, in a transaction begin opens, and
  * commits; rolls back when fn throws. A connection whose transaction could
- * not be ended is not returned to the pool.
+ * not be ended is not returned to the pool. A pool that runs its own
+ * transactions runs this one: SQLite's, and a pool bound to a schema
+ * (schemaPool), whose transaction sets its search_path before tenantLocal
+ * runs. On Postgres both end in runTransaction (./schema-binding), the one
+ * place a transaction of the repositories begins, commits and rolls back.
  */
 async function inTransaction<T>(
   pool: OrmPool,
@@ -2270,34 +2309,7 @@ async function inTransaction<T>(
     }
     return pool.transaction(begin, fn);
   }
-  const client = await pool.connect();
-  let broken: Error | undefined;
-  try {
-    await client.query({ text: begin, values: [] });
-    let out: T;
-    try {
-      if (tenantLocal) {
-        await client.query({ text: tenantLocal.sql, values: tenantLocal.values });
-      }
-      out = await fn(client);
-    } catch (error) {
-      try {
-        await client.query({ text: 'ROLLBACK', values: [] });
-      } catch (rollbackError) {
-        broken = rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError));
-      }
-      throw error;
-    }
-    try {
-      await client.query({ text: 'COMMIT', values: [] });
-    } catch (error) {
-      broken = error instanceof Error ? error : new Error(String(error));
-      throw error;
-    }
-    return out;
-  } finally {
-    client.release(broken ?? false);
-  }
+  return runTransaction(pool, begin, tenantLocal ? [tenantLocal] : [], fn);
 }
 
 /** The text of a unique key's values in a row, each a column's value in its wire form, as an upsert matches the rows it returns to its inputs (D89); undefined when a value is unset. */
@@ -7274,10 +7286,30 @@ function rowFeatureHost(orm: OrmDefinition, viewer: Viewer, boundTenant: TenantC
  */
 export function ormOfRuntime<R>(pool: OrmPool, orm: OrmDefinition, runtime: OrmRuntime, options?: string | null | OrmOptions): Orm<R> {
   const opts: OrmOptions = typeof options === 'object' && options !== null ? options : { user: options };
+  // A schema that is no schema's name throws here, before any statement.
+  const bound = schemaBound(pool, orm, opts);
   const keys = opts.fieldKeys === undefined ? undefined : keyringOf(opts.fieldKeys, runtime);
   // A system actor that is no UUID throws here, not at a job's first write.
   systemActorOf(orm);
-  return ormWith<R>(pool, orm, runtime, opts.user === undefined ? CALLER : userOf(opts.user), keys, opts.rules, undefined, opts.user === undefined ? CALLER : viewerOf(opts.user));
+  return ormWith<R>(bound, orm, runtime, opts.user === undefined ? CALLER : userOf(opts.user), keys, opts.rules, undefined, opts.user === undefined ? CALLER : viewerOf(opts.user));
+}
+
+/**
+ * The pool an ORM runs on (#1094): pool itself for options that name no
+ * schema, else pool bound to the schema (schemaPool), every statement of
+ * which runs in a transaction that sets its search_path first. Throws
+ * SchemaBindingError for a schema member that is undefined, null, empty or
+ * no schema's name, for requireSchema with no schema, and for a definition
+ * or a pool of SQLite's.
+ */
+function schemaBound(pool: OrmPool, orm: OrmDefinition, opts: OrmOptions): OrmPool {
+  const named = Object.hasOwn(opts, 'schema');
+  if (!named && opts.requireSchema !== true) return pool;
+  if (orm.dialect === 'sqlite' || pool.sqlite !== undefined) {
+    throw new SchemaBindingError('unsupported', 'orm: SQLite has no schemas, so its repositories are bound to none: open them without schema and requireSchema');
+  }
+  // With requireSchema alone, a pool schemaPool bound names the schema.
+  return schemaPool(pool, (named ? opts.schema : boundSchemaOf(pool)) as string);
 }
 
 /** The keyring of keys: already read, read by the runtime's parseFieldKeys, or parsed via WebCrypto (./fieldcrypt-web). */

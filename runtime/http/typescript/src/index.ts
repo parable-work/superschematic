@@ -52,6 +52,11 @@ export {
   withTenant,
 } from './tenancy.js';
 export type { TenantMiddlewareOptions, TenantResolvedFrom } from './tenancy.js';
+// A schema binding's rule and its refusal (#1094): the error an ORM opened
+// with a schema that is no schema's name throws before any statement
+// (./postgres's OrmOptions.schema and schemaPool).
+export { MAX_SCHEMA_NAME_BYTES, SchemaBindingError, checkSchemaName, isSchemaName } from './schema-binding.js';
+export type { SchemaBindingReason } from './schema-binding.js';
 export {
   CONFORMANCE_ENV_VAR,
   CONFORMANCE_SCHEMA_VERSION,

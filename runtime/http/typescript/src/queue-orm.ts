@@ -1,6 +1,7 @@
 import type { SqlDatabase } from './d1.js';
 import { ormDialect, ormTenantScope } from './orm.js';
 import { inSqliteTurn } from './orm-sqlite.js';
+import { schemaPoolOf } from './schema-binding.js';
 import { NoTenantError, currentTenant } from './tenancy.js';
 import {
   canonicalUUID,
@@ -109,7 +110,15 @@ export async function enqueue<M, Enqueue = M>(
     const connectable = client as {
       connect?: () => Promise<{ query(config: { text: string; values: unknown[] }): Promise<unknown>; release(err?: boolean): void }>;
     };
-    if (!isSqlite && queue.tenantScoped && tenantId !== undefined && typeof connectable.connect === 'function') {
+    const bound = isSqlite ? undefined : schemaPoolOf(client);
+    if (bound && queue.tenantScoped && tenantId !== undefined) {
+      // A pool bound to a schema (#1094) runs the transaction itself, its
+      // search_path set before the tenant's.
+      await bound.transaction('BEGIN', async session => {
+        await session.query({ text: "SELECT set_config('app.tenant_id', $1, true)", values: [tenantId] });
+        await session.query({ text, values });
+      });
+    } else if (!isSqlite && queue.tenantScoped && tenantId !== undefined && typeof connectable.connect === 'function') {
       const session = await connectable.connect();
       let begun = false;
       try {

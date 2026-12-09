@@ -14,6 +14,7 @@ import {
 import { servePostgresClaims, type QueuePool, type QueueQueryable } from './queue-orm.js';
 import { decimalText, decodeVector, numericText, PG_TYPES } from './pgcodec.js';
 import { localDateTimeText, parseArray, parseInterval, parsePoint } from './pgtext.js';
+import { schemaPoolOf } from './schema-binding.js';
 import { currentTenant } from './tenancy.js';
 
 export { ClaimLostError, formatDuration, parseDuration } from './queue-core.js';
@@ -99,6 +100,21 @@ export function postgresQueue<M, Enqueue = M>(pool: QueuePool, queue: QueueDefin
   const runWithRLS = async <T>(fn: (runner: QueueQueryable) => Promise<T>): Promise<T> => {
     if (!queue.tenantScoped || typeof pool.connect !== 'function') {
       return fn(pool);
+    }
+    // A pool bound to a schema (#1094) runs the transaction itself, its
+    // search_path set before the tenant's.
+    const bound = schemaPoolOf(pool);
+    if (bound) {
+      return bound.transaction('BEGIN', async client => {
+        const session = client as unknown as QueueQueryable;
+        const activeTenant = currentTenant();
+        if (activeTenant !== undefined) {
+          await session.query({ text: "SELECT set_config('app.tenant_id', $1, true)", values: [activeTenant.tenantId] });
+        } else {
+          await session.query({ text: "SELECT set_config('app.tenant_bypass', 'on', true)", values: [] });
+        }
+        return fn(session);
+      });
     }
     const connected = (await pool.connect()) as Partial<QueueSession> | null | undefined;
     if (typeof connected?.query !== 'function' || typeof connected.release !== 'function') {

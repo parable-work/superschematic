@@ -343,6 +343,13 @@ export type { Revealable } from './secret.js';
 export { ImportForbiddenError, ListLimitError, MergeError, NoUserError, NotFoundError, ORM_MEMBERS, PageKeyError, READ_METHODS, TooManyRowsError, VersionConflictError, fill, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
 export { NoTenantError, TenantContext, currentTenant, isSystemBypass, isTenantContext, restoreWorkerTenantContext, withSystemBypass, withTenant, type TenantResolvedFrom } from './tenancy.js';
 export { ormOf, POSTGRES_ORM_RUNTIME } from './orm-postgres.js';
+// A schema binding (#1094): an ORM opened with OrmOptions.schema runs every
+// statement in a transaction that sets its search_path to the schema alone,
+// and schemaPool binds a pool the same way for what reads the schema's
+// tables through a pool's query. A name that is no schema's throws
+// SchemaBindingError before any statement.
+export { MAX_SCHEMA_NAME_BYTES, SchemaBindingError, boundSchemaOf, checkSchemaName, isSchemaName, schemaPool, searchPathStatement } from './schema-binding.js';
+export type { SchemaBindingReason, SchemaPool } from './schema-binding.js';
 // Per-record access (D156): the predicate that keeps a read of an
 // @audience table to what a caller sees, which a read across tables
 // applies as a repository does, and the refusal of a write a party's or an

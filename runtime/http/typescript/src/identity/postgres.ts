@@ -1,3 +1,4 @@
+import { schemaPoolOf } from '../schema-binding.js';
 import { postgresPlaceholders } from '../sql-text.js';
 import { currentTenant, isSystemBypass } from '../tenancy.js';
 import { SqlIdentityStore, driveAsync, type SqlRow, type SqlRunner, type SqlStatement, type SqlWork } from './sqlstore.js';
@@ -6,9 +7,11 @@ import { SqlIdentityStore, driveAsync, type SqlRow, type SqlRunner, type SqlStat
 The identity store's Postgres binding over the npm package pg. It uses only
 the methods it calls, typed here, so this module imports nothing from pg
 and loads without it. The tables are not qualified with a schema: the
-store finds them on the connection's search_path. A statement outside a
-transaction runs on the pool; a transaction takes a connection of its own
-and returns it when it ends.
+store finds them on the connection's search_path, or, over a pool bound to
+a schema (schemaPool, #1094), in that schema, each statement and each
+transaction with the schema's SET LOCAL search_path first. A statement
+outside a transaction runs on the pool; a transaction takes a connection of
+its own and returns it when it ends.
 */
 
 /** The query config pg takes. */
@@ -41,6 +44,20 @@ export function postgresRunner(pool: PgPool): SqlRunner {
       const bypass = !tenant && isSystemBypass();
       const needsLocal = tenant !== undefined || bypass;
       if (!transaction && !needsLocal) return driveAsync(work(), statement => execute(pool, statement));
+      // A pool bound to a schema (#1094) runs the transaction itself, its
+      // search_path set before the tenant's.
+      const bound = schemaPoolOf(pool);
+      if (bound) {
+        return bound.transaction('BEGIN', async session => {
+          const client = session as unknown as PgQueryable;
+          if (tenant !== undefined) {
+            await client.query({ text: "SELECT set_config('app.tenant_id', $1, true)", values: [tenant.tenantId] });
+          } else if (bypass) {
+            await client.query({ text: "SELECT set_config('app.tenant_bypass', 'on', true)", values: [] });
+          }
+          return driveAsync(work(), statement => execute(client, statement));
+        });
+      }
       const client = await pool.connect();
       // A connection whose transaction could not be ended is not returned
       // to the pool.
