@@ -1230,6 +1230,25 @@ and workers persist and resume tasks across restarts and replicas.
 - When `mode: "required"` and the client does not advertise `io.modelcontextprotocol/tasks`, the endpoint refuses the call with a tool error (`code: "task_extension_required"`). When `mode: "optional"`, the tool runs synchronously as usual.
 - Clients poll via `tasks/get`, answer mid-flight `input_required` prompts via `tasks/update`, and cooperatively cancel via `tasks/cancel`. All task methods enforce caller isolation and TTL expiration.
 
+In Rust, a generated server keeps its tasks in the database when the API's
+database declares `@mcpTasks("tasks")`. The crate's `Wired` builds a
+`SqlTaskSet` on Postgres or on the SQLite file, and the server passes it to
+the endpoint. A task survives a restart, and every replica sees it. The
+`@queue() @mcpTasks("work")` queue gets a message for each start, resume and
+cancel. Declare a `@worker` of that queue: it runs through `Wired`, with no
+method of the `Workers` trait. The worker runs each task with the runner
+`Wire::mcp_task_runner` returns. The default runner runs no task, so each
+task fails with a message that says so. The runner records progress, input
+requests, the result or the failure in the task's row.
+
+A Rust task runs as the call that created it. The row's `callerJson` holds
+the caller's subject, its service and the permissions the call held, an API
+key's narrowing among them. The runner gets that caller, and never more
+permissions than the call held. When `Wire::mcp_task_permissions` returns a
+lookup, the worker also drops the permissions the subject no longer holds,
+such as those of a revoked role. A row with no `callerJson` fails and does
+not run.
+
 ## MCP Events (`io.modelcontextprotocol/events`, SEP-3415)
 
 APIs can expose typed asynchronous event feeds over MCP in two ways:
@@ -1271,4 +1290,19 @@ export class OrderEvents {
 ### Runtime endpoints
 
 Wire an `EventSet` (`options.mcp.events` in TypeScript, `Config.MCP.Events` in Go, `RouterOptions.mcp.events` in Rust) to advertise `capabilities.extensions["io.modelcontextprotocol/events"] = { deliveryModes }` in `server/discover` and serve `events/list`, `events/poll`, `events/stream` (SSE), `events/subscribe`, and `events/unsubscribe`.
+
+In Rust, a generated server keeps its events' occurrences in the database
+when the API's database declares `@mcpEvents("log")`. The crate's `Wired`
+builds a `SqlEventSet` with the API's event definitions. With
+`@mcpEvents("subscriptions")` it also keeps webhook subscriptions there, with
+each secret sealed by the field keys. The app appends an occurrence with
+`SqlEventSet::publish`. `events/stream` waits up to 25 seconds for the next
+occurrence when none is past its cursor. On Postgres, a publish sends a
+notice on `superschematic_changes`, so the streams of every replica wake. On
+SQLite, a commit to the file wakes them.
+
+A Rust event with required permissions is hidden from a caller who lacks
+them. `events/list` leaves it out, and `events/poll`, `events/stream` and
+`events/subscribe` answer that the event is unknown. The endpoint checks
+them as it checks a tool's, through the authenticator's `permits`.
 

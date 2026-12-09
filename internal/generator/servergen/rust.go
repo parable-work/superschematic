@@ -1420,6 +1420,17 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				api.RouterOptions = taken.take(stem + "_router_options")
 			}
 		}
+		if api.Wiring != nil && api.Wiring.McpEvents && s.App == nil && api.Database != nil && !api.Database.SQLite {
+			// The MCP endpoint's streams wake on the change notices of
+			// every replica's publishes (#1106), which the database's
+			// listener hears.
+			if api.Database.SubscriptionsHub == "" {
+				dbStem := rustStem(api.Database.Service)
+				api.Database.SubscriptionsHub = taken.take(dbStem + "_subscriptions")
+				api.Database.SubscriptionsListener = taken.take(dbStem + "_subscription_listener")
+			}
+			api.Wiring.McpEventsHub = api.Database.SubscriptionsHub
+		}
 		if o.HasSubscribableEndpoints() && !background && s.App == nil && api.Database != nil {
 			if api.Database.SubscriptionsHub == "" {
 				dbStem := rustStem(api.Database.Service)

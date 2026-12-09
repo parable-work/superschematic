@@ -45,6 +45,13 @@ type RustWiring struct {
 	RouteGate bool
 	Tools     bool
 
+	// McpTasks and McpEvents are whether a server's MCP endpoint keeps its
+	// tasks and its events in the database (#1106), and McpEventsHub the
+	// SubscriptionHub whose change notices wake its streams on Postgres.
+	McpTasks     bool
+	McpEvents    bool
+	McpEventsHub string
+
 	// EnvironmentSearch holds stack-level environment search wiring when the
 	// stack names a search database (@stack({ search }), #740).
 	EnvironmentSearch *RustEnvironmentSearch
@@ -81,6 +88,8 @@ func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken rustNames, stem 
 		wiring.Gate = w.Agents() && o.MCP != nil
 		wiring.RouteGate = w.Agents()
 		wiring.Tools = (len(w.Search) > 0 || w.Calendar) && o.MCP != nil
+		wiring.McpTasks = w.McpTasks != "" && o.MCP != nil
+		wiring.McpEvents = o.WiresMcpEvents()
 	}
 	a.Wiring = wiring
 }
@@ -237,6 +246,16 @@ func (a *RustAPI) McpOptions(indent string) string {
 	if a.Wiring != nil && a.Wiring.Tools {
 		calls = append(calls, ".with_tools("+a.Wiring.Wired+".mcp_tools())")
 	}
+	if a.Wiring != nil && a.Wiring.McpTasks {
+		calls = append(calls, ".with_tasks("+a.Wiring.Wired+".mcp_tasks())")
+	}
+	if a.Wiring != nil && a.Wiring.McpEvents {
+		if a.Wiring.McpEventsHub != "" {
+			calls = append(calls, ".with_events("+a.Wiring.Wired+".mcp_events_on(&"+a.Wiring.McpEventsHub+"))")
+		} else {
+			calls = append(calls, ".with_events("+a.Wiring.Wired+".mcp_events())")
+		}
+	}
 	field := indent + "mcp: " + root + strings.Join(calls, "") + ","
 	if len(calls) == 1 && !strings.Contains(calls[0], "\n") && len(field) <= rustWidth {
 		return field
@@ -245,10 +264,10 @@ func (a *RustAPI) McpOptions(indent string) string {
 }
 
 // WiresMcp reports whether the API's MCP endpoint takes options of its
-// runtime parts: the dispatcher's call gate or the calendar's and the
-// search's tools.
+// runtime parts: the dispatcher's call gate, the calendar's and the
+// search's tools, or its durable tasks and events (#1106).
 func (a *RustAPI) WiresMcp() bool {
-	return a.Wiring != nil && (a.Wiring.Gate || a.Wiring.Tools)
+	return a.Wiring != nil && (a.Wiring.Gate || a.Wiring.Tools || a.Wiring.McpTasks || a.Wiring.McpEvents)
 }
 
 // WiresRouteGate reports whether the API's HTTP router takes the dispatcher's

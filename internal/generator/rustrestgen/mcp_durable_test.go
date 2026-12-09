@@ -1,0 +1,159 @@
+package rustrestgen
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/mcptools"
+	"github.com/parable-work/superschematic/internal/generator/naming"
+	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
+)
+
+// The fixture of an MCP endpoint's durable tasks and events (#1106):
+// fixture-mcp-durable-api, whose tool runs as a task, over fixture-mcp-durable-db, which declares
+// @mcpTasks("tasks"), the @mcpTasks("work") queue and @mcpEvents("log").
+const (
+	mcpDurableAPI = "fixture-mcp-durable-api"
+	mcpDurableDB  = "fixture-mcp-durable-db"
+)
+
+// mcpDurableOutput is fixture-mcp-durable-api's crate with outputs.api.mcp
+// on and its Deps set, over Postgres or, with sqlite, the SQLite file.
+func mcpDurableOutput(t *testing.T, sqlite bool) *APIOutput {
+	t.Helper()
+	db, err := loader.LoadService(filepath.Join(fixturesDir, mcpDurableDB))
+	if err != nil {
+		t.Fatalf("load %s: %v", mcpDurableDB, err)
+	}
+	api, err := loader.LoadService(filepath.Join(fixturesDir, mcpDurableAPI))
+	if err != nil {
+		t.Fatalf("load %s: %v", mcpDurableAPI, err)
+	}
+	outDir := t.TempDir()
+	output, err := generateFrom(api, apiSource{upstream: mcpDurableDB, upstreamIR: db}, Options{
+		SchemaName:   mcpDurableAPI,
+		Dependencies: map[string]*ir.Schema{mcpDurableDB: db},
+		TypesCrate:   "schemas-" + mcpDurableAPI + "-types",
+		TypesDir:     filepath.Join(outDir, "types", "rust", mcpDurableAPI),
+		OutputDir:    filepath.Join(outDir, "api", mcpDurableAPI),
+		Clock:        codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+		MCP:          true,
+	})
+	if err != nil || output == nil {
+		t.Fatalf("generate %s: %v, %v", mcpDurableAPI, output, err)
+	}
+	// An event of the endpoint's, as an @mcpEvent declares one.
+	output.MCP.Events = append(output.MCP.Events, mcptools.Event{
+		Name:          "ticket.changed",
+		InputSchema:   json.RawMessage(`{"type":"object"}`),
+		PayloadSchema: json.RawMessage(`{"type":"object"}`),
+		DeliveryModes: []string{"poll", "push"},
+	})
+	if err := output.SetDeps(DepsInfo{
+		Database:           mcpDurableDB,
+		SQLite:             sqlite,
+		DatabaseTypesCrate: naming.Default().RustTypesCrate(mcpDurableDB),
+		DatabaseTypesPath:  "../../types/rust/" + mcpDurableDB,
+	}); err != nil {
+		t.Fatalf("set deps: %v", err)
+	}
+	return output
+}
+
+// TestWriteRustAPIGoldenMcpDurableWiring pins the wiring of
+// fixture-mcp-durable-api on Postgres and on its SQLite file (#1106):
+// src/wiring.rs builds the MCP endpoint's task set over the tasks table,
+// enqueuing on the work queue and reading each tool's task configuration
+// from the router's tool table, and its event set over the log with the
+// router's event definitions; the work queue's worker is the runtime's,
+// running each task through Wire::mcp_task_runner; and the router's mcp
+// module is the crate's, for its tables. Regenerate with:
+//
+//	go test ./internal/generator/rustrestgen -run TestWriteRustAPIGoldenMcpDurableWiring -update
+func TestWriteRustAPIGoldenMcpDurableWiring(t *testing.T) {
+	for _, c := range []struct {
+		root   string
+		sqlite bool
+		want   []string
+	}{
+		{"testdata/golden", false, []string{
+			"let mcp_tasks = SqlTaskSet::postgres(deps.db.clone(), &McpTaskTable::DEFAULT)",
+			"PostgresQueue::<McpTaskWork>::new(self.tables.pool().clone(), definition);",
+			"pub fn mcp_events_on(&self, hub: &SubscriptionHub) -> Arc<dyn EventSet> {",
+		}},
+		{"testdata/golden-sqlite", true, []string{
+			"let mcp_tasks = SqlTaskSet::sqlite(deps.db.clone(), &McpTaskTable::DEFAULT)",
+			"PartQueue::<McpTaskWork>::of(&Store::from(self.tables.clone()), definition)?;",
+		}},
+	} {
+		output := mcpDurableOutput(t, c.sqlite)
+		w := output.Wiring()
+		if w == nil || w.McpTasks != "mcp_task" || w.McpWork != "McpTaskWork" || w.McpWorkConst != "MCP_TASK_WORK_QUEUE" || w.McpEventLog != "mcp_event_log" || w.SQLite != c.sqlite {
+			t.Fatalf("wiring = %+v, want the tasks, the work queue and the log", w)
+		}
+		if len(output.RuntimeWorkers) != 1 || output.RuntimeWorkers[0].Runtime != RuntimeMcpTasks || output.RuntimeWorkers[0].RunFunc() != "run_mcp_task_work" || len(output.Workers) != 0 {
+			t.Fatalf("runtime workers %+v, workers %+v, want RunMcpTasks the runtime's", output.RuntimeWorkers, output.Workers)
+		}
+		generated := writeWiringGolden(t, c.root, mcpDurableAPI, output, "src/wiring.rs", "src/deps.rs", "src/router.rs")
+		for _, want := range append([]string{
+			"let mcp_work = QueueDefinition::parse(database_types::queues::MCP_TASK_WORK_QUEUE)?;",
+			".with_work_queue(mcp_work)",
+			".with_tools_json(crate::router::mcp::TOOLS)?;",
+			"serde_json::from_str(crate::router::mcp::EVENTS)?;",
+			"fn mcp_task_runner(&self) -> Arc<dyn McpTaskRunner> {",
+			"mcp_task_runner: wire.mcp_task_runner(),",
+			"pub fn mcp_tasks(&self) -> Arc<dyn TaskSet> {",
+			"pub fn mcp_events(&self) -> Arc<dyn EventSet> {",
+			"pub async fn run_mcp_task_work(",
+			"McpTaskWorker::new(self.mcp_tasks.clone(), Arc::clone(&self.mcp_task_runner));",
+			"fn mcp_task_permissions(&self) -> Option<Arc<dyn McpTaskPermissions>> {",
+			"worker = worker.with_current_permissions(Arc::clone(permissions));",
+		}, c.want...) {
+			if !strings.Contains(generated["src/wiring.rs"], want) {
+				t.Errorf("src/wiring.rs does not contain %q:\n%s", want, generated["src/wiring.rs"])
+			}
+		}
+		if !strings.Contains(generated["src/router.rs"], "pub(crate) mod mcp;") {
+			t.Errorf("the router's mcp module is not the crate's")
+		}
+		if strings.Contains(generated["src/deps.rs"], "async fn run_mcp_tasks(") {
+			t.Errorf("Workers has a method for the work queue's worker:\n%s", generated["src/deps.rs"])
+		}
+	}
+	if !RuntimeQueues(mustLoad(t, mcpDurableDB))["McpTaskWork"] {
+		t.Errorf("RuntimeQueues leaves the work queue to the implementation")
+	}
+}
+
+// TestMcpStoresWiringNeedsTheTables: a database with none of the tables
+// has no MCP store in its wiring, and one with an event log alone builds
+// no task set.
+func TestMcpStoresWiringNeedsTheTables(t *testing.T) {
+	db := mustLoad(t, mcpDurableDB)
+	if w := wiringOf(db, false); !w.McpStores() || w.McpTasks == "" {
+		t.Fatalf("wiring %+v, want the MCP stores", w)
+	}
+	delete(db.Types, "McpTask")
+	delete(db.Types, "McpTaskWork")
+	if w := wiringOf(db, false); w == nil || w.McpTasks != "" || w.McpWork != "" || w.McpEventLog != "mcp_event_log" {
+		t.Errorf("an event log alone: %+v", w)
+	}
+	delete(db.Types, "McpEventLog")
+	if w := wiringOf(db, false); w != nil {
+		t.Errorf("no MCP table: wiring %+v, want none", w)
+	}
+}
+
+func mustLoad(t *testing.T, service string) *ir.Schema {
+	t.Helper()
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, service))
+	if err != nil {
+		t.Fatalf("load %s: %v", service, err)
+	}
+	return schema
+}

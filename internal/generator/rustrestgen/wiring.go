@@ -3,6 +3,7 @@ package rustrestgen
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -45,6 +46,7 @@ const (
 	RuntimeRuns     = "runs"
 	RuntimeSearch   = "search"
 	RuntimeAudience = "audience"
+	RuntimeMcpTasks = "mcptasks"
 )
 
 // DepsWiring is what src/wiring.rs builds over the API's database.
@@ -103,6 +105,23 @@ type DepsWiring struct {
 	// Teams is whether the database holds @teamMembers (#735): the
 	// caller's teams go on its principal, read on every call.
 	Teams bool
+
+	// McpTasks is the SQL name of the @mcpTasks("tasks") table (#1106),
+	// empty without one, and McpWork the @queue() @mcpTasks("work") class,
+	// whose worker runs each task, with McpWorkConst its descriptor's
+	// constant. A server's MCP endpoint keeps its tasks there.
+	McpTasks     string
+	McpWork      string
+	McpWorkConst string
+
+	// McpEventLog is the SQL name of the @mcpEvents("log") table (#1106),
+	// empty without one, and McpEventSubscriptions the
+	// @mcpEvents("subscriptions") table's, whose class McpEventSubscription
+	// names, empty without one. A server's MCP endpoint keeps its events'
+	// occurrences, and its webhook subscriptions, there.
+	McpEventLog           string
+	McpEventSubscriptions string
+	McpEventSubscription  string
 
 	// ModerationRestrictionsTable is the SQL table name of the database's
 	// @moderation("restrictions") table (#931), which wrap_authenticator
@@ -165,16 +184,38 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 	w.AccessLog = db.AccessLogTable() != nil
 	w.Teams = db.TeamMembersTable() != nil
 	if restr := db.ModerationTable(ir.ModerationRestrictions); restr != nil {
-		if restr.SQLName != "" {
-			w.ModerationRestrictionsTable = restr.SQLName
-		} else {
-			w.ModerationRestrictionsTable = codegen.ToSnakeCase(restr.Name)
+		w.ModerationRestrictionsTable = sqlNameOf(restr)
+	}
+	if t := db.MCPTasksPart(ir.MCPTasksPartTasks); t != nil {
+		w.McpTasks = sqlNameOf(t)
+		if q := db.MCPTasksPart(ir.MCPTasksPartWork); q != nil {
+			w.McpWork, w.McpWorkConst = q.Name, rustgen.QueueConst(q.Name)
 		}
 	}
-	if !w.Notifier() && !w.Agents() && len(w.Search) == 0 && len(w.Audience) == 0 && !w.Calendar && !w.Grants && !w.AccessLog && !w.Teams && w.ModerationRestrictionsTable == "" {
+	if t := db.MCPEventsPart(ir.MCPEventsPartLog); t != nil {
+		w.McpEventLog = sqlNameOf(t)
+		if s := db.MCPEventsPart(ir.MCPEventsPartSubscriptions); s != nil {
+			w.McpEventSubscriptions, w.McpEventSubscription = sqlNameOf(s), s.Name
+		}
+	}
+	if !w.Notifier() && !w.Agents() && len(w.Search) == 0 && len(w.Audience) == 0 && !w.Calendar && !w.Grants && !w.AccessLog && !w.Teams && w.ModerationRestrictionsTable == "" && w.McpTasks == "" && w.McpEventLog == "" {
 		return nil
 	}
 	return w
+}
+
+// sqlNameOf is td's SQL table name: its own, or its class's in snake case.
+func sqlNameOf(td *ir.TypeDef) string {
+	if td.SQLName != "" {
+		return td.SQLName
+	}
+	return codegen.ToSnakeCase(td.Name)
+}
+
+// McpStores reports whether the database keeps an MCP endpoint's tasks or
+// events (#1106).
+func (w *DepsWiring) McpStores() bool {
+	return w != nil && (w.McpTasks != "" || w.McpEventLog != "")
 }
 
 // HasRuntimeParts reports whether a Rust API over db builds its runtime
@@ -199,6 +240,8 @@ func (w *DepsWiring) RuntimeOf(queue string) string {
 		return RuntimeSearch
 	case slices.ContainsFunc(w.Audience, func(q SearchQueue) bool { return q.Queue == queue }):
 		return RuntimeAudience
+	case queue == w.McpWork:
+		return RuntimeMcpTasks
 	}
 	return ""
 }
@@ -209,7 +252,7 @@ func (w *DepsWiring) RuntimeOf(queue string) string {
 func RuntimeQueues(db *ir.Schema) map[string]bool {
 	out := map[string]bool{}
 	w := wiringOf(db, false)
-	for _, q := range []string{w.dispatchOf(), w.requestsOf(), w.runRequestsOf()} {
+	for _, q := range []string{w.dispatchOf(), w.requestsOf(), w.runRequestsOf(), w.mcpWorkOf()} {
 		if q != "" && w.RuntimeOf(q) != "" {
 			out[q] = true
 		}
@@ -220,6 +263,13 @@ func RuntimeQueues(db *ir.Schema) map[string]bool {
 		}
 	}
 	return out
+}
+
+func (w *DepsWiring) mcpWorkOf() string {
+	if w == nil {
+		return ""
+	}
+	return w.McpWork
 }
 
 func (w *DepsWiring) dispatchOf() string {
@@ -331,11 +381,11 @@ func (o *APIOutput) RunsRuntime(runtime string) bool {
 func (o *APIOutput) WiringQueueUse() string {
 	w := o.Wiring()
 	var names []string
-	claims := o.RunsRuntime(RuntimeSearch) || o.RunsRuntime(RuntimeAudience)
+	claims := o.RunsRuntime(RuntimeSearch) || o.RunsRuntime(RuntimeAudience) || o.RunsRuntime(RuntimeMcpTasks)
 	if claims && !w.SQLite {
 		names = append(names, "PostgresQueue")
 	}
-	if w.Agents() || w.Notifier() || claims {
+	if w.Agents() || w.Notifier() || claims || w.McpWork != "" {
 		names = append(names, "QueueDefinition")
 	}
 	if len(o.RuntimeWorkers) > 0 {
@@ -351,8 +401,80 @@ func (o *APIOutput) WiringQueueUse() string {
 // SQLite file: the PartQueue a search worker (#725) or an audience
 // worker (#734) claims on the file.
 func (o *APIOutput) WiringStoreUse() string {
-	if w := o.Wiring(); w == nil || !w.SQLite || (!o.RunsRuntime(RuntimeSearch) && !o.RunsRuntime(RuntimeAudience)) {
+	if w := o.Wiring(); w == nil || !w.SQLite || (!o.RunsRuntime(RuntimeSearch) && !o.RunsRuntime(RuntimeAudience) && !o.RunsRuntime(RuntimeMcpTasks)) {
 		return ""
 	}
 	return "use crate::runtime::orm::store::{PartQueue, Store};"
+}
+
+// WiresMcpEvents reports whether src/wiring.rs builds the MCP endpoint's
+// event set (#1106): the database has an @mcpEvents("log") table and the
+// API's endpoint declares events.
+func (o *APIOutput) WiresMcpEvents() bool {
+	w := o.Wiring()
+	return w != nil && w.McpEventLog != "" && o.MCP != nil && len(o.MCP.Events) > 0
+}
+
+// WiresMcpStores reports whether src/wiring.rs builds a store of the MCP
+// endpoint: its task set, or its event set (#1106).
+func (o *APIOutput) WiresMcpStores() bool {
+	w := o.Wiring()
+	return w != nil && (w.McpTasks != "" || o.WiresMcpEvents())
+}
+
+// WiringMcpUse is src/wiring.rs's use of the runtime's mcp module: the
+// dispatcher's call gate, the calendar's and the search's tools, and the
+// MCP endpoint's task and event sets with what builds them (#1106).
+func (o *APIOutput) WiringMcpUse() string {
+	w := o.Wiring()
+	var names []string
+	if w.Agents() {
+		names = append(names, "CallGate")
+	}
+	if len(w.Search) > 0 || w.Calendar {
+		names = append(names, "EndpointTool")
+	}
+	if w.McpTasks != "" {
+		names = append(names, "McpTaskPermissions", "McpTaskRunner", "McpTaskTable", "NoMcpTaskRunner", "SqlTaskSet", "TaskSet")
+	}
+	if o.RunsRuntime(RuntimeMcpTasks) {
+		names = append(names, "McpTaskWork", "McpTaskWorker")
+	}
+	if o.WiresMcpEvents() {
+		names = append(names, "EventDefinition", "EventSet", "McpEventLogTable", "SqlEventSet")
+		if w.McpEventSubscriptions != "" {
+			names = append(names, "McpEventSubscriptionTable")
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return rustutil.UseLine("crate::runtime::mcp", names)
+}
+
+// McpTaskTableExpr is the McpTaskTable of the database's @mcpTasks("tasks")
+// table, as src/wiring.rs passes it.
+func (w *DepsWiring) McpTaskTableExpr() string {
+	if w.McpTasks == "mcp_task" {
+		return "&McpTaskTable::DEFAULT"
+	}
+	return "&McpTaskTable {\n            table: " + strconv.Quote(w.McpTasks) + ",\n            ..McpTaskTable::DEFAULT\n        }"
+}
+
+// McpEventLogTableExpr is the McpEventLogTable of the database's
+// @mcpEvents("log") table.
+func (w *DepsWiring) McpEventLogTableExpr() string {
+	if w.McpEventLog == "mcp_event_log" {
+		return "&McpEventLogTable::DEFAULT"
+	}
+	return "&McpEventLogTable {\n            table: " + strconv.Quote(w.McpEventLog) + ",\n            ..McpEventLogTable::DEFAULT\n        }"
+}
+
+// McpEventSubscriptionTableExpr is the McpEventSubscriptionTable of the
+// database's @mcpEvents("subscriptions") table.
+func (w *DepsWiring) McpEventSubscriptionTableExpr() string {
+	if w.McpEventSubscriptions == "mcp_event_subscription" && w.McpEventSubscription == "McpEventSubscription" {
+		return "&McpEventSubscriptionTable::DEFAULT"
+	}
+	return "&McpEventSubscriptionTable {\n                type_name: " + strconv.Quote(w.McpEventSubscription) + ",\n                table: " + strconv.Quote(w.McpEventSubscriptions) + ",\n                ..McpEventSubscriptionTable::DEFAULT\n            }"
 }
