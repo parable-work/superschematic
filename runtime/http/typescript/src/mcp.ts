@@ -940,9 +940,20 @@ class Server {
     }
     const serverInfo = this.serverInfo();
     const encoder = new TextEncoder();
+    let keepalive: ReturnType<typeof setInterval> | undefined;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         let lastCursor = cursor ?? '0';
+        // A comment every few seconds while no occurrence comes: the
+        // response's headers go out, and a server's idle timeout (Bun's,
+        // 10 seconds) does not close a quiet stream.
+        keepalive = setInterval(() => {
+          try {
+            controller.enqueue(encoder.encode(': keepalive\n\n'));
+          } catch {
+            clearInterval(keepalive);
+          }
+        }, MCP_EVENT_STREAM_KEEPALIVE_MS);
         try {
           while (true) {
             const step = await iter.next();
@@ -961,10 +972,12 @@ class Server {
           const errMsg = errorMessage(rpcErrorOf(error), id);
           controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(errMsg)}\n\n`));
         } finally {
+          clearInterval(keepalive);
           controller.close();
         }
       },
       async cancel() {
+        clearInterval(keepalive);
         await iter.return?.();
       },
     });
@@ -978,6 +991,9 @@ class Server {
     return this.options.requestId ?? crypto.randomUUID();
   }
 }
+
+/** How often a quiet events/stream sends an SSE comment, under a server's idle timeout. */
+export const MCP_EVENT_STREAM_KEEPALIVE_MS = 5_000;
 
 // What the person, or the agent, reads of a confirmation that did not
 // redeem, before the call is asked about again.
