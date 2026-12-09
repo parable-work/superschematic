@@ -35,9 +35,10 @@ use serde_json::{json, Map, Value};
 use superschematic_http_runtime::mcp::{
     serve, CallOutcome, EventDefinition, EventPublish, EventSet, EventStreamRequest,
     EventSubjectAuthorizer, McpEventLogTable, McpEventSubscriptionTable, McpTaskOutcome,
-    McpTaskProgress, McpTaskRow, McpTaskRunner, McpTaskTable, McpTaskWork, McpTaskWorker, Options,
-    ServerInfo, SqlEventSet, SqlTaskSet, TaskCreateRequest, TaskErrorPayload, TaskSet, TaskStatus,
-    TaskToolConfig, Tool, ToolError, ToolSet, MCP_TASKS_EXTENSION,
+    McpTaskPermissions, McpTaskProgress, McpTaskRow, McpTaskRunner, McpTaskTable, McpTaskWork,
+    McpTaskWorker, Options, ServerInfo, SqlEventSet, SqlTaskSet, TaskCaller, TaskCreateRequest,
+    TaskErrorPayload, TaskSet, TaskStatus, TaskToolConfig, Tool, ToolError, ToolSet,
+    MCP_TASKS_EXTENSION,
 };
 use superschematic_http_runtime::orm::sqlite::Database;
 use superschematic_http_runtime::orm::FieldKeyring;
@@ -744,7 +745,8 @@ async fn events_parity(db: &Db) {
         json!("2026-07-28T01:00:00.000Z")
     );
     assert_eq!(subscribed["result"]["cursor"], json!("4"));
-    // The secret is kept sealed for its row, and opens with the keys.
+    // The secret is kept sealed for its row, once, as the ORM seals an
+    // Encrypted<string>: one open of the column gives the secret.
     let secrets = db
         .column("mcp_event_subscription", "secret", "created_at")
         .await;
@@ -807,10 +809,17 @@ impl McpTaskRunner for TestRunner {
     async fn run(
         &self,
         task: &McpTaskRow,
+        caller: &TaskCaller,
         progress: &McpTaskProgress,
     ) -> Result<McpTaskOutcome, TaskErrorPayload> {
         progress.report("running").await.unwrap();
         match task.tool.as_str() {
+            "whoami" => Ok(McpTaskOutcome::Completed(
+                json!({"structuredContent": {"subject": caller.subject, "permissions": caller.permissions}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )),
             "broken.tool" => Err(TaskErrorPayload {
                 code: -32000,
                 message: "it broke".to_owned(),
@@ -849,6 +858,159 @@ fn create_request(caller: &str, tool: &str, args: Value, key: Option<&str>) -> T
         ttl_ms: 60_000,
         cancellable: true,
         status_message: None,
+        caller_principal: Some(TaskCaller {
+            subject: caller.to_owned(),
+            deployable: None,
+            permissions: vec!["tickets.read".to_owned()],
+        }),
+    }
+}
+
+/// The permissions each subject holds now: bob's role is revoked.
+struct Roles;
+
+#[async_trait]
+impl McpTaskPermissions for Roles {
+    async fn current(
+        &self,
+        subject: &str,
+    ) -> Result<Option<Vec<String>>, superschematic_http_runtime::BoxError> {
+        Ok(match subject {
+            "user:alice" => Some(vec!["tickets".to_owned(), "admin".to_owned()]),
+            "user:bob" => Some(Vec::new()),
+            _ => None,
+        })
+    }
+}
+
+/// A task runs with no more permissions than its call held: an API key's
+/// narrowing holds though the subject's roles grant more, a revoked role
+/// takes its permissions, and a row with no principal fails.
+async fn task_principal(db: &Db) {
+    let store = db.tasks().with_work_queue(work_queue());
+    let worker = McpTaskWorker::new(store.clone(), Arc::new(TestRunner))
+        .with_current_permissions(Arc::new(Roles));
+    let narrowed = store
+        .create(create_request("user:alice", "whoami", json!({}), None))
+        .await
+        .unwrap();
+    let revoked = store
+        .create(create_request("user:bob", "whoami", json!({}), None))
+        .await
+        .unwrap();
+    let mut anonymous = create_request("user:carol", "whoami", json!({}), None);
+    anonymous.caller_principal = None;
+    let anonymous = store.create(anonymous).await.unwrap();
+    assert_eq!(drain(db, &worker).await, 3);
+    let got = store
+        .get("user:alice", &narrowed.task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        got.result.unwrap()["structuredContent"],
+        json!({"subject": "user:alice", "permissions": ["tickets.read"]}),
+        "the key's narrowing holds"
+    );
+    let got = store
+        .get("user:bob", &revoked.task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        got.result.unwrap()["structuredContent"],
+        json!({"subject": "user:bob", "permissions": []}),
+        "a revoked role takes its permissions"
+    );
+    let got = store
+        .get("user:carol", &anonymous.task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.status, TaskStatus::Failed);
+    assert!(
+        got.error
+            .unwrap()
+            .message
+            .contains("records no caller principal"),
+        "a row with no principal does not run"
+    );
+}
+
+/// An event that requires a permission is unknown to a caller without it:
+/// events/list leaves it out, and poll, stream and subscribe refuse it.
+async fn event_permissions(db: &Db) {
+    let defs: Vec<EventDefinition> = serde_json::from_value(json!([
+        {"name": "ticket.changed", "inputSchema": {}, "payloadSchema": {},
+         "deliveryModes": ["poll", "push", "webhook"], "requiredPermissions": ["tickets.read"]},
+        {"name": "status.changed", "inputSchema": {}, "payloadSchema": {},
+         "deliveryModes": ["poll"]}
+    ]))
+    .unwrap();
+    let store = Arc::new(
+        db.events(defs)
+            .with_subscriptions(&McpEventSubscriptionTable::DEFAULT, keys())
+            .with_stream_wait(Duration::ZERO, Duration::from_secs(1)),
+    );
+    let tool_set = ParityToolSet {
+        tools: Vec::new(),
+        configs: HashMap::new(),
+    };
+    for (held, sees) in [(vec![], false), (vec!["tickets".to_owned()], true)] {
+        let call = |method: &str, params: Value| {
+            let held = held.clone();
+            let store = Arc::clone(&store);
+            let tool_set = &tool_set;
+            let method = method.to_owned();
+            async move {
+                let req = modern_request(1, &method, params.as_object().cloned().unwrap(), false);
+                let opts = Options::new(ServerInfo::new("events-api", "1.0.0"))
+                    .with_caller("user:dana")
+                    .with_events(store as Arc<_>)
+                    .with_event_permits(Arc::new(move |required: &[String]| {
+                        superschematic_http_runtime::has_any_permission(&held, required)
+                    }));
+                let res = serve(&req, tool_set, &opts).await;
+                let text = String::from_utf8_lossy(res.body()).into_owned();
+                (res, text)
+            }
+        };
+        let (res, _) = call("events/list", json!({})).await;
+        let body: Value = serde_json::from_slice(res.body()).unwrap();
+        let names: Vec<&str> = body["result"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.contains(&"ticket.changed"), sees, "{body}");
+        assert!(names.contains(&"status.changed"));
+        assert!(
+            !body.to_string().contains("requiredPermissions"),
+            "never sent"
+        );
+        for (method, params) in [
+            (
+                "events/poll",
+                json!({"name": "ticket.changed", "cursor": "0"}),
+            ),
+            (
+                "events/stream",
+                json!({"name": "ticket.changed", "cursor": "0"}),
+            ),
+            (
+                "events/subscribe",
+                json!({"name": "ticket.changed", "callbackUrl": "https://hooks.example.com/e",
+                       "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"}),
+            ),
+        ] {
+            let (_, text) = call(method, params).await;
+            assert_eq!(
+                text.contains("Unknown event"),
+                !sees,
+                "{method} as a caller holding {held:?}: {text}"
+            );
+        }
     }
 }
 
@@ -1145,6 +1307,20 @@ async fn sqlite_work_and_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sqlite_task_principal() {
+    let db = Db::sqlite("principal");
+    task_principal(&db).await;
+    db.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_event_permissions() {
+    let db = Db::sqlite("event-permissions");
+    event_permissions(&db).await;
+    db.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sqlite_expiry_and_prune() {
     let db = Db::sqlite("expiry");
     expiry_and_prune(&db).await;
@@ -1191,6 +1367,26 @@ mod postgres {
         };
         let db = Db::Postgres(pg);
         work_and_restart(&db).await;
+        db.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn postgres_task_principal() {
+        let Some(pg) = pg::PgDb::open().await else {
+            return;
+        };
+        let db = Db::Postgres(pg);
+        task_principal(&db).await;
+        db.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn postgres_event_permissions() {
+        let Some(pg) = pg::PgDb::open().await else {
+            return;
+        };
+        let db = Db::Postgres(pg);
+        event_permissions(&db).await;
         db.close().await;
     }
 

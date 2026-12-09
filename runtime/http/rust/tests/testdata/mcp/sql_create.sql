@@ -1,6 +1,6 @@
 -- Generated PostgreSQL DDL for schema: x
 -- This file is auto-generated. Do not edit manually.
--- It is the migration plan from an empty database to model 30947b74799453d905f9ffb1970ab165d5abc72061be203a34e7366b591cc144.
+-- It is the migration plan from an empty database to model 365b607eb81cf922738aacd4b3cdf433007521d459959b39ddfa9fde77405b33.
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -35,6 +35,7 @@ COMMENT ON TABLE mcp_event_subscription IS 'Generated from schema type: McpEvent
 CREATE TABLE mcp_task (
   id UUID DEFAULT gen_random_uuid() NOT NULL,
   caller_subject TEXT NOT NULL,
+  caller_json JSONB,
   tool_name TEXT NOT NULL,
   operation_key TEXT NOT NULL,
   idempotency_key TEXT,

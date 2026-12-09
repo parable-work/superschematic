@@ -401,7 +401,12 @@ impl DirectEndpoint {
                 principal.as_ref().map(|p| p.subject.as_str()),
                 service.as_ref().map(|c| c.deployable.as_str()),
             ))
-            .with_request_id(request_id.as_str());
+            .with_request_id(request_id.as_str())
+            .with_event_permits(event_permits(
+                self.endpoint.authenticator.clone(),
+                principal.as_ref(),
+            ))
+            .with_caller_principal(task_caller(principal.as_ref(), service.as_ref()));
         let tools = RouterTools {
             endpoint: &self.endpoint,
             incoming: &request,
@@ -722,7 +727,12 @@ async fn answer(State(endpoint): State<Arc<Endpoint>>, request: Request) -> Resp
                 .map(|principal| principal.subject.as_str()),
             service.as_ref().map(|caller| caller.deployable.as_str()),
         ))
-        .with_request_id(request_id.as_str());
+        .with_request_id(request_id.as_str())
+        .with_event_permits(event_permits(
+            endpoint.authenticator.clone(),
+            principal.as_ref(),
+        ))
+        .with_caller_principal(task_caller(principal.as_ref(), service.as_ref()));
     let tools = RouterTools {
         endpoint: &endpoint,
         incoming: &request,
@@ -730,6 +740,35 @@ async fn answer(State(endpoint): State<Arc<Endpoint>>, request: Request) -> Resp
         request_id: &request_id,
     };
     serve(&request, &tools, &options).await.map(Body::from)
+}
+
+// task_caller is the principal a task the request creates runs as: the
+// caller's subject and the permissions the call holds, an API key's
+// narrowing among them, and the calling service; none for neither.
+fn task_caller(
+    principal: Option<&Principal>,
+    service: Option<&ServiceCaller>,
+) -> super::TaskCaller {
+    super::TaskCaller {
+        subject: principal.map(|p| p.subject.clone()).unwrap_or_default(),
+        deployable: service.map(|s| s.deployable.clone()),
+        permissions: principal.map(|p| p.permissions.clone()).unwrap_or_default(),
+    }
+}
+
+// event_permits is whether the caller holds an event's required
+// permissions, as the endpoint's authenticator checks a route's: none
+// without a caller.
+fn event_permits(
+    authenticator: Option<Arc<dyn Authenticator>>,
+    principal: Option<&Principal>,
+) -> super::EventPermits {
+    let held = principal.map(|p| p.permissions.clone());
+    Arc::new(move |required: &[String]| match (&held, &authenticator) {
+        (None, _) => false,
+        (Some(held), Some(authenticator)) => authenticator.permits(held, required),
+        (Some(held), None) => crate::auth::has_any_permission(held, required),
+    })
 }
 
 // read_capped reads a body up to limit bytes and one frame past it, which

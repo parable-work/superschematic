@@ -1,6 +1,6 @@
 -- Generated SQLite DDL for schema: x
 -- This file is auto-generated. Do not edit manually.
--- It is the migration plan from an empty database to model 3229abef9063ac84ff7d220618fd0b98ebb0350e1c97e3242671a7648ab7d9fa.
+-- It is the migration plan from an empty database to model f25c0ccd33b20a8b05fa1a66ff7827ac524d45824e506e550355b7c53318b0a4.
 
 CREATE TABLE "mcp_event_log" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
@@ -31,6 +31,7 @@ CREATE TABLE "mcp_event_subscription" (
 CREATE TABLE "mcp_task" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
   "caller_subject" TEXT NOT NULL,
+  "caller_json" TEXT,
   "tool_name" TEXT NOT NULL,
   "operation_key" TEXT NOT NULL,
   "idempotency_key" TEXT,

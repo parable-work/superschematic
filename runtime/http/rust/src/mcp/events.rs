@@ -42,6 +42,14 @@ pub struct EventDefinition {
     pub input_schema: Value,
     pub payload_schema: Value,
     pub delivery_modes: Vec<String>,
+    /// The permissions a caller needs to see the event, any one of them
+    /// as a route's are checked; empty for any caller. Never sent.
+    #[serde(default, skip_serializing)]
+    pub required_permissions: Vec<String>,
+    /// How long the event's occurrences stay in a durable log, in seconds;
+    /// the log's default when `None`. Never sent.
+    #[serde(default, skip_serializing)]
+    pub retention_seconds: Option<u64>,
 }
 
 /// One event occurrence returned by `events/poll`, `events/stream`, or

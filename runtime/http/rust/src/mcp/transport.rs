@@ -599,6 +599,7 @@ impl Server<'_> {
                             ttl_ms: task_cfg.effective_ttl_ms(),
                             cancellable: task_cfg.effective_cancellable(),
                             status_message: None,
+                            caller_principal: self.options.caller_principal.clone(),
                         })
                         .await
                         .map_err(RpcError::of_task)?;
@@ -861,12 +862,29 @@ impl Server<'_> {
             .events
             .as_deref()
             .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
+        let mut list = events
+            .list(&self.options.caller)
+            .await
+            .map_err(RpcError::of_event)?;
+        list.retain(|def| self.options.admits_event(def));
+        let value = serde_json::to_value(list).map_err(|e| RpcError::failure("events/list", &e))?;
+        Ok(json!({"events": value}))
+    }
+
+    // admit_event refuses an event whose required permissions the caller
+    // does not hold as the store refuses one it does not know.
+    async fn admit_event(&self, events: &dyn super::EventSet, name: &str) -> Result<(), RpcError> {
         let list = events
             .list(&self.options.caller)
             .await
             .map_err(RpcError::of_event)?;
-        let value = serde_json::to_value(list).map_err(|e| RpcError::failure("events/list", &e))?;
-        Ok(json!({"events": value}))
+        match list.iter().find(|def| def.name == name) {
+            Some(def) if !self.options.admits_event(def) => Err(RpcError::new(
+                INVALID_PARAMS,
+                format!("Unknown event: {name:?}"),
+            )),
+            _ => Ok(()),
+        }
     }
 
     async fn events_poll(&self, params: &Value) -> Result<Value, RpcError> {
@@ -917,6 +935,7 @@ impl Server<'_> {
             .events
             .as_deref()
             .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
+        self.admit_event(events, name).await?;
         let res = events
             .poll(
                 &self.options.caller,
@@ -990,6 +1009,7 @@ impl Server<'_> {
             .events
             .as_deref()
             .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
+        self.admit_event(events, name).await?;
         let res = events
             .subscribe(
                 &self.options.caller,
@@ -1090,7 +1110,10 @@ impl Server<'_> {
                 return json_response(StatusCode::OK, &error_message(&RpcError::of_event(err), id));
             }
         };
-        let Some(def) = allowed.into_iter().find(|d| d.name == name) else {
+        let Some(def) = allowed
+            .into_iter()
+            .find(|d| d.name == name && self.options.admits_event(d))
+        else {
             return json_response(
                 StatusCode::OK,
                 &error_message(

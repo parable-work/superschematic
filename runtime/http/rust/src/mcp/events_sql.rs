@@ -445,6 +445,10 @@ impl SqlEventSet {
     fn of(db: Db, log: &McpEventLogTable, definitions: Vec<EventDefinition>) -> Self {
         let mut order = Vec::with_capacity(definitions.len());
         let mut defs = HashMap::with_capacity(definitions.len());
+        let retention = definitions
+            .iter()
+            .filter_map(|def| Some((def.name.clone(), def.retention_seconds.filter(|s| *s > 0)?)))
+            .collect();
         for def in definitions {
             order.push(def.name.clone());
             defs.insert(def.name.clone(), def);
@@ -457,7 +461,7 @@ impl SqlEventSet {
             subscriptions: None,
             order,
             defs: Arc::new(defs),
-            retention: Arc::new(HashMap::new()),
+            retention: Arc::new(retention),
             max_retained: None,
             webhook_max_ttl_seconds: DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS,
             allow_insecure_localhost: false,
@@ -475,8 +479,9 @@ impl SqlEventSet {
     }
 
     /// The set that keeps `events/subscribe`'s webhook subscriptions in
-    /// `table`, each secret sealed with `keys` as the column's
-    /// `Encrypted<T>` field is.
+    /// `table`, each secret sealed once with `keys`, the database's field
+    /// keys, as the ORM seals the column's `Encrypted<string>` (D85): the
+    /// same cell and envelope, so the ORM opens what the set writes.
     #[must_use]
     pub fn with_subscriptions(
         mut self,
@@ -491,17 +496,18 @@ impl SqlEventSet {
     }
 
     /// The set with how long each event's occurrences stay in the log, in
-    /// seconds, by its name: [`DEFAULT_EVENT_RETENTION_SECONDS`] for one
-    /// it does not name.
+    /// seconds, by its name, in place of its definition's: its
+    /// definition's `retention_seconds`, or
+    /// [`DEFAULT_EVENT_RETENTION_SECONDS`], for one it does not name.
     #[must_use]
     pub fn with_retention<'a>(mut self, seconds: impl IntoIterator<Item = (&'a str, u64)>) -> Self {
-        self.retention = Arc::new(
-            seconds
-                .into_iter()
-                .filter(|(_, s)| *s > 0)
-                .map(|(name, s)| (name.to_owned(), s))
-                .collect(),
-        );
+        let mut retention = (*self.retention).clone();
+        for (name, s) in seconds {
+            if s > 0 {
+                retention.insert(name.to_owned(), s);
+            }
+        }
+        self.retention = Arc::new(retention);
         self
     }
 

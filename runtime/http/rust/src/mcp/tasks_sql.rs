@@ -26,8 +26,8 @@ use serde_json::{json, Map, Value};
 
 use super::json::canonical_object;
 use super::tasks::{
-    rfc3339_ms, system_now_ms, CreateTaskResult, TaskClock, TaskCreateRequest, TaskError,
-    TaskErrorPayload, TaskRecord, TaskSet, TaskStatus, TaskToolConfig,
+    rfc3339_ms, system_now_ms, CreateTaskResult, TaskCaller, TaskClock, TaskCreateRequest,
+    TaskError, TaskErrorPayload, TaskRecord, TaskSet, TaskStatus, TaskToolConfig,
     DEFAULT_TASK_POLL_INTERVAL_MS, DEFAULT_TASK_TTL_MS,
 };
 use crate::queue::QueueDefinition;
@@ -57,6 +57,7 @@ pub struct McpTaskColumns {
     pub expires_at: &'static str,
     pub created_at: &'static str,
     pub updated_at: &'static str,
+    pub caller_json: &'static str,
 }
 
 /// An `@mcpTasks("tasks")` table: its SQL name and its columns'.
@@ -87,6 +88,7 @@ impl McpTaskTable {
             expires_at: "expires_at",
             created_at: "created_at",
             updated_at: "updated_at",
+            caller_json: "caller_json",
         },
     };
 }
@@ -146,6 +148,9 @@ pub struct McpTaskRow {
     pub expires_at_ms: u64,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    /// The principal the task's call was made as; `None` for a row that
+    /// holds none, which the worker does not run.
+    pub caller_principal: Option<TaskCaller>,
 }
 
 impl McpTaskRow {
@@ -263,6 +268,11 @@ fn object_of(text: Option<String>) -> Option<Map<String, Value>> {
 
 fn text_of_object(map: Option<&Map<String, Value>>) -> Option<String> {
     map.map(canonical_object)
+}
+
+/// A task's principal as its column holds it.
+fn principal_json(principal: Option<&TaskCaller>) -> Option<String> {
+    principal.and_then(|p| serde_json::to_string(p).ok())
 }
 
 /// The Unix milliseconds of an RFC 3339 time as SQLite holds one, 0 for
@@ -396,6 +406,7 @@ impl Statements {
             d.read_time(&q(c.expires_at)),
             d.read_time(&q(c.created_at)),
             d.read_time(&q(c.updated_at)),
+            d.read_json(&q(c.caller_json)),
         ]
         .join(", ");
         let (uuid, json, time) = (d.write_uuid(), d.write_json(), d.write_time());
@@ -411,8 +422,8 @@ impl Statements {
                 q(c.created_at),
             )),
             insert: d.bind(format!(
-                "INSERT INTO {table} ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) \
-                 VALUES ({uuid}, ?, ?, ?, ?, {json}, ?, ?, ?, {time}, {time}, {time})",
+                "INSERT INTO {table} ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) \
+                 VALUES ({uuid}, ?, ?, ?, ?, {json}, ?, ?, ?, {time}, {time}, {time}, {json})",
                 q(c.id),
                 q(c.caller_subject),
                 q(c.tool_name),
@@ -425,6 +436,7 @@ impl Statements {
                 q(c.expires_at),
                 q(c.created_at),
                 q(c.updated_at),
+                q(c.caller_json),
             )),
             select: d.bind(format!(
                 "SELECT {select_list} FROM {table} WHERE {} = {uuid}",
@@ -475,6 +487,7 @@ struct RawRow {
     expires_at_ms: u64,
     created_at_ms: u64,
     updated_at_ms: u64,
+    caller_json: Option<String>,
 }
 
 impl RawRow {
@@ -505,6 +518,10 @@ impl RawRow {
             expires_at_ms: self.expires_at_ms,
             created_at_ms: self.created_at_ms,
             updated_at_ms: self.updated_at_ms,
+            // A principal that does not read is none: the task fails.
+            caller_principal: self
+                .caller_json
+                .and_then(|text| serde_json::from_str(&text).ok()),
         })
     }
 }
@@ -630,6 +647,27 @@ impl SqlTaskSet {
             }
         }
         self
+    }
+
+    /// The set with the `@mcp({ task })` configuration of each tool of a
+    /// generated router's tool table, its JSON (`router::mcp::TOOLS`).
+    ///
+    /// # Errors
+    ///
+    /// When `tools` is no JSON array of tools.
+    pub fn with_tools_json(self, tools: &str) -> Result<Self, serde_json::Error> {
+        #[derive(serde::Deserialize)]
+        struct Tool {
+            name: String,
+            #[serde(default)]
+            task: Option<TaskToolConfig>,
+        }
+        let tools: Vec<Tool> = serde_json::from_str(tools)?;
+        Ok(self.with_tool_configs(
+            tools
+                .iter()
+                .filter_map(|tool| Some((tool.name.as_str(), tool.task.as_ref()?))),
+        ))
     }
 
     fn now(&self) -> u64 {
@@ -854,6 +892,7 @@ impl TaskSet for SqlTaskSet {
             expires_at_ms: now.saturating_add(ttl_ms),
             created_at_ms: now,
             updated_at_ms: now,
+            caller_principal: req.caller_principal,
         };
         let created = match &self.db {
             #[cfg(feature = "postgres")]
@@ -1013,6 +1052,7 @@ mod pg {
             expires_at_ms: time(13),
             created_at_ms: time(14),
             updated_at_ms: time(15),
+            caller_json: row.get(16),
         }
         .into_row()
         .map_err(|err| internal("read", err))
@@ -1072,6 +1112,7 @@ mod pg {
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let arguments = super::canonical_object(&row.arguments);
+        let principal = super::principal_json(row.caller_principal.as_ref());
         let poll = i64::try_from(row.poll_interval_ms).unwrap_or(i64::MAX);
         tx.execute(
             sql.insert.as_str(),
@@ -1088,6 +1129,7 @@ mod pg {
                 &ms(row.expires_at_ms),
                 &ms(row.created_at_ms),
                 &ms(row.updated_at_ms),
+                &principal,
             ],
         )
         .await
@@ -1232,6 +1274,7 @@ mod lite {
             expires_at_ms: time(13)?,
             created_at_ms: time(14)?,
             updated_at_ms: time(15)?,
+            caller_json: row.get(16)?,
         })
     }
 
@@ -1304,6 +1347,7 @@ mod lite {
                     rfc3339_ms(row.expires_at_ms),
                     rfc3339_ms(row.created_at_ms),
                     rfc3339_ms(row.updated_at_ms),
+                    super::principal_json(row.caller_principal.as_ref()),
                 ],
             )?;
             if let Some(work) = work.as_deref() {
@@ -1390,12 +1434,39 @@ mod lite {
 /// says when the task was cancelled.
 #[async_trait]
 pub trait McpTaskRunner: Send + Sync {
-    /// Runs `task`, whose `input_responses` hold the answers of a resume.
+    /// Runs `task`, whose `input_responses` hold the answers of a resume,
+    /// as `caller`: the principal its call was made as, with the
+    /// permissions it runs with, never more than the call held.
     async fn run(
         &self,
         task: &McpTaskRow,
+        caller: &TaskCaller,
         progress: &McpTaskProgress,
     ) -> Result<McpTaskOutcome, TaskErrorPayload>;
+}
+
+/// The runner of a server whose implementation supplies none: each task
+/// it starts fails, saying so.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoMcpTaskRunner;
+
+#[async_trait]
+impl McpTaskRunner for NoMcpTaskRunner {
+    async fn run(
+        &self,
+        task: &McpTaskRow,
+        _caller: &TaskCaller,
+        _progress: &McpTaskProgress,
+    ) -> Result<McpTaskOutcome, TaskErrorPayload> {
+        Err(TaskErrorPayload {
+            code: INTERNAL_ERROR,
+            message: format!(
+                "the server runs no task of {}: its implementation supplies no task runner",
+                task.tool
+            ),
+            data: None,
+        })
+    }
 }
 
 /// What a run of a task came to.
@@ -1452,7 +1523,36 @@ impl McpTaskProgress {
 pub struct McpTaskWorker {
     tasks: SqlTaskSet,
     runner: Arc<dyn McpTaskRunner>,
+    holds: Option<Arc<dyn McpTaskPermissions>>,
     prune_limit: usize,
+}
+
+/// The permissions a task's subject holds now, which the worker narrows a
+/// task's recorded permissions to: a role revoked since the call takes its
+/// permissions from the task too.
+#[async_trait]
+pub trait McpTaskPermissions: Send + Sync {
+    /// The permissions `subject` holds now; `None` when it cannot tell,
+    /// and the task runs with the permissions its call held.
+    async fn current(&self, subject: &str) -> Result<Option<Vec<String>>, crate::BoxError>;
+}
+
+/// The permissions a task runs with: those of `recorded` that `current`
+/// covers, and those of `current` that `recorded` covers, as a route's
+/// permissions are checked. Never more than either.
+pub fn narrow_task_permissions(recorded: &[String], current: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in recorded {
+        if crate::auth::has_any_permission(current, std::slice::from_ref(p)) && !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    for p in current {
+        if crate::auth::has_any_permission(recorded, std::slice::from_ref(p)) && !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    out
 }
 
 impl std::fmt::Debug for McpTaskWorker {
@@ -1475,8 +1575,17 @@ impl McpTaskWorker {
         Self {
             tasks,
             runner,
+            holds: None,
             prune_limit: 500,
         }
+    }
+
+    /// The worker that narrows each task's permissions to those its
+    /// subject holds now ([`narrow_task_permissions`]).
+    #[must_use]
+    pub fn with_current_permissions(mut self, holds: Arc<dyn McpTaskPermissions>) -> Self {
+        self.holds = Some(holds);
+        self
     }
 
     /// The tasks it records into.
@@ -1507,11 +1616,28 @@ impl McpTaskWorker {
         if task.status != TaskStatus::Working || task.expired(now) {
             return Ok(());
         }
+        // A task runs as its call was made, with no more permissions than
+        // the call held; a row that records no principal does not run.
+        let Some(recorded) = task.caller_principal.clone() else {
+            let error = TaskErrorPayload {
+                code: INTERNAL_ERROR,
+                message: "the task records no caller principal, so it does not run".to_owned(),
+                data: None,
+            };
+            self.tasks.fail(task_id, error, None).await.map_err(boxed)?;
+            return Ok(());
+        };
+        let mut caller = recorded;
+        if let (Some(holds), false) = (&self.holds, caller.subject.is_empty()) {
+            if let Some(current) = holds.current(&caller.subject).await? {
+                caller.permissions = narrow_task_permissions(&caller.permissions, &current);
+            }
+        }
         let progress = McpTaskProgress {
             tasks: self.tasks.clone(),
             task_id: task_id.to_owned(),
         };
-        let outcome = self.runner.run(&task, &progress).await;
+        let outcome = self.runner.run(&task, &caller, &progress).await;
         match outcome {
             Ok(McpTaskOutcome::Completed(result)) => {
                 self.tasks
