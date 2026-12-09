@@ -6,6 +6,7 @@ import {
   DEFAULT_MCP_TASK_TTL_MS,
   McpTaskError,
   type McpCreateTaskResult,
+  type McpTaskCaller,
   type McpTaskCreateRequest,
   type McpTaskErrorPayload,
   type McpTaskRecord,
@@ -60,6 +61,7 @@ export interface McpTaskTable {
   readonly columns: {
     readonly id: string;
     readonly callerSubject: string;
+    readonly callerJson: string;
     readonly toolName: string;
     readonly operationKey: string;
     readonly idempotencyKey: string;
@@ -84,6 +86,7 @@ export const DEFAULT_MCP_TASK_TABLE: McpTaskTable = {
   columns: {
     id: 'id',
     callerSubject: 'caller_subject',
+    callerJson: 'caller_json',
     toolName: 'tool_name',
     operationKey: 'operation_key',
     idempotencyKey: 'idempotency_key',
@@ -139,6 +142,8 @@ export interface McpStoredTask {
   /** The wire id, tsk_ and the key's hex. */
   readonly taskId: string;
   readonly caller: string;
+  /** The creating caller's principal (callerJson): what the task may do at most. Absent on a row written without one, which the worker refuses to run. */
+  readonly callerPrincipal?: McpTaskCaller;
   readonly tool: string;
   readonly operation: string;
   readonly args: Readonly<Record<string, unknown>>;
@@ -208,6 +213,7 @@ export class SqlMcpTaskStore implements McpTaskSet {
     const columns = [
       c.id,
       c.callerSubject,
+      c.callerJson,
       c.toolName,
       c.operationKey,
       c.idempotencyKey,
@@ -223,6 +229,7 @@ export class SqlMcpTaskStore implements McpTaskSet {
     const values: SqlValue[] = [
       key,
       req.caller,
+      req.callerPrincipal ? jsonText(req.callerPrincipal) : null,
       req.tool,
       operation,
       req.idempotencyKey ?? null,
@@ -241,6 +248,7 @@ export class SqlMcpTaskStore implements McpTaskSet {
     const placeholders = [
       cast('uuid'),
       '?',
+      cast('jsonb'),
       '?',
       '?',
       '?',
@@ -471,7 +479,7 @@ export class SqlMcpTaskStore implements McpTaskSet {
     const c = this.c;
     const text = (column: string) => `CAST(${column} AS TEXT) AS ${column}`;
     return (
-      `SELECT ${c.id}, ${c.callerSubject}, ${c.toolName}, ${c.operationKey}, ${c.idempotencyKey}, ${text(c.argumentsJson)}, ${c.status}, ${c.statusMessage}, ` +
+      `SELECT ${c.id}, ${c.callerSubject}, ${text(c.callerJson)}, ${c.toolName}, ${c.operationKey}, ${c.idempotencyKey}, ${text(c.argumentsJson)}, ${c.status}, ${c.statusMessage}, ` +
       `${text(c.inputRequestsJson)}, ${text(c.inputResponsesJson)}, ${text(c.resultJson)}, ${text(c.errorJson)}, ${c.pollIntervalMs}, ${c.expiresAt}, ${c.traceparent}, ${c.createdAt}, ${c.updatedAt} FROM ${this.t}`
     );
   }
@@ -484,6 +492,7 @@ export class SqlMcpTaskStore implements McpTaskSet {
       key,
       taskId: wireId(TASK_PREFIX, key),
       caller: String(row[n.callerSubject]),
+      callerPrincipal: (jsonOf(row[n.callerJson]) ?? undefined) as McpTaskCaller | undefined,
       tool: String(row[n.toolName]),
       operation: String(row[n.operationKey]),
       args: (jsonOf(row[n.argumentsJson]) ?? {}) as Readonly<Record<string, unknown>>,

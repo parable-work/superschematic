@@ -4,6 +4,8 @@ import {
   DEFAULT_MCP_EVENT_WEBHOOK_MAX_TTL_SECONDS,
   McpEventError,
   validateWebhookCallbackUrl,
+  type McpEventAuthorizer,
+  type McpEventCaller,
   type McpEventDefinition,
   type McpEventDeliveryMode,
   type McpEventOccurrence,
@@ -176,8 +178,8 @@ export interface SqlMcpEventStoreOptions {
   /** Lets an http://localhost callback through, for a test. */
   readonly allowInsecureLocalhost?: boolean;
   readonly now?: () => number;
-  /** Whether caller may see an event at all; every event by default. */
-  readonly authorizeEvent?: (caller: string, def: McpEventDefinition) => boolean;
+  /** Whether caller, with its principal, may see an event at all (mcpEventAuthorizer); every event by default. */
+  readonly authorizeEvent?: McpEventAuthorizer;
   /** Whether caller may see an occurrence about subject; every one by default. */
   readonly authorizeSubject?: (caller: string, subject: McpEventSubject) => boolean | Promise<boolean>;
   /** Whether an occurrence's data matches a reader's arguments; each argument equal to the data's member by default. */
@@ -218,7 +220,7 @@ export class SqlMcpEventStore implements McpEventSet {
   private readonly keys?: FieldKeyringLike;
   private readonly options: SqlMcpEventStoreOptions;
   private readonly now: () => number;
-  private readonly authorizeEvent: (caller: string, def: McpEventDefinition) => boolean;
+  private readonly authorizeEvent: McpEventAuthorizer;
   private readonly matchFilter: (args: Readonly<Record<string, unknown>>, data: unknown) => boolean;
   private readonly wakers = new Set<() => void>();
   private readonly pageSize: number;
@@ -258,9 +260,9 @@ export class SqlMcpEventStore implements McpEventSet {
     return order.filter(m => modes.has(m));
   }
 
-  list(caller: string): readonly McpEventDefinition[] {
+  list(caller: string, who?: McpEventCaller): readonly McpEventDefinition[] {
     const out: McpEventDefinition[] = [];
-    for (const def of this.defs.values()) if (this.authorizeEvent(caller, def)) out.push(def);
+    for (const def of this.defs.values()) if (this.authorizeEvent(caller, def, who)) out.push(def);
     return out;
   }
 
@@ -313,8 +315,8 @@ export class SqlMcpEventStore implements McpEventSet {
     return pruned;
   }
 
-  async poll(caller: string, req: McpEventPollRequest): Promise<McpEventPollResult> {
-    this.requireEvent(caller, req.name, 'poll');
+  async poll(caller: string, req: McpEventPollRequest, who?: McpEventCaller): Promise<McpEventPollResult> {
+    this.requireEvent(caller, req.name, 'poll', who);
     const args = req.arguments ?? {};
     const { max, min } = await this.bounds();
     if (req.cursor === null || req.cursor === undefined) {
@@ -343,8 +345,8 @@ export class SqlMcpEventStore implements McpEventSet {
     };
   }
 
-  async *stream(caller: string, req: McpEventStreamRequest, signal?: AbortSignal): AsyncIterable<McpEventOccurrence> {
-    this.requireEvent(caller, req.name, 'push');
+  async *stream(caller: string, req: McpEventStreamRequest, signal?: AbortSignal, who?: McpEventCaller): AsyncIterable<McpEventOccurrence> {
+    this.requireEvent(caller, req.name, 'push', who);
     const args = req.arguments ?? {};
     let lastSeq = req.cursor !== null && req.cursor !== undefined ? parseCursor(req.cursor) : (await this.bounds()).max;
     const wakeIntervalMs = Math.max(10, this.options.wakeIntervalMs ?? DEFAULT_MCP_EVENT_WAKE_INTERVAL_MS);
@@ -383,8 +385,8 @@ export class SqlMcpEventStore implements McpEventSet {
     }
   }
 
-  async subscribe(caller: string, req: McpEventSubscribeRequest): Promise<McpEventSubscribeResult> {
-    this.requireEvent(caller, req.name, 'webhook');
+  async subscribe(caller: string, req: McpEventSubscribeRequest, who?: McpEventCaller): Promise<McpEventSubscribeResult> {
+    this.requireEvent(caller, req.name, 'webhook', who);
     validateWebhookCallbackUrl(req.callbackUrl, { allowInsecureLocalhost: this.options.allowInsecureLocalhost ?? false });
     if (!req.secret || req.secret.length < 16) {
       throw new McpEventError(INVALID_PARAMS, 'Webhook signing secret must be at least 16 characters');
@@ -429,9 +431,9 @@ export class SqlMcpEventStore implements McpEventSet {
     for (const waker of this.wakers) waker();
   }
 
-  private requireEvent(caller: string, name: string, mode: McpEventDeliveryMode): McpEventDefinition {
+  private requireEvent(caller: string, name: string, mode: McpEventDeliveryMode, who?: McpEventCaller): McpEventDefinition {
     const def = this.defs.get(name);
-    if (!def || !this.authorizeEvent(caller, def)) {
+    if (!def || !this.authorizeEvent(caller, def, who)) {
       throw new McpEventError(INVALID_PARAMS, `Unknown event: ${JSON.stringify(name)}`);
     }
     if (!def.deliveryModes.includes(mode)) {

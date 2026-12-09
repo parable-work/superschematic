@@ -1,3 +1,4 @@
+import type { ActingFor, GrantReach, Principal, PrincipalKind } from './auth.js';
 import { canonicalJson } from './mcpconfirm.js';
 
 /** Extension identifier for MCP Tasks (SEP-2663). */
@@ -60,8 +61,41 @@ export interface McpTaskRecord {
 }
 
 /** Request to create a durable MCP task from a validated `tools/call`. */
+/**
+ * The caller a durable task records (callerJson, #1106): the principal's
+ * subject, null for none, the calling service's deployable, and what bounds
+ * what the principal may do, its permissions as the call was granted them
+ * (an API key's narrowed) and its kind, whom it acts for, its grants and
+ * its teams. A task runs with no more than this.
+ */
+export interface McpTaskCaller {
+  readonly subject: string | null;
+  readonly deployable: string | null;
+  readonly permissions: readonly string[];
+  readonly kind?: PrincipalKind;
+  readonly actingFor?: ActingFor;
+  readonly grants?: readonly GrantReach[];
+  readonly teams?: readonly string[];
+}
+
+/** What a task records of principal and the calling service's deployable. */
+export function mcpTaskCallerSnapshot(principal: Principal | null, deployable: string | null): McpTaskCaller {
+  if (!principal) return { subject: null, deployable, permissions: [] };
+  return {
+    subject: principal.subject,
+    deployable,
+    permissions: [...principal.permissions],
+    ...(principal.kind !== undefined ? { kind: principal.kind } : {}),
+    ...(principal.actingFor !== undefined ? { actingFor: principal.actingFor } : {}),
+    ...(principal.grants !== undefined ? { grants: principal.grants } : {}),
+    ...(principal.teams !== undefined ? { teams: principal.teams } : {}),
+  };
+}
+
 export interface McpTaskCreateRequest {
   readonly caller: string;
+  /** The caller's principal as the call had it; a durable set records it, and its worker runs the task with no more. */
+  readonly callerPrincipal?: McpTaskCaller;
   readonly tool: string;
   readonly operation?: string;
   readonly args: Readonly<Record<string, unknown>>;

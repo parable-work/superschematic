@@ -39,6 +39,7 @@ const definitions: McpEventDefinition[] = [
 const tools = [{ name: 'export.run', operation: 'exports.run', task: { mode: 'optional' as const, cancellable: true } }];
 
 const alice = JSON.stringify(['user:alice', null]);
+const alicePrincipal = { subject: 'user:alice', deployable: null, permissions: [] };
 
 /** The first occurrence the stream yields within ms, or undefined. */
 async function firstWithin(stream: AsyncIterable<McpEventOccurrence>, ms: number): Promise<McpEventOccurrence | undefined> {
@@ -110,7 +111,7 @@ for (const backend of backends) {
         const { subject } = mcpTaskCallerOf(caller);
         return subject ? { subject, permissions: [] } : null;
       };
-      const created = await store.create({ caller: alice, tool: 'export.run', args: { format: 'csv' } });
+      const created = await store.create({ caller: alice, callerPrincipal: alicePrincipal, tool: 'export.run', args: { format: 'csv' } });
       // A restart: the worker opens the set again, over another connection.
       const restarted = new SqlMcpTaskStore(await backend.another(), { tools });
       const runner = mcpTaskRunner({ tasks: restarted, tools: bridge, principalOf });
@@ -127,7 +128,7 @@ for (const backend of backends) {
       answer = async () => {
         throw new Error('the export broke');
       };
-      const failing = await store.create({ caller: alice, tool: 'export.run', args: { format: 'xml' } });
+      const failing = await store.create({ caller: alice, callerPrincipal: alicePrincipal, tool: 'export.run', args: { format: 'xml' } });
       await runner.handle({ taskId: (await store.load(failing.taskId))!.key, action: 'start' });
       const failed = await store.get(alice, failing.taskId);
       expect(failed?.status).toBe('failed');
@@ -150,7 +151,7 @@ for (const backend of backends) {
             }),
         }),
       });
-      const cancelling = await store.create({ caller: alice, tool: 'export.run', args: { format: 'pdf' } });
+      const cancelling = await store.create({ caller: alice, callerPrincipal: alicePrincipal, tool: 'export.run', args: { format: 'pdf' } });
       const running = slow.handle({ taskId: (await store.load(cancelling.taskId))!.key, action: 'start' });
       await new Promise(resolve => setTimeout(resolve, 30));
       await store.cancel(alice, cancelling.taskId);

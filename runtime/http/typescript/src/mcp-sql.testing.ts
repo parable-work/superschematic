@@ -41,6 +41,7 @@ CREATE TABLE mcp_event_subscription (
 CREATE TABLE mcp_task (
   id UUID DEFAULT gen_random_uuid() NOT NULL,
   caller_subject TEXT NOT NULL,
+  caller_json JSONB,
   tool_name TEXT NOT NULL,
   operation_key TEXT NOT NULL,
   idempotency_key TEXT,
@@ -67,7 +68,7 @@ CREATE INDEX idx_mcp_task_caller_id ON mcp_task USING BTREE (caller_subject, id)
 export const MCP_SQLITE_DDL = `
 CREATE TABLE "mcp_event_log" ("id" TEXT NOT NULL, "seq" INTEGER NOT NULL, "event_id" TEXT NOT NULL, "name" TEXT NOT NULL, "subject_table" TEXT NOT NULL, "subject_key" TEXT NOT NULL, "payload_json" TEXT NOT NULL, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, PRIMARY KEY ("id"));
 CREATE TABLE "mcp_event_subscription" ("id" TEXT NOT NULL, "caller_subject" TEXT NOT NULL, "event_name" TEXT NOT NULL, "filter_json" TEXT, "callback_url" TEXT NOT NULL, "secret" TEXT NOT NULL, "expires_at" TEXT NOT NULL, "last_seq" INTEGER DEFAULT 0 NOT NULL, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, PRIMARY KEY ("id"));
-CREATE TABLE "mcp_task" ("id" TEXT NOT NULL, "caller_subject" TEXT NOT NULL, "tool_name" TEXT NOT NULL, "operation_key" TEXT NOT NULL, "idempotency_key" TEXT, "arguments_json" TEXT NOT NULL, "status" TEXT NOT NULL, "status_message" TEXT, "input_requests_json" TEXT, "input_responses_json" TEXT, "result_json" TEXT, "error_json" TEXT, "poll_interval_ms" INTEGER DEFAULT 2000 NOT NULL, "expires_at" TEXT NOT NULL, "traceparent" TEXT, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, PRIMARY KEY ("id"));
+CREATE TABLE "mcp_task" ("id" TEXT NOT NULL, "caller_subject" TEXT NOT NULL, "caller_json" TEXT, "tool_name" TEXT NOT NULL, "operation_key" TEXT NOT NULL, "idempotency_key" TEXT, "arguments_json" TEXT NOT NULL, "status" TEXT NOT NULL, "status_message" TEXT, "input_requests_json" TEXT, "input_responses_json" TEXT, "result_json" TEXT, "error_json" TEXT, "poll_interval_ms" INTEGER DEFAULT 2000 NOT NULL, "expires_at" TEXT NOT NULL, "traceparent" TEXT, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, PRIMARY KEY ("id"));
 CREATE INDEX "idx_mcp_event_log_name_seq" ON "mcp_event_log" ("name", "seq");
 CREATE INDEX "idx_mcp_task_caller_id" ON "mcp_task" ("caller_subject", "id");
 `;

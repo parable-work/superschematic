@@ -53,23 +53,24 @@ export function identityPrincipalOf(principal: Principal | null | undefined): Id
 }
 
 /**
- * The principal a durable MCP task runs as (SEP-2663, #1106), from its
- * caller, the principal's subject the endpoint recorded as JSON with the
- * calling service's deployable: the user the subject names, with the
- * roles the user holds when the task runs, so a role taken away since the
- * call is not held. A task of a caller with no subject runs with none. A
- * user since disabled, or waiting for approval, is refused, and the task
- * fails. An API key's narrowing of the roles is not kept: the task runs
- * with the user's roles.
+ * The principal a durable MCP task's subject holds now (SEP-2663,
+ * #1106): the user the subject names, with the roles the user holds when
+ * the task runs. The task runner keeps of its permissions only those the
+ * creating caller was granted (callerJson), an API key's narrowed among
+ * them, so a role taken away since the call is not held and nothing is
+ * gained. A user since disabled, or waiting for approval, is refused, and
+ * the task fails.
  */
-export function identityTaskPrincipal(service: { readonly store: IdentityStore }): (caller: string) => Promise<Principal | null> {
-  return async caller => {
-    let subject: unknown = caller;
-    try {
-      const parsed: unknown = JSON.parse(caller);
-      if (Array.isArray(parsed)) subject = parsed[0];
-    } catch {
-      // A bare subject.
+export function identityTaskPrincipal(service: { readonly store: IdentityStore }): (caller: string, recorded?: { readonly subject: string | null }) => Promise<Principal | null> {
+  return async (caller, recorded) => {
+    let subject: unknown = recorded ? recorded.subject : caller;
+    if (!recorded) {
+      try {
+        const parsed: unknown = JSON.parse(caller);
+        if (Array.isArray(parsed)) subject = parsed[0];
+      } catch {
+        // A bare subject.
+      }
     }
     if (typeof subject !== 'string' || subject === '') return null;
     const user = await service.store.getUser(subject);

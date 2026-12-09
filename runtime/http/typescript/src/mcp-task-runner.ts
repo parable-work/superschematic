@@ -1,6 +1,6 @@
-import type { Principal } from './auth.js';
+import { covers, type Principal } from './auth.js';
 import { mcpToolCallResult, type McpCallOutcome, type McpToolSet, type RouterMcpBridgeContext } from './mcp.js';
-import type { McpTaskErrorPayload } from './mcp-tasks.js';
+import type { McpTaskCaller, McpTaskErrorPayload } from './mcp-tasks.js';
 import type { SqlMcpTaskStore } from './mcp-tasks-sql.js';
 import { uuidText } from './mcp-sql.js';
 
@@ -22,10 +22,15 @@ back once its claim expires, and the call runs again: a tool of an
 @idempotent operation, called with its idempotencyKey argument, answers a
 repeat what the first call answered (D140).
 
-The caller is the task's callerSubject, as the endpoint wrote it: the
-principal's subject and the calling service's deployable, as JSON.
-principalOf makes the principal the call runs as from it; with none the
-call runs with no principal, which a route that needs a caller refuses.
+A task runs with no more than its creator could do. The endpoint records
+the creating caller's principal in callerJson: its subject, the calling
+service's deployable, and its permissions as the call was granted them,
+an API key's narrowed among them, with its kind, grants and teams. The
+call runs as that principal. principalOf, when given, looks the subject
+up again (identityTaskPrincipal: the user's roles now), and the call runs
+with only the permissions both hold, so a role revoked since takes
+effect and nothing is gained. A task whose row records no callerJson
+fails: it never runs with no principal or a broader one.
 */
 
 /** The principal's subject and the calling service's deployable a task's caller names, each null for none. */
@@ -44,14 +49,62 @@ export function mcpTaskCallerOf(caller: string): { readonly subject: string | nu
   return { subject: caller === '' ? null : caller, deployable: null };
 }
 
-/** How the principal a task runs as is made from its caller. */
-export type McpTaskPrincipalOf = (caller: string) => Principal | null | Promise<Principal | null>;
+/**
+ * The principal a task's subject holds now, from its caller (the
+ * callerSubject column) and what the task recorded of it: null when it
+ * cannot be looked up, and the recorded principal then bounds the call
+ * alone. Throw to fail the task, for a user since disabled. The runner
+ * narrows what it answers to the recorded permissions.
+ */
+export type McpTaskPrincipalOf = (caller: string, recorded: McpTaskCaller) => Principal | null | Promise<Principal | null>;
+
+/** The permissions both lists grant: each one of either that the other covers. */
+export function intersectPermissions(a: readonly string[], b: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const p of a) if (b.some(q => covers(q, p))) out.add(p);
+  for (const q of b) if (a.some(p => covers(p, q))) out.add(q);
+  return [...out];
+}
 
 /**
- * The principal a server's task worker runs each task as: the
+ * The principal a task runs as: what its creator held (recorded), and,
+ * when current is the subject's principal now, no more than it holds now
+ * either. Null for a task its creator called with no principal.
+ */
+export function mcpTaskPrincipal(recorded: McpTaskCaller, current: Principal | null): Principal | null {
+  if (recorded.subject === null) return null;
+  const base: Principal = {
+    subject: recorded.subject,
+    permissions: [...recorded.permissions],
+    ...(recorded.kind !== undefined ? { kind: recorded.kind } : {}),
+    ...(recorded.actingFor !== undefined ? { actingFor: recorded.actingFor } : {}),
+    ...(recorded.grants !== undefined ? { grants: recorded.grants } : {}),
+    ...(recorded.teams !== undefined ? { teams: recorded.teams } : {}),
+  };
+  if (!current) return base;
+  // A grant or a team reaches rows: keep of the current ones only those
+  // the creator had, and the creator's where the lookup names none.
+  const grants =
+    current.grants === undefined ? recorded.grants : recorded.grants === undefined ? current.grants : current.grants.filter(g => recorded.grants!.some(r => r.id === g.id));
+  const teams = current.teams === undefined ? recorded.teams : recorded.teams === undefined ? undefined : current.teams.filter(t => recorded.teams!.includes(t));
+  const { grants: _grants, teams: _teams, ...rest } = current;
+  return {
+    ...rest,
+    subject: recorded.subject,
+    permissions: intersectPermissions(recorded.permissions, current.permissions),
+    ...(current.kind === undefined && recorded.kind !== undefined ? { kind: recorded.kind } : {}),
+    ...(current.actingFor === undefined && recorded.actingFor !== undefined ? { actingFor: recorded.actingFor } : {}),
+    ...(grants !== undefined ? { grants } : {}),
+    ...(teams !== undefined ? { teams } : {}),
+  };
+}
+
+/**
+ * How a server's task worker looks a task's subject up: the
  * implementation's mcpTaskPrincipal export, when it has one, made with
  * deps, and fallback otherwise (identityTaskPrincipal for an API that
- * signs its users in with the identity runtime).
+ * signs its users in with the identity runtime). The runner narrows what
+ * it answers to the permissions the task recorded.
  */
 export async function mcpTaskPrincipalOf<D>(implementation: object, deps: D, fallback?: McpTaskPrincipalOf): Promise<McpTaskPrincipalOf | undefined> {
   const own = (implementation as { mcpTaskPrincipal?: unknown }).mcpTaskPrincipal;
@@ -72,7 +125,7 @@ export interface McpTaskRunnerOptions {
   readonly tools: (context: RouterMcpBridgeContext) => McpToolSet;
   /** What a call's outcome is as a tool result; what tools/call answers (mcpToolCallResult) by default. */
   readonly resultOf?: McpTaskCallResult;
-  /** The principal a task's caller runs as; none by default. */
+  /** The principal a task's subject holds now, which narrows the recorded one; the recorded one alone by default. */
   readonly principalOf?: McpTaskPrincipalOf;
   /** How often a running call's task is looked at for a cancellation, in milliseconds; 1000 by default. */
   readonly checkIntervalMs?: number;
@@ -107,9 +160,14 @@ export function mcpTaskRunner(options: McpTaskRunnerOptions): McpTaskRunner {
       const key = uuidText(message.taskId);
       const task = await tasks.load(key);
       if (!task || task.expiresAtMs <= now() || task.status !== 'working') return;
+      const recorded = task.callerPrincipal;
+      if (!recorded || typeof recorded !== 'object' || !Array.isArray(recorded.permissions)) {
+        await tasks.fail(key, errorPayload(INTERNAL_ERROR, "the task records no caller's principal (callerJson), so it does not run"));
+        return;
+      }
       let principal: Principal | null;
       try {
-        principal = (await options.principalOf?.(task.caller)) ?? null;
+        principal = mcpTaskPrincipal(recorded, recorded.subject === null ? null : ((await options.principalOf?.(task.caller, recorded)) ?? null));
       } catch (error) {
         await tasks.fail(key, errorPayload(INTERNAL_ERROR, `the task's caller could not be established: ${messageOf(error)}`));
         return;

@@ -7,6 +7,7 @@ import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAY_HEADER, IdempotencyCode, isId
 import {
   MCP_EVENTS_EXTENSION,
   McpEventError,
+  type McpEventCaller,
   type McpEventSet,
 } from './mcp-events.js';
 import {
@@ -14,6 +15,7 @@ import {
   DEFAULT_MCP_TASK_TTL_MS,
   MCP_TASKS_EXTENSION,
   McpTaskError,
+  mcpTaskCallerSnapshot,
   type McpTaskSet,
   type McpTaskToolConfig,
 } from './mcp-tasks.js';
@@ -63,10 +65,12 @@ export {
   MCP_TASKS_EXTENSION,
   McpTaskError,
   MemoryMcpTaskStore,
+  mcpTaskCallerSnapshot,
   relatedTaskMeta,
 } from './mcp-tasks.js';
 export type {
   McpCreateTaskResult,
+  McpTaskCaller,
   McpTaskCreateRequest,
   McpTaskErrorPayload,
   McpTaskMode,
@@ -83,6 +87,7 @@ export {
   MCP_EVENTS_EXTENSION,
   McpEventError,
   MemoryMcpEventStore,
+  mcpEventAuthorizer,
   signStandardWebhook,
   validateWebhookCallbackUrl,
   verifyStandardWebhook,
@@ -94,9 +99,10 @@ export {
   sqliteMcpTaskStore,
 } from './mcp-tasks-sql.js';
 export type { McpStoredTask, McpTaskTable, McpTaskTool, McpTaskWorkAction, McpTaskWorkMessage, SqlMcpTaskStoreOptions } from './mcp-tasks-sql.js';
-export { mcpTaskCallerOf, mcpTaskPrincipalOf, mcpTaskRunner } from './mcp-task-runner.js';
+export { intersectPermissions, mcpTaskCallerOf, mcpTaskPrincipal, mcpTaskPrincipalOf, mcpTaskRunner } from './mcp-task-runner.js';
 export type { McpTaskCallResult, McpTaskPrincipalOf, McpTaskRunner, McpTaskRunnerOptions } from './mcp-task-runner.js';
 export type { McpPgPool } from './mcp-sql.js';
+export type { PermissionMatcher } from './auth.js';
 /** The database a durable MCP set is built over: a pg Pool, or a SqlDatabase (SQLite, D1). */
 export type McpStoreDatabase = import('./mcp-sql.js').McpPgPool | import('./d1.js').SqlDatabase;
 export {
@@ -117,11 +123,14 @@ export type {
   SqlMcpEventStoreOptions,
 } from './mcp-events-sql.js';
 export type {
+  McpEventAuthorizer,
+  McpEventCaller,
   McpEventDefinition,
   McpEventDeliveryMode,
   McpEventOccurrence,
   McpEventPollRequest,
   McpEventPollResult,
+  McpEventRequirement,
   McpEventSet,
   McpEventStreamRequest,
   McpEventSubscribeRequest,
@@ -244,6 +253,14 @@ export interface McpServerOptions {
   readonly confirmations?: McpConfirmations;
   /** Who is calling, which a confirmation is bound to: empty for no one. */
   readonly caller?: string;
+  /**
+   * The caller's principal, null for none, and the calling service's
+   * deployable: a durable task records what bounds the principal
+   * (callerJson, #1106), and an event set checks each event's permissions
+   * against it.
+   */
+  readonly principal?: Principal | null;
+  readonly deployable?: string | null;
   /** The request id a confirmation's problem carries; a fresh one unless given. */
   readonly requestId?: string;
   /** Optional MCP Tasks extension backend (`io.modelcontextprotocol/tasks`, SEP-2663). */
@@ -621,6 +638,7 @@ class Server {
           const idempotencyKey = typeof callArgs[MCP_IDEMPOTENCY_ARGUMENT] === 'string' ? callArgs[MCP_IDEMPOTENCY_ARGUMENT] : undefined;
           const created = await this.options.tasks.create({
             caller: this.options.caller ?? '',
+            callerPrincipal: mcpTaskCallerSnapshot(this.options.principal ?? null, this.options.deployable ?? null),
             tool: name,
             args: callArgs,
             ...(idempotencyKey ? { idempotencyKey } : {}),
@@ -765,7 +783,7 @@ class Server {
   }
 
   async eventsList(): Promise<Record<string, unknown>> {
-    const events = await this.options.events!.list(this.options.caller ?? '');
+    const events = await this.options.events!.list(this.options.caller ?? '', this.eventCaller());
     return { events };
   }
 
@@ -785,12 +803,16 @@ class Server {
     if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1)) {
       throw rpcError(INVALID_PARAMS, 'Invalid params for events/poll: limit must be a positive integer');
     }
-    const res = await this.options.events!.poll(this.options.caller ?? '', {
-      name: params.name,
-      arguments: isObject(args) ? args : undefined,
-      cursor: cursor ?? null,
-      limit,
-    });
+    const res = await this.options.events!.poll(
+      this.options.caller ?? '',
+      {
+        name: params.name,
+        arguments: isObject(args) ? args : undefined,
+        cursor: cursor ?? null,
+        limit,
+      },
+      this.eventCaller()
+    );
     return res as unknown as Record<string, unknown>;
   }
 
@@ -816,14 +838,23 @@ class Server {
     if (ttlSeconds !== undefined && (typeof ttlSeconds !== 'number' || !Number.isInteger(ttlSeconds))) {
       throw rpcError(INVALID_PARAMS, 'Invalid params for events/subscribe: ttlSeconds must be an integer');
     }
-    const res = await events.subscribe(this.options.caller ?? '', {
-      name: params.name,
-      arguments: isObject(args) ? args : undefined,
-      callbackUrl: params.callbackUrl,
-      secret: params.secret,
-      ttlSeconds,
-    });
+    const res = await events.subscribe(
+      this.options.caller ?? '',
+      {
+        name: params.name,
+        arguments: isObject(args) ? args : undefined,
+        callbackUrl: params.callbackUrl,
+        secret: params.secret,
+        ttlSeconds,
+      },
+      this.eventCaller()
+    );
     return res as unknown as Record<string, unknown>;
+  }
+
+  /** Who reads the event set: the request's principal. */
+  private eventCaller(): McpEventCaller {
+    return { principal: this.options.principal ?? null };
   }
 
   async eventsUnsubscribe(params: unknown): Promise<Record<string, unknown>> {
@@ -860,12 +891,13 @@ class Server {
     const iterable = events.stream(
       this.options.caller ?? '',
       { name: params.name, arguments: isObject(args) ? args : undefined, cursor: cursor ?? null },
-      request.signal
+      request.signal,
+      this.eventCaller()
     );
     try {
       iter = iterable[Symbol.asyncIterator]();
       // Eagerly check authorization by verifying event exists in list & supports push.
-      const allowed = await events.list(this.options.caller ?? '');
+      const allowed = await events.list(this.options.caller ?? '', this.eventCaller());
       const def = allowed.find(e => e.name === params.name);
       if (!def) {
         await iter.return?.();
@@ -1449,7 +1481,13 @@ export function mountMcp<E extends Env>(
   };
   // Each request is served as its caller, whom a confirmation is bound to.
   const serve = (c: Context<E>, ctx: RequestContext) =>
-    serveMcp(c.req.raw, withServedTools(routerTools(app, byName, runtime, mount, c, ctx, options.callGate), served, ctx), { ...server, caller: callerOf(ctx), requestId: ctx.requestId });
+    serveMcp(c.req.raw, withServedTools(routerTools(app, byName, runtime, mount, c, ctx, options.callGate), served, ctx), {
+      ...server,
+      caller: callerOf(ctx),
+      principal: ctx.principal,
+      deployable: ctx.serviceCaller?.deployable ?? null,
+      requestId: ctx.requestId,
+    });
   // The 401 tells a client where to sign in (#695): middleware before the
   // routes, so it sees the gate's answer.
   const challenge = options.challenge;
