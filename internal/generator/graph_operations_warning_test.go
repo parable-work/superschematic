@@ -103,8 +103,8 @@ func TestGraphOperationsByServerLanguage(t *testing.T) {
 	}
 	router := read(filepath.Join(dir, "router.ts"))
 	for _, want := range []string{
-		"graphBranch(options.orm, options.graphs.recipe, graphOperations.branch, ctx, request)",
-		"graphEntityHistory(options.orm, options.graphs.recipe, graphOperations.entityHistory, ctx, request)",
+		"graphBranch(requestOrm(ctx, options), options.graphs.recipe, graphOperations.branch, ctx, request)",
+		"graphEntityHistory(requestOrm(ctx, options), options.graphs.recipe, graphOperations.entityHistory, ctx, request)",
 		"import type { RecipeGraph } from '@schemas/fixture-version-graph-db-types/versiongraph';",
 	} {
 		if !strings.Contains(router, want) {
