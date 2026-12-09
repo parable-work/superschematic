@@ -1376,3 +1376,35 @@ them. `events/list` leaves it out, and `events/poll`, `events/stream` and
 `events/subscribe` answer that the event is unknown. The endpoint checks
 them as it checks a tool's, through the authenticator's `permits`.
 
+In Rust, the notifier bridges the database's `@event` into the log, when
+the database has the notifier and the API declares an `@mcpEvents(Table)`
+set. `Wired` hands the notifier a `McpEventBridge`. When a write raises
+the event, the notifier's worker routes it from the dispatch queue. In the
+route's transaction, the bridge reads the row as the system and projects it
+into the event's view. It appends one occurrence of each `@mcpEvent({ event })`
+whose subject is the row, and whose `eventId` is named by the event's id and
+the MCP event's name. A route that runs again appends nothing twice. A
+caller sees the occurrence only while it reads the row
+(`NotifierSubjectAuthorizer`).
+
+`subscribe` records the subscriber in `callerSubject` as JSON: its caller,
+subject, kind and permissions. `unsubscribe` matches the caller, and still
+matches a row that holds the caller alone.
+
+An event that offers `"webhook"` fans out in the same transaction, when the
+database has `@queue() @mcpEvents("deliveries")`. Each subscription that has
+not expired gets a delivery when its subscriber's permissions, narrowed to
+the roles a user holds now, pass the event's check, the subscriber reads the
+row, and its filter matches. The server runs
+`Wired::run_mcp_webhook_deliveries` in process, unless the API declares a
+`@worker` of the deliveries' queue. It POSTs the occurrence and its
+`subscriptionId`, signed with the subscription's secret (`webhook-id` is the
+`eventId`), through `webhook_http_client` under `WebhookPolicy::from_env()`,
+read once at start, with a 10 second timeout. A 2xx delivers it. A network
+error, 408, 429 or 5xx is retried with the queue's backoff until its retries
+are spent. Any other answer, a refused target or a bad secret makes the
+delivery dead at once. Three dead deliveries since a subscription last took
+one disable it: it expires. A Rust API reads the field keys only when it
+serves table or row feature operations, so only such an API delivers
+webhooks. `@subscribable({ mcpEvent })` row changes are not bridged yet.
+
