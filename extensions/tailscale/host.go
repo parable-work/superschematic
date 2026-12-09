@@ -19,10 +19,13 @@ const (
 	// Tailscale peer over Tailscale SSH via launchd/systemd.
 	HostWorker = "tailscale.host-worker"
 
-	defaultHostPort        = 8090
-	defaultHostUser        = "superschematic"
-	defaultMacOSInstallDir = "/usr/local/var/superschematic"
-	defaultLinuxInstallDir = "/opt/superschematic"
+	defaultHostPort           = 8090
+	defaultHostUser           = "superschematic"
+	defaultMacOSInstallDir    = "/usr/local/var/superschematic"
+	defaultLinuxInstallDir    = "/opt/superschematic"
+	defaultWorkerdClusterPort = 7000
+	HostRuntimeBun            = "bun"
+	HostRuntimeWorkerd        = "workerd"
 )
 
 // hostServerSettings is the JSON Schema of a server's settings on `tailscale.host`.
@@ -38,7 +41,19 @@ const hostServerSettings = `{
     "serviceManager": {"enum": ["launchd", "systemd"]},
     "user": {"type": "string", "minLength": 1},
     "installDir": {"type": "string", "minLength": 1},
-    "tailscaleServe": {"type": "boolean"}
+    "tailscaleServe": {"type": "boolean"},
+    "runtime": {"enum": ["bun", "workerd"]},
+    "workerd": {
+      "type": "object",
+      "properties": {
+        "experimental": {"type": "boolean"},
+        "dataDir": {"type": "string", "minLength": 1},
+        "workerdBin": {"type": "string", "minLength": 1},
+        "clusterBucket": {"type": "string", "minLength": 1},
+        "clusterPort": {"type": "integer", "minimum": 1, "maximum": 65535}
+      },
+      "additionalProperties": false
+    }
   },
   "additionalProperties": false
 }`
@@ -208,9 +223,51 @@ func (e Extension) lowerHost(ctx registry.PlatformContext, isServer bool) (regis
 
 	port := 0
 	tailscaleServe := false
+	var runtime string
+	var workerdCfg *ir.ResolvedHostWorkerd
 	if isServer {
 		port = hostPortFromSettings(d.Settings)
 		tailscaleServe = hostSettingBool(d.Settings, "tailscaleServe")
+		runtime = hostSettingString(d.Settings, "runtime")
+		rawWorkerd, hasWorkerdBlock := d.Settings["workerd"].(map[string]any)
+		if runtime == HostRuntimeWorkerd {
+			if d.Language != registry.APILanguageTypeScript {
+				return registry.Lowered{}, registry.Unrealizable("%s %s on %s sets runtime %q, which supports TypeScript servers only (got %q)", d.Kind, d.Name, d.Platform, HostRuntimeWorkerd, d.Language)
+			}
+			cleanInstall := strings.TrimRight(installDir, "/")
+			wc := &ir.ResolvedHostWorkerd{
+				DataDir:    cleanInstall + "/data/" + slug(d.Name),
+				WorkerdBin: "workerd",
+			}
+			if rawWorkerd != nil {
+				if exp, ok := rawWorkerd["experimental"].(bool); ok {
+					wc.Experimental = exp
+				}
+				if dd := hostSettingString(rawWorkerd, "dataDir"); dd != "" {
+					if !strings.HasPrefix(dd, "/") {
+						return registry.Lowered{}, registry.Unrealizable("%s %s workerd.dataDir %q must be an absolute path", d.Kind, d.Name, dd)
+					}
+					wc.DataDir = strings.TrimRight(dd, "/")
+				}
+				if wb := hostSettingString(rawWorkerd, "workerdBin"); wb != "" {
+					wc.WorkerdBin = wb
+				}
+				if cb := hostSettingString(rawWorkerd, "clusterBucket"); cb != "" {
+					if !strings.HasPrefix(cb, "s3://") && !strings.HasPrefix(cb, "gs://") {
+						return registry.Lowered{}, registry.Unrealizable("%s %s workerd.clusterBucket %q must use an s3:// or gs:// URL", d.Kind, d.Name, cb)
+					}
+					wc.ClusterBucket = cb
+					wc.Experimental = true
+					wc.ClusterPort = defaultWorkerdClusterPort
+					if cp := hostIntFromMap(rawWorkerd, "clusterPort"); cp > 0 {
+						wc.ClusterPort = cp
+					}
+				}
+			}
+			workerdCfg = wc
+		} else if hasWorkerdBlock {
+			return registry.Lowered{}, registry.Unrealizable("%s %s on %s sets workerd settings without runtime: %q", d.Kind, d.Name, d.Platform, HostRuntimeWorkerd)
+		}
 	}
 
 	return registry.Lowered{
@@ -226,8 +283,27 @@ func (e Extension) lowerHost(ctx registry.PlatformContext, isServer bool) (regis
 			InstallDir:     strings.TrimRight(installDir, "/"),
 			UnitName:       unitName,
 			TailscaleServe: tailscaleServe,
+			Runtime:        runtime,
+			Workerd:        workerdCfg,
 		},
 	}, nil
+}
+
+func hostIntFromMap(m map[string]any, key string) int {
+	if m == nil {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case int:
+		return v
+	case float64:
+		return int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+	}
+	return 0
 }
 
 func resolveHostNetwork(d ir.ResolvedDeployable) (string, error) {

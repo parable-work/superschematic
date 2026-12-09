@@ -57,6 +57,9 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 		if mode, ok := env.Values["mode"].(string); ok && mode != "" {
 			in.Mode = mode
 		}
+		if im, ok := env.Values["isolateMode"].(string); ok && im != "" {
+			in.IsolateMode = im
+		}
 		if cd, ok := env.Values["compatibilityDate"].(string); ok && cd != "" {
 			in.CompatibilityDate = cd
 		}
@@ -110,13 +113,78 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 			for i, s := range d.Services {
 				services[i] = s.Name
 			}
-			in.Servers = append(in.Servers, servergen.WorkerdServerInput{
+			srvIn := servergen.WorkerdServerInput{
 				Deployable:  d.Name,
 				ModuleRel:   fmt.Sprintf("../../../server/%s/%s/fetch.ts", stackName, d.Name),
 				RoutePrefix: routePrefix,
 				Exposed:     d.Exposed,
 				Services:    services,
-			})
+				Vars:        map[string]string{},
+			}
+			for _, b := range d.Bindings {
+				switch b.Source {
+				case ir.BindingLiteral, ir.BindingPeer:
+					if s, ok := b.Value.(string); ok {
+						srvIn.Vars[b.Field] = s
+					}
+				case ir.BindingSecret:
+					if b.Secret != "" {
+						srvIn.Secrets = append(srvIn.Secrets, servergen.WorkerdSecretInput{
+							Binding:    b.Field,
+							SecretName: b.Secret,
+						})
+					}
+				case ir.BindingDerived:
+					e := edgesByID[b.Edge]
+					if e == nil {
+						continue
+					}
+					switch e.Kind {
+					case ir.EdgeSQL:
+						target := env.Deployable(e.To)
+						if target != nil && target.Dialect == "sqlite" {
+							dbID := strings.ToLower(stackName + "-" + env.Environment + "-" + e.Service.Name)
+							srvIn.D1Databases = append(srvIn.D1Databases, servergen.WorkerdD1Input{
+								Binding:      b.Field,
+								DatabaseName: e.Service.Name,
+								DatabaseID:   dbID,
+							})
+							srvIn.Vars[b.Field+"_D1_BINDING"] = b.Field
+							srvIn.Vars[b.Field+"_D1_DATABASE"] = e.Service.Name
+						}
+					case ir.EdgeBucket:
+						bucketName := strings.ToLower(e.Service.Name)
+						srvIn.R2Buckets = append(srvIn.R2Buckets, servergen.WorkerdR2Input{
+							Binding:    b.Field,
+							BucketName: bucketName,
+						})
+						srvIn.Vars[b.Field+"_NAME"] = bucketName
+						srvIn.Vars[b.Field+"_BINDING"] = b.Field
+					case ir.EdgeMemoryStore:
+						srvIn.MemoryStores = append(srvIn.MemoryStores, servergen.WorkerdMemoryStoreInput{
+							Binding: b.Field,
+							Store:   e.Service.Name,
+						})
+						srvIn.Vars[b.Field+"_STORE"] = e.Service.Name
+						srvIn.Vars[b.Field+"_DURABLE_OBJECT_BINDING"] = b.Field
+						srvIn.Vars[b.Field+"_DURABLE_OBJECT_CLASS_NAME"] = "MemoryStoreObject"
+						srvIn.Vars[b.Field+"_DURABLE_OBJECT_SCRIPT_NAME"] = "workerd-composed"
+					case ir.EdgeHTTP:
+						if target := env.Deployable(e.To); target != nil && target.Kind == ir.DeployableServer && target.Language == APILanguageTypeScript {
+							srvIn.Calls = append(srvIn.Calls, servergen.WorkerdServiceCall{
+								Binding:          "SVC_" + ir.EnvName(e.To),
+								TargetDeployable: e.To,
+							})
+						}
+					}
+				}
+			}
+			slices.SortFunc(srvIn.D1Databases, func(a, b servergen.WorkerdD1Input) int { return strings.Compare(a.Binding, b.Binding) })
+			slices.SortFunc(srvIn.R2Buckets, func(a, b servergen.WorkerdR2Input) int { return strings.Compare(a.Binding, b.Binding) })
+			slices.SortFunc(srvIn.MemoryStores, func(a, b servergen.WorkerdMemoryStoreInput) int { return strings.Compare(a.Binding, b.Binding) })
+			slices.SortFunc(srvIn.Secrets, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
+			slices.SortFunc(srvIn.Calls, func(a, b servergen.WorkerdServiceCall) int { return strings.Compare(a.Binding, b.Binding) })
+			in.Servers = append(in.Servers, srvIn)
 		case ir.DeployableJob:
 			if d.Language != APILanguageTypeScript || d.Job == nil {
 				continue

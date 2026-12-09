@@ -33,6 +33,7 @@ type WorkerdInput struct {
 	Environment       string
 	Dir               string
 	Mode              string // "single" or "cluster"
+	IsolateMode       string // "composed" (default) or "multi-isolate"
 	Port              int
 	ClusterPort       int
 	CompatibilityDate string
@@ -50,12 +51,23 @@ type WorkerdInput struct {
 	Secrets      []WorkerdSecretInput
 }
 
+type WorkerdServiceCall struct {
+	Binding          string
+	TargetDeployable string
+}
+
 type WorkerdServerInput struct {
-	Deployable  string
-	ModuleRel   string // relative path to server/<stack>/<deployable>/fetch.ts
-	RoutePrefix string
-	Exposed     bool
-	Services    []string
+	Deployable   string
+	ModuleRel    string // relative path to server/<stack>/<deployable>/fetch.ts
+	RoutePrefix  string
+	Exposed      bool
+	Services     []string
+	Vars         map[string]string
+	Secrets      []WorkerdSecretInput
+	D1Databases  []WorkerdD1Input
+	R2Buckets    []WorkerdR2Input
+	MemoryStores []WorkerdMemoryStoreInput
+	Calls        []WorkerdServiceCall
 }
 
 type WorkerdJobInput struct {
@@ -138,6 +150,9 @@ func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
 	mode := in.Mode
 	if mode == "" {
 		mode = "single"
+	}
+	if in.IsolateMode == "multi-isolate" {
+		return planWorkerdMultiIsolate(in, port, compatDate)
 	}
 
 	files := map[string][]byte{}

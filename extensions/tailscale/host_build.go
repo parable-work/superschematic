@@ -1,14 +1,19 @@
 package tailscale
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 // LocalCommandExec runs a build tool (go, bun, cargo) on the deploying machine.
@@ -116,6 +121,9 @@ func (d hostDeployer) buildGoHostArtifact(ctx context.Context, req registry.Host
 }
 
 func (d hostDeployer) buildTypeScriptHostArtifact(ctx context.Context, req registry.HostDeployRequest, srcDir, tmpDir string) (string, error) {
+	if req.Host.Runtime == HostRuntimeWorkerd {
+		return d.buildWorkerdHostArtifact(ctx, req, srcDir, tmpDir)
+	}
 	target, err := BunCompileTarget(req.Host.OS, req.Host.Arch)
 	if err != nil {
 		return "", err
@@ -153,6 +161,154 @@ func (d hostDeployer) buildTypeScriptHostArtifact(ctx context.Context, req regis
 		return "", fmt.Errorf("bun build --compile %s (%s): %w: %s", entrypoint, target, err, strings.TrimSpace(string(out)))
 	}
 	return outBin, nil
+}
+
+// buildWorkerdHostArtifact bundles a TypeScript server for standalone or
+// Tailscale-mesh clustered `workerd serve` on a managed BYO host, returning a
+// deterministic .tar.gz archive containing `wrangler.jsonc` and `dist/`.
+func (d hostDeployer) buildWorkerdHostArtifact(ctx context.Context, req registry.HostDeployRequest, srcDir, tmpDir string) (string, error) {
+	if fileExists(filepath.Join(req.OutputRoot, "package.json")) && !dirExists(filepath.Join(req.OutputRoot, "node_modules")) {
+		installArgs := []string{"install"}
+		if fileExists(filepath.Join(req.OutputRoot, "bun.lock")) || fileExists(filepath.Join(req.OutputRoot, "bun.lockb")) {
+			installArgs = append(installArgs, "--frozen-lockfile")
+		}
+		if out, err := d.runLocal(ctx, req.OutputRoot, nil, "bun", installArgs...); err != nil {
+			return "", fmt.Errorf("bun %s in %s: %w: %s", strings.Join(installArgs, " "), req.OutputRoot, err, strings.TrimSpace(string(out)))
+		}
+	}
+
+	bundleRoot := filepath.Join(tmpDir, "bundle")
+	distDir := filepath.Join(bundleRoot, "dist")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		return "", err
+	}
+
+	// Prefer a pre-generated composed workerd bundle if present; otherwise
+	// bundle `<srcDir>/fetch.ts` (or `main.ts`) and emit a standalone wrangler.jsonc.
+	composedDir := ""
+	if req.Run.Environment != nil {
+		cand := filepath.Join(req.OutputRoot, "workerd", req.Run.Environment.Stack, req.Run.Environment.Environment)
+		if fileExists(filepath.Join(cand, "bundle.ts")) && fileExists(filepath.Join(cand, "wrangler.jsonc")) {
+			composedDir = cand
+		}
+	}
+
+	if composedDir != "" {
+		if out, err := d.runLocal(ctx, composedDir, nil, "bun", "bundle.ts", distDir); err != nil {
+			return "", fmt.Errorf("bun bundle.ts in %s: %w: %s", composedDir, err, strings.TrimSpace(string(out)))
+		}
+		for _, name := range []string{"wrangler.jsonc", "memorystore-object.js"} {
+			src := filepath.Join(composedDir, name)
+			if data, err := os.ReadFile(src); err == nil {
+				if err := os.WriteFile(filepath.Join(bundleRoot, name), data, 0o644); err != nil {
+					return "", err
+				}
+			}
+		}
+	} else {
+		entrypoint := filepath.Join(srcDir, "fetch.ts")
+		if !fileExists(entrypoint) {
+			alt := filepath.Join(srcDir, "main.ts")
+			if fileExists(alt) {
+				entrypoint = alt
+			} else {
+				return "", fmt.Errorf("TypeScript workerd entrypoint not found at %s (or main.ts)", entrypoint)
+			}
+		}
+		out, err := d.runLocal(
+			ctx,
+			srcDir,
+			nil,
+			"bun", "build", entrypoint,
+			"--target=browser",
+			"--format=esm",
+			"--conditions=workerd",
+			"--external=cloudflare:*",
+			"--external=node:*",
+			"--outdir="+distDir,
+			"--entry-naming=main.[ext]",
+		)
+		if err != nil {
+			return "", fmt.Errorf("bun build workerd %s: %w: %s", entrypoint, err, strings.TrimSpace(string(out)))
+		}
+		cfg := workerdconfig.Config{
+			Name:               slug(req.Deployable.Name),
+			Main:               "./dist/main.js",
+			NoBundle:           true,
+			CompatibilityDate:  workerdconfig.DefaultCompatibilityDate,
+			CompatibilityFlags: []string{"nodejs_compat"},
+		}
+		if err := cfg.WriteFile(filepath.Join(bundleRoot, "wrangler.jsonc")); err != nil {
+			return "", err
+		}
+	}
+
+	archivePath := filepath.Join(tmpDir, slug(req.Deployable.Name)+"-workerd.tar.gz")
+	if err := packDeterministicTarGz(bundleRoot, archivePath); err != nil {
+		return "", err
+	}
+	return archivePath, nil
+}
+
+func packDeterministicTarGz(rootDir, outPath string) error {
+	var relFiles []string
+	if err := filepath.WalkDir(rootDir, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(rootDir, p)
+		if err != nil {
+			return err
+		}
+		relFiles = append(relFiles, filepath.ToSlash(rel))
+		return nil
+	}); err != nil {
+		return err
+	}
+	slices.Sort(relFiles)
+
+	f, err := os.Create(outPath)
+	if err != nil {
+		return err
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	for _, rel := range relFiles {
+		data, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(rel)))
+		if err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = f.Close()
+			return err
+		}
+		hdr := &tar.Header{
+			Name: rel,
+			Mode: 0o644,
+			Size: int64(len(data)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = f.Close()
+			return err
+		}
+		if _, err := tw.Write(data); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			_ = f.Close()
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		_ = gz.Close()
+		_ = f.Close()
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func (d hostDeployer) buildRustHostArtifact(ctx context.Context, req registry.HostDeployRequest, srcDir, tmpDir string) (string, error) {

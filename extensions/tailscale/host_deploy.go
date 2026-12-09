@@ -193,7 +193,13 @@ func (d hostDeployer) DeployHost(ctx context.Context, req registry.HostDeployReq
 	tr := d.transport()
 	target := targetForHost(host)
 	p := pathsForHost(req.Deployable, host)
+	isWorkerd := host.Runtime == HostRuntimeWorkerd
 	releaseBin := path.Join(p.releasesDir, shortDigest, p.slug)
+	releaseTarball := path.Join(p.releasesDir, shortDigest, p.slug+".tar.gz")
+	releaseTarget := releaseBin
+	if isWorkerd {
+		releaseTarget = path.Join(p.releasesDir, shortDigest, "bundle")
+	}
 
 	logf(req.Log, "deploy %s (%s) to %s@%s (%s/%s, %s)\n",
 		req.Deployable.Name, shortDigest, host.User, host.Hostname, host.OS, host.Arch, host.ServiceManager)
@@ -213,14 +219,35 @@ func (d hostDeployer) DeployHost(ctx context.Context, req registry.HostDeployReq
 		return nil, fmt.Errorf("prepare directories on %s: %w: %s", host.Hostname, err, strings.TrimSpace(stderr))
 	}
 
-	if err := tr.Upload(ctx, target, releaseBin, binaryData, 0o755); err != nil {
-		return nil, err
+	if isWorkerd {
+		if err := tr.Upload(ctx, target, releaseTarball, binaryData, 0o644); err != nil {
+			return nil, err
+		}
+		extractScript := fmt.Sprintf("set -eu\nrm -rf %s\nmkdir -p %s\ntar -xzf %s -C %s\nrm -f %s\n",
+			shellSingleQuote(releaseTarget),
+			shellSingleQuote(releaseTarget),
+			shellSingleQuote(releaseTarball),
+			shellSingleQuote(releaseTarget),
+			shellSingleQuote(releaseTarball),
+		)
+		if _, stderr, err := tr.Run(ctx, target, extractScript); err != nil {
+			return nil, fmt.Errorf("extract workerd bundle on %s: %w: %s", host.Hostname, err, strings.TrimSpace(stderr))
+		}
+	} else {
+		if err := tr.Upload(ctx, target, releaseBin, binaryData, 0o755); err != nil {
+			return nil, err
+		}
 	}
 	envContent := RenderEnvFile(req.Env)
 	if err := tr.Upload(ctx, target, p.envFile, []byte(envContent), 0o600); err != nil {
 		return nil, err
 	}
-	wrapperContent := RenderWrapperScript(p.envFile, p.binLink)
+	var wrapperContent string
+	if isWorkerd {
+		wrapperContent = RenderWorkerdWrapperScript(p.envFile, p.binLink, host)
+	} else {
+		wrapperContent = RenderWrapperScript(p.envFile, p.binLink)
+	}
 	if err := tr.Upload(ctx, target, p.wrapper, []byte(wrapperContent), 0o700); err != nil {
 		return nil, err
 	}
@@ -238,9 +265,9 @@ func (d hostDeployer) DeployHost(ctx context.Context, req registry.HostDeployReq
 		return nil, err
 	}
 
-	// Atomically flip the current binary symlink and reload the service manager.
+	// Atomically flip the current release symlink and reload the service manager.
 	activate := fmt.Sprintf("set -eu\nln -sfn %s %s\n%s",
-		shellSingleQuote(releaseBin),
+		shellSingleQuote(releaseTarget),
 		shellSingleQuote(p.binLink),
 		reloadUnitScript(host, p),
 	)
@@ -255,7 +282,7 @@ func (d hostDeployer) DeployHost(ctx context.Context, req registry.HostDeployReq
 			host.Port,
 		)
 		if _, stderr, err := tr.Run(ctx, target, healthScript); err != nil {
-			if prevTarget != "" && prevTarget != releaseBin {
+			if prevTarget != "" && prevTarget != releaseTarget {
 				logf(req.Log, "health check failed for %s on %s; rolling back to %s\n", req.Deployable.Name, host.Hostname, prevTarget)
 				rbScript := fmt.Sprintf("set -eu\nln -sfn %s %s\n%s",
 					shellSingleQuote(prevTarget),

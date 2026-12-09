@@ -74,6 +74,7 @@ func lowerServer(ctx registry.PlatformContext) (registry.Lowered, error) {
 		"name":              d.ResourceName,
 		"kind":              "server",
 		"mode":              v.mode,
+		"isolateMode":       v.isolateMode,
 		"compatibilityDate": v.compatDate,
 		"port":              v.port,
 		"exposed":           d.Exposed,

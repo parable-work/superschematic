@@ -44,16 +44,16 @@ import (
 const noAppliedModel = "has no applied model"
 
 // devEnvironment picks the environment stack dev runs: the one named, on
-// the local target or one that builds as one binary; else the stack's one
-// environment on the local target; else its one environment that builds
-// as one binary.
+// the local target, one that builds as one binary, or on the workerd target;
+// else the stack's one environment on the local target; else its one
+// environment that builds as one binary; else its one workerd environment.
 func (p *stackProject) devEnvironment(name string) (*ir.ResolvedEnvironment, error) {
 	if name != "" {
 		env, err := p.environment(name)
 		if err != nil {
 			return nil, err
 		}
-		if env.IsBinary() {
+		if env.IsBinary() || env.Target == workerdTargetName {
 			return env, nil
 		}
 		return p.localEnvironment(name)
@@ -63,16 +63,22 @@ func (p *stackProject) devEnvironment(name string) (*ir.ResolvedEnvironment, err
 		return nil, err
 	}
 	var binaries []*ir.ResolvedEnvironment
+	var workerdEnvs []*ir.ResolvedEnvironment
 	for _, env := range envs {
 		switch {
 		case env.Target == local.Target:
 			return p.localEnvironment("")
 		case env.IsBinary():
 			binaries = append(binaries, env)
+		case env.Target == workerdTargetName:
+			workerdEnvs = append(workerdEnvs, env)
 		}
 	}
 	if len(binaries) == 1 {
 		return binaries[0], nil
+	}
+	if len(binaries) == 0 && len(workerdEnvs) == 1 {
+		return workerdEnvs[0], nil
 	}
 	return p.localEnvironment("")
 }

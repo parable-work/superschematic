@@ -591,6 +591,11 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	if env.IsBinary() {
 		return runStackDevBinary(cmd, p, env, flags)
 	}
+	// An environment on the self-hosted `workerd` target runs its generated
+	// bundle directly under `workerd serve` with local D1 persistence.
+	if env.Target == workerdTargetName {
+		return runStackDevWorkerd(cmd, p, env, flags)
+	}
 	spec, ok := p.reg.Provisioner(env.Provisioner)
 	if !ok {
 		return fmt.Errorf("environment %s names provisioner %q, which is not registered", env.Environment, env.Provisioner)

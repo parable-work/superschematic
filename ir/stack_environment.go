@@ -267,17 +267,30 @@ type ResolvedInbound struct {
 // host over a private overlay network (such as a Mac Mini or Linux box managed
 // via launchd/systemd over Tailscale SSH). Secrets are never recorded here.
 type ResolvedHost struct {
-	Network        string `json:"network"`
-	Host           string `json:"host"`
-	Hostname       string `json:"hostname"`
-	OS             string `json:"os"`
-	Arch           string `json:"arch"`
-	Port           int    `json:"port,omitempty"`
-	ServiceManager string `json:"serviceManager"`
-	User           string `json:"user"`
-	InstallDir     string `json:"installDir"`
-	UnitName       string `json:"unitName"`
-	TailscaleServe bool   `json:"tailscaleServe,omitempty"`
+	Network        string               `json:"network"`
+	Host           string               `json:"host"`
+	Hostname       string               `json:"hostname"`
+	OS             string               `json:"os"`
+	Arch           string               `json:"arch"`
+	Port           int                  `json:"port,omitempty"`
+	ServiceManager string               `json:"serviceManager"`
+	User           string               `json:"user"`
+	InstallDir     string               `json:"installDir"`
+	UnitName       string               `json:"unitName"`
+	TailscaleServe bool                 `json:"tailscaleServe,omitempty"`
+	Runtime        string               `json:"runtime,omitempty"`
+	Workerd        *ResolvedHostWorkerd `json:"workerd,omitempty"`
+}
+
+// ResolvedHostWorkerd carries standalone or Tailscale-mesh clustered `workerd`
+// runtime settings for a managed BYO host (`tailscale.host` with
+// `runtime: "workerd"`).
+type ResolvedHostWorkerd struct {
+	Experimental  bool   `json:"experimental,omitempty"`
+	DataDir       string `json:"dataDir,omitempty"`
+	WorkerdBin    string `json:"workerdBin,omitempty"`
+	ClusterBucket string `json:"clusterBucket,omitempty"`
+	ClusterPort   int    `json:"clusterPort,omitempty"`
 }
 
 // NetworkRuntimeSpec is the provider-lowered companion runtime configuration

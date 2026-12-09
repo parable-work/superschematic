@@ -18,6 +18,9 @@ func checkClusterOptIn(env *ir.ResolvedEnvironment) []string {
 	v := valuesFromMap(env.Values)
 	var out []string
 	if v.mode == ModeCluster {
+		if v.isolateMode == IsolateModeMulti {
+			out = append(out, fmt.Sprintf("environment %s combines workerd.mode = %q with workerd.isolateMode = %q; bucket-backed clustering requires isolateMode: %q (wrangler.jsonc)", env.Environment, ModeCluster, IsolateModeMulti, IsolateModeComposed))
+		}
 		if !v.experimentalCluster {
 			out = append(out, fmt.Sprintf("environment %s sets workerd.mode = %q without workerd.experimentalCluster = true; clustered workerd is experimental and requires explicit opt-in", env.Environment, ModeCluster))
 		}

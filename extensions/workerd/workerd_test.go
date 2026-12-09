@@ -341,6 +341,34 @@ func TestPoliciesAndRefusals(t *testing.T) {
 			t.Fatalf("expected workerd-one-site refusal, got %v", err)
 		}
 	})
+
+	t.Run("multi-isolate mode works in single mode and is refused in cluster mode", func(t *testing.T) {
+		single := fullStack(&ir.Environment{
+			Name:   "Isolated",
+			Target: workerd.Target,
+			Values: map[string]any{
+				"mode":        workerd.ModeSingle,
+				"isolateMode": workerd.IsolateModeMulti,
+			},
+		})
+		if _, err := stack.Resolve(reg, stack.Input{Stack: single, Services: fullTSServices(), Environment: "Isolated"}); err != nil {
+			t.Fatalf("single multi-isolate should resolve: %v", err)
+		}
+
+		clustered := fullStack(&ir.Environment{
+			Name:   "ClusteredIsolated",
+			Target: workerd.Target,
+			Values: map[string]any{
+				"mode":                workerd.ModeCluster,
+				"isolateMode":         workerd.IsolateModeMulti,
+				"experimentalCluster": true,
+				"cluster":             map[string]any{"bucket": "s3://acme/state"},
+			},
+		})
+		if _, err := stack.Resolve(reg, stack.Input{Stack: clustered, Services: fullTSServices(), Environment: "ClusteredIsolated"}); err == nil || !strings.Contains(err.Error(), "isolateMode") {
+			t.Fatalf("expected cluster+multi-isolate refusal, got %v", err)
+		}
+	})
 }
 
 // TestPublicImportsOnly holds the extension to the D10 promise: it imports

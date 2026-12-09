@@ -1,0 +1,151 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/parable-work/superschematic/internal/buildplan"
+	"github.com/parable-work/superschematic/internal/sqlmigrate"
+	ir "github.com/parable-work/superschematic/ir"
+)
+
+func TestDevEnvironmentSelectsWorkerd(t *testing.T) {
+	dir := t.TempDir()
+	outRoot := filepath.Join(dir, "dist")
+
+	writeEnv := func(env *ir.ResolvedEnvironment) {
+		p := filepath.Join(outRoot, "stack", env.Stack, env.Environment, "environment.json")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeEnv(&ir.ResolvedEnvironment{
+		Version:     1,
+		Stack:       "demo",
+		Environment: "SelfHosted",
+		Target:      workerdTargetName,
+		Provisioner: "pulumi",
+	})
+
+	p := &stackProject{
+		stack:      buildplan.Service{Name: "demo"},
+		outputRoot: outRoot,
+	}
+
+	// Explicit selection by name returns the workerd environment.
+	got, err := p.devEnvironment("SelfHosted")
+	if err != nil {
+		t.Fatalf("devEnvironment(SelfHosted): %v", err)
+	}
+	if got.Target != workerdTargetName || got.Environment != "SelfHosted" {
+		t.Fatalf("got %s/%s, want workerd/SelfHosted", got.Target, got.Environment)
+	}
+
+	// Implicit selection falls back to the single workerd environment when no
+	// local or binary environment exists.
+	got, err = p.devEnvironment("")
+	if err != nil {
+		t.Fatalf("devEnvironment(\"\"): %v", err)
+	}
+	if got.Target != workerdTargetName || got.Environment != "SelfHosted" {
+		t.Fatalf("implicit got %s/%s, want workerd/SelfHosted", got.Target, got.Environment)
+	}
+}
+
+func TestApplyWorkerdDevD1MigrationDiffAndIdempotency(t *testing.T) {
+	var batches [][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != workerdAdminD1Path {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer dev-secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Binding    string   `json:"binding"`
+			Statements []string `json:"statements"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.Binding != "NOTES_DB_DATABASE" {
+			http.Error(w, "bad binding", http.StatusBadRequest)
+			return
+		}
+		batches = append(batches, req.Statements)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	modelsDir := filepath.Join(t.TempDir(), "workerd-models")
+	v1 := &sqlmigrate.Model{
+		Version: 1,
+		Dialect: sqlmigrate.SQLite,
+		Service: "notes-db",
+		Tables: []*sqlmigrate.Table{{
+			Name: "notes",
+			Columns: []*sqlmigrate.Column{
+				{Name: "id", Type: "TEXT", Nullable: false},
+				{Name: "title", Type: "TEXT", Nullable: false},
+			},
+			PrimaryKey: &sqlmigrate.Constraint{Name: "notes_pkey", Columns: []string{"id"}},
+		}},
+	}
+
+	var logBuf bytes.Buffer
+	// 1. Fresh DB applies CREATE TABLE.
+	if err := applyWorkerdDevD1Migration(context.Background(), srv.Client(), &logBuf, modelsDir, srv.URL, "dev-secret", "notes-db", "NOTES_DB_DATABASE", v1); err != nil {
+		t.Fatalf("first migration: %v", err)
+	}
+	if len(batches) != 1 || len(batches[0]) == 0 {
+		t.Fatalf("expected 1 migration batch, got %+v", batches)
+	}
+
+	// 2. Re-running with identical schema is a no-op (persisted model matches).
+	if err := applyWorkerdDevD1Migration(context.Background(), srv.Client(), &logBuf, modelsDir, srv.URL, "dev-secret", "notes-db", "NOTES_DB_DATABASE", v1); err != nil {
+		t.Fatalf("idempotent re-run: %v", err)
+	}
+	if len(batches) != 1 {
+		t.Fatalf("expected second run to be a no-op, got %d batches", len(batches))
+	}
+
+	// 3. Adding a column applies only the incremental ALTER TABLE.
+	v2 := &sqlmigrate.Model{
+		Version: 1,
+		Dialect: sqlmigrate.SQLite,
+		Service: "notes-db",
+		Tables: []*sqlmigrate.Table{{
+			Name: "notes",
+			Columns: []*sqlmigrate.Column{
+				{Name: "id", Type: "TEXT", Nullable: false},
+				{Name: "title", Type: "TEXT", Nullable: false},
+				{Name: "body", Type: "TEXT", Nullable: true},
+			},
+			PrimaryKey: &sqlmigrate.Constraint{Name: "notes_pkey", Columns: []string{"id"}},
+		}},
+	}
+	if err := applyWorkerdDevD1Migration(context.Background(), srv.Client(), &logBuf, modelsDir, srv.URL, "dev-secret", "notes-db", "NOTES_DB_DATABASE", v2); err != nil {
+		t.Fatalf("v2 migration: %v", err)
+	}
+	if len(batches) != 2 || len(batches[1]) == 0 {
+		t.Fatalf("expected incremental v2 batch, got %+v", batches)
+	}
+}

@@ -19,8 +19,10 @@
 package workerd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/parable-work/superschematic/extensions/kubernetes"
@@ -80,10 +82,13 @@ const (
 	PolicyOneSite             = "workerd-one-site"
 )
 
-// Deployment modes.
+// Deployment modes and isolate topologies.
 const (
 	ModeSingle  = "single"
 	ModeCluster = "cluster"
+
+	IsolateModeComposed = "composed"
+	IsolateModeMulti    = "multi-isolate"
 
 	// DefaultPort is the default HTTP port workerd serves on.
 	DefaultPort = 8080
@@ -115,15 +120,24 @@ const (
 )
 
 // Extension is the self-hosted workerd extension.
-type Extension struct{}
+type Extension struct {
+	// Getenv overrides os.Getenv for migration runner configuration (for tests).
+	Getenv func(string) string
+
+	// HTTPClient overrides the HTTP client used for D1 admin migration hooks (for tests).
+	HTTPClient *http.Client
+
+	// MigrateExec overrides running `superschematic-migrate` (for tests).
+	MigrateExec func(ctx context.Context, env []string, binary string, args ...string) ([]byte, error)
+}
 
 // Name returns the extension's name.
 func (Extension) Name() string { return Name }
 
 // Register adds the workerd target, its platforms, connectors, resource type
 // schemas (including pinned pulumi-kubernetes schemas for Kubernetes lowering),
-// and policy rules.
-func (Extension) Register(r *registry.Registry) error {
+// migration runner, and policy rules.
+func (e Extension) Register(r *registry.Registry) error {
 	none := func(registry.PlatformContext) any { return nil }
 	tsOnly := []string{registry.APILanguageTypeScript}
 
@@ -271,6 +285,8 @@ func (Extension) Register(r *registry.Registry) error {
 		},
 		Values:        json.RawMessage(targetValues),
 		Provisioner:   Provisioner,
+		State:         e.stateStore(),
+		Migrations:    e.migrationRunner(),
 		ResourceTypes: types,
 		Policies: []registry.PolicyRule{
 			{Name: PolicyClusterOptIn, Check: checkClusterOptIn},
@@ -287,6 +303,7 @@ const targetValues = `{
   "type": "object",
   "properties": {
     "mode": {"type": "string", "enum": ["single", "cluster"]},
+    "isolateMode": {"type": "string", "enum": ["composed", "multi-isolate"]},
     "experimentalCluster": {"type": "boolean"},
     "port": {"type": "integer", "x-superschematic-scalar": "Network.Port", "minimum": 1, "maximum": 65535},
     "compatibilityDate": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
@@ -357,6 +374,7 @@ var resourceTypes = map[string]string{
 	    "name": {"type": "string", "minLength": 1},
 	    "kind": {"enum": ["server", "job", "worker"]},
 	    "mode": {"enum": ["single", "cluster"]},
+	    "isolateMode": {"enum": ["composed", "multi-isolate"]},
 	    "compatibilityDate": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
 	    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
 	    "exposed": {"type": "boolean"},
@@ -447,6 +465,7 @@ var resourceTypes = map[string]string{
 // envValues holds parsed target values for a `workerd` environment.
 type envValues struct {
 	mode                string
+	isolateMode         string
 	experimentalCluster bool
 	port                int
 	compatDate          string
@@ -483,15 +502,19 @@ func valuesOf(env registry.StackEnvironment) envValues {
 
 func valuesFromMap(m map[string]any) envValues {
 	v := envValues{
-		mode:       ModeSingle,
-		port:       DefaultPort,
-		compatDate: workerdconfig.DefaultCompatibilityDate,
+		mode:        ModeSingle,
+		isolateMode: IsolateModeComposed,
+		port:        DefaultPort,
+		compatDate:  workerdconfig.DefaultCompatibilityDate,
 	}
 	if m == nil {
 		return v
 	}
 	if mode, ok := m["mode"].(string); ok && mode != "" {
 		v.mode = mode
+	}
+	if im, ok := m["isolateMode"].(string); ok && im != "" {
+		v.isolateMode = im
 	}
 	if exp, ok := m["experimentalCluster"].(bool); ok {
 		v.experimentalCluster = exp

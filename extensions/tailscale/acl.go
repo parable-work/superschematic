@@ -3,6 +3,7 @@ package tailscale
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -148,6 +149,41 @@ func BuildACL(ctx registry.NetworkContext) (string, error) {
 			}
 			for _, p := range att.Inbound.FromPeers {
 				addGrant(peerTag(p), srcTag, inboundPorts...)
+			}
+		}
+	}
+
+	// Multi-host workerd mesh cluster grants: peers sharing the same
+	// workerd.clusterBucket on this Tailscale network may communicate strictly
+	// on their configured workerd cluster RPC port.
+	type clusterPeer struct {
+		tag  string
+		port int
+	}
+	clustersByBucket := map[string][]clusterPeer{}
+	for _, member := range ctx.Members {
+		if member.Host == nil || member.Host.Runtime != HostRuntimeWorkerd || member.Host.Workerd == nil || member.Host.Workerd.ClusterBucket == "" {
+			continue
+		}
+		if memberAtt[member.Name] == nil {
+			continue
+		}
+		cp := member.Host.Workerd.ClusterPort
+		if cp <= 0 {
+			cp = defaultWorkerdClusterPort
+		}
+		clustersByBucket[member.Host.Workerd.ClusterBucket] = append(clustersByBucket[member.Host.Workerd.ClusterBucket], clusterPeer{
+			tag:  tagOfMember[member.Name],
+			port: cp,
+		})
+	}
+	for _, bucket := range slices.Sorted(maps.Keys(clustersByBucket)) {
+		peers := clustersByBucket[bucket]
+		for _, a := range peers {
+			for _, b := range peers {
+				if a.tag != b.tag {
+					addGrant(a.tag, b.tag, b.port)
+				}
 			}
 		}
 	}

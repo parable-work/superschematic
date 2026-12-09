@@ -1,0 +1,391 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/sqlmigrate"
+	"github.com/parable-work/superschematic/internal/stack/local"
+	ir "github.com/parable-work/superschematic/ir"
+)
+
+const (
+	workerdTargetName     = "workerd"
+	workerdDevDefaultPort = 8080
+	workerdAdminD1Path    = "/__superschematic/admin/d1-migrate"
+	workerdDevMigrateEnv  = "WORKERD_MIGRATE_TOKEN"
+	workerdBinaryEnvVar   = "SUPERSCHEMATIC_WORKERD"
+)
+
+// runStackDevWorkerd runs an environment targeting `workerd` directly on this
+// machine using the generated composed (`wrangler.jsonc`) or multi-isolate
+// (`workerd.capnp`) bundle, with local D1/R2/DO state persisted under the
+// environment's state directory until Ctrl-C.
+func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvironment, flags *stackDevFlags) error {
+	out := cmd.OutOrStdout()
+	stateDir, err := local.EnsureStateDir(p.schemasRoot, env.Stack, env.Environment)
+	if err != nil {
+		return err
+	}
+	dataDir := filepath.Join(stateDir, "workerd-data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return err
+	}
+
+	bundleDir := servergen.WorkerdDir(p.outputRoot, env.Stack, env.Environment)
+	bundleScript := filepath.Join(bundleDir, "bundle.ts")
+	if _, err := os.Stat(bundleScript); err != nil {
+		return fmt.Errorf("workerd bundle not found at %s (run `superschematic stack build` first): %w", bundleDir, err)
+	}
+
+	bunBin, err := exec.LookPath("bun")
+	if err != nil {
+		return fmt.Errorf("bun is required on PATH to bundle %s: %w", bundleDir, err)
+	}
+	workerdBin, err := findWorkerdDevBinary(p.dir, p.outputRoot)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	_, _ = fmt.Fprintf(out, "Bundling workerd environment %s/%s...\n", env.Stack, env.Environment)
+	buildCmd := exec.CommandContext(ctx, bunBin, "bundle.ts", "./dist")
+	buildCmd.Dir = bundleDir
+	if buildOut, err := buildCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("bun bundle.ts ./dist in %s: %w\n%s", bundleDir, err, strings.TrimSpace(string(buildOut)))
+	}
+
+	port := workerdDevDefaultPort
+	if env.Values != nil {
+		if n, ok := env.Values["port"].(float64); ok && int(n) > 0 {
+			port = int(n)
+		}
+	}
+	isolateMode, _ := env.Values["isolateMode"].(string)
+	isMultiIsolate := isolateMode == "multi-isolate"
+
+	migrateToken := strings.TrimSpace(os.Getenv(workerdDevMigrateEnv))
+	if migrateToken == "" {
+		migrateToken = randomHexToken(24)
+	}
+
+	var args []string
+	var configLabel string
+	if isMultiIsolate {
+		capnpPath := filepath.Join(bundleDir, "workerd.capnp")
+		for _, sub := range []string{"d1", "do", "r2"} {
+			if err := os.MkdirAll(filepath.Join(bundleDir, "data", sub), 0o755); err != nil {
+				return err
+			}
+		}
+		args = []string{
+			"serve", "--experimental",
+			"--socket-addr", fmt.Sprintf("http=127.0.0.1:%d", port),
+			capnpPath,
+		}
+		configLabel = "workerd.capnp (multi-isolate)"
+	} else {
+		wranglerPath := filepath.Join(bundleDir, "wrangler.jsonc")
+		args = []string{
+			"serve", "--experimental",
+			"--socket-addr", fmt.Sprintf("http=127.0.0.1:%d", port),
+			"--data-dir", dataDir,
+			wranglerPath,
+		}
+		configLabel = "wrangler.jsonc (composed)"
+	}
+
+	run := exec.Command(workerdBin, args...)
+	run.Dir = bundleDir
+	run.Env = append(os.Environ(), workerdDevMigrateEnv+"="+migrateToken)
+	run.Stdout = out
+	run.Stderr = cmd.ErrOrStderr()
+	if err := run.Start(); err != nil {
+		return fmt.Errorf("start %s: %w", workerdBin, err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- run.Wait() }()
+
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	if err := waitForWorkerdDevReady(ctx, done, baseURL); err != nil {
+		_ = run.Process.Signal(syscall.SIGTERM)
+		return err
+	}
+
+	// Apply local D1 SQLite migrations via the live admin hook so the dev
+	// database always matches the current schema.
+	if err := migrateWorkerdDevD1Databases(ctx, out, p, env, stateDir, baseURL, migrateToken); err != nil {
+		_ = run.Process.Signal(syscall.SIGTERM)
+		if waitErr := <-done; waitErr != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(waitErr, &exitErr) {
+				err = errors.Join(err, waitErr)
+			}
+		}
+		return err
+	}
+
+	_, _ = fmt.Fprintf(out, "\nStack %s environment %s running on workerd (%s):\n  url     %s\n  data    %s\nPress Ctrl-C to stop.\n",
+		env.Stack, env.Environment, configLabel, baseURL, dataDir)
+
+	var runErr error
+	select {
+	case runErr = <-done:
+		if runErr == nil {
+			runErr = fmt.Errorf("workerd stopped before Ctrl-C")
+		}
+	case <-ctx.Done():
+		_, _ = fmt.Fprintf(out, "\nStopping stack %s environment %s\n", env.Stack, env.Environment)
+		_ = run.Process.Signal(syscall.SIGTERM)
+		if err := <-done; err != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				runErr = fmt.Errorf("workerd: %w", err)
+			}
+		}
+	}
+
+	if flags.removeData {
+		if err := os.RemoveAll(dataDir); err != nil {
+			runErr = errors.Join(runErr, err)
+		}
+		if err := os.RemoveAll(filepath.Join(stateDir, "workerd-models")); err != nil {
+			runErr = errors.Join(runErr, err)
+		}
+	}
+	return runErr
+}
+
+func findWorkerdDevBinary(dirs ...string) (string, error) {
+	if p := strings.TrimSpace(os.Getenv(workerdBinaryEnvVar)); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+		return "", fmt.Errorf("%s=%q not found", workerdBinaryEnvVar, p)
+	}
+	if p, err := exec.LookPath("workerd"); err == nil {
+		return p, nil
+	}
+	for _, start := range dirs {
+		if start == "" {
+			continue
+		}
+		cur, err := filepath.Abs(start)
+		if err != nil {
+			continue
+		}
+		for {
+			cand := filepath.Join(cur, "node_modules", ".bin", "workerd")
+			if _, err := os.Stat(cand); err == nil {
+				return cand, nil
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+	return "", fmt.Errorf("workerd binary not found on PATH or node_modules/.bin (install workerd or set %s)", workerdBinaryEnvVar)
+}
+
+func waitForWorkerdDevReady(ctx context.Context, done <-chan error, baseURL string) error {
+	client := &http.Client{Timeout: 2 * time.Second}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case err := <-done:
+			return fmt.Errorf("workerd exited before becoming ready: %w", err)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("workerd did not become ready at %s within 15s", baseURL)
+		case <-ticker.C:
+			for _, path := range []string{"/readyz", "/healthz"} {
+				resp, err := client.Get(baseURL + path)
+				if err == nil {
+					_ = resp.Body.Close()
+					if resp.StatusCode >= 200 && resp.StatusCode < 500 {
+						return nil
+					}
+				}
+			}
+		}
+	}
+}
+
+func migrateWorkerdDevD1Databases(
+	ctx context.Context,
+	out io.Writer,
+	p *stackProject,
+	env *ir.ResolvedEnvironment,
+	stateDir, baseURL, token string,
+) error {
+	var d1Services []struct {
+		deployable string
+		service    string
+		binding    string
+	}
+	edgesByID := map[string]*ir.Edge{}
+	for _, e := range env.Edges {
+		edgesByID[e.ID] = e
+	}
+	findBinding := func(dbDep, svc string) string {
+		for _, d := range env.Deployables {
+			for _, b := range d.Bindings {
+				if b.Source != ir.BindingDerived {
+					continue
+				}
+				e := edgesByID[b.Edge]
+				if e != nil && e.Kind == ir.EdgeSQL && e.To == dbDep && e.Service.Name == svc {
+					return b.Field
+				}
+			}
+		}
+		return ir.EnvName(svc)
+	}
+	for _, d := range env.Deployables {
+		if d.Kind != ir.DeployableDatabase || d.Dialect != "sqlite" {
+			continue
+		}
+		for _, svc := range d.Services {
+			d1Services = append(d1Services, struct {
+				deployable string
+				service    string
+				binding    string
+			}{
+				deployable: d.Name,
+				service:    svc.Name,
+				binding:    findBinding(d.Name, svc.Name),
+			})
+		}
+	}
+	if len(d1Services) == 0 {
+		return nil
+	}
+
+	version, err := openSchemaVersion(p.servicesRoot, p.names, p.reg)
+	if err != nil {
+		return err
+	}
+	defer version.close()
+
+	modelsDir := filepath.Join(stateDir, "workerd-models")
+	client := &http.Client{Timeout: 30 * time.Second}
+	for _, item := range d1Services {
+		to, err := version.model(item.service, sqlmigrate.SQLite)
+		if err != nil {
+			return fmt.Errorf("load SQLite model for %s: %w", item.service, err)
+		}
+		if err := applyWorkerdDevD1Migration(ctx, client, out, modelsDir, baseURL, token, item.service, item.binding, to); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyWorkerdDevD1Migration(
+	ctx context.Context,
+	client *http.Client,
+	out io.Writer,
+	modelsDir, baseURL, token, service, binding string,
+	to *sqlmigrate.Model,
+) error {
+	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
+		return err
+	}
+	modelPath := filepath.Join(modelsDir, service+".model.json")
+	var from *sqlmigrate.Model
+	if prevBytes, err := os.ReadFile(modelPath); err == nil {
+		var m sqlmigrate.Model
+		if err := json.Unmarshal(prevBytes, &m); err == nil {
+			from = &m
+		}
+	}
+
+	plan, err := sqlmigrate.Diff(from, to, sqlmigrate.Options{})
+	if err != nil {
+		return fmt.Errorf("plan D1 migration for %s: %w", service, err)
+	}
+	var stmts []string
+	for _, step := range plan.Steps {
+		for _, s := range step.Statements {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				stmts = append(stmts, trimmed)
+			}
+		}
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+
+	payload, err := json.Marshal(struct {
+		Binding    string   `json:"binding"`
+		Statements []string `json:"statements"`
+	}{
+		Binding:    binding,
+		Statements: stmts,
+	})
+	if err != nil {
+		return err
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + workerdAdminD1Path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("apply D1 migration for %s via %s: %w", service, endpoint, err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("apply D1 migration for %s returned %d: %s", service, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	modelJSON, err := json.Marshal(to)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(modelPath, modelJSON, 0o644); err != nil {
+		return err
+	}
+	if out != nil {
+		_, _ = fmt.Fprintf(out, "  migrated D1 %s (%d statements)\n", service, len(stmts))
+	}
+	return nil
+}
+
+func randomHexToken(n int) string {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("dev-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf)
+}
