@@ -14,14 +14,20 @@ import (
 // holds as JSON (migrate.Inspection). It opens the file to read it alone,
 // so it creates no file, no state table and no row. `superschematic migrate
 // plan --from-database` runs it and turns the result into a model (D116).
+// It takes --schema as the commands that open a Postgres database do, and
+// refuses it once the name has passed, since a SQLite file has no schemas.
 func inspect(ctx context.Context, args []string, o options) error {
 	fs, urlFlag := flags("inspect", o)
+	schema := schemaOf(fs)
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	url, err := databaseURL(*urlFlag, o)
 	if err != nil {
 		return err
+	}
+	if schema.set {
+		return fmt.Errorf("--schema %s names a Postgres schema, and inspect reads a SQLite file, which has none", schema.name)
 	}
 	if d1.IsURL(url) || migrate.URLDialect(url) != migrate.SQLite {
 		return usageErrorf("inspect reads a SQLite file; %q names none", url)

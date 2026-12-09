@@ -2,16 +2,16 @@
 // `superschematic migrate plan` wrote, and reads and records the state of a
 // database's schema. runtime/migrate/README.md describes its commands.
 //
-//	superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json] [--database-url URL]
-//	superschematic-migrate status --service NAME [--model | --json] [--database-url URL]
-//	superschematic-migrate adopt --model model.json [--database-url URL]
+//	superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json] [--schema NAME] [--widen-only [--allow-compensating-reverse]] [--database-url URL]
+//	superschematic-migrate status --service NAME [--model | --json] [--schema NAME] [--database-url URL]
+//	superschematic-migrate adopt --model model.json [--diff] [--schema NAME] [--database-url URL]
 //	superschematic-migrate job --job job.json|gs://bucket/job.json
 //	superschematic-migrate queue --queue queue.json|gs://bucket/queue.json [--database-url URL | --cloud-sql INSTANCE --cloud-sql-user USER --database NAME] [--result gs://bucket/result.json|result.json]
 //	superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
 //	superschematic-migrate describe --statements statements.json [--database-url URL]
-//	superschematic-migrate inspect [--database-url URL]
+//	superschematic-migrate inspect [--schema NAME] [--database-url URL]
 //	superschematic-migrate read --read read.json [--database-url URL]
-//	superschematic-migrate record [--model] [--database-url URL]
+//	superschematic-migrate record [--model] [--schema NAME] [--database-url URL]
 //	superschematic-migrate version
 //
 // A d1:// database URL reads the API token from CLOUDFLARE_API_TOKEN. A job
@@ -52,17 +52,17 @@ const (
 
 const usage = `usage:
   superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json]
-      [--database-url URL]
-  superschematic-migrate status --service NAME [--model | --json] [--database-url URL]
-  superschematic-migrate adopt --model model.json [--diff] [--database-url URL]
+      [--schema NAME] [--widen-only [--allow-compensating-reverse]] [--database-url URL]
+  superschematic-migrate status --service NAME [--model | --json] [--schema NAME] [--database-url URL]
+  superschematic-migrate adopt --model model.json [--diff] [--schema NAME] [--database-url URL]
   superschematic-migrate job --job job.json|gs://bucket/job.json
   superschematic-migrate queue --queue queue.json [--database-url URL | --cloud-sql INSTANCE
       --cloud-sql-user USER --database NAME] [--result result.json|gs://bucket/result.json]
   superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
   superschematic-migrate describe --statements statements.json [--database-url URL]
-  superschematic-migrate inspect [--database-url URL]
+  superschematic-migrate inspect [--schema NAME] [--database-url URL]
   superschematic-migrate read --read read.json [--database-url URL]
-  superschematic-migrate record [--model] [--database-url URL]
+  superschematic-migrate record [--model] [--schema NAME] [--database-url URL]
   superschematic-migrate version
 
 --database-url defaults to $DATABASE_URL. A postgres:// or postgresql://
@@ -73,6 +73,24 @@ sqlite plans. apply --plan - reads the plan from stdin, as a runtime
 environment's publish hands it over. apply --record writes runtime mode's
 record of the publish (D117) in the transaction that finishes the plan, so
 a server never reads the plan's model before the layout it serves.
+
+--schema names the target schema of a Postgres database: the one schema
+the command works in. The connection's search_path is that schema alone,
+with no public behind it, so the state tables and every unqualified name
+of a plan's statements are its, and the advisory lock is the schema's and
+the service's, so runs in two schemas of one database do not wait for
+each other. A name is lowercase letters, digits and _, starting with a
+letter or _, at most 63 bytes, not pg_... and not information_schema; any
+other, the empty one included, is refused before the database is opened,
+and so is a schema the database does not hold, since the runner creates
+none. SQLite and D1 have no schemas, and refuse the flag. Without it the
+connection's search_path stays as it is.
+
+apply --widen-only refuses a plan, before anything runs, unless every
+step of the phase asked for is an expand step that carries no hazard but
+blocking. With it, --allow-compensating-reverse lets one such plan
+through: a planned reverse, from the applied model back to an earlier
+one, which a plan from an empty database is not.
 
 adopt records a model as a database's state, which the database must
 already hold. With --diff it records nothing: it prints each way the
@@ -249,6 +267,46 @@ func flags(command string, o options) (*flag.FlagSet, *string) {
 	return fs, databaseURL
 }
 
+// schemaFlag is --schema: the target schema of a Postgres database. The
+// flag set checks the name as it reads it, so a name migrate.CheckSchema
+// refuses, the empty one included, is a usage error before any database
+// is opened. A command line without the flag has no target schema.
+type schemaFlag struct {
+	set  bool
+	name string
+}
+
+func (f *schemaFlag) String() string { return f.name }
+
+func (f *schemaFlag) Set(value string) error {
+	if err := migrate.CheckSchema(value); err != nil {
+		return err
+	}
+	f.set, f.name = true, value
+	return nil
+}
+
+// schemaOf adds --schema to fs.
+func schemaOf(fs *flag.FlagSet) *schemaFlag {
+	f := &schemaFlag{}
+	fs.Var(f, "schema", "the target schema `name` of a Postgres database: the one schema the command works in")
+	return f
+}
+
+// postgresAlone refuses a target schema for a database that is not
+// Postgres: SQLite and D1 have no schemas, and a caller that asked for one
+// is not given the whole database instead.
+func postgresAlone(schema, url string) error {
+	if schema == "" || (!d1.IsURL(url) && migrate.URLDialect(url) == migrate.Postgres) {
+		return nil
+	}
+	what := "SQLite"
+	if d1.IsURL(url) {
+		what = "D1"
+	}
+	return fmt.Errorf("--schema %s names a Postgres schema, and the database URL selects %s, which has none", schema, what)
+}
+
 func parse(fs *flag.FlagSet, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -272,8 +330,12 @@ func databaseURL(flagValue string, o options) (string, error) {
 	return "", usageErrorf("no database: pass --database-url or set DATABASE_URL")
 }
 
-// openDriver connects to the database url names.
-func openDriver(ctx context.Context, url string, o options) (migrate.Driver, func(), error) {
+// openDriver connects to the database url names, in the target schema
+// when one is given, which only Postgres takes.
+func openDriver(ctx context.Context, url, schema string, o options) (migrate.Driver, func(), error) {
+	if err := postgresAlone(schema, url); err != nil {
+		return nil, nil, err
+	}
 	switch {
 	case d1.IsURL(url):
 		opts := o.d1
@@ -287,7 +349,7 @@ func openDriver(ctx context.Context, url string, o options) (migrate.Driver, fun
 		}
 		return d, func() { _ = d.Close(context.WithoutCancel(ctx)) }, nil
 	case migrate.URLDialect(url) == migrate.Postgres:
-		d, err := postgres.Open(ctx, url, postgres.Options{})
+		d, err := postgres.Open(ctx, url, postgres.Options{Schema: schema})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -321,11 +383,17 @@ func apply(ctx context.Context, args []string, o options) error {
 	planPath := fs.String("plan", "", "the plan `file` superschematic migrate plan wrote, or - for stdin")
 	phase := fs.String("phase", "all", "the steps to run: expand, contract or all")
 	recordPath := fs.String("record", "", "runtime mode's record `file` (D117), written in the transaction that finishes the plan")
+	schema := schemaOf(fs)
+	widenOnly := fs.Bool("widen-only", false, "refuse the plan unless every step of the phase is an expand step with no hazard but blocking")
+	allowReverse := fs.Bool("allow-compensating-reverse", false, "with --widen-only, let a planned reverse through: a plan from the applied model back to an earlier one")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *planPath == "" {
 		return usageErrorf("apply needs --plan")
+	}
+	if *allowReverse && !*widenOnly {
+		return usageErrorf("--allow-compensating-reverse is the exception to --widen-only; pass both")
 	}
 	if *recordPath == "-" {
 		return usageErrorf("--record takes a file; stdin is the plan's")
@@ -356,12 +424,13 @@ func apply(ctx context.Context, args []string, o options) error {
 			return err
 		}
 	}
-	driver, closeDriver, err := openDriver(ctx, url, o)
+	driver, closeDriver, err := openDriver(ctx, url, schema.name, o)
 	if err != nil {
 		return err
 	}
 	defer closeDriver()
 	runner := o.runner(driver)
+	runner.WidenOnly, runner.AllowCompensatingReverse = *widenOnly, *allowReverse
 	if record != nil {
 		runner.Finish = func(ctx context.Context, conn migrate.Conn) error {
 			return migrate.WriteRecord(ctx, conn, plan.Dialect, record)
@@ -397,6 +466,7 @@ func status(ctx context.Context, args []string, o options) error {
 	service := fs.String("service", "", "the DB service `name`")
 	printModel := fs.Bool("model", false, "print only the applied model's canonical JSON")
 	printJSON := fs.Bool("json", false, "print the status as one JSON object")
+	schema := schemaOf(fs)
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -410,7 +480,7 @@ func status(ctx context.Context, args []string, o options) error {
 	if err != nil {
 		return err
 	}
-	driver, closeDriver, err := openDriver(ctx, url, o)
+	driver, closeDriver, err := openDriver(ctx, url, schema.name, o)
 	if err != nil {
 		return err
 	}
@@ -470,6 +540,7 @@ func adopt(ctx context.Context, args []string, o options) error {
 	fs, urlFlag := flags("adopt", o)
 	modelPath := fs.String("model", "", "the model `file` superschematic migrate plan --print-model wrote")
 	diff := fs.Bool("diff", false, "print how the database differs from the model, and record nothing")
+	schema := schemaOf(fs)
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -491,7 +562,7 @@ func adopt(ctx context.Context, args []string, o options) error {
 	if dialect := migrate.URLDialect(url); dialect != model.Dialect {
 		return fmt.Errorf("%s: the model is for %s and the database URL selects %s", *modelPath, model.Dialect, dialect)
 	}
-	driver, closeDriver, err := openDriver(ctx, url, o)
+	driver, closeDriver, err := openDriver(ctx, url, schema.name, o)
 	if err != nil {
 		return err
 	}

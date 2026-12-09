@@ -33,7 +33,8 @@ func newCloudSQLDialer(ctx context.Context, instance string) (sqlDialer, error) 
 }
 
 // job runs a job document (migrate.Job): for each database in turn, the
-// phase of its plan, then its privileges.
+// phase of its plan, then its privileges, in its target schema when it
+// names one.
 func job(ctx context.Context, args []string, o options) error {
 	fs := flag.NewFlagSet(programName+" job", flag.ContinueOnError)
 	fs.SetOutput(o.stderr)
@@ -101,14 +102,14 @@ func runJobDatabase(ctx context.Context, j *migrate.Job, db *migrate.JobDatabase
 	var driver migrate.Driver
 	var closeDriver func()
 	if dialer != nil {
-		d, err := postgres.Open(ctx, cloudsql.URL(j.CloudSQL.User, db.Database), postgres.Options{Dial: dialer.Dial})
+		d, err := postgres.Open(ctx, cloudsql.URL(j.CloudSQL.User, db.Database), postgres.Options{Dial: dialer.Dial, Schema: db.TargetSchema()})
 		if err != nil {
 			return err
 		}
 		driver, closeDriver = d, func() { _ = d.Close(context.WithoutCancel(ctx)) }
 	} else {
 		var err error
-		if driver, closeDriver, err = openDriver(ctx, db.DatabaseURL, o); err != nil {
+		if driver, closeDriver, err = openDriver(ctx, db.DatabaseURL, db.TargetSchema(), o); err != nil {
 			return err
 		}
 	}
@@ -122,6 +123,7 @@ func runJobDatabase(ctx context.Context, j *migrate.Job, db *migrate.JobDatabase
 			return fmt.Errorf("the plan is for %s and the database is %s", plan.Dialect, driver.Dialect())
 		}
 		runner := o.runner(driver)
+		runner.WidenOnly, runner.AllowCompensatingReverse = db.WidenOnly, db.AllowCompensatingReverse
 		if record != nil {
 			// The record, and the privileges on the plan's new tables, move
 			// with the model, so a server follows the publish only once it
