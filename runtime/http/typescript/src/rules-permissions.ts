@@ -90,7 +90,10 @@ async function lookedUp(lookup: PermissionsLookup, subjects: readonly string[], 
   let held: unknown;
   try {
     held = await lookup({ subjects: [...subjects], agents: [...agents] });
-  } catch {
+  } catch (error) {
+    // No answer is no permission. The failure is logged, since to the
+    // caller it reads as a permission taken back.
+    console.warn(JSON.stringify({ level: 'warn', msg: 'permissions lookup failed: its subjects are held to no permission', error: error instanceof Error ? error.message : String(error) }));
     return out;
   }
   if (held === null || typeof held !== 'object' || Array.isArray(held)) return out;
