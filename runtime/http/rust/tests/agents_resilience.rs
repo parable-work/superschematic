@@ -1922,3 +1922,106 @@ async fn effort_pacing_and_live_resource_signals_propagate_on_model_turn() {
     assert_eq!(body["resources"]["inputTokens"], json!(110));
     assert_eq!(body["resources"]["outputTokens"], json!(30));
 }
+
+#[tokio::test]
+async fn report_harness_issue_unattended_redacts_and_serves_route() {
+    let reported: Arc<Mutex<Vec<superschematic_http_runtime::orm::agents::HarnessIssueReport>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let rep_cb = Arc::clone(&reported);
+    let h = setup_harness(move |a| {
+        a.with_on_harness_issue(Arc::new(move |r| {
+            rep_cb.lock().unwrap().push(r);
+        }))
+    });
+
+    // Opt-in via limits.reportHarnessIssues: true on a principal run.
+    let (run_id, run_token) = seed_and_start_run(
+        &h,
+        "unattended-worker",
+        "Report broken tools.",
+        json!({ "reportHarnessIssues": true }),
+        None,
+        None,
+    )
+    .await;
+
+    let auth = Arc::new(HeaderAuth {
+        principals: BTreeMap::from([
+            (
+                "tok-admin".to_owned(),
+                Principal {
+                    kind: PrincipalKind::User,
+                    subject: "admin-1".to_owned(),
+                    permissions: vec!["agents.approve".to_owned()],
+                    ..Principal::default()
+                },
+            ),
+            (
+                "tok-agent".to_owned(),
+                Principal {
+                    kind: PrincipalKind::Agent,
+                    subject: run_id.clone(),
+                    permissions: vec!["*".to_owned()],
+                    ..Principal::default()
+                },
+            ),
+        ]),
+    });
+    let router = h.agents.routes(Some(auth));
+
+    // Verify tool is listed and callable via POST /api/agents/mcp.
+    let (st_call, body_call) = post_json(
+        &router,
+        "/api/agents/mcp",
+        &run_token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                },
+                "name": "report_harness_issue",
+                "arguments": {
+                    "category": "missing_context",
+                    "tool": "list_orders",
+                    "summary": "Bearer sk-secret-xyz failed to find workspace manifest"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(st_call, StatusCode::OK, "body={body_call}");
+    let captured = reported.lock().unwrap().clone();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].category, "missing_context");
+    assert!(!captured[0].summary.contains("sk-secret-xyz"));
+
+    let stored = h.agents.harness_issues(&run_id).await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].tool.as_deref(), Some("list_orders"));
+
+    // GET /api/agents/runs/{id}/harness-issues returns stored issues to admin and 403 to agent.
+    let (st_get, body_get) = get_raw(
+        &router,
+        &format!("/api/agents/runs/{run_id}/harness-issues"),
+        "tok-admin",
+        "application/json",
+    )
+    .await;
+    assert_eq!(st_get, StatusCode::OK, "body={body_get}");
+    assert!(body_get.contains("missing_context"));
+    assert!(!body_get.contains("sk-secret-xyz"));
+
+    let (st_agent, _) = get_raw(
+        &router,
+        &format!("/api/agents/runs/{run_id}/harness-issues"),
+        "tok-agent",
+        "application/json",
+    )
+    .await;
+    assert_eq!(st_agent, StatusCode::FORBIDDEN);
+}

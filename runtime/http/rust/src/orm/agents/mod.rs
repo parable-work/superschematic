@@ -126,8 +126,6 @@ pub use ifc::{
     IfcAccessLogFn, IfcConfig, ObserveRowOptions, PermitsConfidentialReadsFn, PrepareNewRowOptions,
     PrincipalClearancesFn, UniverseResolverFn,
 };
-#[cfg(any(feature = "server", feature = "postgres", feature = "sqlite"))]
-pub use lifecycle::call_lifecycle_hooks;
 pub use lifecycle::{
     build_reply_guard_reminder, combine_stop_feedback, compute_usage_integrity,
     exact_count_or_none, fold_pricing_identity, fold_tri_state_count,
@@ -136,6 +134,11 @@ pub use lifecycle::{
     TriStateCount, DEFAULT_HOOK_TIMEOUT_MS, DEFAULT_MAX_HOOK_RESULT_BYTES,
     DEFAULT_MAX_REPLY_REMINDERS, DEFAULT_REPLY_TOOL_NAMES, DEFAULT_STOP_MAX_REJECTIONS,
     HOOK_POST_COMPACT, HOOK_STOP, SILENT_TURN_MAX_OUTPUT_TOKENS,
+};
+#[cfg(any(feature = "server", feature = "postgres", feature = "sqlite"))]
+pub use lifecycle::{
+    call_lifecycle_hooks, is_harness_issue_category, HarnessIssueReport, OnHarnessIssue,
+    HARNESS_ISSUE_CATEGORIES, MAX_HARNESS_ISSUES_PER_RUN,
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use memory::StoreAgentMemoryStore;

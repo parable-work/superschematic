@@ -682,3 +682,95 @@ func TestEffortPacingAndLiveResourceSignals(t *testing.T) {
 		t.Fatalf("expected resources in turn response, got %+v", body)
 	}
 }
+
+func TestReportHarnessIssueUnattendedAndRoute(t *testing.T) {
+	host := newSQLiteAgentTestHost(t)
+	var reported []HarnessIssueReport
+	model := &stubModelProvider{fn: func(_ context.Context, _ providers.ModelTurn) (providers.ModelCompletion, error) {
+		return providers.ModelCompletion{Content: "ok", Stop: providers.StopEnd}, nil
+	}}
+	a, err := New(host, Options{
+		Endpoint:       "http://localhost/api/agents",
+		Providers:      makeGoProvidersWithModel(t, model),
+		ModelSlot:      "default",
+		OnHarnessIssue: func(r HarnessIssueReport) { reported = append(reported, r) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Default principal trigger omits report_harness_issue.
+	_, principalRP := seedSQLiteRun(t, host, a, nil, "sys", nil, map[string]any{"id": "run-hi-interactive"})
+	pTools, err := a.MCPTools(context.Background(), principalRP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range pTools.List() {
+		if tool.Name == "report_harness_issue" {
+			t.Fatal("principal run should not offer report_harness_issue by default")
+		}
+	}
+
+	// Schedule trigger offers report_harness_issue and records redacted issues without approval.
+	runID, rp := seedSQLiteRun(t, host, a, nil, "sys", nil, map[string]any{"id": "run-hi-sched", "requestedBy": "alice"})
+	if _, err := host.db.Exec(`UPDATE agent_run SET trigger = 'schedule', trust = 'entered' WHERE id = ?`, runID); err != nil {
+		t.Fatal(err)
+	}
+	set, err := a.MCPTools(context.Background(), rp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tool := range set.List() {
+		if tool.Name == "report_harness_issue" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("schedule run did not expose report_harness_issue")
+	}
+
+	out, err := set.Call(context.Background(), "report_harness_issue", map[string]any{
+		"category": "broken_tool",
+		"tool":     "sync_orders",
+		"summary":  "Bearer sk-secret-123 returned empty 200",
+	})
+	if err != nil || out.Problem != nil {
+		t.Fatalf("report_harness_issue failed: out=%+v err=%v", out, err)
+	}
+	if len(reported) != 1 || strings.Contains(reported[0].Summary, "sk-secret-123") {
+		t.Fatalf("unexpected reported issues: %+v", reported)
+	}
+	stored, err := a.HarnessIssues(context.Background(), runID)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("HarnessIssues = %+v, err=%v", stored, err)
+	}
+
+	handler := a.Routes(RoutesOptions{
+		Authenticate: func(r *http.Request) (*orchestration.Principal, error) {
+			switch r.Header.Get("X-User") {
+			case "alice":
+				return &orchestration.Principal{Principal: access.Principal{Subject: "alice", Kind: access.KindUser}}, nil
+			case "agent":
+				return &orchestration.Principal{Principal: access.Principal{Subject: runID, Kind: access.KindAgent}}, nil
+			default:
+				return nil, nil
+			}
+		},
+	})
+	reqOK := httptest.NewRequest(http.MethodGet, "/api/agents/runs/"+runID+"/harness-issues", nil)
+	reqOK.Header.Set("X-User", "alice")
+	recOK := httptest.NewRecorder()
+	handler.ServeHTTP(recOK, reqOK)
+	if recOK.Code != 200 || !strings.Contains(recOK.Body.String(), "broken_tool") {
+		t.Fatalf("GET harness-issues status=%d body=%s", recOK.Code, recOK.Body.String())
+	}
+
+	reqAgent := httptest.NewRequest(http.MethodGet, "/api/agents/runs/"+runID+"/harness-issues", nil)
+	reqAgent.Header.Set("X-User", "agent")
+	recAgent := httptest.NewRecorder()
+	handler.ServeHTTP(recAgent, reqAgent)
+	if recAgent.Code != 403 {
+		t.Fatalf("expected 403 for agent caller, got %d", recAgent.Code)
+	}
+}
