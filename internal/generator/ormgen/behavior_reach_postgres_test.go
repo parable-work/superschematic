@@ -27,6 +27,7 @@ var behaviorReachORMCases = []string{
 	"a party whose grant reaches the row runs its behaviors, and one whose grant reaches another row finds it not there",
 	"an agent run reads a read-only row's conversation, and its moves and posts are not found",
 	"pick answers a user no runner it does not see",
+	"a ref block names a row its caller reads, and none it is kept from",
 }
 
 // TestBehaviorOperationsKeepToTheCallerOnPostgres holds the generated Go
@@ -80,9 +81,11 @@ const behaviorReachORMTest = `package orm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -362,6 +365,48 @@ func TestBehaviorOperationsKeepToTheCaller(t *testing.T) {
 		for _, ctx := range []context.Context{asUser(alice), setup} {
 			if member := pick(t, ctx); member == nil || member.Key != runner.Id.String() {
 				t.Fatalf("pick = %+v, want the runner %s", member, runner.Id)
+			}
+		}
+	})
+
+	t.Run("a ref block names a row its caller reads, and none it is kept from", func(t *testing.T) {
+		open := task(t, "Plan the trip", "everyone", "followRole")
+		kept := task(t, "Renew passport", "private", "followRole")
+		nowhere := id(t, uuid.New())
+		post := func(ctx context.Context, key types.IdentityUUID) error {
+			block := fmt.Sprintf("{\"kind\":\"ref\",\"schema\":\"Task\",\"id\":%q}", key.String())
+			_, err := db.Task.Comments().Post(ctx, open, TaskCommentsPostParams{Body: "See this.", Blocks: []json.RawMessage{json.RawMessage(block)}})
+			return err
+		}
+		// The veto of a ref block that names key, with key written as <key>.
+		vetoed := func(t *testing.T, what string, key types.IdentityUUID, err error) string {
+			t.Helper()
+			refusal, ok := rules.AsRefusal(err)
+			if !ok || refusal.Code != rules.CodeVetoed || !strings.Contains(string(refusal.Details), "\"vetoCode\":\"ref_not_found\"") {
+				t.Fatalf("%s: %v, want the veto ref_not_found", what, err)
+			}
+			return strings.ReplaceAll(refusal.Message+" "+string(refusal.Details), key.String(), "<key>")
+		}
+		// Carol reads the open task, and posts in it; the kept one is not
+		// hers to read.
+		if _, err := db.Task.GetOne(asUser(carol), kept, nil); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("carol's read of the kept task: %v, want ErrNotFound", err)
+		}
+		if err := post(asUser(carol), open); err != nil {
+			t.Fatalf("carol's ref block to a task she reads: %v", err)
+		}
+		missing := vetoed(t, "a ref block to a key no row holds", nowhere, post(asUser(carol), nowhere))
+		held := vetoed(t, "a ref block to a row kept from its caller", kept, post(asUser(carol), kept))
+		if held != missing {
+			t.Fatalf("a row kept from its caller is refused as %s, and a key no row holds as %s", held, missing)
+		}
+		if len(bodies(t, open)) != 1 {
+			t.Fatal("a refused post wrote")
+		}
+		// Its owner names it, and so does a write with no principal.
+		for _, ctx := range []context.Context{asUser(alice), setup} {
+			if err := post(ctx, kept); err != nil {
+				t.Fatalf("a ref block to a row its caller reads: %v", err)
 			}
 		}
 	})

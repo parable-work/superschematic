@@ -37,7 +37,7 @@ import { SecretValue, revealed } from './secret.js';
 import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
 import type { CalendarSourceDefinition } from './calendar.js';
 import type { SqlDatabase } from './d1.js';
-import { SchemaBindingError, boundSchemaOf, runTransaction, schemaPool } from './schema-binding.js';
+import { SchemaBindingError, boundExtensionSchemasOf, boundSchemaOf, runTransaction, schemaPool } from './schema-binding.js';
 import { BehaviorWakeCollector, reportBehaviorWakes, type BehaviorWake, type BehaviorWakeHook } from './behavior-wake.js';
 
 /*
@@ -2021,6 +2021,22 @@ export interface OrmOptions {
    * the connection's own search_path.
    */
   readonly requireSchema?: boolean;
+  /**
+   * The schemas, after schema on the search_path, that hold the extensions
+   * its tables use: SET LOCAL search_path TO "app", "extensions". With
+   * schema alone an extension in public is not found, so a CITEXT column
+   * compares as text, with case, and an unqualified pg_trgm or pgcrypto
+   * function fails. They are named, in order, and nothing else is added;
+   * none, or an empty list, is schema alone.
+   *
+   * Each is checked as schema is (checkSchemaName), and createOrm throws
+   * SchemaBindingError for one named twice, one that is schema, and any
+   * given with no schema. A name schema lacks resolves in an extension
+   * schema, so list a schema that holds extensions alone, as one created
+   * for them, and give the migrate runner the same list
+   * (--extension-schema), which refuses one that holds anything else.
+   */
+  readonly extensionSchemas?: readonly string[];
   /**
    * Answers the permissions subjects hold now, for the behaviors' core
    * (#1097, ./rules's PermissionsLookup): what an Approvals requirement
@@ -7435,12 +7451,21 @@ type OpenedRuntime = OrmRuntime & { readonly permissionsLookup?: PermissionsLook
  */
 function schemaBound(pool: OrmPool, orm: OrmDefinition, opts: OrmOptions): OrmPool {
   const named = Object.hasOwn(opts, 'schema');
-  if (!named && opts.requireSchema !== true) return pool;
+  // No list, null or an empty one is the schema alone: today's binding.
+  const given = opts.extensionSchemas as unknown;
+  const extended = given !== undefined && given !== null && !(Array.isArray(given) && given.length === 0);
+  if (!named && opts.requireSchema !== true && !extended) return pool;
   if (orm.dialect === 'sqlite' || pool.sqlite !== undefined) {
-    throw new SchemaBindingError('unsupported', 'orm: SQLite has no schemas, so its repositories are bound to none: open them without schema and requireSchema');
+    throw new SchemaBindingError('unsupported', 'orm: SQLite has no schemas, so its repositories are bound to none: open them without schema, extensionSchemas and requireSchema');
   }
-  // With requireSchema alone, a pool schemaPool bound names the schema.
-  return schemaPool(pool, (named ? opts.schema : boundSchemaOf(pool)) as string);
+  // With requireSchema alone, a pool schemaPool bound names the schema, and its extension schemas.
+  const schema = named ? opts.schema : boundSchemaOf(pool);
+  if (extended && (schema === undefined || schema === null)) {
+    throw new SchemaBindingError('unsupported', 'orm: extension schemas follow a schema on the search_path, and none was given; name the schema they serve');
+  }
+  // Options that name none take a bound pool's own.
+  const extensionSchemas = extended ? opts.extensionSchemas : boundExtensionSchemasOf(pool);
+  return schemaPool(pool, schema as string, { extensionSchemas });
 }
 
 /** The keyring of keys: already read, read by the runtime's parseFieldKeys, or parsed via WebCrypto (./fieldcrypt-web). */

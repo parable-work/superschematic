@@ -48,7 +48,7 @@ fn at(type_name: &str, key: &str) -> At {
 impl Source for Tables {
     fn answer(&mut self, request: &ReadRequest) -> Result<Answer, Refusal> {
         match request {
-            ReadRequest::Row { type_name, key } => {
+            ReadRequest::Row { type_name, key, .. } => {
                 Ok(Answer::Row(self.rows.get(&at(type_name, key)).cloned()))
             }
             ReadRequest::Spec { type_name } => Ok(Answer::Spec(self.specs.get(type_name).cloned())),

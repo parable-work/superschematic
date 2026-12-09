@@ -354,8 +354,8 @@ export type { BehaviorQueueKind, BehaviorWake, BehaviorWakeHook, QueuedBehaviorM
 // and schemaPool binds a pool the same way for what reads the schema's
 // tables through a pool's query. A name that is no schema's throws
 // SchemaBindingError before any statement.
-export { MAX_SCHEMA_NAME_BYTES, SchemaBindingError, boundSchemaOf, checkSchemaName, isSchemaName, schemaPool, searchPathStatement } from './schema-binding.js';
-export type { SchemaBindingReason, SchemaPool } from './schema-binding.js';
+export { MAX_SCHEMA_NAME_BYTES, SchemaBindingError, boundExtensionSchemasOf, boundSchemaOf, checkExtensionSchemas, checkSchemaName, isSchemaName, schemaPool, searchPathStatement } from './schema-binding.js';
+export type { SchemaBindingReason, SchemaPool, SchemaPoolOptions } from './schema-binding.js';
 // Per-record access (D156): the predicate that keeps a read of an
 // @audience table to what a caller sees, which a read across tables
 // applies as a repository does, and the refusal of a write a party's or an

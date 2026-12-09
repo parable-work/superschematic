@@ -5563,8 +5563,14 @@ blocks (`ref`, another row; `action`, a card for what the poster did;
 deployment keeps, held to the config's `attachments`), mentions, a `thread` to reply
 in, a message of it to quote (`quotes`), and a `clientId`, by which a retry
 returns the message it posted. A ref block names a row of a table the
-database's layout holds, by the row's key; whether the caller may read it
-is the route's. It may also name a member of a version graph, by its
+database's layout holds, by the row's key, and one its caller may read: a
+read of the row's table would answer the caller the row, by its
+`@audience`, a party's or an agent run's grants and the tenant
+([Who may read a row](#who-may-read-a-row)). A job, a worker and
+`orm.asSystem()` name every row. A key no row holds and a row the caller
+may not read are refused alike, `ref_not_found`, in the words of a row
+that does not exist, so the answer never says which; `edit` holds a ref
+block new to the message to the same rule. It may also name a member of a version graph, by its
 entity key ([A ref block to a graph member](#a-ref-block-to-a-graph-member)). A
 ref block is a reference of the row too: the row it names lists the
 conversation's row among its backlinks

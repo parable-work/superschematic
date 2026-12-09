@@ -1255,16 +1255,16 @@ container image of the runner. `runtime/migrate/README.md` has a Dockerfile
 for a Cloud Run job.
 
 ```
-superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json] [--schema NAME] [--widen-only [--allow-compensating-reverse]] [--database-url URL]
-superschematic-migrate status --service NAME [--model | --json] [--schema NAME] [--database-url URL]
-superschematic-migrate adopt --model model.json [--diff] [--schema NAME] [--database-url URL]
+superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json] [--schema NAME [--extension-schema NAME]...] [--widen-only [--allow-compensating-reverse]] [--database-url URL]
+superschematic-migrate status --service NAME [--model | --json] [--schema NAME [--extension-schema NAME]...] [--database-url URL]
+superschematic-migrate adopt --model model.json [--diff] [--schema NAME [--extension-schema NAME]...] [--database-url URL]
 superschematic-migrate job --job job.json|gs://bucket/job.json
 superschematic-migrate queue --queue queue.json [--database-url URL | --cloud-sql INSTANCE --cloud-sql-user USER --database NAME] [--result result.json]
 superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
 superschematic-migrate describe --statements statements.json [--database-url URL]
-superschematic-migrate inspect [--schema NAME] [--database-url URL]
+superschematic-migrate inspect [--schema NAME [--extension-schema NAME]...] [--database-url URL]
 superschematic-migrate read --read read.json [--database-url URL]
-superschematic-migrate record [--model] [--schema NAME] [--database-url URL]
+superschematic-migrate record [--model] [--schema NAME [--extension-schema NAME]...] [--database-url URL]
 superschematic-migrate version
 ```
 
@@ -1347,21 +1347,46 @@ superschematic-migrate status --service shop-db --schema app_one
 | --- | --- |
 | the name | checks it before any SQL: lowercase letters, digits and `_`, starting with a letter or `_`, at most 63 bytes, not `pg_...` and not `information_schema`. Any other name, the empty one included, is a usage error, exit code 2. `public` is a valid name |
 | the schema | must exist. The runner creates none, and refuses a schema the database does not hold before it creates or sets anything: a missing schema is a name mistyped, or one whose owner and grants are yours to choose |
-| the `search_path` | is the schema alone, `SET search_path TO "<schema>"`, with no `public` behind it, set before any other statement and again in every transaction and every step outside one |
-| the state tables | are the schema's, with every read and write of them, so two schemas of one database each hold a service's state, and `status` without the flag sees neither |
+| the `search_path` | is the schema, then its extension schemas when it has any ([Extension schemas](#extension-schemas)), and nothing else: `SET search_path TO "<schema>"`, with no `public` behind it, set before any other statement and again in every transaction and every step outside one |
+| the state tables | are the schema's, with every read and write of them, so two schemas of one database each hold a service's state, and `status` without the flag sees neither. Every statement of the runner's own tables names them in the schema, `"<schema>".superschematic_schema_state`, whatever the `search_path` holds |
 | a plan's statements | run there: every name the plan leaves unqualified is the schema's |
 | the lock | is keyed by the schema and the service, so applies in two schemas of one database do not wait for each other, and two applies of one service in one schema still take turns. A run without the flag takes the service's lock, which is another, so every run of a schema names it, or none does |
 | a job's privileges | are given, and taken back, in the schema alone |
 
 The runner rewrites no SQL, so a statement that names another schema
 reaches it. A plan's pool schemas are schemas of the database, beside the
-target schema. `CREATE EXTENSION IF NOT EXISTS` does nothing when another
-schema already holds the extension, and the plan's unqualified names do
-not find its types there: an application in a target schema needs each
-extension it uses where its `search_path` reaches it. SQLite and D1 have
+target schema. SQLite and D1 have
 no schemas, and refuse `--schema`; so does `inspect`, which reads a SQLite
 file. `queue`, `scale`, `read` and `describe` take no target schema.
 `runtime/migrate/README.md` gives the lock's key.
+
+### Extension schemas
+
+With the `search_path` at the target schema alone, an extension another
+schema holds is not found: a plan's `CITEXT` column or `gin_trgm_ops`
+index fails, and on a column that is already `CITEXT` an `=` compares as
+text, case and all, with no error. `--extension-schema NAME`, repeatable,
+on every command that takes `--schema`, and `extensionSchemas` on a job's
+database, put the schemas that hold extensions on the path after the
+target schema. Keep the extensions in a schema of their own, and give
+the runner and every server that opens the target schema the same list:
+
+```
+psql "$DATABASE_URL" -c 'CREATE SCHEMA extensions' \
+  -c 'CREATE EXTENSION citext SCHEMA extensions' -c 'CREATE EXTENSION pg_trgm SCHEMA extensions'
+superschematic-migrate apply --plan plan.json --schema app --extension-schema extensions
+```
+
+| Extension schemas | The runner |
+| --- | --- |
+| the `search_path` | is the target schema, then each extension schema in the order given, `SET search_path TO "app", "extensions"`, and nothing else; `public` only when it is listed |
+| the names | follow the target schema's rule; a name given twice, the target schema's name, and the flag without `--schema` are usage errors, exit code 2, before any SQL |
+| each schema | must exist, and must hold extensions' objects alone: a schema with a table, view, materialized view, sequence or foreign table that no extension owns is refused before anything runs, since a plan's name the target schema lacks would reach it there. The error names the schema and its first five such relations |
+| the lock, the grants and the state | stay the target schema's alone |
+
+```
+superschematic-migrate: postgres: extension schema "public" holds 1 relation(s) no extension owns: "public"."customer"; an extension schema holds extensions' objects alone, since a plan's name the target schema lacks would reach them there
+```
 
 ### `apply`
 
@@ -1525,9 +1550,10 @@ is at another model. `migrate export` reads a runtime database through it
   previous version's servers working, a server rollback needs no schema
   rollback. A widen-only run takes such a plan only as a compensating
   reverse ([Widen-only](#widen-only)).
-- A target schema scopes the runner, not the plan: a pool schema and an
-  extension a plan creates are the database's
-  ([A target schema](#a-target-schema)).
+- A target schema scopes the runner, not the plan: a pool schema a plan
+  creates is the database's, and an extension the database already holds
+  elsewhere is found only through an extension schema
+  ([Extension schemas](#extension-schemas)).
 - A custom cast, a backfill or a column split is written by hand, ordered
   around the plan or applied and then adopted. SQL that can run again
   over what it made is declared with `@rawSql` instead ([Raw SQL](#raw-sql)).

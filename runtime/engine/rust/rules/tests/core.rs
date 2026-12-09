@@ -1758,7 +1758,7 @@ impl Memory {
 impl Source for Memory {
     fn answer(&mut self, request: &ReadRequest) -> Result<Answer, Refusal> {
         match request {
-            ReadRequest::Row { type_name, key } => {
+            ReadRequest::Row { type_name, key, .. } => {
                 self.log.push(format!("row {type_name} {key}"));
                 Ok(Answer::Row(
                     self.rows.get(&(type_name.clone(), key.clone())).cloned(),

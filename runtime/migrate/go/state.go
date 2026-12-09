@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -13,20 +14,45 @@ const (
 	logTable   = "superschematic_migrations"
 )
 
+// TargetSchemaConn is a Conn that works in a target schema: a Postgres
+// connection whose driver has one (postgres.Options.Schema). The runner
+// names its own tables there, qualified, in every statement it makes on
+// such a Conn, whatever the connection's search_path holds, so another
+// schema on the path, or a public that holds an older run's state, is
+// never read or written as the target's. TargetSchema is the schema, a
+// name CheckSchema takes, or empty for none.
+type TargetSchemaConn interface {
+	Conn
+	TargetSchema() string
+}
+
+// table is the runner's table name as its statements on conn write it:
+// qualified with conn's target schema when it has one, else bare, as
+// SQLite, D1 and a Postgres connection without a target schema take it.
+func table(conn Conn, name string) string {
+	if c, ok := conn.(TargetSchemaConn); ok {
+		if schema := c.TargetSchema(); schema != "" {
+			return `"` + strings.ReplaceAll(schema, `"`, `""`) + `".` + name
+		}
+	}
+	return name
+}
+
 // dialectSQL is the SQL of the state tables that differs between dialects.
 type dialectSQL struct {
-	// create creates the two tables when they are missing.
-	create []string
-	// exists counts the state tables: 1 when the state table exists.
-	exists string
+	// create creates the two tables, named state and log, when they are
+	// missing.
+	create func(state, log string) []string
+	// exists counts the state table, named state: 1 when it exists.
+	exists func(state string) string
 	// text renders a timestamp column as RFC 3339 UTC text.
 	text func(column string) string
 }
 
 var stateSQL = map[Dialect]dialectSQL{
 	Postgres: {
-		create: []string{
-			`CREATE TABLE IF NOT EXISTS ` + stateTable + ` (
+		create: func(state, log string) []string {
+			return []string{`CREATE TABLE IF NOT EXISTS ` + state + ` (
   service     TEXT PRIMARY KEY,
   dialect     TEXT NOT NULL,
   model_hash  TEXT NOT NULL,
@@ -35,7 +61,7 @@ var stateSQL = map[Dialect]dialectSQL{
   plan_phase  TEXT,
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 )`,
-			`CREATE TABLE IF NOT EXISTS ` + logTable + ` (
+				`CREATE TABLE IF NOT EXISTS ` + log + ` (
   plan_hash   TEXT NOT NULL,
   step        INTEGER NOT NULL,
   service     TEXT NOT NULL,
@@ -45,16 +71,18 @@ var stateSQL = map[Dialect]dialectSQL{
   started_at  TIMESTAMPTZ NOT NULL,
   finished_at TIMESTAMPTZ,
   PRIMARY KEY (plan_hash, step)
-)`,
+)`}
 		},
-		exists: `SELECT count(*) FROM pg_class WHERE oid = to_regclass('` + stateTable + `')`,
+		exists: func(state string) string {
+			return `SELECT count(*) FROM pg_class WHERE oid = to_regclass('` + state + `')`
+		},
 		text: func(column string) string {
 			return `to_char(` + column + ` AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
 		},
 	},
 	SQLite: {
-		create: []string{
-			`CREATE TABLE IF NOT EXISTS ` + stateTable + ` (
+		create: func(state, log string) []string {
+			return []string{`CREATE TABLE IF NOT EXISTS ` + state + ` (
   service     TEXT PRIMARY KEY,
   dialect     TEXT NOT NULL,
   model_hash  TEXT NOT NULL,
@@ -63,7 +91,7 @@ var stateSQL = map[Dialect]dialectSQL{
   plan_phase  TEXT,
   updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 )`,
-			`CREATE TABLE IF NOT EXISTS ` + logTable + ` (
+				`CREATE TABLE IF NOT EXISTS ` + log + ` (
   plan_hash   TEXT NOT NULL,
   step        INTEGER NOT NULL,
   service     TEXT NOT NULL,
@@ -73,10 +101,12 @@ var stateSQL = map[Dialect]dialectSQL{
   started_at  TEXT NOT NULL,
   finished_at TEXT,
   PRIMARY KEY (plan_hash, step)
-)`,
+)`}
 		},
-		exists: `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '` + stateTable + `'`,
-		text:   func(column string) string { return column },
+		exists: func(state string) string {
+			return `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '` + state + `'`
+		},
+		text: func(column string) string { return column },
 	},
 }
 
@@ -112,7 +142,7 @@ type state struct {
 func readState(ctx context.Context, conn Conn, sql dialectSQL, service string) (state, error) {
 	st := state{}
 	err := conn.Query(ctx, `SELECT dialect, model_hash, COALESCE(model, ''), COALESCE(plan_hash, ''), COALESCE(plan_phase, ''), `+sql.text("updated_at")+`
-FROM `+stateTable+` WHERE service = $1`, []any{service}, func(scan func(dest ...any) error) error {
+FROM `+table(conn, stateTable)+` WHERE service = $1`, []any{service}, func(scan func(dest ...any) error) error {
 		var dialect string
 		if err := scan(&dialect, &st.modelHash, &st.model, &st.planHash, &st.planPhase, &st.updatedAt); err != nil {
 			return err
@@ -132,13 +162,13 @@ FROM `+stateTable+` WHERE service = $1`, []any{service}, func(scan func(dest ...
 // models, so a database taken from A to B, back to A and to B again runs
 // the same plan twice.
 func startPlan(ctx context.Context, conn Conn, plan *Plan) error {
-	if err := conn.Exec(ctx, `INSERT INTO `+stateTable+` (service, dialect, model_hash, plan_hash, updated_at)
+	if err := conn.Exec(ctx, `INSERT INTO `+table(conn, stateTable)+` (service, dialect, model_hash, plan_hash, updated_at)
 VALUES ($1, $2, '', $3, $4)
 ON CONFLICT (service) DO UPDATE SET plan_hash = excluded.plan_hash, plan_phase = NULL, updated_at = excluded.updated_at`,
 		plan.Service, string(plan.Dialect), plan.Hash, now()); err != nil {
 		return fmt.Errorf("record plan %s as in progress: %w", plan.Hash, err)
 	}
-	if err := conn.Exec(ctx, `DELETE FROM `+logTable+` WHERE plan_hash = $1`, plan.Hash); err != nil {
+	if err := conn.Exec(ctx, `DELETE FROM `+table(conn, logTable)+` WHERE plan_hash = $1`, plan.Hash); err != nil {
 		return fmt.Errorf("clear the log of plan %s: %w", plan.Hash, err)
 	}
 	return nil
@@ -147,7 +177,7 @@ ON CONFLICT (service) DO UPDATE SET plan_hash = excluded.plan_hash, plan_phase =
 // setModel records model as the service's applied model with no plan in
 // progress.
 func setModel(ctx context.Context, conn Conn, model *Model) error {
-	if err := conn.Exec(ctx, `INSERT INTO `+stateTable+` (service, dialect, model_hash, model, plan_hash, plan_phase, updated_at)
+	if err := conn.Exec(ctx, `INSERT INTO `+table(conn, stateTable)+` (service, dialect, model_hash, model, plan_hash, plan_phase, updated_at)
 VALUES ($1, $2, $3, $4, NULL, NULL, $5)
 ON CONFLICT (service) DO UPDATE SET dialect = excluded.dialect, model_hash = excluded.model_hash, model = excluded.model,
   plan_hash = NULL, plan_phase = NULL, updated_at = excluded.updated_at`,
@@ -163,11 +193,11 @@ ON CONFLICT (service) DO UPDATE SET dialect = excluded.dialect, model_hash = exc
 func setExpandDone(ctx context.Context, conn Conn, plan *Plan) error {
 	var err error
 	if between := plan.BetweenPhases(); between != nil {
-		err = conn.Exec(ctx, `UPDATE `+stateTable+` SET plan_phase = '`+PlanPhaseExpanded+`', model_hash = $1, model = $2, updated_at = $3
+		err = conn.Exec(ctx, `UPDATE `+table(conn, stateTable)+` SET plan_phase = '`+PlanPhaseExpanded+`', model_hash = $1, model = $2, updated_at = $3
 WHERE service = $4 AND plan_hash = $5`,
 			between.Hash, string(between.Canonical), now(), plan.Service, plan.Hash)
 	} else {
-		err = conn.Exec(ctx, `UPDATE `+stateTable+` SET plan_phase = '`+PlanPhaseExpand+`', updated_at = $1 WHERE service = $2 AND plan_hash = $3`,
+		err = conn.Exec(ctx, `UPDATE `+table(conn, stateTable)+` SET plan_phase = '`+PlanPhaseExpand+`', updated_at = $1 WHERE service = $2 AND plan_hash = $3`,
 			now(), plan.Service, plan.Hash)
 	}
 	if err != nil {
@@ -181,7 +211,7 @@ WHERE service = $4 AND plan_hash = $5`,
 // expanded model.
 func contractStarted(ctx context.Context, conn Conn, planHash string) (bool, error) {
 	var rows int64
-	err := conn.Query(ctx, `SELECT count(*) FROM `+logTable+` WHERE plan_hash = $1 AND phase = 'contract'`, []any{planHash},
+	err := conn.Query(ctx, `SELECT count(*) FROM `+table(conn, logTable)+` WHERE plan_hash = $1 AND phase = 'contract'`, []any{planHash},
 		func(scan func(dest ...any) error) error { return scan(&rows) })
 	if err != nil {
 		return false, fmt.Errorf("read the log of plan %s: %w", planHash, err)
@@ -193,7 +223,7 @@ func contractStarted(ctx context.Context, conn Conn, planHash string) (bool, err
 // finished_at.
 func finishedSteps(ctx context.Context, conn Conn, planHash string) (map[int]bool, error) {
 	finished := map[int]bool{}
-	err := conn.Query(ctx, `SELECT step FROM `+logTable+` WHERE plan_hash = $1 AND finished_at IS NOT NULL`, []any{planHash},
+	err := conn.Query(ctx, `SELECT step FROM `+table(conn, logTable)+` WHERE plan_hash = $1 AND finished_at IS NOT NULL`, []any{planHash},
 		func(scan func(dest ...any) error) error {
 			var step int64
 			if err := scan(&step); err != nil {
@@ -223,7 +253,7 @@ type LoggedStep struct {
 func readLog(ctx context.Context, conn Conn, sql dialectSQL, planHash string) ([]LoggedStep, error) {
 	var steps []LoggedStep
 	err := conn.Query(ctx, `SELECT step, phase, subject, sql_hash, `+sql.text("started_at")+`, COALESCE(`+sql.text("finished_at")+`, '')
-FROM `+logTable+` WHERE plan_hash = $1 ORDER BY step`, []any{planHash}, func(scan func(dest ...any) error) error {
+FROM `+table(conn, logTable)+` WHERE plan_hash = $1 ORDER BY step`, []any{planHash}, func(scan func(dest ...any) error) error {
 		var step int64
 		var phase string
 		var row LoggedStep
@@ -244,7 +274,7 @@ FROM `+logTable+` WHERE plan_hash = $1 ORDER BY step`, []any{planHash}, func(sca
 // logStep reads one step's log row: whether it exists and whether it has
 // finished_at.
 func logStep(ctx context.Context, conn Conn, planHash string, index int) (exists, finished bool, err error) {
-	err = conn.Query(ctx, `SELECT CASE WHEN finished_at IS NULL THEN 0 ELSE 1 END FROM `+logTable+` WHERE plan_hash = $1 AND step = $2`,
+	err = conn.Query(ctx, `SELECT CASE WHEN finished_at IS NULL THEN 0 ELSE 1 END FROM `+table(conn, logTable)+` WHERE plan_hash = $1 AND step = $2`,
 		[]any{planHash, int64(index)}, func(scan func(dest ...any) error) error {
 			var done int64
 			if err := scan(&done); err != nil {
@@ -264,11 +294,11 @@ func logStep(ctx context.Context, conn Conn, planHash string, index int) (exists
 func insertLog(ctx context.Context, conn Conn, plan *Plan, step *Step, startedAt, finishedAt string) error {
 	var err error
 	if finishedAt == "" {
-		err = conn.Exec(ctx, `INSERT INTO `+logTable+` (plan_hash, step, service, phase, subject, sql_hash, started_at)
+		err = conn.Exec(ctx, `INSERT INTO `+table(conn, logTable)+` (plan_hash, step, service, phase, subject, sql_hash, started_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 			plan.Hash, int64(step.Index), plan.Service, string(step.Phase), step.Subject, sqlHash(step.Statements), startedAt)
 	} else {
-		err = conn.Exec(ctx, `INSERT INTO `+logTable+` (plan_hash, step, service, phase, subject, sql_hash, started_at, finished_at)
+		err = conn.Exec(ctx, `INSERT INTO `+table(conn, logTable)+` (plan_hash, step, service, phase, subject, sql_hash, started_at, finished_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 			plan.Hash, int64(step.Index), plan.Service, string(step.Phase), step.Subject, sqlHash(step.Statements), startedAt, finishedAt)
 	}
@@ -279,7 +309,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 }
 
 func finishLog(ctx context.Context, conn Conn, plan *Plan, step *Step) error {
-	if err := conn.Exec(ctx, `UPDATE `+logTable+` SET finished_at = $1 WHERE plan_hash = $2 AND step = $3`,
+	if err := conn.Exec(ctx, `UPDATE `+table(conn, logTable)+` SET finished_at = $1 WHERE plan_hash = $2 AND step = $3`,
 		now(), plan.Hash, int64(step.Index)); err != nil {
 		return fmt.Errorf("finish the log row of step %d: %w", step.Index, err)
 	}

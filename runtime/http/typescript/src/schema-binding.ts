@@ -27,6 +27,23 @@ is written, and a name that fails it throws SchemaBindingError: so does a
 dialect with no schemas, SQLite, and a connection of its own asked of a
 bound pool, since a session's features (LISTEN, a session's advisory lock)
 are not a transaction's and cannot be bound.
+
+Extension schemas (extensionSchemas) are further schemas, after the target
+one, that hold the extensions its tables use: SET LOCAL search_path TO
+"app", "extensions". A CITEXT column's = and an unqualified pg_trgm or
+pgcrypto function are found only where the extension is installed, and with
+the target schema alone on the path an extension in public is not: a CITEXT
+comparison then compares as text, with case, and a function is not found.
+They are named, in order, and never added: an empty list is the target
+schema alone. Each is held to the same rule, and one that is named twice,
+that is the target schema, or that comes with no target schema is refused
+before any statement.
+
+A name the target schema lacks resolves in an extension schema, so an
+extension schema holds extensions' objects alone, such as one created for
+them (CREATE SCHEMA extensions; CREATE EXTENSION citext SCHEMA extensions).
+The repositories ask the catalog nothing: the migrate runner, given the same
+list (--extension-schema), refuses one that holds any other relation.
 */
 
 /** Why a schema binding was refused. */
@@ -107,9 +124,40 @@ export function isSchemaName(schema: unknown): schema is string {
   }
 }
 
-/** The statement that sets a transaction's search_path to schema alone; throws SchemaBindingError for a name that is no schema's. */
-export function searchPathStatement(schema: string): string {
-  return `SET LOCAL search_path TO ${quoteIdentifier(checkSchemaName(schema))}`;
+/**
+ * The extension schemas of a binding to schema, each checked: the names
+ * as given, in their order. Throws SchemaBindingError for what is no list
+ * of names, for a name that is no schema's (checkSchemaName), for one named
+ * twice, and for one that is the target schema itself. No list is none.
+ */
+export function checkExtensionSchemas(schema: string, extensionSchemas: unknown): string[] {
+  if (extensionSchemas === undefined || extensionSchemas === null) return [];
+  if (!Array.isArray(extensionSchemas)) {
+    throw new SchemaBindingError('invalid', `orm: extensionSchemas is a list of schemas' names, not ${shown(extensionSchemas)}`);
+  }
+  const out: string[] = [];
+  for (const extension of extensionSchemas) {
+    const name = checkSchemaName(extension);
+    if (name === schema) {
+      throw new SchemaBindingError('invalid', `orm: the extension schema ${shown(name)} is the schema the binding is to; list the schemas that hold its extensions beside it`);
+    }
+    if (out.includes(name)) {
+      throw new SchemaBindingError('invalid', `orm: the extension schema ${shown(name)} is named twice`);
+    }
+    out.push(name);
+  }
+  return out;
+}
+
+/**
+ * The statement that sets a transaction's search_path to schema, then each
+ * of extensionSchemas in their order, and nothing else; throws
+ * SchemaBindingError for a name that is no schema's, and for extension
+ * schemas checkExtensionSchemas refuses.
+ */
+export function searchPathStatement(schema: string, extensionSchemas: readonly string[] = []): string {
+  const name = checkSchemaName(schema);
+  return `SET LOCAL search_path TO ${[name, ...checkExtensionSchemas(name, extensionSchemas)].map(quoteIdentifier).join(', ')}`;
 }
 
 /** A statement a transaction runs before its work, and its values. */
@@ -172,6 +220,15 @@ export async function runTransaction<T>(
 /** The key a pool bound to a schema holds the schema's name under, which no pg Pool and no ORM holds. */
 const BOUND_SCHEMA = Symbol.for('superschematic.pool.schema');
 
+/** The key a pool bound to a schema holds its extension schemas under. */
+const BOUND_EXTENSIONS = Symbol.for('superschematic.pool.extensionSchemas');
+
+/** What schemaPool binds a pool with beside its schema. */
+export interface SchemaPoolOptions {
+  /** The schemas, after the target one, that hold the extensions its tables use, in the order the search_path names them (checkExtensionSchemas). */
+  readonly extensionSchemas?: readonly string[];
+}
+
 /**
  * A pool bound to one schema (schemaPool): its query runs a statement in a
  * transaction of its own, and its transaction runs fn in one, each with the
@@ -181,6 +238,8 @@ const BOUND_SCHEMA = Symbol.for('superschematic.pool.schema');
 export interface SchemaPool extends OrmPool {
   /** The schema every statement of the pool runs in. */
   readonly schema: string;
+  /** The schemas after it on the search_path, which hold its extensions; none for most. */
+  readonly extensionSchemas: readonly string[];
   transaction<T>(begin: string, fn: (client: OrmQueryable) => Promise<T>): Promise<T>;
 }
 
@@ -189,6 +248,13 @@ export function boundSchemaOf(pool: unknown): string | undefined {
   if (pool === null || typeof pool !== 'object') return undefined;
   const schema = (pool as { [BOUND_SCHEMA]?: unknown })[BOUND_SCHEMA];
   return typeof schema === 'string' ? schema : undefined;
+}
+
+/** The extension schemas a pool schemaPool bound names after its schema, or none. */
+export function boundExtensionSchemasOf(pool: unknown): readonly string[] {
+  if (boundSchemaOf(pool) === undefined) return [];
+  const extensions = (pool as { [BOUND_EXTENSIONS]?: unknown })[BOUND_EXTENSIONS];
+  return Array.isArray(extensions) ? (extensions as readonly string[]) : [];
 }
 
 /** pool when it is one schemaPool bound, else undefined. */
@@ -204,25 +270,38 @@ export function schemaPoolOf(pool: unknown): SchemaPool | undefined {
  * hands whatever else reads the schema's tables through a pool's query: a
  * queue's enqueue and claims, the identity store, the idempotency store.
  *
- * Throws SchemaBindingError for a name that is no schema's, for a pool
- * over SQLite, and for a pool bound to another schema. A pool bound to the
- * same schema is returned as it is.
+ * options.extensionSchemas names the schemas that hold its extensions,
+ * after it on the search_path: SET LOCAL search_path TO "app",
+ * "extensions". Each holds extensions' objects alone, which the migrate
+ * runner, given the same list, holds it to.
+ *
+ * Throws SchemaBindingError for a name that is no schema's, for extension
+ * schemas checkExtensionSchemas refuses, for a pool over SQLite, and for a
+ * pool bound to another schema or other extension schemas. A pool bound to
+ * the same schema and extension schemas is returned as it is.
  */
-export function schemaPool(pool: OrmPool, schema: string): SchemaPool {
+export function schemaPool(pool: OrmPool, schema: string, options: SchemaPoolOptions = {}): SchemaPool {
   const name = checkSchemaName(schema);
+  const extensions = checkExtensionSchemas(name, options.extensionSchemas);
   if (pool.sqlite !== undefined) {
     throw new SchemaBindingError('unsupported', `orm: SQLite has no schemas, so its repositories are bound to none: ${shown(name)} was given`);
   }
   const bound = boundSchemaOf(pool);
   if (bound !== undefined) {
-    if (bound === name) return pool as SchemaPool;
-    throw new SchemaBindingError('unsupported', `orm: the pool is bound to the schema ${shown(bound)}, and cannot be bound to ${shown(name)} too; bind the pool it was made over`);
+    const held = boundExtensionSchemasOf(pool);
+    if (bound === name && held.length === extensions.length && held.every((extension, i) => extension === extensions[i])) return pool as SchemaPool;
+    throw new SchemaBindingError(
+      'unsupported',
+      `orm: the pool is bound to the schema ${shown(bound)}${held.length > 0 ? ` with the extension schemas ${shown(held)}` : ''}, and cannot be bound to ${shown(name)}${extensions.length > 0 ? ` with ${shown(extensions)}` : ''} too; bind the pool it was made over`
+    );
   }
-  const searchPath: TransactionStatement = { sql: searchPathStatement(name), values: [] };
+  const searchPath: TransactionStatement = { sql: searchPathStatement(name, extensions), values: [] };
   const transaction = <T>(begin: string, fn: (client: OrmQueryable) => Promise<T>): Promise<T> => runTransaction(pool, begin, [searchPath], fn);
-  const out: SchemaPool & { readonly [BOUND_SCHEMA]: string } = {
+  const out: SchemaPool & { readonly [BOUND_SCHEMA]: string; readonly [BOUND_EXTENSIONS]: readonly string[] } = {
     [BOUND_SCHEMA]: name,
+    [BOUND_EXTENSIONS]: extensions,
     schema: name,
+    extensionSchemas: extensions,
     // As pg's query takes its arguments: a config, or a text and its values.
     query: ((...args: unknown[]) => transaction('BEGIN', client => (client.query as (...given: unknown[]) => ReturnType<OrmQueryable['query']>)(...args))) as OrmQueryable['query'],
     transaction,

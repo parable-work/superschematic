@@ -350,6 +350,17 @@ impl<'r, C> View<'r, C> {
         self.run.row_of(type_name, key)
     }
 
+    /// A row of any type that the command's caller may read (by its
+    /// table's `@audience` and row access rules): a row the run reached as
+    /// [`Self::row_of`] has it, and any other as the host answers it to the
+    /// caller; `None` when the type has none of the key the caller may
+    /// read. What a behavior reads of a row its caller names (a Comments
+    /// ref block); a rule's own read uses [`Self::row_of`], so its outcome
+    /// never depends on the caller.
+    pub fn row_of_as_caller(&self, type_name: &str, key: &str) -> Hook<Option<Row>> {
+        self.run.row_of_as_caller(type_name, key)
+    }
+
     /// A sub-table's rows of any row, as the host read them, in key order:
     /// by the row's type and key, the use's id and the sub-table's
     /// declared name.

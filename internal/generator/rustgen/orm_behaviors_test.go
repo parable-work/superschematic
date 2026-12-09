@@ -179,6 +179,7 @@ var audienceRulesCases = []string{
 	"an agent run reads a read-only row's conversation, and its moves and posts are not found",
 	"a deriver fills a private note's summary, and another user still cannot read it",
 	"pick answers a user no runner it does not see",
+	"a ref block names a row its caller reads, and none it is kept from",
 }
 
 // TestRepositoriesKeepBehaviorOperationsToTheCaller runs

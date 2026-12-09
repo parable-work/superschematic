@@ -102,14 +102,14 @@ func runJobDatabase(ctx context.Context, j *migrate.Job, db *migrate.JobDatabase
 	var driver migrate.Driver
 	var closeDriver func()
 	if dialer != nil {
-		d, err := postgres.Open(ctx, cloudsql.URL(j.CloudSQL.User, db.Database), postgres.Options{Dial: dialer.Dial, Schema: db.TargetSchema()})
+		d, err := postgres.Open(ctx, cloudsql.URL(j.CloudSQL.User, db.Database), postgres.Options{Dial: dialer.Dial, Schema: db.TargetSchema(), ExtensionSchemas: db.ExtensionSchemas})
 		if err != nil {
 			return err
 		}
 		driver, closeDriver = d, func() { _ = d.Close(context.WithoutCancel(ctx)) }
 	} else {
 		var err error
-		if driver, closeDriver, err = openDriver(ctx, db.DatabaseURL, db.TargetSchema(), o); err != nil {
+		if driver, closeDriver, err = openDriver(ctx, db.DatabaseURL, target{schema: db.TargetSchema(), extensions: db.ExtensionSchemas}, o); err != nil {
 			return err
 		}
 	}

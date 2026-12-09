@@ -465,11 +465,37 @@ What a transaction cannot hold is refused, not run unbound:
 - SQLite has no schemas: `createOrm` of `./orm/sqlite` throws
   `SchemaBindingError` for `schema` and for `requireSchema`.
 
-The tables' extensions must be found on that `search_path`. One installed
-in `public` is not on it: an unqualified `pgcrypto` or `pg_trgm` function
-is then not found, and a `CITEXT` column's comparison finds no `citext`
-operator and compares as text, with case. Install the extensions the
-schemas use where each schema finds them.
+#### Extension schemas
+
+With the schema alone on the `search_path`, an extension installed in
+another schema, `public` among them, is not found: an unqualified
+`pgcrypto` or `pg_trgm` function fails, and a `CITEXT` column's comparison
+finds no `citext` operator and compares as text, with case, with no error.
+`extensionSchemas` names the schemas that hold the extensions, after the
+target one:
+
+```ts
+// CREATE SCHEMA extensions; CREATE EXTENSION citext SCHEMA extensions;
+const orm = createOrm(pool, { schema: 'tenant_a', extensionSchemas: ['extensions'] });
+// Each statement: SET LOCAL search_path TO "tenant_a", "extensions"
+const bound = schemaPool(pool, 'tenant_a', { extensionSchemas: ['extensions'] });
+```
+
+- The path is the target schema, then each extension schema in the order
+  given, and nothing else. `public` may be listed; it is never added.
+  None, or an empty list, is the target schema alone, statement for
+  statement as before.
+- Each name is held to the schema rule. One named twice, one that is the
+  target schema, a list that is no list of names, and a list with no
+  target schema throw `SchemaBindingError` when the ORM is opened, before
+  any statement.
+- A name the target schema lacks resolves in an extension schema, so list
+  a schema that holds extensions alone, such as one created for them. The
+  repositories ask the catalog nothing; give the migrate runner the same
+  list (`--extension-schema`), which refuses an extension schema that
+  holds any relation that is no extension's.
+- A pool `schemaPool` bound keeps its list: an ORM over it takes it, and
+  is bound to no other.
 
 ### What a request runs with
 

@@ -250,12 +250,16 @@ func TestOutputOfOneBinary(t *testing.T) {
 	stack := log.Tee(&terminal)
 	binary := log.TeeProcess(&terminal, console.BinaryProcess)
 	binaryErr := log.TeeProcess(&errors, console.BinaryProcess)
-	for w, line := range map[io.Writer]string{
-		stack:     "Stack notes-stack environment Desktop is one binary\n",
-		binary:    "{\"msg\":\"worker started\",\"trace_id\":\"" + trace + "\"}\n[notes-api] not a name\n",
-		binaryErr: "warning\n",
+	// The order matters: the binary's first line must be the traced one.
+	for _, write := range []struct {
+		w    io.Writer
+		line string
+	}{
+		{stack, "Stack notes-stack environment Desktop is one binary\n"},
+		{binary, "{\"msg\":\"worker started\",\"trace_id\":\"" + trace + "\"}\n[notes-api] not a name\n"},
+		{binaryErr, "warning\n"},
 	} {
-		if _, err := io.WriteString(w, line); err != nil {
+		if _, err := io.WriteString(write.w, write.line); err != nil {
 			t.Fatal(err)
 		}
 	}

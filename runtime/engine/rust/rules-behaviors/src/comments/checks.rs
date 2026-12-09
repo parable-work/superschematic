@@ -506,14 +506,16 @@ fn check_attachment(view: &View<'_, CommentsConfig>, index: usize, block: &Value
     Ok(())
 }
 
-// held_row is whether the database holds a row of the type by the key: the
-// type is one of the database's, and the row is there. Whether the caller
-// may read it is the route's, as a table's access policy is (D103).
+// held_row is whether the database holds a row of the type by the key that
+// the caller may read: the type is one of the database's, and the host
+// answers the row to the command's caller (its table's @audience and row
+// access rules), as a read of the row would. A row there is none of and one
+// the caller may not read are the same answer.
 fn held_row(view: &View<'_, CommentsConfig>, schema: &str, id: &str) -> Hook<bool> {
     if view.read_spec(schema)?.is_none() {
         return Ok(false);
     }
-    Ok(view.row_of(schema, id)?.is_some())
+    Ok(view.row_of_as_caller(schema, id)?.is_some())
 }
 
 /// A `blocks` parameter's blocks, none when it is absent.

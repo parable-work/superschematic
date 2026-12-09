@@ -50,6 +50,11 @@ A row read holds a table's audit fields (the layout's audit, createdBy,
 D104) among its own fields, which a Workflow transition's by may name; no
 change set writes one.
 
+A row read as the caller (the request's asCaller: a row the command's
+caller names, a Comments ref block's) is answered when the host's caller
+may read the row (RulesHost.readFilter), and as a key no row holds when it
+may not.
+
 A row read of a version graph's member (the layout's members, #1037) is
 answered by entity key (readMember): a row with no fields when a ref that
 is not discarded holds a row of the entity that is no tombstone, under a
@@ -270,7 +275,7 @@ export interface CoreCommand {
 
 /** What the core asks the host to read, tagged by kind. Open. */
 export type CoreReadRequest =
-  | { readonly kind: 'row'; readonly type: string; readonly key: string }
+  | { readonly kind: 'row'; readonly type: string; readonly key: string; readonly asCaller?: boolean }
   | { readonly kind: 'hasRows'; readonly type: string }
   | { readonly kind: 'spec'; readonly type: string }
   | { readonly kind: 'subRows'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string }
@@ -1058,9 +1063,10 @@ export interface RulesHost {
   /** The request id of a command the wrappers build, unique per command; crypto.randomUUID() unless set. */
   readonly request?: () => string;
   /**
-   * Optional per-caller SQL WHERE filter restricting caller-scoped linked reads
-   * (`ReadRequest.asCaller`, e.g., Rollups' read view) of `type` to rows the
-   * caller may read by the linked table's `@audience` and row access rules.
+   * Optional per-caller SQL WHERE filter restricting caller-scoped reads
+   * (`ReadRequest.asCaller`: a linked read's, e.g., Rollups' read view, and
+   * a row read's, e.g., a Comments ref block's row) of `type` to rows the
+   * caller may read by the read table's `@audience` and row access rules.
    * Appends any bound parameters to `args` (with placeholders numbered from
    * `offset + 1`) and returns SQL boolean expressions to AND into `WHERE`.
    */
@@ -1650,11 +1656,23 @@ export async function prepareCreate(host: RulesHost, type: string, own: Readonly
   return write.owned ?? {};
 }
 
-/** Reads a row of a type by its key as the core reads it: its own fields, the audit fields the layout names among them (D104), and its owned fields, each column with no value absent, and its version; null when the table has no such row, or none that is live. */
-export async function readRow(host: RulesHost, type: string, key: string): Promise<CoreRow | null> {
+/**
+ * Reads a row of a type by its key as the core reads it: its own fields, the audit fields the layout names among them (D104), and its owned fields, each column with no value absent, and its version; null when the table has no such row, or none that is live.
+ *
+ * With asCaller (a row read's `asCaller`, e.g., a Comments ref block's row)
+ * the row is one the host's caller may read: the host's readFilter keeps
+ * the read to it, and a row it does not keep is null, as a key no row
+ * holds is. A host with no readFilter reads every row.
+ */
+export async function readRow(host: RulesHost, type: string, key: string, asCaller = false): Promise<CoreRow | null> {
   const table = tableOf(host.layout, type);
-  const text = `SELECT ${rowList(table)} FROM ${quote(table.table)} WHERE ${quote(table.key.column)} = ${placeholder(host.store.dialect, 1)}${live(table)}`;
-  const rows = await host.store.query(text, [keyValue(table, key)]);
+  const values: unknown[] = [keyValue(table, key)];
+  let where = `${quote(table.key.column)} = ${placeholder(host.store.dialect, 1)}${live(table)}`;
+  if (asCaller && host.readFilter !== undefined) {
+    for (const condition of host.readFilter(table.type, values, values.length)) where += ` AND (${condition})`;
+  }
+  const text = `SELECT ${rowList(table)} FROM ${quote(table.table)} WHERE ${where}`;
+  const rows = await host.store.query(text, values);
   const row = rows[0];
   return row === undefined ? null : rowFrom(table, row, host.store.dialect);
 }
@@ -2226,7 +2244,7 @@ function imageOf(table: RulesTable, dialect: RulesDialect, image: unknown, what:
 async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: string, ownKey?: string | null): Promise<{ readonly answer: CoreAnswer; readonly capture?: RawSubRowsCapture }> {
   switch (request.kind) {
     case 'row': {
-      const row = host.layout.types[request.type] === undefined ? null : await readRow(host, request.type, request.key);
+      const row = host.layout.types[request.type] === undefined ? null : await readRow(host, request.type, request.key, request.asCaller === true);
       if (row !== null || host.layout.members?.[request.type] === undefined || (request.type === ownType && request.key === ownKey)) return { answer: { row } };
       const member = await readMember(host, request.type, request.key);
       return member === null ? { answer: { row } } : { answer: { row: member }, capture: { kind: 'member' } };
@@ -2501,6 +2519,10 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
     if (table === undefined) continue;
     if (request.kind === 'row' && 'row' in answer) {
       const row = answer.row;
+      // A row read as the caller that answered none says the caller reads
+      // no such row, not that the table holds none, and is held by no
+      // check: whether the caller reads it is read once.
+      if (request.asCaller === true && row === null) continue;
       // A table the layout holds read-only (D152) has no version column: its row is held by its key.
       const versioned = row !== null && table.version !== '';
       const at = versioned ? ` AND ${quote(table.version)} = ${placeholder(dialect, 2)}` : '';

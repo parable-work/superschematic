@@ -157,7 +157,7 @@ export interface Command {
 
 /** What the core asks the host to read (superschematic_rules::ReadRequest), tagged by kind. Open. */
 export type ReadRequest =
-  | { readonly kind: 'row'; readonly type: string; readonly key: string }
+  | { readonly kind: 'row'; readonly type: string; readonly key: string; readonly asCaller?: boolean }
   | { readonly kind: 'hasRows'; readonly type: string }
   | { readonly kind: 'spec'; readonly type: string }
   /** The rows of one sub-table of one use on one row (Answer subRows), each by its key, in key order by code point. */

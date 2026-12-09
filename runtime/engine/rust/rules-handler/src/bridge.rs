@@ -252,7 +252,7 @@ impl Bridge<'_> {
             }
         };
         Ok(match request {
-            ReadRequest::Row { type_name, key } => {
+            ReadRequest::Row { type_name, key, .. } => {
                 self.check_readable(own, caller, type_name)?;
                 match row_of(answers, type_name, key) {
                     Some(row) => Some(Answer::Row(row.map(core_row))),

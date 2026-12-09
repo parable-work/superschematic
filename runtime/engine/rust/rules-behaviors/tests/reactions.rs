@@ -49,7 +49,7 @@ struct Memory {
 impl Source for Memory {
     fn answer(&mut self, request: &ReadRequest) -> Result<Answer, Refusal> {
         match request {
-            ReadRequest::Row { type_name, key } => Ok(Answer::Row(
+            ReadRequest::Row { type_name, key, .. } => Ok(Answer::Row(
                 self.rows.get(&(type_name.clone(), key.clone())).cloned(),
             )),
             ReadRequest::Spec { type_name } => Ok(Answer::Spec(self.specs.get(type_name).cloned())),

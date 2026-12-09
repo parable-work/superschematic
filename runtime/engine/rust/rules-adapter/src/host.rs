@@ -21,8 +21,9 @@ pub enum TenantScope {
 
 /// Callback returning extra SQL `WHERE` conditions and bound values (with
 /// placeholders numbered from `offset + 1`) restricting a caller-scoped read
-/// (`ReadRequest::Linked { as_caller: true }`) of `type_name` to rows the
-/// caller may read (by `@audience` and row access rules).
+/// (`ReadRequest::Linked { as_caller: true }`, `ReadRequest::Row { as_caller:
+/// true }`) of `type_name` to rows the caller may read (by `@audience` and
+/// row access rules).
 pub type ReadFilter<'a> =
     Box<dyn Fn(&str, usize) -> Result<(Vec<String>, Vec<Value>), String> + Send + Sync + 'a>;
 
@@ -106,10 +107,11 @@ impl<'a> Host<'a> {
         self
     }
 
-    /// Attaches a per-caller read filter restricting caller-scoped linked reads
-    /// (`ReadRequest::Linked { as_caller: true }`, e.g., Rollups' read view)
-    /// to rows the caller may read by the linked table's `@audience` and row
-    /// access rules.
+    /// Attaches a per-caller read filter restricting caller-scoped reads
+    /// (`ReadRequest::Linked { as_caller: true }`, e.g., Rollups' read view;
+    /// `ReadRequest::Row { as_caller: true }`, e.g., a Comments ref block's
+    /// row) to rows the caller may read by the read table's `@audience` and
+    /// row access rules.
     pub fn with_read_filter(
         mut self,
         filter: impl Fn(&str, usize) -> Result<(Vec<String>, Vec<Value>), String> + Send + Sync + 'a,

@@ -600,6 +600,19 @@ impl<'a> Run<'a> {
         Ok(self.read_row(&ReadRequest::row(type_name, key))?.cloned())
     }
 
+    /// A row of any type as the command's caller may read it: a row the run
+    /// reached as [`Run::row_of`] has it, and any other the host's when its
+    /// caller reads it ([`ReadRequest::row_as_caller`]); `None` when the
+    /// type has none of the key the caller may read.
+    pub fn row_of_as_caller(&self, type_name: &str, key: &str) -> Hook<Option<Row>> {
+        if self.find_row(type_name, key).is_some() {
+            return self.row_of(type_name, key);
+        }
+        Ok(self
+            .read_row(&ReadRequest::row_as_caller(type_name, key))?
+            .cloned())
+    }
+
     pub fn read_sub_rows(&self, request: &ReadRequest) -> Hook<&'a [SubRow]> {
         match self.read(request)? {
             Answer::SubRows(rows) => Ok(rows.as_slice()),

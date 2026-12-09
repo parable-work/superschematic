@@ -142,27 +142,33 @@ the service's lock alone.
   driver looks the schema up in `pg_namespace` first, and refuses one
   that is not there with a `*migrate.SchemaError` whose `Missing` is
   true, before it sets or creates anything.
-- The connection's `search_path` is the schema alone:
+- The connection's `search_path` is the schema, then its extension
+  schemas when it has any (Extension schemas, below), and nothing else:
   `SET search_path TO "<schema>"`, with no `public` behind it. The driver
   sets it before any other statement, and again at the start of every
   transaction (`SET LOCAL`) and of every step outside one, so a statement
   that left the session's `search_path` elsewhere does not move the next
-  step or the runner's own writes. The state tables, the record's table,
-  their reads and writes, the drift check of `adopt --diff` and every
-  unqualified name of a plan's statements are the schema's. `public` is
-  never a fallback: a database whose `public` schema holds the same
-  service's tables and state is not what a run in another schema reads.
+  step. The drift check of `adopt --diff` and every unqualified name of a
+  plan's statements are the schema's. `public` is never a fallback: a
+  database whose `public` schema holds the same service's tables and
+  state is not what a run in another schema reads.
+- The runner names its own tables in the schema, whatever the
+  `search_path` holds: every statement of the state tables, the log and
+  the record's table on Postgres writes `"<schema>".superschematic_schema_state`,
+  `"<schema>".superschematic_migrations` and `"<schema>".superschematic_runtime`,
+  as it creates them, looks for them (`to_regclass('"<schema>".superschematic_schema_state')`),
+  reads and writes them. A step that moves the `search_path` within its
+  transaction does not move the runner's log row or its state, and a
+  `public`, or an extension schema, that holds an older run's state tables
+  is never read as the schema's. A job's `readState` grants are on the
+  schema's tables, named so. SQLite and D1 name the tables bare, as
+  before.
 - The runner rewrites no SQL. A statement that names another schema
   reaches it, and so does what follows a `SET search_path` in the same
   step. The compiler's plans name a service's tables without a schema,
-  so they are the target schema's. Two things a plan may hold are the
-  database's, not the schema's. `CREATE SCHEMA IF NOT EXISTS` of a pool
+  so they are the target schema's. `CREATE SCHEMA IF NOT EXISTS` of a pool
   schema makes a schema beside the target schema, which two applications
-  with a pool of one name would share. `CREATE EXTENSION IF NOT EXISTS`
-  does nothing when another schema already holds the extension, and the
-  plan's unqualified names do not find its types and functions there: an
-  application in a target schema needs each extension its schema uses
-  where its `search_path` reaches it.
+  with a pool of one name would share.
 - The lock is the schema's and the service's (`apply`, step 2), so runs
   in two schemas of one database do not wait for each other, and two
   runs of one service in one schema still take turns. A run without a
@@ -177,11 +183,64 @@ SQLite and D1 have no schemas: `--schema` with either is refused, and so
 is `inspect --schema`, which reads a SQLite file. `queue`, `scale`,
 `read` and `describe` take no target schema.
 
+### Extension schemas
+
+With the `search_path` at the target schema alone, an extension another
+schema holds is not found: `CREATE EXTENSION IF NOT EXISTS` does nothing
+when the database holds the extension already, a plan's `CITEXT` column
+or `gin_trgm_ops` index fails, and on a column that is already `CITEXT`
+an `=` compares as text, case and all, with no error. Extension schemas
+put the schemas that hold extensions on the path after the target
+schema. `--extension-schema NAME`, repeatable, on every command that
+takes `--schema`, the `extensionSchemas` member of a job's database and
+`postgres.Options.ExtensionSchemas` name them. Keep the extensions in a
+schema of their own, and give the runner and every server that opens
+the target schema the same list:
+
+```sh
+psql "$DATABASE_URL" -c 'CREATE SCHEMA extensions' \
+  -c 'CREATE EXTENSION citext SCHEMA extensions' -c 'CREATE EXTENSION pg_trgm SCHEMA extensions'
+superschematic-migrate apply --plan plan.json --schema app --extension-schema extensions
+```
+
+- The `search_path` is the target schema, then each extension schema in
+  the order given: `SET search_path TO "app", "extensions"`, and
+  `SET LOCAL` the same in every transaction. `pg_catalog` stays implicit,
+  and nothing else is added. `public` is on the path only when it is
+  listed.
+- Each name follows the target schema's rule. A name listed twice, the
+  target schema's own name, and extension schemas without a target
+  schema are refused, before any SQL: a usage error of the command line
+  (exit code 2), an error of `ReadJob`, and a `*migrate.SchemaError`
+  whose `Extension` is true from the driver, which checks
+  (`migrate.CheckExtensionSchemas`) before it connects.
+- The database must hold each extension schema, and each must hold
+  extensions' objects alone. A plan's unqualified name that the target
+  schema lacks, such as `ALTER TABLE customer` before the plan creates
+  it, would reach a table of the same name in an extension schema. So
+  the driver refuses, before it sets the path, a listed schema with a
+  table, partitioned table, view, materialized view, sequence or foreign
+  table that no extension owns (no `pg_depend` row of type `e`), naming
+  the schema and its first five such relations, sorted:
+
+  ```
+  superschematic-migrate: postgres: extension schema "junk" holds 7 relation(s) no extension owns: "junk"."apple", "junk"."berry_seq", "junk"."cherry", "junk"."date", "junk"."kiwi" and 2 more; an extension schema holds extensions' objects alone, since a plan's name the target schema lacks would reach them there
+  ```
+
+  `public` with an application's tables in it is refused; a `public` that
+  holds extensions' objects alone is taken. A missing extension schema is
+  refused as a missing target schema is, with `Missing` true.
+- The lock, a job's grants and the runner's tables stay the target
+  schema's alone: the lock key is the schema's and the service's, the
+  grants give nothing in an extension schema, and the state is named in
+  the target schema.
+- An empty list is the target schema alone, as without the flag.
+
 ## `apply`
 
 ```
 superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json]
-    [--schema NAME] [--widen-only [--allow-compensating-reverse]] [--database-url URL]
+    [--schema NAME [--extension-schema NAME]...] [--widen-only [--allow-compensating-reverse]] [--database-url URL]
 ```
 
 `--plan -` reads the plan from stdin, as a runtime environment's publish
@@ -409,7 +468,7 @@ primary key, `model_hash`, `documents`, `layout` and `versions` as text,
 `published_at` the time of the write) and replaces its one row.
 
 ```
-superschematic-migrate record [--model] [--schema NAME] [--database-url URL]
+superschematic-migrate record [--model] [--schema NAME [--extension-schema NAME]...] [--database-url URL]
 ```
 
 `record` prints the record a database holds (`LoadRecord`), as the
@@ -426,7 +485,7 @@ compiled server reads it, and no plan of a build drops it.
 ## `status`
 
 ```
-superschematic-migrate status --service NAME [--model | --json] [--schema NAME] [--database-url URL]
+superschematic-migrate status --service NAME [--model | --json] [--schema NAME [--extension-schema NAME]...] [--database-url URL]
 ```
 
 Prints the applied model's hash, the plan in progress and its phase, and
@@ -447,7 +506,7 @@ database the runner never touched has no state.
 ## `adopt`
 
 ```
-superschematic-migrate adopt --model model.json [--diff] [--schema NAME] [--database-url URL]
+superschematic-migrate adopt --model model.json [--diff] [--schema NAME [--extension-schema NAME]...] [--database-url URL]
 ```
 
 Records a model as applied without running anything, for a database built
@@ -487,6 +546,7 @@ A database:
 | `database` | string | With `cloudSql`: the database's name on the instance. |
 | `databaseUrl` | string | Without `cloudSql`: the database's URL, as `--database-url` takes it. |
 | `schema` | string | Optional, Postgres only. The target schema (A target schema, above), as `--schema` takes it: the plan, the state, the record and `privileges` work in it alone. A member that is present and empty is refused. |
+| `extensionSchemas` | array of strings | Optional, with `schema`. The extension schemas the `search_path` holds after it, in order, as `--extension-schema` takes them (Extension schemas, above). |
 | `widenOnly` | boolean | Optional, with `plan`. Holds the plan to steps that widen, as `--widen-only` does (Widen-only, above). |
 | `allowCompensatingReverse` | boolean | Optional, with `widenOnly`. Lets a planned reverse through, as `--allow-compensating-reverse` does. |
 | `plan` | string | Optional. The plan whose phase to run: a path or a `gs://` URL, read relative to the job document's. |
@@ -705,7 +765,7 @@ read and write.
 ## Inspect
 
 ```
-superschematic-migrate inspect [--schema NAME] [--database-url URL]
+superschematic-migrate inspect [--schema NAME [--extension-schema NAME]...] [--database-url URL]
 ```
 
 `--schema` is checked as every command checks it and then refused: a
@@ -964,7 +1024,13 @@ Postgres too; each creates and drops a database of its own. The tests of
 a target schema (`TestPostgresTargetSchema`, `TestPostgresPublicIsNoFallback`,
 `TestPostgresTargetSchemaRefused`, `TestPostgresSchemaLocks`, which runs
 two applies in two schemas at once, and the command line's
-`TestSchemaCommands` and `TestJobInTargetSchemas`) run only there.
+`TestSchemaCommands` and `TestJobInTargetSchemas`), and of extension
+schemas (`TestPostgresExtensionSchemas`, which installs `citext`,
+`pg_trgm` and `pgcrypto` in a schema of its own database,
+`TestPostgresExtensionSchemasRefused`,
+`TestPostgresStateTablesAreNamedInTheTargetSchema` and the command
+line's `TestExtensionSchemaCommands` and `TestJobWithExtensionSchemas`),
+run only there.
 `TestCompilerVectors` applies every case under `testdata/plans` and skips
 while there is none; on D1 it skips a case with a step that turns foreign
 keys off.
