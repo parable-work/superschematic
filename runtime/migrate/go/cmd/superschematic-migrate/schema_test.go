@@ -154,7 +154,8 @@ func TestSchemaCommands(t *testing.T) {
 
 // TestWidenOnlyFlag: apply --widen-only runs an additive plan and refuses,
 // with exit code 1 and before anything runs, a plan with a contract step
-// or a hazard other than blocking, naming the step. The plan back from
+// or a hazard other than blocking, naming the step, whatever --phase asks
+// for. The plan back from
 // 03-audit's model runs with --allow-compensating-reverse.
 func TestWidenOnlyFlag(t *testing.T) {
 	for _, db := range testdb.Backends {
@@ -171,8 +172,16 @@ func TestWidenOnlyFlag(t *testing.T) {
 				t.Fatalf("the refused plan ran a step:\n%s", refused.stdout)
 			}
 			invoke(t, env, "status", "--service", "shop").expect(t, exitOK, "applied model:    "+create.To, "plan in progress: none")
+			for _, phase := range []string{"expand", "contract", "all"} {
+				again := invoke(t, env, "apply", "--plan", path(evolveName), "--widen-only", "--phase", phase).
+					expect(t, exitFailed, "widen-only refuses plan "+evolve.Hash+": step ")
+				if again.stderr != refused.stderr || strings.Contains(again.stdout, "step 1/") {
+					t.Fatalf("--phase %s is refused with\n%s\nand the plan whole with\n%s", phase, again.stderr, refused.stderr)
+				}
+			}
+			invoke(t, env, "status", "--service", "shop").expect(t, exitOK, "applied model:    "+create.To, "plan in progress: none")
 			if db == testdb.Postgres {
-				invoke(t, env, "apply", "--plan", path(evolveName), "--widen-only").
+				invoke(t, env, "apply", "--plan", path(evolveName), "--widen-only", "--phase", "expand").
 					expect(t, exitFailed, "step 4 (table/customer/column/name) is a contract step")
 				invoke(t, env, "apply", "--plan", path("unique-index"), "--widen-only").
 					expect(t, exitFailed, "step 1 (table/order/index/order_total_key) is an expand step that carries the hazard data-dependent")

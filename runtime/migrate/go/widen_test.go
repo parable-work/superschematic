@@ -59,6 +59,21 @@ func refusedAsNarrowing(t *testing.T, r *migrate.Runner, counted *countingDriver
 	return narrowing
 }
 
+// refusedInEveryPhase applies p in each phase and fails the test unless
+// every one is refused as refusedAsNarrowing checks, at the same step: the
+// guard reads the whole plan, whatever phase is asked for. It returns the
+// refusal.
+func refusedInEveryPhase(t *testing.T, r *migrate.Runner, counted *countingDriver, p *migrate.Plan) *migrate.WidenOnlyError {
+	t.Helper()
+	whole := refusedAsNarrowing(t, r, counted, p, migrate.All)
+	for _, phase := range []migrate.Phase{migrate.Expand, migrate.Contract} {
+		if got := refusedAsNarrowing(t, r, counted, p, phase); got.Error() != whole.Error() {
+			t.Fatalf("asked for %s the plan is refused with %q, and asked for whole with %q", phase, got, whole)
+		}
+	}
+	return whole
+}
+
 // withHazard is 01-create with one hazard of class on its second step.
 func withHazard(t *testing.T, dialect migrate.Dialect, class string) *migrate.Plan {
 	t.Helper()
@@ -84,7 +99,7 @@ func TestWidenOnlyRefusesByHazardClass(t *testing.T) {
 		migrate.HazardAPIBreaking, migrate.HazardHistory, migrate.HazardRawSQL, "a-class-of-a-later-compiler", "",
 	} {
 		p := withHazard(t, migrate.SQLite, class)
-		narrowing := refusedAsNarrowing(t, r, counted, p, migrate.All)
+		narrowing := refusedInEveryPhase(t, r, counted, p)
 		if narrowing.Index != 2 || narrowing.Subject != p.Steps[1].Subject || narrowing.Phase != migrate.Expand ||
 			narrowing.Hazard == nil || narrowing.Hazard.Class != class {
 			t.Errorf("class %q: refused at %+v, want step 2 for its hazard", class, narrowing)
@@ -96,8 +111,6 @@ func TestWidenOnlyRefusesByHazardClass(t *testing.T) {
 		if !strings.Contains(narrowing.Error(), says) {
 			t.Errorf("class %q: %q does not say %q", class, narrowing, says)
 		}
-		// The step is an expand step, so its phase alone is refused too.
-		refusedAsNarrowing(t, r, counted, p, migrate.Expand)
 	}
 	if st := status(t, r, "shop"); st.Recorded {
 		t.Fatalf("a refused plan left state: %+v", st)
@@ -114,7 +127,8 @@ func TestWidenOnlyRefusesByHazardClass(t *testing.T) {
 }
 
 // TestWidenOnly: a widen-only run applies an additive plan, and refuses,
-// before any SQL, a plan with a contract step among the steps asked for.
+// before any SQL and whatever phase is asked for, a plan with a contract
+// step or a hazard other than blocking.
 // 04-drop-audit is the plan back from 03-audit's model to the model before
 // it: a widen-only run refuses it, and runs it as a compensating reverse
 // when the caller allows one. The exception needs the policy, and lets no
@@ -136,13 +150,9 @@ func TestWidenOnly(t *testing.T) {
 			t.Fatalf("an additive plan: %+v", result)
 		}
 
-		// 02 drops a column in contract: asked for whole, it is refused, and
-		// none of its expand steps runs.
-		refusedAsNarrowing(t, r, counted, evolve, migrate.All)
-		contract := refusedAsNarrowing(t, r, counted, evolve, migrate.Contract)
-		if contract.Phase != migrate.Contract || contract.Hazard != nil || !strings.Contains(contract.Error(), "is a contract step") {
-			t.Fatalf("the contract phase is refused with %q", contract)
-		}
+		// 02 drops a column in contract: it is refused in every phase, its
+		// expand phase included, and none of its steps runs.
+		refusedInEveryPhase(t, r, counted, evolve)
 		if st := status(t, r, "shop"); st.ModelHash != create.To || st.PlanHash != "" {
 			t.Fatalf("a refused plan changed the state: %+v", st)
 		}
@@ -152,8 +162,11 @@ func TestWidenOnly(t *testing.T) {
 		if result := apply(t, r, audit, migrate.All); !result.Finished {
 			t.Fatalf("an additive plan: %+v", result)
 		}
-		back := refusedAsNarrowing(t, r, counted, dropAudit, migrate.All)
-		if back.Index != 1 || back.Subject != "table/audit" || back.Phase != migrate.Contract || back.Hazard != nil {
+		// Its one step is a contract step, which the expand phase would not
+		// run: the plan is refused there too.
+		back := refusedInEveryPhase(t, r, counted, dropAudit)
+		if back.Index != 1 || back.Subject != "table/audit" || back.Phase != migrate.Contract || back.Hazard != nil ||
+			!strings.Contains(back.Error(), "step 1 (table/audit) is a contract step") {
 			t.Fatalf("the plan back is refused at %+v, want its contract step", back)
 		}
 		if got := count(t, url, "audit"); got != "0" {
@@ -207,37 +220,49 @@ func TestCompensatingReverseStartsFromAnAppliedModel(t *testing.T) {
 	})
 }
 
-// TestWidenOnlyByPhase: the guard reads the steps of the phase asked for.
-// The expand phase of a plan whose expand steps all widen runs, and leaves
-// its contract pending, which a widen-only run refuses. A plan from the
-// expanded model back, which supersedes that contract, is a compensating
-// reverse too.
+// TestWidenOnlyByPhase: the guard reads the whole plan, not the phase
+// asked for. 02's expand steps all widen and its contract drops a column:
+// a widen-only run refuses it asked for expand, contract and all, at its
+// first contract step, and runs none of its expand steps, which would
+// leave a plan the run could never finish. Nor does it read what is left
+// to run: once another runner has run 02's expand steps, the plan is
+// refused in every phase as before, and the state stays as that runner
+// left it. A plan from the expanded model back, which supersedes the
+// pending contract, is a compensating reverse.
 func TestWidenOnlyByPhase(t *testing.T) {
 	url := testdb.NewPostgres(t)
 	create, evolve, supersede := plan(t, migrate.Postgres, "01-create"), plan(t, migrate.Postgres, "02-evolve"), plan(t, migrate.Postgres, "supersede-02")
 	r, counted := widenOnly(t, openDriver(t, url, 0))
 	apply(t, r, create, migrate.All)
 
-	whole := refusedAsNarrowing(t, r, counted, evolve, migrate.All)
-	if whole.Index != 4 || whole.Subject != "table/customer/column/name" || whole.Phase != migrate.Contract {
-		t.Fatalf("02 asked for whole is refused at %+v, want its first contract step", whole)
+	atContract := func(when string) {
+		t.Helper()
+		refused := refusedInEveryPhase(t, r, counted, evolve)
+		if refused.Index != 4 || refused.Subject != "table/customer/column/name" || refused.Phase != migrate.Contract || refused.Hazard != nil {
+			t.Fatalf("%s 02 is refused at %+v, want its first contract step", when, refused)
+		}
 	}
+	atContract("before any of it ran")
 	if got := testdb.Strings(t, url, `SELECT count(*) FROM information_schema.columns WHERE table_name = 'order' AND column_name = 'note'`); got[0] != "0" {
 		t.Fatal("a refused plan ran its first expand step")
 	}
+	if st := status(t, r, "shop"); st.ModelHash != create.To || st.PlanHash != "" {
+		t.Fatalf("a refused plan changed the state: %+v", st)
+	}
 
-	result := apply(t, r, evolve, migrate.Expand)
+	// A runner that is not widen-only runs 02's expand steps. What is left
+	// is the contract alone, and the plan is refused as it was.
+	result := apply(t, newRunner(t, url), evolve, migrate.Expand)
 	if !result.ExpandDone || result.Finished || !equalInts(result.Ran, []int{1, 2, 3}) {
 		t.Fatalf("the expand phase: %+v", result)
 	}
-	refusedAsNarrowing(t, r, counted, evolve, migrate.Contract)
-	refusedAsNarrowing(t, r, counted, evolve, migrate.All)
-	if st := status(t, r, "shop"); st.PlanHash != evolve.Hash || st.ModelHash != evolve.Expanded {
+	atContract("with its expand steps run")
+	if st := status(t, r, "shop"); st.PlanHash != evolve.Hash || st.ModelHash != evolve.Expanded || len(st.Steps) != 3 {
 		t.Fatalf("status between the phases: %+v", st)
 	}
 
 	// The plan from the expanded model has a contract step of its own.
-	late := refusedAsNarrowing(t, r, counted, supersede, migrate.All)
+	late := refusedInEveryPhase(t, r, counted, supersede)
 	if late.Index != 2 || late.Phase != migrate.Contract {
 		t.Fatalf("the superseding plan is refused at %+v", late)
 	}

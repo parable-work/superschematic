@@ -479,8 +479,9 @@ func TestPostgresSchemaLocks(t *testing.T) {
 // target schema together, as a deployment of many schemas uses them. An
 // additive plan runs in the schema. A plan with a contract step, a plan
 // whose expand step carries a hazard other than blocking and the plan back
-// are refused with ErrRefused before any SQL, and the plan back runs as a
-// compensating reverse, dropping the schema's table and no other.
+// are refused with ErrRefused before any SQL, in every phase, and the plan
+// back runs as a compensating reverse, dropping the schema's table and no
+// other.
 func TestPostgresWidenOnlyInATargetSchema(t *testing.T) {
 	ctx := context.Background()
 	url := testdb.NewPostgres(t)
@@ -494,11 +495,11 @@ func TestPostgresWidenOnlyInATargetSchema(t *testing.T) {
 		t.Fatalf("the additive initial plan: %+v", result)
 	}
 
-	contract := refusedAsNarrowing(t, r, counted, evolve, migrate.All)
+	contract := refusedInEveryPhase(t, r, counted, evolve)
 	if contract.Index != 4 || contract.Phase != migrate.Contract || contract.Hazard != nil {
 		t.Fatalf("02 is refused at %+v, want its first contract step", contract)
 	}
-	hazard := refusedAsNarrowing(t, r, counted, unique, migrate.All)
+	hazard := refusedInEveryPhase(t, r, counted, unique)
 	if hazard.Index != 1 || hazard.Phase != migrate.Expand || hazard.Hazard == nil || hazard.Hazard.Class != migrate.HazardDataDependent {
 		t.Fatalf("unique-index is refused at %+v, want its data-dependent step", hazard)
 	}
@@ -509,18 +510,15 @@ func TestPostgresWidenOnlyInATargetSchema(t *testing.T) {
 		t.Fatalf("the refusals logged steps: %v", got)
 	}
 
-	// 02's expand steps widen, so its expand phase runs; its contract is
-	// the rollout's, which another runner makes.
-	if result := apply(t, r, evolve, migrate.Expand); !result.ExpandDone || result.Finished {
-		t.Fatalf("02's expand phase: %+v", result)
-	}
+	// 02 is a rollout's plan, which a runner that is not widen-only makes
+	// in the schema.
 	rollout := &migrate.Runner{Driver: inSchema(t, url, "app_one", 0), Log: &testLog{t: t}}
-	apply(t, rollout, evolve, migrate.Contract)
+	apply(t, rollout, evolve, migrate.All)
 
 	if result := apply(t, r, audit, migrate.All); !result.Finished {
 		t.Fatalf("the additive plan: %+v", result)
 	}
-	refusedAsNarrowing(t, r, counted, dropAudit, migrate.All)
+	refusedInEveryPhase(t, r, counted, dropAudit)
 	if got := relations(t, url, `%.audit`); !slices.Equal(got, []string{"app_one.audit", "public.audit"}) {
 		t.Fatalf("after the refusal audit is in %v", got)
 	}

@@ -1406,14 +1406,15 @@ last step finishes, the plan's model becomes the applied model.
 
 `apply --widen-only`, and `widenOnly` on a job's database, hold a run to
 plans that only widen the schema. Before it takes the lock, and so before
-any SQL, the runner reads every step of the phase asked for and refuses
-the plan, with exit code 1, at the first step that is a `contract` step
-or that carries a hazard of a class other than `blocking`:
+any SQL, the runner reads every step of the plan, whatever `--phase` asks
+for, and refuses the plan, with exit code 1, at the first step that is a
+`contract` step or that carries a hazard of a class other than
+`blocking`. The plan runs when every step of it is one the guard takes:
 
 | A step | Under `--widen-only` |
 | --- | --- |
-| an `expand` step with no hazard | runs |
-| an `expand` step whose hazards are all `blocking` | runs: it holds a lock for time that grows with the table, and removes or narrows nothing |
+| an `expand` step with no hazard | is taken |
+| an `expand` step whose hazards are all `blocking` | is taken: it holds a lock for time that grows with the table, and removes or narrows nothing |
 | an `expand` step with `destructive`, `compat`, `data-dependent`, `copy-table`, `api-breaking`, `history` or `raw-sql` | refuses the plan |
 | an `expand` step with a class the runner does not know | refuses the plan |
 | a `contract` step | refuses the plan |
@@ -1422,11 +1423,14 @@ or that carries a hazard of a class other than `blocking`:
 superschematic-migrate: widen-only refuses plan <hash>: step 4 (table/customer/column/name) is a contract step; a widen-only run takes expand steps with no hazard but blocking
 ```
 
-Nothing has run, whatever came before the step in the plan. The guard
-reads the phase asked for: `--phase all`, the default, is every step, and
-`--phase expand --widen-only` runs the expand steps of a plan whose
-contract drops something, when those steps all widen, and leaves the
-contract pending.
+Nothing has run, whatever came before the step in the plan. The guard is
+a statement about the plan, not about the steps a run would make:
+`--phase expand --widen-only` refuses a plan whose contract drops
+something, though its expand steps all widen, since running them would
+leave a plan in progress that a widen-only run can never finish. A plan
+whose expand steps an earlier apply already ran is refused the same way.
+A plan with contract steps is a rollout's, and an apply without the flag
+runs it.
 
 Rolling back is a plan from the applied model to an earlier one
 ([Limits](#limits)), whose drops a widen-only run refuses.

@@ -79,7 +79,7 @@ type JobDatabase struct {
 	Schema *string `json:"schema,omitempty"`
 
 	// WidenOnly refuses the plan, before anything runs, unless its steps
-	// of the job's phase all widen the schema (Runner.WidenOnly), and
+	// all widen the schema, whatever the job's phase (Runner.WidenOnly), and
 	// AllowCompensatingReverse lets a planned reverse through
 	// (Runner.AllowCompensatingReverse). Both need a plan, and the second
 	// the first.

@@ -233,7 +233,7 @@ on D1):
 
 1. Read the plan and check its version, its `hash`, its `to` and, when
    it has one, its `expanded`. With `--widen-only`, refuse a plan whose
-   steps of the phase asked for do not all widen (Widen-only, below).
+   steps do not all widen, whatever the phase (Widen-only, below).
 2. Take the lock. On Postgres, one connection holds
    `pg_advisory_lock(key)` for the whole run, where `key` is the first
    eight bytes, big-endian, of the SHA-256 of
@@ -329,9 +329,9 @@ on D1):
 
 `apply --widen-only`, the `widenOnly` member of a job's database and
 `Runner.WidenOnly` hold a run to plans that only widen the schema. Before
-the lock, and so before any SQL, the runner reads every step of the phase
-asked for (`--phase all`, the default, is every step) and refuses the
-plan at the first step that
+the lock, and so before any SQL, the runner reads every step of the
+plan, whatever `--phase` asks for, and refuses the plan at the first
+step that
 
 - is a `contract` step, or
 - carries a hazard whose class is not `blocking`: `destructive`,
@@ -353,11 +353,16 @@ widen-only refuses plan <hash>: step 1 (table/order/index/order_total_key) is an
 ```
 
 Nothing has run: no lock is taken, no state table is made and no step is
-logged, whatever came before the step in the plan. The guard reads the
-phase asked for, so `--phase expand --widen-only` runs the expand steps
-of a plan whose contract steps drop something, when those expand steps
-all widen, and leaves the contract pending; `--phase contract
---widen-only` refuses any contract step.
+logged, whatever came before the step in the plan.
+
+The guard is a statement about the plan, not about the steps a run would
+make. `--phase expand --widen-only` refuses a plan whose contract drops
+something, though its expand steps all widen: running them would leave a
+plan in progress that a widen-only run can never finish. For the same
+reason it does not read what is left to run: a plan whose expand steps
+an earlier apply already ran is refused as it would have been before
+them, and the state stays as that apply left it. A plan with contract
+steps is a rollout's, and a run that is not widen-only applies it.
 
 There are no down plans: rolling back is a plan from the applied model
 to an earlier one, which drops what the plan before it added, in contract

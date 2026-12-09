@@ -49,10 +49,12 @@ type Runner struct {
 	// run; the next Apply of the plan resumes there.
 	Finish func(ctx context.Context, conn Conn) error
 	// WidenOnly makes Apply refuse, before any SQL runs, a plan whose steps
-	// of the phase asked for do not all widen the schema: a contract step,
-	// or a step that carries a hazard class other than blocking
-	// (runtime/migrate/README.md, "Widen-only"). The refusal is a
-	// *WidenOnlyError that names the first such step.
+	// do not all widen the schema: a plan with a contract step, or with a
+	// step that carries a hazard class other than blocking
+	// (runtime/migrate/README.md, "Widen-only"). It reads the whole plan,
+	// whatever phase Apply is asked for and whatever an earlier apply
+	// already ran. The refusal is a *WidenOnlyError that names the first
+	// such step.
 	WidenOnly bool
 	// AllowCompensatingReverse lets one plan a WidenOnly run would refuse
 	// through: a planned reverse, the plan from the applied model back to
@@ -84,7 +86,7 @@ type Result struct {
 // not run yet, as runtime/migrate/README.md describes. plan comes from
 // ReadPlan. A refusal wraps ErrRefused; a failed step is a *StepError, and
 // the next Apply of the same plan resumes at it. With WidenOnly it first
-// refuses a plan whose steps of phase do not all widen the schema.
+// refuses a plan whose steps do not all widen the schema, in any phase.
 func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, error) {
 	if plan.model == nil {
 		return nil, errors.New("migrate: Apply takes a plan ReadPlan returned")
@@ -106,7 +108,7 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 			}
 		}
 	}
-	if err := r.checkWidenOnly(plan, phase); err != nil {
+	if err := r.checkWidenOnly(plan); err != nil {
 		return nil, err
 	}
 	sql := stateSQL[plan.Dialect]

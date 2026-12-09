@@ -17,9 +17,9 @@ const (
 )
 
 // WidenOnlyError is the refusal of a plan a widen-only run does not take:
-// the first step of the phase asked for that is a contract step, or that
-// carries a hazard of a class other than blocking. It is a refusal:
-// errors.Is(err, ErrRefused) holds.
+// the plan's first step that is a contract step, or that carries a hazard
+// of a class other than blocking, whatever phase was asked for. It is a
+// refusal: errors.Is(err, ErrRefused) holds.
 type WidenOnlyError struct {
 	// Plan is the plan's hash.
 	Plan string
@@ -51,16 +51,18 @@ func (e *WidenOnlyError) why() string {
 // Is reports that a WidenOnlyError is a refusal.
 func (e *WidenOnlyError) Is(target error) bool { return target == ErrRefused }
 
-// narrowing returns the first step of plan in phase that a widen-only run
-// refuses, as the error that names it, or nil when every such step widens:
-// an expand step whose hazards, when it has any, are all blocking. A class
-// the runner does not know is refused with the classes it does, so a plan
-// of a newer compiler fails closed.
-func narrowing(plan *Plan, phase Phase) *WidenOnlyError {
+// narrowing returns the first step of plan that a widen-only run refuses,
+// as the error that names it, or nil when every step widens: an expand
+// step whose hazards, when it has any, are all blocking. It reads the
+// whole plan, not the steps of the phase asked for and not the steps
+// still to run: it is a statement about the plan, so a plan with a
+// contract step is refused when only its expand phase is asked for, which
+// would leave a plan the run can never finish, and it is refused the same
+// way when an earlier apply already ran some of its steps. A class the
+// runner does not know is refused with the classes it does, so a plan of
+// a newer compiler fails closed.
+func narrowing(plan *Plan) *WidenOnlyError {
 	for _, step := range plan.Steps {
-		if phase != All && step.Phase != phase {
-			continue
-		}
 		refused := &WidenOnlyError{Plan: plan.Hash, Index: step.Index, Subject: step.Subject, Phase: step.Phase}
 		if step.Phase != Expand {
 			return refused
@@ -81,17 +83,18 @@ func narrowing(plan *Plan, phase Phase) *WidenOnlyError {
 // checkWidenOnly is the widen-only guard of Apply, made before any SQL
 // runs. Without WidenOnly it refuses nothing, but AllowCompensatingReverse
 // alone, which excepts from a policy that is not on. With it, a plan whose
-// steps of phase all widen passes. Any other plan is refused, unless
-// AllowCompensatingReverse admits it as a planned reverse: a plan from an
-// applied model, which a plan from an empty database is not.
-func (r *Runner) checkWidenOnly(plan *Plan, phase Phase) error {
+// steps all widen passes, whatever phase is asked for. Any other plan is
+// refused, unless AllowCompensatingReverse admits it as a planned reverse:
+// a plan from an applied model, which a plan from an empty database is
+// not.
+func (r *Runner) checkWidenOnly(plan *Plan) error {
 	if !r.WidenOnly {
 		if r.AllowCompensatingReverse {
 			return refusef("a compensating reverse is the exception to a widen-only run: AllowCompensatingReverse needs WidenOnly")
 		}
 		return nil
 	}
-	refused := narrowing(plan, phase)
+	refused := narrowing(plan)
 	switch {
 	case refused == nil:
 		return nil

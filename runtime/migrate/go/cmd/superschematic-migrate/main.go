@@ -87,10 +87,10 @@ none. SQLite and D1 have no schemas, and refuse the flag. Without it the
 connection's search_path stays as it is.
 
 apply --widen-only refuses a plan, before anything runs, unless every
-step of the phase asked for is an expand step that carries no hazard but
-blocking. With it, --allow-compensating-reverse lets one such plan
-through: a planned reverse, from the applied model back to an earlier
-one, which a plan from an empty database is not.
+step of the plan is an expand step that carries no hazard but blocking,
+whatever --phase asks for. With it, --allow-compensating-reverse lets
+one such plan through: a planned reverse, from the applied model back to
+an earlier one, which a plan from an empty database is not.
 
 adopt records a model as a database's state, which the database must
 already hold. With --diff it records nothing: it prints each way the
@@ -384,7 +384,7 @@ func apply(ctx context.Context, args []string, o options) error {
 	phase := fs.String("phase", "all", "the steps to run: expand, contract or all")
 	recordPath := fs.String("record", "", "runtime mode's record `file` (D117), written in the transaction that finishes the plan")
 	schema := schemaOf(fs)
-	widenOnly := fs.Bool("widen-only", false, "refuse the plan unless every step of the phase is an expand step with no hazard but blocking")
+	widenOnly := fs.Bool("widen-only", false, "refuse the plan, in any phase, unless every step of it is an expand step with no hazard but blocking")
 	allowReverse := fs.Bool("allow-compensating-reverse", false, "with --widen-only, let a planned reverse through: a plan from the applied model back to an earlier one")
 	if err := parse(fs, args); err != nil {
 		return err

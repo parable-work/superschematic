@@ -14,22 +14,22 @@ import (
 // refusedSchemas are names CheckSchema refuses, each with a word of its
 // reason. The CLI's tests and the Postgres tests refuse the same names.
 var refusedSchemas = map[string]string{
-	"":                      "is empty",
-	"App":                   "lowercase letters",
-	"app-one":               "lowercase letters",
-	"app one":               "lowercase letters",
-	"1app":                  "lowercase letters",
-	"app.one":               "lowercase letters",
-	`"app"`:                 "lowercase letters",
-	"app;DROP SCHEMA app":   "lowercase letters",
-	"app\x00":               "lowercase letters",
-	"app\n":                 "lowercase letters",
-	"café":                  "lowercase letters",
-	"pg_catalog":            "starts with pg_",
-	"pg_temp":               "starts with pg_",
-	"pg_app":                "starts with pg_",
-	"information_schema":    "Postgres's own",
-	strings.Repeat("a", 64): "at most 63",
+	"":                         "is empty",
+	"App":                      "lowercase letters",
+	"app-one":                  "lowercase letters",
+	"app one":                  "lowercase letters",
+	"1app":                     "lowercase letters",
+	"app.one":                  "lowercase letters",
+	`"app"`:                    "lowercase letters",
+	"app;DROP SCHEMA app":      "lowercase letters",
+	"app\x00":                  "lowercase letters",
+	"app\n":                    "lowercase letters",
+	"caf" + string(rune(0xe9)): "lowercase letters",
+	"pg_catalog":               "starts with pg_",
+	"pg_temp":                  "starts with pg_",
+	"pg_app":                   "starts with pg_",
+	"information_schema":       "Postgres's own",
+	strings.Repeat("a", 64):    "at most 63",
 }
 
 // TestCheckSchema: a target schema's name is lowercase letters, digits and
