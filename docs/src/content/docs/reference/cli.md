@@ -2294,6 +2294,34 @@ superschematic audit verify receipt.json --pubkey key-2025.pub.pem --pubkey key-
 | `--pubkey` | none | an Ed25519 public key: a file path, SPKI PEM, 64 hex characters, or 32 bytes in base64 or base64url; repeatable |
 | `--json` | false | print the verification summary as JSON |
 
+## `audit harness <path>...`
+
+Analyze exported agent definitions, `AgentRun` telemetry, self-reported
+`report_harness_issue` entries, and optional `tools/mcp-audit.json`
+manifests completely offline with no database or network access. Accepts
+one or more JSON/JSONL files, directories of JSON/JSONL files, or `-` to
+read from standard input; bundle objects, raw arrays, JSONL streams,
+`GET <endpoint>/runs/<id>/harness-issues` payloads, and `mcp-audit.json`
+files are auto-detected.
+
+Correlates legacy scaffolds (`limits.errorReflectionHint`, prompt booster
+shouting, thinking/verification rituals, oversized standing instructions),
+runtime bottlenecks (`maxTokens` truncations, `silent_turn_warning`, turn
+and wall-clock limit exhaustion, high human-approval friction, missed
+prompt caching, `usageIntegrity: "poisoned"`), and grouped agent-reported
+harness issues into prioritized findings and recommendations.
+
+```
+superschematic audit harness runs.jsonl definitions.json
+superschematic audit harness ./exports tools/mcp-audit.json --json
+superschematic audit harness bundle.json --fail-on warn
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--json` | false | emit the structured harness audit report as JSON |
+| `--fail-on` | none | exit 1 when any finding meets or exceeds severity (`warn` or `error`) |
+
 ## `builder mcp`
 
 Serve the tools a platform-evolution ("Plane 2") builder agent works
