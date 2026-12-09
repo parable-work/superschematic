@@ -3,6 +3,7 @@ package generator
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/parable-work/superschematic/internal/generator/standalonegen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
@@ -45,11 +46,13 @@ func (r run) generateStandalone(output *tsrestgen.APIOutput) error {
 // workspace lists the package while it is there.
 func (r run) removeStandalone() error {
 	dir := StandaloneDir(r.Options.OutputRoot, r.Config.Name)
-	if _, err := os.Lstat(dir); err != nil {
-		return nil
+	if _, err := os.Lstat(dir); err == nil {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("generator: remove the standalone package of %s: %w", r.Config.Name, err)
+		}
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("generator: remove the standalone package of %s: %w", r.Config.Name, err)
-	}
+	// The directory that held the packages goes with the last of them; it
+	// stays while it holds another.
+	_ = os.Remove(filepath.Dir(dir))
 	return nil
 }

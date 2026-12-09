@@ -91,14 +91,19 @@ ours = true;
 const assets = new Map<string, string>();
 
 /**
- * The directory of a package this one depends on, by the link the install
- * made in this package's node_modules and not by its real path: Bun
- * refuses a plugin's path that holds "..", and the directory an install
- * keeps a file: dependency in is named for its relative path.
+ * The directory of a package this one depends on, as an import from here
+ * finds it: in this package's node_modules, where an install links it, or
+ * in a directory's above, where one hoists it. It is the link's path and
+ * not the real one: Bun refuses a plugin's path that holds "..", and the
+ * directory an install keeps a file: dependency in is named for its
+ * relative path.
  */
 function dependencyDir(name: string): string | undefined {
-  const dir = join(import.meta.dir, 'node_modules', name);
-  return existsSync(join(dir, 'package.json')) ? dir : undefined;
+  for (let dir = import.meta.dir; ; dir = dirname(dir)) {
+    const candidate = join(dir, 'node_modules', name);
+    if (existsSync(join(candidate, 'package.json'))) return candidate;
+    if (dirname(dir) === dir) return undefined;
+  }
 }
 
 /** Escapes a string for literal inclusion in a RegExp. */

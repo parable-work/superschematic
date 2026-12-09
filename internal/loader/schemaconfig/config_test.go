@@ -530,6 +530,23 @@ site:
 	}
 }
 
+// TestReadFileTakesStandaloneOnAnAPIsOutput: outputs.api.standalone
+// (#1098) is a key of the API's output, a boolean, which a data-form
+// config carries as the TypeScript form does.
+func TestReadFileTakesStandaloneOnAnAPIsOutput(t *testing.T) {
+	cfg, err := ReadFile(writeConfig(t, "schema.config.json", `{"name": "shop-api", "kind": "API", "outputs": {"api": {"enabled": true, "language": "TYPESCRIPT", "standalone": true}}}`), coreKinds)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if api, _ := cfg.Outputs["api"].(map[string]any); api["standalone"] != true {
+		t.Errorf("outputs.api = %v", cfg.Outputs["api"])
+	}
+	_, err = ReadFile(writeConfig(t, "schema.config.json", `{"name": "shop-api", "kind": "API", "outputs": {"api": {"enabled": true, "standalone": "yes"}}}`), coreKinds)
+	if err == nil || !strings.Contains(err.Error(), "standalone") {
+		t.Errorf("a standalone that is no boolean: %v", err)
+	}
+}
+
 // TestClientVersionsIsAnAPIsAlone: clientVersions (D143) is read from a
 // data-form config into the schema, and refused on a service that is no
 // API, which serves no request.

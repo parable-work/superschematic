@@ -185,6 +185,9 @@ func TestStandaloneIsOptIn(t *testing.T) {
 	if after := treeOf(t, outputRoot); !maps.Equal(after, before) {
 		t.Errorf("with outputs.api.standalone off again the output root holds %v, and held %v", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before)))
 	}
+	if _, err := os.Stat(filepath.Join(outputRoot, standalonegen.Root)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("with outputs.api.standalone off again the output root keeps its standalone directory: %v", err)
+	}
 }
 
 // catalogExtension is a test-only extension, a host's catalog: it adds its

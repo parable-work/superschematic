@@ -4,7 +4,9 @@
 // argument goes in that route's request. The TypeScript router's mcp.ts and
 // the Rust router's src/router/mcp.rs hold the one table (D116), written
 // from what tools/schema.json is written from, so a tool is described once
-// for both servers and for the SDKs' tool documents.
+// for both servers and for the SDKs' tool documents. A standalone
+// package's mcp-manifest.json is that table too, with what a host needs to
+// list and run its tools without the router (Endpoint.Manifest, #1098).
 package mcptools
 
 import (
