@@ -5964,20 +5964,22 @@ class TableRepository implements PlainRepository<Values> {
     await run(this.runner, 'SAVEPOINT merge_into', []);
     // What the merge's commands leave the behaviors' queues is the
     // savepoint's: kept when it is released, dropped when it is rolled back.
-    this.runner.wakes?.begin();
-    let result: MergeResult;
+    const wakes = this.runner.wakes;
+    wakes?.begin();
+    let released = false;
     try {
-      result = await fold(this);
+      const result = await fold(this);
+      await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
+      wakes?.release();
+      released = true;
+      wakeMerged(result);
+      return result;
     } catch (error) {
-      this.runner.wakes?.discard();
+      if (!released) wakes?.discard();
       await run(this.runner, 'ROLLBACK TO SAVEPOINT merge_into', []);
       await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
       throw error;
     }
-    await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
-    this.runner.wakes?.release();
-    wakeMerged(result);
-    return result;
   }
 
   // ---- @versioned history readers (D17, D32, D79) ----
