@@ -1820,3 +1820,62 @@ fn a_service_refuses_relaxed_rate_limits() {
         "a config that turns off the limits it raises is read"
     );
 }
+
+/// An MCP task's current permissions (#1106) are those of the roles its
+/// user holds in the store now: a role revoked since the task's call takes
+/// its permissions from the task, as the worker narrows it.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[tokio::test]
+async fn mcp_task_permissions_follow_the_users_roles() {
+    use std::sync::Arc;
+    use superschematic_http_runtime::mcp::{
+        narrow_task_permissions, IdentityTaskPermissions, McpTaskPermissions,
+    };
+
+    let db = sqlite();
+    let store = Arc::new(db.store(&descriptor(|_| {})));
+    let user = store
+        .create_user(new_user("ada@example.com", "Ada"))
+        .await
+        .unwrap();
+    let reader = store
+        .create_role("reader", &strings(&["tickets.read", "tickets.list"]))
+        .await
+        .unwrap();
+    let auditor = store
+        .create_role("auditor", &strings(&["tickets.read", "audit.read"]))
+        .await
+        .unwrap();
+    store
+        .grant_role(&user.id, &reader.id, at(Duration::ZERO))
+        .await
+        .unwrap();
+    store
+        .grant_role(&user.id, &auditor.id, at(Duration::ZERO))
+        .await
+        .unwrap();
+    let permissions = IdentityTaskPermissions::new(Arc::clone(&store) as Arc<dyn Store>);
+    let mut held = permissions.current(&user.id).await.unwrap().unwrap();
+    held.sort();
+    assert_eq!(
+        held,
+        strings(&["audit.read", "tickets.list", "tickets.read"]),
+        "the union of the user's roles, once each"
+    );
+
+    store.revoke_role(&user.id, &reader.id).await.unwrap();
+    let held = permissions.current(&user.id).await.unwrap().unwrap();
+    let recorded = strings(&["tickets.read", "tickets.list"]);
+    assert_eq!(
+        narrow_task_permissions(&recorded, &held),
+        strings(&["tickets.read"]),
+        "the revoked role's tickets.list leaves the task"
+    );
+    store.revoke_role(&user.id, &auditor.id).await.unwrap();
+    let held = permissions.current(&user.id).await.unwrap().unwrap();
+    assert!(
+        narrow_task_permissions(&recorded, &held).is_empty(),
+        "a user holding no role runs a task with no permission: {held:?}"
+    );
+    db.close().await;
+}

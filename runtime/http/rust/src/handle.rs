@@ -291,7 +291,7 @@ pub async fn check_service_and_auth(
             .iter()
             .map(|permission| (*permission).to_owned())
             .collect();
-        let principal = match authenticator.authenticate(parts).await {
+        let principal = match crate::auth::caller_of_request(authenticator, parts).await {
             Ok(p) => p,
             Err(err) => {
                 crate::conformance::set_actor(None, crate::conformance::ACTOR_KIND_ANONYMOUS, None);

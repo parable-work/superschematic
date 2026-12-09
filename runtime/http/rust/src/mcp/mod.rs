@@ -105,7 +105,7 @@ pub use json::canonical_json;
 pub use mount::{reached, Mount};
 pub use mount::{
     reached_bytes, BytesHandler, ChallengeFn, ConfirmationKey, DirectEndpoint, DirectMount,
-    EndpointOptions,
+    EndpointOptions, McpRouteTaskRunner,
 };
 pub use route::{
     caller_of, check_route_tools, outcome_of, problem_of, tool_request, with_confirmation_argument,
@@ -122,11 +122,13 @@ pub use tasks::{
     TaskStatus, TaskToolConfig, TaskUpdateHook, DEFAULT_TASK_POLL_INTERVAL_MS, DEFAULT_TASK_TTL_MS,
     MCP_RELATED_TASK_KEY, MCP_TASKS_EXTENSION,
 };
+#[cfg(all(feature = "identity", any(feature = "postgres", feature = "sqlite")))]
+pub use tasks_sql::IdentityTaskPermissions;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use tasks_sql::{
     narrow_task_permissions, McpTaskAction, McpTaskColumns, McpTaskOutcome, McpTaskPermissions,
     McpTaskProgress, McpTaskRow, McpTaskRunner, McpTaskTable, McpTaskWork, McpTaskWorker,
-    NoMcpTaskRunner, SqlTaskSet,
+    NoMcpTaskRunner, SqlTaskSet, DEFAULT_TASK_CHECK_INTERVAL,
 };
 pub use transport::serve;
 

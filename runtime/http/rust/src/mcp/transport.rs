@@ -1198,7 +1198,7 @@ fn refusal_text(refused: ConfirmationRefusal) -> &'static str {
     }
 }
 
-fn tool_result(outcome: CallOutcome) -> Value {
+pub(crate) fn tool_result(outcome: CallOutcome) -> Value {
     match outcome {
         CallOutcome::Problem(problem) => tool_error(problem),
         CallOutcome::Content(items) => {

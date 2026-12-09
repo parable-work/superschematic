@@ -1525,7 +1525,11 @@ pub struct McpTaskWorker {
     runner: Arc<dyn McpTaskRunner>,
     holds: Option<Arc<dyn McpTaskPermissions>>,
     prune_limit: usize,
+    check_interval: std::time::Duration,
 }
+
+/// How often a running task is looked at for a cancellation by default.
+pub const DEFAULT_TASK_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The permissions a task's subject holds now, which the worker narrows a
 /// task's recorded permissions to: a role revoked since the call takes its
@@ -1535,6 +1539,54 @@ pub trait McpTaskPermissions: Send + Sync {
     /// The permissions `subject` holds now; `None` when it cannot tell,
     /// and the task runs with the permissions its call held.
     async fn current(&self, subject: &str) -> Result<Option<Vec<String>>, crate::BoxError>;
+}
+
+/// The permissions a task's subject holds now by the identity runtime's
+/// store (D50): those of the roles the user holds (#1106), which a
+/// generated server that signs its users in with the identity runtime
+/// narrows each task to. A user gone is an error, so their task does not
+/// run.
+#[cfg(feature = "identity")]
+#[derive(Clone)]
+pub struct IdentityTaskPermissions {
+    store: Arc<dyn crate::identity::Store>,
+}
+
+#[cfg(feature = "identity")]
+impl IdentityTaskPermissions {
+    /// The permissions `store`'s users hold.
+    pub fn new(store: Arc<dyn crate::identity::Store>) -> Self {
+        Self { store }
+    }
+}
+
+#[cfg(feature = "identity")]
+impl std::fmt::Debug for IdentityTaskPermissions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdentityTaskPermissions")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "identity")]
+#[async_trait]
+impl McpTaskPermissions for IdentityTaskPermissions {
+    async fn current(&self, subject: &str) -> Result<Option<Vec<String>>, crate::BoxError> {
+        let roles = self
+            .store
+            .user_roles(subject)
+            .await
+            .map_err(|err| format!("the roles of {subject}: {err}"))?;
+        let mut permissions: Vec<String> = Vec::new();
+        for role in roles {
+            for permission in role.permissions {
+                if !permissions.contains(&permission) {
+                    permissions.push(permission);
+                }
+            }
+        }
+        Ok(Some(permissions))
+    }
 }
 
 /// The permissions a task runs with: those of `recorded` that `current`
@@ -1577,7 +1629,16 @@ impl McpTaskWorker {
             runner,
             holds: None,
             prune_limit: 500,
+            check_interval: DEFAULT_TASK_CHECK_INTERVAL,
         }
+    }
+
+    /// The worker that looks at a running task every `interval`, and stops
+    /// its run once it is cancelled, expired or gone, recording nothing.
+    #[must_use]
+    pub fn with_check_interval(mut self, interval: std::time::Duration) -> Self {
+        self.check_interval = interval;
+        self
     }
 
     /// The worker that narrows each task's permissions to those its
@@ -1629,15 +1690,48 @@ impl McpTaskWorker {
         };
         let mut caller = recorded;
         if let (Some(holds), false) = (&self.holds, caller.subject.is_empty()) {
-            if let Some(current) = holds.current(&caller.subject).await? {
-                caller.permissions = narrow_task_permissions(&caller.permissions, &current);
+            match holds.current(&caller.subject).await {
+                Ok(Some(current)) => {
+                    caller.permissions = narrow_task_permissions(&caller.permissions, &current);
+                }
+                Ok(None) => {}
+                // A subject that cannot be looked up, a user gone among
+                // them, runs nothing.
+                Err(err) => {
+                    let error = TaskErrorPayload {
+                        code: INTERNAL_ERROR,
+                        message: format!(
+                            "the permissions the task's caller holds now could not be read, so it does not run: {err}"
+                        ),
+                        data: None,
+                    };
+                    self.tasks.fail(task_id, error, None).await.map_err(boxed)?;
+                    return Ok(());
+                }
             }
         }
         let progress = McpTaskProgress {
             tasks: self.tasks.clone(),
             task_id: task_id.to_owned(),
         };
-        let outcome = self.runner.run(&task, &caller, &progress).await;
+        // The run stops once the task is cancelled, expires or is gone, and
+        // what it would have answered is not recorded.
+        let run = self.runner.run(&task, &caller, &progress);
+        let ended = async {
+            loop {
+                tokio::time::sleep(self.check_interval).await;
+                match self.tasks.load(task_id).await {
+                    Ok(Some(row))
+                        if row.status == TaskStatus::Working && !row.expired(self.tasks.now()) => {}
+                    Ok(_) => break,
+                    Err(_) => {}
+                }
+            }
+        };
+        let outcome = tokio::select! {
+            outcome = run => outcome,
+            () = ended => return Ok(()),
+        };
         match outcome {
             Ok(McpTaskOutcome::Completed(result)) => {
                 self.tasks
