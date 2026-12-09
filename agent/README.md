@@ -9,10 +9,18 @@ outside parties and agent runs, which a TypeScript server wires by hand,
 it names the declarations and the guide that covers each.
 
 ```text
-.claude-plugin/marketplace.json       the marketplace, at the repository root: one plugin, superschematic
+.claude-plugin/marketplace.json            the marketplace, at the repository root: one plugin, superschematic
 agent/
-  .claude-plugin/plugin.json          the plugin
-  skills/superschematic/SKILL.md      the skill: what to declare, the loop, the rules
+  .claude-plugin/plugin.json               the plugin
+  skills/superschematic/
+    SKILL.md                               lean core skill: goal, service kinds, verification loop, boundaries, index
+    references/                            on-demand topic guides loaded only when working in that area
+      data-and-storage.md
+      auth-tenancy-and-compliance.md
+      api-realtime-and-mcp.md
+      behaviors.md
+      orchestration-and-engines.md
+      deploy-and-stacks.md
 ```
 
 `SKILL.md` follows the [Agent Skills](https://agentskills.io/specification)
@@ -60,7 +68,9 @@ stop and ask the user.
 - A change to a command the skill names (`init`, `new service`, `check`,
   `build`, `build-all`, `catalog`, `queries verify`, `stack`, `migrate
   plan`) updates `SKILL.md` in the same pull request.
-- Keep `SKILL.md` short: it loads whenever the skill triggers.
+- Keep `SKILL.md` short (~150–200 lines): it loads whenever the skill
+  triggers. Put feature-specific rules and gotchas into the matching
+  `references/*.md` file so agents load only the topic they need.
 - `name` must stay `superschematic`, matching its directory. Keep
   `description` under 1024 characters: it decides when the skill
   triggers.
