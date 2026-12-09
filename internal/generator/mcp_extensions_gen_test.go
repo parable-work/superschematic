@@ -80,6 +80,7 @@ func TestSQLGenHandlesMCPTasksAndEventsDBParts(t *testing.T) {
 		"mcp_event_subscription",
 		"mcp_event_delivery_queue",
 		"poll_interval_ms",
+		"caller_json JSONB",
 		"input_requests_json",
 		"event_name",
 		"callback_url",
