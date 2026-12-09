@@ -829,9 +829,27 @@ neither option the repositories run as they did.
 | `LISTEN` for [subscriptions](/superschematic/guides/subscriptions/) | not bound: the listener's own client must reach Postgres itself, not the pooler, and a change in one schema wakes every schema's subscriptions, each answered from its own request's schema |
 | SQLite and D1 | refused: SQLite has no schemas, and `createOrm` throws for `schema` |
 
-The extensions a schema's tables use must be found from that schema alone.
-With an extension in `public`, a `pgcrypto` or `pg_trgm` function is not
-found, and a `CITEXT` column compares as text, with case.
+**Extension schemas.** With the target schema alone on the path, an
+extension installed in another schema, `public` among them, is not found:
+a `pgcrypto` or `pg_trgm` function fails, and a `CITEXT` column compares as
+text, with case, with no error. Name the schemas that hold the extensions,
+after the target one:
+
+```ts
+// CREATE SCHEMA extensions; CREATE EXTENSION citext SCHEMA extensions;
+const orm = createOrm(pool, { schema: "tenant_a", extensionSchemas: ["extensions"] });
+// Each statement runs after SET LOCAL search_path TO "tenant_a", "extensions"
+```
+
+The path is the target schema, then each extension schema in the order
+given, and nothing else: `public` may be listed and is never added, and
+no list is the target schema alone, as before. A name that breaks the
+schema rule, one named twice, one equal to the target and a list with no
+target throw `SchemaBindingError` before any statement. A name the target
+lacks resolves in an extension schema, so list a schema that holds
+extensions alone, and give the migrate runner the same list
+(`--extension-schema`), which refuses one that holds anything else.
+`schemaPool(pool, schema, { extensionSchemas })` binds a pool the same way.
 
 **The router, to a request.** `buildRequestRouter(bind, options)`, beside
 `buildRouter` in `router.ts`, builds the same router with no
