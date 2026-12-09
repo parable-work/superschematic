@@ -540,6 +540,8 @@ that same principal, so they decide alike for both.
   no `caller` member the router's `authenticate` establishes it, and with
   no authenticator there is none.
 - A caller with no subject refuses the request (`RequestBindingError`).
+- The route does not parse `Authorization` for a request whose binding
+  names its caller: the header is the gateway's to forward as it is.
 
 An Approvals requirement with `recheckPermission` reads the permissions of
 the subjects who signed earlier, which the adapter answers from the
@@ -560,6 +562,59 @@ set the request's caller came with: a host that means a recheck to read
 that snapshot answers from it in its lookup. A subject the lookup leaves
 out holds none, and so does every subject when it throws. With no lookup
 and no identity tables every subject holds none.
+
+### A hint to a behavior worker, after the commit
+
+`createOrm(pool, { onBehaviorWake })` reports the behavior queues a
+transaction wrote messages to, once it has committed (#1095): each
+deadline a behavior armed, each event one emitted, and each row a
+behavior's command wrote of a table that keeps a change queue. A host
+publishes it, to Redis or to a bus in memory, so the worker that drains
+many schemas hears of work at once. The database's wake table
+(`outputs.sql.behaviorWake`) is the durable half: a trigger writes it in
+the writer's own transaction, so it is there after a crash, and it hears
+the writes the hook does not.
+
+```ts
+const orm = createOrm(pool, {
+  schema,
+  onBehaviorWake: wakes => bus.publish('behavior-wake', wakes),
+});
+```
+
+Each entry is one queue: `schema`, the schema the ORM is bound to and the
+wake table's `schema_name`; `queue`, the queue's table and its
+`queue_name` (`ticket_deadline_queue`); `name`, its `@queue` class;
+`kind`, `deadlines`, `changes` or `events`; and `dueAt`, the earliest time
+a deadline the transaction armed is due, in epoch milliseconds, the
+`due_at` its message holds. A queue of changes or events has no `dueAt`:
+its messages are due when they are written, by the database's clock. An
+ORM bound to no schema reports no `schema`, and guesses none.
+
+- The hook is called once, after `COMMIT` has succeeded and the connection
+  is back in the pool. A transaction that wrote no such message calls
+  nothing, and neither does one that rolled back or whose `COMMIT` failed.
+- A savepoint that is rolled back takes what it wrote with it; a released
+  one hands it to the transaction.
+- Every behavior command runs in a transaction, the caller's or one of its
+  own, on an unbound pool and on one bound to a schema alike, so each is
+  reported at the commit of the transaction that holds it. A transaction
+  the host opened, a request's `tx` among them, reports at the host's
+  commit, never when an operation inside it ends.
+- `takeBehaviorWakes(tx)` (`./postgres`) returns what a transaction has
+  collected so far and leaves the hook nothing of it, for a host that
+  commits the work as part of something larger and sends the hint, or
+  drops it, itself.
+- What the hook returns is awaited before the write's promise resolves. A
+  hook that throws or rejects is logged as a JSON line (`console.warn`)
+  and the write stands.
+- A message written past a behavior's command is in the wake table and
+  not in the hint: a raw SQL or bulk write a change trigger hears, and a
+  worker's release or retry of a message.
+
+On SQLite and D1 the hook is called the same way, once the transaction
+that holds the file, or D1's unit, has ended without a throw, with no
+`schema`.
 
 ## Identity
 

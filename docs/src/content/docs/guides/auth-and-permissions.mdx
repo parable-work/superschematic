@@ -202,7 +202,8 @@ same permissions.
 
 The principal's own `permissions` are dropped, never added to the set.
 `caller: null` is a request with no caller, which answers 401 where one is
-required.
+required. The router does not parse the `Authorization` header of a
+request whose binding names its caller: it is the gateway's to forward.
 
 An Approvals requirement with `recheckPermission: true` reads each earlier
 signer's permission again

@@ -3726,6 +3726,67 @@ The generated `@behaviorWorker` does not read the table: it runs its own
 table's queues as before. SQLite has no wake table, since a file holds
 one application.
 
+#### A hint after the commit
+
+The table is what a worker can rely on. It is also only as fresh as the
+worker's last read of it. For a wake that arrives at once, the TypeScript
+repositories take a hook, `onBehaviorWake`, which they call after a
+transaction has committed with the behavior queues it wrote messages to:
+
+```ts
+const orm = createOrm(pool, {
+  schema: "app_one",
+  onBehaviorWake: wakes => bus.publish("behavior-wake", wakes),
+});
+```
+
+| Member | Holds |
+| --- | --- |
+| `schema` | the schema the ORM is bound to (`createOrm(pool, { schema })`), the wake table's `schema_name`; absent for an ORM bound to none, which does not know its schema and guesses none |
+| `queue` | the queue's table, the wake table's `queue_name`: `ticket_deadline_queue` |
+| `name` | the queue's `@queue` class: `TicketDeadline` |
+| `kind` | `deadlines`, `changes` or `events` |
+| `dueAt` | the earliest time a deadline the transaction armed is due, in epoch milliseconds, which is the `due_at` of its message and so the time the trigger lowers the row to. Absent for a queue of changes or events, whose messages are due when they are written |
+
+The two divide the work. The hook is the fast hint and the table is the
+crash-safe fallback:
+
+| | The wake table | `onBehaviorWake` |
+| --- | --- | --- |
+| Written | in the writer's transaction, by a trigger | after `COMMIT`, by the process that wrote |
+| A rollback | leaves no row | calls nothing |
+| A process that dies after `COMMIT` | the row is there | nothing was sent |
+| A raw SQL write, a bulk write, a worker's release of a message | the trigger hears it | not reported |
+| Reaches the worker | when it next reads the table | at once, where the host's bus does |
+
+The rules the hook keeps:
+
+- It is called once for a transaction, after `COMMIT` has succeeded and
+  the connection is back in the pool, with one entry a queue, in the order
+  of the queues' tables. A transaction that wrote no such message calls
+  nothing.
+- A transaction that rolls back, or whose `COMMIT` fails, calls nothing.
+  What a savepoint wrote goes with the savepoint when it is rolled back,
+  and stays with the transaction when it is released.
+- A transaction you open yourself (`orm.transaction`) reports at its own
+  commit, never when a write inside it ends. That holds for a request bound
+  to such a transaction
+  ([A schema and a caller for each request](/superschematic/install/typescript/#a-schema-and-a-caller-for-each-request)).
+  A host that commits the work as part of something larger calls
+  `takeBehaviorWakes(tx)` before its commit: it returns what the
+  transaction has collected and leaves the hook nothing of it, to send or
+  to drop.
+- The repositories await what the hook returns before the write's own
+  promise resolves. Return without awaiting to keep a slow bus out of the
+  request.
+- A hook that throws or rejects is logged as a JSON line and the write
+  stands. It has committed.
+
+A change is named for each row a behavior's command writes. The change
+trigger writes no message for an update of no column a behavior hears, so
+a hint may name a queue that got none: a wake that finds nothing. On
+SQLite and D1 the hook is called the same way, with no `schema`.
+
 ### Its operations
 
 | | `Ticket`'s Timers, `fireTimer` |
