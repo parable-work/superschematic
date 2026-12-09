@@ -2360,6 +2360,12 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 			}
 		}
 	}
+	// The standalone packages the output root holds (#1098) are members of
+	// its workspace too, whose manifests an install reads. A root without
+	// one has the context it had.
+	if matches, _ := filepath.Glob(filepath.Join(in.OutputRoot, filepath.FromSlash(tsgen.StandalonePackagePattern), TypeScriptPackageFile)); len(matches) > 0 {
+		d.Include = append(d.Include, d.Workspace+"/"+tsgen.StandalonePackagePattern+"/"+TypeScriptPackageFile)
+	}
 	var runtime []string
 	for _, name := range slices.Sorted(maps.Keys(in.PackageDirs)) {
 		r, ok := rel(in.PackageDirs[name])

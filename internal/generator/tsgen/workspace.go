@@ -111,13 +111,21 @@ var workspacePackagePatterns = []string{
 // holds one, so a root without any is the manifest it was.
 const UIPackagePattern = "ui/typescript/*"
 
+// StandalonePackagePattern holds the APIs' standalone packages (#1098),
+// each the entry and the script of a standalone bundle. The root lists it
+// only when the output root holds one, so a root without any is the
+// manifest it was.
+const StandalonePackagePattern = "standalone/*"
+
 // generatedPatterns are the patterns of the generated packages the output
-// root holds: workspacePackagePatterns, and UIPackagePattern when a
-// package matches it.
+// root holds: workspacePackagePatterns, and UIPackagePattern and
+// StandalonePackagePattern when a package matches each.
 func (w WorkspaceRoot) generatedPatterns() []string {
 	patterns := append([]string(nil), workspacePackagePatterns...)
-	if matches, err := filepath.Glob(filepath.Join(w.OutputRoot, filepath.FromSlash(UIPackagePattern), "package.json")); err == nil && len(matches) > 0 {
-		patterns = append(patterns, UIPackagePattern)
+	for _, pattern := range []string{UIPackagePattern, StandalonePackagePattern} {
+		if matches, err := filepath.Glob(filepath.Join(w.OutputRoot, filepath.FromSlash(pattern), "package.json")); err == nil && len(matches) > 0 {
+			patterns = append(patterns, pattern)
+		}
 	}
 	return patterns
 }

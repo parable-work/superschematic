@@ -81,6 +81,15 @@ func RustAPIOfService(c registry.GenerateContext, service string) (*RustAPI, err
 // internal/generator.APIDir.
 func APIDir(outputRoot, service string) string { return generator.APIDir(outputRoot, service) }
 
+// StandaloneDir is the directory the api generator writes service's
+// standalone package to under outputRoot when its config sets
+// outputs.api.standalone (#1098): the entry and the script of its
+// standalone bundle, openapi.json and mcp-manifest.json; see
+// internal/generator.StandaloneDir.
+func StandaloneDir(outputRoot, service string) string {
+	return generator.StandaloneDir(outputRoot, service)
+}
+
 // TypesDir is the directory the types generator writes service's types in
 // lang ("go", "typescript", "rust", ...) to under outputRoot; see
 // internal/generator.TypesDir.

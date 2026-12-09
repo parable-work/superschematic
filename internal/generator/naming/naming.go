@@ -1445,6 +1445,13 @@ func (n Naming) NpmAPIPackage(schemaName string) string {
 	return n.NpmScope + "/" + schemaName + "-api"
 }
 
+// NpmStandalonePackage returns the npm name of the standalone package of a
+// TypeScript API (#1098), which holds the entry and the script of its
+// standalone bundle.
+func (n Naming) NpmStandalonePackage(schemaName string) string {
+	return n.NpmScope + "/" + schemaName + "-standalone"
+}
+
 // NpmImplementationPackage returns the npm name the scaffold gives an API
 // service's TypeScript implementation (D51), which the engineer may
 // rename. NpmServicePackage is the service's authoring package, so the

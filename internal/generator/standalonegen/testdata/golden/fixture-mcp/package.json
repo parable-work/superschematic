@@ -1,0 +1,15 @@
+{
+  "name": "@schemas/fixture-mcp-standalone",
+  "version": "0.0.0",
+  "description": "The standalone bundle of the fixture-mcp API: its entry and the script that bundles it, which superschematic writes on every build of the API. DO NOT EDIT.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bundle": "bun bundle.ts"
+  },
+  "dependencies": {
+    "@schemas/fixture-mcp-api": "workspace:*",
+    "@superschematic/http-runtime": "*",
+    "superscalar": "*"
+  }
+}

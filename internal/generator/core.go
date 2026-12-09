@@ -160,7 +160,12 @@ func RegisterCore(reg *registry.Registry) error {
 			// that run them through the core.
 			RendersFieldBehaviors: true,
 			Dirs: func(c registry.GenerateContext) []string {
-				return []string{APIDir(c.Options.OutputRoot, c.Config.Name)}
+				dirs := []string{APIDir(c.Options.OutputRoot, c.Config.Name)}
+				// The standalone package beside the server (#1098).
+				if c.Outputs.APIStandalone() {
+					dirs = append(dirs, StandaloneDir(c.Options.OutputRoot, c.Config.Name))
+				}
+				return dirs
 			},
 			Enabled: func(c registry.GenerateContext) (bool, string) {
 				return c.Outputs.APIEnabled(), ""

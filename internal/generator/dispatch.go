@@ -695,6 +695,13 @@ func (r run) generateAPI() error {
 	if proto := r.Outputs.API.Protocol; proto != APIProtocolREST {
 		return fmt.Errorf("generator: schema %s requests unsupported API protocol %q", r.Config.Name, proto)
 	}
+	if !r.Outputs.APIStandalone() {
+		// The standalone package an earlier build wrote goes when the
+		// switch is off (#1098).
+		if err := r.removeStandalone(); err != nil {
+			return err
+		}
+	}
 	switch lang := r.Outputs.API.Language; lang {
 	case APILanguageGo:
 		if err := r.warnGoTableOperationsUnserved(); err != nil {
@@ -727,6 +734,9 @@ func (r run) generateTypeScriptAPI() error {
 	if err := r.cleanForeignAPIDir(dir, APILanguageTypeScript); err != nil {
 		return fmt.Errorf("generator: typescript api for %s: %w", r.Config.Name, err)
 	}
+	if output == nil && r.Outputs.APIStandalone() {
+		return fmt.Errorf("generator: outputs.api.standalone is set on %s, which declares no operation: there is no API to bundle; remove standalone, or declare an operation", r.Config.Name)
+	}
 	if output != nil {
 		if err := r.measure("output.api.write", func() error {
 			if err := tsrestgen.WriteAPI(output, dir); err != nil {
@@ -734,6 +744,13 @@ func (r run) generateTypeScriptAPI() error {
 			}
 			if output.HasEnvConfig {
 				if err := envgen.WriteTypeScriptEnvConfig(envOutput, dir); err != nil {
+					return err
+				}
+			}
+			if r.Outputs.APIStandalone() {
+				// The standalone package (#1098), a member of the
+				// workspace the root then lists.
+				if err := r.generateStandalone(output); err != nil {
 					return err
 				}
 			}

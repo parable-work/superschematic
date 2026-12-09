@@ -1,0 +1,270 @@
+// Package standalonegen writes the standalone package of a TypeScript API
+// (outputs.api.standalone, #1098), at <out>/standalone/<service>: the
+// artifacts a host stores by digest and loads without the stack a server
+// runs in.
+//
+// The build writes five files there. entry.ts re-exports the API's package,
+// its database's repositories and the runtime they run on; bundle.ts
+// bundles it, after the workspace's install, into bundle.mjs, one ES module
+// for Node, beside the WebAssembly modules it reads and artifacts.json,
+// which lists each file with its digest; openapi.json is the API's OpenAPI
+// document and mcp-manifest.json its MCP tools (mcptools.Manifest), which a
+// host reads without running the bundle; package.json makes the directory a
+// member of the output root's workspace.
+//
+// Every file is a function of the schema alone: no time, no random
+// identifier and no path of the build is written into one, and the JSON
+// documents are codegen.CanonicalJSON.
+package standalonegen
+
+import (
+	"bytes"
+	"embed"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"text/template"
+
+	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/mcptools"
+	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/generator/tsgen"
+	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
+)
+
+const (
+	// Root is the directory of the output root that holds the standalone
+	// packages, one per API: tsgen.StandalonePackagePattern's.
+	Root = "standalone"
+
+	// The files the build writes in a standalone package.
+	EntryFile        = "entry.ts"
+	BundleScriptFile = "bundle.ts"
+	PackageFile      = "package.json"
+	OpenAPIFile      = "openapi.json"
+	ManifestFile     = mcptools.ManifestFile
+
+	// The files bundle.ts writes beside the two documents: the bundle, and
+	// the list of every artifact with its digest.
+	BundleFile    = "bundle.mjs"
+	ArtifactsFile = "artifacts.json"
+
+	// ArtifactsVersion is the version of artifacts.json's shape. A key
+	// added keeps it; a key renamed, removed or given another meaning
+	// raises it.
+	ArtifactsVersion = 1
+
+	// NodeVersion is the oldest Node the bundle runs on: tools.env's
+	// NODE_VERSION.
+	NodeVersion = 24
+
+	// WasmCondition is the export condition of the entry of a package
+	// that imports its WebAssembly module as a file beside it, which
+	// bundle.ts resolves the scalar library, the behaviors' core and the
+	// version graph's to.
+	WasmCondition = "workerd"
+)
+
+//go:embed templates/*.tmpl
+var templatesFS embed.FS
+
+// Dir is the directory of service's standalone package under outputRoot.
+func Dir(outputRoot, service string) string {
+	return filepath.Join(outputRoot, Root, service)
+}
+
+// Input is what a standalone package is planned from.
+type Input struct {
+	// API is the API's TypeScript package as the api generator writes it,
+	// with its Deps set, and Routes the endpoints it was generated from.
+	API    *tsrestgen.APIOutput
+	Routes *apigen.APIOutput
+	// MCP reports whether the API's router serves its MCP endpoint
+	// (outputs.api.mcp). The manifest lists the tools either way.
+	MCP bool
+	// Naming names the packages.
+	Naming naming.Naming
+	// Clock is the build's; no file of the package states its time.
+	Clock codegen.Clock
+}
+
+// Namespace is one namespace of the bundle: a module of the build, exported
+// under Name.
+type Namespace struct {
+	Name   string
+	Module string
+	// Doc says what the namespace is, in entry.ts's header.
+	Doc string
+}
+
+// Dependency is one dependency of package.json.
+type Dependency struct {
+	Name string
+	Spec string
+}
+
+// Package is a standalone package, planned.
+type Package struct {
+	// Service is the API, and Package the npm name of its standalone
+	// package.
+	Service string
+	Package string
+	// APIPackage is the API's package, which entry.ts re-exports whole.
+	APIPackage string
+	// Namespaces are the namespaces entry.ts exports beside it, in order.
+	Namespaces []Namespace
+	// BehaviorWorkers reports whether the API's package exports behavior
+	// workers.
+	BehaviorWorkers bool
+	// WasmPackages are the packages bundle.ts resolves to the entry that
+	// imports its WebAssembly module as a file: the scalar library, the
+	// behaviors' core and the version graph's, whether or not the API
+	// reaches each.
+	WasmPackages []string
+	// Dependencies are package.json's, sorted by name.
+	Dependencies []Dependency
+	// BunVersion is the Bun bundle.ts builds with.
+	BunVersion string
+
+	// OpenAPI and Manifest are openapi.json and mcp-manifest.json, as
+	// written.
+	OpenAPI  []byte
+	Manifest []byte
+}
+
+// Plan plans the standalone package of in.API. It refuses an API whose
+// database lists sqlite first: the bundle opens a Postgres database.
+func Plan(in Input) (*Package, error) {
+	api := in.API
+	if api == nil || in.Routes == nil {
+		return nil, fmt.Errorf("standalonegen: no API package to bundle")
+	}
+	n := in.Naming.OrDefault()
+	if api.DepsSQLite() {
+		return nil, fmt.Errorf("standalonegen: outputs.api.standalone is set on %s, whose database %s lists sqlite first: the standalone bundle runs on Node over Postgres; list postgres first in %s's outputs.sql.dialects, or remove standalone", api.SchemaName, api.Deps.Database, api.Deps.Database)
+	}
+	p := &Package{
+		Service:         api.SchemaName,
+		Package:         n.NpmStandalonePackage(api.SchemaName),
+		APIPackage:      api.PackageName,
+		BehaviorWorkers: api.HasBehaviorWorkers(),
+		WasmPackages:    []string{n.ScalarNpmPackage, n.RulesNpmPackage, n.VersionGraphNpmPackage},
+		BunVersion:      servergen.BunVersion,
+	}
+	runtime := n.HTTPRuntimeNpmPackage
+	deps := map[string]string{
+		api.PackageName: "workspace:*",
+		runtime:         "*",
+		// The types' validators import the scalar library, which bundle.ts
+		// resolves from this package.
+		n.ScalarNpmPackage: "*",
+	}
+	if api.DepsORM() {
+		p.Namespaces = append(p.Namespaces, Namespace{
+			Name:   "orm",
+			Module: api.Deps.DatabaseTypesPackage + tsgen.ORMEntry,
+			Doc:    fmt.Sprintf("the repositories of %s, which createOrm opens over a pool", api.Deps.Database),
+		})
+		deps[api.Deps.DatabaseTypesPackage] = "workspace:*"
+		if api.TableBehaviors {
+			// orm.ts of a database whose fields are behaviors imports the
+			// behaviors' core (D103).
+			deps[n.RulesNpmPackage] = "*"
+		}
+	}
+	if api.DepsGraphs() || api.HasGraphs() {
+		// A graph's facade runs on the version graph's core (D138).
+		deps[n.VersionGraphNpmPackage] = "*"
+	}
+	p.Namespaces = append(p.Namespaces,
+		Namespace{Name: "runtime", Module: runtime, Doc: "the HTTP runtime the API runs on: its logger, its problems and its request context"},
+		Namespace{Name: "hono", Module: runtime + "/hono", Doc: "the runtime's handlers for a Hono app the router is mounted in"},
+	)
+	if api.DepsPool() {
+		p.Namespaces = append(p.Namespaces, Namespace{
+			Name: "postgres", Module: runtime + "/postgres",
+			Doc: "the runtime's Postgres entry, whose connectPostgres opens the pool Deps.db is",
+		})
+	}
+	p.Namespaces = append(p.Namespaces, Namespace{
+		Name: "worker", Module: runtime + "/worker",
+		Doc: "the loop that runs a worker's queues, a behavior worker's among them",
+	})
+	for _, name := range slices.Sorted(maps.Keys(deps)) {
+		p.Dependencies = append(p.Dependencies, Dependency{Name: name, Spec: deps[name]})
+	}
+
+	openAPI, err := codegen.CanonicalJSON([]byte(api.OpenAPISpecRaw))
+	if err != nil {
+		return nil, fmt.Errorf("standalonegen: the OpenAPI document of %s: %w", api.SchemaName, err)
+	}
+	p.OpenAPI = openAPI
+	endpoint, err := tsrestgen.MCPEndpointOf(api, in.Routes, in.Clock)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := endpoint.Manifest(api.SchemaName, in.MCP, api.OpenAPISpecRaw)
+	if err != nil {
+		return nil, fmt.Errorf("standalonegen: %w", err)
+	}
+	if p.Manifest, err = manifest.JSON(); err != nil {
+		return nil, fmt.Errorf("standalonegen: the MCP manifest of %s: %w", api.SchemaName, err)
+	}
+	return p, nil
+}
+
+// The constants the templates read.
+func (p *Package) EntryFile() string        { return EntryFile }
+func (p *Package) BundleScriptFile() string { return BundleScriptFile }
+func (p *Package) BundleFile() string       { return BundleFile }
+func (p *Package) OpenAPIFile() string      { return OpenAPIFile }
+func (p *Package) ManifestFile() string     { return ManifestFile }
+func (p *Package) ArtifactsFile() string    { return ArtifactsFile }
+func (p *Package) ArtifactsVersion() int    { return ArtifactsVersion }
+func (p *Package) NodeVersion() int         { return NodeVersion }
+func (p *Package) NodeRange() string        { return ">=" + strconv.Itoa(NodeVersion) }
+func (p *Package) WasmCondition() string    { return WasmCondition }
+func (p *Package) Root() string             { return Root }
+
+// Files returns the package's files as written, by name.
+func (p *Package) Files() (map[string][]byte, error) {
+	tmpl, err := template.New("standalonegen").Funcs(template.FuncMap{
+		"tsQuote": tsutil.Quote,
+		"quote":   func(s string) string { return fmt.Sprintf("%q", s) },
+	}).ParseFS(templatesFS, "templates/*.tmpl")
+	if err != nil {
+		return nil, fmt.Errorf("standalonegen: parse templates: %w", err)
+	}
+	files := map[string][]byte{OpenAPIFile: p.OpenAPI, ManifestFile: p.Manifest}
+	for _, name := range []string{EntryFile, BundleScriptFile, PackageFile} {
+		var buf bytes.Buffer
+		if err := tmpl.ExecuteTemplate(&buf, name+".tmpl", p); err != nil {
+			return nil, fmt.Errorf("standalonegen: render %s for %s: %w", name, p.Service, err)
+		}
+		files[name] = buf.Bytes()
+	}
+	return files, nil
+}
+
+// Write writes the package's files into dir.
+func (p *Package) Write(dir string) error {
+	files, err := p.Files()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("standalonegen: create %s: %w", dir, err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := os.WriteFile(filepath.Join(dir, name), files[name], 0o644); err != nil {
+			return fmt.Errorf("standalonegen: write %s: %w", name, err)
+		}
+	}
+	return nil
+}
