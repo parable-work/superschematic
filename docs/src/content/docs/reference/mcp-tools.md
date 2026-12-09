@@ -681,6 +681,12 @@ warning: LineItems.importStatement: the visible @mcp tool import_statement uploa
 A build that routes an operation at `/api/mcp` with `mcp` on is refused,
 naming the operation.
 
+A TypeScript API with `outputs.api.standalone` also writes the table as a
+document, `mcp-manifest.json`, with each tool's route, confirmation,
+replay contract and schemas, for a gateway that lists and runs the tools
+without running the API's code
+([Standalone bundle and MCP manifest](/superschematic/reference/standalone-bundle/#mcp-manifestjson)).
+
 The endpoint speaks MCP's streamable HTTP transport, statelessly
 (`runtime/http/typescript/src/mcp.ts`, copied from the engine's endpoint,
 which went with the engine, D103, #587): on the 2025 revisions `initialize`, `ping`, `tools/list` and
