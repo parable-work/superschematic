@@ -1,4 +1,4 @@
-import { covers, type Principal } from './auth.js';
+import { intersectPermissions, type Principal } from './auth.js';
 import { mcpToolCallResult, type McpCallOutcome, type McpToolSet, type RouterMcpBridgeContext } from './mcp.js';
 import type { McpTaskCaller, McpTaskErrorPayload } from './mcp-tasks.js';
 import type { SqlMcpTaskStore } from './mcp-tasks-sql.js';
@@ -58,13 +58,7 @@ export function mcpTaskCallerOf(caller: string): { readonly subject: string | nu
  */
 export type McpTaskPrincipalOf = (caller: string, recorded: McpTaskCaller) => Principal | null | Promise<Principal | null>;
 
-/** The permissions both lists grant: each one of either that the other covers. */
-export function intersectPermissions(a: readonly string[], b: readonly string[]): string[] {
-  const out = new Set<string>();
-  for (const p of a) if (b.some(q => covers(q, p))) out.add(p);
-  for (const q of b) if (a.some(p => covers(p, q))) out.add(q);
-  return [...out];
-}
+export { intersectPermissions };
 
 /**
  * The principal a task runs as: what its creator held (recorded), and,

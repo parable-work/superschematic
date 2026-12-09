@@ -1,11 +1,14 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { GrantReach, Principal } from './auth.js';
 import type { SqlDatabase } from './d1.js';
+import { identityEventSubscriberPrincipal, type IdentityStore } from './identity/index.js';
 import {
   DeadLetter,
   SqlMcpEventStore,
   mcpEventBridge,
+  mcpEventAuthorizer,
   mcpEventRowId,
   mcpWebhookDeliverer,
   verifyStandardWebhook,
@@ -291,6 +294,82 @@ for (const backend of backends) {
       await sql.query('UPDATE mcp_event_subscription SET caller_subject = ?', [bob]);
       expect(await store.unsubscribe(alice, old.subscriptionId)).toEqual({ unsubscribed: false });
       expect(await store.unsubscribe(bob, old.subscriptionId)).toEqual({ unsubscribed: true });
+    });
+
+    test('a subscriber is narrowed to what it holds now: a role revoked, or a user disabled, gets no delivery', async () => {
+      const db = await freshWithDeliveries(backend);
+      const user = 'b1f0c8e2-7d4a-4a51-9a3c-1f6e2d8c4b70';
+      // The roles the user holds now, as the identity store reads them.
+      let roles = [{ id: 'r1', name: 'reader', permissions: ['tickets.read', 'tickets.write'] }];
+      let disabled = false;
+      const identity = {
+        store: {
+          getUser: async (id: string) => ({ id, login: 'reader', name: 'Reader', roles, disabled, pending: false }),
+        } as unknown as IdentityStore,
+      };
+      const store = new SqlMcpEventStore(db, {
+        definitions,
+        deliveries,
+        fieldKeys: backend.fieldKeys,
+        webhookPolicy: policy,
+        authorizeEvent: mcpEventAuthorizer({ 'ticket.changed': { required: true, permissions: ['tickets.read'] } }),
+        subscriberPrincipal: identityEventSubscriberPrincipal(identity),
+      });
+      // Subscribed through an API key that names tickets.read alone.
+      await store.subscribe(alice, { name: 'ticket.changed', callbackUrl: 'http://127.0.0.1:9/a', secret: SECRET }, { principal: { subject: user, permissions: ['tickets.read'] } });
+      const count = async () => (await queued(db)).length;
+      await store.publish('ticket.changed', { id: 't1' });
+      expect(await count()).toBe(1);
+      // The role is taken away: the next event goes nowhere.
+      roles = [{ id: 'r2', name: 'writer', permissions: ['tickets.write'] }];
+      await store.publish('ticket.changed', { id: 't2' });
+      expect(await count()).toBe(1);
+      // Given back, it delivers again; a role gives no more than the key named.
+      roles = [{ id: 'r1', name: 'reader', permissions: ['tickets'] }];
+      await store.publish('ticket.changed', { id: 't3' });
+      expect(await count()).toBe(2);
+      // A user since disabled gets none.
+      disabled = true;
+      await store.publish('ticket.changed', { id: 't4' });
+      expect(await count()).toBe(2);
+      // Without a lookup, what it subscribed with stands.
+      const recorded = new SqlMcpEventStore(db, { definitions, deliveries, fieldKeys: backend.fieldKeys, webhookPolicy: policy, authorizeEvent: mcpEventAuthorizer({ 'ticket.changed': { required: true, permissions: ['tickets.read'] } }) });
+      await recorded.publish('ticket.changed', { id: 't5' });
+      expect(await count()).toBe(3);
+    });
+
+    test('a party subscriber reads the row through the grants it holds now', async () => {
+      const db = await freshWithDeliveries(backend);
+      const party = 'c2e1d9f3-8e5b-4b62-8a4d-2f7e3d9c5a81';
+      const reached: (readonly unknown[] | undefined)[] = [];
+      // An ORM whose Ticket a principal reads only through a grant.
+      const orm = {
+        as: (principal: Principal) => {
+          reached.push(principal.grants);
+          return { tickets: { def: { name: 'Ticket', key: 'id' }, findOne: async () => ((principal.grants ?? []).length > 0 ? { id: 't1' } : null) } };
+        },
+        asSystem: () => ({}),
+      };
+      let grants: GrantReach[] = [{ id: 'g1', targetType: 'Ticket', targetId: 't1', reaches: {} }];
+      const store = new SqlMcpEventStore(db, {
+        definitions,
+        deliveries,
+        fieldKeys: backend.fieldKeys,
+        webhookPolicy: policy,
+        subjects: orm,
+        subscriberPrincipal: sub => (sub.kind === 'party' ? { subject: sub.subject!, kind: 'party', permissions: [], grants } : null),
+      });
+      await store.subscribe(alice, { name: 'ticket.changed', callbackUrl: 'http://127.0.0.1:9/p', secret: SECRET }, { principal: { subject: party, kind: 'party', permissions: [] } });
+      await store.publish('ticket.changed', { id: 't1' }, { subjectTable: 'Ticket', subjectKey: 't1' });
+      expect((await queued(db)).length).toBe(1);
+      grants = [];
+      await store.publish('ticket.changed', { id: 't1' }, { subjectTable: 'Ticket', subjectKey: 't1' });
+      expect((await queued(db)).length).toBe(1);
+      // Without a lookup, the grants are read from the ORM's @accessGrants: none here.
+      const bare = new SqlMcpEventStore(db, { definitions, deliveries, fieldKeys: backend.fieldKeys, webhookPolicy: policy, subjects: orm });
+      await bare.publish('ticket.changed', { id: 't1' }, { subjectTable: 'Ticket', subjectKey: 't1' });
+      expect((await queued(db)).length).toBe(1);
+      expect(reached.at(-1)).toEqual([]);
     });
 
     test('a secret that cannot sign is dead at once, and one the keys cannot open is retried', async () => {

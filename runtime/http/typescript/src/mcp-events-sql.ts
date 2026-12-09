@@ -1,4 +1,4 @@
-import type { Principal } from './auth.js';
+import { intersectPermissions, type GrantReach, type Principal } from './auth.js';
 import type { SqlDatabase, SqlValue } from './d1.js';
 import { parseWebFieldKeys, type FieldKeys, type FieldKeyringLike } from './fieldcrypt-web.js';
 import {
@@ -37,6 +37,7 @@ import {
   type McpSqlTx,
 } from './mcp-sql.js';
 import type { McpWebhookPolicy } from './mcp-webhook-policy.js';
+import { partyPrincipal } from './parties.js';
 import type { QueueDefinition } from './queue-core.js';
 import type { QueueQueryable } from './queue-orm.js';
 import { SUBSCRIPTION_NOTIFY_CHANNEL, type SubscriptionHub } from './subscribe.js';
@@ -260,8 +261,14 @@ export interface SqlMcpEventStoreOptions {
   readonly webhookPolicy?: McpWebhookPolicy;
   /** The @mcpEvents("deliveries") queue: a publish of an event with webhook delivery enqueues one delivery per matching subscription. */
   readonly deliveries?: QueueDefinition<any, any>;
-  /** The principal a subscriber holds now, which a fan-out checks the event and its subject against; the subject, kind and permissions it subscribed with by default. */
-  readonly subscriberPrincipal?: (subscriber: McpEventSubscriber) => Principal | null | Promise<Principal | null>;
+  /**
+   * The principal a webhook subscriber is now (identityEventSubscriberPrincipal
+   * for an API with the identity runtime), which narrows what it subscribed
+   * with before a fan-out checks the event and the row against it: a
+   * user's permissions to those it holds now. Null keeps what it
+   * subscribed with; a throw, for a user since disabled, delivers it none.
+   */
+  readonly subscriberPrincipal?: McpEventSubscriberLookup;
   /** The database's ORM: without authorizeSubject, an occurrence's subject is read through its table's repository as each reader. */
   readonly subjects?: object;
   readonly now?: () => number;
@@ -445,8 +452,9 @@ export class SqlMcpEventStore implements McpEventSet {
       if (!this.matchFilter(filter, data)) continue;
       let who: McpEventCaller;
       try {
-        who = { principal: this.options.subscriberPrincipal ? await this.options.subscriberPrincipal(subscriber) : subscriberPrincipal(subscriber) };
+        who = { principal: await this.subscriberNow(subscriber, db) };
       } catch {
+        // A subscriber the lookup refuses, a user since disabled, gets none.
         continue;
       }
       if (!this.authorizeEvent(subscriber.caller, def, who)) continue;
@@ -454,6 +462,25 @@ export class SqlMcpEventStore implements McpEventSet {
       out.push(uuidText(row[n.id]));
     }
     return out;
+  }
+
+  /**
+   * The principal a subscriber is now, as the Go runtime's fan-out reads
+   * one: what it subscribed with, narrowed by subscriberPrincipal's answer
+   * (a user's permissions to those both hold, the grants it holds now); a
+   * party's or an agent run's grants, when the lookup names none, those it
+   * holds now in subjects (db, a transaction, when given), none without
+   * the @accessGrants table. Throws when the lookup refuses it.
+   */
+  private async subscriberNow(subscriber: McpEventSubscriber, db?: object): Promise<Principal | null> {
+    const recorded = subscriberPrincipal(subscriber);
+    if (!recorded) return null;
+    const current = this.options.subscriberPrincipal ? await this.options.subscriberPrincipal(subscriber) : null;
+    const principal = narrowSubscriber(recorded, current);
+    if ((principal.kind === 'party' || principal.kind === 'agent') && principal.grants === undefined && (db ?? this.options.subjects)) {
+      return { ...principal, grants: await heldGrants(db ?? this.options.subjects!, principal.subject) };
+    }
+    return principal;
   }
 
   /** Whether caller, as who, may see an occurrence about subject: authorizeSubject's answer, or the subject's row read through subjects (db, a transaction, when given) as who. */
@@ -687,6 +714,25 @@ export interface McpEventSubscriber {
   readonly permissions: readonly string[];
 }
 
+/** The principal a webhook subscriber is now (SqlMcpEventStoreOptions.subscriberPrincipal). */
+export type McpEventSubscriberLookup = (subscriber: McpEventSubscriber) => Principal | null | Promise<Principal | null>;
+
+/**
+ * How a server looks a webhook subscriber up: the implementation's
+ * mcpEventSubscriberPrincipal export, when it has one, made with deps, and
+ * fallback otherwise (identityEventSubscriberPrincipal for an API that
+ * signs its users in with the identity runtime), as mcpTaskPrincipalOf
+ * looks a task's subject up.
+ */
+export async function mcpEventSubscriberPrincipalOf<D>(implementation: object, deps: D, fallback?: McpEventSubscriberLookup): Promise<McpEventSubscriberLookup | undefined> {
+  const own = (implementation as { mcpEventSubscriberPrincipal?: unknown }).mcpEventSubscriberPrincipal;
+  if (own === undefined) return fallback;
+  if (typeof own !== 'function') throw new Error('the implementation exports mcpEventSubscriberPrincipal, which is no function (deps) => (subscriber) => principal');
+  const made: unknown = await (own as (deps: D) => unknown)(deps);
+  if (typeof made !== 'function') throw new Error("the implementation's mcpEventSubscriberPrincipal(deps) answered no function (subscriber) => principal");
+  return made as McpEventSubscriberLookup;
+}
+
 /** The subscriber caller is, with principal, as events/subscribe records it. */
 export function mcpEventSubscriberOf(caller: string, principal: Principal | null): McpEventSubscriber {
   if (!principal || principal.subject === '') return { caller, permissions: [] };
@@ -714,6 +760,33 @@ function subscriberOf(recorded: string): McpEventSubscriber {
     }
   }
   return { caller: recorded, permissions: [] };
+}
+
+/**
+ * recorded, what a subscriber subscribed with, as current, the principal
+ * it is now, narrows it: a user holds the permissions both hold, a party
+ * or an agent run those it subscribed with (the Go runtime keeps them),
+ * and each holds current's grants and teams. recorded alone without
+ * current.
+ */
+function narrowSubscriber(recorded: Principal, current: Principal | null): Principal {
+  if (!current) return recorded;
+  const user = recorded.kind === undefined || recorded.kind === 'user';
+  return {
+    ...recorded,
+    permissions: user ? intersectPermissions(recorded.permissions, current.permissions) : recorded.permissions,
+    ...(current.grants !== undefined ? { grants: current.grants } : {}),
+    ...(current.teams !== undefined ? { teams: current.teams } : {}),
+  };
+}
+
+/** The grants holder holds now in orm (its @accessGrants), each with its role's reach; none without the table. */
+async function heldGrants(orm: object, holder: string): Promise<readonly GrantReach[]> {
+  try {
+    return (await partyPrincipal(orm, { table: '', key: holder })).grants;
+  } catch {
+    return [];
+  }
 }
 
 /** The principal a subscriber recorded: its subject, kind and permissions; none for no subject. */

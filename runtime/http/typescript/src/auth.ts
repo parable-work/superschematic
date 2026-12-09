@@ -168,6 +168,14 @@ export function requestAuthenticator(authenticate: Authenticator): (request: Req
 /** Reports whether `held` satisfies `required`; an empty `required` must be satisfied. */
 export type PermissionMatcher = (held: readonly string[], required: readonly string[]) => boolean;
 
+/** The permissions both lists grant: each one of either that the other covers. */
+export function intersectPermissions(a: readonly string[], b: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const p of a) if (b.some(q => covers(q, p))) out.add(p);
+  for (const q of b) if (a.some(p => covers(p, q))) out.add(q);
+  return [...out];
+}
+
 /** Whether a granted permission covers a required one: equal, or the required one nested under it. */
 export function covers(granted: string, required: string): boolean {
   return granted === required || required.startsWith(`${granted}.`);
