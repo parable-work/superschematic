@@ -156,6 +156,9 @@
 import { Hono, type Env } from 'hono';
 {{ .RuntimeImport }}
 import {
+{{- if .ImplementsOperations }}
+  bindingImplementations,
+{{- end }}
 {{- if .ConformanceTrace }}
   conformanceMiddleware,
   conformanceSinkFromEnv,
@@ -168,6 +171,12 @@ import {
   mountManualOperation,
 {{- end }}
   mountOperation,
+{{- if .ImplementsOperations }}
+  requestImplementations,
+{{- end }}
+{{- if .RouterNeedsORM }}
+  requestOrm,
+{{- end }}
 {{- if .HasMultiplexWebSocket }}
   subscriptionCallerCheck,
 {{- end }}
@@ -178,6 +187,7 @@ import {
 {{- if .HasManualRoutes }}
   type ManualRouteHandler,
 {{- end }}
+  type RequestBinder,
   type RouterRuntimeOptions,
 {{- if .HasTenancy }}
   type TenantMiddlewareOptions,
@@ -510,6 +520,29 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   rateLimits?: Partial<Record<OperationName, number>>;
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
+{{- if .RouterNeedsORM }}
+  /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, {{ .Deps.ORM }}>;
+{{- else }}
+  /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, and its caller with the permissions it
+   * holds now. The binding is the request's alone (ctx.binding). A
+   * binding's caller passes the permission gate an authenticator's does.
+   * buildRequestRouter builds the router from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations>;
+{{- end }}
 {{- if .HasPrincipalRateLimit }}
   /**
    * Counts the requests of every route whose @rateLimit counts per
@@ -710,7 +743,7 @@ export const identityOAuth: OAuthOptions = {{ .Identity.OAuth }};
 {{- end }}
  * Throws without options.identity, or with options.authenticate beside it.
 {{- if .RouterNeedsORM }}
- * Throws without options.orm, the repositories {{ .ORMRuns }} run through ({{ .ORMDecisions }}).
+ * Throws without options.orm, the repositories {{ .ORMRuns }} run through ({{ .ORMDecisions }}), unless options.bind brings each request's.
 {{- end }}
 {{- if .HasGraphs }}
  * Throws without the facade of each version graph in options.graphs (D138).
@@ -726,7 +759,7 @@ export const identityOAuth: OAuthOptions = {{ .Identity.OAuth }};
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
 {{- if .RouterNeedsORM }}
- * Throws without options.orm, the repositories {{ .ORMRuns }} run through ({{ .ORMDecisions }}).
+ * Throws without options.orm, the repositories {{ .ORMRuns }} run through ({{ .ORMDecisions }}), unless options.bind brings each request's.
 {{- end }}
 {{- if .HasGraphs }}
  * Throws without the facade of each version graph in options.graphs (D138).
@@ -804,7 +837,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- end }}
 {{- end }}
 {{- if .RouterNeedsORM }}
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error({{ tsString (printf "RouterOptions.orm is required: it runs %s of %s (%s)" .ORMRuns .SchemaName .ORMDecisions) }});
   }
 {{- end }}
@@ -941,7 +974,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.{{ .Key }},
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.{{ .Behavior.Method }}(
+        requestOrm(ctx, options).{{ .Behavior.Method }}(
 {{- if not .Behavior.Table }}
           request.path[{{ tsString .Behavior.Key.Name }}] as {{ .Behavior.Key.TSType }},
 {{- end }}
@@ -987,7 +1020,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.{{ .Key }},
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.{{ .Key }}, ctx, request{{ if .RowFeature.TakesBucket }}, options.attachmentsBucket{{ end }}),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.{{ .Key }}, ctx, request{{ if .RowFeature.TakesBucket }}, options.attachmentsBucket{{ end }}),
     {{ $runtime }},
     {
       bodyLimitBytes: bodyLimits.{{ .Key }},
@@ -1001,7 +1034,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.{{ .Key }},
-    (ctx, request) => accessGrantsOperation(options.orm, accessGrantsOperations.{{ .Key }}, ctx, request),
+    (ctx, request) => accessGrantsOperation(requestOrm(ctx, options), accessGrantsOperations.{{ .Key }}, ctx, request),
     {{ $runtime }},
     {
       bodyLimitBytes: bodyLimits.{{ .Key }},
@@ -1069,7 +1102,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.{{ .Key }},
-    (ctx, request) => {{ .Graph.Handler }}(options.orm, options.graphs.{{ .Graph.Member }}, graphOperations.{{ .Key }}, ctx, request),
+    (ctx, request) => {{ .Graph.Handler }}(requestOrm(ctx, options), options.graphs.{{ .Graph.Member }}, graphOperations.{{ .Key }}, ctx, request),
     {{ $runtime }},
     {
       bodyLimitBytes: bodyLimits.{{ .Key }},
@@ -1094,13 +1127,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- if .Page.Sort }}
       // The page names the sort it was read in (D60, amended): readPage
       // unbinds the cursor, and bindPage binds the next.
-      return {{ .Table.Handler }}(options.orm, tableOperations.{{ .Key }}, ctx, request, page{{ if .Filter }}, filter{{ end }}).then(outcome => bindPage(outcome, page));
+      return {{ .Table.Handler }}(requestOrm(ctx, options), tableOperations.{{ .Key }}, ctx, request, page{{ if .Filter }}, filter{{ end }}).then(outcome => bindPage(outcome, page));
 {{- else }}
-      return {{ .Table.Handler }}(options.orm, tableOperations.{{ .Key }}, ctx, request, page{{ if .Filter }}, filter{{ end }});
+      return {{ .Table.Handler }}(requestOrm(ctx, options), tableOperations.{{ .Key }}, ctx, request, page{{ if .Filter }}, filter{{ end }});
 {{- end }}
     },
 {{- else }}
-    (ctx, request) => {{ .Table.Handler }}(options.orm, tableOperations.{{ .Key }}, ctx, request),
+    (ctx, request) => {{ .Table.Handler }}(requestOrm(ctx, options), tableOperations.{{ .Key }}, ctx, request),
 {{- end }}
     {{ $runtime }},
     {
@@ -1108,7 +1141,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       rateLimitPerMinute: rateLimits.{{ .Key }},
       timeoutSeconds: timeouts.{{ .Key }},
 {{- if .Table.CheckHandler }}
-      check: (ctx, request) => {{ .Table.CheckHandler }}(options.orm, tableOperations.{{ .Key }}, ctx, request),
+      check: (ctx, request) => {{ .Table.CheckHandler }}(requestOrm(ctx, options), tableOperations.{{ .Key }}, ctx, request),
 {{- end }}
 {{- if .WebhookProvider }}
       webhookVerifier: implementations.webhookVerifiers[{{ tsString .WebhookProvider }}],
@@ -1127,7 +1160,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       // The page names the sort it was read in (D60, amended): readPage
       // unbinds the cursor, and bindPage binds the next.
       const page = readPage(ctx.query, operationSpecs.{{ .Key }}.page);
-      return implementations.{{ .NamespaceProperty }}
+      return requestImplementations(ctx, options, implementations).{{ .NamespaceProperty }}
         .{{ .Name }}(
           {
 {{- range .PathParams }}
@@ -1166,7 +1199,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.{{ .Key }},
     (ctx, request) =>
-      implementations.{{ .NamespaceProperty }}.{{ .Name }}(
+      requestImplementations(ctx, options, implementations).{{ .NamespaceProperty }}.{{ .Name }}(
 {{- if not .HasArgs }}
         {},
 {{- else }}
@@ -1237,6 +1270,41 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   multiplexRuntimes.set(router, {{ $runtime }});
 {{- end }}
   return router;
+}
+
+{{ if .RouterNeedsORM -}}
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+{{ else -}}
+/** The options of buildRequestRouter: RouterOptions but the binder. */
+{{ end -}}
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind'{{ if .RouterNeedsORM }} | 'orm'{{ end }}>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+{{- if .ImplementsOperations }}
+ * its implementations,
+{{- end }}
+{{- if .RouterNeedsORM }}
+ * the repositories of {{ .Deps.Database }} opened for its schema, or a transaction over them,
+{{- end }}
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+{{- if .WebhookProviders }}
+ * webhookVerifiers holds the verifier of each @hmacVerified provider, which
+ * the routes are mounted with.
+{{- end }}
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations{{ if .RouterNeedsORM }}, {{ .Deps.ORM }}{{ end }}>,
+  options: RequestRouterOptions<E>{{ if .WebhookProviders }},
+  webhookVerifiers: Implementations['webhookVerifiers']{{ end }}
+): Hono<E> {
+  return buildRouter<E>({{ if .WebhookProviders }}{ webhookVerifiers }{{ else }}{}{{ end }} as Implementations, { ...options, bind{{ if .ImplementsOperations }}: bindingImplementations(bind){{ end }} } as RouterOptions<E>);
 }
 {{- if .HasMultiplexWebSocket }}
 

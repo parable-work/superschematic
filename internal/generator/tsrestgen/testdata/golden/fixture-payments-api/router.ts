@@ -19,6 +19,8 @@ import { Hono, type Env } from 'hono';
 import { behaviorCaller, behaviorOperation, behaviorParams, type OperationSpec } from '@superschematic/http-runtime';
 import {
   mountOperation,
+  requestOrm,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -343,6 +345,18 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, FixturePaymentsDbOrm>;
+  /**
    * The repositories of fixture-payments-db (Deps.orm), which run the behavior
    * operations (D103): each in a transaction of its own, through the
    * behaviors' core, as the request's caller.
@@ -358,7 +372,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
- * Throws without options.orm, the repositories the behavior operations run through (D103).
+ * Throws without options.orm, the repositories the behavior operations run through (D103), unless options.bind brings each request's.
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
   // Each answer carries the headers its implementation names (#1051),
@@ -366,7 +380,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   const options: RouterOptions<E> =
     implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
   const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-payments-api (D103)');
   }
   const router = new Hono<E>();
@@ -389,7 +403,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.orderPaymentsPaymentsListPaymentActions,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.order.payments.listPaymentActions(
+        requestOrm(ctx, options).order.payments.listPaymentActions(
           // The repository's parameters: the wire values of OrderPaymentsListPaymentActionsInput,
           // each optional member that is null left out (D104).
           behaviorParams(request.input, ['cursor', 'limit']) as never,
@@ -412,7 +426,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.orderPaymentsPaymentsCapturePayment,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.order.payments.capturePayment(
+        requestOrm(ctx, options).order.payments.capturePayment(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of OrderPaymentsCapturePaymentInput,
           // each optional member that is null left out (D104).
@@ -436,7 +450,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.orderPaymentsPaymentsOpenPayment,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.order.payments.openPayment(
+        requestOrm(ctx, options).order.payments.openPayment(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of OrderPaymentsOpenPaymentInput,
           // each optional member that is null left out (D104).
@@ -460,7 +474,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.orderPaymentsPaymentsRecordPaymentEvent,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.order.payments.recordPaymentEvent(
+        requestOrm(ctx, options).order.payments.recordPaymentEvent(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of OrderPaymentsRecordPaymentEventInput,
           // each optional member that is null left out (D104).
@@ -484,7 +498,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.orderPaymentsPaymentsRefundFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.order.payments.refundFor(
+        requestOrm(ctx, options).order.payments.refundFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of OrderPaymentsRefundForInput.
           request.input as never,
@@ -507,7 +521,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.orderPaymentsPaymentsRefundPayment,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.order.payments.refundPayment(
+        requestOrm(ctx, options).order.payments.refundPayment(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of OrderPaymentsRefundPaymentInput.
           request.input as never,
@@ -530,7 +544,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.orderPaymentsPaymentsSettleRefundFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.order.payments.settleRefundFor(
+        requestOrm(ctx, options).order.payments.settleRefundFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of OrderPaymentsSettleRefundForInput.
           request.input as never,
@@ -553,7 +567,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.orderPaymentsPaymentsVoidPayment,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.order.payments.voidPayment(
+        requestOrm(ctx, options).order.payments.voidPayment(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of OrderPaymentsVoidPaymentInput.
           request.input as never,
@@ -576,7 +590,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.orderPaymentsStatusTransition,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.order.status.transition(
+        requestOrm(ctx, options).order.status.transition(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of OrderStatusTransitionInput,
           // each optional member that is null left out (D104).
@@ -600,7 +614,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.refundPaymentsPaymentsListPaymentActions,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.refund.payments.listPaymentActions(
+        requestOrm(ctx, options).refund.payments.listPaymentActions(
           // The repository's parameters: the wire values of RefundPaymentsListPaymentActionsInput,
           // each optional member that is null left out (D104).
           behaviorParams(request.input, ['cursor', 'limit']) as never,
@@ -623,7 +637,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.refundPaymentsPaymentsCapturePayment,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.refund.payments.capturePayment(
+        requestOrm(ctx, options).refund.payments.capturePayment(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of RefundPaymentsCapturePaymentInput,
           // each optional member that is null left out (D104).
@@ -647,7 +661,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.refundPaymentsPaymentsOpenPayment,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.refund.payments.openPayment(
+        requestOrm(ctx, options).refund.payments.openPayment(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of RefundPaymentsOpenPaymentInput,
           // each optional member that is null left out (D104).
@@ -671,7 +685,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.refundPaymentsPaymentsRecordPaymentEvent,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.refund.payments.recordPaymentEvent(
+        requestOrm(ctx, options).refund.payments.recordPaymentEvent(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of RefundPaymentsRecordPaymentEventInput,
           // each optional member that is null left out (D104).
@@ -695,7 +709,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.refundPaymentsPaymentsRefundFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.refund.payments.refundFor(
+        requestOrm(ctx, options).refund.payments.refundFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of RefundPaymentsRefundForInput.
           request.input as never,
@@ -718,7 +732,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.refundPaymentsPaymentsRefundPayment,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.refund.payments.refundPayment(
+        requestOrm(ctx, options).refund.payments.refundPayment(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of RefundPaymentsRefundPaymentInput.
           request.input as never,
@@ -741,7 +755,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.refundPaymentsPaymentsSettleRefundFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.refund.payments.settleRefundFor(
+        requestOrm(ctx, options).refund.payments.settleRefundFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of RefundPaymentsSettleRefundForInput.
           request.input as never,
@@ -764,7 +778,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.refundPaymentsPaymentsVoidPayment,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.refund.payments.voidPayment(
+        requestOrm(ctx, options).refund.payments.voidPayment(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of RefundPaymentsVoidPaymentInput.
           request.input as never,
@@ -787,7 +801,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.refundPaymentsStatusTransition,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.refund.status.transition(
+        requestOrm(ctx, options).refund.status.transition(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of RefundStatusTransitionInput,
           // each optional member that is null left out (D104).
@@ -814,6 +828,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     options.mcp
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind' | 'orm'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * the repositories of fixture-payments-db opened for its schema, or a transaction over them,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations, FixturePaymentsDbOrm>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind } as RouterOptions<E>);
 }
 
 /**

@@ -17,6 +17,10 @@ Generated TypeScript API server for the `fixture-commerce-api` schema. Built on
   validators, applies the `@requirePermission` / `@publicRoute` gate, wraps
   results in the `{data, meta: {requestId}}` envelope and failures in
   RFC 9457 `application/problem+json`. `operationSpecs` is the operation table.
+  `buildRequestRouter(bind, options)` builds the same router for a host
+  that resolves what each request runs with (`options.bind`): its
+  implementations and its caller with the permissions it holds, and the
+  repositories opened for its schema.
   The operations of its `@behaviorOperations` sets (D103) have no
   implementation method: each runs the operation of a behavior of
   a table of `fixture-commerce-db` through `options.orm`, the database's

@@ -200,7 +200,7 @@ func TestGenerateAgentsOperations(t *testing.T) {
 		"behaviorParams(request.input, [], ['preconditions']) as never",
 		"{ caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }",
 		"behaviorPreconditions,",
-		"options.orm.job.lease.expireHolder(\n          // The repository's parameters: the wire values of JobLeaseExpireHolderInput,\n          // each optional member that is null left out (D104).\n          behaviorParams(request.input, ['notRenewedAfter']) as never,\n          { caller: behaviorCaller(ctx) }\n        )",
+		"requestOrm(ctx, options).job.lease.expireHolder(\n          // The repository's parameters: the wire values of JobLeaseExpireHolderInput,\n          // each optional member that is null left out (D104).\n          behaviorParams(request.input, ['notRenewedAfter']) as never,\n          { caller: behaviorCaller(ctx) }\n        )",
 	} {
 		if !strings.Contains(string(router), want) {
 			t.Errorf("router.ts has no %s", want)

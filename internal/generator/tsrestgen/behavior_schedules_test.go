@@ -170,7 +170,7 @@ func TestGenerateSchedulesOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	for file, wants := range map[string][]string{
-		"router.ts": {"orm.problem.schedules.setSchedule(", "orm.problem.schedules.listSchedules(", "orm.problem.status.transition("},
+		"router.ts": {"requestOrm(ctx, options).problem.schedules.setSchedule(", "requestOrm(ctx, options).problem.schedules.listSchedules(", "requestOrm(ctx, options).problem.status.transition("},
 		"deps.ts": {
 			"problemWakeUpsSchedulesRun(event: ProblemSchedulesRunEvent, tx: FixtureSchedulesDbTx, signal: AbortSignal): Promise<void>;",
 			"import type { ProblemSchedulesRunEvent } from '@schemas/fixture-schedules-api-types/types';",

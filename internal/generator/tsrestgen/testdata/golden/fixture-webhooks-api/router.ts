@@ -12,9 +12,12 @@
 import { Hono, type Env } from 'hono';
 import { declaredKeysOnly, type OperationSpec } from '@superschematic/http-runtime';
 import {
+  bindingImplementations,
   mountManualOperation,
   mountOperation,
+  requestImplementations,
   type ManualRouteHandler,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -127,6 +130,14 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, and its caller with the permissions it
+   * holds now. The binding is the request's alone (ctx.binding). A
+   * binding's caller passes the permission gate an authenticator's does.
+   * buildRequestRouter builds the router from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations>;
+  /**
    * Handlers for the @manualRouteRegistration operations. The router mounts
    * each at its declared path and applies its auth gate, then hands the Hono
    * context over; an operation without a handler answers 501.
@@ -167,7 +178,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getEvent,
     (ctx, request) =>
-      implementations.event.getEvent(
+      requestImplementations(ctx, options, implementations).event.getEvent(
         {
           id: request.path['id'] as string,
         },
@@ -184,7 +195,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.receiveGithubEvent,
     (ctx, request) =>
-      implementations.webhook.receiveGithubEvent(
+      requestImplementations(ctx, options, implementations).webhook.receiveGithubEvent(
         {
           id: request.body['id'] as string,
           action: request.body['action'] as string,
@@ -208,7 +219,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.receiveLedgerEvent,
     (ctx, request) =>
-      implementations.webhook.receiveLedgerEvent(
+      requestImplementations(ctx, options, implementations).webhook.receiveLedgerEvent(
         {
           input: request.input as LedgerEvent,
         },
@@ -225,7 +236,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.receivePlaidEvent,
     (ctx, request) =>
-      implementations.webhook.receivePlaidEvent(
+      requestImplementations(ctx, options, implementations).webhook.receivePlaidEvent(
         {
           input: request.input as PlaidItemEvent,
         },
@@ -242,7 +253,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.receiveStripeEvent,
     (ctx, request) =>
-      implementations.webhook.receiveStripeEvent(
+      requestImplementations(ctx, options, implementations).webhook.receiveStripeEvent(
         {
           input: request.input as PaymentEvent,
         },
@@ -257,4 +268,28 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     }
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * its implementations,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ * webhookVerifiers holds the verifier of each @hmacVerified provider, which
+ * the routes are mounted with.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations>,
+  options: RequestRouterOptions<E>,
+  webhookVerifiers: Implementations['webhookVerifiers']
+): Hono<E> {
+  return buildRouter<E>({ webhookVerifiers } as Implementations, { ...options, bind: bindingImplementations(bind) } as RouterOptions<E>);
 }

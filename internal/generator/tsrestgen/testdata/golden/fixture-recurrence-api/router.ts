@@ -19,6 +19,8 @@ import { Hono, type Env } from 'hono';
 import { behaviorCaller, behaviorOperation, behaviorParams, type OperationSpec } from '@superschematic/http-runtime';
 import {
   mountOperation,
+  requestOrm,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -135,6 +137,18 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, FixtureRecurrenceDbOrm>;
+  /**
    * The repositories of fixture-recurrence-db (Deps.orm), which run the behavior
    * operations (D103): each in a transaction of its own, through the
    * behaviors' core, as the request's caller.
@@ -150,7 +164,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
- * Throws without options.orm, the repositories the behavior operations run through (D103).
+ * Throws without options.orm, the repositories the behavior operations run through (D103), unless options.bind brings each request's.
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
   // Each answer carries the headers its implementation names (#1051),
@@ -158,7 +172,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   const options: RouterOptions<E> =
     implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
   const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-recurrence-api (D103)');
   }
   const router = new Hono<E>();
@@ -181,7 +195,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.recurrenceComplete,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.filing.recurrence.complete(
+        requestOrm(ctx, options).filing.recurrence.complete(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of FilingRecurrenceCompleteInput,
           // each optional member that is null left out (D104).
@@ -205,7 +219,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.recurrenceListOccurrences,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.filing.recurrence.listOccurrences(
+        requestOrm(ctx, options).filing.recurrence.listOccurrences(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of FilingRecurrenceListOccurrencesInput,
           // each optional member that is null left out (D104).
@@ -229,7 +243,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.recurrenceMoveOne,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.filing.recurrence.moveOne(
+        requestOrm(ctx, options).filing.recurrence.moveOne(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of FilingRecurrenceMoveOneInput.
           request.input as never,
@@ -252,7 +266,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.recurrenceSetRecurrence,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.filing.recurrence.setRecurrence(
+        requestOrm(ctx, options).filing.recurrence.setRecurrence(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of FilingRecurrenceSetRecurrenceInput,
           // each optional member that is null left out (D104).
@@ -276,7 +290,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.recurrenceSkip,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.filing.recurrence.skip(
+        requestOrm(ctx, options).filing.recurrence.skip(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of FilingRecurrenceSkipInput,
           // each optional member that is null left out (D104).
@@ -303,6 +317,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     options.mcp
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind' | 'orm'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * the repositories of fixture-recurrence-db opened for its schema, or a transaction over them,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations, FixtureRecurrenceDbOrm>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind } as RouterOptions<E>);
 }
 
 /**

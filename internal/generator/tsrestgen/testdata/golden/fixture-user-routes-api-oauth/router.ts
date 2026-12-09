@@ -14,8 +14,11 @@
 import { Hono, type Env } from 'hono';
 import type { Authenticator, OperationSpec } from '@superschematic/http-runtime';
 import {
+  bindingImplementations,
   mountManualOperation,
   mountOperation,
+  requestImplementations,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -491,6 +494,14 @@ export interface RouterOptions<E extends Env = Env> extends Omit<RouterRuntimeOp
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, and its caller with the permissions it
+   * holds now. The binding is the request's alone (ctx.binding). A
+   * binding's caller passes the permission gate an authenticator's does.
+   * buildRequestRouter builds the router from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations>;
+  /**
    * The MCP endpoint (outputs.api.mcp, D81): its server info, this API's
    * name and its served OpenAPI version unless given, its instructions, and
    * its own rate limit and timeout. Each tools/call keeps its route's.
@@ -741,7 +752,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.greet,
     (ctx, request) =>
-      implementations.greeting.greet(
+      requestImplementations(ctx, options, implementations).greeting.greet(
         {},
         ctx
       ),
@@ -765,6 +776,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     { ...options.mcp, challenge: options.mcp?.challenge ?? oauthChallenge(runtime.identity) }
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * its implementations,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind: bindingImplementations(bind) } as RouterOptions<E>);
 }
 
 /**

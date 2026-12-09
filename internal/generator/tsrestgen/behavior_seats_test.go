@@ -173,9 +173,9 @@ func TestGenerateSeatsOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"orm.problem.seats.takeSeat(",
-		"orm.problem.seats.listSeats(",
-		"orm.sandbox.observed.observe(",
+		"requestOrm(ctx, options).problem.seats.takeSeat(",
+		"requestOrm(ctx, options).problem.seats.listSeats(",
+		"requestOrm(ctx, options).sandbox.observed.observe(",
 	} {
 		if !strings.Contains(string(router), want) {
 			t.Errorf("router.ts has no %s", want)

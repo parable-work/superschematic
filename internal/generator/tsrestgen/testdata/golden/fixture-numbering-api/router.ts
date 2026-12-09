@@ -17,6 +17,8 @@ import { Hono, type Env } from 'hono';
 import { behaviorCaller, behaviorOperation, type OperationSpec } from '@superschematic/http-runtime';
 import {
   mountOperation,
+  requestOrm,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -84,6 +86,18 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, FixtureNumberingDbOrm>;
+  /**
    * The repositories of fixture-numbering-db (Deps.orm), which run the behavior
    * operations (D103): each in a transaction of its own, through the
    * behaviors' core, as the request's caller.
@@ -99,14 +113,14 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
- * Throws without options.orm, the repositories the behavior operations run through (D103).
+ * Throws without options.orm, the repositories the behavior operations run through (D103), unless options.bind brings each request's.
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
   // Each answer carries the headers its implementation names (#1051),
   // unless the options name them.
   const options: RouterOptions<E> =
     implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-numbering-api (D103)');
   }
   const router = new Hono<E>();
@@ -129,7 +143,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.invoiceNumberAssignNumber,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.invoice.number.assignNumber(
+        requestOrm(ctx, options).invoice.number.assignNumber(
           request.path['id'] as IdentityUUID,
           {},
           { caller: behaviorCaller(ctx) }
@@ -151,7 +165,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.ticketNumberAssignNumber,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.number.assignNumber(
+        requestOrm(ctx, options).ticket.number.assignNumber(
           request.path['id'] as IdentityUUID,
           {},
           { caller: behaviorCaller(ctx) }
@@ -173,7 +187,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.referenceAssignNumber,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.reference.assignNumber(
+        requestOrm(ctx, options).ticket.reference.assignNumber(
           request.path['id'] as IdentityUUID,
           {},
           { caller: behaviorCaller(ctx) }
@@ -198,6 +212,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     options.mcp
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind' | 'orm'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * the repositories of fixture-numbering-db opened for its schema, or a transaction over them,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations, FixtureNumberingDbOrm>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind } as RouterOptions<E>);
 }
 
 /**

@@ -9,9 +9,12 @@
 import { Hono, type Env } from 'hono';
 import type { OperationSpec } from '@superschematic/http-runtime';
 import {
+  bindingImplementations,
   mountManualOperation,
   mountOperation,
+  requestImplementations,
   type ManualRouteHandler,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -121,6 +124,14 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, and its caller with the permissions it
+   * holds now. The binding is the request's alone (ctx.binding). A
+   * binding's caller passes the permission gate an authenticator's does.
+   * buildRequestRouter builds the router from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations>;
+  /**
    * Handlers for the @manualRouteRegistration operations. The router mounts
    * each at its declared path and applies its auth gate, then hands the Hono
    * context over; an operation without a handler answers 501.
@@ -153,7 +164,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.currentTenant,
     (ctx, request) =>
-      implementations.session.currentTenant(
+      requestImplementations(ctx, options, implementations).session.currentTenant(
         {},
         ctx
       ),
@@ -172,7 +183,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.listTenants,
     (ctx, request) =>
-      implementations.tenant.listTenants(
+      requestImplementations(ctx, options, implementations).tenant.listTenants(
         {
           ids: request.query['ids'] as IdentityUUID[],
           statuses: request.query['statuses'] as TenantListStatus[] | undefined,
@@ -190,7 +201,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.createTenant,
     (ctx, request) =>
-      implementations.tenant.createTenant(
+      requestImplementations(ctx, options, implementations).tenant.createTenant(
         {
           input: request.input as CreateTenantInput,
         },
@@ -207,7 +218,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getTenant,
     (ctx, request) =>
-      implementations.tenant.getTenant(
+      requestImplementations(ctx, options, implementations).tenant.getTenant(
         {
           id: request.path['id'] as IdentityUUID,
           includeArchived: request.query['includeArchived'] as boolean,
@@ -225,7 +236,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.updateSecret,
     (ctx, request) =>
-      implementations.tenant.updateSecret(
+      requestImplementations(ctx, options, implementations).tenant.updateSecret(
         {
           id: request.path['id'] as IdentityUUID,
           secret: request.body['secret'] as string,
@@ -240,4 +251,25 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     }
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * its implementations,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind: bindingImplementations(bind) } as RouterOptions<E>);
 }

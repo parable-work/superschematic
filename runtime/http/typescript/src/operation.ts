@@ -1,5 +1,6 @@
 import type { PermissionMatcher, Principal } from './auth.js';
 import type { ParamSpec } from './params.js';
+import type { RequestBinding } from './request-binding.js';
 import type { ServiceCaller } from './serviceauth.js';
 import type { OperationIdempotency } from './idempotency.js';
 import type { OperationSubscribable } from './subscribe.js';
@@ -605,6 +606,16 @@ export interface RequestContext {
    * on `@manualRouteRegistration` routes, #793). Absent when the host provides none.
    */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
+  /**
+   * What the request runs with, on a router that binds each request
+   * (RouterRuntimeOptions.bind, #1094): its implementations, its
+   * repositories or a transaction over them, and its caller. The route
+   * sets it once the binder resolves, before the service step and the
+   * permission gate, and again before a subscription's caller is checked
+   * anew. It is this request's alone. Absent on a router with no binder,
+   * and until the binder has resolved.
+   */
+  binding?: RequestBinding;
 }
 
 /** What a ResponseHeaders names: headers by name, or none. */

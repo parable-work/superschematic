@@ -17,6 +17,9 @@ Generated TypeScript API server for the `fixture-user-routes-api` schema. Built 
   validators, applies the `@requirePermission` / `@publicRoute` gate, wraps
   results in the `{data, meta: {requestId}}` envelope and failures in
   RFC 9457 `application/problem+json`. `operationSpecs` is the operation table.
+  `buildRequestRouter(bind, options)` builds the same router for a host
+  that resolves what each request runs with (`options.bind`): its
+  implementations and its caller with the permissions it holds.
   The API's authDb, `fixture-user-model-db`, has a `User` table (D50), so
   `options.identity`, the identity runtime's `IdentityService`, authenticates
   every route, and `identityService(options)` builds it with capabilities over

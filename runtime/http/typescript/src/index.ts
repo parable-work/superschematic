@@ -397,6 +397,12 @@ export type {
   TextFilter,
 } from './filter.js';
 export { authorize, covers, hasAnyPermission, matchedPermissions, requestAuthenticator } from './auth.js';
+// What one request runs with, on a router that binds each request (#1094,
+// #1097): its implementations, its repositories and its caller with the
+// permissions a gateway resolved, held on the request's context
+// (./hono's RouterRuntimeOptions.bind).
+export { RequestBindingError, bindingImplementations, externalPermissions, externalPrincipal, requestBindingOf, requestImplementations, requestOrm } from './request-binding.js';
+export type { ExternalCaller, RequestBinding, RequestBindingReason, RequestBound, TransactionOf } from './request-binding.js';
 export type { ActingFor, Assurance, Authenticator, GrantReach, PermissionMatcher, Principal, PrincipalKind } from './auth.js';
 export { authorizeService, ed25519PublicJwkFromPem, serviceAuthenticator } from './serviceauth.js';
 export type {

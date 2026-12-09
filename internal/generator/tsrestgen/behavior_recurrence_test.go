@@ -144,7 +144,7 @@ func TestGenerateRecurrenceOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"orm.filing.recurrence.setRecurrence(", "orm.filing.recurrence.complete(", "orm.filing.recurrence.listOccurrences("} {
+	for _, want := range []string{"requestOrm(ctx, options).filing.recurrence.setRecurrence(", "requestOrm(ctx, options).filing.recurrence.complete(", "requestOrm(ctx, options).filing.recurrence.listOccurrences("} {
 		if !strings.Contains(string(text), want) {
 			t.Errorf("router.ts has no %s", want)
 		}

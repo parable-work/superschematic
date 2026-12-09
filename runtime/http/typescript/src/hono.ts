@@ -2,7 +2,7 @@ import { Hono, type Context, type Env, type MiddlewareHandler } from 'hono';
 import { bearerAuth } from 'hono/bearer-auth';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
-import { authorize, hasAnyPermission, type Authenticator, type PermissionMatcher } from './auth.js';
+import { authorize, hasAnyPermission, type Authenticator, type PermissionMatcher, type Principal } from './auth.js';
 import { enforceAttachedModeration } from './moderation.js';
 import { callEntry, type AccessLog } from './access.js';
 import { currentBridgedPrincipal, withBridgedPrincipal, withCaller } from './caller.js';
@@ -34,6 +34,7 @@ import {
 } from './problem.js';
 import { MemoryRateLimitStore, clientIpOf, remoteAddressKey, type PrincipalRateLimitStore, type RateLimitOptions, type RateLimitStore } from './ratelimit.js';
 import { authorizeService, type ServiceAuthenticator } from './serviceauth.js';
+import { RequestBindingError, externalPrincipal, type RequestBinding } from './request-binding.js';
 import { CLIENT_VERSION_HEADER, clientTooOld, clientTooOldProblem, type MinClientVersions } from './client-version.js';
 import { downloadResponse } from './download.js';
 import { IDEMPOTENT_REPLAY_HEADER, peekIdempotent, runIdempotent, type IdempotencyStore } from './idempotency.js';
@@ -88,6 +89,24 @@ export {
   type SeamGuard,
 } from './conformance.js';
 
+// What one request runs with, on a router that binds each request (#1094,
+// #1097): RouterRuntimeOptions.bind resolves it, and a generated router
+// reads its implementations and repositories from it.
+export {
+  RequestBindingError,
+  bindingImplementations,
+  externalPermissions,
+  externalPrincipal,
+  requestBindingOf,
+  requestImplementations,
+  requestOrm,
+  type ExternalCaller,
+  type RequestBinding,
+  type RequestBindingReason,
+  type RequestBound,
+  type TransactionOf,
+} from './request-binding.js';
+
 // A built-in WebhookVerifier: a JWT carrying the body's SHA-256 (D81).
 export { INVALID_SIGNATURE_CODE, jwtBodyHashVerifier } from './webhook.js';
 export type { JwtBodyHashVerifierOptions, JwtWebhookAlgorithm, WebhookJwk, WebhookKeyLookup } from './webhook.js';
@@ -122,6 +141,14 @@ caller in the operation's reads and writes (D87, D156). On a manual route
 that returns a streaming Response, ReadableStream callbacks (start/pull/
 cancel) run lazily after the handler returns and must capture and re-enter
 caller context with withCaller if they touch deps.orm.
+
+A router with a binder (RouterRuntimeOptions.bind, #1094) resolves each
+request's binding after the body limit and before the service step: the
+implementations and repositories the request runs with, and, when the
+binding names one, its caller and the permissions it holds (#1097), which
+the end-user step establishes in place of the authenticator's and holds to
+the same permission gate. The binding is the request's context's
+(ctx.binding), so it reaches no other request.
 
 The service step (D37) runs before the end-user step: with a service
 authenticator it verifies Service-Authorization on every route and puts the
@@ -262,7 +289,41 @@ export interface RouterRuntimeOptions {
    * generated router takes it from Implementations.responseHeaders.
    */
   responseHeaders?: ResponseHeaders;
+  /**
+   * Resolves what each request runs with (#1094, #1097): from the
+   * incoming Hono context, the implementations, the repositories opened
+   * for the request's schema or a transaction over them, and the caller
+   * with the permissions it holds now. The route calls it once for each
+   * request, after the rate limit and the body limit and before the
+   * service step and the permission gate, on a route with no caller too,
+   * and sets what it resolves on ctx.binding, the request's own context.
+   * It is called again before a subscription's caller is checked anew, so
+   * a caller revoked since the stream opened loses it.
+   *
+   * A binding's caller is established as an authenticator's principal is,
+   * and held to the same permission gate; with no caller in the binding,
+   * authenticate establishes it. A binder that throws is the request's
+   * failure: an HttpProblem it throws is the answer, and anything else a
+   * 500, or what onError makes of it. One that resolves to no object
+   * fails the request the same way (RequestBindingError), and nothing
+   * runs for it.
+   *
+   * It runs for each request the router dispatches in process too, an
+   * MCP tool's call among them, with that request's context: resolve from
+   * the request's headers or the bindings, not from a variable only a
+   * middleware outside the router set. A multiplexed socket's
+   * subscriptions have no Hono context to resolve from, so a router with
+   * a binder refuses them.
+   */
+  bind?: RequestBinder<any, any, any>;
 }
+
+/**
+ * Resolves one request's binding from its Hono context and its request
+ * context (RouterRuntimeOptions.bind): I is the API's Implementations, O
+ * its database's ORM.
+ */
+export type RequestBinder<E extends Env = Env, I = unknown, O = unknown> = (c: Context<E>, ctx: RequestContext) => RequestBinding<I, O> | Promise<RequestBinding<I, O>>;
 
 export type { ResponseHeaders } from './operation.js';
 
@@ -667,6 +728,44 @@ async function establishServiceCaller(ctx: RequestContext, options: RouterRuntim
   return authorizeService(ctx.serviceCaller, service);
 }
 
+/**
+ * Resolves the binding of the request c carries and sets it on ctx
+ * (RouterRuntimeOptions.bind, #1094); nothing for a router with no binder.
+ * The binding ctx held is dropped first, so a binder that fails leaves
+ * none behind. Throws what the binder throws, and RequestBindingError for
+ * one that resolves to no object.
+ */
+async function bindRequest<E extends Env>(c: Context<E>, ctx: RequestContext, options: RouterRuntimeOptions): Promise<void> {
+  const bind = options.bind;
+  if (!bind) return;
+  ctx.binding = undefined;
+  const binding: unknown = await bind(c, ctx);
+  if (binding === null || typeof binding !== 'object' || Array.isArray(binding)) {
+    throw new RequestBindingError('unresolved', 'RouterOptions.bind resolved no binding for the request: nothing runs for it');
+  }
+  ctx.binding = binding as RequestBinding;
+}
+
+/**
+ * The caller of the request, before the permission gate. On a router that
+ * binds its requests, the binding's caller when it names one (#1097), with
+ * the permissions the binding gives it and no others, and no one for
+ * null; a request whose binding did not resolve has no caller to
+ * establish and throws RequestBindingError. Otherwise the authenticator's,
+ * and no one without an authenticator.
+ */
+async function callerOf(ctx: RequestContext, options: RouterRuntimeOptions): Promise<Principal | null> {
+  if (options.bind) {
+    const binding = ctx.binding;
+    if (binding === undefined || binding === null || typeof binding !== 'object') {
+      throw new RequestBindingError('unresolved', 'the router binds each request (RouterOptions.bind), and this one has no binding: no caller is established for it');
+    }
+    if (binding.caller === null) return null;
+    if (binding.caller !== undefined) return externalPrincipal(binding.caller);
+  }
+  return options.authenticate ? options.authenticate(ctx) : null;
+}
+
 /** The end-user step. */
 async function establishCaller(ctx: RequestContext, options: RouterRuntimeOptions): Promise<void> {
   const { auth } = ctx.operation;
@@ -679,7 +778,7 @@ async function establishCaller(ctx: RequestContext, options: RouterRuntimeOption
   const seam = armSeam('auth_gate');
   try {
     const bridged = currentBridgedPrincipal();
-    ctx.principal = bridged ?? (options.authenticate ? await options.authenticate(ctx) : null);
+    ctx.principal = bridged ?? (await callerOf(ctx, options));
     enforceAttachedModeration(ctx.principal, ctx.method, ctx.path);
     if (ctx.principal) {
       setConformanceActor(ctx.principal.subject, ctx.principal.kind ?? 'user', ctx.principal.actingFor?.subject);
@@ -952,6 +1051,10 @@ async function runRoute<E extends Env>(
   const perPrincipal = spec.rateLimitKey === 'principal';
   if (rateLimitPerMinute && !perPrincipal) middleware.push(refusing(ctx => admit(ctx, rateLimitPerMinute, options)));
   if (steps.bodyLimitBytes !== undefined) middleware.push(jsonBodyLimit(steps.bodyLimitBytes));
+  // What the request runs with (#1094): resolved once, for a route with no
+  // caller too, since its operation runs with the binding's implementations
+  // and repositories.
+  if (options.bind) middleware.push(refusing(ctx => bindRequest(c, ctx, options)));
   // A service caller that stands in for the end user skips the end-user step: no Bearer parse, no gate.
   let standsIn = false;
   if (options.authenticateService || spec.service) {
@@ -1186,6 +1289,9 @@ export function mountOperation<E extends Env>(
           signal: clientSignal,
           permissionMatcher: options.permissionMatcher ?? hasAnyPermission,
           recheckAuth: async () => {
+            // The binding anew (#1094, #1097), so the run that follows is
+            // the caller's as it is now, not as the stream opened.
+            await bindRequest(c, ctx, options);
             let standsIn = false;
             if (options.authenticateService || spec.service) {
               standsIn = await establishServiceCaller(ctx, options);

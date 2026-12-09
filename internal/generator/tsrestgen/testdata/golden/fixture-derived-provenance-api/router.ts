@@ -19,6 +19,8 @@ import { Hono, type Env } from 'hono';
 import { behaviorCaller, behaviorOperation, behaviorParams, type OperationSpec } from '@superschematic/http-runtime';
 import {
   mountOperation,
+  requestOrm,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -263,6 +265,18 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, FixtureDerivedProvenanceDbOrm>;
+  /**
    * The repositories of fixture-derived-provenance-db (Deps.orm), which run the behavior
    * operations (D103): each in a transaction of its own, through the
    * behaviors' core, as the request's caller.
@@ -278,7 +292,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
- * Throws without options.orm, the repositories the behavior operations run through (D103).
+ * Throws without options.orm, the repositories the behavior operations run through (D103), unless options.bind brings each request's.
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
   // Each answer carries the headers its implementation names (#1051),
@@ -286,7 +300,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   const options: RouterOptions<E> =
     implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
   const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-derived-provenance-api (D103)');
   }
   const router = new Hono<E>();
@@ -309,7 +323,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.articleSummariesDerivedFailedDerivations,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.article.derived.failedDerivations(
+        requestOrm(ctx, options).article.derived.failedDerivations(
           // The repository's parameters: the wire values of ArticleDerivedFailedDerivationsInput,
           // each optional member that is null left out (D104).
           behaviorParams(request.input, ['cursor', 'limit']) as never,
@@ -332,7 +346,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.articleSummariesDerivedSettleDerivations,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.article.derived.settleDerivations(
+        requestOrm(ctx, options).article.derived.settleDerivations(
           // The repository's parameters: the wire values of ArticleDerivedSettleDerivationsInput.
           request.input as never,
           { caller: behaviorCaller(ctx) }
@@ -354,7 +368,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.articleSummariesDerivedStaleDerivations,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.article.derived.staleDerivations(
+        requestOrm(ctx, options).article.derived.staleDerivations(
           // The repository's parameters: the wire values of ArticleDerivedStaleDerivationsInput,
           // each optional member that is null left out (D104).
           behaviorParams(request.input, ['cursor', 'field', 'limit']) as never,
@@ -377,7 +391,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.articleSummariesDerivedApplyDerived,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.article.derived.applyDerived(
+        requestOrm(ctx, options).article.derived.applyDerived(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of ArticleDerivedApplyDerivedInput.
           request.input as never,
@@ -400,7 +414,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.articleSummariesDerivedRederive,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.article.derived.rederive(
+        requestOrm(ctx, options).article.derived.rederive(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of ArticleDerivedRederiveInput,
           // each optional member that is null left out (D104).
@@ -424,7 +438,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.ticketTriageDerivedFailedDerivations,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.derived.failedDerivations(
+        requestOrm(ctx, options).ticket.derived.failedDerivations(
           // The repository's parameters: the wire values of TicketDerivedFailedDerivationsInput,
           // each optional member that is null left out (D104).
           behaviorParams(request.input, ['cursor', 'limit']) as never,
@@ -447,7 +461,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.ticketTriageDerivedSettleDerivations,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.derived.settleDerivations(
+        requestOrm(ctx, options).ticket.derived.settleDerivations(
           // The repository's parameters: the wire values of TicketDerivedSettleDerivationsInput.
           request.input as never,
           { caller: behaviorCaller(ctx) }
@@ -469,7 +483,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.ticketTriageDerivedStaleDerivations,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.derived.staleDerivations(
+        requestOrm(ctx, options).ticket.derived.staleDerivations(
           // The repository's parameters: the wire values of TicketDerivedStaleDerivationsInput,
           // each optional member that is null left out (D104).
           behaviorParams(request.input, ['cursor', 'field', 'limit']) as never,
@@ -492,7 +506,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.ticketTriageDerivedApplyDerived,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.derived.applyDerived(
+        requestOrm(ctx, options).ticket.derived.applyDerived(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketDerivedApplyDerivedInput.
           request.input as never,
@@ -515,7 +529,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.ticketTriageDerivedRederive,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.derived.rederive(
+        requestOrm(ctx, options).ticket.derived.rederive(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketDerivedRederiveInput,
           // each optional member that is null left out (D104).
@@ -539,7 +553,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.provenanceAccept,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.provenance.accept(
+        requestOrm(ctx, options).ticket.provenance.accept(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketProvenanceAcceptInput.
           request.input as never,
@@ -562,7 +576,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.provenanceReject,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.provenance.reject(
+        requestOrm(ctx, options).ticket.provenance.reject(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketProvenanceRejectInput,
           // each optional member that is null left out (D104).
@@ -586,7 +600,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.statusTransition,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.status.transition(
+        requestOrm(ctx, options).ticket.status.transition(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketStatusTransitionInput,
           // each optional member that is null left out (D104).
@@ -613,6 +627,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     options.mcp
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind' | 'orm'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * the repositories of fixture-derived-provenance-db opened for its schema, or a transaction over them,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations, FixtureDerivedProvenanceDbOrm>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind } as RouterOptions<E>);
 }
 
 /**

@@ -37,6 +37,11 @@ Generated TypeScript API server for the `{{ .SchemaName }}` schema. Built on
   validators, applies the `@requirePermission` / `@publicRoute` gate, wraps
   results in the `{data, meta: {requestId}}` envelope and failures in
   RFC 9457 `application/problem+json`. `operationSpecs` is the operation table.
+  `buildRequestRouter(bind, options)` builds the same router for a host
+  that resolves what each request runs with (`options.bind`): its
+  implementations and its caller with the permissions it holds
+{{- if .RouterNeedsORM }}, and the
+  repositories opened for its schema{{ end }}.
 {{- if .Identity }}
   The API's authDb, `{{ .Identity.AuthDB }}`, has a `User` table (D50), so
   `options.identity`, the identity runtime's `IdentityService`, authenticates

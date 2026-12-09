@@ -19,6 +19,8 @@ import { Hono, type Env } from 'hono';
 import { behaviorCaller, behaviorOperation, behaviorParams, type OperationSpec } from '@superschematic/http-runtime';
 import {
   mountOperation,
+  requestOrm,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -241,6 +243,18 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, FixtureCalendarDbOrm>;
+  /**
    * The repositories of fixture-calendar-db (Deps.orm), which run the behavior
    * operations (D103): each in a transaction of its own, through the
    * behaviors' core, as the request's caller.
@@ -256,7 +270,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
- * Throws without options.orm, the repositories the behavior operations run through (D103).
+ * Throws without options.orm, the repositories the behavior operations run through (D103), unless options.bind brings each request's.
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
   // Each answer carries the headers its implementation names (#1051),
@@ -264,7 +278,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   const options: RouterOptions<E> =
     implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
   const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-calendar-api (D103)');
   }
   const router = new Hono<E>();
@@ -287,7 +301,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.holdsListHolds,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.booking.holds.listHolds(
+        requestOrm(ctx, options).booking.holds.listHolds(
           request.path['id'] as IdentityUUID,
           {},
           { caller: behaviorCaller(ctx) }
@@ -309,7 +323,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.holdsRetakeHolds,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.booking.holds.retakeHolds(
+        requestOrm(ctx, options).booking.holds.retakeHolds(
           request.path['id'] as IdentityUUID,
           {},
           { caller: behaviorCaller(ctx) }
@@ -331,7 +345,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.statusTransition,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.booking.status.transition(
+        requestOrm(ctx, options).booking.status.transition(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of BookingStatusTransitionInput,
           // each optional member that is null left out (D104).
@@ -355,7 +369,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.calendarFindAvailability,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.desk.calendar.findAvailability(
+        requestOrm(ctx, options).desk.calendar.findAvailability(
           // The repository's parameters: the wire values of DeskCalendarFindAvailabilityInput,
           // each optional member that is null left out (D104).
           behaviorParams(request.input, ['ids', 'limit', 'where']) as never,
@@ -378,7 +392,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.calendarAddClosure,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.desk.calendar.addClosure(
+        requestOrm(ctx, options).desk.calendar.addClosure(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of DeskCalendarAddClosureInput,
           // each optional member that is null left out (D104).
@@ -402,7 +416,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.calendarCheckHold,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.desk.calendar.checkHold(
+        requestOrm(ctx, options).desk.calendar.checkHold(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of DeskCalendarCheckHoldInput,
           // each optional member that is null left out (D104).
@@ -426,7 +440,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.calendarCommitFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.desk.calendar.commitFor(
+        requestOrm(ctx, options).desk.calendar.commitFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of DeskCalendarCommitForInput.
           request.input as never,
@@ -449,7 +463,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.calendarHoldFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.desk.calendar.holdFor(
+        requestOrm(ctx, options).desk.calendar.holdFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of DeskCalendarHoldForInput.
           request.input as never,
@@ -472,7 +486,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.calendarListBookings,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.desk.calendar.listBookings(
+        requestOrm(ctx, options).desk.calendar.listBookings(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of DeskCalendarListBookingsInput,
           // each optional member that is null left out (D104).
@@ -496,7 +510,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.calendarReleaseFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.desk.calendar.releaseFor(
+        requestOrm(ctx, options).desk.calendar.releaseFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of DeskCalendarReleaseForInput.
           request.input as never,
@@ -519,7 +533,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.calendarRemoveClosure,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.desk.calendar.removeClosure(
+        requestOrm(ctx, options).desk.calendar.removeClosure(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of DeskCalendarRemoveClosureInput.
           request.input as never,
@@ -542,7 +556,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.calendarSetOpeningHours,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.desk.calendar.setOpeningHours(
+        requestOrm(ctx, options).desk.calendar.setOpeningHours(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of DeskCalendarSetOpeningHoursInput,
           // each optional member that is null left out (D104).
@@ -569,6 +583,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     options.mcp
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind' | 'orm'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * the repositories of fixture-calendar-db opened for its schema, or a transaction over them,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations, FixtureCalendarDbOrm>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind } as RouterOptions<E>);
 }
 
 /**

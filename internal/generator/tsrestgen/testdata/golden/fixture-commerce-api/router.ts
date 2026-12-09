@@ -19,6 +19,8 @@ import { Hono, type Env } from 'hono';
 import { behaviorCaller, behaviorOperation, behaviorParams, type OperationSpec } from '@superschematic/http-runtime';
 import {
   mountOperation,
+  requestOrm,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -241,6 +243,18 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, FixtureCommerceDbOrm>;
+  /**
    * The repositories of fixture-commerce-db (Deps.orm), which run the behavior
    * operations (D103): each in a transaction of its own, through the
    * behaviors' core, as the request's caller.
@@ -256,7 +270,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
- * Throws without options.orm, the repositories the behavior operations run through (D103).
+ * Throws without options.orm, the repositories the behavior operations run through (D103), unless options.bind brings each request's.
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
   // Each answer carries the headers its implementation names (#1051),
@@ -264,7 +278,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   const options: RouterOptions<E> =
     implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
   const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-commerce-api (D103)');
   }
   const router = new Hono<E>();
@@ -287,7 +301,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.holdsListHolds,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.checkout.holds.listHolds(
+        requestOrm(ctx, options).checkout.holds.listHolds(
           request.path['id'] as IdentityUUID,
           {},
           { caller: behaviorCaller(ctx) }
@@ -309,7 +323,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.holdsRetakeHolds,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.checkout.holds.retakeHolds(
+        requestOrm(ctx, options).checkout.holds.retakeHolds(
           request.path['id'] as IdentityUUID,
           {},
           { caller: behaviorCaller(ctx) }
@@ -331,7 +345,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.statusTransition,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.checkout.status.transition(
+        requestOrm(ctx, options).checkout.status.transition(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of CheckoutStatusTransitionInput,
           // each optional member that is null left out (D104).
@@ -355,7 +369,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.stockAdjustStock,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.inventory.stock.adjustStock(
+        requestOrm(ctx, options).inventory.stock.adjustStock(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of InventoryStockAdjustStockInput.
           request.input as never,
@@ -378,7 +392,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.stockCheckHold,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.inventory.stock.checkHold(
+        requestOrm(ctx, options).inventory.stock.checkHold(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of InventoryStockCheckHoldInput,
           // each optional member that is null left out (D104).
@@ -402,7 +416,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.stockCommitFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.inventory.stock.commitFor(
+        requestOrm(ctx, options).inventory.stock.commitFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of InventoryStockCommitForInput.
           request.input as never,
@@ -425,7 +439,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.stockCountStock,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.inventory.stock.countStock(
+        requestOrm(ctx, options).inventory.stock.countStock(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of InventoryStockCountStockInput.
           request.input as never,
@@ -448,7 +462,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.stockHoldFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.inventory.stock.holdFor(
+        requestOrm(ctx, options).inventory.stock.holdFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of InventoryStockHoldForInput.
           request.input as never,
@@ -471,7 +485,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.stockListStockMovements,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.inventory.stock.listStockMovements(
+        requestOrm(ctx, options).inventory.stock.listStockMovements(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of InventoryStockListStockMovementsInput,
           // each optional member that is null left out (D104).
@@ -495,7 +509,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.stockReceiveStock,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.inventory.stock.receiveStock(
+        requestOrm(ctx, options).inventory.stock.receiveStock(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of InventoryStockReceiveStockInput,
           // each optional member that is null left out (D104).
@@ -519,7 +533,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.stockReleaseFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.inventory.stock.releaseFor(
+        requestOrm(ctx, options).inventory.stock.releaseFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of InventoryStockReleaseForInput.
           request.input as never,
@@ -542,7 +556,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.stockReturnFor,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.inventory.stock.returnFor(
+        requestOrm(ctx, options).inventory.stock.returnFor(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of InventoryStockReturnForInput.
           request.input as never,
@@ -568,6 +582,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     options.mcp
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind' | 'orm'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * the repositories of fixture-commerce-db opened for its schema, or a transaction over them,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations, FixtureCommerceDbOrm>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind } as RouterOptions<E>);
 }
 
 /**

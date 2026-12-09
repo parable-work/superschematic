@@ -17,6 +17,9 @@ Generated TypeScript API server for the `object-lists-api` schema. Built on
   validators, applies the `@requirePermission` / `@publicRoute` gate, wraps
   results in the `{data, meta: {requestId}}` envelope and failures in
   RFC 9457 `application/problem+json`. `operationSpecs` is the operation table.
+  `buildRequestRouter(bind, options)` builds the same router for a host
+  that resolves what each request runs with (`options.bind`): its
+  implementations and its caller with the permissions it holds.
 - `deps.ts`: `Deps`, what the implementation is built from (its `config`
   when it has one, a `pg` Pool `db` for its database, an SDK client per API
   it calls, and a `logger`), and `Constructor`, the type of the

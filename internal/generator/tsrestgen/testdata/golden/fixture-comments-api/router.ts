@@ -19,6 +19,8 @@ import { Hono, type Env } from 'hono';
 import { behaviorCaller, behaviorOperation, behaviorParams, type OperationSpec } from '@superschematic/http-runtime';
 import {
   mountOperation,
+  requestOrm,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -331,6 +333,18 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, FixtureCommentsDbOrm>;
+  /**
    * The repositories of fixture-comments-db (Deps.orm), which run the behavior
    * operations (D103): each in a transaction of its own, through the
    * behaviors' core, as the request's caller.
@@ -346,7 +360,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
- * Throws without options.orm, the repositories the behavior operations run through (D103).
+ * Throws without options.orm, the repositories the behavior operations run through (D103), unless options.bind brings each request's.
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
   // Each answer carries the headers its implementation names (#1051),
@@ -354,7 +368,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   const options: RouterOptions<E> =
     implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
   const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-comments-api (D103)');
   }
   const router = new Hono<E>();
@@ -377,7 +391,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsDeleteMessage,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.deleteMessage(
+        requestOrm(ctx, options).ticket.comments.deleteMessage(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsDeleteMessageInput.
           request.input as never,
@@ -400,7 +414,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsEdit,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.edit(
+        requestOrm(ctx, options).ticket.comments.edit(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsEditInput,
           // each optional member that is null left out (D104).
@@ -424,7 +438,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsFollow,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.follow(
+        requestOrm(ctx, options).ticket.comments.follow(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsFollowInput.
           request.input as never,
@@ -447,7 +461,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsGetMessage,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.getMessage(
+        requestOrm(ctx, options).ticket.comments.getMessage(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsGetMessageInput.
           request.input as never,
@@ -470,7 +484,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsListEdits,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.listEdits(
+        requestOrm(ctx, options).ticket.comments.listEdits(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsListEditsInput,
           // each optional member that is null left out (D104).
@@ -494,7 +508,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsListMessages,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.listMessages(
+        requestOrm(ctx, options).ticket.comments.listMessages(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsListMessagesInput,
           // each optional member that is null left out (D104).
@@ -518,7 +532,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsListPinned,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.listPinned(
+        requestOrm(ctx, options).ticket.comments.listPinned(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsListPinnedInput,
           // each optional member that is null left out (D104).
@@ -542,7 +556,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsListReactions,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.listReactions(
+        requestOrm(ctx, options).ticket.comments.listReactions(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsListReactionsInput,
           // each optional member that is null left out (D104).
@@ -566,7 +580,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsMarkRead,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.markRead(
+        requestOrm(ctx, options).ticket.comments.markRead(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsMarkReadInput,
           // each optional member that is null left out (D104).
@@ -590,7 +604,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsPin,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.pin(
+        requestOrm(ctx, options).ticket.comments.pin(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsPinInput.
           request.input as never,
@@ -613,7 +627,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsPost,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.post(
+        requestOrm(ctx, options).ticket.comments.post(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsPostInput,
           // each optional member that is null left out (D104).
@@ -637,7 +651,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsPurge,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.purge(
+        requestOrm(ctx, options).ticket.comments.purge(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsPurgeInput.
           request.input as never,
@@ -660,7 +674,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsReact,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.react(
+        requestOrm(ctx, options).ticket.comments.react(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsReactInput.
           request.input as never,
@@ -683,7 +697,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsReopen,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.reopen(
+        requestOrm(ctx, options).ticket.comments.reopen(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsReopenInput.
           request.input as never,
@@ -706,7 +720,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsResolve,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.resolve(
+        requestOrm(ctx, options).ticket.comments.resolve(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsResolveInput,
           // each optional member that is null left out (D104).
@@ -730,7 +744,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsUnpin,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.unpin(
+        requestOrm(ctx, options).ticket.comments.unpin(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsUnpinInput.
           request.input as never,
@@ -753,7 +767,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsUnreact,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.unreact(
+        requestOrm(ctx, options).ticket.comments.unreact(
           request.path['id'] as IdentityUUID,
           // The repository's parameters: the wire values of TicketCommentsUnreactInput.
           request.input as never,
@@ -776,7 +790,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.commentsView,
     (ctx, request) =>
       behaviorOperation(() =>
-        options.orm.ticket.comments.view(
+        requestOrm(ctx, options).ticket.comments.view(
           request.path['id'] as IdentityUUID,
           { caller: behaviorCaller(ctx) }
         )
@@ -800,6 +814,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     options.mcp
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind' | 'orm'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * the repositories of fixture-comments-db opened for its schema, or a transaction over them,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations, FixtureCommentsDbOrm>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind } as RouterOptions<E>);
 }
 
 /**

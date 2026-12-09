@@ -20,7 +20,11 @@
 import { Hono, type Env } from 'hono';
 import { rowFeatureOperation, type Bucket, type OperationSpec, type RowFeatureOperation } from '@superschematic/http-runtime';
 import {
+  bindingImplementations,
   mountOperation,
+  requestImplementations,
+  requestOrm,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -360,6 +364,18 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, FixtureReferencesDbOrm>;
+  /**
    * The repositories of fixture-references-db (Deps.orm), whose references and
    * attachments run the references and files (#723), as the request's
    * caller.
@@ -381,14 +397,14 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
- * Throws without options.orm, the repositories the references and files run through (#723).
+ * Throws without options.orm, the repositories the references and files run through (#723), unless options.bind brings each request's.
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
   // Each answer carries the headers its implementation names (#1051),
   // unless the options name them.
   const options: RouterOptions<E> =
     implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error('RouterOptions.orm is required: it runs the references and files of fixture-references-api (#723)');
   }
   const router = new Hono<E>();
@@ -407,7 +423,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.noteBacklinks,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteBacklinks, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.noteBacklinks, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.noteBacklinks,
@@ -420,7 +436,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.noteAttachments,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteAttachments, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.noteAttachments, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.noteAttachments,
@@ -433,7 +449,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.noteBeginUpload,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteBeginUpload, ctx, request, options.attachmentsBucket),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.noteBeginUpload, ctx, request, options.attachmentsBucket),
     options,
     {
       bodyLimitBytes: bodyLimits.noteBeginUpload,
@@ -446,7 +462,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.noteDownload,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteDownload, ctx, request, options.attachmentsBucket),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.noteDownload, ctx, request, options.attachmentsBucket),
     options,
     {
       bodyLimitBytes: bodyLimits.noteDownload,
@@ -459,7 +475,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.noteCaptionAttachment,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteCaptionAttachment, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.noteCaptionAttachment, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.noteCaptionAttachment,
@@ -472,7 +488,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.noteCompleteUpload,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteCompleteUpload, ctx, request, options.attachmentsBucket),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.noteCompleteUpload, ctx, request, options.attachmentsBucket),
     options,
     {
       bodyLimitBytes: bodyLimits.noteCompleteUpload,
@@ -485,7 +501,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.noteFileAttachment,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteFileAttachment, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.noteFileAttachment, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.noteFileAttachment,
@@ -498,7 +514,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.noteReferences,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteReferences, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.noteReferences, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.noteReferences,
@@ -511,7 +527,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.noteAddReference,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteAddReference, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.noteAddReference, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.noteAddReference,
@@ -524,7 +540,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.noteRemoveReference,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteRemoveReference, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.noteRemoveReference, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.noteRemoveReference,
@@ -537,7 +553,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ticketBacklinks,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketBacklinks, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.ticketBacklinks, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.ticketBacklinks,
@@ -550,7 +566,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ticketAttachments,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketAttachments, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.ticketAttachments, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.ticketAttachments,
@@ -563,7 +579,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ticketBeginUpload,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketBeginUpload, ctx, request, options.attachmentsBucket),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.ticketBeginUpload, ctx, request, options.attachmentsBucket),
     options,
     {
       bodyLimitBytes: bodyLimits.ticketBeginUpload,
@@ -576,7 +592,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.removeAttachment,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.removeAttachment, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.removeAttachment, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.removeAttachment,
@@ -589,7 +605,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ticketDownload,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketDownload, ctx, request, options.attachmentsBucket),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.ticketDownload, ctx, request, options.attachmentsBucket),
     options,
     {
       bodyLimitBytes: bodyLimits.ticketDownload,
@@ -602,7 +618,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ticketCaptionAttachment,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketCaptionAttachment, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.ticketCaptionAttachment, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.ticketCaptionAttachment,
@@ -615,7 +631,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ticketCompleteUpload,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketCompleteUpload, ctx, request, options.attachmentsBucket),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.ticketCompleteUpload, ctx, request, options.attachmentsBucket),
     options,
     {
       bodyLimitBytes: bodyLimits.ticketCompleteUpload,
@@ -628,7 +644,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ticketFileAttachment,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketFileAttachment, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.ticketFileAttachment, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.ticketFileAttachment,
@@ -641,7 +657,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ticketReferences,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketReferences, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.ticketReferences, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.ticketReferences,
@@ -654,7 +670,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ticketAddReference,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketAddReference, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.ticketAddReference, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.ticketAddReference,
@@ -667,7 +683,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ticketRemoveReference,
-    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketRemoveReference, ctx, request),
+    (ctx, request) => rowFeatureOperation(requestOrm(ctx, options), rowFeatureOperations.ticketRemoveReference, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.ticketRemoveReference,
@@ -679,7 +695,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getTicket,
     (ctx, request) =>
-      implementations.ticket.getTicket(
+      requestImplementations(ctx, options, implementations).ticket.getTicket(
         {
           id: request.path['id'] as IdentityUUID,
         },
@@ -704,6 +720,28 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     options.mcp
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind' | 'orm'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * its implementations,
+ * the repositories of fixture-references-db opened for its schema, or a transaction over them,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations, FixtureReferencesDbOrm>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind: bindingImplementations(bind) } as RouterOptions<E>);
 }
 
 /**

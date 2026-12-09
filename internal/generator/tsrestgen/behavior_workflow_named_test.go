@@ -139,7 +139,7 @@ func TestGenerateWorkflowNamedOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "orm.issue.status.transition("; !strings.Contains(string(router), want) {
+	if want := "requestOrm(ctx, options).issue.status.transition("; !strings.Contains(string(router), want) {
 		t.Errorf("router.ts has no %s", want)
 	}
 	if strings.Contains(string(router), "behaviorPreconditions") {

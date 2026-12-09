@@ -184,8 +184,8 @@ func TestGeneratePoolOperations(t *testing.T) {
 	}
 	for file, wants := range map[string][]string{
 		"router.ts": {
-			"orm.account.pool.markOut(\n          request.path['id'] as",
-			"options.orm.account.pool.pick(\n          // The repository's parameters: the wire values of AccountPoolPickInput,\n          // each optional member that is null left out (D104).\n          behaviorParams(request.input, ['exclude', 'match', 'prefer']) as never,\n          { caller: behaviorCaller(ctx) }\n        )",
+			"requestOrm(ctx, options).account.pool.markOut(\n          request.path['id'] as",
+			"requestOrm(ctx, options).account.pool.pick(\n          // The repository's parameters: the wire values of AccountPoolPickInput,\n          // each optional member that is null left out (D104).\n          behaviorParams(request.input, ['exclude', 'match', 'prefer']) as never,\n          { caller: behaviorCaller(ctx) }\n        )",
 			"a Pool's operation of the table as a\n  // whole (D104)",
 		},
 		"deps.ts": {

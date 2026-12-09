@@ -17,6 +17,9 @@ Generated TypeScript API server for the `fixture-service-auth-api` schema. Built
   validators, applies the `@requirePermission` / `@publicRoute` gate, wraps
   results in the `{data, meta: {requestId}}` envelope and failures in
   RFC 9457 `application/problem+json`. `operationSpecs` is the operation table.
+  `buildRequestRouter(bind, options)` builds the same router for a host
+  that resolves what each request runs with (`options.bind`): its
+  implementations and its caller with the permissions it holds.
   A `@requireService` or `@allowService` operation also admits a calling
   service: `authenticateService` verifies its `Service-Authorization`
   credential before the end-user step and puts it on `ctx.serviceCaller`;

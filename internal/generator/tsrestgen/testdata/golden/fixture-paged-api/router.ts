@@ -24,7 +24,10 @@
 import { Hono, type Env } from 'hono';
 import { bindPage, readFilter, readPage, type FilterSpec, type OperationSpec, type PageSpec } from '@superschematic/http-runtime';
 import {
+  bindingImplementations,
   mountOperation,
+  requestImplementations,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -133,6 +136,14 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   rateLimits?: Partial<Record<OperationName, number>>;
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
+  /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, and its caller with the permissions it
+   * holds now. The binding is the request's alone (ctx.binding). A
+   * binding's caller passes the permission gate an authenticator's does.
+   * buildRequestRouter builds the router from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations>;
 }
 
 /** Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application. */
@@ -156,7 +167,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.placeBasket,
     (ctx, request) =>
-      implementations.catalog.placeBasket(
+      requestImplementations(ctx, options, implementations).catalog.placeBasket(
         {
           input: request.input as BasketInput,
         },
@@ -176,7 +187,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       // The page names the sort it was read in (D60, amended): readPage
       // unbinds the cursor, and bindPage binds the next.
       const page = readPage(ctx.query, operationSpecs.listItems.page);
-      return implementations.catalog
+      return requestImplementations(ctx, options, implementations).catalog
         .listItems(
           {
             ids: request.query['ids'] as IdentityUUID[] | undefined,
@@ -198,7 +209,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getItem,
     (ctx, request) =>
-      implementations.catalog.getItem(
+      requestImplementations(ctx, options, implementations).catalog.getItem(
         {
           itemId: request.path['itemId'] as IdentityUUID,
         },
@@ -220,7 +231,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       // The page names the sort it was read in (D60, amended): readPage
       // unbinds the cursor, and bindPage binds the next.
       const page = readPage(ctx.query, operationSpecs.listParts.page);
-      return implementations.catalog
+      return requestImplementations(ctx, options, implementations).catalog
         .listParts(
           {
             filter: filter,
@@ -241,7 +252,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.listTags,
     (ctx, request) =>
-      implementations.catalog.listTags(
+      requestImplementations(ctx, options, implementations).catalog.listTags(
         {
           page: readPage(ctx.query, operationSpecs.listTags.page),
         },
@@ -255,4 +266,25 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     }
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * its implementations,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind: bindingImplementations(bind) } as RouterOptions<E>);
 }

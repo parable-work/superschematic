@@ -34,7 +34,11 @@
 import { Hono, type Env } from 'hono';
 import { bindPage, readFilter, readPage, tableAdd, tableAddCheck, tableCreate, tableDelete, tableDeleteCheck, tableList, tableMerge, tableMergeCheck, tableRead, tableRemove, tableRemoveCheck, tableUpdate, tableUpdateCheck, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';
 import {
+  bindingImplementations,
   mountOperation,
+  requestImplementations,
+  requestOrm,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -552,6 +556,18 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, FixtureTrackerDbOrm>;
+  /**
    * The repositories of fixture-tracker-db (Deps.orm), which run the table
    * operations (D106): each in one transaction, as the request's caller.
    */
@@ -560,7 +576,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
- * Throws without options.orm, the repositories the table operations run through (D106).
+ * Throws without options.orm, the repositories the table operations run through (D106), unless options.bind brings each request's.
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
   // Each answer carries the headers its implementation names (#1051),
@@ -568,7 +584,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   const options: RouterOptions<E> =
     implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
   const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error('RouterOptions.orm is required: it runs the table operations of fixture-tracker-api (D106)');
   }
   const router = new Hono<E>();
@@ -588,13 +604,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.deleteIssue,
-    (ctx, request) => tableDelete(options.orm, tableOperations.deleteIssue, ctx, request),
+    (ctx, request) => tableDelete(requestOrm(ctx, options), tableOperations.deleteIssue, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.deleteIssue,
       rateLimitPerMinute: rateLimits.deleteIssue,
       timeoutSeconds: timeouts.deleteIssue,
-      check: (ctx, request) => tableDeleteCheck(options.orm, tableOperations.deleteIssue, ctx, request),
+      check: (ctx, request) => tableDeleteCheck(requestOrm(ctx, options), tableOperations.deleteIssue, ctx, request),
     }
   );
   // A read of Issue (D106): the runtime's handler runs it through the
@@ -603,7 +619,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.getIssue,
-    (ctx, request) => tableRead(options.orm, tableOperations.getIssue, ctx, request),
+    (ctx, request) => tableRead(requestOrm(ctx, options), tableOperations.getIssue, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.getIssue,
@@ -617,13 +633,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.updateIssue,
-    (ctx, request) => tableUpdate(options.orm, tableOperations.updateIssue, ctx, request),
+    (ctx, request) => tableUpdate(requestOrm(ctx, options), tableOperations.updateIssue, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.updateIssue,
       rateLimitPerMinute: rateLimits.updateIssue,
       timeoutSeconds: timeouts.updateIssue,
-      check: (ctx, request) => tableUpdateCheck(options.orm, tableOperations.updateIssue, ctx, request),
+      check: (ctx, request) => tableUpdateCheck(requestOrm(ctx, options), tableOperations.updateIssue, ctx, request),
     }
   );
   // A remove of Issue (D106): the runtime's handler runs it through the
@@ -632,13 +648,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.unwatchIssue,
-    (ctx, request) => tableRemove(options.orm, tableOperations.unwatchIssue, ctx, request),
+    (ctx, request) => tableRemove(requestOrm(ctx, options), tableOperations.unwatchIssue, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.unwatchIssue,
       rateLimitPerMinute: rateLimits.unwatchIssue,
       timeoutSeconds: timeouts.unwatchIssue,
-      check: (ctx, request) => tableRemoveCheck(options.orm, tableOperations.unwatchIssue, ctx, request),
+      check: (ctx, request) => tableRemoveCheck(requestOrm(ctx, options), tableOperations.unwatchIssue, ctx, request),
     }
   );
   // An add of Issue (D106): the runtime's handler runs it through the
@@ -647,13 +663,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.watchIssue,
-    (ctx, request) => tableAdd(options.orm, tableOperations.watchIssue, ctx, request),
+    (ctx, request) => tableAdd(requestOrm(ctx, options), tableOperations.watchIssue, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.watchIssue,
       rateLimitPerMinute: rateLimits.watchIssue,
       timeoutSeconds: timeouts.watchIssue,
-      check: (ctx, request) => tableAddCheck(options.orm, tableOperations.watchIssue, ctx, request),
+      check: (ctx, request) => tableAddCheck(requestOrm(ctx, options), tableOperations.watchIssue, ctx, request),
     }
   );
   // A remove of Issue (D106): the runtime's handler runs it through the
@@ -662,13 +678,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.removeIssueWatcher,
-    (ctx, request) => tableRemove(options.orm, tableOperations.removeIssueWatcher, ctx, request),
+    (ctx, request) => tableRemove(requestOrm(ctx, options), tableOperations.removeIssueWatcher, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.removeIssueWatcher,
       rateLimitPerMinute: rateLimits.removeIssueWatcher,
       timeoutSeconds: timeouts.removeIssueWatcher,
-      check: (ctx, request) => tableRemoveCheck(options.orm, tableOperations.removeIssueWatcher, ctx, request),
+      check: (ctx, request) => tableRemoveCheck(requestOrm(ctx, options), tableOperations.removeIssueWatcher, ctx, request),
     }
   );
   // An add of Issue (D106): the runtime's handler runs it through the
@@ -677,13 +693,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.addIssueWatcher,
-    (ctx, request) => tableAdd(options.orm, tableOperations.addIssueWatcher, ctx, request),
+    (ctx, request) => tableAdd(requestOrm(ctx, options), tableOperations.addIssueWatcher, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.addIssueWatcher,
       rateLimitPerMinute: rateLimits.addIssueWatcher,
       timeoutSeconds: timeouts.addIssueWatcher,
-      check: (ctx, request) => tableAddCheck(options.orm, tableOperations.addIssueWatcher, ctx, request),
+      check: (ctx, request) => tableAddCheck(requestOrm(ctx, options), tableOperations.addIssueWatcher, ctx, request),
     }
   );
   // A list of Comment (D106): the runtime's handler runs it through the
@@ -694,7 +710,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.listComments,
     (ctx, request) => {
       const page = readPage(ctx.query, operationSpecs.listComments.page);
-      return tableList(options.orm, tableOperations.listComments, ctx, request, page);
+      return tableList(requestOrm(ctx, options), tableOperations.listComments, ctx, request, page);
     },
     runtime,
     {
@@ -709,7 +725,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.createComment,
-    (ctx, request) => tableCreate(options.orm, tableOperations.createComment, ctx, request),
+    (ctx, request) => tableCreate(requestOrm(ctx, options), tableOperations.createComment, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.createComment,
@@ -723,13 +739,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.deleteComment,
-    (ctx, request) => tableDelete(options.orm, tableOperations.deleteComment, ctx, request),
+    (ctx, request) => tableDelete(requestOrm(ctx, options), tableOperations.deleteComment, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.deleteComment,
       rateLimitPerMinute: rateLimits.deleteComment,
       timeoutSeconds: timeouts.deleteComment,
-      check: (ctx, request) => tableDeleteCheck(options.orm, tableOperations.deleteComment, ctx, request),
+      check: (ctx, request) => tableDeleteCheck(requestOrm(ctx, options), tableOperations.deleteComment, ctx, request),
     }
   );
   // A create of Note (D106): the runtime's handler runs it through the
@@ -738,7 +754,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.createNote,
-    (ctx, request) => tableCreate(options.orm, tableOperations.createNote, ctx, request),
+    (ctx, request) => tableCreate(requestOrm(ctx, options), tableOperations.createNote, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.createNote,
@@ -752,7 +768,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.createLabel,
-    (ctx, request) => tableCreate(options.orm, tableOperations.createLabel, ctx, request),
+    (ctx, request) => tableCreate(requestOrm(ctx, options), tableOperations.createLabel, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.createLabel,
@@ -766,7 +782,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.getLabel,
-    (ctx, request) => tableRead(options.orm, tableOperations.getLabel, ctx, request),
+    (ctx, request) => tableRead(requestOrm(ctx, options), tableOperations.getLabel, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.getLabel,
@@ -780,13 +796,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.mergeLabel,
-    (ctx, request) => tableMerge(options.orm, tableOperations.mergeLabel, ctx, request),
+    (ctx, request) => tableMerge(requestOrm(ctx, options), tableOperations.mergeLabel, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.mergeLabel,
       rateLimitPerMinute: rateLimits.mergeLabel,
       timeoutSeconds: timeouts.mergeLabel,
-      check: (ctx, request) => tableMergeCheck(options.orm, tableOperations.mergeLabel, ctx, request),
+      check: (ctx, request) => tableMergeCheck(requestOrm(ctx, options), tableOperations.mergeLabel, ctx, request),
     }
   );
   // A list of Member (D106): the runtime's handler runs it through the
@@ -797,7 +813,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.listMembers,
     (ctx, request) => {
       const page = readPage(ctx.query, operationSpecs.listMembers.page);
-      return tableList(options.orm, tableOperations.listMembers, ctx, request, page);
+      return tableList(requestOrm(ctx, options), tableOperations.listMembers, ctx, request, page);
     },
     runtime,
     {
@@ -812,7 +828,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.createMember,
-    (ctx, request) => tableCreate(options.orm, tableOperations.createMember, ctx, request),
+    (ctx, request) => tableCreate(requestOrm(ctx, options), tableOperations.createMember, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.createMember,
@@ -832,7 +848,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       const page = readPage(ctx.query, operationSpecs.listNotes.page);
       // The page names the sort it was read in (D60, amended): readPage
       // unbinds the cursor, and bindPage binds the next.
-      return tableList(options.orm, tableOperations.listNotes, ctx, request, page, filter).then(outcome => bindPage(outcome, page));
+      return tableList(requestOrm(ctx, options), tableOperations.listNotes, ctx, request, page, filter).then(outcome => bindPage(outcome, page));
     },
     runtime,
     {
@@ -847,13 +863,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.deleteNote,
-    (ctx, request) => tableDelete(options.orm, tableOperations.deleteNote, ctx, request),
+    (ctx, request) => tableDelete(requestOrm(ctx, options), tableOperations.deleteNote, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.deleteNote,
       rateLimitPerMinute: rateLimits.deleteNote,
       timeoutSeconds: timeouts.deleteNote,
-      check: (ctx, request) => tableDeleteCheck(options.orm, tableOperations.deleteNote, ctx, request),
+      check: (ctx, request) => tableDeleteCheck(requestOrm(ctx, options), tableOperations.deleteNote, ctx, request),
     }
   );
   // A read of Note (D106): the runtime's handler runs it through the
@@ -862,7 +878,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.getNote,
-    (ctx, request) => tableRead(options.orm, tableOperations.getNote, ctx, request),
+    (ctx, request) => tableRead(requestOrm(ctx, options), tableOperations.getNote, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.getNote,
@@ -876,13 +892,13 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.updateNote,
-    (ctx, request) => tableUpdate(options.orm, tableOperations.updateNote, ctx, request),
+    (ctx, request) => tableUpdate(requestOrm(ctx, options), tableOperations.updateNote, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.updateNote,
       rateLimitPerMinute: rateLimits.updateNote,
       timeoutSeconds: timeouts.updateNote,
-      check: (ctx, request) => tableUpdateCheck(options.orm, tableOperations.updateNote, ctx, request),
+      check: (ctx, request) => tableUpdateCheck(requestOrm(ctx, options), tableOperations.updateNote, ctx, request),
     }
   );
   // A read of Issue (D106): the runtime's handler runs it through the
@@ -891,7 +907,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.getIssueForGuest,
-    (ctx, request) => tableRead(options.orm, tableOperations.getIssueForGuest, ctx, request),
+    (ctx, request) => tableRead(requestOrm(ctx, options), tableOperations.getIssueForGuest, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.getIssueForGuest,
@@ -907,7 +923,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.listTeams,
     (ctx, request) => {
       const page = readPage(ctx.query, operationSpecs.listTeams.page);
-      return tableList(options.orm, tableOperations.listTeams, ctx, request, page);
+      return tableList(requestOrm(ctx, options), tableOperations.listTeams, ctx, request, page);
     },
     runtime,
     {
@@ -922,7 +938,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.createTeam,
-    (ctx, request) => tableCreate(options.orm, tableOperations.createTeam, ctx, request),
+    (ctx, request) => tableCreate(requestOrm(ctx, options), tableOperations.createTeam, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.createTeam,
@@ -936,7 +952,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.getTeam,
-    (ctx, request) => tableRead(options.orm, tableOperations.getTeam, ctx, request),
+    (ctx, request) => tableRead(requestOrm(ctx, options), tableOperations.getTeam, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.getTeam,
@@ -948,7 +964,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.summarizeTeam,
     (ctx, request) =>
-      implementations.teams.summarizeTeam(
+      requestImplementations(ctx, options, implementations).teams.summarizeTeam(
         {
           id: request.path['id'] as IdentityUUID,
         },
@@ -973,7 +989,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       const page = readPage(ctx.query, operationSpecs.listIssues.page);
       // The page names the sort it was read in (D60, amended): readPage
       // unbinds the cursor, and bindPage binds the next.
-      return tableList(options.orm, tableOperations.listIssues, ctx, request, page, filter).then(outcome => bindPage(outcome, page));
+      return tableList(requestOrm(ctx, options), tableOperations.listIssues, ctx, request, page, filter).then(outcome => bindPage(outcome, page));
     },
     runtime,
     {
@@ -988,7 +1004,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.createIssue,
-    (ctx, request) => tableCreate(options.orm, tableOperations.createIssue, ctx, request),
+    (ctx, request) => tableCreate(requestOrm(ctx, options), tableOperations.createIssue, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.createIssue,
@@ -1002,7 +1018,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.createWatchedIssue,
-    (ctx, request) => tableCreate(options.orm, tableOperations.createWatchedIssue, ctx, request),
+    (ctx, request) => tableCreate(requestOrm(ctx, options), tableOperations.createWatchedIssue, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.createWatchedIssue,
@@ -1018,7 +1034,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.listWatchedComments,
     (ctx, request) => {
       const page = readPage(ctx.query, operationSpecs.listWatchedComments.page);
-      return tableList(options.orm, tableOperations.listWatchedComments, ctx, request, page);
+      return tableList(requestOrm(ctx, options), tableOperations.listWatchedComments, ctx, request, page);
     },
     runtime,
     {
@@ -1035,7 +1051,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     operationSpecs.listWatchedIssues,
     (ctx, request) => {
       const page = readPage(ctx.query, operationSpecs.listWatchedIssues.page);
-      return tableList(options.orm, tableOperations.listWatchedIssues, ctx, request, page);
+      return tableList(requestOrm(ctx, options), tableOperations.listWatchedIssues, ctx, request, page);
     },
     runtime,
     {
@@ -1050,7 +1066,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.getWatchedIssue,
-    (ctx, request) => tableRead(options.orm, tableOperations.getWatchedIssue, ctx, request),
+    (ctx, request) => tableRead(requestOrm(ctx, options), tableOperations.getWatchedIssue, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.getWatchedIssue,
@@ -1064,14 +1080,36 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.updateWatchedIssue,
-    (ctx, request) => tableUpdate(options.orm, tableOperations.updateWatchedIssue, ctx, request),
+    (ctx, request) => tableUpdate(requestOrm(ctx, options), tableOperations.updateWatchedIssue, ctx, request),
     runtime,
     {
       bodyLimitBytes: bodyLimits.updateWatchedIssue,
       rateLimitPerMinute: rateLimits.updateWatchedIssue,
       timeoutSeconds: timeouts.updateWatchedIssue,
-      check: (ctx, request) => tableUpdateCheck(options.orm, tableOperations.updateWatchedIssue, ctx, request),
+      check: (ctx, request) => tableUpdateCheck(requestOrm(ctx, options), tableOperations.updateWatchedIssue, ctx, request),
     }
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind' | 'orm'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * its implementations,
+ * the repositories of fixture-tracker-db opened for its schema, or a transaction over them,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations, FixtureTrackerDbOrm>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind: bindingImplementations(bind) } as RouterOptions<E>);
 }

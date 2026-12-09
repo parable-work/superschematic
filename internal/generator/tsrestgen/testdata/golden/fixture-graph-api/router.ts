@@ -19,7 +19,11 @@
 import { Hono, type Env } from 'hono';
 import { graphArrange, graphBranch, graphCommit, graphCompose, graphDiff, graphDiscard, graphEntityHistory, graphHistory, graphMaterialize, graphMerge, graphRebase, graphRef, graphRelease, graphReleased, graphRevert, graphSave, graphSeal, type GraphOperation, type GraphSet, type OperationSpec } from '@superschematic/http-runtime';
 import {
+  bindingImplementations,
   mountOperation,
+  requestImplementations,
+  requestOrm,
+  type RequestBinder,
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
@@ -344,6 +348,18 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /** Per-operation timeouts in seconds; overrides the schema's @timeout (0 disables). */
   timeouts?: Partial<Record<OperationName, number>>;
   /**
+   * Resolves what each request runs with (#1094, #1097), from its Hono
+   * context: its implementations, the repositories opened for its schema
+   * (createOrm(pool, { schema })) or a transaction over them, and its
+   * caller with the permissions it holds now. The binding is the
+   * request's alone (ctx.binding). A router with a binder runs through the
+   * binding's repositories and never through orm, and refuses a request
+   * whose binding names none. A binding's caller passes the permission
+   * gate an authenticator's does. buildRequestRouter builds the router
+   * from the binder alone.
+   */
+  bind?: RequestBinder<E, Implementations, FixtureVersionGraphDbOrm>;
+  /**
    * The repositories of fixture-version-graph-db (Deps.orm), through which the graph
    * operations (D138) read the root and the graph's refs and commits.
    */
@@ -367,7 +383,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 
 /**
  * Mounts every operation of the schema on a new Hono router. Mount it at '/' of the application.
- * Throws without options.orm, the repositories the graph operations run through (D138).
+ * Throws without options.orm, the repositories the graph operations run through (D138), unless options.bind brings each request's.
  * Throws without the facade of each version graph in options.graphs (D138).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, routerOptions: RouterOptions<E>): Hono<E> {
@@ -375,7 +391,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   // unless the options name them.
   const options: RouterOptions<E> =
     implementations.responseHeaders && !routerOptions?.responseHeaders ? { ...routerOptions, responseHeaders: implementations.responseHeaders } : routerOptions;
-  if (!options.orm) {
+  if (!options.orm && !options.bind) {
     throw new Error('RouterOptions.orm is required: it runs the graph operations of fixture-graph-api (D138)');
   }
   if (!options.graphs?.recipe) {
@@ -396,7 +412,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getRecipe,
     (ctx, request) =>
-      implementations.recipe.getRecipe(
+      requestImplementations(ctx, options, implementations).recipe.getRecipe(
         {
           id: request.path['id'] as IdentityUUID,
         },
@@ -415,7 +431,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.materialize,
-    (ctx, request) => graphMaterialize(options.orm, options.graphs.recipe, graphOperations.materialize, ctx, request),
+    (ctx, request) => graphMaterialize(requestOrm(ctx, options), options.graphs.recipe, graphOperations.materialize, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.materialize,
@@ -429,7 +445,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.diff,
-    (ctx, request) => graphDiff(options.orm, options.graphs.recipe, graphOperations.diff, ctx, request),
+    (ctx, request) => graphDiff(requestOrm(ctx, options), options.graphs.recipe, graphOperations.diff, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.diff,
@@ -443,7 +459,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.entityHistory,
-    (ctx, request) => graphEntityHistory(options.orm, options.graphs.recipe, graphOperations.entityHistory, ctx, request),
+    (ctx, request) => graphEntityHistory(requestOrm(ctx, options), options.graphs.recipe, graphOperations.entityHistory, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.entityHistory,
@@ -457,7 +473,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.branch,
-    (ctx, request) => graphBranch(options.orm, options.graphs.recipe, graphOperations.branch, ctx, request),
+    (ctx, request) => graphBranch(requestOrm(ctx, options), options.graphs.recipe, graphOperations.branch, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.branch,
@@ -471,7 +487,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.ref,
-    (ctx, request) => graphRef(options.orm, options.graphs.recipe, graphOperations.ref, ctx, request),
+    (ctx, request) => graphRef(requestOrm(ctx, options), options.graphs.recipe, graphOperations.ref, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.ref,
@@ -485,7 +501,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.arrange,
-    (ctx, request) => graphArrange(options.orm, options.graphs.recipe, graphOperations.arrange, ctx, request),
+    (ctx, request) => graphArrange(requestOrm(ctx, options), options.graphs.recipe, graphOperations.arrange, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.arrange,
@@ -499,7 +515,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.commit,
-    (ctx, request) => graphCommit(options.orm, options.graphs.recipe, graphOperations.commit, ctx, request),
+    (ctx, request) => graphCommit(requestOrm(ctx, options), options.graphs.recipe, graphOperations.commit, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.commit,
@@ -513,7 +529,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.discard,
-    (ctx, request) => graphDiscard(options.orm, options.graphs.recipe, graphOperations.discard, ctx, request),
+    (ctx, request) => graphDiscard(requestOrm(ctx, options), options.graphs.recipe, graphOperations.discard, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.discard,
@@ -527,7 +543,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.save,
-    (ctx, request) => graphSave(options.orm, options.graphs.recipe, graphOperations.save, ctx, request),
+    (ctx, request) => graphSave(requestOrm(ctx, options), options.graphs.recipe, graphOperations.save, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.save,
@@ -541,7 +557,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.history,
-    (ctx, request) => graphHistory(options.orm, options.graphs.recipe, graphOperations.history, ctx, request),
+    (ctx, request) => graphHistory(requestOrm(ctx, options), options.graphs.recipe, graphOperations.history, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.history,
@@ -555,7 +571,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.merge,
-    (ctx, request) => graphMerge(options.orm, options.graphs.recipe, graphOperations.merge, ctx, request),
+    (ctx, request) => graphMerge(requestOrm(ctx, options), options.graphs.recipe, graphOperations.merge, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.merge,
@@ -569,7 +585,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.rebase,
-    (ctx, request) => graphRebase(options.orm, options.graphs.recipe, graphOperations.rebase, ctx, request),
+    (ctx, request) => graphRebase(requestOrm(ctx, options), options.graphs.recipe, graphOperations.rebase, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.rebase,
@@ -583,7 +599,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.revert,
-    (ctx, request) => graphRevert(options.orm, options.graphs.recipe, graphOperations.revert, ctx, request),
+    (ctx, request) => graphRevert(requestOrm(ctx, options), options.graphs.recipe, graphOperations.revert, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.revert,
@@ -597,7 +613,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.seal,
-    (ctx, request) => graphSeal(options.orm, options.graphs.recipe, graphOperations.seal, ctx, request),
+    (ctx, request) => graphSeal(requestOrm(ctx, options), options.graphs.recipe, graphOperations.seal, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.seal,
@@ -611,7 +627,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.compose,
-    (ctx, request) => graphCompose(options.orm, options.graphs.recipe, graphOperations.compose, ctx, request),
+    (ctx, request) => graphCompose(requestOrm(ctx, options), options.graphs.recipe, graphOperations.compose, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.compose,
@@ -625,7 +641,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.release,
-    (ctx, request) => graphRelease(options.orm, options.graphs.recipe, graphOperations.release, ctx, request),
+    (ctx, request) => graphRelease(requestOrm(ctx, options), options.graphs.recipe, graphOperations.release, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.release,
@@ -639,7 +655,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.released,
-    (ctx, request) => graphReleased(options.orm, options.graphs.recipe, graphOperations.released, ctx, request),
+    (ctx, request) => graphReleased(requestOrm(ctx, options), options.graphs.recipe, graphOperations.released, ctx, request),
     options,
     {
       bodyLimitBytes: bodyLimits.released,
@@ -659,6 +675,28 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     options.mcp
   );
   return router;
+}
+
+/** The options of buildRequestRouter: RouterOptions but the binder, and the repositories, which each request's binding brings. */
+export type RequestRouterOptions<E extends Env = Env> = Omit<RouterOptions<E>, 'bind' | 'orm'>;
+
+/**
+ * Builds the router of a host that resolves what each request runs with
+ * (#1094, #1097). bind is called for each request with its Hono context,
+ * and resolves the request's binding:
+ * its implementations,
+ * the repositories of fixture-version-graph-db opened for its schema, or a transaction over them,
+ * and its caller with the permissions it holds now.
+ * The router holds none of them itself, so nothing of one request reaches
+ * another, and a request whose binding lacks what its operation runs with
+ * is refused. It is buildRouter with options.bind, and mounts the same
+ * routes.
+ */
+export function buildRequestRouter<E extends Env = Env>(
+  bind: RequestBinder<E, Implementations, FixtureVersionGraphDbOrm>,
+  options: RequestRouterOptions<E>
+): Hono<E> {
+  return buildRouter<E>({} as Implementations, { ...options, bind: bindingImplementations(bind) } as RouterOptions<E>);
 }
 
 /**

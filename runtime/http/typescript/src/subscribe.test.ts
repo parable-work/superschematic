@@ -751,6 +751,80 @@ describe('Hono @subscribable SSE routes', () => {
     expect(hub.openStreamCount('user-1')).toBe(0);
   });
 
+  test("on a router that binds each request, a re-run binds anew: the binding's caller as it is now, and its repositories", async () => {
+    const hub = createSubscriptionHub();
+    // What the gateway says now: the caller's permission set, and the schema its rows are read from.
+    let permissions: string[] | undefined = ['orders.read'];
+    let schema = 'tenant_a';
+    let bound = 0;
+    let resolves = true;
+
+    const app = new Hono();
+    mountOperation(
+      app,
+      makeSpec({
+        watches: [{ table: 'Order', sqlTable: 'order' }],
+        maxStreamsPerCaller: 4,
+        minIntervalMs: 0,
+        maxLifetimeSeconds: 60,
+      }),
+      async ctx => ({ schema: (ctx.binding?.orm as { schema: string }).schema, permissions: ctx.principal?.permissions }),
+      {
+        subscriptions: hub,
+        // An authenticator that would admit anyone: the binding's caller stands.
+        authenticate: async () => ({ subject: 'user-1', permissions: ['orders'] }),
+        bind: () => {
+          bound++;
+          if (!resolves) throw new Error('the gateway is down');
+          return { orm: { schema }, caller: { principal: { subject: 'user-1' }, permissions } };
+        },
+      }
+    );
+    const open = () => app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' } }));
+
+    // 1. A re-run reads the binding of now.
+    const sse1 = new SseReader(await open());
+    expect(JSON.parse((await sse1.next())!.data)).toEqual({ schema: 'tenant_a', permissions: ['orders.read'] });
+    expect(bound).toBe(1);
+    permissions = ['orders.read', 'orders.export'];
+    schema = 'tenant_b';
+    hub.notify({ table: 'order', key: 'o-1' });
+    expect(JSON.parse((await sse1.next())!.data)).toEqual({ schema: 'tenant_b', permissions: ['orders.read', 'orders.export'] });
+    expect(bound).toBe(2);
+
+    // 2. A set revoked at the gateway ends the stream with 403, a missing one too.
+    permissions = [];
+    hub.notify({ table: 'order', key: 'o-1' });
+    const revoked = await sse1.next();
+    expect(revoked?.event).toBe('error');
+    expect(JSON.parse(revoked!.data)).toMatchObject({ status: 403 });
+    expect(await sse1.next()).toBeNull();
+    expect(hub.openStreamCount('user-1')).toBe(0);
+
+    permissions = ['orders.read'];
+    const sse2 = new SseReader(await open());
+    expect(await sse2.next()).not.toBeNull();
+    permissions = undefined;
+    hub.notify({ table: 'order', key: 'o-1' });
+    const missing = await sse2.next();
+    expect(missing?.event).toBe('error');
+    expect(JSON.parse(missing!.data)).toMatchObject({ status: 403 });
+    expect(await sse2.next()).toBeNull();
+
+    // 3. A binder that fails on a re-run ends the stream: the binding of before is not run again.
+    permissions = ['orders.read'];
+    const sse3 = new SseReader(await open());
+    expect(await sse3.next()).not.toBeNull();
+    resolves = false;
+    hub.notify({ table: 'order', key: 'o-1' });
+    const failed = await sse3.next();
+    expect(failed?.event).toBe('error');
+    expect(JSON.parse(failed!.data)).toMatchObject({ status: 500 });
+    expect(failed!.data).not.toContain('gateway');
+    expect(await sse3.next()).toBeNull();
+    expect(hub.openStreamCount('user-1')).toBe(0);
+  });
+
   test('emits event: reconnect and closes cleanly when maxLifetimeSeconds elapses', async () => {
     const hub = createSubscriptionHub();
     const app = new Hono();
