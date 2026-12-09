@@ -84,6 +84,19 @@ impl EventSource {
         }
     }
 
+    /// The source whose row is projected into its data as the view `V`
+    /// reads and writes it: the row's fields `V` declares, by their names.
+    #[must_use]
+    pub fn viewed_as<V>(self) -> Self
+    where
+        V: serde::de::DeserializeOwned + Serialize + 'static,
+    {
+        self.projected(Arc::new(|row: &Values| {
+            let view: V = serde_json::from_value(Value::Object(row.clone()))?;
+            Ok(serde_json::to_value(view)?)
+        }))
+    }
+
     /// The source whose row is projected into its data by `project`.
     #[must_use]
     pub fn projected(mut self, project: EventProjection) -> Self {
