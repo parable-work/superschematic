@@ -3500,6 +3500,7 @@ decorator gives it:
 | `concurrency` | 1 | how many messages of each of the table's behavior queues an instance handles at a time; an environment's settings change it |
 | `grace` | `"8s"` | how long a stopping worker lets its running handlers finish before it gives their messages back |
 | `permissions` | none | the permissions the worker's commands hold: a `then` whose transition names a permission the worker lacks still fires, and records `forbidden` |
+| `sinks` | none | binds an event its table's behaviors emit to an operation the schema's `@behaviorOperations` set serves or to a named host sink, as data, in place of the event's `Workers` method ([Event sinks](/superschematic/reference/event-sinks/)) |
 
 A deadline re-armed or cancelled while the worker holds its message never
 fires on its old arming: the worker finds its claim gone, runs nothing and
@@ -4115,6 +4116,37 @@ when it enters a state `endOn` names, the worker finishes the row's
 schedules. An API that serves `@behaviorOperations(Problem)` and declares
 no `@behaviorWorker(Problem)` is warned, naming what waits (`deadlines
 (Schedules), changes (Schedules) and events (Schedules: run)`).
+
+### An event without a method
+
+A TypeScript worker may take an event with no `Workers` method (#1096).
+The worker's `sinks` bind the event's kind to an operation the set
+serves, to a named host sink, or to both, as data, and the worker runs
+them in the transaction that completes the event:
+
+```ts
+@behaviorWorker(Problem, {
+  permissions: ["problems.schedule"],
+  sinks: [
+    {
+      use: "Schedules",
+      kind: "run",
+      operation: "ProblemActions.schedulesReportRun",
+      map: { id: "event.key", name: "payload.name", run: "payload.run", attempt: "payload.attempt" },
+      constants: { outcome: "told" }
+    }
+  ]
+})
+export abstract class ProblemWakeUps {}
+```
+
+The run is reported as the worker, which `permissions` lets do so, and
+the API then declares no `problemWakeUpsSchedulesRun`: an event has its
+sinks or its method, never both. What a sink may name, who runs it, how
+a host sink is delivered and what loading refuses are in
+[Event sinks](/superschematic/reference/event-sinks/). The same applies
+to every table whose behaviors emit events: Pool's `recheck`,
+Recurrence's, Moderation's and Comments'.
 
 ## A table's pool and its rechecks
 

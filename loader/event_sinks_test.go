@@ -1,6 +1,7 @@
 package loader
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -39,12 +40,18 @@ type sinkAPI struct {
 	// authoring package's types, which refuse a sink of the wrong shape
 	// before the reader sees it: the reader must refuse it on its own.
 	cast bool
+	// raw, when set, is the whole schema file as written, in the form
+	// the case names.
+	raw string
 }
 
 const sinkAPIConfig = `{"name": "sink-api", "kind": "API", "dependencies": [{"name": "fixture-schedules-db", "kind": "DB"}], "outputs": {}}`
 
 // source is the API's schema file in form.
 func (a sinkAPI) source(form string) string {
+	if a.raw != "" {
+		return a.raw
+	}
 	permissions := a.permissions
 	if permissions == "" {
 		permissions = `["problems.schedule"]`
@@ -552,6 +559,80 @@ func TestEventSinkWarnsOfAPermissionTheCoreChecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEventSinksFixtureExpands (#1096): fixture-event-sinks-api loads over
+// fixture-schedules-db to the IR its golden holds: the worker's sinks as
+// its schema declares them, the host sink first, and what the loader
+// resolved them to, the operation first. Regenerate with:
+//
+//	go test ./loader -run TestEventSinksFixtureExpands -update
+func TestEventSinksFixtureExpands(t *testing.T) {
+	api, err := LoadService(filepath.FromSlash("../internal/loader/tsreader/testdata/services/fixture-event-sinks-api"), WithWarnings(func(*verify.Diagnostic) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compareExpanded(t, api, "fixture-event-sinks-api.expanded.json")
+}
+
+// TestEventSinkDocsExample (#1096): the worked example of the event sinks
+// reference (docs/src/content/docs/reference/event-sinks.md), its
+// TypeScript and its YAML, loads over fixture-schedules-db, which the
+// page's schedules-db stands for, and the two forms declare and resolve to
+// the same sinks.
+func TestEventSinkDocsExample(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join(testpaths.RepoRoot(t), filepath.FromSlash("docs/src/content/docs/reference/event-sinks.md")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// block is the first fenced block of lang after the page's heading.
+	block := func(lang string) string {
+		_, example, found := strings.Cut(string(page), "## A worked example")
+		if !found {
+			t.Fatal("the page has no worked example")
+		}
+		_, body, found := strings.Cut(example, "```"+lang+"\n")
+		if !found {
+			t.Fatalf("the worked example has no %s block", lang)
+		}
+		body, _, _ = strings.Cut(body, "\n```")
+		return strings.ReplaceAll(body, "@acme/schedules-db", "@schemas/fixture-schedules-db") + "\n"
+	}
+	workers := map[string]string{}
+	for form, lang := range map[string]string{"ts": "ts", "yaml": "yaml"} {
+		dir, load := sinkService(t, form, sinkAPI{raw: block(lang)}, sinkDB(t))
+		schema, err := LoadService(dir, load)
+		if err != nil {
+			t.Fatalf("the %s example: %v", lang, err)
+		}
+		worker := schema.Worker("ProblemWakeUps")
+		if worker == nil || len(worker.BehaviorWorker.Sinks) != 2 || len(worker.BoundSinks) != 2 || worker.BoundSinks[0].Operation == nil || worker.BoundSinks[1].Host == nil {
+			t.Fatalf("the %s example's ProblemWakeUps = %+v", lang, worker)
+		}
+		data, err := json.Marshal(struct {
+			Declared []*ir.EventSink
+			Bound    []*ir.EventSinkBinding
+			Payload  *ir.TypeDef
+		}{worker.BehaviorWorker.Sinks, worker.BoundSinks, withoutOwner(schema.Types["ProblemWoke"])})
+		if err != nil {
+			t.Fatal(err)
+		}
+		workers[form] = string(data)
+	}
+	if workers["ts"] != workers["yaml"] {
+		t.Errorf("the two forms differ:\nts:   %s\nyaml: %s", workers["ts"], workers["yaml"])
+	}
+}
+
+// withoutOwner is td without the file that declares it and its comment,
+// which differ between a schema's forms.
+func withoutOwner(td *ir.TypeDef) *ir.TypeDef {
+	if td == nil {
+		return nil
+	}
+	copied := *td
+	copied.Owner, copied.Comment = "", ""
+	return &copied
 }
 
 // TestEventSinkTargetsTheWorkerMayNotRun (#1096): the verification pass

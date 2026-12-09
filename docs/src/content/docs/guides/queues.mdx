@@ -640,6 +640,12 @@ implementation that predates them fails, saying what to add, as it does
 for a `@worker`. A behavior worker of a table that emits no events has no
 method, and an API whose workers are all such needs no `Workers`.
 
+A TypeScript worker may take an event with no method at all: the
+worker's `sinks` bind its kind to an operation of the schema or to a
+named host sink, as data, and the worker runs them in the same
+transaction (#1096). The event then has no method of `Workers`
+([Event sinks](/superschematic/reference/event-sinks/)).
+
 A pool member's recheck is such an event: the core calls no provider, so
 your method asks the member's provider whether it has room and reports
 what it says through the event's transaction. A check with room made at
