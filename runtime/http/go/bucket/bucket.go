@@ -3,11 +3,14 @@
 // object storage the API's implementation puts, gets, deletes and lists
 // objects in, and signs URLs for, so that a browser uploads or downloads an
 // object directly. The generated Deps holds a Bucket per listed bucket, and
-// the generated entrypoint fills it with the implementation the bucket's
-// provider needs: GCS's, which a server some environment reaches a bucket
-// from links, and which reaches the local target's emulator too. No
-// provider's client is in this package, so a module that imports it
-// requires none.
+// the generated entrypoint fills it with Open, which picks the
+// implementation the bucket's provider needs (#1088): GCS's, which the
+// entrypoint's buckets.go passes it and which reaches the local target's
+// emulator too; S3's (S3Bucket), Azure Blob Storage's (AzureBucket) and a
+// local directory's (LocalBucket), which this package holds over net/http
+// and the file system; under the connection's prefix (NewPrefix). No
+// provider's client module is required by this package, so a module that
+// imports it requires none.
 package bucket
 
 import (

@@ -281,7 +281,8 @@ func isBucketRegion(region string) bool {
 	}
 	for i := 0; i < len(region); i++ {
 		c := region[i]
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+		letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if !letter && (c < '0' || c > '9') && c != '-' {
 			return false
 		}
 	}
@@ -296,7 +297,7 @@ func isStorageAccount(account string) bool {
 	}
 	for i := 0; i < len(account); i++ {
 		c := account[i]
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
 			return false
 		}
 	}
