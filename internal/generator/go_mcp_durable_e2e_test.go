@@ -57,12 +57,6 @@ func withDurableMCP(schemas map[string]*ir.Schema, configs map[string]*schemacon
 	add("McpEventSubscription", false, "", ir.MCPEventsPartSubscriptions)
 	mcptasks.Expand(db)
 	mcpevents.Expand(db)
-	// The subscription's signing secret is held sealed, Encrypted<T> (D85).
-	for _, field := range db.Types["McpEventSubscription"].Fields {
-		if field.Name == "secret" {
-			field.Encrypted, field.EncryptedAtRest, field.Secret = false, true, true
-		}
-	}
 	dbConfig := *configs[wiringDB]
 	outputs := map[string]any{}
 	for key, value := range dbConfig.Outputs {
