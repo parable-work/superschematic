@@ -102,6 +102,7 @@ pub use events::{
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use events_bridge::{
     EventProjection, EventSource, McpEventBridge, McpEventDelivery, NotifierSubjectAuthorizer,
+    SecretMask, SecretRule,
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use events_sql::{

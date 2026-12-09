@@ -54,13 +54,15 @@ pub type EventProjection = Arc<dyn Fn(&Values) -> Result<Value, BoxError> + Send
 
 /// A database `@event` an MCP event bridges: the MCP event's name, the
 /// event's table (its type's name) and kind, and the projection of the
-/// table's row into the MCP event's data, the row itself unless set.
+/// table's row into the MCP event's data, the row itself unless set, with
+/// the secret fields `mask` names cleared.
 #[derive(Clone)]
 pub struct EventSource {
     pub name: String,
     pub table: String,
     pub kind: String,
     pub project: Option<EventProjection>,
+    pub mask: Option<Arc<SecretMask>>,
 }
 
 impl std::fmt::Debug for EventSource {
@@ -81,7 +83,30 @@ impl EventSource {
             table: table.into(),
             kind: kind.into(),
             project: None,
+            mask: None,
         }
+    }
+
+    /// The source whose data has the secret fields `mask` names cleared,
+    /// as the view's mask helper clears them in Go (`MaskSecrets`) and
+    /// TypeScript (`maskSecrets<View>`): a bridged occurrence carries no
+    /// `Secret<T>` or `Encrypted<T>` value into the log or a webhook.
+    #[must_use]
+    pub fn masking(mut self, mask: SecretMask) -> Self {
+        self.mask = Some(Arc::new(mask));
+        self
+    }
+
+    /// The occurrence's data of `row`: projected, then masked.
+    fn data_of(&self, row: &Values) -> Result<Value, BoxError> {
+        let mut data = match &self.project {
+            Some(project) => project(row)?,
+            None => Value::Object(row.clone()),
+        };
+        if let Some(mask) = &self.mask {
+            mask.apply(&mut data);
+        }
+        Ok(data)
     }
 
     /// The source whose row is projected into its data as the view `V`
@@ -102,6 +127,76 @@ impl EventSource {
     pub fn projected(mut self, project: EventProjection) -> Self {
         self.project = Some(project);
         self
+    }
+}
+
+/// The secret fields of a view, by their JSON names, and of the generated
+/// types its fields hold (#1106). Its JSON, which a generated crate writes,
+/// maps each field to `{"clear": value}`, the value a secret field is
+/// cleared to, or to `{"nested": {"mask": {...}, "map": bool}}`, the mask
+/// of the type the field holds (in a list, a list of lists, or a map's
+/// values when `map`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct SecretMask(std::collections::BTreeMap<String, SecretRule>);
+
+/// What a [`SecretMask`] does to one field.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretRule {
+    /// The field is secret: its value becomes this one, `null` for an
+    /// optional field, `[]` for a list, or the zero of its type.
+    Clear(Value),
+    /// The field holds a generated type with secret fields of its own.
+    Nested {
+        mask: SecretMask,
+        #[serde(default)]
+        map: bool,
+    },
+}
+
+impl SecretMask {
+    /// The mask its JSON describes.
+    pub fn parse(json: &str) -> Result<Self, BoxError> {
+        serde_json::from_str(json).map_err(|err| format!("mcp: a secret mask: {err}").into())
+    }
+
+    /// Clears the secret fields of `value`, an object of the masked type.
+    pub fn apply(&self, value: &mut Value) {
+        let Value::Object(fields) = value else {
+            return;
+        };
+        for (name, rule) in &self.0 {
+            match rule {
+                SecretRule::Clear(cleared) => {
+                    fields.insert(name.clone(), cleared.clone());
+                }
+                SecretRule::Nested { mask, map } => {
+                    if let Some(held) = fields.get_mut(name) {
+                        mask.apply_held(held, *map);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Masks what a field holds: an object of the type, a list of them at
+    /// any depth, or, when `map`, a map's values.
+    fn apply_held(&self, held: &mut Value, map: bool) {
+        match held {
+            Value::Array(items) => {
+                for item in items {
+                    self.apply_held(item, map);
+                }
+            }
+            Value::Object(entries) if map => {
+                for item in entries.values_mut() {
+                    self.apply_held(item, false);
+                }
+            }
+            Value::Object(_) => self.apply(held),
+            _ => {}
+        }
     }
 }
 
@@ -307,11 +402,9 @@ impl RoutedEvents for McpEventBridge {
             .filter(|at| *at > 0)
             .unwrap_or(now);
         for source in sources {
-            let data = match &source.project {
-                Some(project) => project(&record)
-                    .map_err(|err| format!("mcp: the data of event {}: {err}", source.name))?,
-                None => Value::Object(record.clone()),
-            };
+            let data = source
+                .data_of(&record)
+                .map_err(|err| format!("mcp: the data of event {}: {err}", source.name))?;
             // One occurrence of each MCP event per database event, whose id
             // names both.
             let row = LogRow {
@@ -479,5 +572,64 @@ impl EventSubjectAuthorizer for NotifierSubjectAuthorizer {
             .reads_row(recipient_of(reader).as_ref(), subject_table, subject_key)
             .await
             .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EventSource, SecretMask};
+    use serde_json::json;
+
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Note {
+        text: String,
+        pin: Option<String>,
+    }
+
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct View {
+        id: String,
+        token: String,
+        recovery: Option<String>,
+        codes: Vec<String>,
+        notes: Vec<Note>,
+        by_name: std::collections::BTreeMap<String, Note>,
+    }
+
+    #[test]
+    fn a_bridged_view_carries_no_secret_value() {
+        let mask = SecretMask::parse(
+            r#"{
+                "token": {"clear": ""},
+                "recovery": {"clear": null},
+                "codes": {"clear": []},
+                "notes": {"nested": {"mask": {"pin": {"clear": null}}}},
+                "byName": {"nested": {"mask": {"pin": {"clear": null}}, "map": true}}
+            }"#,
+        )
+        .expect("the mask");
+        let source = EventSource::new("ticket.changed", "Ticket", "ticket.changed")
+            .viewed_as::<View>()
+            .masking(mask);
+        let row = json!({
+            "id": "t1", "token": "tok-SECRET", "recovery": "rec-SECRET", "codes": ["code-SECRET"],
+            "notes": [{"text": "hello", "pin": "pin-SECRET"}],
+            "byName": {"a": {"text": "hi", "pin": "pin2-SECRET"}},
+            "hidden": "not in the view"
+        });
+        let data = source
+            .data_of(row.as_object().expect("an object"))
+            .expect("the data");
+        let text = data.to_string();
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(!text.contains("hidden"), "{text}");
+        assert_eq!(data["id"], json!("t1"));
+        assert_eq!(data["token"], json!(""));
+        assert_eq!(data["recovery"], json!(null));
+        assert_eq!(data["codes"], json!([]));
+        assert_eq!(data["notes"][0]["text"], json!("hello"));
+        assert_eq!(data["byName"]["a"]["text"], json!("hi"));
     }
 }
