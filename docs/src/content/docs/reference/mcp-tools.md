@@ -1358,6 +1358,32 @@ readers. On SQLite, the file's commit hook wakes them. `events/subscribe` stores
 the caller's subscription with its signing secret sealed by the database's
 field keys. An event whose operation names permissions is listed and served
 only to a caller who passes the same permission check as a route with those
-permissions. The Go server does not yet write the log from database `@event`
-rows or deliver webhooks.
+permissions.
+
+In Go, the notifier's worker bridges the database's `@event` into the log. Each
+`@mcpEvent({ event })` of an `@mcpEvents(Table)` set whose payload is an object
+type is bridged, when the database has the notifier's dispatch queue. When a
+write raises the event, the worker routes it from that queue. In the route's
+transaction, it reads the row and projects it into the payload type, with
+secrets masked. It then appends one occurrence whose subject is the row. A
+caller sees the occurrence only while it reads the row. A route that runs
+again appends nothing twice.
+
+An event that offers `"webhook"` fans out in the same transaction. Each
+subscription that has not expired gets a delivery on `@mcpEvents("deliveries")`
+when three things hold:
+
+- its subscriber's permissions, narrowed to the roles a user holds now, pass the
+  event's check;
+- the subscriber reads the row;
+- its filter matches.
+
+`main.go` runs the deliveries worker. It POSTs the occurrence and the
+`subscriptionId`, signed with the subscription's secret (`webhook-id` is the
+`eventId`), through `NewWebhookHTTPClient` under `LoadWebhookPolicy()`, with a
+10 second timeout. A 2xx delivers it. A network error, 408, 429 or 5xx is
+retried with the queue's backoff until its retries are spent. Any other
+answer, or a refused target, makes the delivery dead at once. Three dead
+deliveries since a subscription last took one disable it: it expires.
+`@subscribable({ mcpEvent })` row changes are not bridged yet.
 
