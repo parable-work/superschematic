@@ -126,16 +126,25 @@ import { useCredential, type CredentialProvider, type CredentialWriteResult } fr
 import { readsMediaType, type ExtractedText, type FileProcessor } from './providers/files.js';
 import type { SearchProvider } from './providers/search.js';
 import {
+  AGENT_PACINGS,
+  MODEL_EFFORTS,
+  formatResourceSignalsPrompt,
+  isAgentPacing,
   isContextOverflowError,
+  isModelEffort,
   isUnsupportedImageError,
   modelContentText,
   stripBinaryContentBlocks,
   stripUnsupportedImages,
+  type AgentPacing,
   type ModelCompletion,
   type ModelContentBlock,
+  type ModelEffort,
   type ModelMessage,
+  type ModelResourceSignals,
   type ModelStreamEvent,
   type ModelTool,
+  type ModelTurn,
   type ModelUsage,
 } from './providers/model.js';
 import type { Providers } from './providers/registry.js';
@@ -460,6 +469,7 @@ export interface SubagentLineage {
   readonly inheritedMaxDepth: number;
   readonly parentAgentId?: string;
   readonly parentAgentName?: string;
+  readonly parentDeadlineMs?: number;
 }
 
 /** Bounded child run summary returned to a parent run from `await_subagents`. */
@@ -2806,6 +2816,92 @@ export function createAgents(options: AgentsOptions): Agents {
       inheritedMaxDepth,
       ...(typeof raw?.parentAgentId === 'string' ? { parentAgentId: raw.parentAgentId } : {}),
       ...(typeof raw?.parentAgentName === 'string' ? { parentAgentName: raw.parentAgentName } : {}),
+      ...(typeof raw?.parentDeadlineMs === 'number' && Number.isFinite(raw.parentDeadlineMs) && raw.parentDeadlineMs > 0
+        ? { parentDeadlineMs: Math.floor(raw.parentDeadlineMs) }
+        : {}),
+    };
+  };
+
+  const effortOf = (definition: Values | null | undefined): ModelEffort | undefined => {
+    const limits = (definition?.limits as Values | null | undefined) ?? {};
+    const raw = definition?.effort ?? limits.effort;
+    if (typeof raw !== 'string') return undefined;
+    const norm = raw.trim().toLowerCase();
+    return isModelEffort(norm) ? norm : undefined;
+  };
+
+  const pacingOf = (definition: Values | null | undefined): AgentPacing | undefined => {
+    const limits = (definition?.limits as Values | null | undefined) ?? {};
+    const raw = definition?.pacing ?? limits.pacing;
+    if (typeof raw !== 'string') return undefined;
+    const norm = raw.trim().toLowerCase();
+    return isAgentPacing(norm) ? norm : undefined;
+  };
+
+  const maxTokensOf = (definition: Values | null | undefined): number | undefined => {
+    const limits = (definition?.limits as Values | null | undefined) ?? {};
+    const raw = limits.maxTokens;
+    if (raw === undefined || raw === null) return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+  };
+
+  const effectiveMaxSecondsOf = (run: Values | null | undefined, definition: Values | null | undefined): number | undefined => {
+    const limits = (definition?.limits as Values | null | undefined) ?? {};
+    const rawMax = limits.maxSeconds ?? limits.wallSeconds;
+    let maxSeconds: number | undefined =
+      rawMax !== undefined && rawMax !== null && Number.isFinite(Number(rawMax)) && Number(rawMax) > 0
+        ? Math.floor(Number(rawMax))
+        : undefined;
+    const lineage = lineageOf(run);
+    if (lineage?.parentDeadlineMs !== undefined) {
+      const startMs = parseDateMs(run?.startedAt) ?? parseDateMs(run?.createdAt) ?? now().getTime();
+      const parentAllowance = Math.max(1, Math.floor((lineage.parentDeadlineMs - startMs) / 1000));
+      maxSeconds = maxSeconds !== undefined ? Math.min(maxSeconds, parentAllowance) : parentAllowance;
+    }
+    return maxSeconds;
+  };
+
+  const parseDateMs = (value: unknown): number | undefined => {
+    if (value instanceof Date) {
+      const ms = value.getTime();
+      return Number.isFinite(ms) ? ms : undefined;
+    }
+    if (typeof value === 'string' && value.trim()) {
+      const ms = Date.parse(value);
+      return Number.isFinite(ms) ? ms : undefined;
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    return undefined;
+  };
+
+  const resourceSignalsOf = (run: Values, definition: Values): ModelResourceSignals => {
+    const limits = (definition.limits as Values | null | undefined) ?? {};
+    const startMs = parseDateMs(run.startedAt) ?? parseDateMs(run.createdAt);
+    const elapsedSeconds = startMs !== undefined ? Math.max(0, Math.floor((now().getTime() - startMs) / 1000)) : undefined;
+    const maxSeconds = effectiveMaxSecondsOf(run, definition);
+    const remainingSeconds =
+      elapsedSeconds !== undefined && maxSeconds !== undefined ? Math.max(0, maxSeconds - elapsedSeconds) : undefined;
+    const turnsUsed = Math.max(0, Math.floor(Number(run.turns ?? 0)));
+    const rawMaxTurns = limits.maxTurns;
+    const maxTurns =
+      rawMaxTurns !== undefined && rawMaxTurns !== null && Number.isFinite(Number(rawMaxTurns)) && Number(rawMaxTurns) >= 0
+        ? Math.floor(Number(rawMaxTurns))
+        : undefined;
+    const remainingTurns = maxTurns !== undefined ? Math.max(0, maxTurns - turnsUsed) : undefined;
+    const inputTokens = Math.max(0, Math.floor(Number(run.inputTokens ?? 0)));
+    const outputTokens = Math.max(0, Math.floor(Number(run.outputTokens ?? 0)));
+    const pacing = pacingOf(definition);
+    return {
+      ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}),
+      ...(maxSeconds !== undefined ? { maxSeconds } : {}),
+      ...(remainingSeconds !== undefined ? { remainingSeconds } : {}),
+      turnsUsed,
+      ...(maxTurns !== undefined ? { maxTurns } : {}),
+      ...(remainingTurns !== undefined ? { remainingTurns } : {}),
+      inputTokens,
+      outputTokens,
+      ...(pacing !== undefined ? { pacing } : {}),
     };
   };
 
@@ -3457,7 +3553,12 @@ export function createAgents(options: AgentsOptions): Agents {
     if (run.status === 'waiting' || run.status === 'queued') await moveRun(orm, runId, 'running');
     await leaseCall(runId, 'acquire');
     const limits = (definition.limits as Values | null) ?? {};
-    const maxSeconds = Number(limits.maxSeconds ?? 3600);
+    let maxSeconds = Number(limits.maxSeconds ?? 3600);
+    const runLineage = lineageOf(run);
+    if (runLineage?.parentDeadlineMs !== undefined) {
+      const remainingParentSeconds = Math.max(1, Math.floor((runLineage.parentDeadlineMs - now().getTime()) / 1000));
+      maxSeconds = Math.min(maxSeconds, remainingParentSeconds);
+    }
     const endsAt = new Date(now().getTime() + maxSeconds * 1000);
     const targets = targetsOf(run);
     if (targets.length === 0) return finish(runId, 'refused', 'the run has no target rows, so its token would reach nothing');
@@ -6847,6 +6948,17 @@ export function createAgents(options: AgentsOptions): Agents {
             parentTrust === 'entered' || parentUntrustedCount > 0 ? 'entered' : parentTrust;
           const rootRunId = currentLineage?.rootRunId ?? String(run.id);
           const childDepth = currentDepth + 1;
+          const parentResources = resourceSignalsOf(latestParent, definition);
+          const parentStartMs = parseDateMs(latestParent.startedAt) ?? parseDateMs(latestParent.createdAt) ?? now().getTime();
+          const parentEffectiveMaxSeconds = effectiveMaxSecondsOf(latestParent, definition);
+          const parentDeadlineMs =
+            currentLineage?.parentDeadlineMs !== undefined
+              ? parentEffectiveMaxSeconds !== undefined
+                ? Math.min(currentLineage.parentDeadlineMs, parentStartMs + parentEffectiveMaxSeconds * 1000)
+                : currentLineage.parentDeadlineMs
+              : parentEffectiveMaxSeconds !== undefined
+                ? parentStartMs + parentEffectiveMaxSeconds * 1000
+                : undefined;
           const childLineagePayload: SubagentLineage = {
             parentRunId: String(run.id),
             rootRunId,
@@ -6860,6 +6972,7 @@ export function createAgents(options: AgentsOptions): Agents {
             inheritedMaxDepth: effectiveMaxDepth,
             parentAgentId: String(latestParent.agent),
             parentAgentName: String(latestParent.agentName ?? definition.name ?? ''),
+            ...(parentDeadlineMs !== undefined ? { parentDeadlineMs } : {}),
           };
           const parentCoord = coordinatorOf(latestParent);
           const childInput: Values = {
@@ -6923,6 +7036,7 @@ export function createAgents(options: AgentsOptions): Agents {
               status: 'queued',
               depth: childDepth,
               targets: childTargets,
+              ...(parentResources.remainingSeconds !== undefined ? { parentRemainingSeconds: parentResources.remainingSeconds } : {}),
             },
           };
         },
@@ -7612,6 +7726,27 @@ export function createAgents(options: AgentsOptions): Agents {
       messages.push({ role: 'user', content: ERROR_REFLECTION_HINT });
     }
 
+    const turnEffort = effortOf(definition);
+    const turnMaxTokens = maxTokensOf(definition);
+    const turnResources = resourceSignalsOf(run, definition);
+    const shouldInjectResources =
+      limits.resourceSignalPrompt === true ||
+      (turnResources.pacing !== undefined && limits.resourceSignalPrompt !== false);
+    if (shouldInjectResources) {
+      const signalText = formatResourceSignalsPrompt(turnResources);
+      if (signalText) {
+        messages.push({ role: 'user', content: signalText });
+      }
+    }
+    const buildModelTurn = (turnMessages: readonly ModelMessage[]): ModelTurn => ({
+      ...(definition.model ? { model: String(definition.model) } : {}),
+      messages: turnMessages,
+      tools: list,
+      ...(turnMaxTokens !== undefined ? { maxTokens: turnMaxTokens } : {}),
+      ...(turnEffort !== undefined ? { effort: turnEffort } : {}),
+      resources: turnResources,
+    });
+
     const { provider, slot } = await modelOf(definition);
     const maxContextRecoveries =
       typeof limits.maxContextRecoveriesPerTurn === 'number' && Number.isFinite(limits.maxContextRecoveriesPerTurn)
@@ -7712,6 +7847,7 @@ export function createAgents(options: AgentsOptions): Agents {
         toolCalls: redact(completion.toolCalls),
         stop: completion.stop,
         usage: completion.usage,
+        resources: resourceSignalsOf(latestRun ?? run, definition),
         ...(answeredModel ? { model: answeredModel } : {}),
         ...(pendingSteering.length > 0 ? { pendingSteering } : {}),
         ...(latestSteeringSeq > 0 ? { latestSteeringSeq } : {}),
@@ -7743,7 +7879,7 @@ export function createAgents(options: AgentsOptions): Agents {
     if (streamRequested && typeof provider.stream === 'function' && !needsPostTurnChecks) {
       const encoder = new TextEncoder();
       const streamFn = provider.stream.bind(provider);
-      const modelTurn = { ...(definition.model ? { model: String(definition.model) } : {}), messages, tools: list };
+      const modelTurn = buildModelTurn(messages);
       // Returning a streaming Response settles the HTTP handler before the model stream ends.
       // Keep the active withHyperdrive scope (and Cloudflare ctx.waitUntil) alive until the
       // SSE stream finishes persisting recordCompletion / recordFailure, and re-enter the
@@ -7825,7 +7961,7 @@ export function createAgents(options: AgentsOptions): Agents {
     }
 
     const invokeModelOnce = async (turnMessages: readonly ModelMessage[]): Promise<ModelCompletion> => {
-      const modelTurn = { ...(definition.model ? { model: String(definition.model) } : {}), messages: turnMessages, tools: list };
+      const modelTurn = buildModelTurn(turnMessages);
       let completion: ModelCompletion | undefined;
       if (streamRequested && typeof provider.stream === 'function') {
         for await (const ev of provider.stream(modelTurn)) {
@@ -9954,6 +10090,14 @@ export function createAgents(options: AgentsOptions): Agents {
       (typeof rawToolSurface !== 'string' || !AGENT_TOOL_SURFACES.includes(rawToolSurface.trim().toLowerCase() as AgentToolSurface))
     ) {
       throw new AgentsError(400, 'invalid_tool_surface', `toolSurface ${String(rawToolSurface)} must be one of ${AGENT_TOOL_SURFACES.join(', ')}`);
+    }
+    const rawEffort = merged.effort ?? mergedLimits.effort;
+    if (rawEffort !== undefined && rawEffort !== null && (typeof rawEffort !== 'string' || !isModelEffort(rawEffort.trim().toLowerCase()))) {
+      throw new AgentsError(400, 'invalid_effort', `effort ${String(rawEffort)} must be one of ${MODEL_EFFORTS.join(', ')}`);
+    }
+    const rawPacing = merged.pacing ?? mergedLimits.pacing;
+    if (rawPacing !== undefined && rawPacing !== null && (typeof rawPacing !== 'string' || !isAgentPacing(rawPacing.trim().toLowerCase()))) {
+      throw new AgentsError(400, 'invalid_pacing', `pacing ${String(rawPacing)} must be one of ${AGENT_PACINGS.join(', ')}`);
     }
     const hasOutOfProcessBroker = Boolean(options.credentialBroker || (options.credentialSlot && options.providers));
     const mergedCreds = (merged.credentials as unknown[] | null | undefined) ?? [];

@@ -112,6 +112,8 @@ func checkAgentFields(td *ir.TypeDef, decorator string, r *Result) {
 // maxLifetimeSeconds is refused fail-closed.
 func checkAgentExecutionDefaults(td *ir.TypeDef, decorator string, r *Result) {
 	var modeDefault string
+	var effortDefault string
+	var pacingDefault string
 	var maxLifetime *int64
 	for _, fd := range td.Fields {
 		if fd == nil {
@@ -119,6 +121,12 @@ func checkAgentExecutionDefaults(td *ir.TypeDef, decorator string, r *Result) {
 		}
 		if fd.Name == "executionMode" && fd.Default != nil && *fd.Default != "" {
 			modeDefault = *fd.Default
+		}
+		if fd.Name == "effort" && fd.Default != nil && *fd.Default != "" {
+			effortDefault = *fd.Default
+		}
+		if fd.Name == "pacing" && fd.Default != nil && *fd.Default != "" {
+			pacingDefault = *fd.Default
 		}
 		if fd.Name == "maxLifetimeSeconds" && fd.Default != nil && *fd.Default != "" {
 			n, err := strconv.ParseInt(*fd.Default, 10, 64)
@@ -132,6 +140,18 @@ func checkAgentExecutionDefaults(td *ir.TypeDef, decorator string, r *Result) {
 	if modeDefault != "" {
 		if err := ir.ValidateAgentExecutionConfig(modeDefault, maxLifetime); err != nil {
 			r.errorf(td.Owner, "%s on %s: %v", decorator, td.Name, err)
+		}
+	}
+	if td.Agents.Part == ir.AgentDefinitions {
+		if effortDefault != "" {
+			if err := ir.ValidateAgentEffort(effortDefault); err != nil {
+				r.errorf(td.Owner, "%s on %s: %v", decorator, td.Name, err)
+			}
+		}
+		if pacingDefault != "" {
+			if err := ir.ValidateAgentPacing(pacingDefault); err != nil {
+				r.errorf(td.Owner, "%s on %s: %v", decorator, td.Name, err)
+			}
 		}
 	}
 }

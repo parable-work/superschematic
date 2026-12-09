@@ -176,6 +176,63 @@ func ValidateAgentExecutionConfig(mode string, maxLifetimeSeconds *int64) error 
 	return nil
 }
 
+// The reasoning effort hints an @agents("definitions") row may forward to a
+// model provider, replacing prompt-level effort boosters.
+const (
+	AgentEffortLow    = "low"
+	AgentEffortMedium = "medium"
+	AgentEffortHigh   = "high"
+	AgentEffortMax    = "max"
+)
+
+// AgentEfforts are the valid effort values, in order.
+var AgentEfforts = []string{AgentEffortLow, AgentEffortMedium, AgentEffortHigh, AgentEffortMax}
+
+// IsAgentEffort reports whether effort is a valid effort value.
+func IsAgentEffort(effort string) bool {
+	return slices.Contains(AgentEfforts, effort)
+}
+
+// ValidateAgentEffort validates an optional effort hint (empty uses the
+// provider default).
+func ValidateAgentEffort(effort string) error {
+	if effort == "" {
+		return nil
+	}
+	if !IsAgentEffort(effort) {
+		return fmt.Errorf("effort %q is none of %v", effort, AgentEfforts)
+	}
+	return nil
+}
+
+// The resource pacing hints an @agents("definitions") row may surface alongside
+// live elapsed-time, turn, and budget signals.
+const (
+	AgentPacingFast     = "fast"
+	AgentPacingBalanced = "balanced"
+	AgentPacingThorough = "thorough"
+)
+
+// AgentPacings are the valid pacing values, in order.
+var AgentPacings = []string{AgentPacingFast, AgentPacingBalanced, AgentPacingThorough}
+
+// IsAgentPacing reports whether pacing is a valid pacing value.
+func IsAgentPacing(pacing string) bool {
+	return slices.Contains(AgentPacings, pacing)
+}
+
+// ValidateAgentPacing validates an optional pacing hint (empty leaves pacing
+// unspecified).
+func ValidateAgentPacing(pacing string) error {
+	if pacing == "" {
+		return nil
+	}
+	if !IsAgentPacing(pacing) {
+		return fmt.Errorf("pacing %q is none of %v", pacing, AgentPacings)
+	}
+	return nil
+}
+
 // OperationAutonomy is the @autonomy declaration of an API operation
 // (D158): the class of operation it is to an agent's autonomy policy, and
 // the autonomy an agent has over it when no policy row names it.

@@ -22,6 +22,114 @@ func coversPermission(held, need string) bool { return session.Covers(held, need
 
 func secondsOf(n int64) time.Duration { return time.Duration(n) * time.Second }
 
+func effortOf(definition orchestration.Row, limits map[string]any) string {
+	raw := strings.ToLower(strings.TrimSpace(definition.Str("effort")))
+	if raw == "" {
+		raw = strings.ToLower(strings.TrimSpace(orchestration.TextOf(limits["effort"])))
+	}
+	if providers.IsModelEffort(raw) {
+		return raw
+	}
+	return ""
+}
+
+func pacingOf(definition orchestration.Row, limits map[string]any) string {
+	raw := strings.ToLower(strings.TrimSpace(definition.Str("pacing")))
+	if raw == "" {
+		raw = strings.ToLower(strings.TrimSpace(orchestration.TextOf(limits["pacing"])))
+	}
+	if providers.IsAgentPacing(raw) {
+		return raw
+	}
+	return ""
+}
+
+func maxTokensOf(limits map[string]any) int {
+	if v, ok := limits["maxTokens"]; ok && v != nil {
+		if n := int(orchestration.IntOf(v)); n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func parseRunTime(v any) (time.Time, bool) {
+	switch t := v.(type) {
+	case time.Time:
+		if !t.IsZero() {
+			return t, true
+		}
+	case string:
+		if s := strings.TrimSpace(t); s != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, s); err == nil {
+				return parsed, true
+			}
+			if parsed, err := time.Parse(time.RFC3339, s); err == nil {
+				return parsed, true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+func (a *Agents) resourceSignalsOf(run orchestration.Row, limits map[string]any, pacing string) *providers.ModelResourceSignals {
+	sig := &providers.ModelResourceSignals{Pacing: pacing}
+	start, ok := parseRunTime(run["startedAt"])
+	if !ok {
+		start, ok = parseRunTime(run["createdAt"])
+	}
+	if ok {
+		elapsed := int(a.now().Sub(start) / time.Second)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		sig.ElapsedSeconds = &elapsed
+	}
+	var maxSecVal int64
+	if v, has := limits["maxSeconds"]; has && v != nil {
+		maxSecVal = orchestration.IntOf(v)
+	} else if v, has := limits["wallSeconds"]; has && v != nil {
+		maxSecVal = orchestration.IntOf(v)
+	}
+	if maxSecVal > 0 {
+		m := int(maxSecVal)
+		sig.MaxSeconds = &m
+		if sig.ElapsedSeconds != nil {
+			rem := m - *sig.ElapsedSeconds
+			if rem < 0 {
+				rem = 0
+			}
+			sig.RemainingSeconds = &rem
+		}
+	}
+	turnsUsed := int(run.Int("turns"))
+	if turnsUsed < 0 {
+		turnsUsed = 0
+	}
+	sig.TurnsUsed = &turnsUsed
+	if v, has := limits["maxTurns"]; has && v != nil {
+		if mt := int(orchestration.IntOf(v)); mt >= 0 {
+			sig.MaxTurns = &mt
+			rem := mt - turnsUsed
+			if rem < 0 {
+				rem = 0
+			}
+			sig.RemainingTurns = &rem
+		}
+	}
+	inTok := run.Int("inputTokens")
+	if inTok < 0 {
+		inTok = 0
+	}
+	outTok := run.Int("outputTokens")
+	if outTok < 0 {
+		outTok = 0
+	}
+	sig.InputTokens = &inTok
+	sig.OutputTokens = &outTok
+	return sig
+}
+
 // pathOf is the path of endpoint, without a trailing slash.
 func pathOf(endpoint string) string {
 	u, err := url.Parse(endpoint)
@@ -390,6 +498,16 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 		messages = append(messages, providers.ModelMessage{Role: providers.RoleUser, Content: ErrorReflectionHint})
 	}
 
+	turnEffort := effortOf(definition, limits)
+	turnMaxTokens := maxTokensOf(limits)
+	turnResources := a.resourceSignalsOf(run, limits, pacingOf(definition, limits))
+	injectRes, hasInjectFlag := limits["resourceSignalPrompt"].(bool)
+	if (hasInjectFlag && injectRes) || (!hasInjectFlag && turnResources != nil && turnResources.Pacing != "") {
+		if text := providers.FormatResourceSignalsPrompt(turnResources); text != "" {
+			messages = append(messages, providers.ModelMessage{Role: providers.RoleUser, Content: text})
+		}
+	}
+
 	slot, provider, err := a.modelOf(ctx, definition)
 	if err != nil {
 		return a.failure(err)
@@ -504,11 +622,16 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 		if toolCalls == nil {
 			toolCalls = []providers.ModelToolCall{}
 		}
+		latestRun, _ := a.run(ctx, a.host, runID)
+		if latestRun == nil {
+			latestRun = run
+		}
 		resp := map[string]any{
 			"content":   a.redactText(completion.Content),
 			"toolCalls": json.RawMessage(a.redactJSON(toolCalls)),
 			"stop":      completion.Stop,
 			"usage":     usageCopy,
+			"resources": a.resourceSignalsOf(latestRun, limits, pacingOf(definition, limits)),
 		}
 		if answeredModel != "" {
 			resp["model"] = answeredModel
@@ -526,7 +649,14 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 	imagesStripped := false
 
 	for {
-		completion, err := provider.Complete(ctx, providers.ModelTurn{Model: definition.Str("model"), Messages: messages, Tools: tools})
+		completion, err := provider.Complete(ctx, providers.ModelTurn{
+			Model:     definition.Str("model"),
+			Messages:  messages,
+			Tools:     tools,
+			MaxTokens: turnMaxTokens,
+			Effort:    turnEffort,
+			Resources: turnResources,
+		})
 		if err != nil {
 			// 1. Unsupported-image graceful stripping (#940).
 			if !imagesStripped && providers.IsUnsupportedImageError(err) {

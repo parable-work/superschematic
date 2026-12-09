@@ -1215,4 +1215,68 @@ describe('#943 Semantic activity-feed projection and GET /api/agents/runs/{id}/a
     expect(c3.class).toBe('api_op');
     expect((c3.detail as Record<string, unknown>).args).toEqual({});
   });
+
+  test('effort, pacing, maxTokens, and live resource signals propagate on ModelTurn and turn responses without altering definition.instructions', async () => {
+    const seenTurns: ModelTurn[] = [];
+    const model: ModelProvider = {
+      async complete(turn) {
+        seenTurns.push(turn);
+        return {
+          content: 'Done.',
+          toolCalls: [],
+          stop: 'end',
+          usage: { inputTokens: 120, outputTokens: 35 },
+        };
+      },
+    };
+
+    const { agents, orm, seedRun } = makeHarness({
+      model,
+      definition: {
+        instructions: 'Stay exact and factual.',
+        limits: { effort: 'high', pacing: 'fast', maxTokens: 4096, maxTurns: 5, maxSeconds: 300 },
+      },
+    });
+    const { runId } = await seedRun({
+      startedAt: new Date(Date.now() - 45_000).toISOString(),
+    });
+
+    const res = await callTurnViaDirectPrincipal(agents, orm, runId, { messages: [] });
+    expect(res.status).toBe(200);
+    expect(seenTurns).toHaveLength(1);
+    const t = seenTurns[0]!;
+    expect(t.effort).toBe('high');
+    expect(t.maxTokens).toBe(4096);
+    expect(t.resources).toBeDefined();
+    expect(t.resources?.pacing).toBe('fast');
+    expect(t.resources?.maxSeconds).toBe(300);
+    expect(t.resources?.elapsedSeconds).toBeGreaterThanOrEqual(44);
+    expect(t.resources?.remainingSeconds).toBeLessThanOrEqual(256);
+    expect(t.resources?.turnsUsed).toBe(0);
+    expect(t.resources?.maxTurns).toBe(5);
+    expect(t.resources?.remainingTurns).toBe(5);
+
+    // Standing instructions stay verbatim; <run-resources> is appended for this turn only.
+    expect(t.messages[0]).toEqual({ role: 'system', content: 'Stay exact and factual.' });
+    const tail = String(t.messages.at(-1)?.content ?? '');
+    expect(tail).toContain('<run-resources>');
+    expect(tail).toContain('Pacing: fast');
+
+    // Response JSON also exposes updated live resource counts after the turn.
+    const body = (await res.json()) as Record<string, unknown>;
+    const respResources = body.resources as Record<string, unknown>;
+    expect(respResources.turnsUsed).toBe(1);
+    expect(respResources.remainingTurns).toBe(4);
+    expect(respResources.inputTokens).toBe(120);
+    expect(respResources.outputTokens).toBe(35);
+
+    // Invalid effort/pacing values are rejected on define().
+    const admin: Principal = { kind: 'user', subject: 'admin', permissions: ['agents.define'] };
+    await expect(
+      agents.define(admin, { name: 'bad-effort', role: 'worker', effort: 'turbo' })
+    ).rejects.toThrow(/effort/i);
+    await expect(
+      agents.define(admin, { name: 'bad-pacing', role: 'worker', pacing: 'instant' })
+    ).rejects.toThrow(/pacing/i);
+  });
 });

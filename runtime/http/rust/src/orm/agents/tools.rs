@@ -16,8 +16,8 @@ use super::super::search_tables::search_mcp_tool;
 use super::super::{AccessCaller, Error, FindOptions, Values, WriteOptions};
 use super::actions::ActionSpec;
 use super::dispatcher::{
-    as_number, number, obj, opt, string, targets_of, AgentRunRequest, AgentTool, AgentToolContext,
-    Agents, AgentsError, GateOutcome,
+    as_number, millis, millis_of, number, obj, opt, string, targets_of, AgentRunRequest, AgentTool,
+    AgentToolContext, Agents, AgentsError, GateOutcome,
 };
 use super::lifecycle::{
     build_reply_guard_reminder, call_lifecycle_hooks, combine_stop_feedback,
@@ -44,9 +44,9 @@ use crate::auth::{covers, Principal};
 use crate::mcp::{canonical_json, CallOutcome, Tool, ToolError, ToolSet};
 use crate::orm::routes::acting;
 use crate::providers::{
-    is_context_overflow_error, is_unsupported_image_error, strip_unsupported_images,
-    ModelCompletion, ModelContentBlock, ModelMessage, ModelRole, ModelStop, ModelTool,
-    ModelToolCall, ModelTurn,
+    format_resource_signals_prompt, is_context_overflow_error, is_unsupported_image_error,
+    strip_unsupported_images, AgentPacing, ModelCompletion, ModelContentBlock, ModelEffort,
+    ModelMessage, ModelResourceSignals, ModelRole, ModelStop, ModelTool, ModelToolCall, ModelTurn,
 };
 use crate::BoxError;
 
@@ -720,6 +720,8 @@ impl Agents {
                 ERROR_REFLECTION_HINT.to_owned(),
             ));
         }
+        let turn_resources = self.resource_signals_of(&run, &limits);
+        maybe_push_resource_signal(&mut messages, &limits, &turn_resources);
 
         let slot = self.model_slot_of(&definition)?;
         let provider = self.providers().model(&slot)?;
@@ -729,6 +731,7 @@ impl Agents {
             slot: &slot,
             definition: &definition,
             limits: &limits,
+            resources: turn_resources,
             tools: &tools,
             untrusted: &untrusted,
             untrusted_calls: &mut untrusted_calls,
@@ -756,7 +759,9 @@ impl Agents {
                 model: opt(st.definition, "model"),
                 messages: st.messages.clone(),
                 tools: st.tools.to_vec(),
-                max_tokens: None,
+                max_tokens: st.limits.max_tokens,
+                effort: st.limits.effort,
+                resources: Some(st.resources.clone()),
             };
             let completion = match provider.complete(&turn).await {
                 Ok(c) => c,
@@ -1219,6 +1224,10 @@ impl Agents {
             "stop": completion.stop,
             "usage": usage,
         });
+        if let Ok(Some(latest_run)) = self.run_row(run_id).await {
+            let limits = TurnLimits::from_definition(definition);
+            response["resources"] = json!(self.resource_signals_of(&latest_run, &limits));
+        }
         if let Some(model) = answered_model {
             response["model"] = json!(model);
         }
@@ -1227,10 +1236,44 @@ impl Agents {
         }
         Ok(response)
     }
+
+    fn resource_signals_of(&self, run: &Values, limits: &TurnLimits) -> ModelResourceSignals {
+        let start_ms = millis_of(run.get("startedAt")).or_else(|| millis_of(run.get("createdAt")));
+        let elapsed_seconds = start_ms.map(|s| {
+            let delta_ms = millis(self.now()).saturating_sub(s).max(0);
+            u64::try_from(delta_ms / 1000).unwrap_or(0)
+        });
+        let max_seconds = limits.max_seconds;
+        let remaining_seconds = match (elapsed_seconds, max_seconds) {
+            (Some(e), Some(m)) => Some(m.saturating_sub(e)),
+            _ => None,
+        };
+        let turns_used = u64::try_from(number(run, "turns").max(0)).unwrap_or(0);
+        let max_turns = limits.max_turns.and_then(|m| u64::try_from(m).ok());
+        let remaining_turns = max_turns.map(|m| m.saturating_sub(turns_used));
+        let input_tokens = u64::try_from(number(run, "inputTokens").max(0)).unwrap_or(0);
+        let output_tokens = u64::try_from(number(run, "outputTokens").max(0)).unwrap_or(0);
+        ModelResourceSignals {
+            elapsed_seconds,
+            max_seconds,
+            remaining_seconds,
+            turns_used: Some(turns_used),
+            max_turns,
+            remaining_turns,
+            input_tokens: Some(input_tokens),
+            output_tokens: Some(output_tokens),
+            pacing: limits.pacing,
+        }
+    }
 }
 
 struct TurnLimits {
     max_turns: Option<i64>,
+    max_seconds: Option<u64>,
+    max_tokens: Option<u32>,
+    effort: Option<ModelEffort>,
+    pacing: Option<AgentPacing>,
+    resource_signal_prompt: Option<bool>,
     max_context_recoveries: usize,
     max_token_recoveries: usize,
     min_compaction_budget: usize,
@@ -1250,10 +1293,42 @@ impl TurnLimits {
                 .and_then(Value::as_u64)
                 .map_or(default, |v| v as usize)
         };
+        let effort = opt(definition, "effort")
+            .or_else(|| {
+                limits
+                    .and_then(|l| l.get("effort"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .and_then(|s| ModelEffort::parse(&s));
+        let pacing = opt(definition, "pacing")
+            .or_else(|| {
+                limits
+                    .and_then(|l| l.get("pacing"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .and_then(|s| AgentPacing::parse(&s));
+        let max_seconds = limits
+            .and_then(|l| l.get("maxSeconds").or_else(|| l.get("wallSeconds")))
+            .and_then(Value::as_u64)
+            .filter(|&v| v > 0);
+        let max_tokens = limits
+            .and_then(|l| l.get("maxTokens"))
+            .and_then(Value::as_u64)
+            .filter(|&v| v > 0)
+            .and_then(|v| u32::try_from(v).ok());
         Self {
             max_turns: limits
                 .and_then(|l| l.get("maxTurns"))
                 .map(|v| as_number(Some(v))),
+            max_seconds,
+            max_tokens,
+            effort,
+            pacing,
+            resource_signal_prompt: limits
+                .and_then(|l| l.get("resourceSignalPrompt"))
+                .and_then(Value::as_bool),
             max_context_recoveries: u_or(
                 "maxContextRecoveriesPerTurn",
                 DEFAULT_MAX_CONTEXT_RECOVERIES_PER_TURN,
@@ -1287,6 +1362,7 @@ struct TurnLoopState<'a> {
     slot: &'a str,
     definition: &'a Values,
     limits: &'a TurnLimits,
+    resources: ModelResourceSignals,
     tools: &'a [ModelTool],
     untrusted: &'a BTreeSet<String>,
     untrusted_calls: &'a mut BTreeSet<String>,
@@ -1300,6 +1376,23 @@ struct TurnLoopState<'a> {
     stop_rejections_used: usize,
     reply_reminders_used: usize,
     images_stripped: bool,
+}
+
+fn maybe_push_resource_signal(
+    messages: &mut Vec<ModelMessage>,
+    limits: &TurnLimits,
+    resources: &ModelResourceSignals,
+) {
+    let should_inject = limits
+        .resource_signal_prompt
+        .unwrap_or_else(|| resources.pacing.is_some());
+    if !should_inject {
+        return;
+    }
+    let signal_text = format_resource_signals_prompt(resources);
+    if !signal_text.is_empty() {
+        messages.push(message_of(ModelRole::User, signal_text));
+    }
 }
 
 fn reply_tool_list_of(definition: &Values) -> Vec<String> {

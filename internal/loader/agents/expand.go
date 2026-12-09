@@ -145,6 +145,10 @@ func definitionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 	zero := "0"
 	executionMode := fielddef.Optional("executionMode", "string", "Execution mode: turn-loop (default), acp-session, or remote-body (#930).")
 	executionMode.ValidatePattern = `^(turn-loop|acp-session|remote-body)$`
+	effort := fielddef.Optional("effort", "string", "Reasoning effort hint forwarded to the model provider: low, medium, high, or max; provider default when null.")
+	effort.ValidatePattern = `^(low|medium|high|max)$`
+	pacing := fielddef.Optional("pacing", "string", "Resource pacing hint surfaced alongside elapsed-time and turn/budget signals: fast, balanced, or thorough.")
+	pacing.ValidatePattern = `^(fast|balanced|thorough)$`
 	return []*ir.FieldDef{
 		fielddef.Key(),
 		fielddef.Required("name", "string", "The agent's name, which a route, an assignment and a request name it by."),
@@ -155,6 +159,8 @@ func definitionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("tools", jsonScalar, "The tools a run may call, by name: tools of the app the role allows, the sandbox's own and search; every tool the role allows when null."),
 		fielddef.Optional("credentials", jsonScalar, "The credential references a run may use, each { ref, site, header? or selector? }: references alone, which the sandbox resolves (D159)."),
 		fielddef.Optional("model", "string", "The model, by the provider's name for it; the provider's default when null."),
+		effort,
+		pacing,
 		fielddef.Optional("modelSlot", "string", "The provider slot of the model provider (D159); the dispatcher's default when null."),
 		fielddef.Optional("sandboxSlot", "string", "The provider slot of the sandbox provider or remote launcher (D159, #930); the dispatcher's default when null."),
 		executionMode,

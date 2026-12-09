@@ -38,7 +38,7 @@ func TestAgentsFixtureLoads(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	want := map[string][]string{
-		ir.AgentDefinitions: {"id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "inbound"},
+		ir.AgentDefinitions: {"id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "effort", "pacing", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "inbound"},
 		ir.AgentRuns:        {"id", "status", "agent", "definitionVersion", "trigger", "triggerTable", "triggerKey", "trust", "targets", "grants", "instance", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "outcome", "reads", "writes", "messagesSent", "approvals", "untrusted", "cost", "credentialUses", "transcriptObject", "parentRunId", "rootRunId", "depth"},
 		ir.AgentRequests:    {"step", "agent", "trigger", "subjectTable", "subjectKey", "party", "message", "grant", "run", "ask"},
 		ir.AgentPolicies:    {"agent", "operation", "operationClass", "mode", "permission", "confirmation"},
@@ -407,5 +407,24 @@ func TestAgentsExecutionModeValidation(t *testing.T) {
 	}
 	if err := ir.ValidateAgentExecutionConfig("", nil); err != nil {
 		t.Fatalf("default turn-loop refused: %v", err)
+	}
+}
+
+func TestAgentsEffortAndPacingValidation(t *testing.T) {
+	for _, v := range []string{"", ir.AgentEffortLow, ir.AgentEffortMedium, ir.AgentEffortHigh, ir.AgentEffortMax} {
+		if err := ir.ValidateAgentEffort(v); err != nil {
+			t.Fatalf("valid effort %q refused: %v", v, err)
+		}
+	}
+	if err := ir.ValidateAgentEffort("extreme"); err == nil {
+		t.Fatal("expected unknown effort to be refused")
+	}
+	for _, v := range []string{"", ir.AgentPacingFast, ir.AgentPacingBalanced, ir.AgentPacingThorough} {
+		if err := ir.ValidateAgentPacing(v); err != nil {
+			t.Fatalf("valid pacing %q refused: %v", v, err)
+		}
+	}
+	if err := ir.ValidateAgentPacing("instant"); err == nil {
+		t.Fatal("expected unknown pacing to be refused")
 	}
 }

@@ -231,6 +231,70 @@ export interface ModelTool {
   readonly inputSchema: Readonly<Record<string, unknown>>;
 }
 
+/** Reasoning effort hint forwarded to a ModelProvider in place of prompt boosters. */
+export type ModelEffort = 'low' | 'medium' | 'high' | 'max';
+
+export const MODEL_EFFORTS: readonly ModelEffort[] = ['low', 'medium', 'high', 'max'];
+
+export function isModelEffort(value: unknown): value is ModelEffort {
+  return typeof value === 'string' && (MODEL_EFFORTS as readonly string[]).includes(value);
+}
+
+/** Resource pacing hint surfaced alongside live elapsed-time, turn, and token signals. */
+export type AgentPacing = 'fast' | 'balanced' | 'thorough';
+
+export const AGENT_PACINGS: readonly AgentPacing[] = ['fast', 'balanced', 'thorough'];
+
+export function isAgentPacing(value: unknown): value is AgentPacing {
+  return typeof value === 'string' && (AGENT_PACINGS as readonly string[]).includes(value);
+}
+
+/** Live run resource snapshot surfaced to ModelProviders and harnesses on each turn. */
+export interface ModelResourceSignals {
+  readonly elapsedSeconds?: number;
+  readonly maxSeconds?: number;
+  readonly remainingSeconds?: number;
+  readonly turnsUsed?: number;
+  readonly maxTurns?: number;
+  readonly remainingTurns?: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly pacing?: AgentPacing;
+}
+
+const PACING_GUIDANCE: Readonly<Record<AgentPacing, string>> = {
+  fast: 'fast — finish promptly once the goal is met.',
+  balanced: 'balanced — use available resources proportionally to task complexity.',
+  thorough: 'thorough — use available time and turns to verify edge cases and completeness.',
+};
+
+/** Formats a compact, factual resource-signal block for optional turn injection. */
+export function formatResourceSignalsPrompt(signals: ModelResourceSignals): string {
+  const parts: string[] = [];
+  if (signals.elapsedSeconds !== undefined) {
+    if (signals.maxSeconds !== undefined && signals.remainingSeconds !== undefined) {
+      parts.push(`Elapsed: ${signals.elapsedSeconds}s / ${signals.maxSeconds}s (${signals.remainingSeconds}s remaining).`);
+    } else {
+      parts.push(`Elapsed: ${signals.elapsedSeconds}s.`);
+    }
+  }
+  if (signals.turnsUsed !== undefined) {
+    if (signals.maxTurns !== undefined && signals.remainingTurns !== undefined) {
+      parts.push(`Turns: ${signals.turnsUsed} / ${signals.maxTurns} (${signals.remainingTurns} remaining).`);
+    } else {
+      parts.push(`Turns used: ${signals.turnsUsed}.`);
+    }
+  }
+  if (signals.inputTokens !== undefined || signals.outputTokens !== undefined) {
+    parts.push(`Tokens used: ${signals.inputTokens ?? 0} in / ${signals.outputTokens ?? 0} out.`);
+  }
+  if (signals.pacing) {
+    parts.push(`Pacing: ${PACING_GUIDANCE[signals.pacing]}`);
+  }
+  if (parts.length === 0) return '';
+  return `<run-resources>\n${parts.join(' ')}\n</run-resources>`;
+}
+
 /** A turn to complete. */
 export interface ModelTurn {
   /** The model, by the provider's name for it; the provider's default when left out. */
@@ -238,6 +302,10 @@ export interface ModelTurn {
   readonly messages: readonly ModelMessage[];
   readonly tools?: readonly ModelTool[];
   readonly maxTokens?: number;
+  /** Optional reasoning effort hint; provider default when omitted. */
+  readonly effort?: ModelEffort;
+  /** Live elapsed-time, turn, token, and pacing signals for this run. */
+  readonly resources?: ModelResourceSignals;
 }
 
 /** A tool call the model made. */

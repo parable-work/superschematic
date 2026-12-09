@@ -669,9 +669,17 @@ pub fn parse_account_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> R
 }
 
 /// The fields `Agent` declares, by their wire names.
-pub const AGENT_FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
+pub const AGENT_FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "effort", "pacing", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
+
+static AGENT_EFFORT_PATTERN: rt::Pattern = rt::Pattern::new("^(low|medium|high|max)$");
+
+static AGENT_PACING_PATTERN: rt::Pattern = rt::Pattern::new("^(fast|balanced|thorough)$");
 
 static AGENT_EXECUTION_MODE_PATTERN: rt::Pattern = rt::Pattern::new("^(turn-loop|acp-session|remote-body)$");
+
+static AGENT_EFFORT_RULES: &[rt::Rule] = &[rt::Rule::Pattern(&AGENT_EFFORT_PATTERN, "invalid format")];
+
+static AGENT_PACING_RULES: &[rt::Rule] = &[rt::Rule::Pattern(&AGENT_PACING_PATTERN, "invalid format")];
 
 static AGENT_EXECUTION_MODE_RULES: &[rt::Rule] = &[rt::Rule::Pattern(&AGENT_EXECUTION_MODE_PATTERN, "invalid format")];
 
@@ -729,6 +737,20 @@ pub fn validate_agent(value: &Value) -> ValidationErrors {
     {
         let field = value.get("model");
         rt::expect_string(&mut errors, "model", field);
+    }
+    {
+        let field = value.get("effort");
+        rt::expect_string(&mut errors, "effort", field);
+        if let Some(value) = field {
+            rt::check_value_rules(&mut errors, "effort", value, AGENT_EFFORT_RULES);
+        }
+    }
+    {
+        let field = value.get("pacing");
+        rt::expect_string(&mut errors, "pacing", field);
+        if let Some(value) = field {
+            rt::check_value_rules(&mut errors, "pacing", value, AGENT_PACING_RULES);
+        }
     }
     {
         let field = value.get("modelSlot");

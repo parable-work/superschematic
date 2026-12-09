@@ -283,6 +283,28 @@ rebuild its API's conversation as that API requires. It is the one part of
 the transcript kept unredacted while the run lives; a read of the
 transcript, and the transcript in the bucket, hold it redacted.
 
+### Effort, pacing, and live resource signals
+
+An `@agents("definitions")` row (or its `limits` object) may declare two
+optional hints in place of prompt-level effort boosters:
+
+| Field | Values | Effect |
+| --- | --- | --- |
+| `effort` | `"low" \| "medium" \| "high" \| "max"` | Forwarded on `ModelTurn.effort` (`max_tokens` / `maxTokens` from `limits.maxTokens` is forwarded alongside it) so the model provider calibrates reasoning depth directly. |
+| `pacing` | `"fast" \| "balanced" \| "thorough"` | Surfaced on `ModelTurn.resources.pacing` and in the turn's `<run-resources>` block so the model knows whether to finish promptly or use available time and turns. |
+
+On every turn, the TypeScript, Go and Rust dispatchers populate
+`ModelTurn.resources` (and return `resources` on the `/turn` response) with
+the run's live `elapsedSeconds`, `maxSeconds`, `remainingSeconds`,
+`turnsUsed`, `maxTurns`, `remainingTurns`, `inputTokens`, `outputTokens`,
+and `pacing`. When `pacing` is set or `limits.resourceSignalPrompt: true`
+is enabled (set `limits.resourceSignalPrompt: false` to disable), the
+dispatcher appends a factual `<run-resources>` block at the tail of the
+current turn's messages without persisting it to the transcript or altering
+`definition.instructions`. When a TypeScript run spawns a child via
+`spawn_subagent`, the parent's remaining wall-clock deadline clamps the
+child's `maxSeconds` and is returned as `parentRemainingSeconds`.
+
 ## Credentials and outside content
 
 A definition names credential references, never values. The sandbox

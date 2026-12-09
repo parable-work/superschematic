@@ -1857,3 +1857,68 @@ async fn issue_943_activity_projection_vfs_lifting_and_viewer_scoped_route() {
     .await;
     assert_eq!(st_agent, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn effort_pacing_and_live_resource_signals_propagate_on_model_turn() {
+    let h = setup_harness(|a| a);
+    h.model.push_ok(ModelCompletion {
+        content: "Done.".to_owned(),
+        tool_calls: vec![],
+        stop: ModelStop::End,
+        usage: ModelUsage {
+            input_tokens: 110,
+            output_tokens: 30,
+            ..ModelUsage::default()
+        },
+        model: Some("claude-sonnet-4-5".to_owned()),
+        thinking: None,
+        provider_state: None,
+    });
+    let (_run_id, run_token) = seed_and_start_run(
+        &h,
+        "paced-helper",
+        "Keep instructions verbatim.",
+        json!({
+            "effort": "high",
+            "pacing": "fast",
+            "maxTokens": 4096,
+            "maxTurns": 5,
+            "maxSeconds": 300
+        }),
+        None,
+        None,
+    )
+    .await;
+    let router = h.agents.routes(None);
+    let (status, body) = post_json(&router, "/api/agents/turn", &run_token, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "body={body}");
+
+    let turns = h.model.captured();
+    assert_eq!(turns.len(), 1);
+    let t = &turns[0];
+    assert_eq!(
+        t.effort,
+        Some(superschematic_http_runtime::providers::ModelEffort::High)
+    );
+    assert_eq!(t.max_tokens, Some(4096));
+    let res = t
+        .resources
+        .as_ref()
+        .expect("expected resources on ModelTurn");
+    assert_eq!(
+        res.pacing,
+        Some(superschematic_http_runtime::providers::AgentPacing::Fast)
+    );
+    assert_eq!(res.max_seconds, Some(300));
+    assert_eq!(res.max_turns, Some(5));
+    assert_eq!(res.turns_used, Some(0));
+    assert_eq!(t.messages[0].content, "Keep instructions verbatim.");
+    let tail = &t.messages.last().unwrap().content;
+    assert!(tail.contains("<run-resources>"), "tail={tail}");
+    assert!(tail.contains("Pacing: fast"), "tail={tail}");
+
+    assert_eq!(body["resources"]["turnsUsed"], json!(1));
+    assert_eq!(body["resources"]["remainingTurns"], json!(4));
+    assert_eq!(body["resources"]["inputTokens"], json!(110));
+    assert_eq!(body["resources"]["outputTokens"], json!(30));
+}

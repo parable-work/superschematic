@@ -69,14 +69,108 @@ type ModelTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
+// Reasoning effort hints forwarded to a ModelProvider in place of prompt boosters.
+const (
+	EffortLow    = "low"
+	EffortMedium = "medium"
+	EffortHigh   = "high"
+	EffortMax    = "max"
+)
+
+// IsModelEffort reports whether effort is a valid ModelTurn.Effort value.
+func IsModelEffort(effort string) bool {
+	switch effort {
+	case EffortLow, EffortMedium, EffortHigh, EffortMax:
+		return true
+	}
+	return false
+}
+
+// Resource pacing hints surfaced alongside live elapsed-time, turn, and token signals.
+const (
+	PacingFast     = "fast"
+	PacingBalanced = "balanced"
+	PacingThorough = "thorough"
+)
+
+// IsAgentPacing reports whether pacing is a valid ModelResourceSignals.Pacing value.
+func IsAgentPacing(pacing string) bool {
+	switch pacing {
+	case PacingFast, PacingBalanced, PacingThorough:
+		return true
+	}
+	return false
+}
+
+// ModelResourceSignals carries live run elapsed-time, turn, token, and pacing
+// signals surfaced to ModelProviders and harnesses on each turn.
+type ModelResourceSignals struct {
+	ElapsedSeconds   *int   `json:"elapsedSeconds,omitempty"`
+	MaxSeconds       *int   `json:"maxSeconds,omitempty"`
+	RemainingSeconds *int   `json:"remainingSeconds,omitempty"`
+	TurnsUsed        *int   `json:"turnsUsed,omitempty"`
+	MaxTurns         *int   `json:"maxTurns,omitempty"`
+	RemainingTurns   *int   `json:"remainingTurns,omitempty"`
+	InputTokens      *int64 `json:"inputTokens,omitempty"`
+	OutputTokens     *int64 `json:"outputTokens,omitempty"`
+	Pacing           string `json:"pacing,omitempty"`
+}
+
+// FormatResourceSignalsPrompt formats a compact, factual resource-signal block
+// for optional turn injection.
+func FormatResourceSignalsPrompt(s *ModelResourceSignals) string {
+	if s == nil {
+		return ""
+	}
+	var parts []string
+	if s.ElapsedSeconds != nil {
+		if s.MaxSeconds != nil && s.RemainingSeconds != nil {
+			parts = append(parts, fmt.Sprintf("Elapsed: %ds / %ds (%ds remaining).", *s.ElapsedSeconds, *s.MaxSeconds, *s.RemainingSeconds))
+		} else {
+			parts = append(parts, fmt.Sprintf("Elapsed: %ds.", *s.ElapsedSeconds))
+		}
+	}
+	if s.TurnsUsed != nil {
+		if s.MaxTurns != nil && s.RemainingTurns != nil {
+			parts = append(parts, fmt.Sprintf("Turns: %d / %d (%d remaining).", *s.TurnsUsed, *s.MaxTurns, *s.RemainingTurns))
+		} else {
+			parts = append(parts, fmt.Sprintf("Turns used: %d.", *s.TurnsUsed))
+		}
+	}
+	if s.InputTokens != nil || s.OutputTokens != nil {
+		var inTok, outTok int64
+		if s.InputTokens != nil {
+			inTok = *s.InputTokens
+		}
+		if s.OutputTokens != nil {
+			outTok = *s.OutputTokens
+		}
+		parts = append(parts, fmt.Sprintf("Tokens used: %d in / %d out.", inTok, outTok))
+	}
+	switch s.Pacing {
+	case PacingFast:
+		parts = append(parts, "Pacing: fast — finish promptly once the goal is met.")
+	case PacingBalanced:
+		parts = append(parts, "Pacing: balanced — use available resources proportionally to task complexity.")
+	case PacingThorough:
+		parts = append(parts, "Pacing: thorough — use available time and turns to verify edge cases and completeness.")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "<run-resources>\n" + strings.Join(parts, " ") + "\n</run-resources>"
+}
+
 // ModelTurn is a turn to complete.
 type ModelTurn struct {
 	// Model is the model, by the provider's name for it; the provider's
 	// default when empty.
-	Model     string         `json:"model,omitempty"`
-	Messages  []ModelMessage `json:"messages"`
-	Tools     []ModelTool    `json:"tools,omitempty"`
-	MaxTokens int            `json:"maxTokens,omitempty"`
+	Model     string                `json:"model,omitempty"`
+	Messages  []ModelMessage        `json:"messages"`
+	Tools     []ModelTool           `json:"tools,omitempty"`
+	MaxTokens int                   `json:"maxTokens,omitempty"`
+	Effort    string                `json:"effort,omitempty"`
+	Resources *ModelResourceSignals `json:"resources,omitempty"`
 }
 
 // ModelToolCall is a tool call the model made.

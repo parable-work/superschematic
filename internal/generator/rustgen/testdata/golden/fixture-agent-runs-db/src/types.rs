@@ -292,6 +292,10 @@ pub struct Agent {
     pub credentials: Option<GenericJSON>,
     /// The model, by the provider's name for it; the provider's default when null.
     pub model: Option<String>,
+    /// Reasoning effort hint forwarded to the model provider: low, medium, high, or max; provider default when null.
+    pub effort: Option<String>,
+    /// Resource pacing hint surfaced alongside elapsed-time and turn/budget signals: fast, balanced, or thorough.
+    pub pacing: Option<String>,
     /// The provider slot of the model provider (D159); the dispatcher's default when null.
     pub model_slot: Option<String>,
     /// The provider slot of the sandbox provider or remote launcher (D159, #930); the dispatcher's default when null.
@@ -356,6 +360,12 @@ impl Serialize for Agent {
         if self.model.is_some() {
             len += 1;
         }
+        if self.effort.is_some() {
+            len += 1;
+        }
+        if self.pacing.is_some() {
+            len += 1;
+        }
         if self.model_slot.is_some() {
             len += 1;
         }
@@ -416,6 +426,12 @@ impl Serialize for Agent {
         if let Some(ref value) = self.model {
             state.serialize_field("model", value)?;
         }
+        if let Some(ref value) = self.effort {
+            state.serialize_field("effort", value)?;
+        }
+        if let Some(ref value) = self.pacing {
+            state.serialize_field("pacing", value)?;
+        }
         if let Some(ref value) = self.model_slot {
             state.serialize_field("modelSlot", value)?;
         }
@@ -467,7 +483,7 @@ impl<'de> Deserialize<'de> for Agent {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
+        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "effort", "pacing", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -498,6 +514,8 @@ impl<'de> Deserialize<'de> for Agent {
             F24,
             F25,
             F26,
+            F27,
+            F28,
             Ignore,
         }
 
@@ -523,24 +541,26 @@ impl<'de> Deserialize<'de> for Agent {
                     "tools" => Ok(Field::F6),
                     "credentials" => Ok(Field::F7),
                     "model" => Ok(Field::F8),
-                    "modelSlot" => Ok(Field::F9),
-                    "sandboxSlot" => Ok(Field::F10),
-                    "executionMode" => Ok(Field::F11),
-                    "idleShutdownSeconds" => Ok(Field::F12),
-                    "maxLifetimeSeconds" => Ok(Field::F13),
-                    "singleInstance" => Ok(Field::F14),
-                    "image" => Ok(Field::F15),
-                    "command" => Ok(Field::F16),
-                    "limits" => Ok(Field::F17),
-                    "canDelegateTo" => Ok(Field::F18),
-                    "maxSubagentDepth" => Ok(Field::F19),
-                    "maxSubagentsPerRun" => Ok(Field::F20),
-                    "ifcMode" => Ok(Field::F21),
-                    "ifcMaxClearance" => Ok(Field::F22),
-                    "allowUntrustedInternetWithConfidentialReads" => Ok(Field::F23),
-                    "inbound" => Ok(Field::F24),
-                    "createdAt" => Ok(Field::F25),
-                    "_version" => Ok(Field::F26),
+                    "effort" => Ok(Field::F9),
+                    "pacing" => Ok(Field::F10),
+                    "modelSlot" => Ok(Field::F11),
+                    "sandboxSlot" => Ok(Field::F12),
+                    "executionMode" => Ok(Field::F13),
+                    "idleShutdownSeconds" => Ok(Field::F14),
+                    "maxLifetimeSeconds" => Ok(Field::F15),
+                    "singleInstance" => Ok(Field::F16),
+                    "image" => Ok(Field::F17),
+                    "command" => Ok(Field::F18),
+                    "limits" => Ok(Field::F19),
+                    "canDelegateTo" => Ok(Field::F20),
+                    "maxSubagentDepth" => Ok(Field::F21),
+                    "maxSubagentsPerRun" => Ok(Field::F22),
+                    "ifcMode" => Ok(Field::F23),
+                    "ifcMaxClearance" => Ok(Field::F24),
+                    "allowUntrustedInternetWithConfidentialReads" => Ok(Field::F25),
+                    "inbound" => Ok(Field::F26),
+                    "createdAt" => Ok(Field::F27),
+                    "_version" => Ok(Field::F28),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -580,21 +600,23 @@ impl<'de> Deserialize<'de> for Agent {
                 let mut f_9: Option<Option<String>> = None;
                 let mut f_10: Option<Option<String>> = None;
                 let mut f_11: Option<Option<String>> = None;
-                let mut f_12: Option<Option<GenericInt64>> = None;
-                let mut f_13: Option<Option<GenericInt64>> = None;
-                let mut f_14: Option<Option<bool>> = None;
-                let mut f_15: Option<Option<String>> = None;
-                let mut f_16: Option<Option<GenericJSON>> = None;
-                let mut f_17: Option<Option<GenericJSON>> = None;
+                let mut f_12: Option<Option<String>> = None;
+                let mut f_13: Option<Option<String>> = None;
+                let mut f_14: Option<Option<GenericInt64>> = None;
+                let mut f_15: Option<Option<GenericInt64>> = None;
+                let mut f_16: Option<Option<bool>> = None;
+                let mut f_17: Option<Option<String>> = None;
                 let mut f_18: Option<Option<GenericJSON>> = None;
-                let mut f_19: Option<GenericInt64> = None;
-                let mut f_20: Option<GenericInt64> = None;
-                let mut f_21: Option<Option<String>> = None;
-                let mut f_22: Option<Option<GenericJSON>> = None;
-                let mut f_23: Option<bool> = None;
-                let mut f_24: Option<bool> = None;
-                let mut f_25: Option<TemporalDateTime> = None;
-                let mut f_26: Option<i64> = None;
+                let mut f_19: Option<Option<GenericJSON>> = None;
+                let mut f_20: Option<Option<GenericJSON>> = None;
+                let mut f_21: Option<GenericInt64> = None;
+                let mut f_22: Option<GenericInt64> = None;
+                let mut f_23: Option<Option<String>> = None;
+                let mut f_24: Option<Option<GenericJSON>> = None;
+                let mut f_25: Option<bool> = None;
+                let mut f_26: Option<bool> = None;
+                let mut f_27: Option<TemporalDateTime> = None;
+                let mut f_28: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -673,81 +695,61 @@ impl<'de> Deserialize<'de> for Agent {
                         }
                         Field::F9 => {
                             if f_9.is_some() {
-                                return Err(serde::de::Error::duplicate_field("modelSlot"));
+                                return Err(serde::de::Error::duplicate_field("effort"));
                             }
                             f_9 = Some(map.next_value()?);
                         }
                         Field::F10 => {
                             if f_10.is_some() {
-                                return Err(serde::de::Error::duplicate_field("sandboxSlot"));
+                                return Err(serde::de::Error::duplicate_field("pacing"));
                             }
                             f_10 = Some(map.next_value()?);
                         }
                         Field::F11 => {
                             if f_11.is_some() {
-                                return Err(serde::de::Error::duplicate_field("executionMode"));
+                                return Err(serde::de::Error::duplicate_field("modelSlot"));
                             }
                             f_11 = Some(map.next_value()?);
                         }
                         Field::F12 => {
                             if f_12.is_some() {
-                                return Err(serde::de::Error::duplicate_field("idleShutdownSeconds"));
+                                return Err(serde::de::Error::duplicate_field("sandboxSlot"));
                             }
                             f_12 = Some(map.next_value()?);
                         }
                         Field::F13 => {
                             if f_13.is_some() {
-                                return Err(serde::de::Error::duplicate_field("maxLifetimeSeconds"));
+                                return Err(serde::de::Error::duplicate_field("executionMode"));
                             }
                             f_13 = Some(map.next_value()?);
                         }
                         Field::F14 => {
                             if f_14.is_some() {
-                                return Err(serde::de::Error::duplicate_field("singleInstance"));
+                                return Err(serde::de::Error::duplicate_field("idleShutdownSeconds"));
                             }
                             f_14 = Some(map.next_value()?);
                         }
                         Field::F15 => {
                             if f_15.is_some() {
-                                return Err(serde::de::Error::duplicate_field("image"));
+                                return Err(serde::de::Error::duplicate_field("maxLifetimeSeconds"));
                             }
                             f_15 = Some(map.next_value()?);
                         }
                         Field::F16 => {
                             if f_16.is_some() {
-                                return Err(serde::de::Error::duplicate_field("command"));
+                                return Err(serde::de::Error::duplicate_field("singleInstance"));
                             }
-                            struct Seed16;
-                            impl<'de> serde::de::DeserializeSeed<'de> for Seed16 {
-                                type Value = Option<GenericJSON>;
-                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-                                where
-                                    D2: serde::Deserializer<'de>,
-                                {
-                                    deserialize_optional_generic_json(deserializer)
-                                }
-                            }
-                            f_16 = Some(map.next_value_seed(Seed16)?);
+                            f_16 = Some(map.next_value()?);
                         }
                         Field::F17 => {
                             if f_17.is_some() {
-                                return Err(serde::de::Error::duplicate_field("limits"));
+                                return Err(serde::de::Error::duplicate_field("image"));
                             }
-                            struct Seed17;
-                            impl<'de> serde::de::DeserializeSeed<'de> for Seed17 {
-                                type Value = Option<GenericJSON>;
-                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-                                where
-                                    D2: serde::Deserializer<'de>,
-                                {
-                                    deserialize_optional_generic_json(deserializer)
-                                }
-                            }
-                            f_17 = Some(map.next_value_seed(Seed17)?);
+                            f_17 = Some(map.next_value()?);
                         }
                         Field::F18 => {
                             if f_18.is_some() {
-                                return Err(serde::de::Error::duplicate_field("canDelegateTo"));
+                                return Err(serde::de::Error::duplicate_field("command"));
                             }
                             struct Seed18;
                             impl<'de> serde::de::DeserializeSeed<'de> for Seed18 {
@@ -763,28 +765,10 @@ impl<'de> Deserialize<'de> for Agent {
                         }
                         Field::F19 => {
                             if f_19.is_some() {
-                                return Err(serde::de::Error::duplicate_field("maxSubagentDepth"));
+                                return Err(serde::de::Error::duplicate_field("limits"));
                             }
-                            f_19 = Some(map.next_value()?);
-                        }
-                        Field::F20 => {
-                            if f_20.is_some() {
-                                return Err(serde::de::Error::duplicate_field("maxSubagentsPerRun"));
-                            }
-                            f_20 = Some(map.next_value()?);
-                        }
-                        Field::F21 => {
-                            if f_21.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcMode"));
-                            }
-                            f_21 = Some(map.next_value()?);
-                        }
-                        Field::F22 => {
-                            if f_22.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcMaxClearance"));
-                            }
-                            struct Seed22;
-                            impl<'de> serde::de::DeserializeSeed<'de> for Seed22 {
+                            struct Seed19;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed19 {
                                 type Value = Option<GenericJSON>;
                                 fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
                                 where
@@ -793,31 +777,81 @@ impl<'de> Deserialize<'de> for Agent {
                                     deserialize_optional_generic_json(deserializer)
                                 }
                             }
-                            f_22 = Some(map.next_value_seed(Seed22)?);
+                            f_19 = Some(map.next_value_seed(Seed19)?);
+                        }
+                        Field::F20 => {
+                            if f_20.is_some() {
+                                return Err(serde::de::Error::duplicate_field("canDelegateTo"));
+                            }
+                            struct Seed20;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed20 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_20 = Some(map.next_value_seed(Seed20)?);
+                        }
+                        Field::F21 => {
+                            if f_21.is_some() {
+                                return Err(serde::de::Error::duplicate_field("maxSubagentDepth"));
+                            }
+                            f_21 = Some(map.next_value()?);
+                        }
+                        Field::F22 => {
+                            if f_22.is_some() {
+                                return Err(serde::de::Error::duplicate_field("maxSubagentsPerRun"));
+                            }
+                            f_22 = Some(map.next_value()?);
                         }
                         Field::F23 => {
                             if f_23.is_some() {
-                                return Err(serde::de::Error::duplicate_field("allowUntrustedInternetWithConfidentialReads"));
+                                return Err(serde::de::Error::duplicate_field("ifcMode"));
                             }
                             f_23 = Some(map.next_value()?);
                         }
                         Field::F24 => {
                             if f_24.is_some() {
-                                return Err(serde::de::Error::duplicate_field("inbound"));
+                                return Err(serde::de::Error::duplicate_field("ifcMaxClearance"));
                             }
-                            f_24 = Some(map.next_value()?);
+                            struct Seed24;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed24 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_24 = Some(map.next_value_seed(Seed24)?);
                         }
                         Field::F25 => {
                             if f_25.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("allowUntrustedInternetWithConfidentialReads"));
                             }
                             f_25 = Some(map.next_value()?);
                         }
                         Field::F26 => {
                             if f_26.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("inbound"));
                             }
                             f_26 = Some(map.next_value()?);
+                        }
+                        Field::F27 => {
+                            if f_27.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_27 = Some(map.next_value()?);
+                        }
+                        Field::F28 => {
+                            if f_28.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_28 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -843,14 +877,16 @@ impl<'de> Deserialize<'de> for Agent {
                 let f_16 = f_16.unwrap_or_default();
                 let f_17 = f_17.unwrap_or_default();
                 let f_18 = f_18.unwrap_or_default();
-                let f_19 = f_19.unwrap_or_else(default_agent_max_subagent_depth);
-                let f_20 = f_20.unwrap_or_else(default_agent_max_subagents_per_run);
-                let f_21 = f_21.unwrap_or_default();
-                let f_22 = f_22.unwrap_or_default();
-                let f_23 = f_23.unwrap_or_else(default_agent_allow_untrusted_internet_with_confidential_reads);
-                let f_24 = f_24.unwrap_or_else(default_agent_inbound);
-                let f_25 = f_25.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
-                let f_26 = f_26.unwrap_or_default();
+                let f_19 = f_19.unwrap_or_default();
+                let f_20 = f_20.unwrap_or_default();
+                let f_21 = f_21.unwrap_or_else(default_agent_max_subagent_depth);
+                let f_22 = f_22.unwrap_or_else(default_agent_max_subagents_per_run);
+                let f_23 = f_23.unwrap_or_default();
+                let f_24 = f_24.unwrap_or_default();
+                let f_25 = f_25.unwrap_or_else(default_agent_allow_untrusted_internet_with_confidential_reads);
+                let f_26 = f_26.unwrap_or_else(default_agent_inbound);
+                let f_27 = f_27.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_28 = f_28.unwrap_or_default();
                 Ok(Agent {
                     id: f_0,
                     name: f_1,
@@ -861,24 +897,26 @@ impl<'de> Deserialize<'de> for Agent {
                     tools: f_6,
                     credentials: f_7,
                     model: f_8,
-                    model_slot: f_9,
-                    sandbox_slot: f_10,
-                    execution_mode: f_11,
-                    idle_shutdown_seconds: f_12,
-                    max_lifetime_seconds: f_13,
-                    single_instance: f_14,
-                    image: f_15,
-                    command: f_16,
-                    limits: f_17,
-                    can_delegate_to: f_18,
-                    max_subagent_depth: f_19,
-                    max_subagents_per_run: f_20,
-                    ifc_mode: f_21,
-                    ifc_max_clearance: f_22,
-                    allow_untrusted_internet_with_confidential_reads: f_23,
-                    inbound: f_24,
-                    created_at: f_25,
-                    version: f_26,
+                    effort: f_9,
+                    pacing: f_10,
+                    model_slot: f_11,
+                    sandbox_slot: f_12,
+                    execution_mode: f_13,
+                    idle_shutdown_seconds: f_14,
+                    max_lifetime_seconds: f_15,
+                    single_instance: f_16,
+                    image: f_17,
+                    command: f_18,
+                    limits: f_19,
+                    can_delegate_to: f_20,
+                    max_subagent_depth: f_21,
+                    max_subagents_per_run: f_22,
+                    ifc_mode: f_23,
+                    ifc_max_clearance: f_24,
+                    allow_untrusted_internet_with_confidential_reads: f_25,
+                    inbound: f_26,
+                    created_at: f_27,
+                    version: f_28,
                 })
             }
         }

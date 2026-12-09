@@ -267,6 +267,118 @@ pub struct ModelTool {
     pub input_schema: Map<String, Value>,
 }
 
+/// Reasoning effort hint forwarded to a `ModelProvider` in place of prompt boosters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelEffort {
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
+impl ModelEffort {
+    /// Parses a case-insensitive effort string.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+}
+
+/// Resource pacing hint surfaced alongside live elapsed-time, turn, and token signals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentPacing {
+    Fast,
+    Balanced,
+    Thorough,
+}
+
+impl AgentPacing {
+    /// Parses a case-insensitive pacing string.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "fast" => Some(Self::Fast),
+            "balanced" => Some(Self::Balanced),
+            "thorough" => Some(Self::Thorough),
+            _ => None,
+        }
+    }
+}
+
+/// Live run elapsed-time, turn, token, and pacing signals surfaced on each turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelResourceSignals {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns_used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_turns: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pacing: Option<AgentPacing>,
+}
+
+/// Formats a compact, factual resource-signal block for optional turn injection.
+pub fn format_resource_signals_prompt(signals: &ModelResourceSignals) -> String {
+    let mut parts = Vec::new();
+    if let Some(elapsed) = signals.elapsed_seconds {
+        if let (Some(max_s), Some(rem_s)) = (signals.max_seconds, signals.remaining_seconds) {
+            parts.push(format!(
+                "Elapsed: {elapsed}s / {max_s}s ({rem_s}s remaining)."
+            ));
+        } else {
+            parts.push(format!("Elapsed: {elapsed}s."));
+        }
+    }
+    if let Some(turns) = signals.turns_used {
+        if let (Some(max_t), Some(rem_t)) = (signals.max_turns, signals.remaining_turns) {
+            parts.push(format!("Turns: {turns} / {max_t} ({rem_t} remaining)."));
+        } else {
+            parts.push(format!("Turns used: {turns}."));
+        }
+    }
+    if signals.input_tokens.is_some() || signals.output_tokens.is_some() {
+        parts.push(format!(
+            "Tokens used: {} in / {} out.",
+            signals.input_tokens.unwrap_or(0),
+            signals.output_tokens.unwrap_or(0)
+        ));
+    }
+    if let Some(pacing) = signals.pacing {
+        let guidance = match pacing {
+            AgentPacing::Fast => "fast — finish promptly once the goal is met.",
+            AgentPacing::Balanced => {
+                "balanced — use available resources proportionally to task complexity."
+            }
+            AgentPacing::Thorough => {
+                "thorough — use available time and turns to verify edge cases and completeness."
+            }
+        };
+        parts.push(format!("Pacing: {guidance}"));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("<run-resources>\n{}\n</run-resources>", parts.join(" "))
+}
+
 /// A turn to complete.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -280,6 +392,10 @@ pub struct ModelTurn {
     pub tools: Vec<ModelTool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ModelEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<ModelResourceSignals>,
 }
 
 /// A tool call the model made.

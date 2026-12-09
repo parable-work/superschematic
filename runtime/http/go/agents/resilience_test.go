@@ -613,3 +613,72 @@ func TestIssue943GoActivityFeedAndHTTPRoute(t *testing.T) {
 		t.Fatalf("unexpected SSE output: %s", sseText)
 	}
 }
+
+func TestEffortPacingAndLiveResourceSignals(t *testing.T) {
+	host := newSQLiteAgentTestHost(t)
+	var seenTurns []providers.ModelTurn
+	model := &stubModelProvider{fn: func(_ context.Context, turn providers.ModelTurn) (providers.ModelCompletion, error) {
+		seenTurns = append(seenTurns, turn)
+		return providers.ModelCompletion{
+			Content: "Done.",
+			Stop:    providers.StopEnd,
+			Usage:   providers.ModelUsage{InputTokens: 90, OutputTokens: 25},
+		}, nil
+	}}
+	fixedNow := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+	a, err := New(host, Options{
+		Endpoint:  "http://localhost/api/agents",
+		Providers: makeGoProvidersWithModel(t, model),
+		ModelSlot: "default",
+		Now:       func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, principal := seedSQLiteRun(t, host, a, map[string]any{
+		"effort":     "high",
+		"pacing":     "fast",
+		"maxTokens":  2048,
+		"maxTurns":   6,
+		"maxSeconds": 300,
+	}, "Keep instructions verbatim.", []TranscriptEntry{{Kind: "task", Role: "user", Content: "Do the work."}}, nil)
+	_, err = host.db.Exec(`UPDATE agent_run SET started_at = ? WHERE id = ?`, fixedNow.Add(-60*time.Second).Format(time.RFC3339), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status, body := a.turn(context.Background(), principal, turnBody{})
+	if status != 200 {
+		t.Fatalf("turn status=%d body=%+v", status, body)
+	}
+	if len(seenTurns) != 1 {
+		t.Fatalf("seenTurns = %d, want 1", len(seenTurns))
+	}
+	got := seenTurns[0]
+	if got.Effort != providers.EffortHigh {
+		t.Fatalf("Effort = %q, want %q", got.Effort, providers.EffortHigh)
+	}
+	if got.MaxTokens != 2048 {
+		t.Fatalf("MaxTokens = %d, want 2048", got.MaxTokens)
+	}
+	if got.Resources == nil || got.Resources.ElapsedSeconds == nil || *got.Resources.ElapsedSeconds != 60 {
+		t.Fatalf("unexpected Resources elapsed: %+v", got.Resources)
+	}
+	if got.Resources.RemainingSeconds == nil || *got.Resources.RemainingSeconds != 240 {
+		t.Fatalf("unexpected Resources remaining: %+v", got.Resources)
+	}
+	if got.Resources.Pacing != providers.PacingFast {
+		t.Fatalf("Pacing = %q, want %q", got.Resources.Pacing, providers.PacingFast)
+	}
+	if len(got.Messages) < 3 || got.Messages[0].Content != "Keep instructions verbatim." {
+		t.Fatalf("instructions altered: %+v", got.Messages)
+	}
+	lastMsg := got.Messages[len(got.Messages)-1].Content
+	if !strings.Contains(lastMsg, "<run-resources>") || !strings.Contains(lastMsg, "Elapsed: 60s / 300s (240s remaining).") {
+		t.Fatalf("expected <run-resources> tail block, got %q", lastMsg)
+	}
+	bodyMap, ok := body.(map[string]any)
+	if !ok || bodyMap["resources"] == nil {
+		t.Fatalf("expected resources in turn response, got %+v", body)
+	}
+}

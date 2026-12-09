@@ -301,6 +301,8 @@ pub async fn recover_from_context_overflow(
             messages: prompt,
             tools: Vec::new(),
             max_tokens: None,
+            effort: None,
+            resources: None,
         };
         match provider.complete(&turn).await {
             Ok(comp) => {
