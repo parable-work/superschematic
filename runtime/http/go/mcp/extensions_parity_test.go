@@ -140,15 +140,6 @@ func modernMCPRequest(t *testing.T, id int, method string, params map[string]any
 }
 
 func TestMCPTasksParityCorpus(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "mcp_tasks_parity.json"))
-	if err != nil {
-		t.Fatalf("read corpus: %v", err)
-	}
-	var corpus tasksCorpusFile
-	if err := json.Unmarshal(raw, &corpus); err != nil {
-		t.Fatalf("unmarshal corpus: %v", err)
-	}
-
 	now := time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC)
 	seq := 0
 	store := mcp.NewMemoryTaskStore(mcp.MemoryTaskStoreOptions{
@@ -163,7 +154,46 @@ func TestMCPTasksParityCorpus(t *testing.T) {
 	if rel, ok := meta[mcp.RelatedTaskKey].(map[string]any); !ok || rel["taskId"] != "tsk_1" {
 		t.Fatalf("unexpected RelatedTaskMeta: %#v", meta)
 	}
+	runTasksParity(t, parityTaskStore{
+		set:     store,
+		advance: func(d time.Duration) { now = now.Add(d) },
+		setInputRequired: func(id string, requests map[string]map[string]any, message string) error {
+			_, err := store.SetInputRequired(id, requests, message)
+			return err
+		},
+		complete: func(id string, result map[string]any, message string) error {
+			_, err := store.Complete(id, result, message)
+			return err
+		},
+	})
+}
 
+// parityTaskStore is a task set the corpus runs against, with the
+// worker-side writes its scenarios make and its clock.
+type parityTaskStore struct {
+	set              mcp.TaskSet
+	advance          func(d time.Duration)
+	setInputRequired func(id string, requests map[string]map[string]any, message string) error
+	complete         func(id string, result map[string]any, message string) error
+}
+
+func loadTasksCorpus(t *testing.T) tasksCorpusFile {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "mcp_tasks_parity.json"))
+	if err != nil {
+		t.Fatalf("read corpus: %v", err)
+	}
+	var corpus tasksCorpusFile
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatalf("unmarshal corpus: %v", err)
+	}
+	return corpus
+}
+
+// runTasksParity runs the shared tasks corpus against store.
+func runTasksParity(t *testing.T, store parityTaskStore) {
+	t.Helper()
+	corpus := loadTasksCorpus(t)
 	toolSet := &parityTaskToolSet{configs: map[string]*mcp.TaskToolConfig{}}
 	for _, td := range corpus.Tools {
 		toolSet.tools = append(toolSet.tools, mcp.Tool{
@@ -177,17 +207,17 @@ func TestMCPTasksParityCorpus(t *testing.T) {
 	captured := map[string]string{}
 	for idx, sc := range corpus.Scenarios {
 		if sc.AdvanceMs > 0 {
-			now = now.Add(time.Duration(sc.AdvanceMs) * time.Millisecond)
+			store.advance(time.Duration(sc.AdvanceMs) * time.Millisecond)
 		}
 		if sc.SetInputRequired != nil {
 			tid := captured[sc.SetInputRequired.TaskRef]
-			if _, err := store.SetInputRequired(tid, sc.SetInputRequired.InputRequests, sc.SetInputRequired.StatusMessage); err != nil {
+			if err := store.setInputRequired(tid, sc.SetInputRequired.InputRequests, sc.SetInputRequired.StatusMessage); err != nil {
 				t.Fatalf("%s: SetInputRequired: %v", sc.Name, err)
 			}
 		}
 		if sc.CompleteTask != nil {
 			tid := captured[sc.CompleteTask.TaskRef]
-			if _, err := store.Complete(tid, sc.CompleteTask.Result, sc.CompleteTask.StatusMessage); err != nil {
+			if err := store.complete(tid, sc.CompleteTask.Result, sc.CompleteTask.StatusMessage); err != nil {
 				t.Fatalf("%s: Complete: %v", sc.Name, err)
 			}
 		}
@@ -208,7 +238,7 @@ func TestMCPTasksParityCorpus(t *testing.T) {
 		mcp.Serve(rec, req, toolSet, mcp.Options{
 			ServerInfo: mcp.ServerInfo{Name: "parity-api", Version: "1.0.0"},
 			Caller:     sc.Caller,
-			Tasks:      store,
+			Tasks:      store.set,
 		})
 
 		if rec.Code != sc.ExpectStatus {
@@ -284,7 +314,8 @@ func TestMCPTasksParityCorpus(t *testing.T) {
 	}
 }
 
-func TestMCPEventsParityCorpus(t *testing.T) {
+func loadEventsCorpus(t *testing.T) eventsCorpusFile {
+	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "mcp_events_parity.json"))
 	if err != nil {
 		t.Fatalf("read corpus: %v", err)
@@ -293,6 +324,11 @@ func TestMCPEventsParityCorpus(t *testing.T) {
 	if err := json.Unmarshal(raw, &corpus); err != nil {
 		t.Fatalf("unmarshal corpus: %v", err)
 	}
+	return corpus
+}
+
+func TestMCPEventsParityCorpus(t *testing.T) {
+	corpus := loadEventsCorpus(t)
 
 	// 1. Standard Webhooks golden vectors
 	for _, vec := range corpus.StandardWebhookVectors {
@@ -341,6 +377,38 @@ func TestMCPEventsParityCorpus(t *testing.T) {
 			return caller == "user:alice" || def.Name == "ticket.changed"
 		},
 	})
+	runEventsParity(t, parityEventStore{
+		set: store,
+		publish: func(eventID, name, timestamp string, data map[string]any, allowedCallers []string) {
+			store.Publish(name, data, eventID, timestamp, allowedCallers)
+		},
+		eventID: func(raw string) string { return raw },
+		subscriptionID: func(t *testing.T, id string) {
+			if !strings.HasPrefix(id, "sub_") {
+				t.Fatalf("unexpected subscriptionId: %s", id)
+			}
+		},
+	})
+}
+
+// parityEventStore is an event set the corpus's flows run against, made
+// with the corpus's definitions, a retention of two occurrences, a webhook
+// TTL of at most an hour, the clock at 2026-07-28T00:00:00Z, and alice
+// seeing every event and bob ticket.changed only: publish appends an
+// occurrence only allowedCallers see, eventID is the wire id of an
+// upstream id, and subscriptionID checks a new subscription's id.
+type parityEventStore struct {
+	set            mcp.EventSet
+	publish        func(eventID, name, timestamp string, data map[string]any, allowedCallers []string)
+	eventID        func(raw string) string
+	subscriptionID func(t *testing.T, id string)
+}
+
+// runEventsParity runs the corpus's JSON-RPC event flows against store.
+func runEventsParity(t *testing.T, p parityEventStore) {
+	t.Helper()
+	corpus := loadEventsCorpus(t)
+	store := p.set
 	toolSet := &parityTaskToolSet{configs: map[string]*mcp.TaskToolConfig{}}
 
 	call := func(caller, method string, params map[string]any) map[string]any {
@@ -384,8 +452,8 @@ func TestMCPEventsParityCorpus(t *testing.T) {
 	}
 
 	e1, e2, e3 := corpus.PublishedEvents[0], corpus.PublishedEvents[1], corpus.PublishedEvents[2]
-	store.Publish(e1.Name, e1.Data, e1.EventID, e1.Timestamp, e1.AllowedCallers)
-	store.Publish(e2.Name, e2.Data, e2.EventID, e2.Timestamp, e2.AllowedCallers)
+	p.publish(e1.EventID, e1.Name, e1.Timestamp, e1.Data, e1.AllowedCallers)
+	p.publish(e2.EventID, e2.Name, e2.Timestamp, e2.Data, e2.AllowedCallers)
 
 	pollFiltered := call("user:alice", "events/poll", map[string]any{
 		"name":      "ticket.changed",
@@ -393,19 +461,19 @@ func TestMCPEventsParityCorpus(t *testing.T) {
 		"cursor":    "0",
 	})["result"].(map[string]any)
 	evts := pollFiltered["events"].([]any)
-	if len(evts) != 1 || evts[0].(map[string]any)["eventId"] != "evt_2" {
+	if len(evts) != 1 || evts[0].(map[string]any)["eventId"] != p.eventID("evt_2") {
 		t.Fatalf("unexpected filtered poll: %v", pollFiltered)
 	}
 
 	pollBob := call("user:bob", "events/poll", map[string]any{"name": "ticket.changed", "cursor": "0"})["result"].(map[string]any)
 	bobEvts := pollBob["events"].([]any)
-	if len(bobEvts) != 1 || bobEvts[0].(map[string]any)["eventId"] != "evt_1" {
+	if len(bobEvts) != 1 || bobEvts[0].(map[string]any)["eventId"] != p.eventID("evt_1") {
 		t.Fatalf("unexpected bob poll: %v", pollBob)
 	}
 
 	// Evict seq 1 and 2 so minSeq = 3, then polling from cursor "1" reports truncated=true
-	store.Publish(e3.Name, e3.Data, e3.EventID, e3.Timestamp, e3.AllowedCallers)
-	store.Publish("ticket.changed", map[string]any{"id": "t3", "status": "open"}, "evt_4", "", []string{"user:alice"})
+	p.publish(e3.EventID, e3.Name, e3.Timestamp, e3.Data, e3.AllowedCallers)
+	p.publish("evt_4", "ticket.changed", "", map[string]any{"id": "t3", "status": "open"}, []string{"user:alice"})
 	pollEvicted := call("user:alice", "events/poll", map[string]any{"name": "ticket.changed", "cursor": "1"})["result"].(map[string]any)
 	if pollEvicted["truncated"] != true {
 		t.Fatalf("expected truncated=true, got %v", pollEvicted)
@@ -424,7 +492,7 @@ func TestMCPEventsParityCorpus(t *testing.T) {
 	if streamRec.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("expected text/event-stream, got %s", streamRec.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(streamRec.Body.String(), "notifications/events/occurrence") || !strings.Contains(streamRec.Body.String(), "evt_4") {
+	if !strings.Contains(streamRec.Body.String(), "notifications/events/occurrence") || !strings.Contains(streamRec.Body.String(), p.eventID("evt_4")) {
 		t.Fatalf("unexpected stream body: %s", streamRec.Body.String())
 	}
 
@@ -446,9 +514,7 @@ func TestMCPEventsParityCorpus(t *testing.T) {
 		"ttlSeconds":  999999,
 	})["result"].(map[string]any)
 	subID := subOK["subscriptionId"].(string)
-	if !strings.HasPrefix(subID, "sub_") {
-		t.Fatalf("unexpected subscriptionId: %s", subID)
-	}
+	p.subscriptionID(t, subID)
 	if subOK["expiresAt"] != "2026-07-28T01:00:00Z" {
 		t.Fatalf("unexpected expiresAt: %v", subOK["expiresAt"])
 	}

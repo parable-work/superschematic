@@ -64,6 +64,24 @@ func run(ctx context.Context, args []string) error {
 		return seed(ctx, pool)
 	case "query":
 		return query(ctx, pool, args[1], args[2:]...)
+	case "hold":
+		// hold <seconds> <sql>: runs sql in a transaction, says so, and
+		// keeps the transaction, and the locks sql took, that long.
+		seconds, err := time.ParseDuration(args[1] + "s")
+		if err != nil {
+			return err
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, args[2]); err != nil {
+			return err
+		}
+		fmt.Println("held")
+		time.Sleep(seconds)
+		return nil
 	}
 	return fmt.Errorf("probe: no command %q", args[0])
 }

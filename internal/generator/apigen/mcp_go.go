@@ -1,6 +1,11 @@
 package apigen
 
-import "strings"
+import (
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+)
 
 // The MCP endpoint of a Go API (outputs.api.mcp, D81, D116, #660): mcp.go
 // holds the tool table the TypeScript and Rust routers hold (mcptools),
@@ -40,7 +45,112 @@ type GoMCP struct {
 	// EventsJSON is the SEP-3415 MCP events table as JSON, empty when no
 	// @mcpEvents / @subscribable({ mcpEvent }) declarations exist.
 	EventsJSON string
+	// Tasks are the tables the durable task set keeps the endpoint's tasks
+	// in (#1106): nil when no tool is task-enabled.
+	Tasks *GoMCPTasks
+	// Events are the tables the durable event set keeps the endpoint's
+	// events in (#1106): nil when the API declares no event.
+	Events *GoMCPEvents
 }
+
+// GoMCPTasks are the tables of the API database's @mcpTasks("tasks") and
+// @queue() @mcpTasks("work") (#1106), with each column a field's
+// snake_case does not name, by field.
+type GoMCPTasks struct {
+	Database    string
+	Tasks       string
+	TaskColumns map[string]string
+	// WorkQueue is the work class's name, whose ORM queue the server's
+	// worker claims (<WorkQueue>Queue, New<WorkQueue>SQLiteQueue), and
+	// Work its table.
+	WorkQueue   string
+	Work        string
+	WorkColumns map[string]string
+}
+
+// GoMCPEvents are the tables of the API database's @mcpEvents("log") and
+// @mcpEvents("subscriptions") (#1106), with each column a field's
+// snake_case does not name, by field, and each event's retention, webhook
+// TTL and access.
+type GoMCPEvents struct {
+	Database   string
+	Log        string
+	LogColumns map[string]string
+	// Subscriptions is empty when the database declares no webhook
+	// backing; SubscriptionType is its class, whose sealed secret's
+	// envelope is bound to it.
+	Subscriptions       string
+	SubscriptionType    string
+	SubscriptionColumns map[string]string
+	// FieldKeys is the field of the API's EnvConfig that holds the keys a
+	// webhook's signing secret is sealed with: Deps.FieldKeys, set when
+	// Subscriptions is.
+	FieldKeys string
+	Events    []GoMCPEvent
+}
+
+// GoMCPEvent is an event's retention, webhook TTL and access.
+type GoMCPEvent struct {
+	Name                 string
+	RetentionSeconds     int
+	WebhookMaxTTLSeconds int
+	RequiresAuth         bool
+	Permissions          []string
+}
+
+// PermitEndpoint is the event as the auth provider's routePermissions
+// snippet reads a route: what the event's Permits run (#1106).
+func (e GoMCPEvent) PermitEndpoint() EndpointInfo {
+	return EndpointInfo{Name: e.Name, RequiresAuth: e.RequiresAuth, RequiredPerms: e.Permissions}
+}
+
+// Sealed reports whether the event set seals webhook secrets: the API's
+// MCPEventStore then takes the field keys.
+func (e *GoMCPEvents) Sealed() bool { return e != nil && e.Subscriptions != "" && e.FieldKeys != "" }
+
+// HasAccess reports whether an event needs a caller or permissions.
+func (e *GoMCPEvents) HasAccess() bool {
+	for _, ev := range e.Events {
+		if ev.RequiresAuth || len(ev.Permissions) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Literal is the tables as a runtimemcp.TaskTables literal.
+func (t *GoMCPTasks) Literal() string {
+	return "runtimemcp.TaskTables{" + tableMembers("Tasks", t.Tasks, "TaskColumns", t.TaskColumns) + ", " + tableMembers("Work", t.Work, "WorkColumns", t.WorkColumns) + "}"
+}
+
+// Literal is the tables as a runtimemcp.EventTables literal.
+func (e *GoMCPEvents) Literal() string {
+	out := "runtimemcp.EventTables{" + tableMembers("Log", e.Log, "LogColumns", e.LogColumns)
+	if e.Subscriptions != "" {
+		out += ", " + tableMembers("Subscriptions", e.Subscriptions, "SubscriptionColumns", e.SubscriptionColumns) + ", SubscriptionType: " + strconv.Quote(e.SubscriptionType)
+	}
+	return out + "}"
+}
+
+// tableMembers are a table's members of a runtimemcp tables literal: its
+// name, and its columns when a field's snake_case does not name one.
+func tableMembers(table, name, columns string, byField map[string]string) string {
+	out := table + ": " + strconv.Quote(name)
+	if len(byField) == 0 {
+		return out
+	}
+	members := make([]string, 0, len(byField))
+	for _, field := range slices.Sorted(maps.Keys(byField)) {
+		members = append(members, strconv.Quote(field)+": "+strconv.Quote(byField[field]))
+	}
+	return out + ", " + columns + ": map[string]string{" + strings.Join(members, ", ") + "}"
+}
+
+// EventsSealed reports whether the event set seals webhook secrets.
+func (m *GoMCP) EventsSealed() bool { return m.Events.Sealed() }
+
+// HasStores reports whether mcp.go builds a durable task or event set.
+func (m *GoMCP) HasStores() bool { return m.Tasks != nil || m.Events != nil }
 
 // GoMCPTool is one tool of mcp.go: its handle and its route's endpoint.
 type GoMCPTool struct {
@@ -84,7 +194,8 @@ func (t GoMCPTool) RouteChecked() bool { return !t.ProbeChecked() }
 func (t GoMCPTool) Checked() bool { return true }
 
 // ProviderPermits reports whether any tool emits the auth provider's
-// routePermissions snippet (in Permits, ServicePermits, or CheckHandlers),
+// routePermissions snippet (in Permits, ServicePermits, or CheckHandlers,
+// or an event's Permits),
 // whose imports mcp.go then takes.
 func (m *GoMCP) ProviderPermits() bool {
 	for _, tool := range m.Tools {
@@ -92,7 +203,31 @@ func (m *GoMCP) ProviderPermits() bool {
 			return true
 		}
 	}
+	if m.Events != nil {
+		for _, ev := range m.Events.Events {
+			if len(ev.Permissions) > 0 {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+// WithEventPermits is o as the auth provider's routesImports snippet reads
+// it in mcp.go: with HasPermissionEndpoints also when only an event's
+// Permits run the provider's routePermissions (#1106).
+func (o *APIOutput) WithEventPermits() *APIOutput {
+	if o.HasPermissionEndpoints || o.MCP == nil || o.MCP.Events == nil {
+		return o
+	}
+	for _, ev := range o.MCP.Events.Events {
+		if len(ev.Permissions) > 0 {
+			c := *o
+			c.HasPermissionEndpoints = true
+			return &c
+		}
+	}
+	return o
 }
 
 // HasServicePermits reports whether any tool has a service clause checked in

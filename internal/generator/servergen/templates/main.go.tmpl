@@ -176,6 +176,87 @@ func run(logger *zap.Logger) error {
 	// Resolve the active tenant from the database's @tenant table (#923).
 	{{ .TenantMiddlewareVar }} := {{ .Package }}.NewTenantMiddlewareFromDB({{ .ConfigDB.Var }})
 {{- end }}
+{{- if .MCPTasks }}
+	// The durable task set of its MCP endpoint, in {{ .Database.Service }}'s @mcpTasks
+	// tables (#1106): the replica that accepts a task-enabled call runs it
+	// as the caller and records its end, and the worker of the work queue,
+	// which runs in this process on every replica, fails a task whose
+	// replica stopped before its call ended.
+	{{ .Var }}MCPTasks, err := {{ .Package }}.MCPTaskStore({{ .Database.Var }}SQL, {{ .MCPDialect }}, runtimemcp.SQLTaskStoreOptions{
+		Log: func(err error) { logger.Warn("MCP task", zap.String("api", {{ quote .Service }}), zap.Error(err)) },
+{{- if .Identity }}
+		// A task's call runs with no permission its caller had when it was
+		// created and does not hold now.
+		CurrentPermissions: runtimemcp.IdentityPermissions({{ .ConfigDB.Var }}IdentityStore.UserRoles),
+{{- end }}
+	})
+	if err != nil {
+		return fmt.Errorf("MCP tasks of {{ .Service }}: %w", err)
+	}
+	defer {{ .Var }}MCPTasks.Close()
+{{- if .Database.SQLite }}
+	{{ .Var }}MCPWork := {{ .Database.Package }}.New{{ .MCPTasks.WorkQueue }}SQLiteQueue({{ .Database.Var }}SQL)
+{{- else }}
+	{{ .Var }}MCPWork := {{ .Database.Var }}.{{ .MCPTasks.WorkQueue }}Queue()
+{{- end }}
+	go func() {
+		err := worker.Run(ctx, worker.Queue{
+			Name:  {{ quote .MCPTasks.WorkQueue }},
+			Lease: {{ .Database.Package }}.{{ .MCPTasks.WorkQueue }}Lease,
+			Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
+				claims, err := {{ .Var }}MCPWork.Claim(ctx, n, lease)
+				if err != nil {
+					return nil, err
+				}
+				messages := make([]worker.Message, len(claims))
+				for i, claim := range claims {
+					messages[i] = worker.Message{
+						ID:          claim.ID,
+						Token:       claim.Token,
+						Attempt:     claim.Attempt,
+						Traceparent: claim.Traceparent,
+						Handle: func(ctx context.Context) error {
+							return {{ .Var }}MCPTasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)
+						},
+					}
+				}
+				return messages, nil
+			},
+			Extend:   {{ .Var }}MCPWork.Extend,
+			Complete: {{ .Var }}MCPWork.Complete,
+			Fail:     {{ .Var }}MCPWork.Fail,
+			Release:  {{ .Var }}MCPWork.Release,
+			Prune:    {{ .Var }}MCPWork.Prune,
+		}, worker.Options{Concurrency: runtimemcp.DefaultTaskWorkers, Logger: logger})
+		if err != nil && ctx.Err() == nil {
+			logger.Error("MCP task worker stopped", zap.String("api", {{ quote .Service }}), zap.Error(err))
+		}
+	}()
+{{- end }}
+{{- if .MCPEvents }}
+{{- if .MCPEventsListener }}
+	// A LISTEN on the event log's channel wakes events/stream when another
+	// replica appends to it (#1106).
+	{{ .MCPEventsHub }} := subscribe.NewHub()
+	defer {{ .MCPEventsHub }}.Close()
+	{{ .MCPEventsListener }}, err := subscribe.ListenPostgresConfig(ctx, {{ .Database.Var }}Pool.Config().ConnConfig, {{ .MCPEventsHub }}, subscribe.WithChannel(runtimemcp.EventsNotifyChannel), subscribe.WithRawPayloads(), subscribe.WithErrorHandler(func(err error) {
+		logger.Warn("MCP events listener error", zap.String("api", {{ quote .Service }}), zap.Error(err))
+	}))
+	if err != nil {
+		return fmt.Errorf("MCP events of {{ .Service }}: %w", err)
+	}
+	defer func() { _ = {{ .MCPEventsListener }}.Close() }()
+{{- end }}
+	// The durable event set of its MCP endpoint, in {{ .Database.Service }}'s @mcpEvents
+	// tables (#1106), whose streams {{ if .MCPEventsListener }}that LISTEN{{ else }}the SQLite file's commit hook{{ end }} wakes.
+	{{ .Var }}MCPEvents, err := {{ .Package }}.MCPEventStore({{ .Database.Var }}SQL, {{ .MCPDialect }}{{ if .MCPEvents.Sealed }}, {{ .Var }}Config.{{ .MCPEvents.FieldKeys }}{{ end }}, runtimemcp.SQLEventStoreOptions{
+		Wake: runtimemcp.EventWake({{ .MCPEventsHub }}, {{ .Package }}.MCPEventTables.Log),
+	})
+	if err != nil {
+		return fmt.Errorf("MCP events of {{ .Service }}: %w", err)
+	}
+	defer {{ .Var }}MCPEvents.Close()
+{{- end }}
 	{{ .Var }}Router := chi.NewRouter()
 {{- if not .Public }}
 	{{ .Var }}Router.Use(runtimemiddleware.Logger({{ .Var }}Logger, {{ .Package }}.ContextWithLogger))

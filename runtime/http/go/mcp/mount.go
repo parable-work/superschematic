@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"time"
@@ -211,17 +212,50 @@ func (m Mount) Handler(opts EndpointOptions) (http.Handler, error) {
 		if requestID == "" {
 			requestID = newRequestID()
 		}
-		Serve(w, r, &requestTools{endpoint: endpoint, request: r, requestID: requestID}, Options{
+		// The event set checks an event's permissions against the request
+		// (AuthorizeEventsBy).
+		r = r.WithContext(ContextWithRequest(ctx, r))
+		tools := &requestTools{endpoint: endpoint, request: r, requestID: requestID}
+		Serve(w, r, tools, Options{
 			ServerInfo:    info,
 			Instructions:  opts.Instructions,
 			Confirmations: confirmations,
 			Caller:        CallerOf(ctx),
 			RequestID:     requestID,
 			Log:           opts.Log,
-			Tasks:         opts.Tasks,
+			Tasks:         tasksOf(opts.Tasks, tools),
 			Events:        opts.Events,
 		})
 	}), nil
+}
+
+// tasksOf is the task set a request is served with: a TaskRunner runs
+// each task it creates through the tool's route, as the request's caller
+// (#1106).
+func tasksOf(tasks TaskSet, tools *requestTools) TaskSet {
+	if runner, ok := tasks.(TaskRunner); ok {
+		return runningTasks{TaskRunner: runner, tools: tools}
+	}
+	return tasks
+}
+
+// runningTasks is a TaskRunner whose Create runs the call it creates.
+type runningTasks struct {
+	TaskRunner
+	tools *requestTools
+}
+
+// Create creates the task and runs its call through the tool's route as
+// the caller, with a copy of the endpoint's request, which outlives it.
+func (t runningTasks) Create(ctx context.Context, req TaskCreateRequest) (CreateTaskResult, error) {
+	if tool := t.tools.endpoint.byName[req.Tool]; tool != nil && req.Operation == "" {
+		req.Operation = tool.Operation
+	}
+	tools := &requestTools{endpoint: t.tools.endpoint, request: t.tools.request.Clone(context.WithoutCancel(t.tools.request.Context())), requestID: t.tools.requestID}
+	name, args := req.Tool, maps.Clone(req.Args)
+	return t.CreateAndRun(ctx, req, func(ctx context.Context) (CallOutcome, error) {
+		return tools.Call(ctx, name, args)
+	})
 }
 
 // endpoint is a mounted endpoint: what every request to it is served with.

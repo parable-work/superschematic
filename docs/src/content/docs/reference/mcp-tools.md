@@ -1251,6 +1251,23 @@ the principal, to look the caller up instead. Its answer is narrowed the same
 way. A task whose row has no `callerJson` fails and runs nothing. A Workers
 drain does not run tasks yet.
 
+In a generated Go server, the API package's `MCPTaskStore` builds the task set
+over these tables on Postgres or SQLite, and `main.go` sets it as
+`Config.MCP.Tasks`. The replica that accepts a task-enabled call runs it
+through the tool's route as the caller. It writes the result, the failure, or
+the progress (`mcp.TaskOf(ctx).Progress`) to the task row, and stamps the row
+while the call runs. Every replica runs the work queue's worker in process.
+The worker fails a task whose replica stopped before its call ended, with code
+`-32603` and a message that asks the client to call the tool again. A
+completed, failed, or cancelled task reads the same on any replica and after
+a restart, until its TTL ends. A call that was cut off is not run again.
+
+The task row's `callerJson` records the creating caller: the subject, the
+deployable, and the permissions the caller held, with an API key's narrowing.
+The call runs with those permissions only. With the identity runtime, the call
+also loses any of them that the subject no longer holds. A task whose row has
+no `callerJson` fails without running.
+
 ### Protocol behavior
 
 - `server/discover` advertises `capabilities.extensions["io.modelcontextprotocol/tasks"] = {}` whenever a `TaskSet` is wired on the MCP endpoint (`options.mcp.tasks` in TypeScript, `Config.MCP.Tasks` in Go, `RouterOptions.mcp.tasks` in Rust).
@@ -1316,4 +1333,19 @@ whose operation needs a signed-in caller, or names permissions, is left out of
 `events/list` for any other caller, and `events/poll`, `events/stream` and
 `events/subscribe` answer it as an unknown event. The check is the route's:
 the implementation's `permissionMatcher` when it exports one.
+
+In a generated Go server, the API package's `MCPEventStore` builds the event
+set over `@mcpEvents("log")` and `@mcpEvents("subscriptions")` on Postgres or
+SQLite, and `main.go` sets it as `Config.MCP.Events`. Each occurrence in the
+log has the next `seq`, which is its cursor. The log keeps an event's
+occurrences for its `retentionSeconds`, and always keeps the last one. A poll
+from a cursor older than the oldest kept occurrence is `truncated`. On
+Postgres, a write to the log sends `NOTIFY superschematic_mcp_events` with the
+`seq` as the payload, and each replica's LISTEN wakes its `events/stream`
+readers. On SQLite, the file's commit hook wakes them. `events/subscribe` stores
+the caller's subscription with its signing secret sealed by the database's
+field keys. An event whose operation names permissions is listed and served
+only to a caller who passes the same permission check as a route with those
+permissions. The Go server does not yet write the log from database `@event`
+rows or deliver webhooks.
 

@@ -26,6 +26,7 @@ type PostgresOption func(*postgresOptions)
 
 type postgresOptions struct {
 	channel        string
+	raw            bool
 	initialBackoff time.Duration
 	maxBackoff     time.Duration
 	onError        func(error)
@@ -36,6 +37,16 @@ type postgresOptions struct {
 func WithChannel(channel string) PostgresOption {
 	return func(o *postgresOptions) {
 		o.channel = channel
+	}
+}
+
+// WithRawPayloads hands each notification on the channel to the hub as
+// it came, Notice{Table: channel, Key: payload}, without reading it as a
+// @notifyChanges notice: a channel whose payload is plain text, such as
+// the MCP event log's seq (mcp.EventsNotifyChannel, #1106).
+func WithRawPayloads() PostgresOption {
+	return func(o *postgresOptions) {
+		o.raw = true
 	}
 }
 
@@ -188,6 +199,10 @@ func (l *PostgresListener) run(ctx context.Context, o postgresOptions) {
 				break
 			}
 			if n == nil || n.Channel != o.channel || n.Payload == "" {
+				continue
+			}
+			if o.raw {
+				l.hub.Notify(Notice{Table: o.channel, Key: n.Payload})
 				continue
 			}
 			if notice, ok := ParseNotice(n.Payload); ok {
