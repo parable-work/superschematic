@@ -11,17 +11,20 @@ The worker of a @queue() @mcpEvents("deliveries") queue (SEP-3415,
 #1106): each message is one occurrence for one webhook subscription, which
 a publish enqueued (mcp-events-sql.ts). The deliverer reads the
 subscription, opens its signing secret with the database's field keys, as
-the repositories open an Encrypted field (D85), signs the occurrence by
+the repositories open an Encrypted field (D85), signs the message's
+payloadJson, the occurrence and its subscriptionId (McpWebhookBody), by
 Standard Webhooks (webhook-id evt_ and the event's hex, webhook-timestamp,
 webhook-signature) and POSTs it with postWebhook under the webhook target
 policy, which checks every address the name resolves to before it connects.
+The rules are the Go runtime's (WebhookDeliveries).
 
-A 2xx answer delivers the occurrence, and the subscription's lastSeq moves
-up to its cursor. A network error, a timeout, 408, 429 and 5xx are
-transient: the handler throws, and the queue retries the message after its
-backoff until its retries are spent, when it is dead. Any other answer, and
-a target the policy refuses, are permanent: the handler throws a DeadLetter,
-and the worker makes the message dead at once. A subscription whose
+A 2xx answer delivers the occurrence: the subscription's lastSeq moves up
+to its cursor, and its updatedAt to now. A network error, a timeout, 408,
+429 and 5xx are transient, and so is a secret the keys cannot open now:
+the handler throws, and the queue retries the message after its backoff
+until its retries are spent, when it is dead. Any other answer, a target
+the policy refuses and a secret that cannot sign are permanent: the
+handler throws a DeadLetter, and the worker makes the message dead at once. A subscription whose
 deliveries died maxDeadLetters times since its last delivered occurrence
 (the dead messages whose cursor is past its lastSeq) is disabled: its
 expiresAt becomes now, so no publish fans out to it again; events/unsubscribe
@@ -99,17 +102,19 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
   const queueSubscription = columnOf('subscriptionId');
   const queueCursor = columnOf('cursor');
 
+  // The subscription, unless it is gone or expired; its secret opened.
   const load = async (id: string): Promise<McpWebhookTarget | undefined> => {
     const found = await sql.query(`SELECT ${c.callbackUrl}, ${c.secret}, ${c.expiresAt}, ${c.lastSeq} FROM ${st} WHERE ${c.id} = ${cast('uuid')}`, [id]);
     const row = found.rows[0];
-    if (!row) return undefined;
     const n = subs.columns;
-    return {
-      callbackUrl: String(row[n.callbackUrl]),
-      secret: await keys.open({ table: subs.type, field: 'secret', row: id }, String(row[n.secret])),
-      expiresAtMs: millisOf(row[n.expiresAt]),
-      lastSeq: numberOf(row[n.lastSeq]),
-    };
+    if (!row || millisOf(row[n.expiresAt]) <= now()) return undefined;
+    let secret: string;
+    try {
+      secret = await keys.open({ table: subs.type, field: 'secret', row: id }, String(row[n.secret]));
+    } catch (error) {
+      throw new Error(`open the webhook's signing secret: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+    return { callbackUrl: String(row[n.callbackUrl]), secret, expiresAtMs: millisOf(row[n.expiresAt]), lastSeq: numberOf(row[n.lastSeq]) };
   };
 
   // The deliveries of the subscription that died since its last delivered
@@ -135,13 +140,19 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
       const message = claim.message;
       const id = uuidText(message.subscriptionId);
       const target = await load(id);
-      if (!target || target.expiresAtMs <= now()) return;
-      const body = JSON.stringify(message.payloadJson ?? null);
-      const headers = await signStandardWebhook(target.secret, wireId('evt_', uuidText(message.eventId)), Math.floor(now() / 1000), body);
+      // Unsubscribed, expired or disabled: nothing to deliver to.
+      if (!target) return;
       const permanent = async (cause: string, error?: unknown): Promise<never> => {
         const disabled = await died(id, target);
         throw new DeadLetter(`${cause}${disabled ? '; the subscription is disabled' : ''}`, error === undefined ? undefined : { cause: error });
       };
+      const body = typeof message.payloadJson === 'string' ? message.payloadJson : JSON.stringify(message.payloadJson ?? null);
+      let headers: Awaited<ReturnType<typeof signStandardWebhook>>;
+      try {
+        headers = await signStandardWebhook(target.secret, wireId('evt_', uuidText(message.eventId)), Math.floor(now() / 1000), body);
+      } catch (error) {
+        return permanent(`the webhook's signing secret: ${error instanceof Error ? error.message : String(error)}`, error);
+      }
       const transient = async (cause: string, error?: unknown): Promise<never> => {
         // The last attempt's failure makes the message dead.
         const disabled = claim.attempt > deliveries.retries ? await died(id, target) : false;
@@ -157,11 +168,11 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
         return transient(`the webhook POST failed: ${error instanceof Error ? error.message : String(error)}`, error);
       }
       if (response.status >= 200 && response.status < 300) {
-        await sql.query(`UPDATE ${st} SET ${c.lastSeq} = ${cast('bigint')} WHERE ${c.id} = ${cast('uuid')} AND ${c.lastSeq} < ${cast('bigint')}`, [
-          Number(message.cursor),
-          id,
-          Number(message.cursor),
-        ]);
+        const seq = Number(message.cursor);
+        await sql.query(
+          `UPDATE ${st} SET ${c.lastSeq} = CASE WHEN ${c.lastSeq} < ${cast('bigint')} THEN ${cast('bigint')} ELSE ${c.lastSeq} END, ${c.updatedAt} = ${cast('timestamptz')} WHERE ${c.id} = ${cast('uuid')}`,
+          [seq, seq, timestampOf(now()), id]
+        );
         return;
       }
       if (response.status === 408 || response.status === 429 || response.status >= 500) {

@@ -39,9 +39,7 @@ import {
 import type { McpWebhookPolicy } from './mcp-webhook-policy.js';
 import type { QueueDefinition } from './queue-core.js';
 import type { QueueQueryable } from './queue-orm.js';
-import { sha256 } from './sha256.js';
 import { SUBSCRIPTION_NOTIFY_CHANNEL, type SubscriptionHub } from './subscribe.js';
-import { isHyphenatedUUID } from './uuid.js';
 
 /*
 The durable MCP event set (SEP-3415, #1106): McpEventSet over the tables a
@@ -72,14 +70,20 @@ transaction, so an occurrence commits with the change that caused it. An
 occurrence whose eventId the log holds already is not written again: a
 write that is retried makes no second event.
 
+A subscription's callerSubject holds its subscriber as JSON
+(McpEventSubscriber, the Go runtime's EventSubscriber): the caller, which
+events/unsubscribe matches, and the principal's subject, kind and
+permissions when it subscribed. A row written before holds the caller
+alone, and still matches.
+
 With deliveries, the @mcpEvents("deliveries") queue, a publish of an event
 with webhook delivery fans out: one delivery, in the same transaction, per
 unexpired subscription of the event whose filter the data matches and
-whose caller may see the event and its subject. The caller's principal
-now, from subscriberPrincipal, is checked against the event (events/subscribe
-checked it when it subscribed, which stands without one) and reads the
-subject; without one the subject is read as the subscriber's subject with
-no permissions.
+whose subscriber may see the event and its subject. The subscriber's
+principal, as it subscribed or from subscriberPrincipal, is checked
+against the event and reads the subject. A delivery's payloadJson is the
+body its POST sends: the occurrence, as events/poll returns it, and the
+subscriptionId it goes to.
 
 An occurrence's subject, a row of a table as subjectTable and subjectKey,
 is checked against each reader with authorizeSubject, or, with subjects,
@@ -172,7 +176,7 @@ export interface McpEventSubject {
 
 /** What publish takes beside the event's name and data. */
 export interface McpEventPublishOptions {
-  /** The occurrence's id, evt_ and 32 hex digits or a UUID; a new one by default. */
+  /** The occurrence's upstream id: evt_ and 32 hex digits or a UUID, which it is, or other text, which names one (mcpEventRowId); a new one by default. */
   readonly eventId?: string;
   /** When it occurred, RFC 3339; now by default. */
   readonly timestamp?: string;
@@ -182,6 +186,41 @@ export interface McpEventPublishOptions {
   readonly subjectKey?: string;
 }
 
+/**
+ * What a webhook delivery POSTs (#1106), as the Go runtime's WebhookBody:
+ * the subscription it goes to, as events/subscribe answered it, and the
+ * occurrence, as events/poll returns one.
+ */
+export interface McpWebhookBody extends McpEventOccurrence {
+  readonly subscriptionId: string;
+}
+
+/** The namespace an upstream event id that is no UUID names its eventId in, the Go runtime's. */
+const EVENT_ID_NAMESPACE = '6f0f6f4e-7a52-5d0b-9a39-2f1c4c5e8d10';
+
+/**
+ * The UUID the log's eventId holds for an upstream event id, as the Go
+ * runtime's EventRowID makes it: the id itself when it is a UUID or an
+ * evt_ id, otherwise the name-based (version 5) UUID of the id in a fixed
+ * namespace, so the same id dedupes as itself in either runtime; a new
+ * random one for "".
+ */
+export async function mcpEventRowId(eventId: string): Promise<string> {
+  if (eventId === '') return newUuid();
+  const own = uuidOfWireId(EVENT_PREFIX, eventId);
+  if (own !== undefined) return own;
+  const namespace = EVENT_ID_NAMESPACE.replaceAll('-', '');
+  const name = new TextEncoder().encode(eventId);
+  const input = new Uint8Array(16 + name.length);
+  for (let i = 0; i < 16; i++) input[i] = parseInt(namespace.slice(i * 2, i * 2 + 2), 16);
+  input.set(name, 16);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-1', input as unknown as BufferSource)).slice(0, 16);
+  hash[6] = (hash[6]! & 0x0f) | 0x50;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const hex = [...hash].map(b => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 /** A message of the @mcpEvents("deliveries") queue: one webhook POST of one occurrence to one subscription. */
 export interface McpEventDeliveryMessage {
   /** The subscription's row key. */
@@ -189,7 +228,7 @@ export interface McpEventDeliveryMessage {
   /** The occurrence's eventId, a UUID; webhook-id is evt_ and its hex. */
   readonly eventId: string;
   readonly eventName: string;
-  /** The occurrence as events/poll answers it, which is the POST's body. */
+  /** The POST's body (McpWebhookBody): the occurrence as events/poll answers it, and the subscriptionId. */
   readonly payloadJson: unknown;
   /** The occurrence's seq. */
   readonly cursor: string;
@@ -221,8 +260,8 @@ export interface SqlMcpEventStoreOptions {
   readonly webhookPolicy?: McpWebhookPolicy;
   /** The @mcpEvents("deliveries") queue: a publish of an event with webhook delivery enqueues one delivery per matching subscription. */
   readonly deliveries?: QueueDefinition<any, any>;
-  /** The principal a subscription's caller holds now, which a fan-out checks the event and its subject against. */
-  readonly subscriberPrincipal?: (caller: string) => Principal | null | Promise<Principal | null>;
+  /** The principal a subscriber holds now, which a fan-out checks the event and its subject against; the subject, kind and permissions it subscribed with by default. */
+  readonly subscriberPrincipal?: (subscriber: McpEventSubscriber) => Principal | null | Promise<Principal | null>;
   /** The database's ORM: without authorizeSubject, an occurrence's subject is read through its table's repository as each reader. */
   readonly subjects?: object;
   readonly now?: () => number;
@@ -341,10 +380,7 @@ export class SqlMcpEventStore implements McpEventSet {
 
   private async write(tx: McpSqlTx, name: string, data: unknown, options: McpEventPublishOptions, targets: readonly string[]): Promise<McpEventOccurrence> {
     const nowMs = this.now();
-    const eventKey = options.eventId !== undefined ? uuidOfWireId(EVENT_PREFIX, options.eventId) : newUuid();
-    if (eventKey === undefined) {
-      throw new McpEventError(INVALID_PARAMS, `eventId ${JSON.stringify(options.eventId)} is no ${EVENT_PREFIX} id or UUID`);
-    }
+    const eventKey = await mcpEventRowId(options.eventId ?? '');
     const createdAtMs = options.timestamp !== undefined ? millisOf(options.timestamp) : nowMs;
     const id = newUuid();
     const l = this.l;
@@ -376,7 +412,8 @@ export class SqlMcpEventStore implements McpEventSet {
     const occurrence: McpEventOccurrence = { eventId: wireId(EVENT_PREFIX, eventKey), name, timestamp: timestampOf(createdAtMs), data, cursor: String(seq) };
     if (this.options.deliveries) {
       for (const subscriptionId of targets) {
-        const message: McpEventDeliveryMessage = { subscriptionId, eventId: eventKey, eventName: name, payloadJson: occurrence, cursor: String(seq) };
+        const body: McpWebhookBody = { subscriptionId: wireId(SUBSCRIPTION_PREFIX, subscriptionId), ...occurrence };
+        const message: McpEventDeliveryMessage = { subscriptionId, eventId: eventKey, eventName: name, payloadJson: body, cursor: String(seq) };
         await tx.enqueue(this.options.deliveries, message);
       }
     }
@@ -403,19 +440,17 @@ export class SqlMcpEventStore implements McpEventSet {
     const subject: McpEventSubject = { name, subjectTable: options.subjectTable ?? '', subjectKey: options.subjectKey ?? '' };
     const out: string[] = [];
     for (const row of found.rows) {
-      const caller = String(row[n.callerSubject]);
+      const subscriber = subscriberOf(String(row[n.callerSubject]));
       const filter = (jsonOf(row[n.filterJson]) ?? {}) as Readonly<Record<string, unknown>>;
       if (!this.matchFilter(filter, data)) continue;
-      let who: McpEventCaller | undefined;
-      if (this.options.subscriberPrincipal) {
-        try {
-          who = { principal: await this.options.subscriberPrincipal(caller) };
-        } catch {
-          continue;
-        }
-        if (!this.authorizeEvent(caller, def, who)) continue;
+      let who: McpEventCaller;
+      try {
+        who = { principal: this.options.subscriberPrincipal ? await this.options.subscriberPrincipal(subscriber) : subscriberPrincipal(subscriber) };
+      } catch {
+        continue;
       }
-      if (!(await this.subjectVisible(caller, subject, who ?? { principal: callerPrincipal(caller) }, db))) continue;
+      if (!this.authorizeEvent(subscriber.caller, def, who)) continue;
+      if (!(await this.subjectVisible(subscriber.caller, subject, who, db))) continue;
       out.push(uuidText(row[n.id]));
     }
     return out;
@@ -539,7 +574,7 @@ export class SqlMcpEventStore implements McpEventSet {
     await this.sql.query(
       `INSERT INTO ${this.st} (${s.id}, ${s.callerSubject}, ${s.eventName}, ${s.filterJson}, ${s.callbackUrl}, ${s.secret}, ${s.expiresAt}, ${s.lastSeq}, ${s.createdAt}, ${s.updatedAt}) ` +
         `VALUES (${cast('uuid')}, ?, ?, ${cast('jsonb')}, ?, ?, ${cast('timestamptz')}, ${cast('bigint')}, ${cast('timestamptz')}, ${cast('timestamptz')})`,
-      [id, caller, req.name, jsonText(req.arguments ?? {}), req.callbackUrl, secret, timestampOf(expiresAtMs), max, timestampOf(nowMs), timestampOf(nowMs)]
+      [id, JSON.stringify(mcpEventSubscriberOf(caller, who?.principal ?? null)), req.name, jsonText(req.arguments ?? {}), req.callbackUrl, secret, timestampOf(expiresAtMs), max, timestampOf(nowMs), timestampOf(nowMs)]
     );
     return { subscriptionId: wireId(SUBSCRIPTION_PREFIX, id), expiresAt: timestampOf(expiresAtMs), cursor: String(max) };
   }
@@ -548,7 +583,12 @@ export class SqlMcpEventStore implements McpEventSet {
     const key = uuidOfWireId(SUBSCRIPTION_PREFIX, subscriptionId);
     if (key === undefined || !this.subs) return { unsubscribed: false };
     const s = this.s;
-    const deleted = await this.sql.query(`DELETE FROM ${this.st} WHERE ${s.id} = ? AND ${s.callerSubject} = ?`, [key, caller]);
+    const pg = this.sql.dialect === 'postgres';
+    const found = await this.sql.query(`SELECT ${s.callerSubject} FROM ${this.st} WHERE ${s.id} = ${pg ? '?::uuid' : '?'}`, [key]);
+    const row = found.rows[0];
+    // The caller who subscribed, as the endpoint names it, removes it.
+    if (!row || subscriberOf(String(row[this.subs.columns.callerSubject])).caller !== caller) return { unsubscribed: false };
+    const deleted = await this.sql.query(`DELETE FROM ${this.st} WHERE ${s.id} = ${pg ? '?::uuid' : '?'}`, [key]);
     return { unsubscribed: deleted.changes > 0 };
   }
 
@@ -632,15 +672,54 @@ function perEvent(value: PerMcpEvent<number> | undefined, name: string, fallback
   return Object.hasOwn(value, name) ? value[name]! : fallback;
 }
 
-/** The principal a caller key names, with no permissions: its subject alone, or none. */
-function callerPrincipal(caller: string): Principal | null {
-  try {
-    const parsed: unknown = JSON.parse(caller);
-    if (Array.isArray(parsed)) return typeof parsed[0] === 'string' && parsed[0] !== '' ? { subject: parsed[0], permissions: [] } : null;
-  } catch {
-    // A bare subject.
+/**
+ * Who a webhook subscription is for (#1106), which its callerSubject holds
+ * as JSON, as the Go runtime's EventSubscriber: the caller as the endpoint
+ * names it, which events/unsubscribe matches; the principal's subject and
+ * kind (user, party, agent), absent for no principal; and the permissions
+ * it held when it subscribed. A fan-out checks the event and the
+ * occurrence's row against them.
+ */
+export interface McpEventSubscriber {
+  readonly caller: string;
+  readonly subject?: string;
+  readonly kind?: string;
+  readonly permissions: readonly string[];
+}
+
+/** The subscriber caller is, with principal, as events/subscribe records it. */
+export function mcpEventSubscriberOf(caller: string, principal: Principal | null): McpEventSubscriber {
+  if (!principal || principal.subject === '') return { caller, permissions: [] };
+  return { caller, subject: principal.subject, kind: principal.kind ?? 'user', permissions: [...principal.permissions] };
+}
+
+/**
+ * A subscription's callerSubject read back: the JSON of a subscriber, or,
+ * as a row written before it was, the caller alone, with no permissions.
+ */
+function subscriberOf(recorded: string): McpEventSubscriber {
+  if (recorded.trimStart().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(recorded) as Partial<McpEventSubscriber>;
+      if (typeof parsed.caller === 'string' && parsed.caller !== '') {
+        return {
+          caller: parsed.caller,
+          ...(typeof parsed.subject === 'string' && parsed.subject !== '' ? { subject: parsed.subject } : {}),
+          ...(typeof parsed.kind === 'string' && parsed.kind !== '' ? { kind: parsed.kind } : {}),
+          permissions: Array.isArray(parsed.permissions) ? parsed.permissions.filter((p): p is string => typeof p === 'string') : [],
+        };
+      }
+    } catch {
+      // Not a subscriber's JSON: the caller alone.
+    }
   }
-  return caller === '' ? null : { subject: caller, permissions: [] };
+  return { caller: recorded, permissions: [] };
+}
+
+/** The principal a subscriber recorded: its subject, kind and permissions; none for no subject. */
+function subscriberPrincipal(sub: McpEventSubscriber): Principal | null {
+  if (sub.subject === undefined) return null;
+  return { subject: sub.subject, permissions: sub.permissions, ...(sub.kind !== undefined ? { kind: sub.kind as NonNullable<Principal['kind']> } : {}) };
 }
 
 interface SubjectRepository {
@@ -715,35 +794,60 @@ export interface McpRaisedEvent {
   readonly at: number;
 }
 
-/** The MCP events each DB @event kind of a table is, by the table's type and the kind, as @mcpEvents(Table) @mcpEvent({ event }) declare them. */
-export type McpEventKinds = Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>;
+/**
+ * An MCP event a database @event is (@mcpEvents(Table) @mcpEvent({ event })):
+ * the MCP event's name, the @event's table (its type's name) and kind,
+ * and the projection of the table's row, as the system reads it, into
+ * the MCP event's data; the row as it is unless set.
+ */
+export interface McpEventSource {
+  readonly name: string;
+  readonly table: string;
+  readonly kind: string;
+  readonly project?: (row: Readonly<Record<string, unknown>>) => unknown;
+}
+
+export interface McpEventBridgeOptions {
+  /** Reads the event's row as the system in tx, null when it is gone; through tx.asSystem()'s repository of the table by default. */
+  readonly record?: (tx: QueueQueryable, table: string, key: string) => Promise<Readonly<Record<string, unknown>> | null>;
+}
 
 /**
- * The notifier's onRouted for store (#1106): an event of a table and kind
- * kinds names is written into the log as each MCP event it is, in the
- * routing transaction, its data the event's payload, its subject the
- * event's row, its eventId the event's id (a UUID, or one made from the
- * id), so a routing step that runs again writes it once.
+ * The notifier's onRouted for store (#1106), as the Go runtime's
+ * EventBridge: an event of a table and kind sources name is written into
+ * the log as each MCP event it is, in the routing transaction. The bridge
+ * reads the event's row as the system and projects it into each one's
+ * data; a row that is gone writes nothing. The occurrence's subject is
+ * the row, and its eventId is mcpEventRowId of the event's id, "/" and the
+ * MCP event's name, so a routing step that runs again writes it once.
  */
-export function mcpEventBridge(store: SqlMcpEventStore, kinds: McpEventKinds): (tx: QueueQueryable, event: McpRaisedEvent) => Promise<void> {
+export function mcpEventBridge(store: SqlMcpEventStore, sources: readonly McpEventSource[], options: McpEventBridgeOptions = {}): (tx: QueueQueryable, event: McpRaisedEvent) => Promise<void> {
+  const record = options.record ?? systemRecord;
   return async (tx, event) => {
-    if (event.table === undefined || !Object.hasOwn(kinds, event.table)) return;
-    const byKind = kinds[event.table]!;
-    const names = Object.hasOwn(byKind, event.kind) ? byKind[event.kind]! : [];
-    for (const name of names) {
-      await store.publishIn(tx, name, event.payload, {
-        eventId: eventUuid(event.id),
+    if (event.table === undefined || !event.key) return;
+    const matched = sources.filter(source => source.table === event.table && source.kind === event.kind);
+    if (matched.length === 0) return;
+    const row = await record(tx, event.table, event.key);
+    if (row === null) return;
+    for (const source of matched) {
+      await store.publishIn(tx, source.name, source.project ? source.project(row) : row, {
+        eventId: await mcpEventRowId(`${event.id}/${source.name}`),
         timestamp: timestampOf(event.at),
         subjectTable: event.table,
-        subjectKey: event.key ?? '',
+        subjectKey: event.key,
       });
     }
   };
 }
 
-/** id when it is a UUID, otherwise the UUID its SHA-256 names, so one id is always one eventId. */
-function eventUuid(id: string): string {
-  if (isHyphenatedUUID(id.toLowerCase())) return id.toLowerCase();
-  const hex = [...sha256(new TextEncoder().encode(id)).slice(0, 16)].map(b => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+/** The row key of table, read as the system through db's repository of the table: db.asSystem(), an ORM or its transaction. */
+async function systemRecord(db: object, table: string, key: string): Promise<Readonly<Record<string, unknown>> | null> {
+  const system = (db as { asSystem?: () => object }).asSystem?.();
+  if (!system) throw new Error(`mcp: the event bridge reads the row of ${table} as the system, which its transaction cannot act as`);
+  const repository = Object.values(system).find(
+    (value): value is SubjectRepository =>
+      typeof value === 'object' && value !== null && typeof (value as SubjectRepository).findOne === 'function' && (value as SubjectRepository).def?.name === table
+  );
+  if (!repository) throw new Error(`mcp: the event bridge finds no repository of ${table}`);
+  return ((await repository.findOne({ [repository.def.key]: { eq: key } })) as Readonly<Record<string, unknown>> | null) ?? null;
 }

@@ -6,6 +6,7 @@ import {
   DeadLetter,
   SqlMcpEventStore,
   mcpEventBridge,
+  mcpEventRowId,
   mcpWebhookDeliverer,
   verifyStandardWebhook,
   type McpEventDefinition,
@@ -156,22 +157,30 @@ for (const backend of backends) {
         // Bob reads ticket t1 alone.
         authorizeSubject: (caller, subject) => subject.subjectTable === 'Ticket' && (caller === alice || subject.subjectKey === 't1'),
       });
-      const bridge = mcpEventBridge(store, { Ticket: { 'ticket.changed': ['ticket.changed'] } });
+      // The rows the system reads; t9 is gone by the time its event routes.
+      const tickets: Record<string, Record<string, unknown>> = { t2: { id: 't2', status: 'open', secretNote: 'kept back' } };
+      const bridge = mcpEventBridge(store, [{ name: 'ticket.changed', table: 'Ticket', kind: 'ticket.changed', project: row => ({ id: row.id, status: row.status }) }], {
+        record: async (_tx, table, key) => (table === 'Ticket' ? (tickets[key] ?? null) : null),
+      });
       const sql = mcpSqlOf(db);
       const route = (event: McpRaisedEvent) =>
         sql.transaction(async tx => {
           const orm = ormTxOver({ query: async config => ({ rows: (await tx.query(config.text.replace(/\$\d+/g, '?'), config.values as never)).rows }) }, tx.dialect);
           await bridge(orm, event);
         });
-      const event: McpRaisedEvent = { id: 'evt-1', table: 'Ticket', key: 't2', kind: 'ticket.changed', payload: { id: 't2', status: 'open' }, at: Date.now() };
+      const event: McpRaisedEvent = { id: 'evt-1', table: 'Ticket', key: 't2', kind: 'ticket.changed', payload: { id: 't2' }, at: Date.now() };
       await route(event);
       // The notifier routes a step again after a crash: one occurrence.
       await route(event);
       // A kind no event projects, and a table none does, write nothing.
       await route({ ...event, id: 'evt-2', kind: 'ticket.closed' });
       await route({ ...event, id: 'evt-3', table: 'Order' });
-      const rows = (await sql.query('SELECT name, subject_table, subject_key FROM mcp_event_log', [])).rows;
-      expect(rows).toEqual([{ name: 'ticket.changed', subject_table: 'Ticket', subject_key: 't2' }]);
+      // A row that is gone writes nothing.
+      await route({ ...event, id: 'evt-4', key: 't9' });
+      const rows = (await sql.query('SELECT name, subject_table, subject_key, CAST(event_id AS TEXT) AS event_id FROM mcp_event_log', [])).rows;
+      // The eventId is the Go runtime's: UUID v5 of the event's id and the MCP event's name.
+      expect(rows).toEqual([{ name: 'ticket.changed', subject_table: 'Ticket', subject_key: 't2', event_id: '58872888-b3a2-51e2-9ffd-7a14323ff28f' }]);
+      expect(await mcpEventRowId('evt-1/ticket.changed')).toBe('58872888-b3a2-51e2-9ffd-7a14323ff28f');
       expect((await store.poll(alice, { name: 'ticket.changed', cursor: '0' })).events.map(e => e.data)).toEqual([{ id: 't2', status: 'open' }]);
       expect((await store.poll(bob, { name: 'ticket.changed', cursor: '0' })).events).toEqual([]);
     });
@@ -203,8 +212,10 @@ for (const backend of backends) {
         ['2', 'all'],
         ['3', 'all'],
       ]);
-      const first = (await queued(db)).find(m => m.cursor === '1')!;
-      expect((first.payloadJson as { data: unknown }).data).toEqual({ status: 'open' });
+      const first = (await queued(db)).find(m => m.cursor === '1' && m.subscriptionId.replaceAll('-', '') === wire(all.subscriptionId))!;
+      // The POST's body: the occurrence, and the subscription it goes to.
+      const page = await store.poll(alice, { name: 'ticket.changed', cursor: '0' });
+      expect(first.payloadJson).toEqual({ subscriptionId: all.subscriptionId, ...page.events[0]! });
       expect(first.eventName).toBe('ticket.changed');
     });
 
@@ -227,7 +238,7 @@ for (const backend of backends) {
         await deliverer.handle({ attempt: 1, message: await by('/ok') });
         const post = hooks.received.find(r => r.path === '/ok')!;
         expect(post.headers['webhook-id']).toBe(occurrence.eventId);
-        expect(JSON.parse(post.body)).toEqual(occurrence);
+        expect(JSON.parse(post.body)).toEqual({ subscriptionId: ok.subscriptionId, ...occurrence });
         const headers = Object.fromEntries(['webhook-id', 'webhook-timestamp', 'webhook-signature'].map(h => [h, String(post.headers[h])]));
         expect(await verifyStandardWebhook(SECRET, headers, post.body)).toBe(true);
         expect(await verifyStandardWebhook('whsec_' + Buffer.alloc(24, 1).toString('base64'), headers, post.body)).toBe(false);
@@ -260,6 +271,45 @@ for (const backend of backends) {
         const lastTry = await deliverer.handle({ attempt: deliveries.retries + 1, message: (await queued(db)).find(m => m.cursor === third.cursor && m.subscriptionId === busyMessage.subscriptionId)! }).catch((e: unknown) => e);
         expect(lastTry).not.toBeInstanceOf(DeadLetter);
         expect(String((lastTry as Error).message)).toContain('the subscription is disabled');
+      } finally {
+        await hooks.close();
+      }
+    });
+
+    test('callerSubject records the subscriber, and unsubscribe matches its caller, an old row too', async () => {
+      const db = await freshWithDeliveries(backend);
+      const store = new SqlMcpEventStore(db, { definitions, deliveries, fieldKeys: backend.fieldKeys, webhookPolicy: policy });
+      const principal = { subject: 'b1f0c8e2-7d4a-4a51-9a3c-1f6e2d8c4b70', permissions: ['tickets.read'] };
+      const sub = await store.subscribe(alice, { name: 'ticket.changed', callbackUrl: 'http://127.0.0.1:9/a', secret: SECRET }, { principal });
+      const sql = mcpSqlOf(db);
+      const recorded = (await sql.query('SELECT caller_subject FROM mcp_event_subscription', [])).rows[0]!.caller_subject;
+      expect(JSON.parse(String(recorded))).toEqual({ caller: alice, subject: principal.subject, kind: 'user', permissions: ['tickets.read'] });
+      expect(await store.unsubscribe(bob, sub.subscriptionId)).toEqual({ unsubscribed: false });
+      expect(await store.unsubscribe(alice, sub.subscriptionId)).toEqual({ unsubscribed: true });
+      // A row written before holds the caller alone.
+      const old = await store.subscribe(bob, { name: 'ticket.changed', callbackUrl: 'http://127.0.0.1:9/b', secret: SECRET });
+      await sql.query('UPDATE mcp_event_subscription SET caller_subject = ?', [bob]);
+      expect(await store.unsubscribe(alice, old.subscriptionId)).toEqual({ unsubscribed: false });
+      expect(await store.unsubscribe(bob, old.subscriptionId)).toEqual({ unsubscribed: true });
+    });
+
+    test('a secret that cannot sign is dead at once, and one the keys cannot open is retried', async () => {
+      const db = await freshWithDeliveries(backend);
+      const store = new SqlMcpEventStore(db, { definitions, deliveries, fieldKeys: backend.fieldKeys, webhookPolicy: policy });
+      const hooks = await receiver(() => 204);
+      try {
+        await store.subscribe(alice, { name: 'ticket.changed', callbackUrl: `http://127.0.0.1:${hooks.port}/bad`, secret: 'whsec_%%%%%%%%%%%%%%%%' });
+        await store.publish('ticket.changed', { id: 't1' });
+        const deliverer = mcpWebhookDeliverer({ db, deliveries, fieldKeys: backend.fieldKeys, policy });
+        const [message] = await queued(db);
+        const bad = await deliverer.handle({ attempt: 1, message: message! }).catch((e: unknown) => e);
+        expect(bad).toBeInstanceOf(DeadLetter);
+        expect(String((bad as Error).message)).toContain('signing secret');
+        await mcpSqlOf(db).query('UPDATE mcp_event_subscription SET secret = ?', ['not sealed']);
+        const unopened = await deliverer.handle({ attempt: 1, message: message! }).catch((e: unknown) => e);
+        expect(unopened).toBeInstanceOf(Error);
+        expect(unopened).not.toBeInstanceOf(DeadLetter);
+        expect(hooks.received).toEqual([]);
       } finally {
         await hooks.close();
       }
