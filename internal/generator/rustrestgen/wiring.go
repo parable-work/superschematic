@@ -381,14 +381,14 @@ func (o *APIOutput) RunsRuntime(runtime string) bool {
 func (o *APIOutput) WiringQueueUse() string {
 	w := o.Wiring()
 	var names []string
-	claims := o.RunsRuntime(RuntimeSearch) || o.RunsRuntime(RuntimeAudience) || o.RunsRuntime(RuntimeMcpTasks)
+	claims := o.RunsRuntime(RuntimeSearch) || o.RunsRuntime(RuntimeAudience) || o.RunsMcpTasks()
 	if claims && !w.SQLite {
 		names = append(names, "PostgresQueue")
 	}
 	if w.Agents() || w.Notifier() || claims || w.McpWork != "" {
 		names = append(names, "QueueDefinition")
 	}
-	if len(o.RuntimeWorkers) > 0 {
+	if len(o.RuntimeWorkers) > 0 || o.ServerRunsMcpTasks() {
 		names = append(names, "QueueError")
 	}
 	if len(names) == 0 {
@@ -401,7 +401,7 @@ func (o *APIOutput) WiringQueueUse() string {
 // SQLite file: the PartQueue a search worker (#725) or an audience
 // worker (#734) claims on the file.
 func (o *APIOutput) WiringStoreUse() string {
-	if w := o.Wiring(); w == nil || !w.SQLite || (!o.RunsRuntime(RuntimeSearch) && !o.RunsRuntime(RuntimeAudience) && !o.RunsRuntime(RuntimeMcpTasks)) {
+	if w := o.Wiring(); w == nil || !w.SQLite || (!o.RunsRuntime(RuntimeSearch) && !o.RunsRuntime(RuntimeAudience) && !o.RunsMcpTasks()) {
 		return ""
 	}
 	return "use crate::runtime::orm::store::{PartQueue, Store};"
@@ -435,9 +435,9 @@ func (o *APIOutput) WiringMcpUse() string {
 		names = append(names, "EndpointTool")
 	}
 	if w.McpTasks != "" {
-		names = append(names, "McpTaskPermissions", "McpTaskRunner", "McpTaskTable", "NoMcpTaskRunner", "SqlTaskSet", "TaskSet")
+		names = append(names, "McpRouteTaskRunner", "McpTaskPermissions", "McpTaskRunner", "McpTaskTable", "SqlTaskSet", "TaskSet")
 	}
-	if o.RunsRuntime(RuntimeMcpTasks) {
+	if o.RunsMcpTasks() {
 		names = append(names, "McpTaskWork", "McpTaskWorker")
 	}
 	if o.WiresMcpEvents() {
@@ -450,6 +450,21 @@ func (o *APIOutput) WiringMcpUse() string {
 		return ""
 	}
 	return rustutil.UseLine("crate::runtime::mcp", names)
+}
+
+// RunsMcpTasks reports whether src/wiring.rs runs the MCP endpoint's
+// tasks (#1106): through a @worker of the @mcpTasks("work") queue, or,
+// without one, Wired::run_mcp_tasks, which the server runs in process.
+func (o *APIOutput) RunsMcpTasks() bool {
+	w := o.Wiring()
+	return w != nil && w.McpTasks != "" && w.McpWork != ""
+}
+
+// ServerRunsMcpTasks reports whether the server runs the MCP endpoint's
+// tasks in process, through Wired::run_mcp_tasks: it has the tasks and
+// their work queue, and no @worker of the queue (#1106).
+func (o *APIOutput) ServerRunsMcpTasks() bool {
+	return o.RunsMcpTasks() && !o.RunsRuntime(RuntimeMcpTasks)
 }
 
 // McpTaskTableExpr is the McpTaskTable of the database's @mcpTasks("tasks")

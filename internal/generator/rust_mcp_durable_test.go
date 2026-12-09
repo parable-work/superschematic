@@ -18,7 +18,7 @@ import (
 	"github.com/parable-work/superschematic/loader"
 )
 
-// mcpDurableWiringTest is the cargo test of the generated MCP task worker,
+// mcpDurableWiringTest is the cargo test of the generated MCP task runner,
 // with __DEPS__ the WiringDeps of the dialect the crate was built for.
 //
 //go:embed testdata/mcp_durable_wiring_rust.rs
@@ -26,12 +26,15 @@ var mcpDurableWiringTest string
 
 // TestRustAPIRunsDurableMcpTasksOnSQLite builds fixture-mcp-durable-api's
 // Rust crate over fixture-mcp-durable-db on SQLite (#1106) and runs a
-// cargo test over it: a tools/call of the task-backed tool makes a task
-// in the database, the generated worker of the @mcpTasks("work") queue
-// (Wired::run_mcp_task_work) runs it through Wire::mcp_task_runner as its
-// caller, an idempotent retry is the same task, a cancelled task never
-// runs, and a second Wired over the file, as a restarted server builds
-// it, reads the result through tasks/get. Outside -short, with cargo.
+// cargo test over it: a tools/call of the task-backed tool, through the
+// generated router, makes a task in the database; Wired::run_mcp_tasks,
+// which the server runs in process, runs it through the generated runner,
+// the tool's own route, as its caller, to the ticket the table holds; a
+// cancelled task never runs; a task whose caller's role was revoked since
+// the call is refused by the route's permission check; and a second Wired
+// and router over the file, as a restarted server builds them, read the
+// result through tasks/get. The implementation names no task runner.
+// Outside -short, with cargo.
 func TestRustAPIRunsDurableMcpTasksOnSQLite(t *testing.T) {
 	build := buildRustMcpDurableAPI(t, []any{"sqlite", "postgres"})
 	file := filepath.Join(t.TempDir(), "mcp.sqlite")
@@ -39,6 +42,7 @@ func TestRustAPIRunsDurableMcpTasksOnSQLite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	createSQL = append(createSQL, mcpDurableSeed...)
 	deps := fmt.Sprintf(`let path = std::env::var("MCP_DURABLE_SQLITE_FILE").expect("MCP_DURABLE_SQLITE_FILE names the file");
     if !std::path::Path::new(&path).exists() {
         api::database_types::orm::sqlite::rusqlite::Connection::open(&path)
@@ -50,8 +54,8 @@ func TestRustAPIRunsDurableMcpTasksOnSQLite(t *testing.T) {
         config: api::config::load_env_config().expect("the config"),
     }`, string(createSQL))
 	out := runMcpDurableCrate(t, build, deps, "", "MCP_DURABLE_SQLITE_FILE="+file, "FIXTURE_MCP_DURABLE_DB_DATABASE_URL=sqlite:"+file)
-	if !strings.Contains(out, "the generated MCP task worker ran") {
-		t.Fatalf("the generated MCP task worker did not run on SQLite:\n%s", out)
+	if !strings.Contains(out, "the generated MCP task runner ran") {
+		t.Fatalf("the generated MCP task runner did not run on SQLite:\n%s", out)
 	}
 }
 
@@ -74,6 +78,7 @@ func TestRustAPIRunsDurableMcpTasksOnPostgres(t *testing.T) {
 			ddl = append(ddl, line)
 		}
 	}
+	ddl = append(ddl, mcpDurableSeed)
 	schema := fmt.Sprintf("mcp_durable_%d", time.Now().UnixNano())
 	separator := "?"
 	if strings.Contains(dsn, "?") {
@@ -105,10 +110,14 @@ func TestRustAPIRunsDurableMcpTasksOnPostgres(t *testing.T) {
     let client = pool.get().await.expect("a connection");
     client.batch_execute(%q).await.expect("drop the schema");`, "DROP SCHEMA "+schema+" CASCADE")
 	out := runMcpDurableCrate(t, build, deps, cleanup, "MCP_DURABLE_DATABASE_URL="+scoped, "MCP_DURABLE_ADMIN_URL="+dsn, "FIXTURE_MCP_DURABLE_DB_DATABASE_URL="+scoped)
-	if !strings.Contains(out, "the generated MCP task worker ran") {
-		t.Fatalf("the generated MCP task worker did not run on Postgres:\n%s", out)
+	if !strings.Contains(out, "the generated MCP task runner ran") {
+		t.Fatalf("the generated MCP task runner did not run on Postgres:\n%s", out)
 	}
 }
+
+// mcpDurableSeed is the ticket the test's tasks read, in either dialect.
+const mcpDurableSeed = "\nINSERT INTO ticket (id, title, status, created_at) VALUES " +
+	"('0b9a3c1e-5f6d-4e2a-9b8c-7d6e5f4a3b2c', 'Printer jam', 'open', '2026-01-02T03:04:05.000Z');\n"
 
 type rustMcpDurableAPI struct {
 	outputRoot, apiDir, target, cargo, repoRoot string
@@ -185,7 +194,7 @@ func buildRustMcpDurableAPI(t *testing.T, dialects []any) rustMcpDurableAPI {
 	return rustMcpDurableAPI{outputRoot: outputRoot, apiDir: apiDir, target: target, cargo: cargo, repoRoot: repoRoot}
 }
 
-const mcpDurableWiringManifest = `# The generated MCP task worker of fixture-mcp-durable-api (#1106).
+const mcpDurableWiringManifest = `# The generated MCP task runner of fixture-mcp-durable-api (#1106).
 [package]
 name = "mcp-durable-wiring"
 version = "0.0.0"
@@ -194,10 +203,11 @@ publish = false
 
 [dev-dependencies]
 async-trait = "0.1.89"
-bytes = "1.12.1"
+axum = "0.8.9"
 http = "1"
 serde_json = "1.0.149"
 tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread", "time"] }
+tower = { version = "0.5", features = ["util"] }
 api = { package = %q, path = %q }
 
 # Its own workspace, so no manifest above the test's directory claims it.
@@ -218,7 +228,7 @@ func runMcpDurableCrate(t *testing.T, build rustMcpDurableAPI, deps, cleanup str
 	for name, content := range map[string]string{
 		"Cargo.toml":     manifest,
 		"Cargo.lock":     string(lock),
-		"src/lib.rs":     "//! The generated MCP task worker of fixture-mcp-durable-api: see tests/.\n",
+		"src/lib.rs":     "//! The generated MCP task runner of fixture-mcp-durable-api: see tests/.\n",
 		"tests/tasks.rs": strings.NewReplacer("__DEPS__", deps, "__CLEANUP__", cleanup).Replace(mcpDurableWiringTest),
 	} {
 		path := filepath.Join(crateDir, name)
@@ -234,7 +244,7 @@ func runMcpDurableCrate(t *testing.T, build rustMcpDurableAPI, deps, cleanup str
 	run.Env = append(append(os.Environ(), "CARGO_TARGET_DIR="+build.target), env...)
 	out, err := run.CombinedOutput()
 	if err != nil {
-		t.Fatalf("cargo test of the generated MCP task worker: %v\n%s", err, out)
+		t.Fatalf("cargo test of the generated MCP task runner: %v\n%s", err, out)
 	}
 	return string(out)
 }

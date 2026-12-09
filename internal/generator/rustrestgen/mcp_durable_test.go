@@ -2,6 +2,7 @@ package rustrestgen
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 // The fixture of an MCP endpoint's durable tasks and events (#1106):
 // fixture-mcp-durable-api, whose tool runs as a task, over fixture-mcp-durable-db, which declares
 // @mcpTasks("tasks"), the @mcpTasks("work") queue and @mcpEvents("log").
+// The API declares no @worker of the work queue, so the server runs it.
 const (
 	mcpDurableAPI = "fixture-mcp-durable-api"
 	mcpDurableDB  = "fixture-mcp-durable-db"
@@ -24,7 +26,7 @@ const (
 
 // mcpDurableOutput is fixture-mcp-durable-api's crate with outputs.api.mcp
 // on and its Deps set, over Postgres or, with sqlite, the SQLite file.
-func mcpDurableOutput(t *testing.T, sqlite bool) *APIOutput {
+func mcpDurableOutput(t *testing.T, sqlite bool, workers ...WorkerInfo) *APIOutput {
 	t.Helper()
 	db, err := loader.LoadService(filepath.Join(fixturesDir, mcpDurableDB))
 	if err != nil {
@@ -54,6 +56,7 @@ func mcpDurableOutput(t *testing.T, sqlite bool) *APIOutput {
 		PayloadSchema: json.RawMessage(`{"type":"object"}`),
 		DeliveryModes: []string{"poll", "push"},
 	})
+	output.Workers = append(output.Workers, workers...)
 	if err := output.SetDeps(DepsInfo{
 		Database:           mcpDurableDB,
 		SQLite:             sqlite,
@@ -70,9 +73,10 @@ func mcpDurableOutput(t *testing.T, sqlite bool) *APIOutput {
 // src/wiring.rs builds the MCP endpoint's task set over the tasks table,
 // enqueuing on the work queue and reading each tool's task configuration
 // from the router's tool table, and its event set over the log with the
-// router's event definitions; the work queue's worker is the runtime's,
-// running each task through Wire::mcp_task_runner; and the router's mcp
-// module is the crate's, for its tables. Regenerate with:
+// router's event definitions; Wired::run_mcp_tasks, which the server
+// runs, runs each task through Wire::mcp_task_runner, by default the
+// generated runner over the endpoint's routes, or a @worker of the work
+// queue does; and the router's mcp module is the crate's, for its tables. Regenerate with:
 //
 //	go test ./internal/generator/rustrestgen -run TestWriteRustAPIGoldenMcpDurableWiring -update
 func TestWriteRustAPIGoldenMcpDurableWiring(t *testing.T) {
@@ -96,8 +100,8 @@ func TestWriteRustAPIGoldenMcpDurableWiring(t *testing.T) {
 		if w == nil || w.McpTasks != "mcp_task" || w.McpWork != "McpTaskWork" || w.McpWorkConst != "MCP_TASK_WORK_QUEUE" || w.McpEventLog != "mcp_event_log" || w.SQLite != c.sqlite {
 			t.Fatalf("wiring = %+v, want the tasks, the work queue and the log", w)
 		}
-		if len(output.RuntimeWorkers) != 1 || output.RuntimeWorkers[0].Runtime != RuntimeMcpTasks || output.RuntimeWorkers[0].RunFunc() != "run_mcp_task_work" || len(output.Workers) != 0 {
-			t.Fatalf("runtime workers %+v, workers %+v, want RunMcpTasks the runtime's", output.RuntimeWorkers, output.Workers)
+		if len(output.RuntimeWorkers) != 0 || len(output.Workers) != 0 || !output.ServerRunsMcpTasks() {
+			t.Fatalf("runtime workers %+v, workers %+v, want none: the server runs the tasks", output.RuntimeWorkers, output.Workers)
 		}
 		generated := writeWiringGolden(t, c.root, mcpDurableAPI, output, "src/wiring.rs", "src/deps.rs", "src/router.rs")
 		for _, want := range append([]string{
@@ -105,11 +109,13 @@ func TestWriteRustAPIGoldenMcpDurableWiring(t *testing.T) {
 			".with_work_queue(mcp_work)",
 			".with_tools_json(crate::router::mcp::TOOLS)?;",
 			"serde_json::from_str(crate::router::mcp::EVENTS)?;",
-			"fn mcp_task_runner(&self) -> Arc<dyn McpTaskRunner> {",
-			"mcp_task_runner: wire.mcp_task_runner(),",
+			"fn mcp_task_runner(&self, runner: Arc<dyn McpTaskRunner>) -> Arc<dyn McpTaskRunner> {",
+			"mcp_task_runner: wire.mcp_task_runner(Arc::new(mcp_route_runner.clone())),",
+			"pub fn mcp_route_runner(&self) -> McpRouteTaskRunner {",
+			"pub fn with_mcp_task_permissions(",
 			"pub fn mcp_tasks(&self) -> Arc<dyn TaskSet> {",
 			"pub fn mcp_events(&self) -> Arc<dyn EventSet> {",
-			"pub async fn run_mcp_task_work(",
+			"pub async fn run_mcp_tasks(",
 			"McpTaskWorker::new(self.mcp_tasks.clone(), Arc::clone(&self.mcp_task_runner));",
 			"fn mcp_task_permissions(&self) -> Option<Arc<dyn McpTaskPermissions>> {",
 			"worker = worker.with_current_permissions(Arc::clone(permissions));",
@@ -123,6 +129,23 @@ func TestWriteRustAPIGoldenMcpDurableWiring(t *testing.T) {
 		}
 		if strings.Contains(generated["src/deps.rs"], "async fn run_mcp_tasks(") {
 			t.Errorf("Workers has a method for the work queue's worker:\n%s", generated["src/deps.rs"])
+		}
+		// With a @worker of the work queue, the worker runs the tasks
+		// through Wired, and the server does not.
+		worker := mcpDurableOutput(t, c.sqlite, WorkerInfo{Name: "RunMcpTasks", Method: "run_mcp_tasks", Queue: "McpTaskWork", QueueConst: "MCP_TASK_WORK_QUEUE"})
+		if len(worker.RuntimeWorkers) != 1 || worker.RuntimeWorkers[0].Runtime != RuntimeMcpTasks || worker.ServerRunsMcpTasks() {
+			t.Fatalf("runtime workers %+v: want RunMcpTasks the runtime's", worker.RuntimeWorkers)
+		}
+		outDir := t.TempDir()
+		if err := WriteAPI(worker, outDir); err != nil {
+			t.Fatal(err)
+		}
+		wiring, err := os.ReadFile(filepath.Join(outDir, "src", WiringFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run := "pub async fn " + worker.RuntimeWorkers[0].RunFunc() + "("; !strings.Contains(string(wiring), run) || strings.Contains(string(wiring), "pub async fn run_mcp_tasks(") {
+			t.Errorf("src/wiring.rs with a @worker of the work queue lacks %s, or has run_mcp_tasks:\n%s", run, wiring)
 		}
 	}
 	if !RuntimeQueues(mustLoad(t, mcpDurableDB))["McpTaskWork"] {

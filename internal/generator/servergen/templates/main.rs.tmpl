@@ -233,11 +233,19 @@ async fn run() -> Result<(), Failure> {
 {{ .OpenLet }}
 {{- end }}
 {{- end }}
+{{- if .RunsMcpTasks }}
+
+    // What stops the MCP tasks this process runs, once the server stops.
+    let mcp_tasks_shutdown = Shutdown::new();
+{{- end }}
 {{- range .APIs }}
 
     // {{ .Service }}: its implementation, built from its Deps, and its routes.
 {{- if .Wiring }}
 {{ .WiringLets }}
+{{- with .McpTaskPermissionsLet }}
+{{ . }}
+{{- end }}
 {{- end }}
     let {{ .Deps }} = {{ .Alias }}::Deps {
 {{- if .Providers }}
@@ -345,6 +353,20 @@ async fn run() -> Result<(), Failure> {
 {{- else }}
 {{ rustLetCall .Router (printf "%s::build_router" .Alias) "" .Implementations }}
 {{- end }}
+{{- if and .Wiring .Wiring.McpTasksRun }}
+    // Its MCP endpoint's tasks run in this process (#1106), each call
+    // through the endpoint just mounted, as the task's caller, until the
+    // server stops; a task cut short comes back once its claim expires.
+    let {{ .Wiring.McpTasksRun }} = tokio::spawn({
+        let wired = {{ .Wiring.Wired }}.clone();
+        let shutdown = mcp_tasks_shutdown.clone();
+        async move {
+            wired
+                .run_mcp_tasks(worker::Options::default(), shutdown)
+                .await
+        }
+    });
+{{- end }}
 {{- end }}
 
     let readiness = Arc::new(Readiness {
@@ -430,6 +452,17 @@ async fn run() -> Result<(), Failure> {
     // Each memory store closes after the requests in flight finish.
 {{- range .MemoryStores }}
     {{ .Var }}.close().await;
+{{- end }}
+{{- end }}
+{{- if .RunsMcpTasks }}
+    // The MCP tasks running here stop, within their worker's grace.
+    mcp_tasks_shutdown.cancel();
+{{- range .APIs }}
+{{- if and .Wiring .Wiring.McpTasksRun }}
+    if let Ok(Err(err)) = {{ .Wiring.McpTasksRun }}.await {
+        tracing::warn!(api = {{ rustString .Service }}, error = %err, "MCP tasks stopped");
+    }
+{{- end }}
 {{- end }}
 {{- end }}
     served

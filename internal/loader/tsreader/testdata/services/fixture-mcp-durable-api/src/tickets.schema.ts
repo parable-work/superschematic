@@ -3,12 +3,12 @@ import {
   Authenticated,
   HttpMethod,
   mcp,
+  requirePermission,
   rest,
   source,
-  tableOperation,
-  worker
+  tableOperation
 } from "@superschematic/api";
-import { McpTaskWork, Ticket } from "@schemas/fixture-mcp-durable-db";
+import { Ticket } from "@schemas/fixture-mcp-durable-db";
 
 // A ticket as the API answers it.
 @source(Ticket)
@@ -19,7 +19,10 @@ export abstract class TicketView {
 }
 
 export class Tickets extends Authenticated {
-  // One ticket. Its tool runs as a task when the client asks for one.
+  // One ticket, for a caller who may read tickets. Its tool runs as a task
+  // when the client asks for one, which the server runs in process: the
+  // API declares no @worker of the tasks' work queue.
+  @requirePermission(["tickets.read"])
   @mcp({ handle: "get_ticket", task: { mode: "optional", pollIntervalMs: 1500, ttlSeconds: 3600 } })
   @rest(HttpMethod.GET, "tickets/{id}")
   @tableOperation()
@@ -28,7 +31,3 @@ export class Tickets extends Authenticated {
   }
 }
 
-// The worker of the tasks' work queue: the generated wiring runs each
-// task through the implementation's task runner.
-@worker({ queue: McpTaskWork })
-export abstract class RunMcpTasks {}

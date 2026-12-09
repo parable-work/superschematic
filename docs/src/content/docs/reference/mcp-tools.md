@@ -1235,19 +1235,32 @@ database declares `@mcpTasks("tasks")`. The crate's `Wired` builds a
 `SqlTaskSet` on Postgres or on the SQLite file, and the server passes it to
 the endpoint. A task survives a restart, and every replica sees it. The
 `@queue() @mcpTasks("work")` queue gets a message for each start, resume and
-cancel. Declare a `@worker` of that queue: it runs through `Wired`, with no
-method of the `Workers` trait. The worker runs each task with the runner
-`Wire::mcp_task_runner` returns. The default runner runs no task, so each
-task fails with a message that says so. The runner records progress, input
-requests, the result or the failure in the task's row.
+cancel.
+
+The server runs that queue in its own process, with `Wired::run_mcp_tasks`,
+and stops it when it stops. Each task runs through the generated runner,
+`McpRouteTaskRunner`, which the server mounts on the endpoint. The runner
+calls the tool's own route with the task's arguments, as the synchronous
+`tools/call` does. The route's auth and permission checks see the task's
+caller, not the server. The runner records the result, or the failure, in
+the task's row; a cancelled or expired task stops. `Wire::mcp_task_runner`
+takes the generated runner and may return another.
+
+An API may declare a `@worker` of the work queue instead. That worker runs
+the queue through `Wired`, and the server does not. The worker mounts no
+endpoint, so its tasks fail unless `Wire::mcp_task_runner` returns a runner
+of the implementation's.
 
 A Rust task runs as the call that created it. The row's `callerJson` holds
 the caller's subject, its service and the permissions the call held, an API
-key's narrowing among them. The runner gets that caller, and never more
-permissions than the call held. When `Wire::mcp_task_permissions` returns a
-lookup, the worker also drops the permissions the subject no longer holds,
-such as those of a revoked role. A row with no `callerJson` fails and does
-not run.
+key's narrowing among them. The task never runs with more permissions than
+the call held. A server whose API signs its users in with the identity
+runtime also drops the permissions the user no longer holds, such as those
+of a revoked role: it narrows each task to the roles the identity store
+grants the user now (`IdentityTaskPermissions`). A server without the
+identity runtime keeps the permissions the call held, unless
+`Wire::mcp_task_permissions` returns a lookup. A row with no `callerJson`
+fails and does not run.
 
 ## MCP Events (`io.modelcontextprotocol/events`, SEP-3415)
 

@@ -17,9 +17,9 @@
 //!
 //! which the entrypoint calls before it builds Deps, which holds the parts.
 //!
-//! A @worker of a queue a part handles runs through it, with no method of
-//! the Workers trait:
-//! - RunMcpTasks, `Wired::run_mcp_task_work`;
+//! With no @worker of the `@mcpTasks("work")` queue, the server runs the MCP
+//! endpoint's tasks in process, `Wired::run_mcp_tasks`, where it mounts the
+//! endpoint whose routes each task's call runs through (#1106).
 
 use std::sync::Arc;
 
@@ -28,8 +28,8 @@ use axum::Router;
 
 use crate::database_types;
 use crate::runtime::mcp::{
-    EventDefinition, EventSet, McpEventLogTable, McpTaskPermissions, McpTaskRunner, McpTaskTable,
-    McpTaskWork, McpTaskWorker, NoMcpTaskRunner, SqlEventSet, SqlTaskSet, TaskSet,
+    EventDefinition, EventSet, McpEventLogTable, McpRouteTaskRunner, McpTaskPermissions,
+    McpTaskRunner, McpTaskTable, McpTaskWork, McpTaskWorker, SqlEventSet, SqlTaskSet, TaskSet,
 };
 use crate::runtime::orm::sqlite::{Database, Tables};
 use crate::runtime::orm::store::{PartQueue, Store};
@@ -53,16 +53,20 @@ pub struct WiringDeps {
 /// each other, and answers the part the server runs; each default answers
 /// it as built.
 pub trait Wire: Send + Sync {
-    /// What runs the tasks of the API's MCP endpoint (#1106): each
+    /// What runs the tasks of the API's MCP endpoint (#1106), each
     /// task-backed tool call, which the `@mcpTasks("work")` queue's worker
-    /// takes. None runs by default, so each task fails, saying so.
-    fn mcp_task_runner(&self) -> Arc<dyn McpTaskRunner> {
-        Arc::new(NoMcpTaskRunner)
+    /// takes: `runner` by default, the generated runner, which runs the
+    /// call through the tool's route in process as the task's caller, once
+    /// the server has mounted the endpoint.
+    fn mcp_task_runner(&self, runner: Arc<dyn McpTaskRunner>) -> Arc<dyn McpTaskRunner> {
+        runner
     }
 
     /// The permissions a task's subject holds now, which each task's
     /// recorded permissions are narrowed to before it runs (#1106): none
-    /// by default, so a task runs with the permissions its call held.
+    /// by default, so a task runs with the permissions its call held, or
+    /// the identity runtime's user roles on a server that has it
+    /// (`Wired::with_mcp_task_permissions`).
     fn mcp_task_permissions(&self) -> Option<Arc<dyn McpTaskPermissions>> {
         None
     }
@@ -77,6 +81,7 @@ pub struct Wired {
     /// The MCP endpoint's tasks (#1106), and what runs them.
     pub mcp_tasks: SqlTaskSet,
     pub mcp_task_runner: Arc<dyn McpTaskRunner>,
+    pub mcp_route_runner: McpRouteTaskRunner,
     pub mcp_task_permissions: Option<Arc<dyn McpTaskPermissions>>,
     /// The MCP endpoint's events (#1106).
     pub mcp_events: SqlEventSet,
@@ -90,6 +95,7 @@ impl Wired {
         let mcp_tasks = SqlTaskSet::sqlite(deps.db.clone(), &McpTaskTable::DEFAULT)
             .with_work_queue(mcp_work)
             .with_tools_json(crate::router::mcp::TOOLS)?;
+        let mcp_route_runner = McpRouteTaskRunner::new();
         let mcp_event_definitions: Vec<EventDefinition> =
             serde_json::from_str(crate::router::mcp::EVENTS)?;
         let mcp_events = SqlEventSet::sqlite(
@@ -100,7 +106,8 @@ impl Wired {
         Ok(Self {
             tables,
             mcp_tasks,
-            mcp_task_runner: wire.mcp_task_runner(),
+            mcp_task_runner: wire.mcp_task_runner(Arc::new(mcp_route_runner.clone())),
+            mcp_route_runner,
             mcp_task_permissions: wire.mcp_task_permissions(),
             mcp_events,
         })
@@ -123,18 +130,30 @@ impl Wired {
         Arc::new(self.mcp_tasks.clone())
     }
 
-    /// The event set of the API's MCP endpoint (#1106), over the
-    /// `@mcpEvents("log")` table: a stream waits for the next occurrence,
-    /// woken by a commit to the file.
-    pub fn mcp_events(&self) -> Arc<dyn EventSet> {
-        Arc::new(self.mcp_events.clone())
+    /// The generated runner of the endpoint's tasks, which the server
+    /// passes the endpoint (`EndpointOptions::with_task_runner`): once it
+    /// mounts the endpoint, each task's call runs through its tool's route.
+    pub fn mcp_route_runner(&self) -> McpRouteTaskRunner {
+        self.mcp_route_runner.clone()
     }
 
-    /// Runs the worker RunMcpTasks of the queue McpTaskWork on the file: each message
-    /// starts, resumes or cancels a task of the MCP endpoint, which
-    /// `Wire::mcp_task_runner` runs, or prunes the expired tasks
-    /// (`McpTaskWorker::handle`, #1106).
-    pub async fn run_mcp_task_work(
+    /// The parts with `permissions`, what each task's subject holds now,
+    /// unless the implementation's `Wire::mcp_task_permissions` named its
+    /// own: a server that signs its users in with the identity runtime
+    /// passes its users' roles (`IdentityTaskPermissions`, #1106).
+    #[must_use]
+    pub fn with_mcp_task_permissions(mut self, permissions: Arc<dyn McpTaskPermissions>) -> Self {
+        if self.mcp_task_permissions.is_none() {
+            self.mcp_task_permissions = Some(permissions);
+        }
+        self
+    }
+
+    /// Runs the MCP endpoint's tasks on the file, which the server runs in
+    /// process (#1106): each message of the queue McpTaskWork starts, resumes
+    /// or cancels a task, which `Wire::mcp_task_runner` runs, or prunes the
+    /// expired tasks (`McpTaskWorker::handle`).
+    pub async fn run_mcp_tasks(
         &self,
         options: Options,
         shutdown: Shutdown,
@@ -152,5 +171,12 @@ impl Wired {
             async move { worker.handle(message).await }
         };
         run_worker(queue, handle, options, shutdown).await
+    }
+
+    /// The event set of the API's MCP endpoint (#1106), over the
+    /// `@mcpEvents("log")` table: a stream waits for the next occurrence,
+    /// woken by a commit to the file.
+    pub fn mcp_events(&self) -> Arc<dyn EventSet> {
+        Arc::new(self.mcp_events.clone())
     }
 }

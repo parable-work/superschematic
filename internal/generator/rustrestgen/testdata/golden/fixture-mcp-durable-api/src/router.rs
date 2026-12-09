@@ -92,7 +92,7 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
     });
     let mut router: Router<Arc<RouterState>> = Router::new();
     let route = RouteControls::under(transport)
-        .authorize(Arc::clone(&state.implementations.authenticator), &[])
+        .authorize(Arc::clone(&state.implementations.authenticator), &["tickets.read"])
         .operation("getTicket")
         .apply(get(handle_tickets_get_ticket));
     router = router.route("/api/tickets/{id}", route);
@@ -247,7 +247,7 @@ async fn dispatch_tickets_get_ticket(
         None,
         None,
         Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
-        &[],
+        &["tickets.read"],
         Some("getTicket"),
     )
     .await

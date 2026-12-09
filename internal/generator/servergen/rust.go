@@ -1415,7 +1415,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 		}
 		if o.HasWiring() && !bare {
-			planRustWiring(o, api, taken, stem, background)
+			planRustWiring(o, api, taken, stem, background, s.Worker != nil && s.Worker.RunFunc != "")
 			if (api.WiresMcp() || api.WiresRouteGate()) && api.RouterOptions == "" {
 				api.RouterOptions = taken.take(stem + "_router_options")
 			}
@@ -2246,7 +2246,7 @@ func (s *RustServer) HasSubscriptions() bool {
 // running: a memory store (D75), the wakes its enqueues sent (D145), or a
 // subscription listener (#696).
 func (s *RustServer) Closes() bool {
-	return len(s.MemoryStores) > 0 || s.SettlesWakes() || s.HasSubscriptions()
+	return len(s.MemoryStores) > 0 || s.SettlesWakes() || s.HasSubscriptions() || s.RunsMcpTasks()
 }
 
 // SettlesWakes reports whether the entrypoint awaits the wakes its
@@ -2290,6 +2290,9 @@ func (s *RustServer) RuntimeUses() []string {
 	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
 	if slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.MCPConfirmationKey != "" || a.WiresMcp() }) {
 		mcpUses := []string{"EndpointOptions"}
+		if s.McpTaskPermissions() {
+			mcpUses = append(mcpUses, "IdentityTaskPermissions")
+		}
 		if slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.MCPConfirmationStore != nil }) {
 			mcpUses = append(mcpUses, "MemoryStoreConfirmationStore")
 		}
@@ -2327,6 +2330,9 @@ func (s *RustServer) RuntimeUses() []string {
 		}
 		uses = append(uses, rustutil.UseLine(runtime+"::tenancy", tenancyItems))
 	}
+	if s.RunsMcpTasks() {
+		uses = append(uses, "use "+runtime+"::worker;")
+	}
 	var root []string
 	if s.AnyCORS() || s.Dispatches() {
 		root = append(root, "cors")
@@ -2345,6 +2351,9 @@ func (s *RustServer) RuntimeUses() []string {
 	}
 	if s.Dispatches() {
 		root = append(root, "OperationInfo")
+	}
+	if s.RunsMcpTasks() {
+		root = append(root, "Shutdown")
 	}
 	if slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.RateLimitStore != nil }) {
 		root = append(root, "RateLimits")
