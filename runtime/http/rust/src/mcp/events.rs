@@ -786,7 +786,7 @@ impl EventSet for MemoryEventStore {
     }
 }
 
-fn parse_event_cursor(cursor: &str) -> Result<u64, EventError> {
+pub(super) fn parse_event_cursor(cursor: &str) -> Result<u64, EventError> {
     if cursor.is_empty() || !cursor.bytes().all(|b| b.is_ascii_digit()) {
         return Err(EventError::invalid_params(format!(
             "Invalid event cursor: {cursor:?}"
@@ -797,7 +797,10 @@ fn parse_event_cursor(cursor: &str) -> Result<u64, EventError> {
         .map_err(|_| EventError::invalid_params(format!("Invalid event cursor: {cursor:?}")))
 }
 
-fn default_event_filter_match(args: &Map<String, Value>, data: &Value) -> bool {
+/// The default match of a poll's or a stream's arguments against an
+/// occurrence's payload: each non-null argument equals the payload's member
+/// of its name, as JSON or as text.
+pub fn default_event_filter_match(args: &Map<String, Value>, data: &Value) -> bool {
     if args.is_empty() {
         return true;
     }

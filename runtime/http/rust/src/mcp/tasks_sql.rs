@@ -1,0 +1,1541 @@
+//! The MCP Tasks extension's durable task set (SEP-2663, #1106): a
+//! [`TaskSet`] over the API database's `@mcpTasks("tasks")` table, on
+//! Postgres through the `postgres` feature's pool and on a SQLite file
+//! through the `sqlite` feature's, as the idempotency store reaches them.
+//!
+//! It keeps the in-memory store's rules: a task belongs to the caller that
+//! created it and is unknown to every other, it is unknown once its TTL
+//! has passed, a repeated call with the same idempotency key returns the
+//! live task it made (and is refused with other arguments), and the states
+//! move as SEP-2663 says. Times are the store's clock, written into the
+//! row, so every replica over the database reads one task alike.
+//!
+//! With the `@queue() @mcpTasks("work")` queue's descriptor
+//! ([`SqlTaskSet::with_work_queue`]), the task's creation, its
+//! `tasks/update` and its `tasks/cancel` each enqueue a work message
+//! (`start`, `resume`, `cancel`) in the same transaction as the task's row,
+//! which the generated worker claims ([`McpTaskWorker`]).
+
+#![cfg_attr(not(any(feature = "postgres", feature = "sqlite")), allow(dead_code))]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use serde_json::{json, Map, Value};
+
+use super::json::canonical_object;
+use super::tasks::{
+    rfc3339_ms, system_now_ms, CreateTaskResult, TaskClock, TaskCreateRequest, TaskError,
+    TaskErrorPayload, TaskRecord, TaskSet, TaskStatus, TaskToolConfig,
+    DEFAULT_TASK_POLL_INTERVAL_MS, DEFAULT_TASK_TTL_MS,
+};
+use crate::queue::QueueDefinition;
+
+const INTERNAL_ERROR: i64 = -32603;
+
+/// The most expired tasks one create deletes on its way.
+const PRUNE_ON_CREATE: i64 = 100;
+
+/// The column names of an `@mcpTasks("tasks")` table, as the SQL generator
+/// writes the fields the loader adds to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct McpTaskColumns {
+    pub id: &'static str,
+    pub caller_subject: &'static str,
+    pub tool_name: &'static str,
+    pub operation_key: &'static str,
+    pub idempotency_key: &'static str,
+    pub arguments_json: &'static str,
+    pub status: &'static str,
+    pub status_message: &'static str,
+    pub input_requests_json: &'static str,
+    pub input_responses_json: &'static str,
+    pub result_json: &'static str,
+    pub error_json: &'static str,
+    pub poll_interval_ms: &'static str,
+    pub expires_at: &'static str,
+    pub created_at: &'static str,
+    pub updated_at: &'static str,
+}
+
+/// An `@mcpTasks("tasks")` table: its SQL name and its columns'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct McpTaskTable {
+    pub table: &'static str,
+    pub columns: McpTaskColumns,
+}
+
+impl McpTaskTable {
+    /// The table of a class named `McpTask`, with the loader's columns.
+    pub const DEFAULT: McpTaskTable = McpTaskTable {
+        table: "mcp_task",
+        columns: McpTaskColumns {
+            id: "id",
+            caller_subject: "caller_subject",
+            tool_name: "tool_name",
+            operation_key: "operation_key",
+            idempotency_key: "idempotency_key",
+            arguments_json: "arguments_json",
+            status: "status",
+            status_message: "status_message",
+            input_requests_json: "input_requests_json",
+            input_responses_json: "input_responses_json",
+            result_json: "result_json",
+            error_json: "error_json",
+            poll_interval_ms: "poll_interval_ms",
+            expires_at: "expires_at",
+            created_at: "created_at",
+            updated_at: "updated_at",
+        },
+    };
+}
+
+/// A step of the `@mcpTasks("work")` queue, its message's `action`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpTaskAction {
+    /// Run a task tools/call created.
+    Start,
+    /// Run a task again with the input tasks/update answered.
+    Resume,
+    /// Stop a task tasks/cancel cancelled.
+    Cancel,
+    /// Delete the expired tasks.
+    Prune,
+}
+
+impl McpTaskAction {
+    /// The action as the queue's `action` column holds it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Resume => "resume",
+            Self::Cancel => "cancel",
+            Self::Prune => "prune",
+        }
+    }
+
+    /// The action `text` names.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "start" => Some(Self::Start),
+            "resume" => Some(Self::Resume),
+            "cancel" => Some(Self::Cancel),
+            "prune" => Some(Self::Prune),
+            _ => None,
+        }
+    }
+}
+
+/// A task's row as the store reads it: what the worker runs a task from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct McpTaskRow {
+    pub task_id: String,
+    pub caller: String,
+    pub tool: String,
+    pub operation: String,
+    pub arguments: Map<String, Value>,
+    pub idempotency_key: Option<String>,
+    pub status: TaskStatus,
+    pub status_message: Option<String>,
+    pub input_requests: Option<Map<String, Value>>,
+    pub input_responses: Option<Map<String, Value>>,
+    pub result: Option<Map<String, Value>>,
+    pub error: Option<TaskErrorPayload>,
+    pub poll_interval_ms: u64,
+    pub expires_at_ms: u64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+impl McpTaskRow {
+    /// Whether the task's TTL has passed at `now_ms`.
+    pub fn expired(&self, now_ms: u64) -> bool {
+        self.expires_at_ms <= now_ms
+    }
+
+    /// Whether the task has ended: completed, failed or cancelled.
+    pub fn terminal(&self) -> bool {
+        matches!(
+            self.status,
+            TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
+        )
+    }
+
+    fn ttl_ms(&self) -> u64 {
+        self.expires_at_ms.saturating_sub(self.created_at_ms)
+    }
+
+    /// The task as `tasks/get` answers it.
+    pub fn to_record(&self) -> TaskRecord {
+        TaskRecord {
+            task_id: self.task_id.clone(),
+            status: self.status,
+            created_at: rfc3339_ms(self.created_at_ms),
+            last_updated_at: rfc3339_ms(self.updated_at_ms),
+            poll_interval_ms: Some(self.poll_interval_ms),
+            ttl_ms: Some(self.ttl_ms()),
+            status_message: self.status_message.clone(),
+            input_requests: (self.status == TaskStatus::InputRequired)
+                .then(|| self.input_requests.clone())
+                .flatten(),
+            result: (self.status == TaskStatus::Completed)
+                .then(|| self.result.clone())
+                .flatten(),
+            error: (self.status == TaskStatus::Failed)
+                .then(|| self.error.clone())
+                .flatten(),
+        }
+    }
+
+    fn to_created(&self) -> CreateTaskResult {
+        CreateTaskResult {
+            result_type: "task".to_owned(),
+            task_id: self.task_id.clone(),
+            status: TaskStatus::Working,
+            created_at: rfc3339_ms(self.created_at_ms),
+            last_updated_at: rfc3339_ms(self.updated_at_ms),
+            poll_interval_ms: Some(self.poll_interval_ms),
+            ttl_ms: Some(self.ttl_ms()),
+            status_message: self.status_message.clone(),
+        }
+    }
+}
+
+/// What a transition of a task's row does with it.
+enum Transition {
+    /// Leaves the row as it was read.
+    Unchanged,
+    /// Writes the row back, and enqueues the work action when there is one.
+    Write(Option<McpTaskAction>),
+}
+
+/// What a create found or made.
+enum Created {
+    Existing(McpTaskRow),
+    Inserted(McpTaskRow),
+}
+
+fn status_of(text: &str) -> Option<TaskStatus> {
+    match text {
+        "working" => Some(TaskStatus::Working),
+        "input_required" => Some(TaskStatus::InputRequired),
+        "completed" => Some(TaskStatus::Completed),
+        "failed" => Some(TaskStatus::Failed),
+        "cancelled" => Some(TaskStatus::Cancelled),
+        _ => None,
+    }
+}
+
+fn unknown(task_id: &str) -> TaskError {
+    TaskError::invalid_params(format!("Unknown task: {task_id:?}"))
+}
+
+/// An error and its sources, as one line: a Postgres error's own text is
+/// only "db error", and its source says what the database refused.
+#[cfg(feature = "postgres")]
+fn chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = err.to_string();
+    let mut source = err.source();
+    while let Some(next) = source {
+        text.push_str(": ");
+        text.push_str(&next.to_string());
+        source = next.source();
+    }
+    text
+}
+
+fn internal(operation: &str, err: impl std::fmt::Display) -> TaskError {
+    tracing::error!(operation, error = %err, "mcp tasks store failed");
+    TaskError {
+        code: INTERNAL_ERROR,
+        message: format!("mcp tasks: {operation} failed"),
+        data: None,
+    }
+}
+
+fn object_of(text: Option<String>) -> Option<Map<String, Value>> {
+    text.and_then(|t| match serde_json::from_str::<Value>(&t) {
+        Ok(Value::Object(map)) => Some(map),
+        _ => None,
+    })
+}
+
+fn text_of_object(map: Option<&Map<String, Value>>) -> Option<String> {
+    map.map(canonical_object)
+}
+
+/// The Unix milliseconds of an RFC 3339 time as SQLite holds one, 0 for
+/// text that is none.
+#[cfg(feature = "sqlite")]
+pub(super) fn time_of(text: &str) -> u64 {
+    crate::civil::parse_rfc3339(text)
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn quote(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+/// `query`'s `?` placeholders as Postgres numbers them.
+pub(super) fn numbered(query: &str) -> String {
+    let mut out = String::with_capacity(query.len() + 8);
+    let mut n = 0;
+    for c in query.chars() {
+        if c == '?' {
+            n += 1;
+            out.push('$');
+            out.push_str(&n.to_string());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// How a dialect reads and writes the columns whose types differ: UUIDs,
+/// JSON and times, which Postgres holds as `UUID`, `JSONB` and
+/// `TIMESTAMPTZ` and SQLite as text, a time as RFC 3339 in milliseconds.
+pub(super) struct Dialect {
+    pub(super) postgres: bool,
+}
+
+impl Dialect {
+    pub(super) fn read_uuid(&self, column: &str) -> String {
+        if self.postgres {
+            format!("{column}::text")
+        } else {
+            column.to_owned()
+        }
+    }
+    pub(super) fn write_uuid(&self) -> &'static str {
+        if self.postgres {
+            "?::text::uuid"
+        } else {
+            "?"
+        }
+    }
+    pub(super) fn read_json(&self, column: &str) -> String {
+        if self.postgres {
+            format!("{column}::text")
+        } else {
+            column.to_owned()
+        }
+    }
+    pub(super) fn write_json(&self) -> &'static str {
+        if self.postgres {
+            "?::text::jsonb"
+        } else {
+            "?"
+        }
+    }
+    pub(super) fn read_time(&self, column: &str) -> String {
+        if self.postgres {
+            format!("(EXTRACT(EPOCH FROM {column}) * 1000)::int8")
+        } else {
+            column.to_owned()
+        }
+    }
+    pub(super) fn write_time(&self) -> &'static str {
+        if self.postgres {
+            "to_timestamp(?::float8 / 1000.0)"
+        } else {
+            "?"
+        }
+    }
+    pub(super) fn bind(&self, query: String) -> String {
+        if self.postgres {
+            numbered(&query)
+        } else {
+            query
+        }
+    }
+}
+
+/// The statements of a task set, with the dialect's placeholders.
+struct Statements {
+    /// The live task of a caller, a tool and an idempotency key: caller,
+    /// tool, key, now.
+    find_idempotent: String,
+    /// Inserts a task: id, caller, tool, operation, key, arguments,
+    /// status, status message, poll interval, expires at, created at,
+    /// updated at.
+    insert: String,
+    /// A task's row: id.
+    select: String,
+    /// A task's row, held for the transaction: id.
+    select_for_update: String,
+    /// Writes a task's mutable columns: status, status message, input
+    /// requests, input responses, result, error, updated at, id.
+    update: String,
+    /// Deletes up to a limit of the expired tasks: now, limit.
+    prune: String,
+}
+
+impl Statements {
+    fn new(t: &McpTaskTable, postgres: bool) -> Self {
+        let d = Dialect { postgres };
+        let table = quote(t.table);
+        let c = &t.columns;
+        let q = |name: &str| quote(name);
+        let select_list = [
+            d.read_uuid(&q(c.id)),
+            q(c.caller_subject),
+            q(c.tool_name),
+            q(c.operation_key),
+            q(c.idempotency_key),
+            d.read_json(&q(c.arguments_json)),
+            q(c.status),
+            q(c.status_message),
+            d.read_json(&q(c.input_requests_json)),
+            d.read_json(&q(c.input_responses_json)),
+            d.read_json(&q(c.result_json)),
+            d.read_json(&q(c.error_json)),
+            q(c.poll_interval_ms),
+            d.read_time(&q(c.expires_at)),
+            d.read_time(&q(c.created_at)),
+            d.read_time(&q(c.updated_at)),
+        ]
+        .join(", ");
+        let (uuid, json, time) = (d.write_uuid(), d.write_json(), d.write_time());
+        let lock = if postgres { " FOR UPDATE" } else { "" };
+        Self {
+            find_idempotent: d.bind(format!(
+                "SELECT {select_list} FROM {table} WHERE {} = ? AND {} = ? AND {} = ? AND {} > {time} \
+                 ORDER BY {} DESC LIMIT 1",
+                q(c.caller_subject),
+                q(c.tool_name),
+                q(c.idempotency_key),
+                q(c.expires_at),
+                q(c.created_at),
+            )),
+            insert: d.bind(format!(
+                "INSERT INTO {table} ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) \
+                 VALUES ({uuid}, ?, ?, ?, ?, {json}, ?, ?, ?, {time}, {time}, {time})",
+                q(c.id),
+                q(c.caller_subject),
+                q(c.tool_name),
+                q(c.operation_key),
+                q(c.idempotency_key),
+                q(c.arguments_json),
+                q(c.status),
+                q(c.status_message),
+                q(c.poll_interval_ms),
+                q(c.expires_at),
+                q(c.created_at),
+                q(c.updated_at),
+            )),
+            select: d.bind(format!(
+                "SELECT {select_list} FROM {table} WHERE {} = {uuid}",
+                q(c.id)
+            )),
+            select_for_update: d.bind(format!(
+                "SELECT {select_list} FROM {table} WHERE {} = {uuid}{lock}",
+                q(c.id)
+            )),
+            update: d.bind(format!(
+                "UPDATE {table} SET {} = ?, {} = ?, {} = {json}, {} = {json}, {} = {json}, {} = {json}, {} = {time} \
+                 WHERE {} = {uuid}",
+                q(c.status),
+                q(c.status_message),
+                q(c.input_requests_json),
+                q(c.input_responses_json),
+                q(c.result_json),
+                q(c.error_json),
+                q(c.updated_at),
+                q(c.id),
+            )),
+            prune: d.bind(format!(
+                "DELETE FROM {table} WHERE {} IN (SELECT {} FROM {table} WHERE {} <= {time} LIMIT ?)",
+                q(c.id),
+                q(c.id),
+                q(c.expires_at),
+            )),
+        }
+    }
+}
+
+/// The columns of a row as either dialect hands them over, before they
+/// are read into a [`McpTaskRow`].
+struct RawRow {
+    id: String,
+    caller: String,
+    tool: String,
+    operation: String,
+    idempotency_key: Option<String>,
+    arguments: Option<String>,
+    status: String,
+    status_message: Option<String>,
+    input_requests: Option<String>,
+    input_responses: Option<String>,
+    result: Option<String>,
+    error: Option<String>,
+    poll_interval_ms: i64,
+    expires_at_ms: u64,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+}
+
+impl RawRow {
+    fn into_row(self) -> Result<McpTaskRow, String> {
+        let status = status_of(&self.status)
+            .ok_or_else(|| format!("task {} has the status {:?}", self.id, self.status))?;
+        let error = match self.error {
+            None => None,
+            Some(text) => Some(
+                serde_json::from_str::<TaskErrorPayload>(&text)
+                    .map_err(|err| format!("task {}'s error does not read: {err}", self.id))?,
+            ),
+        };
+        Ok(McpTaskRow {
+            task_id: self.id,
+            caller: self.caller,
+            tool: self.tool,
+            operation: self.operation,
+            arguments: object_of(self.arguments).unwrap_or_default(),
+            idempotency_key: self.idempotency_key,
+            status,
+            status_message: self.status_message,
+            input_requests: object_of(self.input_requests),
+            input_responses: object_of(self.input_responses),
+            result: object_of(self.result),
+            error,
+            poll_interval_ms: u64::try_from(self.poll_interval_ms).unwrap_or(0),
+            expires_at_ms: self.expires_at_ms,
+            created_at_ms: self.created_at_ms,
+            updated_at_ms: self.updated_at_ms,
+        })
+    }
+}
+
+/// The values a write of a row's mutable columns binds.
+struct Mutable {
+    status: &'static str,
+    status_message: Option<String>,
+    input_requests: Option<String>,
+    input_responses: Option<String>,
+    result: Option<String>,
+    error: Option<String>,
+    updated_at_ms: u64,
+}
+
+impl Mutable {
+    fn of(row: &McpTaskRow) -> Result<Self, String> {
+        Ok(Self {
+            status: row.status.as_str(),
+            status_message: row.status_message.clone(),
+            input_requests: text_of_object(row.input_requests.as_ref()),
+            input_responses: text_of_object(row.input_responses.as_ref()),
+            result: text_of_object(row.result.as_ref()),
+            error: row
+                .error
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|err| err.to_string())?,
+            updated_at_ms: row.updated_at_ms,
+        })
+    }
+}
+
+/// The work message of `action` on `task_id`, as the queue's descriptor
+/// writes its fields.
+fn work_message(task_id: &str, action: McpTaskAction) -> Value {
+    json!({"taskId": task_id, "action": action.as_str()})
+}
+
+#[derive(Clone)]
+enum Db {
+    #[cfg(feature = "postgres")]
+    Postgres(crate::postgres::Pool),
+    #[cfg(feature = "sqlite")]
+    Sqlite(Arc<crate::orm::sqlite::Database>),
+}
+
+/// The durable [`TaskSet`] over an `@mcpTasks("tasks")` table, on Postgres
+/// or on a SQLite file.
+#[derive(Clone)]
+pub struct SqlTaskSet {
+    db: Db,
+    sql: Arc<Statements>,
+    work: Option<Arc<QueueDefinition>>,
+    clock: TaskClock,
+    cancellable: Arc<Mutex<HashMap<String, bool>>>,
+}
+
+impl std::fmt::Debug for SqlTaskSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlTaskSet").finish_non_exhaustive()
+    }
+}
+
+impl SqlTaskSet {
+    /// The task set on Postgres, over the pool of the API's database, in
+    /// the table `names` names.
+    #[cfg(feature = "postgres")]
+    pub fn postgres(pool: crate::postgres::Pool, names: &McpTaskTable) -> Self {
+        Self::of(Db::Postgres(pool), Statements::new(names, true))
+    }
+
+    /// The task set on the API's SQLite file (D116), in the table `names`
+    /// names.
+    #[cfg(feature = "sqlite")]
+    pub fn sqlite(db: Arc<crate::orm::sqlite::Database>, names: &McpTaskTable) -> Self {
+        Self::of(Db::Sqlite(db), Statements::new(names, false))
+    }
+
+    fn of(db: Db, sql: Statements) -> Self {
+        Self {
+            db,
+            sql: Arc::new(sql),
+            work: None,
+            clock: Arc::new(system_now_ms),
+            cancellable: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// The set with the clock its times are read from.
+    #[must_use]
+    pub fn with_clock(mut self, clock: TaskClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The set that enqueues a message of the `@queue() @mcpTasks("work")`
+    /// queue `definition` describes with each task it creates, resumes and
+    /// cancels, in the same transaction.
+    #[must_use]
+    pub fn with_work_queue(mut self, definition: QueueDefinition) -> Self {
+        self.work = Some(Arc::new(definition));
+        self
+    }
+
+    /// The set with the `@mcp({ task })` configuration of each tool, by
+    /// its name: whether `tasks/cancel` may cancel its tasks, which the
+    /// table does not hold. A tool it does not name is cancellable unless
+    /// a create of this set said otherwise.
+    #[must_use]
+    pub fn with_tool_configs<'a>(
+        self,
+        configs: impl IntoIterator<Item = (&'a str, &'a TaskToolConfig)>,
+    ) -> Self {
+        {
+            let mut cancellable = self
+                .cancellable
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (name, config) in configs {
+                cancellable.insert(name.to_owned(), config.effective_cancellable());
+            }
+        }
+        self
+    }
+
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    /// A task's row whatever its caller and its TTL, or `None` for a task
+    /// the table does not hold: what the worker runs it from.
+    pub async fn load(&self, task_id: &str) -> Result<Option<McpTaskRow>, TaskError> {
+        if !self.valid_id(task_id) {
+            return Ok(None);
+        }
+        match &self.db {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(pool) => pg::load(pool, &self.sql, task_id).await,
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(db) => lite::load(db, &self.sql, task_id).await,
+        }
+    }
+
+    /// Updates a working task's `statusMessage`. A task that has ended
+    /// keeps its own.
+    pub async fn set_progress(
+        &self,
+        task_id: &str,
+        status_message: impl Into<String>,
+    ) -> Result<TaskRecord, TaskError> {
+        let message = status_message.into();
+        let now = self.now();
+        self.worker_transition(task_id, move |row| {
+            row.status_message = Some(message);
+            row.updated_at_ms = now;
+            Ok(Transition::Write(None))
+        })
+        .await
+    }
+
+    /// Moves a working task into `input_required` with `input_requests`.
+    pub async fn set_input_required(
+        &self,
+        task_id: &str,
+        input_requests: Map<String, Value>,
+        status_message: Option<String>,
+    ) -> Result<TaskRecord, TaskError> {
+        let now = self.now();
+        self.worker_transition(task_id, move |row| {
+            row.status = TaskStatus::InputRequired;
+            row.input_requests = Some(input_requests);
+            if let Some(message) = status_message {
+                row.status_message = Some(message);
+            }
+            row.updated_at_ms = now;
+            Ok(Transition::Write(None))
+        })
+        .await
+    }
+
+    /// Marks a task `completed` with its tool result. A task that has
+    /// ended, cancelled among them, keeps its state.
+    pub async fn complete(
+        &self,
+        task_id: &str,
+        result: Map<String, Value>,
+        status_message: Option<String>,
+    ) -> Result<TaskRecord, TaskError> {
+        let now = self.now();
+        self.worker_transition(task_id, move |row| {
+            row.status = TaskStatus::Completed;
+            row.input_requests = None;
+            row.result = Some(result);
+            if let Some(message) = status_message {
+                row.status_message = Some(message);
+            }
+            row.updated_at_ms = now;
+            Ok(Transition::Write(None))
+        })
+        .await
+    }
+
+    /// Marks a task `failed` with a JSON-RPC error. A task that has ended
+    /// keeps its state.
+    pub async fn fail(
+        &self,
+        task_id: &str,
+        error: TaskErrorPayload,
+        status_message: Option<String>,
+    ) -> Result<TaskRecord, TaskError> {
+        let now = self.now();
+        self.worker_transition(task_id, move |row| {
+            row.status = TaskStatus::Failed;
+            row.input_requests = None;
+            row.error = Some(error);
+            if let Some(message) = status_message {
+                row.status_message = Some(message);
+            }
+            row.updated_at_ms = now;
+            Ok(Transition::Write(None))
+        })
+        .await
+    }
+
+    /// Deletes up to `limit` tasks whose TTL has passed, and returns how
+    /// many it deleted.
+    pub async fn prune(&self, limit: usize) -> Result<u64, TaskError> {
+        let now = self.now();
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        match &self.db {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(pool) => pg::prune(pool, &self.sql, now, limit).await,
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(db) => lite::prune(db, &self.sql, now, limit).await,
+        }
+    }
+
+    /// Enqueues a prune of the expired tasks on the work queue, which its
+    /// worker runs; nothing without a work queue.
+    pub async fn enqueue_prune(&self) -> Result<(), TaskError> {
+        let Some(work) = self.work.clone() else {
+            return Ok(());
+        };
+        let message = json!({"taskId": uuid::Uuid::nil().to_string(), "action": "prune"});
+        match &self.db {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(pool) => {
+                let client = pool
+                    .get()
+                    .await
+                    .map_err(|err| internal("enqueue prune", err))?;
+                crate::queue::enqueue(&client, &work, &message)
+                    .await
+                    .map_err(|err| internal("enqueue prune", err))
+            }
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(db) => lite::enqueue_prune(db, work, message).await,
+        }
+    }
+
+    fn valid_id(&self, task_id: &str) -> bool {
+        match &self.db {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(_) => uuid::Uuid::parse_str(task_id).is_ok(),
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(_) => !task_id.is_empty(),
+        }
+    }
+
+    /// A transition the worker makes: refused for an unknown task, and
+    /// none at all for a task that has ended.
+    async fn worker_transition(
+        &self,
+        task_id: &str,
+        change: impl FnOnce(&mut McpTaskRow) -> Result<Transition, TaskError> + Send + 'static,
+    ) -> Result<TaskRecord, TaskError> {
+        let row = self
+            .transition(task_id, move |row| {
+                if row.terminal() {
+                    return Ok(Transition::Unchanged);
+                }
+                change(row)
+            })
+            .await?;
+        row.map(|row| row.to_record())
+            .ok_or_else(|| unknown(task_id))
+    }
+
+    async fn transition(
+        &self,
+        task_id: &str,
+        change: impl FnOnce(&mut McpTaskRow) -> Result<Transition, TaskError> + Send + 'static,
+    ) -> Result<Option<McpTaskRow>, TaskError> {
+        if !self.valid_id(task_id) {
+            return Ok(None);
+        }
+        match &self.db {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(pool) => {
+                pg::transition(pool, &self.sql, self.work.as_deref(), task_id, change).await
+            }
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(db) => {
+                lite::transition(db, &self.sql, self.work.clone(), task_id, change).await
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl TaskSet for SqlTaskSet {
+    async fn create(&self, req: TaskCreateRequest) -> Result<CreateTaskResult, TaskError> {
+        let now = self.now();
+        let args_canonical = canonical_object(&req.args);
+        let poll_ms = if req.poll_interval_ms > 0 {
+            req.poll_interval_ms
+        } else {
+            DEFAULT_TASK_POLL_INTERVAL_MS
+        };
+        let ttl_ms = if req.ttl_ms > 0 {
+            req.ttl_ms
+        } else {
+            DEFAULT_TASK_TTL_MS
+        };
+        self.cancellable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(req.tool.clone())
+            .or_insert(req.cancellable);
+        let key = req.idempotency_key.clone().filter(|k| !k.is_empty());
+        let row = McpTaskRow {
+            task_id: uuid::Uuid::new_v4().to_string(),
+            caller: req.caller,
+            tool: req.tool,
+            operation: req.operation,
+            arguments: req.args,
+            idempotency_key: key.clone(),
+            status: TaskStatus::Working,
+            status_message: req.status_message,
+            input_requests: None,
+            input_responses: None,
+            result: None,
+            error: None,
+            poll_interval_ms: poll_ms,
+            expires_at_ms: now.saturating_add(ttl_ms),
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        let created = match &self.db {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(pool) => {
+                pg::create(pool, &self.sql, self.work.as_deref(), row, now).await?
+            }
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(db) => lite::create(db, &self.sql, self.work.clone(), row, now).await?,
+        };
+        match created {
+            Created::Inserted(row) => Ok(row.to_created()),
+            Created::Existing(existing) => {
+                if canonical_object(&existing.arguments) != args_canonical {
+                    let key = key.unwrap_or_default();
+                    return Err(TaskError::invalid_params(format!(
+                        "Idempotency key {key:?} was already used with different arguments"
+                    )));
+                }
+                Ok(existing.to_created())
+            }
+        }
+    }
+
+    async fn get(&self, caller: &str, task_id: &str) -> Result<Option<TaskRecord>, TaskError> {
+        let now = self.now();
+        Ok(self
+            .load(task_id)
+            .await?
+            .filter(|row| row.caller == caller && !row.expired(now))
+            .map(|row| row.to_record()))
+    }
+
+    async fn update(
+        &self,
+        caller: &str,
+        task_id: &str,
+        input_responses: &Map<String, Value>,
+    ) -> Result<TaskRecord, TaskError> {
+        let now = self.now();
+        let (caller, id, responses) = (
+            caller.to_owned(),
+            task_id.to_owned(),
+            input_responses.clone(),
+        );
+        let row = self
+            .transition(task_id, move |row| {
+                if row.caller != caller || row.expired(now) {
+                    return Err(unknown(&id));
+                }
+                let pending = match row.input_requests.as_ref() {
+                    Some(pending)
+                        if row.status == TaskStatus::InputRequired && !pending.is_empty() =>
+                    {
+                        pending
+                    }
+                    _ => {
+                        return Err(TaskError::invalid_params(format!(
+                            "Task {id:?} is not awaiting input (status: {})",
+                            row.status.as_str()
+                        )))
+                    }
+                };
+                if let Some(key) = pending.keys().find(|key| !responses.contains_key(*key)) {
+                    return Err(TaskError::invalid_params(format!(
+                        "Task {id:?} requires input response for {key:?}"
+                    )));
+                }
+                if let Some(key) = responses.keys().find(|key| !pending.contains_key(*key)) {
+                    return Err(TaskError::invalid_params(format!(
+                        "Task {id:?} did not request input {key:?}"
+                    )));
+                }
+                row.input_responses = Some(responses);
+                row.input_requests = None;
+                row.status = TaskStatus::Working;
+                row.updated_at_ms = now;
+                Ok(Transition::Write(Some(McpTaskAction::Resume)))
+            })
+            .await?;
+        row.map(|row| row.to_record())
+            .ok_or_else(|| unknown(task_id))
+    }
+
+    async fn cancel(&self, caller: &str, task_id: &str) -> Result<TaskRecord, TaskError> {
+        let now = self.now();
+        let (caller, id) = (caller.to_owned(), task_id.to_owned());
+        let cancellable = self.cancellable.clone();
+        let row = self
+            .transition(task_id, move |row| {
+                if row.caller != caller || row.expired(now) {
+                    return Err(unknown(&id));
+                }
+                if row.status == TaskStatus::Cancelled {
+                    return Ok(Transition::Unchanged);
+                }
+                let allowed = cancellable
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&row.tool)
+                    .copied()
+                    .unwrap_or(true);
+                if !allowed {
+                    return Err(TaskError::invalid_params(format!(
+                        "Task {id:?} cannot be cancelled"
+                    )));
+                }
+                if matches!(row.status, TaskStatus::Completed | TaskStatus::Failed) {
+                    return Err(TaskError::invalid_params(format!(
+                        "Task {id:?} is already in terminal state {:?}",
+                        row.status.as_str()
+                    )));
+                }
+                row.status = TaskStatus::Cancelled;
+                row.input_requests = None;
+                row.updated_at_ms = now;
+                Ok(Transition::Write(Some(McpTaskAction::Cancel)))
+            })
+            .await?;
+        row.map(|row| row.to_record())
+            .ok_or_else(|| unknown(task_id))
+    }
+}
+
+#[cfg(feature = "postgres")]
+mod pg {
+    use super::chain;
+    use super::{
+        internal, work_message, Created, McpTaskRow, Mutable, RawRow, Statements, Transition,
+        PRUNE_ON_CREATE,
+    };
+    use crate::mcp::tasks::TaskError;
+    use crate::postgres::Pool;
+    use crate::queue::QueueDefinition;
+    use tokio_postgres::Row;
+
+    #[allow(clippy::cast_precision_loss)]
+    fn ms(value: u64) -> f64 {
+        value as f64
+    }
+
+    fn row_of(row: &Row) -> Result<McpTaskRow, TaskError> {
+        let time = |i: usize| u64::try_from(row.get::<_, i64>(i)).unwrap_or(0);
+        RawRow {
+            id: row.get(0),
+            caller: row.get(1),
+            tool: row.get(2),
+            operation: row.get(3),
+            idempotency_key: row.get(4),
+            arguments: row.get(5),
+            status: row.get(6),
+            status_message: row.get(7),
+            input_requests: row.get(8),
+            input_responses: row.get(9),
+            result: row.get(10),
+            error: row.get(11),
+            poll_interval_ms: row.get(12),
+            expires_at_ms: time(13),
+            created_at_ms: time(14),
+            updated_at_ms: time(15),
+        }
+        .into_row()
+        .map_err(|err| internal("read", err))
+    }
+
+    pub(super) async fn load(
+        pool: &Pool,
+        sql: &Statements,
+        id: &str,
+    ) -> Result<Option<McpTaskRow>, TaskError> {
+        let client = pool
+            .get()
+            .await
+            .map_err(|err| internal("get", chain(&err)))?;
+        let row = client
+            .query_opt(sql.select.as_str(), &[&id])
+            .await
+            .map_err(|err| internal("get", chain(&err)))?;
+        row.as_ref().map(row_of).transpose()
+    }
+
+    pub(super) async fn create(
+        pool: &Pool,
+        sql: &Statements,
+        work: Option<&QueueDefinition>,
+        row: McpTaskRow,
+        now: u64,
+    ) -> Result<Created, TaskError> {
+        let failed = |err: &dyn std::fmt::Display| internal("create", err);
+        let mut client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|err| failed(&chain(&err)))?;
+        if let Some(key) = row.idempotency_key.as_deref() {
+            // One create of a caller's key at a time, so two calls with it
+            // make one task.
+            // Text holds no NUL, so the three parts are a JSON array.
+            let lock = serde_json::json!([row.caller, row.tool, key]).to_string();
+            tx.execute("SELECT pg_advisory_xact_lock(hashtext($1))", &[&lock])
+                .await
+                .map_err(|err| failed(&chain(&err)))?;
+            if let Some(found) = tx
+                .query_opt(
+                    sql.find_idempotent.as_str(),
+                    &[&row.caller, &row.tool, &key, &ms(now)],
+                )
+                .await
+                .map_err(|err| failed(&chain(&err)))?
+            {
+                let existing = row_of(&found)?;
+                tx.commit().await.map_err(|err| failed(&chain(&err)))?;
+                return Ok(Created::Existing(existing));
+            }
+        }
+        tx.execute(sql.prune.as_str(), &[&ms(now), &PRUNE_ON_CREATE])
+            .await
+            .map_err(|err| failed(&chain(&err)))?;
+        let arguments = super::canonical_object(&row.arguments);
+        let poll = i64::try_from(row.poll_interval_ms).unwrap_or(i64::MAX);
+        tx.execute(
+            sql.insert.as_str(),
+            &[
+                &row.task_id,
+                &row.caller,
+                &row.tool,
+                &row.operation,
+                &row.idempotency_key,
+                &arguments,
+                &row.status.as_str(),
+                &row.status_message,
+                &poll,
+                &ms(row.expires_at_ms),
+                &ms(row.created_at_ms),
+                &ms(row.updated_at_ms),
+            ],
+        )
+        .await
+        .map_err(|err| failed(&chain(&err)))?;
+        if let Some(work) = work {
+            let message = work_message(&row.task_id, super::McpTaskAction::Start);
+            crate::queue::enqueue(&tx, work, &message)
+                .await
+                .map_err(|err| failed(&chain(&err)))?;
+        }
+        tx.commit().await.map_err(|err| failed(&chain(&err)))?;
+        Ok(Created::Inserted(row))
+    }
+
+    pub(super) async fn transition(
+        pool: &Pool,
+        sql: &Statements,
+        work: Option<&QueueDefinition>,
+        id: &str,
+        change: impl FnOnce(&mut McpTaskRow) -> Result<Transition, TaskError>,
+    ) -> Result<Option<McpTaskRow>, TaskError> {
+        let failed = |err: &dyn std::fmt::Display| internal("update", err);
+        let mut client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|err| failed(&chain(&err)))?;
+        let Some(found) = tx
+            .query_opt(sql.select_for_update.as_str(), &[&id])
+            .await
+            .map_err(|err| failed(&chain(&err)))?
+        else {
+            return Ok(None);
+        };
+        let mut row = row_of(&found)?;
+        let action = match change(&mut row)? {
+            Transition::Unchanged => return Ok(Some(row)),
+            Transition::Write(action) => action,
+        };
+        let m = Mutable::of(&row).map_err(|err| failed(&err))?;
+        tx.execute(
+            sql.update.as_str(),
+            &[
+                &m.status,
+                &m.status_message,
+                &m.input_requests,
+                &m.input_responses,
+                &m.result,
+                &m.error,
+                &ms(m.updated_at_ms),
+                &id,
+            ],
+        )
+        .await
+        .map_err(|err| failed(&chain(&err)))?;
+        if let (Some(work), Some(action)) = (work, action) {
+            crate::queue::enqueue(&tx, work, &work_message(id, action))
+                .await
+                .map_err(|err| failed(&chain(&err)))?;
+        }
+        tx.commit().await.map_err(|err| failed(&chain(&err)))?;
+        Ok(Some(row))
+    }
+
+    pub(super) async fn prune(
+        pool: &Pool,
+        sql: &Statements,
+        now: u64,
+        limit: i64,
+    ) -> Result<u64, TaskError> {
+        let client = pool
+            .get()
+            .await
+            .map_err(|err| internal("prune", chain(&err)))?;
+        client
+            .execute(sql.prune.as_str(), &[&ms(now), &limit])
+            .await
+            .map_err(|err| internal("prune", chain(&err)))
+    }
+}
+
+#[cfg(feature = "sqlite")]
+mod lite {
+    use std::sync::Arc;
+
+    use rusqlite::OptionalExtension as _;
+
+    use super::{
+        internal, rfc3339_ms, work_message, Created, McpTaskRow, Mutable, RawRow, Statements,
+        Transition, PRUNE_ON_CREATE,
+    };
+    use crate::mcp::tasks::TaskError;
+    use crate::orm::sqlite::Database;
+    use crate::queue::QueueDefinition;
+
+    /// Why a statement on the file failed, or the refusal a transition
+    /// answered, which rolls its write back.
+    pub(super) enum Failed {
+        Db(String),
+        Refused(TaskError),
+    }
+
+    impl From<crate::orm::Error> for Failed {
+        fn from(err: crate::orm::Error) -> Self {
+            Self::Db(err.to_string())
+        }
+    }
+
+    impl From<rusqlite::Error> for Failed {
+        fn from(err: rusqlite::Error) -> Self {
+            Self::Db(err.to_string())
+        }
+    }
+
+    impl Failed {
+        fn into_task(self, operation: &str) -> TaskError {
+            match self {
+                Self::Db(err) => internal(operation, err),
+                Self::Refused(err) => err,
+            }
+        }
+    }
+
+    use super::time_of;
+
+    fn row_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
+        let time = |i: usize| -> rusqlite::Result<u64> { Ok(time_of(&row.get::<_, String>(i)?)) };
+        Ok(RawRow {
+            id: row.get(0)?,
+            caller: row.get(1)?,
+            tool: row.get(2)?,
+            operation: row.get(3)?,
+            idempotency_key: row.get(4)?,
+            arguments: row.get(5)?,
+            status: row.get(6)?,
+            status_message: row.get(7)?,
+            input_requests: row.get(8)?,
+            input_responses: row.get(9)?,
+            result: row.get(10)?,
+            error: row.get(11)?,
+            poll_interval_ms: row.get(12)?,
+            expires_at_ms: time(13)?,
+            created_at_ms: time(14)?,
+            updated_at_ms: time(15)?,
+        })
+    }
+
+    fn read(
+        connection: &rusqlite::Connection,
+        sql: &str,
+        id: &str,
+    ) -> Result<Option<McpTaskRow>, Failed> {
+        let raw = connection.query_row(sql, [id], row_of).optional()?;
+        raw.map(|raw| raw.into_row().map_err(Failed::Db))
+            .transpose()
+    }
+
+    fn enqueue(
+        connection: &rusqlite::Connection,
+        work: &QueueDefinition,
+        id: &str,
+        action: super::McpTaskAction,
+    ) -> Result<(), Failed> {
+        crate::queue::enqueue_sqlite(connection, work, &work_message(id, action))
+            .map_err(|err| Failed::Db(err.to_string()))
+    }
+
+    pub(super) async fn load(
+        db: &Arc<Database>,
+        sql: &Arc<Statements>,
+        id: &str,
+    ) -> Result<Option<McpTaskRow>, TaskError> {
+        let (sql, id) = (Arc::clone(sql), id.to_owned());
+        db.read_async(move |connection| read(connection, &sql.select, &id))
+            .await
+            .map_err(|err: Failed| err.into_task("get"))
+    }
+
+    pub(super) async fn create(
+        db: &Arc<Database>,
+        sql: &Arc<Statements>,
+        work: Option<Arc<QueueDefinition>>,
+        row: McpTaskRow,
+        now: u64,
+    ) -> Result<Created, TaskError> {
+        let sql = Arc::clone(sql);
+        db.write_async(move |connection| {
+            let now_text = rfc3339_ms(now);
+            if let Some(key) = row.idempotency_key.as_deref() {
+                let found = connection
+                    .query_row(
+                        &sql.find_idempotent,
+                        rusqlite::params![row.caller, row.tool, key, now_text],
+                        row_of,
+                    )
+                    .optional()?;
+                if let Some(raw) = found {
+                    return Ok(Created::Existing(raw.into_row().map_err(Failed::Db)?));
+                }
+            }
+            connection.execute(&sql.prune, rusqlite::params![now_text, PRUNE_ON_CREATE])?;
+            connection.execute(
+                &sql.insert,
+                rusqlite::params![
+                    row.task_id,
+                    row.caller,
+                    row.tool,
+                    row.operation,
+                    row.idempotency_key,
+                    super::canonical_object(&row.arguments),
+                    row.status.as_str(),
+                    row.status_message,
+                    i64::try_from(row.poll_interval_ms).unwrap_or(i64::MAX),
+                    rfc3339_ms(row.expires_at_ms),
+                    rfc3339_ms(row.created_at_ms),
+                    rfc3339_ms(row.updated_at_ms),
+                ],
+            )?;
+            if let Some(work) = work.as_deref() {
+                enqueue(connection, work, &row.task_id, super::McpTaskAction::Start)?;
+            }
+            Ok(Created::Inserted(row))
+        })
+        .await
+        .map_err(|err: Failed| err.into_task("create"))
+    }
+
+    pub(super) async fn transition(
+        db: &Arc<Database>,
+        sql: &Arc<Statements>,
+        work: Option<Arc<QueueDefinition>>,
+        id: &str,
+        change: impl FnOnce(&mut McpTaskRow) -> Result<Transition, TaskError> + Send + 'static,
+    ) -> Result<Option<McpTaskRow>, TaskError> {
+        let (sql, id) = (Arc::clone(sql), id.to_owned());
+        db.write_async(move |connection| {
+            let Some(mut row) = read(connection, &sql.select_for_update, &id)? else {
+                return Ok(None);
+            };
+            let action = match change(&mut row).map_err(Failed::Refused)? {
+                Transition::Unchanged => return Ok(Some(row)),
+                Transition::Write(action) => action,
+            };
+            let m = Mutable::of(&row).map_err(Failed::Db)?;
+            connection.execute(
+                &sql.update,
+                rusqlite::params![
+                    m.status,
+                    m.status_message,
+                    m.input_requests,
+                    m.input_responses,
+                    m.result,
+                    m.error,
+                    rfc3339_ms(m.updated_at_ms),
+                    id,
+                ],
+            )?;
+            if let (Some(work), Some(action)) = (work.as_deref(), action) {
+                enqueue(connection, work, &id, action)?;
+            }
+            Ok(Some(row))
+        })
+        .await
+        .map_err(|err: Failed| err.into_task("update"))
+    }
+
+    pub(super) async fn enqueue_prune(
+        db: &Arc<Database>,
+        work: Arc<QueueDefinition>,
+        message: serde_json::Value,
+    ) -> Result<(), TaskError> {
+        db.write_async(move |connection| {
+            crate::queue::enqueue_sqlite(connection, &work, &message)
+                .map_err(|err| Failed::Db(err.to_string()))
+        })
+        .await
+        .map_err(|err: Failed| err.into_task("enqueue prune"))
+    }
+
+    pub(super) async fn prune(
+        db: &Arc<Database>,
+        sql: &Arc<Statements>,
+        now: u64,
+        limit: i64,
+    ) -> Result<u64, TaskError> {
+        let sql = Arc::clone(sql);
+        db.write_async(move |connection| {
+            let deleted =
+                connection.execute(&sql.prune, rusqlite::params![rfc3339_ms(now), limit])?;
+            Ok(deleted as u64)
+        })
+        .await
+        .map_err(|err: Failed| err.into_task("prune"))
+    }
+}
+
+/// What runs a task's tool call for the `@mcpTasks("work")` worker: the
+/// call's outcome, as `tools/call` would have answered it, or a JSON-RPC
+/// error. [`McpTaskProgress`] reports progress and asks for input, and
+/// says when the task was cancelled.
+#[async_trait]
+pub trait McpTaskRunner: Send + Sync {
+    /// Runs `task`, whose `input_responses` hold the answers of a resume.
+    async fn run(
+        &self,
+        task: &McpTaskRow,
+        progress: &McpTaskProgress,
+    ) -> Result<McpTaskOutcome, TaskErrorPayload>;
+}
+
+/// What a run of a task came to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum McpTaskOutcome {
+    /// The tool's result, as `tools/call` answers it: its `content`, and
+    /// its `structuredContent` and `isError` when it has them.
+    Completed(Map<String, Value>),
+    /// The task waits for the client's answers to these requests, which a
+    /// `tasks/update` sends and a resume runs it with.
+    InputRequired {
+        input_requests: Map<String, Value>,
+        status_message: Option<String>,
+    },
+}
+
+/// A running task's link back to its row: its progress, and whether a
+/// client cancelled it.
+pub struct McpTaskProgress {
+    tasks: SqlTaskSet,
+    task_id: String,
+}
+
+impl McpTaskProgress {
+    /// Sets the task's `statusMessage`.
+    pub async fn report(&self, status_message: impl Into<String>) -> Result<(), TaskError> {
+        self.tasks
+            .set_progress(&self.task_id, status_message)
+            .await
+            .map(|_| ())
+    }
+
+    /// Whether the task was cancelled, or expired, since it started: a
+    /// runner stops when it is.
+    pub async fn cancelled(&self) -> Result<bool, TaskError> {
+        let now = self.tasks.now();
+        Ok(self
+            .tasks
+            .load(&self.task_id)
+            .await?
+            .is_none_or(|row| row.status == TaskStatus::Cancelled || row.expired(now)))
+    }
+}
+
+/// The handler of the `@queue() @mcpTasks("work")` queue's messages, which
+/// a generated worker runs in the runtime's claim loop: `start` and
+/// `resume` run the task's tool call through the runner and record its
+/// outcome, `cancel` leaves the cancelled task as it is, and `prune`
+/// deletes the expired tasks. A task that has ended, or expired, runs
+/// nothing; one whose run is cancelled keeps its cancellation. A runner's
+/// error fails the task, and an error of the store's fails the message,
+/// which the queue retries.
+#[derive(Clone)]
+pub struct McpTaskWorker {
+    tasks: SqlTaskSet,
+    runner: Arc<dyn McpTaskRunner>,
+    prune_limit: usize,
+}
+
+impl std::fmt::Debug for McpTaskWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpTaskWorker").finish_non_exhaustive()
+    }
+}
+
+/// A message of the `@mcpTasks("work")` queue, as its descriptor reads it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTaskWork {
+    pub task_id: String,
+    pub action: String,
+}
+
+impl McpTaskWorker {
+    /// The worker of `tasks` that runs each task through `runner`.
+    pub fn new(tasks: SqlTaskSet, runner: Arc<dyn McpTaskRunner>) -> Self {
+        Self {
+            tasks,
+            runner,
+            prune_limit: 500,
+        }
+    }
+
+    /// The tasks it records into.
+    pub fn tasks(&self) -> &SqlTaskSet {
+        &self.tasks
+    }
+
+    /// Handles one message: `Ok` completes it, an error fails it.
+    pub async fn handle(&self, work: McpTaskWork) -> Result<(), crate::BoxError> {
+        let Some(action) = McpTaskAction::parse(&work.action) else {
+            return Err(format!("mcp task work: unknown action {:?}", work.action).into());
+        };
+        match action {
+            McpTaskAction::Prune => {
+                self.tasks.prune(self.prune_limit).await.map_err(boxed)?;
+                Ok(())
+            }
+            McpTaskAction::Cancel => Ok(()),
+            McpTaskAction::Start | McpTaskAction::Resume => self.run(&work.task_id).await,
+        }
+    }
+
+    async fn run(&self, task_id: &str) -> Result<(), crate::BoxError> {
+        let now = self.tasks.now();
+        let Some(task) = self.tasks.load(task_id).await.map_err(boxed)? else {
+            return Ok(());
+        };
+        if task.status != TaskStatus::Working || task.expired(now) {
+            return Ok(());
+        }
+        let progress = McpTaskProgress {
+            tasks: self.tasks.clone(),
+            task_id: task_id.to_owned(),
+        };
+        let outcome = self.runner.run(&task, &progress).await;
+        match outcome {
+            Ok(McpTaskOutcome::Completed(result)) => {
+                self.tasks
+                    .complete(task_id, result, None)
+                    .await
+                    .map_err(boxed)?;
+            }
+            Ok(McpTaskOutcome::InputRequired {
+                input_requests,
+                status_message,
+            }) => {
+                self.tasks
+                    .set_input_required(task_id, input_requests, status_message)
+                    .await
+                    .map_err(boxed)?;
+            }
+            Err(error) => {
+                self.tasks.fail(task_id, error, None).await.map_err(boxed)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn boxed(err: TaskError) -> crate::BoxError {
+    err.message.into()
+}

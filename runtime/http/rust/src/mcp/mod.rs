@@ -60,10 +60,14 @@
 
 mod confirm;
 mod events;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod events_sql;
 mod json;
 mod mount;
 mod route;
 mod tasks;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod tasks_sql;
 mod transport;
 
 use crate::BoxError;
@@ -81,12 +85,20 @@ pub use confirm::{
     DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_MAX_CONFIRMATION_CLAIMS, MIN_CONFIRMATION_KEY_BYTES,
 };
 pub use events::{
-    sign_standard_webhook, validate_webhook_callback_url, verify_standard_webhook, EventAuthorizer,
-    EventClock, EventDefinition, EventError, EventFilterMatcher, EventOccurrence, EventPollRequest,
-    EventPollResult, EventSet, EventStreamRequest, EventStreamResult, EventSubscribeRequest,
-    EventSubscribeResult, EventUnsubscribeResult, MemoryEventStore, StandardWebhookHeaders,
+    default_event_filter_match, sign_standard_webhook, validate_webhook_callback_url,
+    verify_standard_webhook, EventAuthorizer, EventClock, EventDefinition, EventError,
+    EventFilterMatcher, EventOccurrence, EventPollRequest, EventPollResult, EventSet,
+    EventStreamRequest, EventStreamResult, EventSubscribeRequest, EventSubscribeResult,
+    EventUnsubscribeResult, MemoryEventStore, StandardWebhookHeaders,
     DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS, DEFAULT_STANDARD_WEBHOOK_TOLERANCE_SECONDS,
     EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH, EVENT_DELIVERY_WEBHOOK, MCP_EVENTS_EXTENSION,
+};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use events_sql::{
+    EventPublish, EventSubjectAuthorizer, McpEventLogColumns, McpEventLogTable,
+    McpEventSubscriptionColumns, McpEventSubscriptionTable, SqlEventSet,
+    DEFAULT_EVENT_RETENTION_SECONDS, DEFAULT_EVENT_STREAM_FALLBACK, DEFAULT_EVENT_STREAM_WAIT,
+    MCP_EVENTS_NOTICE_CHANNEL,
 };
 pub use json::canonical_json;
 #[cfg(feature = "server")]
@@ -109,6 +121,11 @@ pub use tasks::{
     TaskCreateRequest, TaskError, TaskErrorPayload, TaskIdGenerator, TaskMode, TaskRecord, TaskSet,
     TaskStatus, TaskToolConfig, TaskUpdateHook, DEFAULT_TASK_POLL_INTERVAL_MS, DEFAULT_TASK_TTL_MS,
     MCP_RELATED_TASK_KEY, MCP_TASKS_EXTENSION,
+};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use tasks_sql::{
+    McpTaskAction, McpTaskColumns, McpTaskOutcome, McpTaskProgress, McpTaskRow, McpTaskRunner,
+    McpTaskTable, McpTaskWork, McpTaskWorker, SqlTaskSet,
 };
 pub use transport::serve;
 
