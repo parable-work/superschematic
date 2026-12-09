@@ -1,8 +1,10 @@
 // Package postgres is the runner's Postgres driver. It runs a whole apply on
 // one dedicated pgx connection: the connection holds the service's session
 // advisory lock for the run, and every step runs on it. With a target
-// schema (Options.Schema) that connection's search_path is the schema
-// alone, so the state tables and a plan's unqualified names are its.
+// schema (Options.Schema) that connection's search_path is the schema,
+// then its extension schemas (Options.ExtensionSchemas), so a plan's
+// unqualified names are the schema's and the runner's own tables are
+// named in it.
 package postgres
 
 import (
@@ -10,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -58,8 +62,27 @@ type Options struct {
 	// before any statement but the one that looks the schema up. Empty
 	// leaves the connection's search_path as it is and the lock
 	// migrate.LockKey's, which is another lock: every run of a schema
-	// names it, or none does.
+	// names it, or none does. The runner names its own tables in the
+	// schema, qualified, whatever the search_path holds
+	// (migrate.TargetSchemaConn).
 	Schema string
+
+	// ExtensionSchemas, with Schema, are the extension schemas: the
+	// schemas the search_path holds after the target schema, in this
+	// order, so that the types and functions of extensions installed there
+	// resolve: SET search_path TO "app", "extensions". They pass
+	// migrate.CheckExtensionSchemas before the driver connects: each a
+	// valid name, none twice, none the target schema, and none without
+	// it. The database must hold each, and each must hold extensions'
+	// objects alone: a schema with a table, view, materialized view,
+	// sequence, partitioned table or foreign table that no extension owns
+	// is refused, since a plan's unqualified name the target schema lacks
+	// would reach it. Either refusal is a *migrate.SchemaError whose
+	// Extension is true, made before any statement but the ones that look
+	// the schemas up. public is taken when it is listed, and never added
+	// otherwise. The lock, the grants and the runner's tables stay the
+	// target schema's alone. Empty is the target schema alone.
+	ExtensionSchemas []string
 }
 
 // Driver is a migrate.Driver over one pgx connection.
@@ -67,18 +90,20 @@ type Driver struct {
 	conn        *pgx.Conn
 	lockTimeout string
 	lockPoll    time.Duration
-	// schema is the target schema, empty for none, and searchPath what
-	// follows SET to make the search_path that schema alone.
+	// schema is the target schema, empty for none, extensions the
+	// extension schemas after it, and searchPath what follows SET to make
+	// the search_path those schemas alone.
 	schema     string
+	extensions []string
 	searchPath string
 	// scoped is true once the connection's search_path is the schema.
 	scoped bool
 }
 
 // New binds the driver to conn, which it uses alone until the run ends.
-// With Options.Schema the driver checks the schema and sets the
-// connection's search_path at its first use, and that use fails when the
-// schema is refused.
+// With Options.Schema the driver checks the schema and its extension
+// schemas and sets the connection's search_path at its first use, and
+// that use fails when a schema is refused.
 func New(conn *pgx.Conn, opts Options) *Driver {
 	timeout := opts.LockTimeout
 	if timeout <= 0 {
@@ -88,20 +113,30 @@ func New(conn *pgx.Conn, opts Options) *Driver {
 	if poll <= 0 {
 		poll = DefaultLockPoll
 	}
+	path := []string{pgx.Identifier{opts.Schema}.Sanitize()}
+	for _, schema := range opts.ExtensionSchemas {
+		path = append(path, pgx.Identifier{schema}.Sanitize())
+	}
 	return &Driver{
 		conn: conn, lockTimeout: fmt.Sprintf("%dms", timeout.Milliseconds()), lockPoll: poll,
-		schema: opts.Schema, searchPath: "search_path TO " + pgx.Identifier{opts.Schema}.Sanitize(),
+		schema: opts.Schema, extensions: slices.Clone(opts.ExtensionSchemas),
+		searchPath: "search_path TO " + strings.Join(path, ", "),
 	}
 }
 
 // Open connects to a postgres:// URL. Close the driver when the run ends.
-// With Options.Schema it refuses a name migrate.CheckSchema does before it
-// connects, and a schema the database does not hold before it returns.
+// With Options.Schema it refuses a name migrate.CheckSchema does, and
+// extension schemas migrate.CheckExtensionSchemas does, before it
+// connects, and a schema the database does not hold, or an extension
+// schema that holds what no extension owns, before it returns.
 func Open(ctx context.Context, url string, opts Options) (*Driver, error) {
 	if opts.Schema != "" {
 		if err := migrate.CheckSchema(opts.Schema); err != nil {
 			return nil, fmt.Errorf("postgres: %w", err)
 		}
+	}
+	if err := migrate.CheckExtensionSchemas(opts.Schema, opts.ExtensionSchemas); err != nil {
+		return nil, fmt.Errorf("postgres: %w", err)
 	}
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
@@ -135,12 +170,20 @@ func Open(ctx context.Context, url string, opts Options) (*Driver, error) {
 // The driver creates no schema: one that is missing is a name mistyped or
 // a schema whose owner and grants are the caller's to choose, and an
 // initial plan applied to a schema made by mistake would leave a second
-// copy of the database's tables. Without a target schema it does nothing.
+// copy of the database's tables. Then it checks the extension schemas, in
+// order: each must exist and hold extensions' objects alone
+// (checkExtensionSchemas). Without a target schema, and without extension
+// schemas, it does nothing.
 func (d *Driver) scope(ctx context.Context) error {
-	if d.schema == "" || d.scoped {
+	if d.scoped || (d.schema == "" && len(d.extensions) == 0) {
 		return nil
 	}
-	if err := migrate.CheckSchema(d.schema); err != nil {
+	if d.schema != "" {
+		if err := migrate.CheckSchema(d.schema); err != nil {
+			return fmt.Errorf("postgres: %w", err)
+		}
+	}
+	if err := migrate.CheckExtensionSchemas(d.schema, d.extensions); err != nil {
 		return fmt.Errorf("postgres: %w", err)
 	}
 	var exists bool
@@ -153,10 +196,108 @@ func (d *Driver) scope(ctx context.Context) error {
 			Reason: "does not exist in the database; create it first, since the runner creates no schema",
 		})
 	}
+	if err := d.checkExtensionSchemas(ctx); err != nil {
+		return err
+	}
 	if _, err := d.conn.Exec(ctx, "SET "+d.searchPath); err != nil {
 		return fmt.Errorf("postgres: set the search_path to schema %s: %w", d.schema, err)
 	}
 	d.scoped = true
+	return nil
+}
+
+// strangers lists, by schema and name, the relations of the schemas $1
+// names that no extension owns: tables, partitioned tables, views,
+// materialized views, sequences and foreign tables without a pg_depend
+// row of deptype 'e'. Indexes, TOAST tables and composite types go with
+// what they belong to.
+const strangers = `
+SELECT n.nspname::text, c.relname::text
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = ANY($1::text[]) AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_depend dep
+    WHERE dep.classid = 'pg_catalog.pg_class'::regclass AND dep.objid = c.oid AND dep.deptype = 'e')
+ORDER BY 1, 2`
+
+// strangersNamed is how many of an extension schema's relations a refusal
+// names.
+const strangersNamed = 5
+
+// checkExtensionSchemas refuses, in the order they are listed, an extension
+// schema the database does not hold, and one that holds a relation no
+// extension owns: an unqualified name of a plan that the target schema
+// lacks would reach that relation. The refusal names the schema and its
+// first such relations, sorted.
+func (d *Driver) checkExtensionSchemas(ctx context.Context) error {
+	if len(d.extensions) == 0 {
+		return nil
+	}
+	held := map[string]bool{}
+	rows, err := d.conn.Query(ctx, "SELECT nspname::text FROM pg_catalog.pg_namespace WHERE nspname = ANY($1::text[])", d.extensions)
+	if err != nil {
+		return fmt.Errorf("postgres: look for the extension schemas: %w", err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return fmt.Errorf("postgres: look for the extension schemas: %w", err)
+		}
+		held[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("postgres: look for the extension schemas: %w", err)
+	}
+	for _, schema := range d.extensions {
+		if !held[schema] {
+			return fmt.Errorf("postgres: %w", &migrate.SchemaError{
+				Name: schema, Missing: true, Extension: true,
+				Reason: "does not exist in the database; create it first, with the extensions it holds, since the runner creates no schema",
+			})
+		}
+	}
+	found := map[string][]string{}
+	rows, err = d.conn.Query(ctx, strangers, d.extensions)
+	if err != nil {
+		return fmt.Errorf("postgres: read the extension schemas' relations: %w", err)
+	}
+	for rows.Next() {
+		var schema, name string
+		if err := rows.Scan(&schema, &name); err != nil {
+			rows.Close()
+			return fmt.Errorf("postgres: read the extension schemas' relations: %w", err)
+		}
+		found[schema] = append(found[schema], name)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("postgres: read the extension schemas' relations: %w", err)
+	}
+	for _, schema := range d.extensions {
+		names := found[schema]
+		if len(names) == 0 {
+			continue
+		}
+		named := names
+		if len(named) > strangersNamed {
+			named = named[:strangersNamed]
+		}
+		quoted := make([]string, len(named))
+		for i, name := range named {
+			quoted[i] = pgx.Identifier{schema, name}.Sanitize()
+		}
+		list := strings.Join(quoted, ", ")
+		if more := len(names) - len(named); more > 0 {
+			list += fmt.Sprintf(" and %d more", more)
+		}
+		return fmt.Errorf("postgres: %w", &migrate.SchemaError{
+			Name: schema, Extension: true,
+			Reason: fmt.Sprintf("holds %d relation(s) no extension owns: %s; an extension schema holds extensions' objects alone, since a plan's name the target schema lacks would reach them there",
+				len(names), list),
+		})
+	}
 	return nil
 }
 
@@ -206,8 +347,9 @@ func (d *Driver) Lock(ctx context.Context, service string) (func(context.Context
 }
 
 // Transact runs fn in a transaction whose lock_timeout is the driver's,
-// and whose search_path is the target schema alone when the driver has
-// one, whatever an earlier statement left the session's at.
+// and whose search_path is the target schema, then its extension schemas,
+// when the driver has one, whatever an earlier statement left the
+// session's at.
 func (d *Driver) Transact(ctx context.Context, opts migrate.TxOptions, fn func(ctx context.Context, conn migrate.Conn) error) (err error) {
 	if opts.ForeignKeysOff {
 		return errors.New("postgres: a step cannot turn foreign keys off")
@@ -241,7 +383,7 @@ func (d *Driver) Transact(ctx context.Context, opts migrate.TxOptions, fn func(c
 			return fmt.Errorf("postgres: set lock_timeout: %w", err)
 		}
 	}
-	if err := fn(ctx, conn{q: tx}); err != nil {
+	if err := fn(ctx, conn{q: tx, schema: d.schema}); err != nil {
 		if rbErr := tx.Rollback(context.WithoutCancel(ctx)); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
 			return fmt.Errorf("postgres: roll back: %w (after %w)", rbErr, err)
 		}
@@ -255,7 +397,8 @@ func (d *Driver) Transact(ctx context.Context, opts migrate.TxOptions, fn func(c
 
 // Session runs fn on the connection outside a transaction with the driver's
 // lock_timeout, and resets lock_timeout after it. With a target schema it
-// sets the session's search_path to the schema alone first.
+// sets the session's search_path to the schema, then its extension
+// schemas, first.
 func (d *Driver) Session(ctx context.Context, fn func(ctx context.Context, conn migrate.Conn) error) error {
 	if err := d.scope(ctx); err != nil {
 		return err
@@ -268,7 +411,7 @@ func (d *Driver) Session(ctx context.Context, fn func(ctx context.Context, conn 
 	if _, err := d.conn.Exec(ctx, "SET lock_timeout = '"+d.lockTimeout+"'"); err != nil {
 		return fmt.Errorf("postgres: set lock_timeout: %w", err)
 	}
-	err := fn(ctx, conn{q: d.conn})
+	err := fn(ctx, conn{q: d.conn, schema: d.schema})
 	if _, resetErr := d.conn.Exec(context.WithoutCancel(ctx), "RESET lock_timeout"); resetErr != nil && err == nil {
 		err = fmt.Errorf("postgres: reset lock_timeout: %w", resetErr)
 	}
@@ -287,9 +430,18 @@ type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+// conn is a migrate.Conn over the driver's connection or transaction. It is
+// a migrate.TargetSchemaConn, so the runner names its tables in the
+// driver's target schema.
 type conn struct {
-	q querier
+	q      querier
+	schema string
 }
+
+var _ migrate.TargetSchemaConn = conn{}
+
+// TargetSchema is the driver's target schema, or empty for none.
+func (c conn) TargetSchema() string { return c.schema }
 
 // Exec runs sql. With no arguments pgx sends it over the simple protocol,
 // so a dollar-quoted body with semicolons in it runs as written.

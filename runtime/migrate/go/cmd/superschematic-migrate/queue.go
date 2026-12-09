@@ -148,7 +148,7 @@ func queueDriver(ctx context.Context, q *migrate.QueueDocument, conn *migrate.Cl
 	if dialect := migrate.URLDialect(url); dialect != q.DialectOf() {
 		return nil, nil, fmt.Errorf("queue %s of %s: the document's statements are %s's, and the database URL selects %s", q.Queue, q.Service, q.DialectOf(), dialect)
 	}
-	return openDriver(ctx, url, "", o)
+	return openDriver(ctx, url, target{}, o)
 }
 
 // resultWriter reserves the place --result names before the operation

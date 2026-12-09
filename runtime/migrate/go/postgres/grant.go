@@ -209,7 +209,16 @@ func (d *Driver) GrantReadWriteIn(ctx context.Context, c migrate.Conn, roles []s
 		out.Objects = len(tables) + len(views) + len(sequences)
 		out.Schemas = len(schemas)
 		out.Revoked = others
-		return grantRead(ctx, c, roles, except.Read, out)
+		// The tables read alone are the runner's: in the target schema,
+		// named there, whatever else the search_path holds.
+		read := except.Read
+		if d.schema != "" {
+			read = make([]string, len(except.Read))
+			for i, name := range except.Read {
+				read[i] = pgx.Identifier{d.schema, name}.Sanitize()
+			}
+		}
+		return grantRead(ctx, c, roles, read, out)
 	}()
 	if err != nil {
 		return nil, err

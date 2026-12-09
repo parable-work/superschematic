@@ -22,6 +22,9 @@ func inspect(ctx context.Context, args []string, o options) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
+	if err := schema.check(); err != nil {
+		return err
+	}
 	url, err := databaseURL(*urlFlag, o)
 	if err != nil {
 		return err

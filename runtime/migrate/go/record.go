@@ -40,17 +40,21 @@ type Record struct {
 	Versions json.RawMessage `json:"versions"`
 }
 
-// recordSQL creates the record table when it is missing, as runtime mode's
-// store does.
-var recordSQL = map[Dialect]string{
-	Postgres: `CREATE TABLE IF NOT EXISTS ` + RecordTable + ` (
+// recordSQL creates the record table, named name, when it is missing, as
+// runtime mode's store does.
+var recordSQL = map[Dialect]func(name string) string{
+	Postgres: func(name string) string {
+		return `CREATE TABLE IF NOT EXISTS ` + name + ` (
   service TEXT PRIMARY KEY, model_hash TEXT NOT NULL, documents TEXT NOT NULL,
   layout TEXT NOT NULL, versions TEXT NOT NULL,
-  published_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
-	SQLite: `CREATE TABLE IF NOT EXISTS ` + RecordTable + ` (
+  published_at TIMESTAMPTZ NOT NULL DEFAULT now())`
+	},
+	SQLite: func(name string) string {
+		return `CREATE TABLE IF NOT EXISTS ` + name + ` (
   service TEXT PRIMARY KEY, model_hash TEXT NOT NULL, documents TEXT NOT NULL,
   layout TEXT NOT NULL, versions TEXT NOT NULL,
-  published_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))`,
+  published_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))`
+	},
 }
 
 // ReadRecord decodes and checks a record document: its version, its
@@ -103,11 +107,15 @@ func CheckRecord(plan *Plan, r *Record) error {
 	return nil
 }
 
-// recordExistsSQL counts the record table, as the state table's exists
-// query counts it.
-var recordExistsSQL = map[Dialect]string{
-	Postgres: `SELECT count(*) FROM pg_class WHERE oid = to_regclass('` + RecordTable + `')`,
-	SQLite:   `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '` + RecordTable + `'`,
+// recordExistsSQL counts the record table, named name, as the state
+// table's exists query counts it.
+var recordExistsSQL = map[Dialect]func(name string) string{
+	Postgres: func(name string) string {
+		return `SELECT count(*) FROM pg_class WHERE oid = to_regclass('` + name + `')`
+	},
+	SQLite: func(name string) string {
+		return `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '` + name + `'`
+	},
 }
 
 // LoadRecord reads a runtime database's record in the caller's
@@ -123,14 +131,14 @@ func LoadRecord(ctx context.Context, conn Conn, dialect Dialect) (*Record, error
 		return nil, fmt.Errorf("record: no record table for dialect %s", dialect)
 	}
 	var tables int64
-	if err := conn.Query(ctx, exists, nil, func(scan func(dest ...any) error) error { return scan(&tables) }); err != nil {
+	if err := conn.Query(ctx, exists(table(conn, RecordTable)), nil, func(scan func(dest ...any) error) error { return scan(&tables) }); err != nil {
 		return nil, fmt.Errorf("look for the record table: %w", err)
 	}
 	if tables == 0 {
 		return nil, nil
 	}
 	var records []*Record
-	err := conn.Query(ctx, `SELECT service, model_hash, documents, layout, versions FROM `+RecordTable+` ORDER BY service`, nil,
+	err := conn.Query(ctx, `SELECT service, model_hash, documents, layout, versions FROM `+table(conn, RecordTable)+` ORDER BY service`, nil,
 		func(scan func(dest ...any) error) error {
 			r := &Record{Version: RecordVersion}
 			var documents, layout, versions string
@@ -210,13 +218,13 @@ func WriteRecord(ctx context.Context, conn Conn, dialect Dialect, r *Record) err
 	if !ok {
 		return fmt.Errorf("record: no record table for dialect %s", dialect)
 	}
-	if err := conn.Exec(ctx, create); err != nil {
+	if err := conn.Exec(ctx, create(table(conn, RecordTable))); err != nil {
 		return fmt.Errorf("create the record table: %w", err)
 	}
-	if err := conn.Exec(ctx, `DELETE FROM `+RecordTable); err != nil {
+	if err := conn.Exec(ctx, `DELETE FROM `+table(conn, RecordTable)); err != nil {
 		return fmt.Errorf("replace the record: %w", err)
 	}
-	if err := conn.Exec(ctx, `INSERT INTO `+RecordTable+` (service, model_hash, documents, layout, versions) VALUES ($1, $2, $3, $4, $5)`,
+	if err := conn.Exec(ctx, `INSERT INTO `+table(conn, RecordTable)+` (service, model_hash, documents, layout, versions) VALUES ($1, $2, $3, $4, $5)`,
 		r.Service, r.ModelHash, string(r.Documents), string(r.Layout), string(r.Versions)); err != nil {
 		return fmt.Errorf("write the record of model %s: %w", r.ModelHash, err)
 	}

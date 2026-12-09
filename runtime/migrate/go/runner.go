@@ -543,7 +543,7 @@ func (r *Runner) Status(ctx context.Context, service string) (*Status, error) {
 	status := &Status{Service: service}
 	err := r.Driver.Transact(ctx, TxOptions{ReadOnly: true}, func(ctx context.Context, conn Conn) error {
 		var tables int64
-		if err := conn.Query(ctx, sql.exists, nil, func(scan func(dest ...any) error) error { return scan(&tables) }); err != nil {
+		if err := conn.Query(ctx, sql.exists(table(conn, stateTable)), nil, func(scan func(dest ...any) error) error { return scan(&tables) }); err != nil {
 			return fmt.Errorf("look for the state table: %w", err)
 		}
 		if tables == 0 {
@@ -610,7 +610,7 @@ func (r *Runner) Adopt(ctx context.Context, model *Model) (replaced string, err 
 // the catalog's unique index and finds the tables when it tries again.
 func (r *Runner) createTables(ctx context.Context, sql dialectSQL) error {
 	create := func(ctx context.Context, conn Conn) error {
-		for _, statement := range sql.create {
+		for _, statement := range sql.create(table(conn, stateTable), table(conn, logTable)) {
 			if err := conn.Exec(ctx, statement); err != nil {
 				return err
 			}

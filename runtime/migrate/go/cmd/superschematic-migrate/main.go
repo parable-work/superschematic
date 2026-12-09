@@ -2,16 +2,16 @@
 // `superschematic migrate plan` wrote, and reads and records the state of a
 // database's schema. runtime/migrate/README.md describes its commands.
 //
-//	superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json] [--schema NAME] [--widen-only [--allow-compensating-reverse]] [--database-url URL]
-//	superschematic-migrate status --service NAME [--model | --json] [--schema NAME] [--database-url URL]
-//	superschematic-migrate adopt --model model.json [--diff] [--schema NAME] [--database-url URL]
+//	superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json] [--schema NAME [--extension-schema NAME]...] [--widen-only [--allow-compensating-reverse]] [--database-url URL]
+//	superschematic-migrate status --service NAME [--model | --json] [--schema NAME [--extension-schema NAME]...] [--database-url URL]
+//	superschematic-migrate adopt --model model.json [--diff] [--schema NAME [--extension-schema NAME]...] [--database-url URL]
 //	superschematic-migrate job --job job.json|gs://bucket/job.json
 //	superschematic-migrate queue --queue queue.json|gs://bucket/queue.json [--database-url URL | --cloud-sql INSTANCE --cloud-sql-user USER --database NAME] [--result gs://bucket/result.json|result.json]
 //	superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
 //	superschematic-migrate describe --statements statements.json [--database-url URL]
-//	superschematic-migrate inspect [--schema NAME] [--database-url URL]
+//	superschematic-migrate inspect [--schema NAME [--extension-schema NAME]...] [--database-url URL]
 //	superschematic-migrate read --read read.json [--database-url URL]
-//	superschematic-migrate record [--model] [--schema NAME] [--database-url URL]
+//	superschematic-migrate record [--model] [--schema NAME [--extension-schema NAME]...] [--database-url URL]
 //	superschematic-migrate version
 //
 // A d1:// database URL reads the API token from CLOUDFLARE_API_TOKEN. A job
@@ -52,17 +52,20 @@ const (
 
 const usage = `usage:
   superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json]
-      [--schema NAME] [--widen-only [--allow-compensating-reverse]] [--database-url URL]
-  superschematic-migrate status --service NAME [--model | --json] [--schema NAME] [--database-url URL]
-  superschematic-migrate adopt --model model.json [--diff] [--schema NAME] [--database-url URL]
+      [--schema NAME [--extension-schema NAME]...] [--widen-only [--allow-compensating-reverse]]
+      [--database-url URL]
+  superschematic-migrate status --service NAME [--model | --json]
+      [--schema NAME [--extension-schema NAME]...] [--database-url URL]
+  superschematic-migrate adopt --model model.json [--diff]
+      [--schema NAME [--extension-schema NAME]...] [--database-url URL]
   superschematic-migrate job --job job.json|gs://bucket/job.json
   superschematic-migrate queue --queue queue.json [--database-url URL | --cloud-sql INSTANCE
       --cloud-sql-user USER --database NAME] [--result result.json|gs://bucket/result.json]
   superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
   superschematic-migrate describe --statements statements.json [--database-url URL]
-  superschematic-migrate inspect [--schema NAME] [--database-url URL]
+  superschematic-migrate inspect [--schema NAME [--extension-schema NAME]...] [--database-url URL]
   superschematic-migrate read --read read.json [--database-url URL]
-  superschematic-migrate record [--model] [--schema NAME] [--database-url URL]
+  superschematic-migrate record [--model] [--schema NAME [--extension-schema NAME]...] [--database-url URL]
   superschematic-migrate version
 
 --database-url defaults to $DATABASE_URL. A postgres:// or postgresql://
@@ -75,8 +78,9 @@ record of the publish (D117) in the transaction that finishes the plan, so
 a server never reads the plan's model before the layout it serves.
 
 --schema names the target schema of a Postgres database: the one schema
-the command works in. The connection's search_path is that schema alone,
-with no public behind it, so the state tables and every unqualified name
+the command works in. The connection's search_path is that schema and
+the extension schemas alone, with no public behind them unless
+--extension-schema names it, so the state tables and every unqualified name
 of a plan's statements are its, and the advisory lock is the schema's and
 the service's, so runs in two schemas of one database do not wait for
 each other. A name is lowercase letters, digits and _, starting with a
@@ -84,7 +88,19 @@ letter or _, at most 63 bytes, not pg_... and not information_schema; any
 other, the empty one included, is refused before the database is opened,
 and so is a schema the database does not hold, since the runner creates
 none. SQLite and D1 have no schemas, and refuse the flag. Without it the
-connection's search_path stays as it is.
+connection's search_path stays as it is. The runner names its own tables
+in the target schema, whatever the search_path holds.
+
+--extension-schema, repeatable, puts a schema on the search_path after
+the target schema, in the order given, so that the types and functions of
+extensions installed there resolve: --schema app --extension-schema
+extensions is SET search_path TO "app", "extensions". Each name follows
+--schema's rule, none may be given twice or be the target schema, and the
+flag needs --schema: a usage error otherwise. The database must hold each
+schema, and each must hold extensions' objects alone: one with a table,
+view or sequence no extension owns is refused before anything runs, since
+a plan's name the target schema lacks would reach it there. public is on
+the path only when it is given.
 
 apply --widen-only refuses a plan, before anything runs, unless every
 step of the plan is an expand step that carries no hazard but blocking,
@@ -267,13 +283,50 @@ func flags(command string, o options) (*flag.FlagSet, *string) {
 	return fs, databaseURL
 }
 
-// schemaFlag is --schema: the target schema of a Postgres database. The
-// flag set checks the name as it reads it, so a name migrate.CheckSchema
-// refuses, the empty one included, is a usage error before any database
-// is opened. A command line without the flag has no target schema.
+// schemaFlag is --schema: the target schema of a Postgres database, with
+// the extension schemas --extension-schema lists after it. The flag set
+// checks each name as it reads it, so a name migrate.CheckSchema refuses,
+// the empty one included, is a usage error before any database is opened,
+// and check refuses the extension schemas the target does not take. A
+// command line without the flag has no target schema.
 type schemaFlag struct {
-	set  bool
-	name string
+	set        bool
+	name       string
+	extensions extensionSchemas
+}
+
+// extensionSchemas is --extension-schema, which a command line repeats.
+type extensionSchemas []string
+
+func (e *extensionSchemas) String() string { return strings.Join(*e, ",") }
+
+func (e *extensionSchemas) Set(value string) error {
+	if err := migrate.CheckSchema(value); err != nil {
+		return err
+	}
+	*e = append(*e, value)
+	return nil
+}
+
+// check refuses, as a usage error, extension schemas without a target
+// schema, listed twice or naming the target schema.
+func (f *schemaFlag) check() error {
+	if err := migrate.CheckExtensionSchemas(f.name, f.extensions); err != nil {
+		return usageErrorf("--extension-schema: %v", err)
+	}
+	return nil
+}
+
+// target is the schemas a command's driver works in.
+func (f *schemaFlag) target() target {
+	return target{schema: f.name, extensions: f.extensions}
+}
+
+// target is a Postgres database's target schema and its extension schemas;
+// the zero target is none.
+type target struct {
+	schema     string
+	extensions []string
 }
 
 func (f *schemaFlag) String() string { return f.name }
@@ -286,10 +339,11 @@ func (f *schemaFlag) Set(value string) error {
 	return nil
 }
 
-// schemaOf adds --schema to fs.
+// schemaOf adds --schema and --extension-schema to fs.
 func schemaOf(fs *flag.FlagSet) *schemaFlag {
 	f := &schemaFlag{}
 	fs.Var(f, "schema", "the target schema `name` of a Postgres database: the one schema the command works in")
+	fs.Var(&f.extensions, "extension-schema", "with --schema, a schema `name` the search_path holds after it, for the extensions installed there; repeatable")
 	return f
 }
 
@@ -331,9 +385,9 @@ func databaseURL(flagValue string, o options) (string, error) {
 }
 
 // openDriver connects to the database url names, in the target schema
-// when one is given, which only Postgres takes.
-func openDriver(ctx context.Context, url, schema string, o options) (migrate.Driver, func(), error) {
-	if err := postgresAlone(schema, url); err != nil {
+// and its extension schemas when one is given, which only Postgres takes.
+func openDriver(ctx context.Context, url string, t target, o options) (migrate.Driver, func(), error) {
+	if err := postgresAlone(t.schema, url); err != nil {
 		return nil, nil, err
 	}
 	switch {
@@ -349,7 +403,7 @@ func openDriver(ctx context.Context, url, schema string, o options) (migrate.Dri
 		}
 		return d, func() { _ = d.Close(context.WithoutCancel(ctx)) }, nil
 	case migrate.URLDialect(url) == migrate.Postgres:
-		d, err := postgres.Open(ctx, url, postgres.Options{Schema: schema})
+		d, err := postgres.Open(ctx, url, postgres.Options{Schema: t.schema, ExtensionSchemas: t.extensions})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -389,6 +443,9 @@ func apply(ctx context.Context, args []string, o options) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
+	if err := schema.check(); err != nil {
+		return err
+	}
 	if *planPath == "" {
 		return usageErrorf("apply needs --plan")
 	}
@@ -424,7 +481,7 @@ func apply(ctx context.Context, args []string, o options) error {
 			return err
 		}
 	}
-	driver, closeDriver, err := openDriver(ctx, url, schema.name, o)
+	driver, closeDriver, err := openDriver(ctx, url, schema.target(), o)
 	if err != nil {
 		return err
 	}
@@ -470,6 +527,9 @@ func status(ctx context.Context, args []string, o options) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
+	if err := schema.check(); err != nil {
+		return err
+	}
 	if *service == "" {
 		return usageErrorf("status needs --service")
 	}
@@ -480,7 +540,7 @@ func status(ctx context.Context, args []string, o options) error {
 	if err != nil {
 		return err
 	}
-	driver, closeDriver, err := openDriver(ctx, url, schema.name, o)
+	driver, closeDriver, err := openDriver(ctx, url, schema.target(), o)
 	if err != nil {
 		return err
 	}
@@ -544,6 +604,9 @@ func adopt(ctx context.Context, args []string, o options) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
+	if err := schema.check(); err != nil {
+		return err
+	}
 	if *modelPath == "" {
 		return usageErrorf("adopt needs --model")
 	}
@@ -562,7 +625,7 @@ func adopt(ctx context.Context, args []string, o options) error {
 	if dialect := migrate.URLDialect(url); dialect != model.Dialect {
 		return fmt.Errorf("%s: the model is for %s and the database URL selects %s", *modelPath, model.Dialect, dialect)
 	}
-	driver, closeDriver, err := openDriver(ctx, url, schema.name, o)
+	driver, closeDriver, err := openDriver(ctx, url, schema.target(), o)
 	if err != nil {
 		return err
 	}

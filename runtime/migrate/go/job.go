@@ -78,6 +78,12 @@ type JobDatabase struct {
 	// search_path as it is.
 	Schema *string `json:"schema,omitempty"`
 
+	// ExtensionSchemas, with Schema, are the extension schemas the
+	// search_path holds after it, in order (postgres.Options.
+	// ExtensionSchemas). They pass CheckExtensionSchemas, so a list
+	// without Schema is refused. Empty is the target schema alone.
+	ExtensionSchemas []string `json:"extensionSchemas,omitempty"`
+
 	// WidenOnly refuses the plan, before anything runs, unless its steps
 	// all widen the schema, whatever the job's phase (Runner.WidenOnly), and
 	// AllowCompensatingReverse lets a planned reverse through
@@ -211,6 +217,9 @@ func ReadJob(doc []byte) (*Job, error) {
 			if err := CheckSchema(*d.Schema); err != nil {
 				return nil, fmt.Errorf("job document: service %s: %w", d.Service, err)
 			}
+		}
+		if err := CheckExtensionSchemas(d.TargetSchema(), d.ExtensionSchemas); err != nil {
+			return nil, fmt.Errorf("job document: service %s: %w", d.Service, err)
 		}
 		// A schema's name holds no NUL, so the key is of one pair.
 		key := d.TargetSchema() + "\x00" + d.Service

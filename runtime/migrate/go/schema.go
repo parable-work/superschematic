@@ -3,8 +3,10 @@ package migrate
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -31,9 +33,15 @@ type SchemaError struct {
 	// Missing is true when the name is valid and the database holds no
 	// schema of that name.
 	Missing bool
+	// Extension is true when Name is an extension schema
+	// (CheckExtensionSchemas), not the target schema.
+	Extension bool
 }
 
 func (e *SchemaError) Error() string {
+	if e.Extension {
+		return fmt.Sprintf("extension schema %q %s", e.Name, e.Reason)
+	}
 	return fmt.Sprintf("schema %q %s", e.Name, e.Reason)
 }
 
@@ -57,6 +65,35 @@ func CheckSchema(name string) error {
 		return &SchemaError{Name: name, Reason: "starts with pg_, which Postgres keeps for its own schemas"}
 	case name == "information_schema":
 		return &SchemaError{Name: name, Reason: "is Postgres's own"}
+	}
+	return nil
+}
+
+// CheckExtensionSchemas checks the extension schemas of a run before any
+// SQL names them: the schemas the search_path holds after the target
+// schema, in order, so that an extension's types and functions installed
+// there resolve (runtime/migrate/README.md, "Extension schemas"). Each
+// name passes CheckSchema, none is listed twice and none is the target
+// schema, and a list that is not empty needs a target schema. A refusal is
+// a *SchemaError whose Extension is true. An empty list is no extension
+// schema, and target may then be empty.
+func CheckExtensionSchemas(target string, names []string) error {
+	for i, name := range names {
+		if err := CheckSchema(name); err != nil {
+			var refused *SchemaError
+			if errors.As(err, &refused) {
+				refused.Extension = true
+			}
+			return err
+		}
+		switch {
+		case target == "":
+			return &SchemaError{Name: name, Extension: true, Reason: "needs a target schema, which the search_path holds first; name one"}
+		case name == target:
+			return &SchemaError{Name: name, Extension: true, Reason: "is the target schema, which the search_path holds first already"}
+		case slices.Contains(names[:i], name):
+			return &SchemaError{Name: name, Extension: true, Reason: "is listed twice"}
+		}
 	}
 	return nil
 }

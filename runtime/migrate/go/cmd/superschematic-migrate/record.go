@@ -22,6 +22,9 @@ func record(ctx context.Context, args []string, o options) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
+	if err := schema.check(); err != nil {
+		return err
+	}
 	url, err := databaseURL(*urlFlag, o)
 	if err != nil {
 		return err
@@ -40,7 +43,7 @@ func record(ctx context.Context, args []string, o options) error {
 		}
 		driver, closeDriver = readOnly, func() { _ = readOnly.Close(context.WithoutCancel(ctx)) }
 	} else {
-		if driver, closeDriver, err = openDriver(ctx, url, schema.name, o); err != nil {
+		if driver, closeDriver, err = openDriver(ctx, url, schema.target(), o); err != nil {
 			return err
 		}
 	}
