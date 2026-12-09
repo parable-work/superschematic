@@ -598,6 +598,7 @@ export type {
   DatabaseConnection,
   HyperdriveConnection,
   R2Credential,
+  BucketProvider,
   Service,
   ServiceBinding,
   ServiceCredential,
@@ -618,6 +619,7 @@ export {
   contentBucket,
   contentObjectName,
   inMemoryBucket,
+  prefixBucket,
   tenantBucket,
 } from './bucket.js';
 // A stream's SHA-256 as it is read, which an attachment's upload is

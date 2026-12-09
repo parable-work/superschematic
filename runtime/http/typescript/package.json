@@ -66,6 +66,10 @@
       "types": "./dist/gcs.d.ts",
       "import": "./dist/gcs.js"
     },
+    "./buckets": {
+      "types": "./dist/buckets.d.ts",
+      "import": "./dist/buckets.js"
+    },
     "./redis": {
       "types": "./dist/redis.d.ts",
       "import": "./dist/redis.js"

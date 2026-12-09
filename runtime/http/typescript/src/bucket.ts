@@ -11,10 +11,13 @@ that a browser uploads or downloads an object directly. A put may write
 only when no object has the name, and a Bucket service whose config says
 contentAddressed gives Deps a ContentBucket, which names each object by
 the SHA-256 of its bytes (D142). The generated Deps holds a
-Bucket per listed bucket, and the generated entrypoint opens it with the
-implementation its provider needs: GCS's, from this package's ./gcs entry,
-which reaches the local target's emulator too. Nothing here imports a
-provider's client, so the main entry depends on none.
+Bucket per listed bucket, and the generated entrypoint opens it with
+openBucket, from this package's ./buckets entry, which imports the
+implementation its provider needs when it opens one (#1088): GCS's, the
+./gcs entry, which reaches the local target's emulator too; S3's, Azure
+Blob Storage's and a local directory's; under the connection's prefix
+(prefixBucket). Nothing here imports a provider's client, so the main
+entry depends on none.
 */
 
 /** What a bucket holds of an object beside its bytes. */
@@ -310,10 +313,41 @@ export function tenantBucket(bucket: Bucket, tenant: TenantContext): Bucket {
     throw new TypeError('tenantBucket requires a valid TenantContext');
   }
   checkTenantId(tenant.tenantId);
-  const basePrefix = `tenants/${tenant.tenantId}/`;
+  return scopedBucket(bucket, `tenants/${tenant.tenantId}/`, () => {});
+}
 
+/** Throws for a name with an empty segment or a trailing slash, which leaves no file's path under a prefix. */
+function checkPrefixedSegments(name: string, label: string): void {
+  if (name.endsWith('/') || name.split('/').some(segment => segment === '')) {
+    throw new Error(`${label} ${JSON.stringify(name)} has an empty segment or a trailing slash`);
+  }
+}
+
+/**
+ * The view of bucket's objects whose names begin with prefix,
+ * slash-separated segments ending with a slash, as a connection's prefix
+ * is (#1088), the twin of the Rust runtime's PrefixBucket and the Go
+ * runtime's NewPrefix: it adds the prefix to every name it is given and
+ * strips it from every name it answers, so an implementation reads and
+ * writes products/a.png while the provider holds <prefix>products/a.png. A
+ * name that would leave the prefix, with a .. or . segment, an empty
+ * segment or a leading slash, is refused before the provider is asked
+ * anything; a list's page token goes back to the provider as it gave it.
+ */
+export function prefixBucket(bucket: Bucket, prefix: string): Bucket {
+  if (!prefix.endsWith('/') || prefix.length < 2) {
+    throw new Error(`a bucket's prefix is ${JSON.stringify(prefix)}; want segments ending with a slash`);
+  }
+  checkTenantRelativePath(prefix, "a bucket's prefix", false);
+  checkPrefixedSegments(prefix.slice(0, -1), "a bucket's prefix");
+  return scopedBucket(bucket, prefix, name => checkPrefixedSegments(name, 'object name'));
+}
+
+/** The view of bucket's objects under basePrefix, whose names check refuses beside the traversal every view refuses. */
+function scopedBucket(bucket: Bucket, basePrefix: string, check: (name: string) => void): Bucket {
   const qualify = (name: string): string => {
     checkTenantRelativePath(name, 'object name', false);
+    check(name);
     const full = `${basePrefix}${name}`;
     checkObjectName(full);
     return full;
@@ -327,7 +361,7 @@ export function tenantBucket(bucket: Bucket, tenant: TenantContext): Bucket {
 
   const strip = (fullName: string): string => {
     if (!fullName.startsWith(basePrefix)) {
-      throw new Error(`bucket ${bucket.name} returned object outside tenant prefix`);
+      throw new Error(`bucket ${bucket.name} returned an object outside the prefix ${basePrefix}`);
     }
     return fullName.slice(basePrefix.length);
   };
