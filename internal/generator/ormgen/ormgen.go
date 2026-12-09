@@ -1862,7 +1862,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			if field.IsArrayOfArrays && !field.IsTypedEncrypted {
 				hasArraysOfArrays = true
 			}
-			if field.JSONListDepth() > 0 || (field.NativeList() && !field.IsGeoPointList && !field.IsIntervalList && repo.Versioned) {
+			if (field.JSONListDepth() > 0 || (field.NativeList() && !field.IsGeoPointList && !field.IsIntervalList && repo.Versioned)) && !field.KeepsNullJSONElements {
 				hasJSONListFields = true
 			}
 			if field.ScansElementPointers() && !field.IsIntervalList {
@@ -1874,7 +1874,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			if (field.IsInterval || field.IsIntervalList) && repo.Versioned {
 				hasIntervalHistory = true
 			}
-			if field.IsGenericJSONList {
+			if field.IsGenericJSONList && !field.KeepsNullJSONElements {
 				hasGenericJSONLists = true
 			}
 			if field.IsGeoPointList {
