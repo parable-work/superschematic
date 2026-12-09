@@ -577,8 +577,8 @@ TypeScript twin.
 
 | Key | What it sets |
 | --- | --- |
-| `target` | the target that places every deployable no setting places elsewhere: `local`, or `gcp`, `cloudflare`, `kubernetes` or `embedded` in the installed binary |
-| `<target>` | the target's values, under the target's name: `gcp: { project, projectNumber, region, production, telemetry }`, `cloudflare: { accountId, workersSubdomain, secretsStoreId, telemetry, drainerTick }`, `kubernetes: { namespace, imageRepository, serviceAccountIssuer, jwksUrl, clusterDomain }`, `embedded: { port }`, or `local: { postgresImage, postgresPort, storageImage, storagePort, storageCorsHeaders, memoryStoreImage, memoryStorePort }` |
+| `target` | the target that places every deployable no setting places elsewhere: `local`, or `gcp`, `cloudflare`, `kubernetes`, `workerd` or `embedded` in the installed binary |
+| `<target>` | the target's values, under the target's name: `gcp: { project, projectNumber, region, production, telemetry }`, `cloudflare: { accountId, workersSubdomain, secretsStoreId, telemetry, drainerTick }`, `kubernetes: { namespace, imageRepository, serviceAccountIssuer, jwksUrl, clusterDomain }`, `workerd: { mode, experimentalCluster, port, compatibilityDate, cluster, telemetry, kubernetes }`, `embedded: { port }`, or `local: { runtime, postgresImage, postgresPort, storageImage, storagePort, storageCorsHeaders, memoryStoreImage, memoryStorePort }` |
 | `domain` | where exposed servers are reached; each gets the host `<server>.<domain>` |
 | `dns` | the DNS platform that holds the domain's records and its values, as its one key: `{ "gcp.clouddns": {...} }` or `{ cloudflare: {...} }`. Without it, the target's default |
 | `settings` | per deployable: `of` a handle, a Bucket's or a MemoryStore's among them, or an `@server` or `@database` class, platform settings as the other keys, `env`, and optionally `platform` to place it on another platform than the target's, another provider's among them ([Mix providers in one environment](#mix-providers-in-one-environment)). A job's element names the job beside its API's handle, `{ of: ShopOrders, job: "ShipOrders" }`, and takes `schedule`, `timeZone` and `enabled` too ([Jobs](#jobs)); a worker's names the worker, `{ of: ShopOrders, worker: "FulfilOrders" }`, and takes `instances`, `concurrency`, `enabled`, `mode` and `idle` ([Queues and workers](#queues-and-workers)); a deriver's names it beside its API's handle, `{ of: ShopCart, deriver: "TriageTickets" }`, and takes `enabled`, `instances`, `concurrency`, `models` and `dailyCostCapMicros` ([Derivers](#derivers)); an app's names it beside its API's handle, `{ of: ShopStock, app: "Backoffice" }`, and takes `enabled` ([Apps](#apps)); a memory store's takes `enabled`, and `enabled: false` runs the environment without it ([Memory stores](/superschematic/guides/memory-stores/#run-it-locally)). `runner: true` beside a DB's handle, which named an engine's runner, is refused: a table's deadlines and changes are its API's `@behaviorWorker`'s, which an element names as it names a worker (D103) |
@@ -3060,6 +3060,67 @@ Not built yet, each refused or left as it was: a guest's own values, such
 as Workers' `accountId`, so a guest platform that needs them does not
 deploy yet; a guest's bootstrap; and a guest's CI identity in the
 generated workflow, which signs in to the environment's target alone.
+
+## Self-host on workerd
+
+The `workerd` target (`extensions/workerd`, linked in the installed `superschematic` binary) runs a TypeScript stack's servers, D1 SQLite databases, direct-TCP Postgres databases, R2 buckets, `MemoryStoreObject` SQLite Durable Objects, `@job` Cron/Workflows, `@worker` drainers, and same-origin `Site` assets on standalone or clustered [workerd](https://workerd.dev/) — without requiring a Cloudflare account, Bun, or a Rust toolchain in the runtime container.
+
+### Single-node mode (default)
+
+```ts
+@environment({
+  target: "workerd",
+  workerd: {
+    mode: "single",
+    port: 8080,
+  },
+})
+export abstract class SelfHosted {}
+```
+
+Building the stack emits a composed bundle under `<output-root>/workerd/<stack>/<environment>/` containing:
+- `entrypoint.ts` — composes every TypeScript server, `MemoryStoreObject`, per-job `JobRun_*` Workflows, per-worker `QueueWake_*` Workflows, and same-origin static `Site` routing.
+- `bundle.ts` — bundles `entrypoint.ts` into `dist/main.js` (+ adjacent `*.wasm` modules) via `bun bundle.ts ./dist` or verifies cleanly with `bun bundle.ts --check`.
+- `wrangler.jsonc` — standalone `workerd` configuration with `d1_databases`, `r2_buckets`, `durable_objects`, `workflows`, `triggers.crons`, `assets`, `vars`, and `secrets_store_secrets` (no Cloudflare-only keys).
+- `Dockerfile` — minimal multi-arch (`linux/amd64`, `linux/arm64`) runtime image based on `docker.io/cloudflare/workerd` running `workerd serve --experimental /app/wrangler.jsonc --data-dir /data`.
+
+### Clustered mode and Kubernetes lowering
+
+Multi-replica `workerd` clustering uses a shared object storage bucket (`s3://` or `gs://` supporting conditional writes; Azure Blob Storage is not supported) for Durable Object leader election, D1, R2, and Workflows — with no etcd, ZooKeeper, or Redis required. Because `workerd` clustering is experimental, `mode: "cluster"` requires explicit opt-in via `experimentalCluster: true`:
+
+```ts
+@environment({
+  target: "workerd",
+  workerd: {
+    mode: "cluster",
+    experimentalCluster: true,
+    cluster: {
+      bucket: "s3://acme-workerd-state/prod",
+      port: 7000,
+    },
+    kubernetes: {
+      namespace: "acme-prod",
+      imageRepository: "ghcr.io/acme",
+      replicas: 3,
+      cpu: "500m",
+      memory: "512Mi",
+    },
+  },
+})
+export abstract class ProdWorkerd {}
+```
+
+When `workerd.kubernetes` is set, resolution lowers to pinned Pulumi `kubernetes` resources:
+- A `Deployment` passing the downward-API `POD_IP` to `--cluster-addr $(POD_IP):7000` and `--cluster-advertise $(POD_IP):7000`, with `/readyz` and `/healthz` probes, `WORKERD_CLUSTER_BUCKET`, `WORKERD_CLUSTER_KEY`, and per-deployable `WORKERD_SECRET_*` Kubernetes Secrets.
+- A per-deployable HTTP `Service` and `NetworkPolicy` enforcing `public-only-if-exposed`.
+- In cluster mode, a headless `Service` (`clusterIP: "None"`) and strict pod-to-pod `NetworkPolicy` restricting port `7000` exclusively to replicas of the same `workerd` cluster.
+
+### Migrations, TLS, observability, and boundaries
+
+- **Postgres (`workerd.postgres`)**: Connects over direct TCP (`<FIELD>_URL`, no Hyperdrive required). Apply migrations with `superschematic-migrate apply` as on any Postgres target.
+- **D1 (`workerd.d1`)**: In single-node mode, apply migrations directly against the SQLite files under `--data-dir` (or locally with `stack dev --runtime workerd`). In cluster mode, `entrypoint.ts` exposes an authenticated, non-public admin hook (`POST /__superschematic/admin/d1-migrate`) gated by `WORKERD_MIGRATE_TOKEN`.
+- **TLS & Observability**: `workerd` does not terminate ACME TLS or emit Workers Logs; terminate TLS at your Ingress, Gateway, Caddy, or Tailscale layer, and configure `workerd.telemetry` to export OTLP traces via `workers-telemetry.ts`.
+- **Unsupported primitives & security boundary**: Cloudflare KV and Cloudflare Queues are refused by policy (`workerd-no-kv-or-cf-queues`). Because `workerd` is not a hardened multi-tenant sandbox for untrusted code without a VM/OS boundary, binding an untrusted `agent-runs` sandbox provider on `workerd` is refused (`workerd-no-untrusted-sandbox`).
 
 ## Build one binary
 

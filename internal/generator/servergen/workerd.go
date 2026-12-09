@@ -1,0 +1,641 @@
+package servergen
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/naming"
+	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
+)
+
+// WorkerdImage is the pinned multi-arch official workerd container image used
+// by generated self-hosted Dockerfiles (Linux x86-64 and ARM64).
+const WorkerdImage = "docker.io/cloudflare/workerd:1.20261207.1"
+
+// WorkerdDir returns the directory of the composed self-hosted workerd bundle
+// for an environment of a stack: `<output-root>/workerd/<stack>/<environment>`.
+func WorkerdDir(outputRoot, stack, environment string) string {
+	return filepath.Join(outputRoot, "workerd", stack, environment)
+}
+
+// WorkerdInput describes everything needed to emit a composed self-hosted
+// `workerd` bundle (`entrypoint.ts`, `bundle.ts`, `wrangler.jsonc`,
+// `Dockerfile`, `package.json`, `tsconfig.json`) for one environment (#1086).
+type WorkerdInput struct {
+	Stack             string
+	Environment       string
+	Dir               string
+	Mode              string // "single" or "cluster"
+	Port              int
+	ClusterPort       int
+	CompatibilityDate string
+	NodeCompat        bool
+	Naming            naming.Naming
+
+	Servers      []WorkerdServerInput
+	Jobs         []WorkerdJobInput
+	Workers      []WorkerdWorkerInput
+	D1Databases  []WorkerdD1Input
+	R2Buckets    []WorkerdR2Input
+	MemoryStores []WorkerdMemoryStoreInput
+	Site         *WorkerdSiteInput
+	Vars         map[string]string
+	Secrets      []WorkerdSecretInput
+}
+
+type WorkerdServerInput struct {
+	Deployable  string
+	ModuleRel   string // relative path to server/<stack>/<deployable>/fetch.ts
+	RoutePrefix string
+	Exposed     bool
+	Services    []string
+}
+
+type WorkerdJobInput struct {
+	Deployable string
+	ModuleRel  string // relative path to server/<stack>/<deployable>/scheduled.ts
+	Schedule   string
+	ClassName  string // exported Workflow class name, e.g. JobRun_ShopOrdersShip
+}
+
+type WorkerdWorkerInput struct {
+	Deployable string
+	ModuleRel  string // relative path to server/<stack>/<deployable>/drain.ts
+	Schedule   string
+	ClassName  string // exported Workflow class name, e.g. QueueWake_ShopNotify
+}
+
+type WorkerdD1Input struct {
+	Binding      string
+	DatabaseName string
+	DatabaseID   string
+}
+
+type WorkerdR2Input struct {
+	Binding    string
+	BucketName string
+}
+
+type WorkerdMemoryStoreInput struct {
+	Binding string
+	Store   string
+}
+
+type WorkerdSiteInput struct {
+	Deployable string
+	Dir        string
+	Output     string
+	Fallback   string
+	ConfigJSON string
+	Origin     []WorkerdSiteOrigin
+}
+
+type WorkerdSiteOrigin struct {
+	Service    string
+	Path       string
+	Deployable string
+}
+
+type WorkerdSecretInput struct {
+	Binding    string
+	SecretName string
+}
+
+// WorkerdBundle holds the planned files of a composed self-hosted workerd
+// environment before anything is written to disk.
+type WorkerdBundle struct {
+	Stack       string
+	Environment string
+	Dir         string
+	Files       map[string][]byte
+}
+
+// PlanWorkerd plans every file of a composed self-hosted `workerd` bundle.
+// It is pure and byte-deterministic.
+func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
+	if in.Stack == "" || in.Environment == "" {
+		return nil, fmt.Errorf("servergen: workerd bundle requires stack and environment")
+	}
+	port := in.Port
+	if port <= 0 {
+		port = 8080
+	}
+	clusterPort := in.ClusterPort
+	if clusterPort <= 0 {
+		clusterPort = 7000
+	}
+	compatDate := in.CompatibilityDate
+	if compatDate == "" {
+		compatDate = workerdconfig.DefaultCompatibilityDate
+	}
+	mode := in.Mode
+	if mode == "" {
+		mode = "single"
+	}
+
+	files := map[string][]byte{}
+
+	// 1. wrangler.jsonc via stack/workerdconfig.
+	compatFlags := []string{"nodejs_als"}
+	if in.NodeCompat {
+		compatFlags = []string{"nodejs_compat"}
+	}
+	cfg := workerdconfig.Config{
+		Name:               workerdSlug(in.Stack + "-" + in.Environment),
+		Main:               "./dist/main.js",
+		NoBundle:           true,
+		CompatibilityDate:  compatDate,
+		CompatibilityFlags: compatFlags,
+	}
+	if len(in.Vars) > 0 {
+		cfg.Vars = maps.Clone(in.Vars)
+	}
+	for _, db := range in.D1Databases {
+		cfg.D1Databases = append(cfg.D1Databases, workerdconfig.D1Database{
+			Binding:      db.Binding,
+			DatabaseName: db.DatabaseName,
+			DatabaseID:   db.DatabaseID,
+		})
+	}
+	for _, b := range in.R2Buckets {
+		cfg.R2Buckets = append(cfg.R2Buckets, workerdconfig.R2Bucket{
+			Binding:    b.Binding,
+			BucketName: b.BucketName,
+		})
+	}
+	if len(in.MemoryStores) > 0 {
+		bindings := make([]workerdconfig.DurableObjectBinding, 0, len(in.MemoryStores))
+		for _, ms := range in.MemoryStores {
+			bindings = append(bindings, workerdconfig.DurableObjectBinding{
+				Name:      ms.Binding,
+				ClassName: "MemoryStoreObject",
+			})
+		}
+		cfg.DurableObjects = &workerdconfig.DurableObjects{Bindings: bindings}
+		cfg.Migrations = []workerdconfig.Migration{{
+			Tag:              "v1",
+			NewSqliteClasses: []string{"MemoryStoreObject"},
+		}}
+		files["memorystore-object.js"] = []byte(workerdconfig.MemoryStoreObjectScript)
+	}
+	var crons []string
+	for _, j := range in.Jobs {
+		cfg.Workflows = append(cfg.Workflows, workerdconfig.Workflow{
+			Name:      workerdSlug(j.Deployable),
+			Binding:   "WF_" + ir.EnvName(j.Deployable),
+			ClassName: j.ClassName,
+		})
+		if j.Schedule != "" && !slices.Contains(crons, j.Schedule) {
+			crons = append(crons, j.Schedule)
+		}
+	}
+	for _, w := range in.Workers {
+		cfg.Workflows = append(cfg.Workflows, workerdconfig.Workflow{
+			Name:      workerdSlug(w.Deployable),
+			Binding:   "WF_" + ir.EnvName(w.Deployable),
+			ClassName: w.ClassName,
+		})
+		sched := w.Schedule
+		if sched == "" {
+			sched = "* * * * *"
+		}
+		if !slices.Contains(crons, sched) {
+			crons = append(crons, sched)
+		}
+	}
+	slices.Sort(crons)
+	if len(crons) > 0 {
+		cfg.Triggers = &workerdconfig.Triggers{Crons: crons}
+	}
+	for _, s := range in.Secrets {
+		cfg.SecretsStoreSecrets = append(cfg.SecretsStoreSecrets, workerdconfig.SecretsStoreSecret{
+			Binding:    s.Binding,
+			StoreID:    "default",
+			SecretName: s.SecretName,
+		})
+	}
+	if in.Site != nil {
+		runFirst := []string{"/__superschematic/*", "/.well-known/*"}
+		for _, o := range in.Site.Origin {
+			runFirst = append(runFirst, o.Path, o.Path+"/*")
+		}
+		cfg.Assets = &workerdconfig.Assets{
+			Directory:      "./assets",
+			Binding:        "ASSETS",
+			HTMLHandling:   "none",
+			RunWorkerFirst: runFirst,
+		}
+		if cfg.Vars == nil {
+			cfg.Vars = map[string]string{}
+		}
+		cfg.Vars["SITE_CONFIG"] = in.Site.ConfigJSON
+		if in.Site.Fallback != "" {
+			cfg.Vars["SITE_FALLBACK"] = in.Site.Fallback
+		}
+	}
+	wranglerBytes, err := cfg.Marshal()
+	if err != nil {
+		return nil, fmt.Errorf("servergen: workerd wrangler.jsonc: %w", err)
+	}
+	files["wrangler.jsonc"] = wranglerBytes
+
+	// 2. entrypoint.ts
+	files["entrypoint.ts"] = []byte(renderWorkerdEntrypoint(in))
+
+	// 3. bundle.ts
+	files["bundle.ts"] = []byte(renderWorkerdBundleTS(in))
+
+	// 4. Dockerfile (minimal official docker.io/cloudflare/workerd image).
+	files["Dockerfile"] = []byte(renderWorkerdDockerfile(in, mode, port, clusterPort))
+
+	// 5. package.json & tsconfig.json
+	pkg := map[string]any{
+		"name":    "@superschematic/workerd-" + workerdSlug(in.Stack+"-"+in.Environment),
+		"private": true,
+		"type":    "module",
+		"scripts": map[string]string{
+			"bundle": "bun bundle.ts ./dist",
+			"check":  "bun bundle.ts --check",
+		},
+	}
+	pkgBytes, err := json.MarshalIndent(pkg, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	files["package.json"] = append(pkgBytes, '\n')
+
+	tsconfig := map[string]any{
+		"compilerOptions": map[string]any{
+			"target":           "ES2022",
+			"module":           "ESNext",
+			"moduleResolution": "bundler",
+			"strict":           true,
+			"noEmit":           true,
+			"skipLibCheck":     true,
+		},
+		"include": []string{"entrypoint.ts", "bundle.ts"},
+	}
+	tsconfigBytes, err := json.MarshalIndent(tsconfig, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	files["tsconfig.json"] = append(tsconfigBytes, '\n')
+
+	return &WorkerdBundle{
+		Stack:       in.Stack,
+		Environment: in.Environment,
+		Dir:         in.Dir,
+		Files:       files,
+	}, nil
+}
+
+// WriteWorkerd writes a planned WorkerdBundle into dir, replacing any previous
+// generated files there.
+func WriteWorkerd(bundle *WorkerdBundle, dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("servergen: reset workerd bundle %s: %w", dir, err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("servergen: create workerd bundle %s: %w", dir, err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(bundle.Files)) {
+		target := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, bundle.Files[name], 0o644); err != nil {
+			return fmt.Errorf("servergen: write %s: %w", target, err)
+		}
+	}
+	return nil
+}
+
+func renderWorkerdEntrypoint(in WorkerdInput) string {
+	var b strings.Builder
+	b.WriteString("// Code generated by superschematic. DO NOT EDIT.\n")
+	fmt.Fprintf(&b, "// Composed self-hosted workerd entrypoint for stack %s environment %s (#1086).\n\n", in.Stack, in.Environment)
+
+	if len(in.MemoryStores) > 0 {
+		b.WriteString("export { MemoryStoreObject } from './memorystore-object.js';\n")
+	}
+	for i, s := range in.Servers {
+		fmt.Fprintf(&b, "import server_%d from %s;\n", i, tsQuote(s.ModuleRel))
+	}
+	for i, j := range in.Jobs {
+		fmt.Fprintf(&b, "import job_%d, { JobRun as %s } from %s;\n", i, j.ClassName, tsQuote(j.ModuleRel))
+		fmt.Fprintf(&b, "export { %s };\n", j.ClassName)
+	}
+	for i, w := range in.Workers {
+		fmt.Fprintf(&b, "import worker_%d, { QueueWake as %s } from %s;\n", i, w.ClassName, tsQuote(w.ModuleRel))
+		fmt.Fprintf(&b, "export { %s };\n", w.ClassName)
+	}
+
+	b.WriteString(`
+interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+interface ScheduledController {
+  readonly cron: string;
+  readonly scheduledTime: number;
+}
+interface WorkerHandler {
+  fetch(request: Request, env: Record<string, unknown>, ctx: ExecutionContext): Response | Promise<Response>;
+}
+interface ScheduledHandler {
+  scheduled(controller: ScheduledController, env: Record<string, unknown>, ctx: ExecutionContext): void | Promise<void>;
+}
+
+const SERVERS: ReadonlyArray<{ readonly name: string; readonly prefix: string; readonly handler: WorkerHandler }> = [
+`)
+	for i, s := range in.Servers {
+		fmt.Fprintf(&b, "  { name: %s, prefix: %s, handler: server_%d as unknown as WorkerHandler },\n",
+			tsQuote(s.Deployable), tsQuote(s.RoutePrefix), i)
+	}
+	b.WriteString("];\n\n")
+
+	b.WriteString("const SCHEDULED: ReadonlyArray<{ readonly name: string; readonly cron: string; readonly handler: ScheduledHandler }> = [\n")
+	for i, j := range in.Jobs {
+		fmt.Fprintf(&b, "  { name: %s, cron: %s, handler: job_%d as unknown as ScheduledHandler },\n",
+			tsQuote(j.Deployable), tsQuote(j.Schedule), i)
+	}
+	for i, w := range in.Workers {
+		sched := w.Schedule
+		if sched == "" {
+			sched = "* * * * *"
+		}
+		fmt.Fprintf(&b, "  { name: %s, cron: %s, handler: worker_%d as unknown as ScheduledHandler },\n",
+			tsQuote(w.Deployable), tsQuote(sched), i)
+	}
+	b.WriteString("];\n")
+
+	if in.Site != nil {
+		b.WriteString("\nconst SITE_ORIGINS: ReadonlyArray<{ readonly path: string; readonly serverName: string }> = [\n")
+		for _, o := range in.Site.Origin {
+			fmt.Fprintf(&b, "  { path: %s, serverName: %s },\n", tsQuote(o.Path), tsQuote(o.Deployable))
+		}
+		b.WriteString("];\n")
+	}
+
+	b.WriteString(`
+async function checkReady(request: Request, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
+  const unavailable: string[] = [];
+  for (const s of SERVERS) {
+    const res = await s.handler.fetch(new Request(new URL('/readyz', request.url)), env, ctx);
+    if (res.status !== 200) unavailable.push(s.name);
+  }
+  if (unavailable.length > 0) {
+    return new Response(JSON.stringify({ status: 'unavailable', unavailable }), {
+      status: 503,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  return new Response(JSON.stringify({ status: 'ready' }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+async function handleD1AdminMigrate(request: Request, env: Record<string, unknown>): Promise<Response> {
+  const token = typeof env.WORKERD_MIGRATE_TOKEN === 'string' ? env.WORKERD_MIGRATE_TOKEN : '';
+  if (!token || request.headers.get('authorization') !== 'Bearer ' + token) {
+    return new Response('not found\n', { status: 404 });
+  }
+  const body = (await request.json()) as { binding?: string; statements?: string[] };
+  if (!body.binding || !Array.isArray(body.statements)) {
+    return new Response(JSON.stringify({ error: 'expected { binding, statements }' }), {
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  const db = env[body.binding] as { prepare(sql: string): { run(): Promise<unknown> } } | undefined;
+  if (!db || typeof db.prepare !== 'function') {
+    return new Response(JSON.stringify({ error: 'unknown D1 binding ' + body.binding }), {
+      status: 404,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  for (const stmt of body.statements) {
+    if (stmt.trim() !== '') await db.prepare(stmt).run();
+  }
+  return new Response(JSON.stringify({ applied: body.statements.length }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+`)
+
+	if in.Site != nil {
+		b.WriteString(`
+async function forwardToServer(request: Request, url: URL, pathPrefix: string, serverName: string, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
+  const target = SERVERS.find(s => s.name === serverName);
+  if (!target) return new Response('not found\n', { status: 404 });
+  const rewritten = new URL(url.toString());
+  rewritten.pathname = url.pathname.slice(pathPrefix.length) || '/';
+  const headers = new Headers(request.headers);
+  headers.set('x-forwarded-host', url.host);
+  headers.set('x-forwarded-proto', url.protocol.slice(0, -1));
+  headers.set('x-forwarded-prefix', pathPrefix);
+  const init: RequestInit = { method: request.method, headers };
+  if (request.method !== 'GET' && request.method !== 'HEAD') init.body = request.body;
+  return target.handler.fetch(new Request(rewritten, init), env, ctx);
+}
+`)
+	}
+
+	b.WriteString(`
+export default {
+  async fetch(request: Request, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === '/healthz') {
+      return new Response(JSON.stringify({ status: 'ok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.pathname === '/readyz') {
+      return checkReady(request, env, ctx);
+    }
+    if (request.method === 'POST' && url.pathname === '/__superschematic/admin/d1-migrate') {
+      return handleD1AdminMigrate(request, env);
+    }
+`)
+
+	if in.Site != nil {
+		b.WriteString(`    for (const origin of SITE_ORIGINS) {
+      if (url.pathname === origin.path || url.pathname.startsWith(origin.path + '/')) {
+        return forwardToServer(request, url, origin.path, origin.serverName, env, ctx);
+      }
+    }
+    if (url.pathname === '/__superschematic/config.json' && (request.method === 'GET' || request.method === 'HEAD')) {
+      return new Response(request.method === 'HEAD' ? null : String(env.SITE_CONFIG ?? '{}'), {
+        headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+      });
+    }
+    const assets = env.ASSETS as { fetch(req: Request): Promise<Response> } | undefined;
+    if (assets && (request.method === 'GET' || request.method === 'HEAD')) {
+      const direct = await assets.fetch(request);
+      if (direct.status !== 404) return direct;
+      const idxUrl = new URL(request.url);
+      idxUrl.pathname = url.pathname.replace(/\/?$/u, '/index.html');
+      idxUrl.search = '';
+      const idx = await assets.fetch(new Request(idxUrl, { method: request.method, headers: request.headers }));
+      if (idx.status !== 404) return idx;
+      if (typeof env.SITE_FALLBACK === 'string' && env.SITE_FALLBACK !== '') {
+        const fbUrl = new URL(request.url);
+        fbUrl.pathname = '/' + env.SITE_FALLBACK.replace(/^\/+/u, '');
+        fbUrl.search = '';
+        const fb = await assets.fetch(new Request(fbUrl, { method: request.method, headers: request.headers }));
+        if (fb.status !== 404) return fb;
+      }
+    }
+`)
+	}
+
+	b.WriteString(`    if (SERVERS.length === 1) {
+      return SERVERS[0]!.handler.fetch(request, env, ctx);
+    }
+    for (const s of SERVERS) {
+      if (s.prefix && (url.pathname === s.prefix || url.pathname.startsWith(s.prefix + '/'))) {
+        return s.handler.fetch(request, env, ctx);
+      }
+    }
+    for (const s of SERVERS) {
+      const res = await s.handler.fetch(request, env, ctx);
+      if (res.status !== 404) return res;
+    }
+    return new Response('not found\n', { status: 404 });
+  },
+
+  async scheduled(controller: ScheduledController, env: Record<string, unknown>, ctx: ExecutionContext): Promise<void> {
+    for (const item of SCHEDULED) {
+      if (item.cron === '' || item.cron === controller.cron || controller.cron === '*') {
+        await item.handler.scheduled(controller, env, ctx);
+      }
+    }
+  },
+};
+`)
+	return b.String()
+}
+
+func renderWorkerdBundleTS(in WorkerdInput) string {
+	var b strings.Builder
+	b.WriteString("// Code generated by superschematic. DO NOT EDIT.\n")
+	fmt.Fprintf(&b, "// Bundles the composed workerd environment %s of stack %s.\n", in.Environment, in.Stack)
+	b.WriteString("// Usage:\n")
+	b.WriteString("//   bun bundle.ts <outDir>   writes dist/main.js (+ *.wasm) into <outDir>\n")
+	b.WriteString("//   bun bundle.ts --check    verifies bundling into a temp dir and cleans up\n\n")
+	b.WriteString("import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';\n")
+	b.WriteString("import { tmpdir } from 'node:os';\n")
+	b.WriteString("import { basename, join, resolve } from 'node:path';\n")
+	if in.NodeCompat {
+		b.WriteString("import { builtinModules } from 'node:module';\n")
+		b.WriteString("import type { BunPlugin } from 'bun';\n")
+	}
+	b.WriteString("\nconst checkOnly = process.argv.includes('--check');\n")
+	b.WriteString("const outDir = checkOnly ? mkdtempSync(join(tmpdir(), 'superschematic-workerd-')) : resolve(process.argv[2] ?? join(import.meta.dir, 'dist'));\n")
+	if in.NodeCompat {
+		b.WriteString(`
+const NODE_MODULES = new Set(builtinModules.map(name => name.replace(/^node:/, '')).filter(name => !name.startsWith('_')));
+const nodeModules: BunPlugin = {
+  name: 'node-modules',
+  setup(build) {
+    build.onResolve({ filter: /^(node:)?[a-z_]+(\/[a-z_]+)?$/ }, args => {
+      const name = args.path.replace(/^node:/, '');
+      if (!NODE_MODULES.has(name)) return undefined;
+      return { path: ` + "`node:${name}`" + `, external: true };
+    });
+  },
+};
+`)
+	}
+	b.WriteString(`
+try {
+  mkdirSync(outDir, { recursive: true });
+  const result = await Bun.build({
+    entrypoints: [join(import.meta.dir, 'entrypoint.ts')],
+    outdir: outDir,
+    target: 'browser',
+    conditions: ['workerd', 'worker', 'browser'],
+    format: 'esm',
+    minify: true,
+    sourcemap: 'linked',
+    naming: { entry: 'main.js' },
+    external: ['cloudflare:*', 'node:*', '*.wasm'],
+`)
+	if in.NodeCompat {
+		b.WriteString("    plugins: [nodeModules],\n")
+	}
+	b.WriteString(`  });
+  if (!result.success) {
+    for (const log of result.logs) console.error(log);
+    process.exit(1);
+  }
+  // Copy any adjacent WebAssembly modules imported by the bundle.
+  for (const out of result.outputs) {
+    if (out.path.endsWith('.wasm')) {
+      const dst = join(outDir, basename(out.path));
+      if (out.path !== dst && existsSync(out.path)) copyFileSync(out.path, dst);
+    }
+  }
+  if (!existsSync(join(outDir, 'main.js'))) {
+    throw new Error('bundle produced no main.js in ' + outDir);
+  }
+  if (checkOnly) {
+    const files = readdirSync(outDir).sort();
+    console.log('workerd bundle check ok:', files.join(', '));
+  }
+} finally {
+  if (checkOnly) rmSync(outDir, { recursive: true, force: true });
+}
+`)
+	return b.String()
+}
+
+func renderWorkerdDockerfile(in WorkerdInput, mode string, port, clusterPort int) string {
+	var b strings.Builder
+	b.WriteString("# Code generated by superschematic. DO NOT EDIT.\n")
+	fmt.Fprintf(&b, "# Self-hosted workerd runtime image for stack %s environment %s (%s mode, #1086).\n", in.Stack, in.Environment, mode)
+	b.WriteString("# Multi-arch (linux/amd64, linux/arm64) with zero Rust or Bun toolchain in the final image.\n")
+	fmt.Fprintf(&b, "FROM %s\n\n", WorkerdImage)
+	b.WriteString("WORKDIR /app\n")
+	b.WriteString("COPY wrangler.jsonc /app/wrangler.jsonc\n")
+	b.WriteString("COPY dist/ /app/dist/\n")
+	if in.Site != nil {
+		b.WriteString("COPY assets/ /app/assets/\n")
+	}
+	b.WriteString("\nVOLUME [\"/data\"]\n")
+	fmt.Fprintf(&b, "EXPOSE %d\n", port)
+	if mode == "cluster" {
+		fmt.Fprintf(&b, "EXPOSE %d\n", clusterPort)
+	}
+	b.WriteString("\nENTRYPOINT [\"workerd\", \"serve\", \"--experimental\", \"/app/wrangler.jsonc\", \"--data-dir\", \"/data\", \"--socket-addr\", \"http=*:")
+	b.WriteString(strconv.Itoa(port))
+	b.WriteString("\"]\n")
+	return b.String()
+}
+
+func workerdSlug(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			if i > 0 && s[i-1] != '-' && s[i-1] != '_' {
+				b.WriteByte('-')
+			}
+			b.WriteRune(r - 'A' + 'a')
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}

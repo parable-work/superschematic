@@ -15,6 +15,7 @@ import (
 	"github.com/parable-work/superschematic/extensions/gcp"
 	"github.com/parable-work/superschematic/extensions/kubernetes"
 	"github.com/parable-work/superschematic/extensions/pulumi"
+	"github.com/parable-work/superschematic/extensions/workerd"
 )
 
 // TestEveryTargetApplies holds the binary to what section 13 of
@@ -63,6 +64,9 @@ func TestEveryTargetApplies(t *testing.T) {
 	}
 	if _, ok := reg.Target(kubernetes.Target); !ok {
 		t.Errorf("the binary does not register the %s target (targets: %v)", kubernetes.Target, reg.Targets())
+	}
+	if _, ok := reg.Target(workerd.Target); !ok {
+		t.Errorf("the binary does not register the %s target (targets: %v)", workerd.Target, reg.Targets())
 	}
 	if got := p.ProviderVersions[kubernetes.Package]; got != kubernetes.ProviderVersion {
 		t.Errorf("pulumi pins the %s provider at %q; the kubernetes target's schemas are pulumi-kubernetes %s",

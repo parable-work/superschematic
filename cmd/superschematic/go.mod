@@ -12,6 +12,7 @@ require (
 	github.com/parable-work/superschematic/extensions/pulumi v0.0.0
 	github.com/parable-work/superschematic/extensions/resolvers v0.0.0
 	github.com/parable-work/superschematic/extensions/tailscale v0.0.0
+	github.com/parable-work/superschematic/extensions/workerd v0.0.0
 	github.com/parable-work/superschematic/ir v0.0.0
 )
 
@@ -204,6 +205,8 @@ replace github.com/parable-work/superschematic/extensions/keyauth => ../../exten
 replace github.com/parable-work/superschematic/extensions/kubernetes => ../../extensions/kubernetes
 
 replace github.com/parable-work/superschematic/extensions/tailscale => ../../extensions/tailscale
+
+replace github.com/parable-work/superschematic/extensions/workerd => ../../extensions/workerd
 
 // replace directives do not propagate across modules, so the core's pins
 // are repeated here. Keep them equal to the root go.mod.

@@ -330,6 +330,10 @@ func (r run) generateServers() error {
 	if err != nil {
 		return err
 	}
+	workerdBundles, err := r.planWorkerd(st.Name, facts.environments, tsPlans)
+	if err != nil {
+		return err
+	}
 
 	for _, p := range plans {
 		for _, sc := range p.scaffold {
@@ -371,6 +375,9 @@ func (r run) generateServers() error {
 		// implementations' mirrors, and no environment has a binary to hold
 		// them.
 		if err := r.writeEmbedded(st.Name, nil); err != nil {
+			return err
+		}
+		if err := r.writeWorkerd(st.Name, nil); err != nil {
 			return err
 		}
 		if _, err := servergen.WriteRustWorkspace(r.Options.OutputRoot); err != nil {
@@ -416,6 +423,9 @@ func (r run) generateServers() error {
 		return fmt.Errorf("stack %s: %w", st.Name, err)
 	}
 	if err := r.writeEmbedded(st.Name, embedded); err != nil {
+		return fmt.Errorf("stack %s: %w", st.Name, err)
+	}
+	if err := r.writeWorkerd(st.Name, workerdBundles); err != nil {
 		return fmt.Errorf("stack %s: %w", st.Name, err)
 	}
 	if err := r.writeRustWorkspace(len(rustPlans) > 0); err != nil {

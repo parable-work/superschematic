@@ -169,6 +169,7 @@ GO_MODULES = [
     "extensions/resolvers",
     "extensions/keyauth",
     "extensions/kubernetes",
+    "extensions/workerd",
     "extensions/pulumi",
     "cmd/superschematic",
     "cmd/superschematic-net-tailscale",
@@ -508,6 +509,17 @@ def sites():
         )
     out.append(
         (
+            ROOT / "extensions" / "workerd" / "go.mod",
+            [
+                (go_require_pattern(GO_MODULE), 1),
+                (go_require_pattern(GO_MODULE + "/ir"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/kubernetes"), 1),
+            ],
+            "gomod",
+        )
+    )
+    out.append(
+        (
             ROOT / "extensions" / "pulumi" / "go.mod",
             [
                 (go_require_pattern(GO_MODULE), 1),
@@ -531,6 +543,7 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/extensions/resolvers"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/keyauth"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/kubernetes"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/workerd"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),
             ],
             "gomod",
@@ -553,6 +566,7 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/extensions/resolvers"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/keyauth"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/kubernetes"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/workerd"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),
             ],
             "gomod",

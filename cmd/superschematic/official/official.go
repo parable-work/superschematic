@@ -21,6 +21,7 @@ import (
 	"github.com/parable-work/superschematic/extensions/pulumi"
 	"github.com/parable-work/superschematic/extensions/resolvers"
 	"github.com/parable-work/superschematic/extensions/tailscale"
+	"github.com/parable-work/superschematic/extensions/workerd"
 )
 
 // Extensions lists the official extensions, in the order a binary passes
@@ -38,6 +39,7 @@ func Extensions() []registry.Extension {
 		resolvers.Extension{},
 		keyauth.Extension{},
 		kubernetes.Extension{},
+		workerd.Extension{},
 		pulumi.Extension{ProviderVersions: map[string]string{
 			"gcp":              gcp.ProviderVersion,
 			cloudflare.Package: cloudflare.ProviderVersion,
