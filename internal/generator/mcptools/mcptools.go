@@ -18,6 +18,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
+	"github.com/parable-work/superschematic/internal/generator/toolsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -96,6 +97,11 @@ type Tool struct {
 	Autonomy *ir.OperationAutonomy `json:"autonomy,omitempty"`
 	// Task is the operation's @mcp({ task }) durable task configuration (SEP-2663).
 	Task *ir.MCPTaskConfig `json:"task,omitempty"`
+
+	// source is what the manifest says of the tool beyond the table
+	// (Endpoint.Manifest); nil for a tool Build did not make. The table
+	// does not encode it.
+	source *toolSource
 }
 
 // ToolAnnotations are a tool's MCP annotations: the resolved record of
@@ -242,12 +248,19 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 		if !ok {
 			return nil, fmt.Errorf("%s: MCP tool %s names operation %s, which the router of %s does not mount", generator, tool.MCP.Handle, tool.OperationID, schema)
 		}
-		routed, err := RouteTool(tool, route)
+		routed, parameters, err := routeTool(tool, route)
 		if err != nil {
 			return nil, fmt.Errorf("%s: MCP tool %s of %s: %w", generator, tool.MCP.Handle, schema, err)
 		}
 		routed.Autonomy = autonomyOf(api, tool.OperationID)
 		routed.Task = taskOf(api, tool.OperationID)
+		routed.source = &toolSource{
+			definition: tool,
+			route:      route,
+			parameters: parameters,
+			idempotent: idempotentOf(api, tool.OperationID),
+			budget:     tools.Keys.ModelInputSchemaBudget,
+		}
 		// A tool whose policy the build's policy confirms runs once the
 		// person confirms the call, whose token comes back in an argument
 		// of its own (D93).
@@ -275,6 +288,18 @@ func autonomyOf(api *apigen.APIOutput, operationID string) *ir.OperationAutonomy
 	return nil
 }
 
+// idempotentOf is the @idempotent of the operation whose OpenAPI operation
+// id is operationID (D140), a copy, or nil.
+func idempotentOf(api *apigen.APIOutput, operationID string) *ir.IdempotentConfig {
+	for _, ep := range api.Endpoints {
+		if ep.HandlerName == operationID && ep.Operation != nil && ep.Operation.Idempotent != nil {
+			copied := *ep.Operation.Idempotent
+			return &copied
+		}
+	}
+	return nil
+}
+
 // taskOf is the @mcp({ task }) configuration of the operation whose OpenAPI
 // operation id is operationID (SEP-2663), normalized with EffectiveMode, or nil.
 func taskOf(api *apigen.APIOutput, operationID string) *ir.MCPTaskConfig {
@@ -290,6 +315,14 @@ func taskOf(api *apigen.APIOutput, operationID string) *ir.MCPTaskConfig {
 
 // RouteTool is tool as a router serves it, through route.
 func RouteTool(tool sdkgen.ToolDefinition, route Route) (Tool, error) {
+	routed, _, err := routeTool(tool, route)
+	return routed, err
+}
+
+// routeTool is RouteTool with the argument schema the tool's InputSchema
+// encodes: the tool documents' parameters without the key option of an
+// @idempotent operation, which the endpoint adds when it lists the tool.
+func routeTool(tool sdkgen.ToolDefinition, route Route) (Tool, toolsutil.JSONSchemaObject, error) {
 	meta := maps.Clone(tool.MCP.Meta)
 	if meta == nil {
 		meta = map[string]any{}
@@ -315,7 +348,7 @@ func RouteTool(tool sdkgen.ToolDefinition, route Route) (Tool, error) {
 		}
 		place, name, ok := strings.Cut(argument.Target, ".")
 		if !ok {
-			return out, fmt.Errorf("argument %s has target %q", argument.ToolParameter, argument.Target)
+			return out, toolsutil.JSONSchemaObject{}, fmt.Errorf("argument %s has target %q", argument.ToolParameter, argument.Target)
 		}
 		var in string
 		switch {
@@ -335,7 +368,7 @@ func RouteTool(tool sdkgen.ToolDefinition, route Route) (Tool, error) {
 		case argument.Kind == "scalar" && place == "input":
 			in = "body"
 		default:
-			return out, fmt.Errorf("argument %s is a %s argument for %s, which a JSON call cannot carry", argument.ToolParameter, argument.Kind, argument.Target)
+			return out, toolsutil.JSONSchemaObject{}, fmt.Errorf("argument %s is a %s argument for %s, which a JSON call cannot carry", argument.ToolParameter, argument.Kind, argument.Target)
 		}
 		out.Arguments = append(out.Arguments, ToolArgument{Key: argument.ToolParameter, In: in, Name: name})
 	}
@@ -354,7 +387,7 @@ func RouteTool(tool sdkgen.ToolDefinition, route Route) (Tool, error) {
 	}
 	parameters, err := json.Marshal(schema)
 	if err != nil {
-		return Tool{}, err
+		return Tool{}, toolsutil.JSONSchemaObject{}, err
 	}
 	out.InputSchema = parameters
 	// Every argument the schema lists reaches the route, and no other.
@@ -364,8 +397,8 @@ func RouteTool(tool sdkgen.ToolDefinition, route Route) (Tool, error) {
 	}
 	for _, property := range slices.Sorted(maps.Keys(schema.Properties)) {
 		if !slices.Contains(keys, property) {
-			return out, fmt.Errorf("its argument %s reaches no parameter of %s %s", property, strings.ToUpper(route.Method), route.Path)
+			return out, toolsutil.JSONSchemaObject{}, fmt.Errorf("its argument %s reaches no parameter of %s %s", property, strings.ToUpper(route.Method), route.Path)
 		}
 	}
-	return out, nil
+	return out, schema, nil
 }

@@ -72,6 +72,17 @@ func jsonLiteral(value any, indent bool) (string, error) {
 	return mcptools.JSONLiteral(value, indent)
 }
 
+// MCPEndpointOf is the MCP endpoint of output, whose endpoints apiOutput
+// holds: the one its router serves, output.MCP, with outputs.api.mcp on,
+// and the same table, which no router serves, with it off. The standalone
+// package's manifest lists the tools either way (#1098).
+func MCPEndpointOf(output *APIOutput, apiOutput *apigen.APIOutput, clock codegen.Clock) (*MCPInfo, error) {
+	if output.MCP != nil {
+		return output.MCP, nil
+	}
+	return mcpInfo(output, apiOutput, clock)
+}
+
 // mcpInfo builds the MCP endpoint of output from the tool documents the
 // SDK generators write (sdkgen.GenerateTools, tools/schema.json's source),
 // so a tool's arguments are those documents' parameters, and from the
