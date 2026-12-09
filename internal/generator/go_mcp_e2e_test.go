@@ -39,6 +39,13 @@ const mcpWiringKey = "kkkkkkkkkkkkkkkkeeeeeeeeeeeeeeeey"
 // does, and returns the output root.
 func buildMCPWiringStack(t *testing.T, repoRoot string, dialects ...any) string {
 	t.Helper()
+	return buildMCPWiringStackWith(t, repoRoot, nil, dialects...)
+}
+
+// buildMCPWiringStackWith is buildMCPWiringStack with mutate changing the
+// loaded schemas and configs, by service, before the build.
+func buildMCPWiringStackWith(t *testing.T, repoRoot string, mutate func(schemas map[string]*ir.Schema, configs map[string]*schemaconfig.SchemaConfig), dialects ...any) string {
+	t.Helper()
 	if len(dialects) == 0 {
 		dialects = []any{"postgres"}
 	}
@@ -85,6 +92,9 @@ func buildMCPWiringStack(t *testing.T, repoRoot string, dialects ...any) string 
 				op.Autonomy = &ir.OperationAutonomy{Class: "read"}
 			}
 		}
+	}
+	if mutate != nil {
+		mutate(schemas, configs)
 	}
 	for _, service := range []string{wiringDB, wiringAPI, wiringStack} {
 		if _, err := Run(schemas[service], configs[service], Options{

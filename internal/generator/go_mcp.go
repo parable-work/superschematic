@@ -1,9 +1,14 @@
 package generator
 
 import (
+	"fmt"
+	"slices"
+
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/mcptools"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // A Go API's MCP endpoint (outputs.api.mcp, D81, D116, #660): the tool
@@ -70,6 +75,9 @@ func (r run) goMCP(output *apigen.APIOutput) (*apigen.GoMCP, error) {
 			return nil, err
 		}
 	}
+	if err := r.goMCPStores(mcp, built, output); err != nil {
+		return nil, err
+	}
 	// The endpoint signs the confirmations of the tools that ask with the
 	// secret the API's config names, which its @envVars holds (D93).
 	field, err := r.mcpConfirmationKeyField(built)
@@ -80,4 +88,69 @@ func (r run) goMCP(output *apigen.APIOutput) (*apigen.GoMCP, error) {
 		mcp.ConfirmationKey = envgen.GoFieldName(field.Name)
 	}
 	return mcp, nil
+}
+
+// goMCPStores gives mcp the tables of its durable task and event sets
+// (#1106): the API database's @mcpTasks tables when a tool is
+// task-enabled, and its @mcpEvents tables when the API declares an event.
+// An API with neither has none, and its mcp.go is as before.
+func (r run) goMCPStores(mcp *apigen.GoMCP, built *mcptools.Endpoint, output *apigen.APIOutput) error {
+	tasks := slices.ContainsFunc(built.Tools, func(t mcptools.Tool) bool { return t.Task != nil })
+	if !tasks && len(built.Events) == 0 {
+		return nil
+	}
+	database, _, ok := r.Schema.Database()
+	if !ok {
+		return nil
+	}
+	schema, err := r.LoadDependency(database)
+	if err != nil {
+		return fmt.Errorf("generator: load %s, the database of %s, which keeps its MCP tasks and events (#1106): %w", database, r.Config.Name, err)
+	}
+	if tasks {
+		table, work := schema.MCPTasksPart(ir.MCPTasksPartTasks), schema.MCPTasksPart(ir.MCPTasksPartWork)
+		if table != nil && work != nil {
+			mcp.Tasks = &apigen.GoMCPTasks{
+				Database:    database,
+				Tasks:       sqlutil.TableName(table),
+				TaskColumns: renamedColumns(table),
+				WorkQueue:   work.Name,
+				Work:        sqlutil.QueueTableName(work),
+				WorkColumns: renamedColumns(work),
+			}
+		}
+	}
+	if log := schema.MCPEventsPart(ir.MCPEventsPartLog); len(built.Events) > 0 && log != nil {
+		events := &apigen.GoMCPEvents{Database: database, Log: sqlutil.TableName(log), LogColumns: renamedColumns(log)}
+		if sub := schema.MCPEventsPart(ir.MCPEventsPartSubscriptions); sub != nil {
+			events.Subscriptions, events.SubscriptionType, events.SubscriptionColumns = sqlutil.TableName(sub), sub.Name, renamedColumns(sub)
+			events.FieldKeys = output.Deps.FieldKeys
+		}
+		for _, ev := range output.MCPEvents {
+			events.Events = append(events.Events, apigen.GoMCPEvent{
+				Name:                 ev.Name,
+				RetentionSeconds:     ev.RetentionSeconds,
+				WebhookMaxTTLSeconds: ev.WebhookMaxTTLSeconds,
+				RequiresAuth:         ev.RequiresAuth,
+				Permissions:          ev.RequiredPerms,
+			})
+		}
+		mcp.Events = events
+	}
+	return nil
+}
+
+// renamedColumns are the columns of td's fields a field's snake_case does
+// not name (@column, D85), by field.
+func renamedColumns(td *ir.TypeDef) map[string]string {
+	var out map[string]string
+	for _, field := range td.Fields {
+		if column := sqlutil.ColumnName(field); column != sqlutil.ColumnNameOf(field.Name) {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[field.Name] = column
+		}
+	}
+	return out
 }

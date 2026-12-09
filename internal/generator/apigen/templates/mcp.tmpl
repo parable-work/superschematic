@@ -27,6 +27,9 @@ import (
 {{- if $served }}
 	"context"
 {{- end }}
+{{- if $m.HasStores }}
+	"database/sql"
+{{- end }}
 	gohttp "net/http"
 	"time"
 
@@ -47,8 +50,11 @@ import (
 	mcpsession "{{ .Naming.HTTPRuntimeGoModule }}/session"
 	"{{ .Naming.SchemaRuntimeGoModule }}/crosstable"
 {{- end }}
+{{- if $m.EventsSealed }}
+	"{{ .Naming.SchemaRuntimeGoModule }}/fieldcrypt"
+{{- end }}
 {{- if $m.ProviderPermits }}
-{{- authSnippet "routesImports" . }}
+{{- authSnippet "routesImports" .WithEventPermits }}
 {{- end }}
 )
 
@@ -70,6 +76,83 @@ const mcpInstructions = {{ printf "%q" $m.Instructions }}
 
 // mcpEvents are the API's SEP-3415 MCP event definitions as JSON.
 const mcpEvents = {{ $m.EventsLiteral }}
+{{- end }}
+
+{{- with $m.Tasks }}
+
+// MCPTaskTables are the tables of {{ .Database }} its durable task set keeps
+// the endpoint's tasks in (#1106): @mcpTasks("tasks") and the work queue,
+// @queue() @mcpTasks("work").
+var MCPTaskTables = {{ .Literal }}
+
+// MCPTaskStore is the endpoint's durable task set over db, the handle of
+// {{ .Database }} on dialect, with each task-enabled tool's options: the server
+// sets it as MCPOptions.Tasks, and runs the work queue's worker over its
+// HandleWork.
+func MCPTaskStore(db *sql.DB, dialect runtimemcp.Dialect, opts runtimemcp.SQLTaskStoreOptions) (*runtimemcp.SQLTaskStore, error) {
+	tools, err := runtimemcp.ParseRouteTools(mcpTools)
+	if err != nil {
+		return nil, err
+	}
+	opts.Dialect, opts.Tables, opts.Tools = dialect, MCPTaskTables, runtimemcp.TaskConfigsOf(tools)
+	return runtimemcp.NewSQLTaskStore(db, opts)
+}
+{{- end }}
+{{- with $m.Events }}
+
+// MCPEventTables are the tables of {{ .Database }} its durable event set keeps
+// the endpoint's events in (#1106): @mcpEvents("log"){{ if .Subscriptions }} and
+// @mcpEvents("subscriptions"){{ end }}.
+var MCPEventTables = {{ .Literal }}
+
+// MCPEventStore is the endpoint's durable event set over db, the handle of
+// {{ .Database }} on dialect, with each event's retention{{ if .Subscriptions }}, webhook TTL{{ end }} and access{{ if .Sealed }};
+// fieldKeys seal a webhook's signing secret{{ end }}: the server sets it as
+// MCPOptions.Events.
+func MCPEventStore(db *sql.DB, dialect runtimemcp.Dialect{{ if .Sealed }}, fieldKeys string{{ end }}, opts runtimemcp.SQLEventStoreOptions) (*runtimemcp.SQLEventStore, error) {
+	defs, err := runtimemcp.ParseEventDefinitions(mcpEvents)
+	if err != nil {
+		return nil, err
+	}
+	opts.Dialect, opts.Tables, opts.Definitions = dialect, MCPEventTables, defs
+	opts.Retention = map[string]time.Duration{
+{{- range .Events }}
+		{{ printf "%q" .Name }}: {{ .RetentionSeconds }} * time.Second,
+{{- end }}
+	}
+{{- if .Subscriptions }}
+	opts.WebhookMaxTTL = map[string]time.Duration{
+{{- range .Events }}
+		{{ printf "%q" .Name }}: {{ .WebhookMaxTTLSeconds }} * time.Second,
+{{- end }}
+	}
+{{- end }}
+{{- if .HasAccess }}
+	if opts.AuthorizeEvent == nil {
+		opts.AuthorizeEvent = runtimemcp.AuthorizeEventsBy(map[string]runtimemcp.EventAccess{
+{{- range .Events }}
+{{- if or .RequiresAuth .Permissions }}
+			{{ printf "%q" .Name }}: {RequiresAuth: {{ .RequiresAuth }}{{ if .Permissions }}, Permissions: []string{ {{- range $i, $p := .Permissions }}{{ if $i }}, {{ end }}{{ printf "%q" $p }}{{ end -}} }, Permits: []func(gohttp.Handler) gohttp.Handler{
+{{- authSnippet "routePermissions" .PermitEndpoint }}
+			}{{ end }}},
+{{- end }}
+{{- end }}
+		})
+	}
+{{- end }}
+{{- if .Sealed }}
+	if opts.SealSecret == nil {
+		keys, err := fieldcrypt.ParseKeys(fieldKeys)
+		if err != nil {
+			return nil, err
+		}
+		opts.SealSecret = func(row, secret string) (string, error) {
+			return keys.Seal(fieldcrypt.Cell{Table: {{ printf "%q" .SubscriptionType }}, Field: "secret", Row: row}, secret)
+		}
+	}
+{{- end }}
+	return runtimemcp.NewSQLEventStore(db, opts)
+}
 {{- end }}
 
 // mcpEndpoint is the API's MCP endpoint over root, the router a call of a
