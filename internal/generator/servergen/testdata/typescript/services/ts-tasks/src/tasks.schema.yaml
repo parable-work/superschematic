@@ -102,13 +102,15 @@ operationSets:
           cursorField: rows
           mcpEvent: { name: report.audited, description: A report was audited. }
   # The DB @event report.filed of Report, served as the MCP event
-  # report.filed, which a webhook subscription may take too.
+  # report.filed, which a webhook subscription may take too, to a caller
+  # who holds reports.read.
   - name: ReportEvents
     mcpEvents: { table: Report }
     operations:
       - name: reportFiled
         typeRef: { name: ReportFiled }
         required: true
+        permissions: [reports.read]
         arguments:
           - name: id
             typeRef: { name: string }

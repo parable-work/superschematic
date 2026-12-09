@@ -99,7 +99,7 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 		"webhookPolicy: rest.webhookPolicy ?? loadWebhookPolicy(),",
 		`{ name: 'report.filed', table: 'Report', kind: 'report.filed', project: row => maskSecretsReportFiled(row as unknown as ReportFiled) },`,
 		"return mcpWebhookDeliverer({ ...options, db, deliveries: mcpEventDeliveryQueue, subscriptionTable: mcpEventSubscriptions, policy: options.policy ?? loadWebhookPolicy() });",
-		`export const mcpEventRequirements: Readonly<Record<string, McpEventRequirement>> = { 'report.audited': { required: true, permissions: ['reports.audit'] } };`,
+		`export const mcpEventRequirements: Readonly<Record<string, McpEventRequirement>> = { 'report.audited': { required: true, permissions: ['reports.audit'] }, 'report.filed': { required: true, permissions: ['reports.read'] } };`,
 		`authorizeEvent: (caller, def, who) => permitted(caller, def, who) && (authorizeEvent?.(caller, def, who) ?? true),`,
 		`callerJson: 'caller_json'`,
 	} {
@@ -110,7 +110,7 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 	main := read(filepath.Join(servergen.ServerDir(out, "ts-tasks-stack", "ts-tasks"), servergen.TypeScriptMainFile))
 	for _, want := range []string{
 		"tasks: tsTasksApi.mcpTaskStore(tsTasksDbDatabase)",
-		"events: tsTasksApi.mcpEventStore(tsTasksDbDatabase, { fieldKeys: tsTasksConfig.TS_TASKS_FIELD_KEYS, subscriptions: tsTasksDbSubscriptions, subjects: tsTasksDeps.orm, permissionMatcher: tsTasksApi.matcherOptionsOf(tsTasksImpl).permissionMatcher })",
+		"events: tsTasksApi.mcpEventStore(tsTasksDbDatabase, { fieldKeys: tsTasksConfig.TS_TASKS_FIELD_KEYS, subscriptions: tsTasksDbSubscriptions, subjects: tsTasksDeps.orm, subscriberPrincipal: tsTasksApi.mcpEventSubscribers(tsTasksImpl, tsTasksDeps), permissionMatcher: tsTasksApi.matcherOptionsOf(tsTasksImpl).permissionMatcher })",
 		"attachSqliteSubscriptions(tsTasksDbDatabase, tsTasksDbSubscriptions)",
 	} {
 		if !strings.Contains(main, want) {
@@ -134,8 +134,14 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 	}
 	// The notifier writes report.filed into the log as it routes it.
 	runtime := read(filepath.Join(out, "api", "ts-tasks", "runtime.ts"))
-	if want := "onRouted: mcpEventBridge(mcpEventStore(ormMcpSql(base.orm), { subjects: base.orm }), mcpEventSources),"; !strings.Contains(runtime, want) {
+	if want := "onRouted: mcpEventBridge(mcpEventStore(ormMcpSql(base.orm), { subjects: base.orm, subscriberPrincipal: options.mcpEvents?.subscriberPrincipal }), mcpEventSources),"; !strings.Contains(runtime, want) {
 		t.Errorf("runtime.ts lacks %s:\n%s", want, runtime)
+	}
+	// Its worker narrows each webhook subscriber by the implementation's
+	// mcpEventSubscriberPrincipal.
+	notify := read(filepath.Join(servergen.ServerDir(out, "ts-tasks-stack", tsNotify), servergen.TypeScriptMainFile))
+	if want := "return { ...own, mcpEvents: { subscriberPrincipal: tsTasksApi.mcpEventSubscribers(tsTasksImpl, tsTasksDepsBase), ...own.mcpEvents } };"; !strings.Contains(notify, want) {
+		t.Errorf("the notifier's worker lacks %s:\n%s", want, notify)
 	}
 	// The deliveries worker POSTs each delivery through the deliverer,
 	// and buries one that failed for good.
@@ -167,6 +173,14 @@ export const authenticate: AuthenticatorFactory = () => async ctx => ({
   subject: ctx.headers.get('x-user') ?? 'user:guest',
   permissions: (ctx.headers.get('x-permissions') ?? '').split(',').filter(Boolean),
 });
+
+// A webhook subscriber holds reports.read now unless revoked_reader
+// names it: the fan-out narrows what it subscribed with to that (#1106).
+export const mcpEventSubscriberPrincipal = (deps: { readonly db: { prepare(sql: string): any } }) => async (subscriber: { readonly subject?: string }) => {
+  if (subscriber.subject === undefined) return null;
+  const revoked = await deps.db.prepare('SELECT 1 AS n FROM revoked_reader WHERE subject = ?1').bind(subscriber.subject).first();
+  return { subject: subscriber.subject, permissions: revoked ? [] : ['reports.read'] };
+};
 
 export const create: Constructor = async deps => ({
   reports: {
@@ -352,12 +366,12 @@ func TestTypeScriptDurableMCPTasksServe(t *testing.T) {
 		published = append(published, occurrence)
 	}
 	listed := server.modern(t, "events/list", map[string]any{}, false)
-	if events, _ := listed["events"].([]any); len(events) != 2 || events[0].(map[string]any)["name"] != "report.filed" || events[1].(map[string]any)["name"] != "report.ready" {
-		t.Errorf("events/list to a caller without reports.audit answered %v", listed)
+	if events, _ := listed["events"].([]any); len(events) != 1 || events[0].(map[string]any)["name"] != "report.ready" {
+		t.Errorf("events/list to a caller without reports.audit or reports.read answered %v", listed)
 	}
 	// report.audited is an auditor's alone: a caller without the
 	// permission neither lists it nor reads its occurrences.
-	auditor := map[string]string{"x-permissions": "reports.audit"}
+	auditor := map[string]string{"x-permissions": "reports.audit,reports.read"}
 	if events, _ := server.modernAs(t, "events/list", map[string]any{}, auditor)["events"].([]any); len(events) != 3 {
 		t.Errorf("events/list to an auditor answered %v, want report.audited, report.filed and report.ready", events)
 	}
@@ -454,12 +468,16 @@ func (h *hookReceiver) received() []hookPost {
 func tsTasksWebhooks(t *testing.T, bun string, server *started, env []string, file, out, serverDir string) {
 	t.Helper()
 	sql := liteSQL(t, bun, file)
-	if refused := server.modernError(t, "events/subscribe", map[string]any{"name": "report.filed", "callbackUrl": "http://10.1.2.3/hook", "secret": tsTasksSecret}); !strings.Contains(refused, "private") {
+	// The implementation's mcpEventSubscriberPrincipal reads who lost
+	// reports.read here.
+	sql("CREATE TABLE revoked_reader (subject TEXT PRIMARY KEY)")
+	readsReports := map[string]string{"x-permissions": "reports.read"}
+	if refused := server.modernError(t, "events/subscribe", map[string]any{"name": "report.filed", "callbackUrl": "http://10.1.2.3/hook", "secret": tsTasksSecret}, readsReports); !strings.Contains(refused, "private") {
 		t.Errorf("events/subscribe of a private callback answered %s", refused)
 	}
 	// A user the repositories act as, who reads every report: Report
 	// has no audience.
-	reader := map[string]string{"x-user": "6f9619ff-8b86-4d01-b42d-00cf4fc964ff"}
+	reader := map[string]string{"x-user": "6f9619ff-8b86-4d01-b42d-00cf4fc964ff", "x-permissions": "reports.read"}
 	ok := newHookReceiver(t, http.StatusNoContent)
 	failing := newHookReceiver(t, http.StatusServiceUnavailable)
 	refused := newHookReceiver(t, http.StatusNoContent)
@@ -513,7 +531,7 @@ func tsTasksWebhooks(t *testing.T, bun string, server *started, env []string, fi
 	}
 	// A caller the repositories cannot act as reads no occurrence about a
 	// row.
-	if page := server.modern(t, "events/poll", map[string]any{"name": "report.filed", "cursor": "0"}, false); len(page["events"].([]any)) != 0 {
+	if page := server.modernAs(t, "events/poll", map[string]any{"name": "report.filed", "cursor": "0"}, readsReports); len(page["events"].([]any)) != 0 {
 		t.Errorf("events/poll of report.filed to user:guest answered %v", page)
 	}
 	if page := server.modernAs(t, "events/poll", map[string]any{"name": "report.filed", "cursor": "0"}, reader); len(page["events"].([]any)) != 3 {
@@ -579,6 +597,28 @@ func tsTasksWebhooks(t *testing.T, bun string, server *started, env []string, fi
 	}
 	if disabled := strings.TrimSpace(sql("SELECT COUNT(*) AS n FROM mcp_event_subscription WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")); disabled != `[{"n":2}]` {
 		t.Errorf("%s subscriptions are disabled, want the two failing ones", disabled)
+	}
+
+	// A subscriber narrowed to what it holds now: while the reader holds
+	// reports.read, a new subscription takes the next report; once the
+	// implementation says it lost it, the report after goes nowhere.
+	late := newHookReceiver(t, http.StatusNoContent)
+	subscribe(late.URL+"/hook", nil)
+	logged := func(n int) func() bool {
+		return func() bool {
+			return strings.TrimSpace(sql("SELECT COUNT(*) AS n FROM mcp_event_log WHERE name = 'report.filed'")) == fmt.Sprintf(`[{"n":%d}]`, n)
+		}
+	}
+	sql("INSERT INTO report (id, rows) VALUES ('kept', 4)")
+	runTaskWorker(t, bun, servergen.ServerDir(out, "ts-tasks-stack", tsNotify), env, logged(4))
+	if queued := strings.TrimSpace(sql("SELECT COUNT(*) AS n FROM mcp_event_delivery_queue")); queued != `[{"n":8}]` {
+		t.Errorf("the fan-out of kept left %s deliveries, want 8: one more, to the new subscription", queued)
+	}
+	sql("INSERT INTO revoked_reader (subject) VALUES ('" + reader["x-user"] + "')")
+	sql("INSERT INTO report (id, rows) VALUES ('late', 4)")
+	runTaskWorker(t, bun, servergen.ServerDir(out, "ts-tasks-stack", tsNotify), env, logged(5))
+	if queued := strings.TrimSpace(sql("SELECT COUNT(*) AS n FROM mcp_event_delivery_queue")); queued != `[{"n":8}]` {
+		t.Errorf("after the reader lost reports.read, the fan-out left %s deliveries, want still 8", queued)
 	}
 }
 
@@ -663,9 +703,9 @@ func (s *started) modern(t *testing.T, method string, params map[string]any, tas
 }
 
 // modernError sends method with params and returns the error it answers.
-func (s *started) modernError(t *testing.T, method string, params map[string]any) string {
+func (s *started) modernError(t *testing.T, method string, params map[string]any, headers ...map[string]string) string {
 	t.Helper()
-	resp, err := s.modernPost(t, method, modernBody(method, params, false))
+	resp, err := s.modernPost(t, method, modernBody(method, params, false), headers...)
 	if err != nil {
 		t.Fatal(err)
 	}

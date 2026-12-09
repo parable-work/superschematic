@@ -47,7 +47,17 @@ APIs.
   // with the options its implementation answers (the API package's
   // runtime.ts): an implementation that exports no createRuntimeOptions
   // builds them with none.
+{{- if .MCPEventBridge }}
+  // The notifier's bridge narrows each webhook subscriber by the
+  // implementation's mcpEventSubscriberPrincipal, when it exports one,
+  // unless its runtime options name their own (#1106).
+  const {{ .RuntimeOptions }} = await construct({{ tsQuote .Service }}, 'runtime options', async () => {
+    const own = await {{ .Module }}.runtimeOptionsOf({{ .Impl }})({{ .DepsBase }});
+    return { ...own, mcpEvents: { subscriberPrincipal: {{ .Module }}.mcpEventSubscribers({{ .Impl }}, {{ .DepsBase }}), ...own.mcpEvents } };
+  });
+{{- else }}
   const {{ .RuntimeOptions }} = await construct({{ tsQuote .Service }}, 'runtime options', () => {{ .Module }}.runtimeOptionsOf({{ .Impl }})({{ .DepsBase }}));
+{{- end }}
 {{- if .Agents }}
   // Its agent dispatcher's (D158, D183), over its repositories and its
   // requests queue.

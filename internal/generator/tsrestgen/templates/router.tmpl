@@ -288,7 +288,7 @@ export { mcpEventSubscriptions } from './mcp';
 {{- end }}
 {{- if .WebhookMCPEvents }}
 // The handler of the webhook deliveries queue (#1106).
-export { mcpEventDeliverer } from './mcp';
+export { mcpEventDeliverer, mcpEventSubscribers } from './mcp';
 {{- end }}
 {{- if .MCPEventSources }}
 export { mcpEventSources } from './mcp';

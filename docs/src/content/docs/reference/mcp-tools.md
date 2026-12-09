@@ -1385,9 +1385,18 @@ changes are not bridged in TypeScript yet.
 caller, the principal's subject and kind, and its permissions.
 `events/unsubscribe` matches the caller. An event that offers `"webhook"` fans
 out in the same transaction. Each subscription that has not expired gets a
-delivery on `@queue() @mcpEvents("deliveries")` when its recorded permissions
-pass the event's check, the subscriber reads the row, and its filter matches.
-Permissions are not narrowed to the roles a user holds now.
+delivery on `@queue() @mcpEvents("deliveries")` when three things hold:
+
+- its subscriber's recorded permissions, narrowed to what it holds now, pass
+  the event's check;
+- the subscriber reads the row;
+- its filter matches.
+
+A user's permissions are narrowed to the roles the identity store says the
+user holds now, and a disabled user gets no delivery. A party or an agent
+run reads the row through the grants it holds now. An implementation that
+exports `mcpEventSubscriberPrincipal(deps)` answers who a subscriber is now
+instead. Without either, the recorded permissions stand.
 
 A `@worker` of that queue runs the generated `mcpEventDeliverer`, in a
 container, not in a Workers drain. It POSTs the same body as the Go server:

@@ -36,6 +36,7 @@ func (api *TypeScriptAPI) planRuntime(o *tsrestgen.APIOutput, stem string, taken
 		api.Runtime = true
 		api.DepsBase = taken.take(stem + "DepsBase")
 		api.RuntimeOptions = taken.take(stem + "RuntimeOptions")
+		api.MCPEventBridge = o.MCPEventBridgeSubscribers()
 		if !background {
 			api.RuntimeRoutes = taken.take(stem + "Routes")
 			api.RuntimeMCP = o.HasRuntimeMCP() && api.MCP

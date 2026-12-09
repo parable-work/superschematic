@@ -23,6 +23,10 @@ import { channelSlots } from './providers';
 {{- if .MCPEventSources }}
 import { mcpEventBridge, ormMcpSql } from '{{ .RuntimePackage }}/mcp';
 import { mcpEventSources, mcpEventStore } from './mcp';
+{{- if .MCPEventIdentitySubscribers }}
+import { identityEventSubscriberPrincipal, {{ if .DepsSQLite }}sqlDatabaseIdentityStore{{ else }}postgresIdentityStore{{ end }} } from '{{ .RuntimePackage }}/identity';
+import { identityDescriptor } from '{{ .Identity.DescriptorModule }}';
+{{- end }}
 {{- end }}
 import type { {{ if .HasAgents }}AgentOptions, {{ end }}Deps, DepsBase, RuntimeOptions, RuntimeOptionsConstructor } from './deps';
 
@@ -93,7 +97,11 @@ export function withRuntime(base: DepsBase, options: RuntimeOptions{{ if .HasAge
     // log, each row projected into its event's payload, and out to its
     // webhook subscriptions, as the notifier routes them, in the routing
     // transaction (#1106).
-    onRouted: mcpEventBridge(mcpEventStore(ormMcpSql(base.orm), { subjects: base.orm }), mcpEventSources),
+{{- if .MCPEventBridgeSubscribers }}
+    // Each webhook subscriber is narrowed to what it holds now: options.mcpEvents'
+    // subscriberPrincipal{{ if .MCPEventIdentitySubscribers }}, or the user the identity store names{{ end }}.
+{{- end }}
+    onRouted: mcpEventBridge(mcpEventStore(ormMcpSql(base.orm), { subjects: base.orm{{ if .MCPEventBridgeSubscribers }}, subscriberPrincipal: options.mcpEvents?.subscriberPrincipal{{ if .MCPEventIdentitySubscribers }} ?? identityEventSubscriberPrincipal({ store: {{ if .DepsSQLite }}sqlDatabaseIdentityStore{{ else }}postgresIdentityStore{{ end }}(base.db, identityDescriptor) }){{ end }}{{ end }} }), mcpEventSources),
 {{- end }}
   });
 {{- end }}

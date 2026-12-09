@@ -104,6 +104,21 @@ func (o *APIOutput) WebhookMCPEvents() bool {
 	return false
 }
 
+// MCPEventBridgeSubscribers reports whether the notifier's bridge fans
+// webhooks out, and so takes RuntimeOptions.mcpEvents, whose
+// subscriberPrincipal narrows each subscriber to what it holds now.
+func (o *APIOutput) MCPEventBridgeSubscribers() bool {
+	return o.WebhookMCPEvents() && len(o.MCPEventSources()) > 0
+}
+
+// MCPEventIdentitySubscribers reports whether runtime.ts narrows the
+// bridge's webhook subscribers by the identity store over Deps.db, by
+// default: the API signs its users in with the identity runtime over its
+// own database.
+func (o *APIOutput) MCPEventIdentitySubscribers() bool {
+	return o.MCPEventBridgeSubscribers() && o.Identity != nil && o.Identity.AuthDB == o.Deps.Database && (o.DepsPool() || o.DepsSQLite())
+}
+
 // MCPEventDeliveriesConst is the name the database's types export the
 // deliveries queue's definition as.
 func (o *APIOutput) MCPEventDeliveriesConst() string {
@@ -288,7 +303,7 @@ func (o *APIOutput) MCPDurableImports() []string {
 		}
 		out = append(out, "mcpEventAuthorizer", "type McpEventRequirement", "type PermissionMatcher", "type SqlMcpEventStoreOptions")
 		if o.WebhookMCPEvents() {
-			out = append(out, "mcpWebhookDeliverer", "type McpWebhookDeliverer", "type McpWebhookDelivererOptions")
+			out = append(out, "mcpWebhookDeliverer", "type McpWebhookDeliverer", "type McpWebhookDelivererOptions", "mcpEventSubscriberPrincipalOf", "type McpEventSubscriberLookup")
 		}
 		if len(o.MCPEventSources()) > 0 {
 			out = append(out, "type McpEventSource")

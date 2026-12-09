@@ -19,6 +19,9 @@ import type { {{ if .MCP.Events }}McpEventDefinition, {{ end }}McpRouteTool } fr
 {{- if .MCPDurableImports }}
 import { {{ join .MCPDurableImports ", " }} } from '{{ .RuntimePackage }}/mcp';
 {{- end }}
+{{- if and .WebhookMCPEvents .Identity }}
+import { identityEventSubscriberPrincipal, type IdentityStore } from '{{ .RuntimePackage }}/identity';
+{{- end }}
 {{- with .MCPEventSourceViews }}
 import { {{ range $i, $v := . }}{{ if $i }}, {{ end }}maskSecrets{{ $v }}{{ end }} } from '{{ $.TypesPackage }}';
 import type { {{ join . ", " }} } from '{{ $.TypesPackage }}/types';
@@ -135,6 +138,26 @@ export function mcpEventDeliverer(
   options: Omit<McpWebhookDelivererOptions, 'db' | 'deliveries' | 'subscriptionTable'>,
 ): McpWebhookDeliverer {
   return mcpWebhookDeliverer({ ...options, db, deliveries: {{ .MCPEventDeliveriesConst }}, subscriptionTable: mcpEventSubscriptions, policy: options.policy ?? loadWebhookPolicy() });
+}
+
+/**
+ * The principal a webhook subscriber is now, which narrows what it
+ * subscribed with before each fan-out (SqlMcpEventStoreOptions.subscriberPrincipal):
+ * the implementation's mcpEventSubscriberPrincipal(deps), when it exports
+ * one, or {{ if .Identity }}with identity, the user the identity store names, with the roles
+ * the user holds now, a user since disabled getting no delivery; {{ end }}none
+ * otherwise (undefined), which keeps what it subscribed with.
+ */
+export function mcpEventSubscribers(implementation: object, deps: unknown{{ if .Identity }}, identity?: { readonly store: IdentityStore }{{ end }}): McpEventSubscriberLookup | undefined {
+  const fallback = {{ if .Identity }}identity ? identityEventSubscriberPrincipal(identity) : {{ end }}undefined;
+  if ((implementation as { readonly mcpEventSubscriberPrincipal?: unknown }).mcpEventSubscriberPrincipal === undefined) return fallback;
+  const made = mcpEventSubscriberPrincipalOf(implementation, deps, fallback);
+  // A bad export refuses every subscriber, at its first fan-out.
+  made.catch(() => undefined);
+  return async subscriber => {
+    const lookup = await made;
+    return lookup ? lookup(subscriber) : null;
+  };
 }
 {{- end }}
 {{- end }}

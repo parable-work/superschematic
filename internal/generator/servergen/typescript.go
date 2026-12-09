@@ -643,6 +643,10 @@ type TypeScriptAPI struct {
 	Runtime        bool
 	DepsBase       string
 	RuntimeOptions string
+	// MCPEventBridge is true when the notifier's bridge fans webhooks
+	// out: the runtime options take mcpEvents.subscriberPrincipal from
+	// the implementation's mcpEventSubscriberPrincipal (#1106).
+	MCPEventBridge bool
 	RuntimeRoutes  string
 	RuntimeMCP     bool
 	// EnvironmentSearch holds the stack-level environment search wiring for
@@ -780,6 +784,11 @@ type TypeScriptAPI struct {
 	MCPEventStore     string
 	MCPEventHub       string
 	MCPEventFieldKeys string
+	// MCPEventWebhooks is true when its event store fans webhooks out,
+	// whose subscribers the server narrows to what they hold now
+	// (mcpEventSubscribers: the implementation's mcpEventSubscriberPrincipal,
+	// or the identity store's user).
+	MCPEventWebhooks bool
 
 	// Row-level multi-tenancy (#923): populated when the API or its database
 	// enables tenancy and the entrypoint builds a router.
@@ -1394,6 +1403,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 					api.MCPEventHub = d.SubscriptionsHub
 				}
 				api.MCPEventStore = d.Var
+				api.MCPEventWebhooks = o.WebhookMCPEvents()
 			}
 			if o.HasSubscribable() && mountRoutes {
 				if d.SubscriptionsHub == "" {
@@ -1818,6 +1828,15 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 			// An occurrence about a row is read only by a caller who reads
 			// the row through its table's repository (#1106).
 			opts = append(opts, "subjects: "+a.Deps+".orm")
+		}
+		if a.MCPEventWebhooks {
+			// A webhook subscriber is narrowed to what it holds now
+			// before each fan-out, as the Go server narrows it.
+			arg := ""
+			if a.Identity != "" && a.Database != nil && a.Database.Store != "" {
+				arg = ", { store: " + a.Database.Store + " }"
+			}
+			opts = append(opts, "subscriberPrincipal: "+a.Module+".mcpEventSubscribers("+a.Impl+", "+a.Deps+arg+")")
 		}
 		if a.Authenticate != "" || a.Identity != "" {
 			// Each event is read only by a caller its route would
