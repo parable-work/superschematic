@@ -787,3 +787,99 @@ The generated package ships TypeScript sources, so run it with Bun, a
 bundler or a TypeScript loader. The runtime ships compiled JavaScript with
 declarations. `examples/acme-schematic`
 (`shop-storefront` and its `storefront/` app) is a complete example.
+
+### A schema and a caller for each request
+
+`buildRouter(implementations, options)` serves one database schema with
+one set of implementations, as whoever its `authenticate` establishes. A
+host that serves many Postgres schemas of one database from one process,
+behind a pooler in transaction mode and a gateway that has already
+resolved the caller, binds each request instead.
+
+**The repositories, to a schema.** `createOrm(pool, { schema })` opens the
+generated repositories bound to one schema. Every statement they run is in
+a transaction whose first statement is
+`SET LOCAL search_path TO "<schema>"`, the one schema alone; a statement
+outside a transaction is wrapped in one of its own. `SET LOCAL` ends with
+the transaction, so the connection returns to the pool as it left it, and
+the runtime never sets a session's `search_path`. Nothing falls back to
+`public`.
+
+```ts
+import { createOrm } from "@acme/shop-db-types/orm";
+
+// One pool for every schema. One ORM per schema, kept.
+const orm = createOrm(pool, { schema: "tenant_a", requireSchema: true });
+```
+
+A schema's name is lowercase letters, digits and underscores, begins with
+a letter or an underscore, is at most 63 bytes, does not begin with `pg_`
+and is not `information_schema`. `createOrm` throws the runtime's
+`SchemaBindingError` for any other value, the empty string and a `schema`
+member that is `undefined` among them, before any statement runs. With
+`requireSchema: true` it also throws for options that name no schema. With
+neither option the repositories run as they did.
+
+| What reads the schema | Bound by |
+| --- | --- |
+| A repository's reads and writes, `orm.query`, `orm.exec`, a declared query, a behavior's command | `createOrm(pool, { schema })` |
+| `orm.transaction`, and the savepoints nested in it | the same: the `search_path` is set once, after `BEGIN` |
+| `enqueue`, a queue's claims, the identity store, the idempotency store | hand them `schemaPool(pool, schema)` from the runtime's `postgres` entry; an `enqueue` also takes the ORM, or a transaction of it |
+| A queue's `slot`, which holds a session's advisory lock | refused: a bound pool gives no session, and throws `SchemaBindingError` |
+| `LISTEN` for [subscriptions](/superschematic/guides/subscriptions/) | not bound: the listener's own client must reach Postgres itself, not the pooler, and a change in one schema wakes every schema's subscriptions, each answered from its own request's schema |
+| SQLite and D1 | refused: SQLite has no schemas, and `createOrm` throws for `schema` |
+
+The extensions a schema's tables use must be found from that schema alone.
+With an extension in `public`, a `pgcrypto` or `pg_trgm` function is not
+found, and a `CITEXT` column compares as text, with case.
+
+**The router, to a request.** `buildRequestRouter(bind, options)`, beside
+`buildRouter` in `router.ts`, builds the same router with no
+implementations and no repositories of its own. `bind` is called for each
+request with its Hono context, and resolves what the request runs with:
+
+```ts
+import { HttpProblem } from "@superschematic/http-runtime";
+import { buildRequestRouter } from "@acme/shop-storefront-api";
+
+app.route("/", buildRequestRouter(async c => {
+  const resolved = await gateway.resolve(c.req.raw);
+  if (!resolved) throw new HttpProblem(404, "No such tenant", { code: "tenant_not_found" });
+  const orm = ormFor(resolved.schema);
+  return {
+    implementations: implementationsOver(orm),
+    orm,
+    caller: { principal: { subject: resolved.user }, permissions: resolved.permissions },
+  };
+}, {}));
+```
+
+| Member | What it is |
+| --- | --- |
+| `implementations` | the API's `Implementations` for this request |
+| `orm` | the repositories opened for the request's schema, which the table, behavior, graph and row feature operations run through |
+| `tx` | a transaction the host opened around the request (`orm.transaction`), used in place of `orm`; each operation runs in a savepoint of it, and the host commits or rolls back |
+| `caller` | `{ principal, permissions }`, the caller a gateway resolved and the permissions it holds now; `null` is no caller; left out, `authenticate` establishes the caller |
+
+The binding is kept on the request's own context (`ctx.binding`), so no
+request runs with another's. It fails closed:
+
+- A binder that throws an `HttpProblem` answers it. Any other failure, and
+  a binder that resolves to nothing, answers 500 and runs nothing.
+- A request whose binding names no `implementations`, or no `orm` or `tx`
+  for an operation that runs through the repositories, answers 500. The
+  router's own `orm` option is never used in a binding's place.
+- A caller with no subject answers 500, and `caller: null` answers 401 on
+  a route that requires a caller.
+
+`RouterOptions.bind` is the same binder on `buildRouter`, for a router
+that keeps its own implementations and binds the rest. What a binding
+does not carry stays the router's: its identity service, its idempotency
+store, its access log and its graphs' facades. A multiplexed socket's
+subscriptions have no Hono context to bind from, so a router with a binder
+refuses them. The binder runs again for each request the router dispatches
+in process, an MCP tool's call among them, so resolve from the request's
+headers or the bindings.
+
+A binding's caller passes the permission gate an authenticator's does
+([A caller a gateway resolved](/superschematic/guides/auth-and-permissions/#a-caller-a-gateway-resolved)).

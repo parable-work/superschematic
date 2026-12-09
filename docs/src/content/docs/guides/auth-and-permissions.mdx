@@ -176,6 +176,45 @@ one. A principal may also say its
 `kind`, a user when it says none, and whom it acts for, `actingFor`
 ([Which rows a caller reaches](#which-rows-a-caller-reaches)).
 
+### A caller a gateway resolved
+
+A TypeScript server behind a gateway that has already resolved the caller
+and its permissions, from its own roles, policies or delegation grants,
+binds them per request and keeps no identity tables
+([A schema and a caller for each request](/superschematic/install/typescript/#a-schema-and-a-caller-for-each-request)).
+The router's binder returns `caller: { principal, permissions }`: who
+calls, and the permission set it holds for this request.
+
+The router makes one principal of the two and holds it to the permission
+gate an authenticator's principal passes, with the same matcher. A
+`@tableOperation`'s [row rule](/superschematic/guides/api-routes/#row-rules)
+and its `overridePermission`, a `@decrypted` member's permission and the
+caller of a `@behaviorOperations` command read that same principal, so
+each decides as it does for a user of the identity runtime who holds the
+same permissions.
+
+| The set | What the caller holds |
+| --- | --- |
+| left out, `null` or `[]` | nothing: a route that requires a permission answers 403 |
+| a permission no route names | nothing more: it covers no route |
+| `orders` | `orders` and what is nested under it, such as `orders.read`, as a role's permission does |
+| what is no list, or a member that is no string | nothing for it |
+
+The principal's own `permissions` are dropped, never added to the set.
+`caller: null` is a request with no caller, which answers 401 where one is
+required.
+
+An Approvals requirement with `recheckPermission: true` reads each earlier
+signer's permission again
+([Fields a table keeps, freezes and signs off](/superschematic/guides/database-tables/#fields-a-table-keeps-freezes-and-signs-off)). With
+identity outside the database, open the repositories with a lookup:
+`createOrm(pool, { permissionsLookup })`, a function from the subjects, and
+the Agents, to each one's permissions. It is asked at every recheck, in
+place of the identity tables, and is never answered from the permission
+set the request came with, so a permission revoked since the request began
+no longer counts. A subject it leaves out holds none, and so does every
+subject when it throws.
+
 ## Say who the caller is: Rust
 
 The Rust router asks `Implementations.authenticator`, which the crate has

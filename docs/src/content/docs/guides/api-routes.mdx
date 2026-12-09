@@ -2090,6 +2090,12 @@ grant covers it as it covers a route's permission (`notes` covers
 `notes.admin`), and the permission catalog lists it under the operation.
 Without it the rule holds for every caller.
 
+The rule reads the request's principal however it was established. On a
+TypeScript server whose callers a gateway resolves, the principal is the
+subject and the permission set the request was bound with, and the rule
+and its `overridePermission` hold it as they hold a signed-in user
+([A caller a gateway resolved](/superschematic/guides/auth-and-permissions/#a-caller-a-gateway-resolved)).
+
 The loader holds the rule to the table. It fails the load for a rule on a
 route that admits a request with no caller (`@publicRoute`, or no guard
 at all), for a member the table does not have, for one that holds no

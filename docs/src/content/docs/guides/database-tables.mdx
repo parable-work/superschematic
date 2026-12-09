@@ -4006,7 +4006,11 @@ one keeps its row, with `consumed_at`, for `listSignOffs`.
   holds the permissions of every role granted to them, and none while
   disabled or waiting for approval. A signer who is no user of that
   database holds none, and so does every signer of a database without the
-  identity tables.
+  identity tables. The TypeScript repositories take a lookup in their
+  place, `createOrm(pool, { permissionsLookup })`, for identity kept
+  outside the database: it is asked at each guard, and a signer it leaves
+  out, or any signer when it throws, holds none
+  ([A caller a gateway resolved](/superschematic/guides/auth-and-permissions/#a-caller-a-gateway-resolved)).
 - **An Agent through its role** (`agentRole: true`, #625). A sign-off that
   counts as its run's Agent (`callers` lists `agent`) counts through the
   permissions its Agent's agent role grants now, read at each guard,

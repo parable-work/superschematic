@@ -395,6 +395,172 @@ read through `process.getBuiltinModule` on Node.js and Bun; elsewhere pass
 fetch takes none, so there it refuses the fetch, and a deployment passes
 `fetchKeys`.
 
+## A schema and a caller for each request
+
+A host may serve many Postgres schemas of one database from one process,
+behind a pooler in transaction mode (PgBouncer, say), with a gateway in
+front that has already resolved who calls and what they may do. Nothing of
+that is known at startup, so two things are bound per request: the schema
+the repositories run in, and what the router runs the request with.
+
+### An ORM bound to a schema
+
+`createOrm(pool, { schema })` (`OrmOptions.schema`) opens the repositories
+bound to one schema. Every statement they run is in a transaction whose
+first statement is `SET LOCAL search_path TO "<schema>"`:
+
+- `orm.transaction(fn)` sets it after `BEGIN`, before a tenant's
+  `set_config`. A nested transaction is a savepoint of it and sets nothing.
+- A statement outside a transaction is wrapped in one of its own: a
+  repository's read or write, `orm.query` and `orm.exec`, a declared
+  query, a behavior's command, search, references and attachments.
+
+`SET LOCAL` ends with its transaction, so a connection returns to the pool
+with the `search_path` it had. The runtime never sets a session's
+`search_path`. The path is the one schema alone: nothing falls back to
+`public`, and `public` is a schema like any other when it is the one
+named.
+
+The name is checked when the ORM is opened (`checkSchemaName`): lowercase
+ASCII letters, digits and underscores, beginning with a letter or an
+underscore, at most 63 bytes, not beginning with `pg_`, and not
+`information_schema`. Anything else throws `SchemaBindingError` there,
+before any statement: the empty string, a `schema` member that is
+`undefined` or `null`, and a name that fails the rule. Its `reason` is
+`missing`, `empty`, `invalid` or `unsupported`. `requireSchema: true`
+throws it for options that name no schema at all, so a host that failed to
+resolve one opens no ORM on the connection's own `search_path`. Leave both
+out and the ORM runs as before, statement for statement.
+
+```ts
+import { SchemaBindingError } from '@superschematic/http-runtime';
+import { createOrm } from '@acme/shop-db-types/orm';
+
+const orms = new Map<string, ShopDbOrm>();
+/** One ORM per schema, each over the one pool. */
+function ormFor(schema: string): ShopDbOrm {
+  let orm = orms.get(schema);
+  if (!orm) orms.set(schema, (orm = createOrm(pool, { schema, requireSchema: true })));
+  return orm;
+}
+```
+
+What else reads the schema's tables through a pool takes
+`schemaPool(pool, schema)` (`./postgres`), a pool whose `query` runs each
+statement in such a transaction: `enqueue` and `postgresQueue`,
+`postgresIdentityStore`, `postgresIdempotencyStore`. An `enqueue` given the
+ORM or a transaction of it is one of the ORM's statements.
+
+What a transaction cannot hold is refused, not run unbound:
+
+- A bound pool gives no connection of its own: `connect()` rejects with
+  `SchemaBindingError`. So a queue's `slot`, whose advisory lock is the
+  session's, throws over one.
+- `LISTEN` is a session's too, and a pooler in transaction mode does not
+  keep one. `createPostgresSubscriptionListener` opens a client of its own
+  from the database's connection, which must reach Postgres itself, not
+  the pooler. Its channel is the database's, so a change in one schema
+  wakes the subscriptions of every schema: each wake runs the route again,
+  bound to its own request's schema, and answers that schema's rows.
+- SQLite has no schemas: `createOrm` of `./orm/sqlite` throws
+  `SchemaBindingError` for `schema` and for `requireSchema`.
+
+The tables' extensions must be found on that `search_path`. One installed
+in `public` is not on it: an unqualified `pgcrypto` or `pg_trgm` function
+is then not found, and a `CITEXT` column's comparison finds no `citext`
+operator and compares as text, with case. Install the extensions the
+schemas use where each schema finds them.
+
+### What a request runs with
+
+`RouterRuntimeOptions.bind` (`./hono`), a generated router's
+`RouterOptions.bind`, resolves a `RequestBinding` for each request from
+its Hono context: the `implementations`, the `orm` opened for the
+request's schema, or a `tx` over it, and the `caller`. The generated
+`buildRequestRouter(bind, options)` builds the router from the binder
+alone, with no implementations and no repositories of its own.
+
+```ts
+import { HttpProblem } from '@superschematic/http-runtime';
+import { buildRequestRouter } from '@acme/shop-storefront-api';
+
+app.route('/', buildRequestRouter(async c => {
+  const resolved = await gateway.resolve(c.req.raw);
+  if (!resolved) throw new HttpProblem(404, 'No such tenant', { code: 'tenant_not_found' });
+  const orm = ormFor(resolved.schema);
+  return {
+    implementations: implementationsOver(orm),
+    orm,
+    caller: { principal: { subject: resolved.user }, permissions: resolved.permissions },
+  };
+}, {}));
+```
+
+- The binder runs once for each request, after the rate limit and the
+  body limit and before the service step and the permission gate, on a
+  public route too. The binding is set on the request's own context
+  (`ctx.binding`, `requestBindingOf(ctx)`) and nowhere else, so no request
+  reads another's.
+- With a binder, the table, behavior, graph and row feature operations
+  run through the binding's `tx`, else its `orm`, and never through
+  `RouterOptions.orm`. A binding that names neither refuses the request
+  (`RequestBindingError`, a 500), and so does one that resolved to no
+  object, and one with no `implementations` on `buildRequestRouter`.
+- A binder that throws an `HttpProblem` answers it. Any other failure is a
+  500, or what `onError` makes of it.
+- `tx` is a transaction the host opened, `orm.transaction(tx => ...)`
+  around the request in its own middleware. Each operation runs in a
+  savepoint of it, and the host commits it or rolls it back.
+- The binder also runs for the requests the router dispatches in process,
+  an MCP tool's call among them, so it resolves from the request's headers
+  or the bindings. A multiplexed socket's subscriptions have no Hono
+  context, and a router with a binder refuses them.
+
+What the binding does not carry stays the router's: its identity service,
+its idempotency store, its access log and its graphs' facades. Give each
+what its own schema needs, or leave it out of a router that serves many.
+
+### A caller a gateway resolved
+
+A binding's `caller` is `{ principal, permissions }`: who calls, and the
+permission set it holds for this request (#1097). The end-user step makes
+one `Principal` of it (`externalPrincipal`) and holds it to the permission
+gate an authenticator's principal passes (`authorize`, with the router's
+`permissionMatcher`). A `@tableOperation`'s row rule and reveal
+permissions and the caller of a behavior's command (`behaviorCaller`) read
+that same principal, so they decide alike for both.
+
+- A missing set, `null` and `[]` hold nothing: a route that requires a
+  permission answers 403. A permission no route names covers nothing.
+- Permissions are dotted names, as a route's are: `orders` covers
+  `orders.read`. There is no wildcard and no permission that covers all.
+- The principal's own `permissions` are dropped, never added to the set.
+  What is no list names none, and a member that is no string is dropped.
+- `caller: null` is no caller: a route that requires one answers 401. With
+  no `caller` member the router's `authenticate` establishes it, and with
+  no authenticator there is none.
+- A caller with no subject refuses the request (`RequestBindingError`).
+
+An Approvals requirement with `recheckPermission` reads the permissions of
+the subjects who signed earlier, which the adapter answers from the
+database's identity tables. A host whose identity is elsewhere opens the
+ORM with `permissionsLookup`, `({ subjects, agents }) => permissions by
+subject`, which answers in their place:
+
+```ts
+const orm = createOrm(pool, {
+  schema,
+  permissionsLookup: ({ subjects }) => gateway.permissionsOf(subjects),
+});
+```
+
+It is asked each time the core asks, so a permission revoked since the
+request began is no longer held. Nothing is answered from the permission
+set the request's caller came with: a host that means a recheck to read
+that snapshot answers from it in its lookup. A subject the lookup leaves
+out holds none, and so does every subject when it throws. With no lookup
+and no identity tables every subject holds none.
+
 ## Identity
 
 `@superschematic/http-runtime/identity` is the TypeScript runtime of the
