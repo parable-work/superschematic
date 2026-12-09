@@ -182,6 +182,139 @@ pub trait EventSet: Send + Sync {
         caller: &str,
         subscription_id: &str,
     ) -> Result<EventUnsubscribeResult, EventError>;
+
+    /// `events/poll` from `reader`, whose principal a set that checks an
+    /// occurrence's row reads it as; [`EventSet::poll`] as its caller unless
+    /// the set says otherwise.
+    async fn poll_as(
+        &self,
+        reader: &EventSubscriber,
+        req: EventPollRequest,
+    ) -> Result<EventPollResult, EventError> {
+        self.poll(&reader.caller, req).await
+    }
+
+    /// `events/stream` from `reader`; [`EventSet::stream`] as its caller
+    /// unless the set says otherwise.
+    async fn stream_as(
+        &self,
+        reader: &EventSubscriber,
+        req: EventStreamRequest,
+    ) -> Result<EventStreamResult, EventError> {
+        self.stream(&reader.caller, req).await
+    }
+
+    /// `events/subscribe` from `subscriber`, whom a set that keeps its
+    /// subscriptions records (#1106); [`EventSet::subscribe`] as its caller
+    /// unless the set says otherwise.
+    async fn subscribe_as(
+        &self,
+        subscriber: &EventSubscriber,
+        req: EventSubscribeRequest,
+    ) -> Result<EventSubscribeResult, EventError> {
+        self.subscribe(&subscriber.caller, req).await
+    }
+}
+
+/// Who subscribes to an event or reads it (#1106), which a webhook
+/// subscription's `callerSubject` holds as JSON, as Go's `EventSubscriber`
+/// and TypeScript's `McpEventSubscriber` do: the caller as the endpoint
+/// names it, which `events/unsubscribe` matches; the principal's subject
+/// and kind (`user`, `party`, `agent`); and the permissions its roles gave
+/// it, an API key's narrowing kept. A bridged occurrence is delivered to a
+/// subscriber whose permissions, narrowed to the roles a user holds now,
+/// pass the event's check, and who reads the occurrence's row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventSubscriber {
+    pub caller: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+}
+
+impl EventSubscriber {
+    /// The caller alone, with no principal and no permissions.
+    pub fn caller_only(caller: impl Into<String>) -> Self {
+        Self {
+            caller: caller.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The subscriber of a request from `caller`, whose principal is
+    /// `principal`.
+    pub fn of(caller: impl Into<String>, principal: Option<&crate::auth::Principal>) -> Self {
+        let mut subscriber = Self::caller_only(caller);
+        if let Some(principal) = principal {
+            subscriber.subject.clone_from(&principal.subject);
+            if !principal.subject.is_empty() {
+                subscriber.kind = principal.kind.as_str().to_owned();
+            }
+            subscriber.permissions.clone_from(&principal.permissions);
+        }
+        subscriber
+    }
+
+    /// A subscription's recorded `callerSubject`: the JSON of a subscriber,
+    /// or, for a row written before it was, the caller alone.
+    pub fn parse(recorded: &str) -> Self {
+        if recorded.trim_start().starts_with('{') {
+            if let Ok(subscriber) = serde_json::from_str::<Self>(recorded) {
+                if !subscriber.caller.is_empty() {
+                    return subscriber;
+                }
+            }
+        }
+        Self::caller_only(recorded)
+    }
+
+    /// The subscriber as its row's `callerSubject` holds it.
+    pub fn recorded(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+/// What a webhook delivery POSTs (#1106): the occurrence, as `events/poll`
+/// answers one, and the subscription it is delivered to, as Go's
+/// `WebhookBody` and TypeScript's `McpWebhookBody` are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookBody {
+    pub subscription_id: String,
+    #[serde(flatten)]
+    pub occurrence: EventOccurrence,
+}
+
+/// The namespace an event id that is no UUID is named in, Go's and
+/// TypeScript's, so the same id names the same row's `eventId` every time.
+pub const EVENT_ID_NAMESPACE: uuid::Uuid = uuid::uuid!("6f0f6f4e-7a52-5d0b-9a39-2f1c4c5e8d10");
+
+/// The UUID an event id is kept as (#1106), Go's `EventRowID`: the id
+/// itself when it is a UUID, hyphenated or base62, and otherwise its
+/// name-based (version 5) UUID in [`EVENT_ID_NAMESPACE`], so an id that is
+/// no UUID deduplicates as itself; a fresh random one for an empty id.
+pub fn event_row_id(event_id: &str) -> String {
+    if event_id.is_empty() {
+        return uuid::Uuid::new_v4().to_string();
+    }
+    // Go's forms of a UUID: hyphenated, or base62 of up to 22 characters.
+    if event_id.len() == 36 || event_id.len() <= 22 {
+        if let Some(id) = crate::uuid62::parse_uuid(event_id) {
+            return id.to_string();
+        }
+    }
+    let mut hashed = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    hashed.update(EVENT_ID_NAMESPACE.as_bytes());
+    hashed.update(event_id.as_bytes());
+    let digest = hashed.finish();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest.as_ref()[..16]);
+    uuid::Builder::from_sha1_bytes(bytes)
+        .into_uuid()
+        .to_string()
 }
 
 /// The three Standard Webhooks headers.
@@ -735,5 +868,45 @@ fn value_to_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod event_id_tests {
+    use super::{event_row_id, EventSubscriber};
+
+    #[test]
+    fn event_row_id_names_an_id_as_go_does() {
+        // uuid.NewSHA1(eventIDNamespace, id) in Go.
+        assert_eq!(
+            event_row_id("evt-7/ticket.changed"),
+            "f4b5521f-771b-59f6-98c5-b61924d0aa15"
+        );
+        assert_eq!(
+            event_row_id("0b9f6f0e-1d2a-4b8e-9c3a-5e6f7a8b9c0d/ticket.changed"),
+            "3283527f-17bc-5f2d-ae0a-e16e1663ca76"
+        );
+        // A UUID is itself.
+        assert_eq!(
+            event_row_id("0b9f6f0e-1d2a-4b8e-9c3a-5e6f7a8b9c0d"),
+            "0b9f6f0e-1d2a-4b8e-9c3a-5e6f7a8b9c0d"
+        );
+        assert_ne!(event_row_id(""), event_row_id(""));
+    }
+
+    #[test]
+    fn subscriber_round_trips_and_reads_a_legacy_caller() {
+        let subscriber = EventSubscriber {
+            caller: "user:dana".to_owned(),
+            subject: "dana".to_owned(),
+            kind: "user".to_owned(),
+            permissions: vec!["tickets.read".to_owned()],
+        };
+        assert_eq!(EventSubscriber::parse(&subscriber.recorded()), subscriber);
+        assert_eq!(
+            EventSubscriber::parse("user:dana"),
+            EventSubscriber::caller_only("user:dana")
+        );
+        assert_eq!(EventSubscriber::parse("").caller, "");
     }
 }

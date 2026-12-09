@@ -429,7 +429,8 @@ impl DirectEndpoint {
                 self.endpoint.authenticator.clone(),
                 principal.as_ref(),
             ))
-            .with_caller_principal(task_caller(principal.as_ref(), service.as_ref()));
+            .with_caller_principal(task_caller(principal.as_ref(), service.as_ref()))
+            .with_event_subscriber(super::EventSubscriber::of("", principal.as_ref()));
         let tools = RouterTools {
             endpoint: &self.endpoint,
             incoming: &request,
@@ -759,7 +760,8 @@ async fn answer(State(endpoint): State<Arc<Endpoint>>, request: Request) -> Resp
             endpoint.authenticator.clone(),
             principal.as_ref(),
         ))
-        .with_caller_principal(task_caller(principal.as_ref(), service.as_ref()));
+        .with_caller_principal(task_caller(principal.as_ref(), service.as_ref()))
+        .with_event_subscriber(super::EventSubscriber::of("", principal.as_ref()));
     let tools = RouterTools {
         endpoint: &endpoint,
         incoming: &request,
