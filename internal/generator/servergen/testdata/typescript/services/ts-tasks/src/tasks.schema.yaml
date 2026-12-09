@@ -58,6 +58,23 @@ operationSets:
           mode: delta
           cursorField: rows
           mcpEvent: { name: report.ready, description: A report is ready. }
+      # A read only a caller holding reports.audit may make, whose changes
+      # the endpoint serves as report.audited to such a caller alone.
+      - name: auditReport
+        typeRef: { name: ReportView }
+        required: true
+        httpMethod: GET
+        restPath: reports/{name}/audit
+        permissions: [reports.audit]
+        arguments:
+          - name: name
+            typeRef: { name: string }
+            required: true
+        subscribable:
+          watches: [Report]
+          mode: delta
+          cursorField: rows
+          mcpEvent: { name: report.audited, description: A report was audited. }
 workers:
   - name: RunTasks
     queue: McpTaskWork

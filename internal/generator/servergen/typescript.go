@@ -1788,6 +1788,11 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 		if !workers && a.MCPEventHub != "" {
 			opts = append(opts, "subscriptions: "+a.MCPEventHub)
 		}
+		if a.Authenticate != "" || a.Identity != "" {
+			// Each event is read only by a caller its route would
+			// admit, by the implementation's permissionMatcher.
+			opts = append(opts, "permissionMatcher: "+a.Module+".matcherOptionsOf("+a.Impl+").permissionMatcher")
+		}
 		events := a.Module + ".mcpEventStore(" + a.MCPEventStore
 		if len(opts) > 0 {
 			events += ", { " + strings.Join(opts, ", ") + " }"

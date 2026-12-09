@@ -58,21 +58,36 @@ export const mcpEventSubscriptions: McpEventSubscriptionTable = {{ .MCPEventSubs
 {{- end }}
 
 /**
+ * What each event asks of its reader, as its operation's route asks its
+ * caller: a principal, and one of the permissions named.
+ */
+export const mcpEventRequirements: Readonly<Record<string, McpEventRequirement>> = {{ .MCPEventRequirementsLiteral }};
+
+/**
  * The endpoint's durable event set over db, {{ .Deps.Database }}'s connection:
  * events/poll and events/stream read mcpEventLog, each event's occurrences
  * kept for its retentionSeconds{{ if .MCPEventSubscriptionsLiteral }}, and events/subscribe keeps each webhook
  * subscription in mcpEventSubscriptions, its secret sealed with
  * options.fieldKeys{{ end }}. options.subscriptions, the database's change
- * notices, wakes a stream when another replica publishes.
+ * notices, wakes a stream when another replica publishes. A reader sees
+ * only the events whose mcpEventRequirements its principal meets, by
+ * options.permissionMatcher, the implementation's, as its routes are
+ * checked.
  */
-export function mcpEventStore(db: McpStoreDatabase, options: Omit<SqlMcpEventStoreOptions, 'definitions'> = {}): SqlMcpEventStore {
+export function mcpEventStore(
+  db: McpStoreDatabase,
+  options: Omit<SqlMcpEventStoreOptions, 'definitions'> & { readonly permissionMatcher?: PermissionMatcher } = {},
+): SqlMcpEventStore {
+  const { permissionMatcher, authorizeEvent, ...rest } = options;
+  const permitted = mcpEventAuthorizer(mcpEventRequirements, permissionMatcher);
   return new SqlMcpEventStore(db, {
     definitions: mcpEvents,
     log: mcpEventLog,
     subscriptionTable: {{ if .MCPEventSubscriptionsLiteral }}mcpEventSubscriptions{{ else }}null{{ end }},
     retentionSeconds: {{ .MCPEventRetentionLiteral }},
     webhookMaxTtlSeconds: {{ .MCPEventWebhookMaxTTLLiteral }},
-    ...options,
+    ...rest,
+    authorizeEvent: (caller, def, who) => permitted(caller, def, who) && (authorizeEvent?.(caller, def, who) ?? true),
   });
 }
 {{- end }}

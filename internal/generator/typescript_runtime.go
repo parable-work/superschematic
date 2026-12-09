@@ -217,7 +217,7 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 // durable sets read, each the member its table interface names it by
 // (mcp-tasks-sql.ts, mcp-events-sql.ts).
 var (
-	mcpTaskMembers = []string{"id", "callerSubject", "toolName", "operationKey", "idempotencyKey", "argumentsJson", "status", "statusMessage",
+	mcpTaskMembers = []string{"id", "callerSubject", "callerJson", "toolName", "operationKey", "idempotencyKey", "argumentsJson", "status", "statusMessage",
 		"inputRequestsJson", "inputResponsesJson", "resultJson", "errorJson", "pollIntervalMs", "expiresAt", "traceparent", "createdAt", "updatedAt"}
 	mcpEventLogMembers          = []string{"id", "seq", "eventId", "name", "subjectTable", "subjectKey", "payloadJson", "createdAt"}
 	mcpEventSubscriptionMembers = []string{"id", "callerSubject", "eventName", "filterJson", "callbackUrl", "secret", "expiresAt", "lastSeq", "createdAt", "updatedAt"}

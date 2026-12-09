@@ -80,7 +80,10 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 		`export const mcpTaskTable: McpTaskTable = { table: 'mcp_task', columns: { id: 'id', callerSubject: 'caller_subject'`,
 		`return new SqlMcpTaskStore(db, { table: mcpTaskTable, work: mcpTaskWorkQueue, tools: mcpTools });`,
 		`export const mcpEventLog: McpEventLogTable = { table: 'mcp_event_log', columns: { id: 'id', seq: 'seq', eventId: 'event_id'`,
-		`retentionSeconds: { 'report.ready': 86400 },`,
+		`retentionSeconds: { 'report.audited': 86400, 'report.ready': 86400 },`,
+		`export const mcpEventRequirements: Readonly<Record<string, McpEventRequirement>> = { 'report.audited': { required: true, permissions: ['reports.audit'] } };`,
+		`authorizeEvent: (caller, def, who) => permitted(caller, def, who) && (authorizeEvent?.(caller, def, who) ?? true),`,
+		`callerJson: 'caller_json'`,
 	} {
 		if !strings.Contains(mcp, want) {
 			t.Errorf("mcp.ts lacks %s:\n%s", want, mcp)
@@ -89,7 +92,7 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 	main := read(filepath.Join(servergen.ServerDir(out, "ts-tasks-stack", "ts-tasks"), servergen.TypeScriptMainFile))
 	for _, want := range []string{
 		"tasks: tsTasksApi.mcpTaskStore(tsTasksDbDatabase)",
-		"events: tsTasksApi.mcpEventStore(tsTasksDbDatabase, { subscriptions: tsTasksDbSubscriptions })",
+		"events: tsTasksApi.mcpEventStore(tsTasksDbDatabase, { subscriptions: tsTasksDbSubscriptions, permissionMatcher: tsTasksApi.matcherOptionsOf(tsTasksImpl).permissionMatcher })",
 		"attachSqliteSubscriptions(tsTasksDbDatabase, tsTasksDbSubscriptions)",
 	} {
 		if !strings.Contains(main, want) {
@@ -117,7 +120,14 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 // runReport counts a report's rows, the length of its name, and fails the
 // report boom; getReport reads one back.
 const tsTasksImplementation = `import { notFound } from '@superschematic/http-runtime';
-import type { Constructor } from '@schemas/ts-tasks-api';
+import type { AuthenticatorFactory, Constructor } from '@schemas/ts-tasks-api';
+
+// Every caller is signed in, with the permissions its x-permissions header
+// names.
+export const authenticate: AuthenticatorFactory = () => async ctx => ({
+  subject: 'user:' + (ctx.headers.get('x-user') ?? 'guest'),
+  permissions: (ctx.headers.get('x-permissions') ?? '').split(',').filter(Boolean),
+});
 
 export const create: Constructor = async deps => ({
   reports: {
@@ -130,6 +140,9 @@ export const create: Constructor = async deps => ({
       const row = await deps.db.prepare('SELECT id, rows FROM report WHERE id = ?1').bind(name).first<{ id: string; rows: number }>();
       if (!row) throw notFound('no report ' + name);
       return { name: row.id, rows: row.rows };
+    },
+    async auditReport({ name }) {
+      return { name, rows: 0 };
     },
   },
 });
@@ -292,7 +305,21 @@ func TestTypeScriptDurableMCPTasksServe(t *testing.T) {
 	}
 	listed := server.modern(t, "events/list", map[string]any{}, false)
 	if events, _ := listed["events"].([]any); len(events) != 1 || events[0].(map[string]any)["name"] != "report.ready" {
-		t.Errorf("events/list answered %v", listed)
+		t.Errorf("events/list to a caller without reports.audit answered %v", listed)
+	}
+	// report.audited is an auditor's alone: a caller without the
+	// permission neither lists it nor reads its occurrences.
+	auditor := map[string]string{"x-permissions": "reports.audit"}
+	if events, _ := server.modernAs(t, "events/list", map[string]any{}, auditor)["events"].([]any); len(events) != 2 {
+		t.Errorf("events/list to an auditor answered %v, want report.ready and report.audited", events)
+	}
+	if page := server.modernAs(t, "events/poll", map[string]any{"name": "report.audited", "cursor": "0"}, auditor); page["cursor"] == nil {
+		t.Errorf("events/poll of report.audited to an auditor answered %v", page)
+	}
+	for _, method := range []string{"events/poll", "events/stream"} {
+		if refused := server.modernError(t, method, map[string]any{"name": "report.audited", "cursor": "0"}); !strings.Contains(refused, "Unknown event") {
+			t.Errorf("%s of report.audited to a caller without reports.audit answered %s", method, refused)
+		}
 	}
 	if head := server.modern(t, "events/poll", map[string]any{"name": "report.ready", "cursor": nil}, false); head["cursor"] != "2" {
 		t.Errorf("events/poll with no cursor answered %v, want the log's head, 2", head)
@@ -334,8 +361,9 @@ func modernBody(method string, params map[string]any, tasks bool) string {
 	return string(body)
 }
 
-// modernPost sends a modern MCP message of method to the server.
-func (s *started) modernPost(t *testing.T, method, body string) (*http.Response, error) {
+// modernPost sends a modern MCP message of method to the server, with
+// headers beside the protocol's.
+func (s *started) modernPost(t *testing.T, method, body string, headers ...map[string]string) (*http.Response, error) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, s.base+"/api/mcp", strings.NewReader(body))
 	if err != nil {
@@ -345,7 +373,32 @@ func (s *started) modernPost(t *testing.T, method, body string) (*http.Response,
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
 	req.Header.Set("Mcp-Method", method)
+	for _, set := range headers {
+		for k, v := range set {
+			req.Header.Set(k, v)
+		}
+	}
 	return http.DefaultClient.Do(req)
+}
+
+// modernAs sends method with params and headers and returns its result,
+// failing on an error.
+func (s *started) modernAs(t *testing.T, method string, params map[string]any, headers map[string]string) map[string]any {
+	t.Helper()
+	resp, err := s.modernPost(t, method, modernBody(method, params, false), headers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	text, _ := io.ReadAll(resp.Body)
+	var message struct {
+		Result map[string]any `json:"result"`
+		Error  map[string]any `json:"error"`
+	}
+	if err := json.Unmarshal(text, &message); err != nil || message.Error != nil {
+		t.Fatalf("%s answered %d %s: %v", method, resp.StatusCode, text, err)
+	}
+	return message.Result
 }
 
 // modern sends method with params and returns its result, failing on an

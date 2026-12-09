@@ -70,19 +70,28 @@ func (t MCPTable) literal(withType bool) string {
 }
 
 // MCPEventSetting is what the store keeps of an event beside its
-// definition: how long its occurrences are kept, and a webhook
-// subscription lasts at most.
+// definition: how long its occurrences are kept, a webhook subscription
+// lasts at most, and what its reader must be: signed in, and holding one
+// of its operation's permissions, as the operation's route asks.
 type MCPEventSetting struct {
 	Name                 string
 	RetentionSeconds     int
 	WebhookMaxTTLSeconds int
+	RequiresAuth         bool
+	RequiredPerms        []string
 }
 
 // mcpEventSettings are the settings of api's events.
 func mcpEventSettings(api *apigen.APIOutput) []MCPEventSetting {
 	var out []MCPEventSetting
 	for _, ev := range api.MCPEvents {
-		out = append(out, MCPEventSetting{Name: ev.Name, RetentionSeconds: ev.RetentionSeconds, WebhookMaxTTLSeconds: ev.WebhookMaxTTLSeconds})
+		out = append(out, MCPEventSetting{
+			Name:                 ev.Name,
+			RetentionSeconds:     ev.RetentionSeconds,
+			WebhookMaxTTLSeconds: ev.WebhookMaxTTLSeconds,
+			RequiresAuth:         ev.RequiresAuth,
+			RequiredPerms:        ev.RequiredPerms,
+		})
 	}
 	return out
 }
@@ -156,6 +165,24 @@ func (o *APIOutput) mcpEventSecondsLiteral(of func(MCPEventSetting) int) string 
 	return "{ " + strings.Join(parts, ", ") + " }"
 }
 
+// MCPEventRequirementsLiteral is what each event that asks anything of
+// its reader asks, the runtime's McpEventRequirement by event name, which
+// mcpEventAuthorizer checks a reader's principal against as a route's
+// authorize does (#1106).
+func (o *APIOutput) MCPEventRequirementsLiteral() string {
+	var parts []string
+	for _, s := range o.MCPEventSettings {
+		if !s.RequiresAuth && len(s.RequiredPerms) == 0 {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s: { required: true, permissions: %s }", tsString(s.Name), tsStringList(s.RequiredPerms)))
+	}
+	if len(parts) == 0 {
+		return "{}"
+	}
+	return "{ " + strings.Join(parts, ", ") + " }"
+}
+
 // MCPDurableImports are what mcp.ts imports of the runtime's ./mcp beside
 // its tools' types.
 func (o *APIOutput) MCPDurableImports() []string {
@@ -165,7 +192,7 @@ func (o *APIOutput) MCPDurableImports() []string {
 		if o.Deps.MCPEvents.Subscriptions != nil {
 			out = append(out, "type McpEventSubscriptionTable")
 		}
-		out = append(out, "type SqlMcpEventStoreOptions")
+		out = append(out, "mcpEventAuthorizer", "type McpEventRequirement", "type PermissionMatcher", "type SqlMcpEventStoreOptions")
 	}
 	if o.DurableMCPTasks() {
 		out = append(out, "SqlMcpTaskStore", "type McpTaskTable")

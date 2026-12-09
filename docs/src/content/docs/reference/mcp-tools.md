@@ -1237,12 +1237,19 @@ export abstract class RunMcpTasks {}
 
 Its entrypoint runs each task's tool call through the API's router, as the
 task's caller, and records the result, a tool error, a failure, or nothing for
-a task cancelled meanwhile. The caller is the user the identity store names
-when the API uses the identity runtime. An implementation may export
+a task cancelled meanwhile.
+
+A task never runs with more than its caller could do. `tools/call` records the
+caller's principal in the task's `callerJson`: its subject, the calling
+service, and the permissions it was granted, an API key's narrowed ones among
+them. The worker runs the call with exactly those. When the API uses the
+identity runtime, the worker also looks the user up and keeps only the
+permissions the user's roles still grant, so a role revoked since takes
+effect. A user since disabled fails the task. An implementation may export
 `mcpTaskPrincipal(deps)`, which answers a function from the task's caller to
-the principal, to decide it instead. An API key's narrowed permissions are not
-kept: the task runs with the user's roles. A Workers drain does not run tasks
-yet.
+the principal, to look the caller up instead. Its answer is narrowed the same
+way. A task whose row has no `callerJson` fails and runs nothing. A Workers
+drain does not run tasks yet.
 
 ### Protocol behavior
 
@@ -1303,4 +1310,10 @@ for its `retentionSeconds`. A cursor older than that is answered
 `truncated: true`. `events/subscribe` keeps a subscription in
 `@mcpEvents("subscriptions")` with its secret encrypted. Writing database
 events into the log, and delivering webhooks, are not built yet.
+
+An event is read only by a caller its operation's route would admit. An event
+whose operation needs a signed-in caller, or names permissions, is left out of
+`events/list` for any other caller, and `events/poll`, `events/stream` and
+`events/subscribe` answer it as an unknown event. The check is the route's:
+the implementation's `permissionMatcher` when it exports one.
 
