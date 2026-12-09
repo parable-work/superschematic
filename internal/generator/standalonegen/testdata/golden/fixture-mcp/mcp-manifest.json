@@ -255,6 +255,9 @@
     {
       "_meta": {
         "invocationPolicy": "ask",
+        "superschematic/boundaries": {
+          "confirmationRequired": true
+        },
         "superschematic/operation-guidance": {
           "doNotUseWhen": "",
           "errors": [],
@@ -266,6 +269,9 @@
         "destructiveHint": true,
         "idempotentHint": false,
         "readOnlyHint": false
+      },
+      "boundaries": {
+        "confirmationRequired": true
       },
       "confirmation": {
         "argument": "confirmationToken",
