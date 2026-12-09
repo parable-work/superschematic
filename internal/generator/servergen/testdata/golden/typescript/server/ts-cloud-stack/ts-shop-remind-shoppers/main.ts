@@ -32,7 +32,7 @@ import { connectPostgres, postgresQueue, queueWakesSettled } from '@superschemat
 import { runWorker, workerConcurrency, workerDrain } from '@superschematic/http-runtime/worker';
 import { startTelemetry, type Telemetry } from '@superschematic/http-runtime/telemetry';
 import type { Pool } from 'pg';
-import { openBucket } from '@superschematic/http-runtime/gcs';
+import { openBucket } from '@superschematic/http-runtime/buckets';
 import { openRedisMemoryStore } from '@superschematic/http-runtime/redis';
 import { cartAbandonedQueue } from '@schemas/ts-db-types/queues';
 import * as tsShopApi from '@schemas/ts-shop-api';
@@ -65,9 +65,9 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // One client per API called.
   const tsPricingClient = newTsPricingClient(tsShopConfig.TS_PRICING_SERVICE, telemetry.fetch);
 
-  // One handle per bucket, on GCS or on the emulator its connection names
-  // (D54).
-  const tsMediaBucket = openBucket(tsShopConfig.TS_MEDIA_BUCKET);
+  // One handle per bucket, on the provider its connection names, under its
+  // prefix (D54, #1088).
+  const tsMediaBucket = await openBucket(tsShopConfig.TS_MEDIA_BUCKET);
 
   // One memory store per store, shared by every API that lists it (D75):
   // on Redis, or disabled when its field is unset. Opening never waits for a

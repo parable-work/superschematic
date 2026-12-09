@@ -46,7 +46,7 @@ import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Na
 import type { Pool } from 'pg';
 {{- end }}
 {{- if .Buckets }}
-import { openBucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/gcs';
+import { openBucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/buckets';
 {{- end }}
 {{- if .MemoryStores }}
 import { openRedisMemoryStore } from '{{ .Naming.HTTPRuntimeNpmPackage }}/redis';

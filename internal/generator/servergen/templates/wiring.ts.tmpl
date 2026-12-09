@@ -406,10 +406,10 @@ function {{ .Constructor }}(endpoint: Service, fetch: Telemetry['fetch']): {{ .M
 {{- end }}
 {{- if .Buckets }}
 
-  // One handle per bucket, on GCS or on the emulator its connection names
-  // (D54).
+  // One handle per bucket, on the provider its connection names, under its
+  // prefix (D54, #1088).
 {{- range .Buckets }}
-  const {{ .Var }} = openBucket({{ .From }});
+  const {{ .Var }} = await openBucket({{ .From }});
 {{- end }}
 {{- end }}
 {{- template "ts-memory-stores" . }}

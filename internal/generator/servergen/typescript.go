@@ -37,8 +37,9 @@ import (
 // builds one identity store over the pool of that database, from the
 // descriptor its TypeScript types export, and the API's identity service
 // from its identity config field. A server whose APIs list a
-// bucket opens each on GCS through the HTTP runtime's ./gcs entry, and
-// depends on GCS's Node client (D54).
+// bucket opens each through the HTTP runtime's ./buckets entry, on the
+// provider its connection names (#1088), and depends on GCS's Node client,
+// which the ./gcs entry that opens one on GCS imports (D54).
 
 // BunVersion is the oven/bun image a TypeScript server's Dockerfile runs it
 // on: tools.env's BUN_VERSION, the Bun the repository's checks run on.
@@ -112,9 +113,10 @@ var WorkersTelemetryPackages = map[string]string{
 	"@opentelemetry/otlp-transformer": "0.223.0",
 }
 
-// The GCS Node client the HTTP runtime's ./gcs entry imports, which only a
-// server whose APIs list a bucket depends on (D54): the release the
-// runtime is checked against.
+// The GCS Node client the HTTP runtime's ./gcs entry imports, which the
+// ./buckets entry imports for a connection on GCS, and which only a server
+// whose APIs list a bucket depends on (D54): the release the runtime is
+// checked against.
 const (
 	storagePackage = "@google-cloud/storage"
 	storageNodeVer = "8.3.0"

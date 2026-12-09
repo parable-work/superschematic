@@ -48,7 +48,7 @@ import { ping as pingSqlDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/d1'
 import { openSqlite, {{ if .SQLiteFieldKeys }}parseFieldKeys, {{ end }}sqliteFile, type SqliteDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/sqlite';
 {{- end }}
 {{- if .Buckets }}
-import { openBucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/gcs';
+import { openBucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/buckets';
 {{- end }}
 {{- if .MemoryStores }}
 import { openRedisMemoryStore } from '{{ .Naming.HTTPRuntimeNpmPackage }}/redis';
@@ -257,10 +257,10 @@ async function main(): Promise<void> {
 {{- end }}
 {{- if .Buckets }}
 
-  // One handle per bucket, shared by every API that lists it, on GCS or on
-  // the emulator its connection names (D54).
+  // One handle per bucket, shared by every API that lists it, on the
+  // provider its connection names, under its prefix (D54, #1088).
 {{- range .Buckets }}
-  const {{ .Var }} = openBucket({{ .From }});
+  const {{ .Var }} = await openBucket({{ .From }});
 {{- end }}
 {{- end }}
 {{- template "ts-memory-stores" . }}

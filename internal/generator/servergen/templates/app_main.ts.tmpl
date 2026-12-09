@@ -32,7 +32,7 @@ import type { Pool } from 'pg';
 import { openSqlite, {{ if .SQLiteFieldKeys }}parseFieldKeys, {{ end }}sqliteFile, type SqliteDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/sqlite';
 {{- end }}
 {{- if .Buckets }}
-import { openBucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/gcs';
+import { openBucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/buckets';
 {{- end }}
 {{- if .MemoryStores }}
 import { openRedisMemoryStore } from '{{ .Naming.HTTPRuntimeNpmPackage }}/redis';
