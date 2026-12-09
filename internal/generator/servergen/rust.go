@@ -31,7 +31,9 @@ import (
 // TypeScript entrypoints do, on a tokio runtime: it loads each API's
 // EnvConfig, opens one Postgres pool per database, builds one SDK client
 // per API called with its credential source, opens one bucket per Bucket
-// service on GCS or its emulator (D54), calls each API's `create`
+// service on the provider its connection names, GCS or its emulator unless
+// the environment names S3, Azure or a local directory (D54, #1088), calls
+// each API's `create`
 // with its Deps, builds each API's identity service over its authDb's pool,
 // or on a connection of its own to its authDb's SQLite file (D116),
 // and its service authenticator from its callers field, joins them with
@@ -267,6 +269,12 @@ type RustServer struct {
 	// Dependencies are Cargo.toml's, the registry crates first, then the
 	// HTTP runtime and the crates of the workspace, each in name order.
 	Dependencies []CargoDependency
+
+	// Features are Cargo.toml's features, in name order: for an entrypoint
+	// that opens a bucket, the HTTP runtime's bucket providers beside GCS,
+	// off by default, which a build for an environment that names another
+	// provider turns on (#1088).
+	Features []CargoDependency
 
 	// Mirrors are the mirrors of the served APIs' implementations under
 	// the output root, which the crate depends on in their place (D65;
@@ -721,8 +729,10 @@ func (b RustBucketUse) Init(indent string, shared bool) string {
 }
 
 // RustBucket is a bucket main.rs opens once, for every API that lists it,
-// on GCS or on the emulator its connection names, through the HTTP
-// runtime's gcs feature (D54).
+// through the HTTP runtime's bucket::open, on the provider its connection
+// names: GCS or the emulator it names through the gcs feature (D54), or S3,
+// Azure or a local directory through the bucket-s3, bucket-azure and
+// bucket-local features, which Cargo.toml forwards (#1088).
 type RustBucket struct {
 	Service string
 	Var     string
@@ -1604,10 +1614,16 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 		features["http-client"] = true
 	}
 	if len(s.Buckets) > 0 {
-		// Every bucket connection is GCS's today, the local emulator's
-		// too, so the build decides by the bucket, as Go's and
-		// TypeScript's do (D54).
+		// Every connection the gcp and local targets derive is GCS's, the
+		// local emulator's too, so the build takes gcs, as Go's and
+		// TypeScript's do (D54). The other providers, which an environment
+		// names with <field>_PROVIDER, are features of the crate's own,
+		// off by default (#1088).
 		features["gcs"] = true
+		runtimeCrate := s.Naming.HTTPRuntimeRustCrate
+		for _, f := range []string{"bucket-all", "bucket-azure", "bucket-local", "bucket-s3"} {
+			s.Features = append(s.Features, CargoDependency{f, "[" + quoteToml(runtimeCrate+"/"+f) + "]"})
+		}
 	}
 	if len(s.MemoryStores) > 0 && !in.Embedded {
 		// Only an entrypoint whose APIs list a store links the Redis
@@ -2473,20 +2489,21 @@ func (s *RustServer) appUses(runtime string) []string {
 }
 
 // bucketUses are the use declarations of main.rs from the HTTP runtime for
-// its buckets (D54): the Bucket each API's Deps holds, the ContentBucket
-// over one that names its objects by their content (D142), and the gcs
-// module that opens it, none without a bucket.
+// its buckets (D54): the bucket module, whose open opens each on its
+// provider (#1088), the Bucket each API's Deps holds and the ContentBucket
+// over one that names its objects by their content (D142), none without a
+// bucket.
 func (s *RustServer) bucketUses(runtime string) []string {
 	if len(s.Buckets) == 0 {
 		return nil
 	}
-	items := []string{"Bucket"}
+	items := []string{"self", "Bucket"}
 	if slices.ContainsFunc(s.APIs, func(a *RustAPI) bool {
 		return slices.ContainsFunc(a.Buckets, func(b RustBucketUse) bool { return b.ContentAddressed })
 	}) {
 		items = append(items, "ContentBucket")
 	}
-	return []string{rustutil.UseLine(runtime+"::bucket", items), "use " + runtime + "::gcs;"}
+	return []string{rustutil.UseLine(runtime+"::bucket", items)}
 }
 
 // memoryStoreUses are the use declarations of main.rs from the HTTP

@@ -82,6 +82,13 @@ postgres-native-tls = { version = "0.5.3", optional = true }
 # The gcs feature's upload body, a stream of http-body frames over
 # reqwest. Already in reqwest's tree.
 http-body = { version = "1.0.1", optional = true }
+# The bucket-s3 and bucket-azure features' clients (#1088): Amazon S3 and
+# S3-compatible stores (R2, MinIO), and Azure Blob Storage, through
+# object_store's REST clients and credential chains, over the
+# http-client feature's reqwest and its native TLS, signing with ring, so
+# a build has one TLS stack and one crypto library. Without its default
+# features: the bucket-local feature's directory is the runtime's own.
+object_store = { version = "0.14.2", default-features = false, optional = true }
 # The logging feature's subscriber (D57): its registry alone, since the
 # runtime writes the JSON lines itself, in the TypeScript logger's shape.
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std"], optional = true }
@@ -153,6 +160,24 @@ sqlite = ["dep:rusqlite", "dep:jiff", "tokio/rt", "tokio/sync", "tokio/time", "t
 # Google library: the bucket module, the provider-neutral interface, needs
 # no feature.
 gcs = ["http-client", "dep:http-body", "dep:http-body-util", "tokio/sync", "tokio/time"]
+# A bucket on Amazon S3 or an S3-compatible store, such as R2 or MinIO
+# (#1088): S3Bucket, which bucket::open opens for a connection whose
+# provider is s3, as the default AWS credential chain's identity (the
+# environment's keys, a web identity token, ECS's or the instance's
+# metadata), or with none on an emulator that checks none.
+bucket-s3 = ["http-client", "dep:object_store", "object_store/aws-base", "object_store/reqwest", "object_store/ring", "tokio/sync"]
+# A bucket on Azure Blob Storage (#1088): AzureBucket, which bucket::open
+# opens for a connection whose provider is azure, as the default Azure
+# credential chain's identity (a workload or managed identity, a client
+# secret, an account key or a SAS from the environment).
+bucket-azure = ["http-client", "dep:object_store", "object_store/azure-base", "object_store/reqwest", "object_store/ring", "tokio/sync"]
+# A bucket on a local directory (#1088): LocalBucket, which bucket::open
+# opens for a connection whose provider is local, for a single host. It
+# signs no URL: no HTTP endpoint serves the directory.
+bucket-local = ["dep:tokio", "tokio/fs", "tokio/io-util", "tokio/rt", "dep:tokio-util", "tokio-util/io"]
+# Every bucket provider, for a binary one build deploys anywhere: the
+# environment's <field>_PROVIDER picks one at start.
+bucket-all = ["gcs", "bucket-s3", "bucket-azure", "bucket-local"]
 # A memory store on Redis or Valkey (D75): RedisMemoryStore, the
 # MemoryStore a stack server, job or worker opens for each memory store its
 # APIs list, over the redis crate, with TLS 1.2 or later against the
@@ -347,6 +372,12 @@ required-features = ["server", "otel"]
 [[test]]
 name = "gcs"
 required-features = ["server", "gcs"]
+
+# The Bucket contract on a local directory, and on the S3-compatible store
+# SUPERSCHEMATIC_TEST_S3_ENDPOINT names with bucket-s3 (#1088).
+[[test]]
+name = "bucket_providers"
+required-features = ["bucket-local"]
 
 # A memory store on the Valkey SUPERSCHEMATIC_TEST_MEMORY_STORE names, and
 # a fake metadata server for `auth: iam`.

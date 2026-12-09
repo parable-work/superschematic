@@ -19,7 +19,8 @@ and D54 in the [decision log](https://github.com/parable-work/superschematic/blo
 | Built | Not built yet |
 | --- | --- |
 | the `Bucket` kind, `buckets` in an API's config, and the `bucket` deployable and edge | |
-| `Deps` gains a bucket per listed bucket, in Go, TypeScript and Rust, implemented over GCS, and in TypeScript over an R2 binding on Workers | a bucket on another provider from Go or Rust |
+| `Deps` gains a bucket per listed bucket, in Go, TypeScript and Rust, implemented over GCS, in TypeScript over an R2 binding on Workers, and in Rust over S3, Azure Blob Storage or a local directory too, under a prefix the environment names ([Rust on another provider](#rust-on-another-provider)) | a bucket on another provider from Go |
+| | a target that places a bucket on S3, Azure or a local directory: Rust reads the variables, and the environment sets them |
 | signed URLs to upload or download an object directly | |
 | `stack dev` runs fake-gcs-server with a bucket per Bucket service | |
 | on gcp, a private Cloud Storage bucket per Bucket service, with its grants | |
@@ -313,6 +314,75 @@ from the bucket. `TestStackDevRunsRustJobsAndWorkers` runs a Rust API's
 job, which puts objects in its bucket on the emulator, its worker, which
 reads and deletes them, and its server, which lists the rest and signs a
 URL that downloads one.
+
+## Rust on another provider
+
+A Rust server, job or worker opens each bucket with the HTTP runtime's
+`bucket::open`, which reads the provider from the bucket field's
+variables. Without `<field>_PROVIDER` the bucket is on GCS, as every
+connection the gcp and local targets derive is, so nothing changes there.
+An environment the targets do not set up, such as a Kubernetes cluster
+you run, sets the variables itself:
+
+| Variable | Read on | Value |
+| --- | --- | --- |
+| `<field>_PROVIDER` | all | `gcs` when unset, `s3`, `azure` or `local` |
+| `<field>_NAME` | gcs, s3, azure (required); local | the bucket's or the container's name |
+| `<field>_ENDPOINT` | gcs, s3, azure | an http or https URL: an emulator, or an S3-compatible store such as R2 (`https://<account>.r2.cloudflarestorage.com`) or MinIO; on azure, the account's blob URL |
+| `<field>_PREFIX` | all | segments every object's name begins with, such as `tenant-a/media` |
+| `<field>_REGION` | s3 | the bucket's region, `auto` on R2; else `AWS_REGION`, or `us-east-1` |
+| `<field>_PATH_STYLE` | s3 | `true` to name the bucket in the URL's path, as MinIO needs; `false` for its host |
+| `<field>_ACCOUNT` | azure (required) | the storage account |
+| `<field>_ROOT` | local (required) | the directory's absolute path |
+| `<field>_URL` | all | `gs://<bucket>[/<prefix>]`, `s3://<bucket>[/<prefix>]`, `az://<container>[/<prefix>]` or `file:///<directory>`, in place of `_PROVIDER`, `_NAME`, `_PREFIX` and `_ROOT` |
+
+For a field `SHOP_MEDIA_BUCKET`, a bucket on R2 through its S3 API is
+`SHOP_MEDIA_BUCKET_PROVIDER=s3`, `SHOP_MEDIA_BUCKET_NAME=shop-media`,
+`SHOP_MEDIA_BUCKET_ENDPOINT=https://<account>.r2.cloudflarestorage.com`
+and `SHOP_MEDIA_BUCKET_REGION=auto`. The reader refuses a required
+variable that is not set, a variable the provider does not read, and
+`_URL` beside a variable it stands in for, naming each.
+
+No variable holds a credential. On S3 the bucket reaches the store as the
+identity AWS's default chain finds: `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY`, a web identity token (IRSA on EKS), or ECS's or
+the instance's metadata. On Azure it is the identity Azure's chain finds: a
+workload or managed identity, a client secret, or an account key or SAS
+in the `AZURE_STORAGE_*` variables.
+
+Each provider is a feature of the HTTP runtime, off by default, so a
+GCS build compiles none of them: `bucket-s3` and `bucket-azure`, over the
+`object_store` crate, and `bucket-local`, or `bucket-all` for every one.
+The Cargo.toml superschematic writes for an entrypoint that opens a bucket
+forwards the four, so `cargo build --features bucket-all` in its directory
+builds a binary that runs on any of them. The image the Dockerfile builds
+takes GCS's alone. A provider the build leaves out fails at start, naming
+the feature.
+
+What differs by provider:
+
+- **A put only when absent** sends `If-None-Match: *` on S3 and Azure, and
+  on a directory links the written file at the name, which the file
+  system does only when the name is free.
+- **A put** on S3 and Azure reads a streamed body whole, then sends one
+  request; GCS's streams it. Its answer has no `updated`.
+- **A list** on S3 and Azure answers no content type for its objects.
+- **A delete** on S3 heads the object first, since S3 deletes a missing
+  object without a word.
+- **A signed URL** on S3 is a V4 presigned URL, with a `PUT`'s content type
+  among its signed headers. On Azure it is a SAS, which signs no header:
+  a `PUT` URL that names a content type is refused, and an upload through
+  one sends `x-ms-blob-type: BlockBlob`. A directory signs no URL, since
+  no HTTP endpoint serves it, so a file operation's upload, which signs
+  one, needs another provider.
+- **A name** on S3, Azure and a directory is slash-separated segments
+  with no empty, `.` or `..` segment and no leading or trailing slash, as
+  `object_store` and a file's path take it. On a directory a name is a
+  file under the root, its content type a file of the same name under
+  `<root>/.superschematic/types/`, and no object's name is a directory of
+  another's.
+- **A prefix** is added to every name the bucket is given and stripped
+  from every name it answers, and a name that would leave it is refused.
 
 ## On Google Cloud
 

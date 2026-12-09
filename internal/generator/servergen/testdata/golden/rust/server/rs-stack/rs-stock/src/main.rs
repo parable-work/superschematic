@@ -48,8 +48,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
-use superschematic_http_runtime::bucket::Bucket;
-use superschematic_http_runtime::gcs;
+use superschematic_http_runtime::bucket::{self, Bucket};
 use superschematic_http_runtime::identity::{PostgresPool, Store};
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::memorystore;
@@ -264,17 +263,16 @@ fn connect(service: &str, field: &str, database: &Database) -> Result<Pool, Fail
 /// Opens the bucket of the bucket field named `field`, which the
 /// environment sets as `<field>_NAME`, and as `<field>_ENDPOINT` when an
 /// emulator serves the bucket in GCS's place, such as the local target's
-/// (the HTTP runtime's `gcs`, D54). Opening makes no request; the first
+/// (the HTTP runtime's `gcs`, D54), or with `<field>_PROVIDER` on S3, Azure
+/// or a local directory, which the crate's bucket-s3, bucket-azure and
+/// bucket-local features open (#1088). Opening makes no request; the first
 /// operation does.
 fn open_bucket(
     service: &str,
     field: &str,
     connection: &stackconfig::Bucket,
 ) -> Result<Arc<dyn Bucket>, Failure> {
-    match gcs::open_bucket(connection) {
-        Ok(bucket) => Ok(Arc::new(bucket)),
-        Err(err) => Err(format!("bucket {service}, from {field}: {err}").into()),
-    }
+    bucket::open(connection).map_err(|err| format!("bucket {service}, from {field}: {err}").into())
 }
 
 /// Builds the client of rs-pricing. The server calls it at `endpoint`, the

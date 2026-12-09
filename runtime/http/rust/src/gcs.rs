@@ -2,8 +2,9 @@
 //! 8.9 of `docs/stack-model.md`), the twin of the `buckets.go` a Go
 //! entrypoint gets and of the TypeScript runtime's `./gcs` entry. The
 //! generated entrypoint of a Rust server, job or worker whose API lists a
-//! bucket turns the feature on and opens each bucket with [`open_bucket`]
-//! from the connection its bucket field derives
+//! bucket turns the feature on and opens each bucket with
+//! [`crate::bucket::open`], which calls [`open_bucket`] for a connection on
+//! GCS, the one its bucket field derives when it names no other provider
 //! ([`crate::stackconfig::load_bucket`]). Opening makes no request; the
 //! first operation does.
 //!
@@ -1160,6 +1161,7 @@ mod tests {
         stackconfig::Bucket {
             name: "shop-media".to_string(),
             endpoint: endpoint.map(str::to_string),
+            ..stackconfig::Bucket::default()
         }
     }
 
