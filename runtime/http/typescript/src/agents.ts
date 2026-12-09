@@ -713,6 +713,46 @@ export interface RunCheckpoint {
 }
 
 /** What createAgents takes. */
+/** Categories for unattended agent harness issue reports. */
+export type HarnessIssueCategory =
+  | 'missing_context'
+  | 'broken_tool'
+  | 'credential_error'
+  | 'undersized_limit'
+  | 'unclear_goal'
+  | 'schema_mismatch'
+  | 'other';
+
+export const HARNESS_ISSUE_CATEGORIES: readonly HarnessIssueCategory[] = [
+  'missing_context',
+  'broken_tool',
+  'credential_error',
+  'undersized_limit',
+  'unclear_goal',
+  'schema_mismatch',
+  'other',
+];
+
+export const MAX_HARNESS_ISSUES_PER_RUN = 20;
+
+const UNATTENDED_AGENT_TRIGGERS: readonly string[] = ['route', 'schedule', 'assigned', 'inbound'];
+
+/** Redacted diagnostic issue reported by an agent via `report_harness_issue`. */
+export interface HarnessIssueReport {
+  readonly id: string;
+  readonly runId: string;
+  readonly agent: string;
+  readonly category: HarnessIssueCategory;
+  readonly summary: string;
+  readonly tool?: string;
+  readonly evidence?: string;
+  readonly reportedAt: string;
+}
+
+export function isHarnessIssueCategory(value: unknown): value is HarnessIssueCategory {
+  return typeof value === 'string' && (HARNESS_ISSUE_CATEGORIES as readonly string[]).includes(value);
+}
+
 export interface AgentsOptions {
   /** The generated createOrm's ORM of the database holding the @agents tables, the @accessGrants table and the UserRole table. */
   readonly orm: any;
@@ -941,6 +981,8 @@ export interface AgentsOptions {
     readonly outputTokens: number;
     readonly turn: number;
   }) => void;
+  /** Optional diagnostic callback emitted when an agent calls `report_harness_issue`. */
+  readonly onHarnessIssue?: (report: HarnessIssueReport) => void;
   readonly now?: () => Date;
   readonly log?: Logger;
   /** Optional information-flow control (IFC) configuration (#924). */
@@ -1137,6 +1179,8 @@ export interface Agents {
   cancel(run: string, outcome?: string, detail?: string): Promise<void>;
   /** A run's redacted transcript. */
   transcript(run: string): Promise<TranscriptEntry[]>;
+  /** Redacted harness issues reported by an agent during a run via `report_harness_issue`. */
+  harnessIssues(runId: string): Promise<HarnessIssueReport[]>;
   /** Semantic activity-feed projection for a run, enforcing viewer `@audience` visibility (#943). */
   activity(
     principal: Principal,
@@ -5614,6 +5658,93 @@ export function createAgents(options: AgentsOptions): Agents {
         },
       });
     }
+    if (shouldOfferHarnessIssueTool(run, definition) && allowed(definition, 'report_harness_issue')) {
+      addOffered({
+        eager: true,
+        tool: {
+          name: 'report_harness_issue',
+          description:
+            'Reports a problem with the task, environment, credentials, limits, or tools (such as a missing file, a failing credential, or a tool that fails without a clear error) so operators can diagnose and improve the harness. Does not block on approval.',
+          inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['category', 'summary'],
+            properties: {
+              category: { type: 'string', enum: [...HARNESS_ISSUE_CATEGORIES] },
+              summary: { type: 'string', minLength: 1, maxLength: 500 },
+              tool: { type: 'string', maxLength: 128 },
+              evidence: { type: 'string', maxLength: 4000 },
+            },
+          },
+        },
+        call: async args => {
+          const rawCategory = typeof args.category === 'string' ? args.category.trim() : '';
+          const rawSummary = typeof args.summary === 'string' ? args.summary.trim() : '';
+          if (!isHarnessIssueCategory(rawCategory) || !rawSummary) {
+            return problem(
+              400,
+              'invalid_request',
+              `report_harness_issue requires category (${HARNESS_ISSUE_CATEGORIES.join(' | ')}) and a non-empty summary`
+            );
+          }
+          const summary = redactText(rawSummary.slice(0, 500));
+          const rawTool = typeof args.tool === 'string' ? args.tool.trim() : '';
+          const tool = rawTool ? redactText(rawTool.slice(0, 128)) : undefined;
+          const rawEvidence = typeof args.evidence === 'string' ? args.evidence.trim() : '';
+          const evidence = rawEvidence ? redactText(rawEvidence.slice(0, 4000)) : undefined;
+
+          let created: HarnessIssueReport | null = null;
+          let count = 0;
+          await orm.transaction(async (tx: any) => {
+            const latest = await runs(tx).findOne({ id: { eq: run.id } });
+            if (!latest) return;
+            const prevInput = (latest.input && typeof latest.input === 'object' ? (latest.input as Values) : {}) as Values;
+            const prevIssues = Array.isArray(prevInput._harnessIssues)
+              ? (prevInput._harnessIssues as HarnessIssueReport[])
+              : [];
+            if (prevIssues.length >= MAX_HARNESS_ISSUES_PER_RUN) {
+              count = prevIssues.length;
+              return;
+            }
+            const nextId = `hi-${prevIssues.length + 1}`;
+            created = {
+              id: nextId,
+              runId: String(run.id),
+              agent: String(definition.name ?? run.agentName ?? run.agent),
+              category: rawCategory,
+              summary,
+              ...(tool ? { tool } : {}),
+              ...(evidence ? { evidence } : {}),
+              reportedAt: now().toISOString(),
+            };
+            const nextIssues = [...prevIssues, created];
+            count = nextIssues.length;
+            await runs(tx).updateOne(run.id, { input: { ...prevInput, _harnessIssues: nextIssues } });
+            (run as Record<string, unknown>).input = { ...prevInput, _harnessIssues: nextIssues };
+          });
+          if (!created) {
+            return problem(429, 'harness_issue_limit', `at most ${MAX_HARNESS_ISSUES_PER_RUN} harness issues may be reported per run`);
+          }
+          const report: HarnessIssueReport = created;
+          await record(
+            'report_harness_issue',
+            { category: report.category, summary: report.summary, ...(report.tool ? { tool: report.tool } : {}) },
+            'recorded',
+            {}
+          );
+          log.warn('harness_issue_reported', {
+            runId: report.runId,
+            agent: report.agent,
+            id: report.id,
+            category: report.category,
+            ...(report.tool ? { tool: report.tool } : {}),
+            summary: report.summary,
+          });
+          options.onHarnessIssue?.(report);
+          return { result: { recorded: true, id: report.id, category: report.category, count } };
+        },
+      });
+    }
     const runCoordinator = coordinatorOf(run);
     if (runCoordinator && allowed(definition, 'report_to_coordinator')) {
       addOffered({
@@ -9682,6 +9813,30 @@ export function createAgents(options: AgentsOptions): Agents {
         throw err;
       }
     }
+    const harnessIssuesRunMatch = /^runs\/([^/]+)\/harness-issues$/u.exec(rest);
+    if (harnessIssuesRunMatch) {
+      if (req.method !== 'GET') return refusal(405, 'method_not_allowed', 'reading harness issues is a GET');
+      const who = routeOptions.authenticate ? await routeOptions.authenticate(req) : null;
+      if (!who) return refusal(401, 'unauthorized', 'Authentication required');
+      if (who.kind === 'agent') return refusal(403, 'forbidden', 'an agent run may not read harness issues');
+      const runId = decodeURIComponent(harnessIssuesRunMatch[1]!);
+      const runRow = await runs().findOne({ id: { eq: runId } });
+      if (!runRow) return refusal(404, 'not_found', `run ${runId} not found`);
+      const hasAdminPerm = who.permissions.some(
+        p =>
+          covers(p, AGENT_PERMISSIONS.approve) ||
+          covers(p, AGENT_PERMISSIONS.define) ||
+          covers(p, AGENT_PERMISSIONS.pause) ||
+          covers(p, AGENT_PERMISSIONS.autonomy) ||
+          covers(p, AGENT_PERMISSIONS.budgets)
+      );
+      const isRequester = Boolean(runRow.requestedBy && String(runRow.requestedBy) === who.subject);
+      if (!hasAdminPerm && !isRequester) {
+        return refusal(403, 'forbidden', 'insufficient permissions to read harness issues for this run');
+      }
+      const issues = await harnessIssues(runId);
+      return json(200, { runId, issues });
+    }
     const activityRunMatch = /^runs\/([^/]+)\/activity$/u.exec(rest);
     if (activityRunMatch) {
       if (req.method !== 'GET') return refusal(405, 'method_not_allowed', 'reading run activity is a GET');
@@ -10156,12 +10311,29 @@ export function createAgents(options: AgentsOptions): Agents {
     return written;
   };
 
+  const shouldOfferHarnessIssueTool = (run: Values | null | undefined, definition: Values | null | undefined): boolean => {
+    const limits = (definition?.limits as Values | null | undefined) ?? {};
+    if (typeof limits.reportHarnessIssues === 'boolean') return limits.reportHarnessIssues;
+    const trigger = String(run?.trigger ?? '').trim().toLowerCase();
+    if (UNATTENDED_AGENT_TRIGGERS.includes(trigger)) return true;
+    const mode = String(run?.executionMode ?? definition?.executionMode ?? '').trim().toLowerCase();
+    return mode === 'remote-body';
+  };
+
   const transcript = async (runId: string): Promise<TranscriptEntry[]> => {
     const run = await runs().findOne({ id: { eq: runId } });
     if (!run) return [];
     // A live run's completions keep their providerState unredacted for the
     // turns after them (inline or in a live bucket object); a reader always gets it redacted.
     return redact(await loadTranscript(run));
+  };
+
+  const harnessIssues = async (runId: string): Promise<HarnessIssueReport[]> => {
+    const run = await runs().findOne({ id: { eq: runId } });
+    if (!run) return [];
+    const rawInput = (run.input && typeof run.input === 'object' ? (run.input as Values) : {}) as Values;
+    const raw = Array.isArray(rawInput._harnessIssues) ? rawInput._harnessIssues : [];
+    return redact(raw) as HarnessIssueReport[];
   };
 
   /** Semantic activity-feed projection for a run, strictly enforcing caller auth and viewer @audience visibility (#943). */
@@ -10382,6 +10554,7 @@ export function createAgents(options: AgentsOptions): Agents {
     define,
     cancel,
     transcript,
+    harnessIssues,
     activity,
     memoryStore,
     prune,

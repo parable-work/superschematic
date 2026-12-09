@@ -931,6 +931,34 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 			writeJSON(w, 200, map[string]any{"state": state})
 			return
 		}
+		if parts := strings.Split(rest, "/"); len(parts) == 3 && parts[0] == "runs" && parts[2] == "harness-issues" {
+			if r.Method != http.MethodGet {
+				refusal(w, 405, "method_not_allowed", "reading harness issues is a GET")
+				return
+			}
+			var who *orchestration.Principal
+			if opts.Authenticate != nil {
+				var err error
+				if who, err = opts.Authenticate(r); err != nil {
+					status, body := a.failure(err)
+					writeJSON(w, status, body)
+					return
+				}
+			}
+			if who == nil {
+				refusal(w, 401, "unauthorized", "Authentication required")
+				return
+			}
+			runID, _ := url.PathUnescape(parts[1])
+			issues, err := a.HarnessIssuesForViewer(ctx, *who, runID)
+			if err != nil {
+				status, body := a.failure(err)
+				writeJSON(w, status, body)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"runId": runID, "issues": issues})
+			return
+		}
 		if parts := strings.Split(rest, "/"); len(parts) == 3 && parts[0] == "runs" && parts[2] == "activity" {
 			if r.Method != http.MethodGet {
 				refusal(w, 405, "method_not_allowed", "reading run activity is a GET")

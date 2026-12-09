@@ -16,16 +16,17 @@ use super::super::search_tables::search_mcp_tool;
 use super::super::{AccessCaller, Error, FindOptions, Values, WriteOptions};
 use super::actions::ActionSpec;
 use super::dispatcher::{
-    as_number, millis, millis_of, number, obj, opt, string, targets_of, AgentRunRequest, AgentTool,
-    AgentToolContext, Agents, AgentsError, GateOutcome,
+    as_number, at_text, millis, millis_of, number, obj, opt, string, targets_of, AgentRunRequest,
+    AgentTool, AgentToolContext, Agents, AgentsError, GateOutcome,
 };
 use super::lifecycle::{
     build_reply_guard_reminder, call_lifecycle_hooks, combine_stop_feedback,
     compute_usage_integrity, exact_count_or_none, fold_pricing_identity, fold_tri_state_count,
-    is_hidden_lifecycle_hook_name, is_silent_turn, read_stored_tri_state_usage,
-    LifecycleHookProvider, RunTriStateUsage, SilentTurnWarning, DEFAULT_HOOK_TIMEOUT_MS,
-    DEFAULT_MAX_HOOK_RESULT_BYTES, DEFAULT_MAX_REPLY_REMINDERS, DEFAULT_REPLY_TOOL_NAMES,
-    DEFAULT_STOP_MAX_REJECTIONS, HOOK_POST_COMPACT, HOOK_STOP,
+    is_harness_issue_category, is_hidden_lifecycle_hook_name, is_silent_turn,
+    read_stored_tri_state_usage, HarnessIssueReport, LifecycleHookProvider, RunTriStateUsage,
+    SilentTurnWarning, DEFAULT_HOOK_TIMEOUT_MS, DEFAULT_MAX_HOOK_RESULT_BYTES,
+    DEFAULT_MAX_REPLY_REMINDERS, DEFAULT_REPLY_TOOL_NAMES, DEFAULT_STOP_MAX_REJECTIONS,
+    HARNESS_ISSUE_CATEGORIES, HOOK_POST_COMPACT, HOOK_STOP, MAX_HARNESS_ISSUES_PER_RUN,
 };
 use super::memory::{
     find_broken_core_links, format_core_memory_message, hydrate_core_memory, validate_memory_slug,
@@ -57,6 +58,7 @@ enum Kind {
     Search,
     MessageParty,
     AskPrincipal,
+    ReportHarnessIssue,
     RequestAction,
     MemoryList,
     MemoryGet,
@@ -238,6 +240,14 @@ impl Agents {
                 kind: Kind::AskPrincipal,
             });
         }
+        if should_offer_harness_issue_tool(&run, &definition)
+            && allowed(&definition, "report_harness_issue")
+        {
+            offered.push(Offered {
+                tool: harness_issue_tool_definition(),
+                kind: Kind::ReportHarnessIssue,
+            });
+        }
         if allowed(&definition, "request_action") {
             offered.push(Offered {
                 tool: tool_of(
@@ -344,6 +354,7 @@ impl Agents {
                         "search"
                             | "message_party"
                             | "ask_principal"
+                            | "report_harness_issue"
                             | "request_action"
                             | "memory_list"
                             | "memory_get"
@@ -2802,6 +2813,7 @@ impl ToolSet for RunTools {
             Kind::Search => self.call_search(arguments).await,
             Kind::MessageParty => self.call_message_party(arguments).await,
             Kind::AskPrincipal => self.call_ask_principal(arguments).await,
+            Kind::ReportHarnessIssue => self.call_report_harness_issue(arguments).await,
             Kind::RequestAction => self.call_request_action(arguments).await,
             k @ (Kind::MemoryList
             | Kind::MemoryGet
@@ -2823,4 +2835,161 @@ impl ToolSet for RunTools {
         }
         Ok(outcome)
     }
+}
+
+impl RunTools {
+    async fn call_report_harness_issue(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<CallOutcome, AgentsError> {
+        let category = args
+            .get("category")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let raw_summary = args
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if !is_harness_issue_category(category) || raw_summary.is_empty() {
+            return Ok(problem(
+                400,
+                "invalid_request",
+                &format!(
+                    "report_harness_issue requires category ({}) and a non-empty summary",
+                    HARNESS_ISSUE_CATEGORIES.join(" | ")
+                ),
+                None,
+            ));
+        }
+        let summary = self.agents.redact_text(&clip_chars(raw_summary, 500));
+        let tool = args
+            .get("tool")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| self.agents.redact_text(&clip_chars(s, 128)));
+        let evidence = args
+            .get("evidence")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| self.agents.redact_text(&clip_chars(s, 4000)));
+        let run_id = string(&self.run, "id");
+        let agent = opt(&self.definition, "name")
+            .or_else(|| opt(&self.run, "agentName"))
+            .unwrap_or_else(|| string(&self.run, "agent"));
+        let latest = self
+            .agents
+            .run_row(&run_id)
+            .await?
+            .unwrap_or_else(|| self.run.clone());
+        let mut issues = latest
+            .get("input")
+            .and_then(Value::as_object)
+            .and_then(|m| m.get("_harnessIssues"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if issues.len() >= MAX_HARNESS_ISSUES_PER_RUN {
+            return Ok(problem(
+                429,
+                "harness_issue_limit",
+                &format!(
+                    "at most {MAX_HARNESS_ISSUES_PER_RUN} harness issues may be reported per run"
+                ),
+                None,
+            ));
+        }
+        let report = HarnessIssueReport {
+            id: format!("hi-{}", issues.len() + 1),
+            run_id: run_id.clone(),
+            agent,
+            category: category.to_owned(),
+            summary,
+            tool,
+            evidence,
+            reported_at: at_text(self.agents.now())
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        };
+        issues.push(serde_json::to_value(&report).unwrap_or(Value::Null));
+        let count = issues.len();
+        self.agents
+            .set_run_input_fields(&run_id, &[("_harnessIssues", Value::Array(issues))])
+            .await?;
+        let mut rec = json!({ "category": report.category, "summary": report.summary });
+        if let Some(t) = &report.tool {
+            rec["tool"] = json!(t);
+        }
+        let _ = self
+            .agents
+            .record(&run_id, "report_harness_issue", &obj(rec), "recorded", &[])
+            .await;
+        tracing::warn!(
+            run_id = %report.run_id,
+            agent = %report.agent,
+            id = %report.id,
+            category = %report.category,
+            summary = %report.summary,
+            "harness_issue_reported"
+        );
+        if let Some(cb) = &self.agents.inner.on_harness_issue {
+            cb(report.clone());
+        }
+        Ok(CallOutcome::Result(json!({
+            "recorded": true,
+            "id": report.id,
+            "category": report.category,
+            "count": count,
+        })))
+    }
+}
+
+fn should_offer_harness_issue_tool(run: &Values, definition: &Values) -> bool {
+    if let Some(flag) = definition
+        .get("limits")
+        .and_then(Value::as_object)
+        .and_then(|l| l.get("reportHarnessIssues"))
+        .and_then(Value::as_bool)
+    {
+        return flag;
+    }
+    let trigger = string(run, "trigger").to_ascii_lowercase();
+    if matches!(
+        trigger.as_str(),
+        "route" | "schedule" | "assigned" | "inbound"
+    ) {
+        return true;
+    }
+    let mode = opt(run, "executionMode")
+        .or_else(|| opt(definition, "executionMode"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    mode == "remote-body"
+}
+
+fn harness_issue_tool_definition() -> Tool {
+    tool_of(
+        "report_harness_issue",
+        "Reports a problem with the task, environment, credentials, limits, or tools (such as a missing file, a failing credential, or a tool that fails without a clear error) so operators can diagnose and improve the harness. Does not block on approval.",
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["category", "summary"],
+            "properties": {
+                "category": { "type": "string", "enum": HARNESS_ISSUE_CATEGORIES },
+                "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+                "tool": { "type": "string", "maxLength": 128 },
+                "evidence": { "type": "string", "maxLength": 4000 }
+            }
+        }),
+        false,
+    )
+}
+
+fn clip_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
 }

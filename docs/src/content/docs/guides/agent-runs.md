@@ -442,6 +442,20 @@ row a card names is read as the viewer, so a row the viewer cannot read
 is a restricted record. A [Topcoat console](/superschematic/guides/topcoat/)
 shows it on a run's page. TypeScript, Go and Rust serve the route.
 
+### Unattended harness issue reporting
+
+Unattended runs (`trigger` in `route`, `schedule`, `assigned`, `inbound`, or
+`executionMode: "remote-body"`, or any run with
+`limits.reportHarnessIssues: true`; disable with `false`) automatically receive
+a `report_harness_issue` tool. The agent can report environment or task defects
+(`missing_context`, `broken_tool`, `credential_error`, `undersized_limit`,
+`unclear_goal`, `schema_mismatch`, `other`) with a `summary`, optional `tool`,
+and optional `evidence` without blocking on human approval. Reports are
+redacted, capped at 20 per run, persisted on the run, emitted to
+`onHarnessIssue` (`OnHarnessIssue` in Go, `with_on_harness_issue` in Rust),
+and readable via `GET <endpoint>/runs/<id>/harness-issues` (TypeScript, Go and
+Rust; agent principals receive `403`).
+
 ## Product and platform planes
 
 A dispatcher runs in one plane (`plane`, `Plane` in Go, `with_plane` in
