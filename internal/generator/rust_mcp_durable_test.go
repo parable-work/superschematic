@@ -165,7 +165,8 @@ type mcpDurableParts struct {
 // events test changes, in either dialect.
 const mcpDurableSeed = "\nINSERT INTO ticket (id, title, status, created_at) VALUES " +
 	"('0b9a3c1e-5f6d-4e2a-9b8c-7d6e5f4a3b2c', 'Printer jam', 'open', '2026-01-02T03:04:05.000Z'), " +
-	"('5d2c8e1a-3b4f-4a6e-8c9d-0e1f2a3b4c5d', 'Toner low', 'open', '2026-01-02T03:04:05.000Z');\n"
+	"('5d2c8e1a-3b4f-4a6e-8c9d-0e1f2a3b4c5d', 'Toner low', 'open', '2026-01-02T03:04:05.000Z');\n" +
+	"UPDATE ticket SET note = 'n0te-SECRET-9f3a' WHERE id = '5d2c8e1a-3b4f-4a6e-8c9d-0e1f2a3b4c5d';\n"
 
 // mcpDurableEnv is the environment both dialects' tests run in: the
 // database's field keys, one 32-byte key, and a webhook policy that admits
@@ -204,6 +205,13 @@ func buildRustMcpDurableAPI(t *testing.T, dialects []any) rustMcpDurableAPI {
 		}
 		schemas[name], configs[name] = schema, cfg
 	}
+	// A secret note on the ticket and in its view, which a bridged
+	// occurrence must not carry: the test's own field, not the fixture's.
+	note := func() *ir.FieldDef {
+		return &ir.FieldDef{Name: "note", TypeRef: ir.TypeRef{Name: "string"}, Secret: true}
+	}
+	schemas[db].Types["Ticket"].Fields = append(schemas[db].Types["Ticket"].Fields, note())
+	schemas[api].Types["TicketView"].Fields = append(schemas[api].Types["TicketView"].Fields, note())
 	cfg := *configs[db]
 	cfg.Outputs = map[string]any{
 		"types": map[string]any{"go": map[string]any{"enabled": true}, "rust": map[string]any{"enabled": true}},

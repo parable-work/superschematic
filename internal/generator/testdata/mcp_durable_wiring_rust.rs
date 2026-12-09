@@ -46,6 +46,9 @@ const TICKET: &str = "0b9a3c1e-5f6d-4e2a-9b8c-7d6e5f4a3b2c";
 /// The ticket whose change the events test makes, which the seed wrote too.
 const CHANGED: &str = "5d2c8e1a-3b4f-4a6e-8c9d-0e1f2a3b4c5d";
 
+/// The changed ticket's secret note, which no occurrence carries.
+const NOTE: &str = "n0te-SECRET-9f3a";
+
 /// A webhook's signing secret, as a client sends it.
 const SECRET: &str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
 
@@ -401,6 +404,10 @@ async fn a_ticket_change_is_bridged_into_the_log_and_delivered_to_webhooks() {
         "{occurrence:?}"
     );
     assert!(occurrence.data.get("createdAt").is_none(), "the row, as the API's view: {occurrence:?}");
+    assert_eq!(occurrence.data["note"], json!(null), "the view's secret field is cleared: {occurrence:?}");
+    let leaked = format!("SELECT COUNT(*) FROM mcp_event_log WHERE CAST(payload_json AS TEXT) LIKE '%{NOTE}%'");
+    assert_eq!(scalar(&deps, &leaked).await, 0, "the log holds no secret");
+    assert_eq!(scalar(&deps, "SELECT COUNT(*) FROM mcp_event_log").await, 1, "the log holds the occurrence");
 
     let polled = call(&routes, "alice", "events/poll", json!({"name": "ticket.changed", "cursor": "0"})).await;
     assert_eq!(polled["result"]["events"][0]["eventId"], json!(occurrence.event_id), "{polled}");
@@ -412,6 +419,7 @@ async fn a_ticket_change_is_bridged_into_the_log_and_delivered_to_webhooks() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
     assert!(verify_standard_webhook(SECRET, &headers, &body, now, 300), "the signature verifies: {headers:?}");
     assert_eq!(headers.get("webhook-id"), Some(&occurrence.event_id));
+    assert!(!String::from_utf8_lossy(&body).contains(NOTE), "the webhook's body holds no secret");
     let posted: Value = serde_json::from_slice(&body).expect("a JSON body");
     assert_eq!(posted["subscriptionId"], json!(ok_id), "{posted}");
     assert_eq!(posted["eventId"], json!(occurrence.event_id), "{posted}");

@@ -1381,7 +1381,10 @@ the database has the notifier and the API declares an `@mcpEvents(Table)`
 set. `Wired` hands the notifier a `McpEventBridge`. When a write raises
 the event, the notifier's worker routes it from the dispatch queue. In the
 route's transaction, the bridge reads the row as the system and projects it
-into the event's view. It appends one occurrence of each `@mcpEvent({ event })`
+into the event's payload type. It clears that type's `Secret<T>` and
+`Encrypted<T>` fields, as the Go and TypeScript mask helpers do, so neither
+the log nor a webhook carries their values. An event whose payload is no
+object type of the API is not bridged. It appends one occurrence of each `@mcpEvent({ event })`
 whose subject is the row, and whose `eventId` is named by the event's id and
 the MCP event's name. A route that runs again appends nothing twice. A
 caller sees the occurrence only while it reads the row
@@ -1404,7 +1407,9 @@ read once at start, with a 10 second timeout. A 2xx delivers it. A network
 error, 408, 429 or 5xx is retried with the queue's backoff until its retries
 are spent. Any other answer, a refused target or a bad secret makes the
 delivery dead at once. Three dead deliveries since a subscription last took
-one disable it: it expires. A Rust API reads the field keys only when it
-serves table or row feature operations, so only such an API delivers
-webhooks. `@subscribable({ mcpEvent })` row changes are not bridged yet.
+one disable it: it expires. An API whose events go over a database with
+`@mcpEvents("subscriptions")` reads the field keys from its config, as one
+with table operations does. The build refuses an API that offers a webhook
+and has no such secret. `@subscribable({ mcpEvent })` row changes are not
+bridged yet.
 

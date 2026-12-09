@@ -441,7 +441,8 @@ impl Wired {
     pub fn new(deps: &WiringDeps, wire: Arc<dyn Wire>) -> Result<Self, BoxError> {
         let tables = {{ databaseTypesModule }}::orm::{{ if $w.SQLite }}sqlite{{ else }}postgres{{ end }}::tables(deps.db.clone()){{ if .TableFieldKeys }}
             .with_keys(crate::tables::field_keys(&deps.config)?){{ else if .RowFeatureFieldKeys }}
-            .with_keys(crate::rowfeatures::field_keys(&deps.config)?){{ end }};
+            .with_keys(crate::rowfeatures::field_keys(&deps.config)?){{ else if .McpSubscriptionKeys }}
+            .with_keys(Arc::new(crate::runtime::orm::FieldKeyring::parse(&deps.config.{{ .FieldKeysField }})?)){{ end }};
 {{- if $w.Agents }}
         let requests = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ $w.RequestsConst }})?;
         let agents = Agents::new(tables.clone(), requests.clone(), &wire.agent_endpoint())?{{ if .Providers }}
@@ -1123,17 +1124,16 @@ impl Wired {
             {{ $w.McpEventLogTableExpr }},
             mcp_event_definitions,
         );
-{{- if $w.McpEventSubscriptions }}
+{{- if .McpSubscriptionKeys }}
         // A webhook's callback, and each address it resolves to, is checked
         // against the policy the environment sets (MCP_WEBHOOK_*), read once.
         let mcp_webhook_policy = WebhookPolicy::from_env()?;
         // A webhook subscription's secret is sealed with the field keys.
-        let mcp_events = match tables.keys() {
-            Some(keys) => {
-                mcp_events.with_subscriptions({{ $w.McpEventSubscriptionTableExpr }}, Arc::clone(keys))
-            }
-            None => mcp_events,
-        };
+        let keys = tables
+            .keys()
+            .ok_or("the MCP webhook subscriptions' secrets need the database's field keys")?;
+        let mcp_events =
+            mcp_events.with_subscriptions({{ $w.McpEventSubscriptionTableExpr }}, Arc::clone(keys));
         let mcp_events = mcp_events.with_webhook_policy(mcp_webhook_policy{{ if .DeliversMcpWebhooks }}.clone(){{ end }});
 {{- end }}
 {{- if .BridgesMcpEvents }}
@@ -1145,8 +1145,10 @@ impl Wired {
             .bridge()
 {{- range .MCP.Bridged }}
             .with_source(
-                EventSource::new({{ printf "%q" .Name }}, {{ printf "%q" .Table }}, {{ printf "%q" .Event }}){{ if .View }}
-                    .viewed_as::<crate::types::{{ .View }}>(){{ end }},
+                EventSource::new({{ printf "%q" .Name }}, {{ printf "%q" .Table }}, {{ printf "%q" .Event }})
+                    .viewed_as::<crate::types::{{ .View }}>(){{ if .Mask }}
+                    // Its secret fields are cleared, as the view's mask helper clears them.
+                    .masking(SecretMask::parse({{ .MaskRust }})?){{ end }},
             )?
 {{- end }}
 {{- with .MCP.BridgedAuth }}

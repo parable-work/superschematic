@@ -1,6 +1,7 @@
 package rustrestgen
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -51,17 +52,21 @@ type MCPInfo struct {
 }
 
 // BridgedEvent is an @mcpEvent of an @mcpEvents(Table) set (#1106): its
-// name, its table's type and the table's @event kind, the API's view its
-// row is projected into (empty for the row itself), whether its route
-// needs a caller, and whether it offers webhook delivery.
+// name, its table's type and the table's @event kind, the API's object type
+// its row is projected into, the runtime SecretMask of that type's secret
+// fields as JSON (empty for none), whether its route needs a caller, and
+// whether it offers webhook delivery.
 type BridgedEvent struct {
-	Name, Table, Event, View string
-	RequiresAuth, Webhook    bool
+	Name, Table, Event, View, Mask string
+	RequiresAuth, Webhook          bool
 }
 
 // bridgedEventsOf is the @mcpEvent of each @mcpEvents(Table) set of
-// schema, the API's. An @subscribable({ mcpEvent }) row change is not
-// bridged: its occurrence's id and its payload per caller are undecided.
+// schema, the API's, whose payload is one of its object types, as Go's
+// are bridged: the row is projected into that type and its secret fields
+// cleared, so the raw row never reaches the log. An @subscribable({
+// mcpEvent }) row change is not bridged: its occurrence's id and its
+// payload per caller are undecided.
 func bridgedEventsOf(schema *ir.Schema) []BridgedEvent {
 	var out []BridgedEvent
 	for _, set := range schema.OperationSets {
@@ -79,15 +84,97 @@ func bridgedEventsOf(schema *ir.Schema) []BridgedEvent {
 				RequiresAuth: (op.Auth || len(op.Permissions) > 0) && !op.Public,
 				Webhook:      slices.Contains(op.MCPEvent.EffectiveModes(), ir.MCPEventModeWebhook),
 			}
-			if ref := op.TypeRef; !ref.IsArray && !ref.IsMap {
-				if td := schema.Types[ref.Name]; td != nil && td.Role == ir.RoleAPIView {
-					b.View = ref.Name
+			ref := op.TypeRef
+			td := schema.Types[ref.Name]
+			if ref.IsArray || ref.IsMap || !isAPIObjectType(td) {
+				continue
+			}
+			b.View = ref.Name
+			if mask := secretMaskOf(schema, td, map[string]bool{}); len(mask) > 0 {
+				text, err := json.Marshal(mask)
+				if err != nil {
+					panic(err) // maps of strings, bools and nils always marshal
 				}
+				b.Mask = string(text)
 			}
 			out = append(out, b)
 		}
 	}
 	return out
+}
+
+// isAPIObjectType reports whether td is an object type of the API's own,
+// which its crate's types module declares.
+func isAPIObjectType(td *ir.TypeDef) bool {
+	if td == nil || td.Role == ir.RoleDBTable {
+		return false
+	}
+	return td.Role == ir.RoleAPIView || td.Role == ir.RoleAPIInput || td.Role == ir.RoleEmbeddedStruct || len(td.Fields) > 0
+}
+
+// secretMaskOf is the runtime's SecretMask of td, by its fields' JSON
+// names, as the Go and TypeScript mask helpers clear them: a Secret<T> or
+// Encrypted<T> field becomes null when optional, [] when a list, {} when a
+// map, and its type's zero otherwise; a field that holds an object type of
+// schema with secret fields of its own is masked in turn. seen breaks a
+// cycle.
+func secretMaskOf(schema *ir.Schema, td *ir.TypeDef, seen map[string]bool) map[string]any {
+	if td == nil || seen[td.Name] {
+		return nil
+	}
+	seen[td.Name] = true
+	defer delete(seen, td.Name)
+	mask := map[string]any{}
+	for _, fd := range td.Fields {
+		if fd == nil {
+			continue
+		}
+		ref := fd.TypeRef
+		if fd.Secret || fd.EncryptedAtRest {
+			mask[fd.Name] = map[string]any{"clear": secretZero(fd)}
+			continue
+		}
+		nested := schema.Types[ref.Name]
+		if !isAPIObjectType(nested) {
+			continue
+		}
+		if inner := secretMaskOf(schema, nested, seen); len(inner) > 0 {
+			mask[fd.Name] = map[string]any{"nested": map[string]any{"mask": inner, "map": ref.IsMap}}
+		}
+	}
+	return mask
+}
+
+// secretZero is the value a secret field is cleared to.
+func secretZero(fd *ir.FieldDef) any {
+	ref := fd.TypeRef
+	switch {
+	case !fd.Required:
+		return nil
+	case ref.IsArray:
+		return []any{}
+	case ref.IsMap:
+		return map[string]any{}
+	}
+	switch ref.Name {
+	case "string":
+		return ""
+	case "boolean", "bool":
+		return false
+	case "int", "integer", "int32", "int64", "float", "float32", "float64", "number":
+		return 0
+	}
+	return nil
+}
+
+// MaskRust is the mask as a Rust raw string literal.
+func (b BridgedEvent) MaskRust() string {
+	return rustutil.RawString(b.Mask)
+}
+
+// BridgesMasks reports whether a bridged event's view has a secret field.
+func (m *MCPInfo) BridgesMasks() bool {
+	return slices.ContainsFunc(m.Bridged, func(b BridgedEvent) bool { return b.Mask != "" })
 }
 
 // BridgedAuth is the names of the bridged events whose route needs a

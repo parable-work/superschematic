@@ -134,12 +134,11 @@ impl Wired {
         // against the policy the environment sets (MCP_WEBHOOK_*), read once.
         let mcp_webhook_policy = WebhookPolicy::from_env()?;
         // A webhook subscription's secret is sealed with the field keys.
-        let mcp_events = match tables.keys() {
-            Some(keys) => {
-                mcp_events.with_subscriptions(&McpEventSubscriptionTable::DEFAULT, Arc::clone(keys))
-            }
-            None => mcp_events,
-        };
+        let keys = tables
+            .keys()
+            .ok_or("the MCP webhook subscriptions' secrets need the database's field keys")?;
+        let mcp_events =
+            mcp_events.with_subscriptions(&McpEventSubscriptionTable::DEFAULT, Arc::clone(keys));
         let mcp_events = mcp_events.with_webhook_policy(mcp_webhook_policy.clone());
         let deliveries = QueueDefinition::parse(database_types::queues::MCP_EVENT_DELIVERY_QUEUE)?;
         // The database's @event each @mcpEvents set's events bridge.

@@ -450,7 +450,32 @@ func (o *APIOutput) BridgesMcpEvents() bool {
 // delivery, the database has the subscriptions and their deliveries'
 // queue, and the crate reads the field keys their secrets are sealed with.
 func (o *APIOutput) DeliversMcpWebhooks() bool {
-	return o.BridgesMcpEvents() && o.MCP.BridgesWebhooks() && o.Wiring().McpDeliveries != "" && o.AnyFieldKeys()
+	return o.BridgesMcpEvents() && o.MCP.BridgesWebhooks() && o.Wiring().McpDeliveries != "" && o.McpSubscriptionKeys()
+}
+
+// McpSubscriptionKeys reports whether src/wiring.rs keeps the MCP
+// endpoint's webhook subscriptions (#1106): the database has them, and the
+// crate reads the field keys their secrets are sealed with. Tables takes the
+// keys from the config even when no table or row feature operation does.
+func (o *APIOutput) McpSubscriptionKeys() bool {
+	w := o.Wiring()
+	return o.WiresMcpEvents() && w.McpEventSubscriptions != "" && o.FieldKeysField() != ""
+}
+
+// checkMcpWebhookKeys refuses a crate whose MCP endpoint offers an event by
+// webhook over a database with webhook subscriptions, and whose Deps names
+// no field keys to seal and open their secrets with (#1106): its webhooks
+// would never be kept or delivered.
+func (o *APIOutput) checkMcpWebhookKeys(deps *DepsInfo) error {
+	if deps.Wiring == nil || deps.Wiring.McpEventLog == "" || deps.Wiring.McpEventSubscriptions == "" || o.MCP == nil || deps.FieldKeys != "" {
+		return nil
+	}
+	for _, ev := range o.MCP.Events {
+		if slices.Contains(ev.DeliveryModes, ir.MCPEventModeWebhook) {
+			return fmt.Errorf("rustrestgen: %s's MCP event %s offers webhook delivery over %s's @mcpEvents(\"subscriptions\"), whose signing secrets are sealed with the database's field keys, and its Deps names no field of its config that holds them; set outputs.sql.encryption.key in %s's config and declare that secret in the API's @envVars class", o.SchemaName, ev.Name, deps.Database, deps.Database)
+		}
+	}
+	return nil
 }
 
 // ServerRunsMcpWebhooks reports whether the server delivers the webhooks
@@ -487,11 +512,14 @@ func (o *APIOutput) WiringMcpUse() string {
 	}
 	if o.WiresMcpEvents() {
 		names = append(names, "EventDefinition", "EventSet", "McpEventLogTable", "SqlEventSet")
-		if w.McpEventSubscriptions != "" {
+		if o.McpSubscriptionKeys() {
 			names = append(names, "McpEventSubscriptionTable", "WebhookPolicy")
 		}
 		if o.BridgesMcpEvents() {
 			names = append(names, "EventSource", "NotifierSubjectAuthorizer")
+			if o.MCP.BridgesMasks() {
+				names = append(names, "SecretMask")
+			}
 		}
 		if o.DeliversMcpWebhooks() {
 			names = append(names, "McpEventDelivery", "McpWebhookDeliveries")

@@ -30,6 +30,17 @@ const (
 // on and its Deps set, over Postgres or, with sqlite, the SQLite file.
 func mcpDurableOutput(t *testing.T, sqlite bool, workers ...WorkerInfo) *APIOutput {
 	t.Helper()
+	output, err := mcpDurableDeps(t, sqlite, nil, "mcp_durable_field_keys", workers...)
+	if err != nil {
+		t.Fatalf("set deps: %v", err)
+	}
+	return output
+}
+
+// mcpDurableDeps is mcpDurableOutput with the API changed by mutate, when
+// set, and fieldKeys its Deps' field of the field keys: SetDeps' error.
+func mcpDurableDeps(t *testing.T, sqlite bool, mutate func(api *ir.Schema), fieldKeys string, workers ...WorkerInfo) (*APIOutput, error) {
+	t.Helper()
 	db, err := loader.LoadService(filepath.Join(fixturesDir, mcpDurableDB))
 	if err != nil {
 		t.Fatalf("load %s: %v", mcpDurableDB, err)
@@ -37,6 +48,9 @@ func mcpDurableOutput(t *testing.T, sqlite bool, workers ...WorkerInfo) *APIOutp
 	api, err := loader.LoadService(filepath.Join(fixturesDir, mcpDurableAPI))
 	if err != nil {
 		t.Fatalf("load %s: %v", mcpDurableAPI, err)
+	}
+	if mutate != nil {
+		mutate(api)
 	}
 	outDir := t.TempDir()
 	output, err := generateFrom(api, apiSource{upstream: mcpDurableDB, upstreamIR: db}, Options{
@@ -52,16 +66,54 @@ func mcpDurableOutput(t *testing.T, sqlite bool, workers ...WorkerInfo) *APIOutp
 		t.Fatalf("generate %s: %v, %v", mcpDurableAPI, output, err)
 	}
 	output.Workers = append(output.Workers, workers...)
-	if err := output.SetDeps(DepsInfo{
+	return output, output.SetDeps(DepsInfo{
 		Database:           mcpDurableDB,
 		SQLite:             sqlite,
 		DatabaseTypesCrate: naming.Default().RustTypesCrate(mcpDurableDB),
 		DatabaseTypesPath:  "../../types/rust/" + mcpDurableDB,
-		FieldKeys:          "mcp_durable_field_keys",
-	}); err != nil {
+		FieldKeys:          fieldKeys,
+	})
+}
+
+// TestMcpWebhooksTakeTheFieldKeys: an API that serves no table operation
+// still reads the field keys from its config for its webhook
+// subscriptions, and delivers them, and one whose Deps names no field keys
+// is refused, since its webhooks would never be kept (#1106).
+func TestMcpWebhooksTakeTheFieldKeys(t *testing.T) {
+	noTableOperations := func(api *ir.Schema) {
+		for _, set := range api.OperationSets {
+			for _, op := range set.Operations {
+				op.TableOperation = nil
+			}
+		}
+	}
+	output, err := mcpDurableDeps(t, false, noTableOperations, "mcp_durable_field_keys")
+	if err != nil {
 		t.Fatalf("set deps: %v", err)
 	}
-	return output
+	if output.TableFieldKeys() || !output.McpSubscriptionKeys() || !output.ServerRunsMcpWebhooks() {
+		t.Fatalf("table keys %v, subscription keys %v, webhooks %v: want the subscriptions' keys and their deliveries", output.TableFieldKeys(), output.McpSubscriptionKeys(), output.ServerRunsMcpWebhooks())
+	}
+	outDir := t.TempDir()
+	if err := WriteAPI(output, outDir); err != nil {
+		t.Fatal(err)
+	}
+	wiring, err := os.ReadFile(filepath.Join(outDir, "src", WiringFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		".with_keys(Arc::new(crate::runtime::orm::FieldKeyring::parse(&deps.config.mcp_durable_field_keys)?))",
+		"mcp_events.with_subscriptions(&McpEventSubscriptionTable::DEFAULT, Arc::clone(keys));",
+		"pub async fn run_mcp_webhook_deliveries(",
+	} {
+		if !strings.Contains(string(wiring), want) {
+			t.Errorf("src/wiring.rs lacks %q:\n%s", want, wiring)
+		}
+	}
+	if _, err := mcpDurableDeps(t, false, noTableOperations, ""); err == nil || !strings.Contains(err.Error(), "offers webhook delivery") {
+		t.Errorf("no field keys: %v, want the build refused", err)
+	}
 }
 
 // TestWriteRustAPIGoldenMcpDurableWiring pins the wiring of
