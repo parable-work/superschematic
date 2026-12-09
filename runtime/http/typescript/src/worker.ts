@@ -1,4 +1,7 @@
 import type { Logger } from './logger.js';
+import { isDeadLetter } from './queue-core.js';
+
+export { DeadLetter, isDeadLetter } from './queue-core.js';
 import { restoreWorkerTenantContext, withTenant } from './tenancy.js';
 
 /*
@@ -213,6 +216,8 @@ export interface WorkerQueue {
   complete(id: string, token: string): Promise<void>;
   /** Records cause on a claimed message and resolves to whether it is dead. */
   fail(id: string, token: string, cause: string): Promise<boolean>;
+  /** Records cause on a claimed message and makes it dead at once, for a handler's DeadLetter; without it a DeadLetter fails the message as any error does. */
+  bury?(id: string, token: string, cause: string): Promise<void>;
   release(id: string, token: string): Promise<void>;
   /** Deletes up to limit messages done for the queue's retention and resolves to how many; without it the worker prunes nothing. */
   prune?(limit: number): Promise<number>;
@@ -594,9 +599,12 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
     failedCount++;
     const cause = causeOf(error).slice(0, MAX_CAUSE);
     try {
-      const dead = await withTimeout(queue.fail(message.id, message.token, cause));
+      // A failure trying again cannot mend makes the message dead at once.
+      const buried = isDeadLetter(error) && queue.bury !== undefined;
+      const dead = buried ? (await withTimeout(queue.bury!(message.id, message.token, cause)), true) : await withTimeout(queue.fail(message.id, message.token, cause));
       workerMetricsRecorder?.recordOutcome(queue.name, dead ? 'dead' : 'retried');
-      if (dead) logger.error('message failed and is dead: its retries are spent', { ...fields, error: cause });
+      if (buried) logger.error('message failed for good and is dead', { ...fields, error: cause });
+      else if (dead) logger.error('message failed and is dead: its retries are spent', { ...fields, error: cause });
       else logger.warn('message failed and will be retried', { ...fields, error: cause });
     } catch (recordError) {
       workerMetricsRecorder?.recordOutcome(queue.name, 'error');

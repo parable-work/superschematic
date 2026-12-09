@@ -133,6 +133,25 @@ export class ClaimLostError extends Error {
   }
 }
 
+/**
+ * Thrown by a handler for a failure that trying again cannot mend: the
+ * worker makes the message dead at once (Queue.bury) in place of retrying
+ * it, where its queue can.
+ */
+export class DeadLetter extends Error {
+  readonly deadLetter = true;
+
+  constructor(message: string, options?: { readonly cause?: unknown }) {
+    super(message, options);
+    this.name = 'DeadLetter';
+  }
+}
+
+/** Whether error is a DeadLetter, of this copy of the runtime or another. */
+export function isDeadLetter(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { deadLetter?: unknown }).deadLetter === true;
+}
+
 /** A claimed message: its ID, the token of the claim, which attempt this is, from 1, optional W3C traceparent, optional tenantId, and the message. */
 export interface QueueClaim<M> {
   readonly id: string;
@@ -179,6 +198,12 @@ export interface Queue<M> {
    * whether the message is dead.
    */
   fail(id: string, token: string, cause: string): Promise<boolean>;
+  /**
+   * Records cause on the message id, which token claims, and makes it dead
+   * at once, whatever retries it has left: a failure that trying again
+   * cannot mend. It runs the fail statement with no retries.
+   */
+  bury?(id: string, token: string, cause: string): Promise<void>;
   /** Holds the message id, which token claims, for leaseSeconds from now, the queue's lease unless given. */
   extend(id: string, token: string, leaseSeconds?: number): Promise<void>;
   /** Gives the message id, which token claims, back, due at once, its attempt not counted. */

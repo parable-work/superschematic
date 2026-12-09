@@ -207,12 +207,12 @@ export function sqliteQueue<M, Enqueue = M>(db: SqlDatabase, queue: QueueDefinit
       return out;
     },
     complete: (id, token) => update('complete', statements.complete, id, token),
-    async fail(id, token, cause) {
+    async fail(id, token, cause, retries: number = queue.retries) {
       let rows: { state?: unknown }[];
       try {
         ({ results: rows } = await db
           .prepare(statements.fail)
-          .bind(id, token, queue.retries, queue.backoffSeconds, cause, queue.maxBackoffSeconds)
+          .bind(id, token, retries, queue.backoffSeconds, cause, queue.maxBackoffSeconds)
           .all<{ state?: unknown }>());
       } catch (error) {
         throw new Error(`fail message ${id} on ${queue.table}: ${errorMessage(error)}`, { cause: error });
@@ -220,6 +220,10 @@ export function sqliteQueue<M, Enqueue = M>(db: SqlDatabase, queue: QueueDefinit
       const row = rows[0];
       if (row === undefined) throw new ClaimLostError(`fail message ${id} on ${queue.table}: ${new ClaimLostError().message}`);
       return row.state === 'dead';
+    },
+    async bury(id, token, cause) {
+      // The fail statement with no retries: attempts > -1 always holds.
+      await (claims.fail as (id: string, token: string, cause: string, retries: number) => Promise<boolean>)(id, token, cause, -1);
     },
     extend: (id, token, leaseSeconds = queue.leaseSeconds) => update('extend', statements.extend, id, token, [leaseSeconds]),
     release: (id, token) => update('release', statements.release, id, token),

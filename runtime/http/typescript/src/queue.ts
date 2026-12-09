@@ -185,14 +185,14 @@ export function postgresQueue<M, Enqueue = M>(pool: QueuePool, queue: QueueDefin
       return out;
     },
     complete: (id, token) => update('complete', queue.statements.complete, id, token),
-    async fail(id, token, cause) {
+    async fail(id, token, cause, retries: number = queue.retries) {
       let rows: unknown[];
       try {
         ({ rows } = await onceMoreOnKeyHeld(() =>
           runWithRLS((runner) =>
             runner.query({
               text: queue.statements.fail,
-              values: [id, token, queue.retries, queue.backoffSeconds, cause, queue.maxBackoffSeconds],
+              values: [id, token, retries, queue.backoffSeconds, cause, queue.maxBackoffSeconds],
             })
           )
         ));
@@ -202,6 +202,10 @@ export function postgresQueue<M, Enqueue = M>(pool: QueuePool, queue: QueueDefin
       const row = rows[0] as { state?: unknown } | undefined;
       if (row === undefined) throw new ClaimLostError(`fail message ${id} on ${queue.table}: ${new ClaimLostError().message}`);
       return row.state === 'dead';
+    },
+    async bury(id, token, cause) {
+      // The fail statement with no retries: attempts > -1 always holds.
+      await (claims.fail as (id: string, token: string, cause: string, retries: number) => Promise<boolean>)(id, token, cause, -1);
     },
     extend: (id, token, leaseSeconds = queue.leaseSeconds) => update('extend', queue.statements.extend, id, token, [leaseSeconds]),
     release: (id, token) => update('release', queue.statements.release, id, token),

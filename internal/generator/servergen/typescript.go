@@ -470,6 +470,14 @@ type TypeScriptWorker struct {
 	// through mcpBridge(router) as the task's caller.
 	MCPTasks bool
 
+	// MCPDeliveries is set for a worker of the @mcpEvents("deliveries")
+	// queue (#1106): worker.ts hands each message to the API's
+	// mcpEventDeliverer, which POSTs it, signed, under the webhook target
+	// policy, opening each subscription's secret with
+	// MCPDeliveriesFieldKeys, the expression of the database's field keys.
+	MCPDeliveries          bool
+	MCPDeliveriesFieldKeys string
+
 	// TenantScoped reports whether the worker's queue (or any of a behavior
 	// worker's queues) carries a tenant_id column (#923): worker entrypoints
 	// restore TenantContext via restoreWorkerTenantContext and withTenant
@@ -637,6 +645,10 @@ type TypeScriptAPI struct {
 	Runtime        bool
 	DepsBase       string
 	RuntimeOptions string
+	// MCPEventBridge is true when the notifier's bridge fans webhooks
+	// out: the runtime options take mcpEvents.subscriberPrincipal from
+	// the implementation's mcpEventSubscriberPrincipal (#1106).
+	MCPEventBridge bool
 	RuntimeRoutes  string
 	RuntimeMCP     bool
 	// EnvironmentSearch holds the stack-level environment search wiring for
@@ -774,6 +786,11 @@ type TypeScriptAPI struct {
 	MCPEventStore     string
 	MCPEventHub       string
 	MCPEventFieldKeys string
+	// MCPEventWebhooks is true when its event store fans webhooks out,
+	// whose subscribers the server narrows to what they hold now
+	// (mcpEventSubscribers: the implementation's mcpEventSubscriberPrincipal,
+	// or the identity store's user).
+	MCPEventWebhooks bool
 
 	// Row-level multi-tenancy (#923): populated when the API or its database
 	// enables tenancy and the entrypoint builds a router.
@@ -1142,6 +1159,16 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				return nil, fmt.Errorf("stack %s: worker %s of %s claims %s, the @mcpTasks(\"work\") queue, whose durable MCP tasks a Workers drain does not run yet; run the worker in a container (#1106)", in.Stack, in.Server, o.SchemaName, w.Queue)
 			}
 		}
+		if s.Worker.MCPDeliveries {
+			if !o.WebhookMCPEvents() {
+				return nil, fmt.Errorf("stack %s: worker %s of %s claims %s, the @mcpEvents(\"deliveries\") queue of %s, and %s's MCP endpoint serves no event with webhook delivery over %s's @mcpEvents(\"log\") and @mcpEvents(\"subscriptions\"); give an event modes: [webhook], or drop the worker (#1106)", in.Stack, in.Server, o.SchemaName, w.Queue, o.Deps.Database, o.SchemaName, o.Deps.Database)
+			}
+			if in.Workers {
+				// postWebhook connects over node:http with a checked lookup,
+				// which a Worker has not.
+				return nil, fmt.Errorf("stack %s: worker %s of %s claims %s, the @mcpEvents(\"deliveries\") queue, whose webhook POSTs a Workers drain does not send; run the worker in a container (#1106)", in.Stack, in.Server, o.SchemaName, w.Queue)
+			}
+		}
 		if w.Behavior != nil {
 			// A behavior worker runs its table's deadlines and changes
 			// through the repositories, claimed over the pool, or over the
@@ -1291,6 +1318,14 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		// The runtime pieces its database declares (D159, D153, D157,
 		// D152, D155, D156, D158).
 		api.planRuntime(o, stem, taken, !needsRouter)
+		if s.Worker != nil && s.Worker.MCPDeliveries {
+			// The deliverer opens each subscription's secret with the
+			// database's field keys (D85).
+			if o.Deps.ORMFieldKeys == "" || api.Config == "" {
+				return nil, fmt.Errorf("stack %s: worker %s of %s claims %s, the @mcpEvents(\"deliveries\") queue, and %s's config holds no field keys to open the subscriptions' secrets with; set outputs.sql.encryption on %s (#1106)", in.Stack, in.Server, o.SchemaName, s.Worker.Queue, o.SchemaName, o.Deps.Database)
+			}
+			s.Worker.MCPDeliveriesFieldKeys = api.Config + "." + o.Deps.ORMFieldKeys
+		}
 		if s.Worker != nil && s.Worker.MCPTasks && api.Router == "" {
 			// The task worker runs each task's call through the router
 			// (#1106).
@@ -1370,6 +1405,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 					api.MCPEventHub = d.SubscriptionsHub
 				}
 				api.MCPEventStore = d.Var
+				api.MCPEventWebhooks = o.WebhookMCPEvents()
 			}
 			if o.HasSubscribable() && mountRoutes {
 				if d.SubscriptionsHub == "" {
@@ -1789,6 +1825,20 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 		}
 		if !workers && a.MCPEventHub != "" {
 			opts = append(opts, "subscriptions: "+a.MCPEventHub)
+		}
+		if a.ORM {
+			// An occurrence about a row is read only by a caller who reads
+			// the row through its table's repository (#1106).
+			opts = append(opts, "subjects: "+a.Deps+".orm")
+		}
+		if a.MCPEventWebhooks {
+			// A webhook subscriber is narrowed to what it holds now
+			// before each fan-out, as the Go server narrows it.
+			arg := ""
+			if a.Identity != "" && a.Database != nil && a.Database.Store != "" {
+				arg = ", { store: " + a.Database.Store + " }"
+			}
+			opts = append(opts, "subscriberPrincipal: "+a.Module+".mcpEventSubscribers("+a.Impl+", "+a.Deps+arg+")")
 		}
 		if a.Authenticate != "" || a.Identity != "" {
 			// Each event is read only by a caller its route would

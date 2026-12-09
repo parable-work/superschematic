@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createLogger } from './logger';
+import { DeadLetter } from './queue-core';
 import {
   DEFAULT_DRAIN_IDLE_MS,
   PRUNE_BATCH,
@@ -32,6 +33,7 @@ class FakeQueue {
   failed = new Map<string, string>();
   released: string[] = [];
   extended = new Map<string, number>();
+  buried = new Map<string, string>();
   claimErrors = 0;
 
   constructor(readonly leaseSeconds: number) {}
@@ -64,6 +66,9 @@ class FakeQueue {
       },
       release: async id => {
         this.released.push(id);
+      },
+      bury: async (id, _token, cause) => {
+        this.buried.set(id, cause);
       },
     };
   }
@@ -115,6 +120,22 @@ describe('runWorker', () => {
     })) {
       expect(lines.some(line => line.msg === msg && line.message === message && line.queue === 'Fake')).toBe(true);
     }
+  });
+
+  test('a handler that throws a DeadLetter buries its message, which is dead without a retry', async () => {
+    const f = new FakeQueue(60);
+    f.add('gone', async () => {
+      throw new DeadLetter('the endpoint answered 410');
+    });
+    const { lines, logger } = logs();
+    const stop = new AbortController();
+    const stopped = runWorker(f.queue(), { signal: stop.signal, concurrency: 1, idleMs: 10, logger });
+    await waitFor('the burial', () => f.buried.size === 1);
+    stop.abort();
+    await stopped;
+    expect(Object.fromEntries(f.buried)).toEqual({ gone: 'the endpoint answered 410' });
+    expect(f.failed.size).toBe(0);
+    expect(lines.some(line => line.msg === 'message failed for good and is dead' && line.message === 'gone')).toBe(true);
   });
 
   test('no more handlers run at once than the concurrency, and a slot that frees is claimed for', async () => {

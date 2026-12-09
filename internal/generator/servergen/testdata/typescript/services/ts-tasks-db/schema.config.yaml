@@ -1,10 +1,12 @@
 # The database of ts-tasks, which lists sqlite first (D64): it keeps the
-# MCP endpoint's durable tasks, their work queue and the MCP events' log
-# (#1106), and the reports the tasks write.
+# MCP endpoint's durable tasks, their work queue, the MCP events' log, the
+# webhook subscriptions, their secrets sealed with the keys ts-tasks'
+# TsTasksKeys names, and their deliveries' queue (#1106), and the reports
+# the tasks write.
 name: ts-tasks-db
 kind: DB
 outputs:
   types:
     go: { enabled: true }
     typescript: { enabled: true }
-  sql: { dialects: [sqlite, postgres] }
+  sql: { dialects: [sqlite, postgres], encryption: { key: TsTasksKeys.TS_TASKS_FIELD_KEYS } }

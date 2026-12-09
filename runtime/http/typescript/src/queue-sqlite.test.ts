@@ -299,6 +299,18 @@ describe('the queue client on SQLite', () => {
     expect(await queue.claim(1)).toEqual([]);
   });
 
+  test('bury makes a message dead at its first attempt, whatever retries it has left', async () => {
+    const [db] = database();
+    await enqueueSqlite(db, orderPlaced, MESSAGE);
+    const queue = sqliteQueue(db, orderPlaced);
+    const [claim] = await queue.claim(1);
+    await queue.bury!(claim!.id, claim!.token, 'gone for good');
+    const r = await row(db, claim!.id);
+    expect(r.state).toBe('dead');
+    expect(r.last_error).toBe('gone for good');
+    expect(await queue.claim(1)).toEqual([]);
+  });
+
   test('extend, release and complete change a message while its token claims it, and an expired claim is claimed again', async () => {
     const [db] = database();
     await enqueueSqlite(db, orderPlaced, MESSAGE);

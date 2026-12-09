@@ -402,6 +402,10 @@ export type DepsBase = {{ if .BuildsRuntime }}Omit<Deps, {{ join .RuntimeMembers
  * (runtime.ts): each piece's options, which override the generated ones.
  */
 export interface RuntimeOptions {
+{{- if .MCPEventBridgeSubscribers }}
+  /** The notifier's bridge of DB @event into the MCP event log (#1106): the principal a webhook subscriber is now, which narrows what it subscribed with (mcpEventSubscribers). */
+  readonly mcpEvents?: { readonly subscriberPrincipal?: import('{{ .RuntimePackage }}/mcp').McpEventSubscriberLookup };
+{{- end }}
 {{- if .HasNotifier }}
   /** The notifier's (D153) beside its ORM and its dispatch queue: its reply actions by event kind, its default channels, its renderer. */
   readonly notifier?: Partial<Omit<NotifierOptions, 'orm' | 'dispatch'>>;

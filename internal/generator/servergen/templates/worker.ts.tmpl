@@ -125,6 +125,13 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
     tools: {{ $api.Module }}.mcpBridge({{ $api.Router }}),
     principalOf: await mcpTaskPrincipalOf({{ $api.Impl }}, {{ $api.Deps }}{{ if $api.Identity }}, identityTaskPrincipal({{ $api.Identity }}){{ end }}),
   });
+{{- else if .Worker.MCPDeliveries }}
+  // The @mcpEvents("deliveries") queue (#1106): each message is one
+  // occurrence for one webhook subscription, which the deliverer signs and
+  // POSTs under the webhook target policy (MCP_WEBHOOK_ALLOW_*). A
+  // transient failure is retried after the queue's backoff; a permanent
+  // one is dead at once (bury).
+  const mcpDeliveries = {{ $api.Module }}.mcpEventDeliverer({{ $db.Var }}, { fieldKeys: {{ .Worker.MCPDeliveriesFieldKeys }} });
 {{- else if .Worker.Handler }}
   // A queue of {{ .Worker.HandlerPiece }}: its handler takes each
   // message as it is, and the implementation has no method for it.
@@ -161,15 +168,18 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
           ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
           handle: (handlerSignal: AbortSignal) => {
             const tenant = restoreWorkerTenantContext(claim.tenantId ?? '');
-            return withTenant(tenant, () => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}));
+            return withTenant(tenant, () => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.MCPDeliveries }}mcpDeliveries.handle(claim, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}));
           },
 {{- else }}
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
+          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.MCPDeliveries }}mcpDeliveries.handle(claim, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
 {{- end }}
         })),
       extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
       complete: (id, token) => queue.complete(id, token),
       fail: (id, token, cause) => queue.fail(id, token, cause),
+{{- if .Worker.MCPDeliveries }}
+      bury: (id, token, cause) => queue.bury!(id, token, cause),
+{{- end }}
       release: (id, token) => queue.release(id, token),
       prune: {{ if .Worker.MCPTasks }}async limit => (await queue.prune(limit)) + (await mcpTasks.prune(limit)){{ else if .Worker.Transcripts }}async limit => (await queue.prune(limit)) + (await {{ $api.Deps }}.agents.prune(limit)){{ else if .Worker.Upkeep }}async limit => (await queue.prune(limit)) + (await upkeep(limit)){{ else }}limit => queue.prune(limit){{ end }},
 {{- if not $db.SQLite }}

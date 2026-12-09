@@ -1411,11 +1411,51 @@ runtime's `SqlMcpEventStore` over it (`mcpEventStore` in `mcp.ts`) and wires it
 for you. `events/poll` and `events/stream` read the log, so every replica
 answers the same cursors. A stream wakes on the database's change notices
 (Postgres `LISTEN` on `superschematic_changes`, a SQLite file's commits in the
-process), and looks again every 30 seconds. Each event's occurrences are kept
+process), and looks again every 30 seconds. While it waits it sends an SSE
+comment every 5 seconds, so an idle timeout does not close it. Each event's occurrences are kept
 for its `retentionSeconds`. A cursor older than that is answered
 `truncated: true`. `events/subscribe` keeps a subscription in
-`@mcpEvents("subscriptions")` with its secret encrypted. Writing database
-events into the log, and delivering webhooks, are not built yet.
+`@mcpEvents("subscriptions")` with its secret encrypted. It refuses a
+callback the webhook target policy refuses (`loadWebhookPolicy()` unless the
+server passes `webhookPolicy`).
+
+In TypeScript, the notifier bridges the database's `@event` into the log, as
+the Go server does. Each `@mcpEvent({ event })` of an `@mcpEvents(Table)` set
+whose payload is an object type is bridged, when the database has a notifier.
+In the routing transaction, the notifier reads the row as the system and
+projects it into the payload type, with secrets masked. It then writes one
+occurrence whose subject is the row. A route that runs again writes nothing
+twice. A reader sees the occurrence only while it reads the row through the
+table's repository. A reader the repositories cannot act as, one whose
+subject is no user's UUID, sees none. `@subscribable({ mcpEvent })` row
+changes are not bridged in TypeScript yet.
+
+`events/subscribe` records the subscriber in `callerSubject` as JSON: the
+caller, the principal's subject and kind, and its permissions.
+`events/unsubscribe` matches the caller. An event that offers `"webhook"` fans
+out in the same transaction. Each subscription that has not expired gets a
+delivery on `@queue() @mcpEvents("deliveries")` when three things hold:
+
+- its subscriber's recorded permissions, narrowed to what it holds now, pass
+  the event's check;
+- the subscriber reads the row;
+- its filter matches.
+
+A user's permissions are narrowed to the roles the identity store says the
+user holds now, and a disabled user gets no delivery. A party or an agent
+run reads the row through the grants it holds now. An implementation that
+exports `mcpEventSubscriberPrincipal(deps)` answers who a subscriber is now
+instead. Without either, the recorded permissions stand.
+
+A `@worker` of that queue runs the generated `mcpEventDeliverer`, in a
+container, not in a Workers drain. It POSTs the same body as the Go server:
+the occurrence and the `subscriptionId`. It signs with the subscription's
+secret (`webhook-id` is the `eventId`), and sends through `postWebhook` under
+`loadWebhookPolicy()`, with a 10 second timeout. The rules are the Go
+server's. A 2xx delivers it. A network error, 408, 429 or 5xx is retried with
+the queue's backoff until its retries are spent. Any other answer, a refused
+target, or a secret that cannot sign makes the delivery dead at once. Three
+dead deliveries since a subscription last took one disable it: it expires.
 
 An event is read only by a caller its operation's route would admit. An event
 whose operation needs a signed-in caller, or names permissions, is left out of

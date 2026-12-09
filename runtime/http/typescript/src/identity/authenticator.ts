@@ -90,6 +90,23 @@ export function identityTaskPrincipal(service: { readonly store: IdentityStore }
 }
 
 /**
+ * The principal a webhook subscriber is now (#1106), as the event store's
+ * fan-out narrows it: a user, by identityTaskPrincipal, with the roles the
+ * user holds now, of whose permissions the store keeps those the
+ * subscriber was granted when it subscribed. A user since disabled, or
+ * waiting for approval, is refused, and gets no delivery. Another kind of
+ * subscriber, a party or an agent run, is not the identity store's: null,
+ * which keeps what it subscribed with.
+ */
+export function identityEventSubscriberPrincipal(service: { readonly store: IdentityStore }): (subscriber: { readonly subject?: string; readonly kind?: string }) => Promise<Principal | null> {
+  const lookup = identityTaskPrincipal(service);
+  return async subscriber => {
+    if (subscriber.subject === undefined || (subscriber.kind !== undefined && subscriber.kind !== 'user')) return null;
+    return lookup('', { subject: subscriber.subject });
+  };
+}
+
+/**
  * The router's Authenticator over the identity service. A request with no
  * credential has no principal (null), so the route's gate answers 401, and
  * a service the engine lets stand in for an end user still can; any other
