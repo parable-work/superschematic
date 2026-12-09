@@ -847,6 +847,14 @@ type's `behaviors[].name` is one of the registered behaviors, and each
 `config` is held to that behavior's config schema. A type's `display` is
 held to the schema of `@display`'s argument, which the core registers.
 
+A binary whose extension registers a
+[capability profile](/superschematic/extending/write-an-extension/#a-curated-subset-of-the-core)
+prints the schema narrowed to it: `kind`, `behaviors` and `bundles` list
+what the profile allows, and a node has no property that only prohibited
+decorators and type wrappers write. The readers validate a file against
+the schema that is not narrowed, and the load then names the profile and
+each construct it prohibits.
+
 ```
 superschematic json-schema
 superschematic json-schema --config
@@ -2001,6 +2009,12 @@ place of documentation that could describe another version.
   behavior gives its config's JSON Schema.
 - `capabilities`: the [capability map](/superschematic/start/capabilities/),
   with its links pointing at this site.
+
+A binary whose extension registers a
+[capability profile](/superschematic/extending/write-an-extension/#a-curated-subset-of-the-core)
+prints the profile's subset: each page leaves out the decorators, type
+wrappers, behaviors and bundles the profile prohibits, and what names one
+as code.
 
 `--naming` reads a naming file first, for a binary whose extensions read
 it. A name that is not one of the four fails, listing them.

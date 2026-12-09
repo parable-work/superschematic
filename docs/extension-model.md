@@ -201,6 +201,7 @@ Each `Register*` method checks its own spec:
 | `RegisterScalars` | an empty owner, a nil catalog, a second catalog, a row whose primitive reads as object that the validators would check as a string: no `JSONSchemaType` of `object`, `array` or `any`, a pattern or a length beside `object` or `array`, or upload metadata |
 | `RegisterToolInvocationPolicy` | no `Extension`, a key, value list or default that fails `Validate`, a second policy |
 | `RegisterPlatform`, `RegisterConnector`, `RegisterTarget`, `RegisterDNSPlatform`, `RegisterProvisioner` | the stack model's specs; `docs/stack-model.md`, section 6.7, lists what each refuses |
+| `RegisterCapabilityProfile` | no `Name`, a second profile (section 3.19) |
 | `RegisterBehavior` | a declaration that does not decode or has an unknown key, a malformed name or one that does not belong to the registering extension, a duplicate name, a schema that does not compile, a params or precondition schema that is not an object schema or does not set `"additionalProperties": false`, a create params schema that is not an object schema or whose `additionalProperties` is neither `false` nor a schema, an operation or field name that is malformed or repeats, an operation named like one every schema has, a veto code that is not lowercase snake case or repeats (section 3.16) |
 
 Every one of them fails after `Finalize`.
@@ -223,6 +224,9 @@ Every one of them fails after `Finalize`.
   Every platform a target names is registered and of the right kind, and
   so is any DNS platform or provisioner it names (`docs/stack-model.md`,
   section 6.7).
+- A capability profile names registered constructs alone and leaves a
+  schema kind, and no second profile was registered (section 3.19). The
+  error lists every name that is not registered, by category and sorted.
 
 `Registry.Extensions()` is the set of names passed to `Use` or set on a
 spec. It closes the data-form `extensions` objects (section 5).
@@ -1573,6 +1577,166 @@ on its outputs either way. What may read a pass is the cache's own
 rule: a pull request's runs read their own entries and the default
 branch's, so a change leaves no pass for the branch it lands on.
 
+### 3.19 CapabilityProfile
+
+```go
+type CapabilityProfile struct {
+    Name      string // in diagnostics: "hosted"
+    Extension string
+
+    Kinds        []string // "DB", "API"
+    Decorators   []string // without the @: "table", "rest"
+    TypeWrappers []string // "Validate", "Relation"
+    Behaviors    []string // "Workflow"
+    Bundles      []string // "Reservation"
+}
+
+func (r *Registry) RegisterCapabilityProfile(p CapabilityProfile) error
+func (r *Registry) CapabilityProfile() (CapabilityProfile, bool)
+```
+
+Everything else in the registry adds. A capability profile narrows: it is
+the one allowlist of the core's kinds, decorators, type wrappers, behaviors
+and bundles a schema may use in the binary that registers it. A platform
+that embeds superschematic as a curated schema language registers one, and
+the loader, `superschematic catalog` and `superschematic json-schema` all
+read it, so the binary teaches what it accepts. A `CheckSpec` alone would
+refuse the same schemas and leave the catalog and the JSON Schema listing
+what it refuses.
+
+The rules:
+
+- **Every category is an allowlist.** An empty or nil category allows none
+  of the core's constructs of that category. This is not the convention of
+  the `Kinds` lists of the other specs, where nil means no restriction: a
+  profile exists to narrow, and a category left out by mistake must not
+  open all of it. A profile that means to allow a whole category lists it
+  from the enumeration below.
+- **A profile narrows the core alone.** A kind, a decorator or a behavior
+  an extension registered is always allowed: whoever assembles the binary
+  linked the extension. A profile may list such a name, which changes
+  nothing, so a profile built from the enumeration is valid.
+- **A name is the construct's, whatever it sits on.** A decorator's name
+  covers every target and authoring package the core registers it for:
+  `key` is a field's key in a DB schema and a class's in a MemoryStore
+  one.
+- **A bundle's parts are the bundle's.** A profile that allows
+  `Reservation` need not list the behaviors it expands to, and a profile
+  that lists those behaviors and not the bundle refuses the bundle.
+- **One profile per registry.** A second `RegisterCapabilityProfile` is an
+  error that names both, and `Finalize` returns it as well, so two
+  extensions that each bring a profile fail at assembly even when a caller
+  drops the error.
+- **Every name is registered.** `Finalize` checks the names once every
+  extension has registered, so the order of `Use` does not matter, and
+  fails on a profile that names anything else or that leaves no schema
+  kind:
+
+  ```
+  registry: capability profile "hosted" names constructs that are not registered: kinds "Batch", "Web"; decorators "zebra"; type wrappers "Wrap"; behaviors "Nope"; bundles "Pack"
+  ```
+
+With no profile registered nothing changes: no check runs, and the
+catalogs and the JSON Schema are the bytes they were.
+
+**Enumeration.** The registry lists what a profile may name, each list a
+sorted copy, before and after `Finalize`:
+
+| Category | Helper |
+| --- | --- |
+| kinds | `Kinds()` |
+| decorators | `DecoratorNames()`, each name once |
+| type wrappers | `TypeWrapperNames()` |
+| behaviors | `BehaviorNames()` |
+| bundles | `BundleNames()` |
+
+The type wrappers are the generic aliases the TypeScript frontend reads
+from a field's, an argument's or a result's type, and `Variant`
+(`registry/type_wrappers.go`). The frontend reads each itself, so an
+extension registers none, and a test of the frontend holds the list to the
+names it reads. A behavior written as a field's type (`Workflow<{ ... }>`)
+is a behavior, not a wrapper. The classes a schema extends or implements
+(`Authenticated`, `Trait<T>`, `Mergeable`, the user model's traits) are
+outside a profile; a `CheckSpec` holds a policy on those.
+
+The helpers are what a downstream exhaustiveness check needs: a test that
+walks them and fails on any name the platform has neither allowed nor
+decided against, so an upgrade that adds a core construct fails the
+platform's CI until someone classifies it. Until then the construct is
+closed, since the profile does not list it.
+`registry.TestDownstreamExhaustivenessCheck` is that test, run against a
+core that gains a decorator, a behavior and a kind.
+
+**Enforcement.** The verification pass holds a loaded schema to the
+profile (`verify.CheckCapabilityProfile`), for every frontend, and the
+loader runs it before it expands a schema's bundles and behaviors, so
+nothing is built from a prohibited construct. A finding names the profile
+and the construct, at the file that holds it:
+
+```
+service depot: schema kind DB is not allowed by capability profile "hosted" (allowed kinds: API, General)
+src/depot.schema.ts: type Agent: field status: behavior Workflow is not allowed by capability profile "hosted"
+src/depot.schema.ts:21:1: @index is not allowed by capability profile "hosted"
+src/depot.schema.yaml: types.Agent.fields[rollout].relation: type wrapper Relation is not allowed by capability profile "hosted"
+```
+
+A kind, a behavior and a bundle are in the IR, and the pass reads them
+there: the service's kind, the kind of each service the schema references
+(`ir.Schema.References`), each type's bundles, and each type's behaviors
+but the ones a bundle added. A decorator and a type wrapper are not in the
+IR under their names, so the readers collect each use, as they collect
+import sites, and hand them to the pass (`verify.Input.CapabilityUses`):
+
+- The TypeScript frontend records each core decorator it dispatches and
+  each wrapper it resolves, at its line and column, in the service's own
+  files. A class another service declares, which the frontend resolves for
+  a `@source` view or a relation, is held to the profile by that service's
+  load.
+- A data form has properties in place of decorators and wrappers. The
+  loader walks each decoded document (`schemafile.CapabilityUses`) and
+  reports each property that core constructs write, at its path in the
+  document. `internal/loader/schemafile/capabilities.go` holds which
+  properties each one writes: a core decorator writes the property of its
+  name on its target's node unless the file lists another (`@table` writes
+  `sqlName`, `@job` an entry of the document's `jobs`), and a type wrapper
+  writes the ones listed for it.
+
+The data forms cannot tell two constructs that write one property apart,
+so a property stands when the profile allows any construct that writes it:
+`jsonField` (`@jsonField`, `JsonField<T>`), `secret` (`Secret<T>`,
+`Encrypted<T>`), `encrypted` (`@encrypted`, `EncryptedField<T>`), an
+argument's `isQuery` (`QueryParam<T>`, `SearchQuery<T>`, `SortBy`), the
+`serviceCallers` and `middleware` objects, and the document's `workers`
+and `memoryStoreDeclarations`. Three constructs have no property of their
+own there, so a profile that prohibits one holds in TypeScript alone:
+`@auth`, whose property an operation set that extends `Authenticated`
+writes too; `@behavior`, whose uses are the type's behaviors, which the
+profile's behaviors narrow in every form; and `Nullable<T>`, which a field
+that is not required writes by having no `required`. Two tests keep the
+table honest (`internal/registry/registrytest/capability_profile_test.go`):
+every core decorator has a property or a stated reason for none, so a
+decorator added to the core without one fails; and over every TypeScript
+fixture service of the frontend's tests, a property is set only when the
+source writes one of the constructs listed for it, and every construct the
+fixtures write is held to a property.
+
+**Catalogs.** `superschematic catalog` prints the profile's subset
+(`internal/agentcatalog/profile.go`). The decorator catalog has no entry
+for a prohibited decorator, no row for a prohibited kind, and prints a
+type wrapper, with the types of its arguments, only when the profile
+allows it. The behavior catalog has no section and no config type for a
+prohibited behavior. Each page, the scalars' and the capability map
+included, then loses what still names a prohibited construct as code: the
+section under such a heading, a fenced declaration with its comment, a
+table row, a list item, and the sentences of a paragraph. Named as code
+means `@name` for a decorator, and a code span, a quoted name or a generic
+(`Name<`) for a type wrapper, a behavior or a bundle. A construct named as
+a plain word of prose is not seen, and neither is a kind's name outside
+the decorator catalog's table.
+
+**JSON Schema.** Section 5 says how `superschematic json-schema` narrows
+the schema it prints.
+
 ## 4. The open IR
 
 ### 4.1 Slots
@@ -1681,10 +1845,36 @@ Schema, which `schemafile.DefinitionFor(reg)` builds per registry:
 
 With only the core registered, `extensions` and `documents` admit no key
 and `behaviors` admits the core's three.
-The compiled definition is cached per registry, keyed by a weak pointer and
-the extension list. `superschematic json-schema` prints it for the binary's
+The compiled definition is cached per registry, keyed by a weak pointer,
+the extension list and the capability profile's name. `superschematic json-schema` prints it for the binary's
 registry; `--naming` selects the naming file, since the command has no
 service directory.
+
+A registry with a capability profile (section 3.19) has two documents.
+The one `superschematic json-schema` prints, and `DefinitionFor` returns,
+is narrowed to the profile, so an editor refuses what the profile
+prohibits as the author types it:
+
+- `Document.kind` and `ServiceRef.kind` list the kinds the profile allows.
+- A type's `behaviors` and `bundles` take the behaviors and bundles it
+  allows.
+- A property that only prohibited decorators and type wrappers write is
+  removed from its definition, which is closed, and a value only a
+  prohibited decorator writes is removed from its property's enum
+  (`ServiceCallers.mode`, `MemoryStoreDeclaration.kind`). The table of
+  which construct writes which property is the loader's
+  (`internal/loader/schemafile/capabilities.go`), so the schema and the
+  loader read one profile: what the schema removes, the loader reports.
+
+The readers validate a file against the document that is not narrowed, the
+whole grammar, and the verification pass then reports each prohibited
+construct by name with the profile's. A file validated against the
+narrowed document would fail with the validator's words for an unknown
+key, which name neither. With no profile the two documents are one, the
+bytes they were before profiles existed.
+
+`schema.config.*` is not narrowed: its `kind` admits any string, and the
+pass refuses a service of a kind the profile prohibits.
 
 Before validation the readers check slot names and behavior entries, to
 give an error that names the key or behavior and where it sits. After it

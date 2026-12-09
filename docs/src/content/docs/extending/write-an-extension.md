@@ -15,7 +15,8 @@ auth provider and the Pulumi provisioner), and the core alone
 registers here: kinds, decorators, scalar catalogs, documents, generators
 and their package directories, build-all hooks, auth providers and
 rate-limit keys, checks, OpenAPI hooks, tool hooks, behaviors, runtime
-features, deploy targets and extra commands.
+features, deploy targets and extra commands, and the one thing that
+narrows instead of adding: a capability profile.
 
 `examples/acme-schematic` is the acceptance test of this model. It adds one
 of each surface but the deploy ones, which the official extensions show,
@@ -875,6 +876,130 @@ required, unconditional binding of the setting `projection_scope_setting`
 names in `[extension.acme]`. A policy's settings belong in the extension's
 own table, not in the core's naming keys. See
 [Projection views](/superschematic/reference/projections/).
+
+## A curated subset of the core
+
+Everything above adds to the core. A platform that offers superschematic
+as a curated schema language, for hosted or sandboxed apps, needs the
+opposite: a subset of the core's kinds, decorators, type wrappers,
+behaviors and bundles, and nothing else. A check could refuse the rest,
+but `superschematic catalog` would still teach it and
+`superschematic json-schema` would still take it. A capability profile
+narrows all three at once:
+
+```go
+func (Ext) Register(r *registry.Registry) error {
+    return r.RegisterCapabilityProfile(registry.CapabilityProfile{
+        Name:         "hosted", // in every diagnostic
+        Kinds:        []string{"API", "DB", "General"},
+        Decorators:   []string{"index", "key", "rest", "table", "unique"},
+        TypeWrappers: []string{"AutoGenerate", "Default", "Nullable", "Relation", "Validate"},
+        Behaviors:    []string{"Workflow"},
+        // Bundles left out: none is allowed.
+    })
+}
+```
+
+What the profile means:
+
+- Every category is an allowlist. One you leave empty allows none of the
+  core's constructs of that category, so a field you forget closes its
+  category instead of opening it.
+- It narrows the core alone. What your extension, or another one linked
+  into the binary, registers is always allowed, listed or not.
+- A decorator is named without its `@`, and the name covers every target
+  and package the core registers it for.
+- A bundle's parts are the bundle's: allowing `Reservation` does not need
+  the behaviors it expands to.
+- A registry holds one profile. A second one, and a profile that names
+  something no one registered, fail `Finalize`, which lists every unknown
+  name:
+
+  ```
+  registry: capability profile "hosted" names constructs that are not registered: decorators "tabel"; behaviors "Workflows"
+  ```
+
+A schema that uses what the profile leaves out fails to load, from
+TypeScript, JSON and YAML alike, with the profile and the construct named
+at the file that holds it:
+
+```
+src/orders.schema.ts:14:1: @rawSql is not allowed by capability profile "hosted"
+src/orders.schema.ts:22:10: type wrapper Secret is not allowed by capability profile "hosted"
+src/orders.schema.ts: type Order: field status: behavior Timers is not allowed by capability profile "hosted"
+src/orders.schema.yaml: types.Order.rawSql: @rawSql is not allowed by capability profile "hosted"
+```
+
+In JSON and YAML a decorator or a type wrapper is a property of the node
+it would sit on, so the finding names the property's path and the
+construct that writes it. A property two constructs write, such as
+`jsonField` (`@jsonField` and `JsonField<T>`), stands when the profile
+allows either. `@auth`, `@behavior` and `Nullable<T>` have no property of
+their own there and are held in TypeScript alone; a type's behaviors are
+narrowed by `Behaviors` in every form.
+
+The binary's own references follow the profile.
+`superschematic catalog decorators`, `behaviors`, `capabilities` and
+`scalars` leave out what it prohibits, and `superschematic json-schema`
+prints a schema whose `kind`, `behaviors` and `bundles` list what it
+allows and whose node definitions have no property that only prohibited
+constructs write, so an editor refuses such a file before the build does.
+A binary with no profile prints what it always printed.
+
+### Keep the profile exhaustive across upgrades
+
+A profile is closed by default: a decorator a later release adds to the
+core is prohibited until you list it. That is the safe direction, and it
+is silent, so a new construct your platform would want stays out of reach
+until someone notices. The registry lists everything a profile may name,
+each list sorted: `Kinds()`, `DecoratorNames()`, `TypeWrapperNames()`,
+`BehaviorNames()` and `BundleNames()`. Keep, beside the profile, the
+constructs you have looked at and decided against, and let a test fail on
+any name in neither:
+
+```go
+// Prohibited is every core construct the platform has decided against.
+var Prohibited = registry.CapabilityProfile{
+    Kinds:      []string{"Bucket", "MemoryStore", "Site", "Stack", "Tasks"},
+    Decorators: []string{"rawSql", "webhook" /* ... */},
+    // ...
+}
+
+func TestEveryCoreCapabilityIsClassified(t *testing.T) {
+    // The registry your binary assembles: your naming file, your extensions.
+    naming, err := registry.LoadNaming(schemasRoot)
+    if err != nil {
+        t.Fatal(err)
+    }
+    reg, err := generator.Assemble(naming, Ext{})
+    if err != nil {
+        t.Fatal(err)
+    }
+    allowed, _ := reg.CapabilityProfile()
+    check := func(category string, registered, allowed, prohibited []string) {
+        for _, name := range registered {
+            if !slices.Contains(allowed, name) && !slices.Contains(prohibited, name) {
+                t.Errorf("%s %s is new: allow it in the profile or add it to Prohibited", category, name)
+            }
+        }
+    }
+    check("kind", reg.Kinds(), allowed.Kinds, Prohibited.Kinds)
+    check("decorator", reg.DecoratorNames(), allowed.Decorators, Prohibited.Decorators)
+    check("type wrapper", reg.TypeWrapperNames(), allowed.TypeWrappers, Prohibited.TypeWrappers)
+    check("behavior", reg.BehaviorNames(), allowed.Behaviors, Prohibited.Behaviors)
+    check("bundle", reg.BundleNames(), allowed.Bundles, Prohibited.Bundles)
+}
+```
+
+The test passes while every construct is in one list or the other, and
+the upgrade that adds `@shiny` to the core fails it with `decorator shiny
+is new`. The lists hold your own extension's names too, which a profile
+never prohibits: list them in the profile, where they change nothing, or
+skip them in the test.
+
+A profile does not narrow the classes a schema extends or implements
+(`Authenticated`, `Trait<T>`), a scalar, or a decorator's argument. A
+scalar catalog narrows the scalars and a check the rest.
 
 ## A behavior
 
