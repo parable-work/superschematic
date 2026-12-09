@@ -1,7 +1,9 @@
 import { unwrapPrincipal, type Authenticator, type PermissionMatcher, type Principal } from '../auth.js';
 import type { RequestContext } from '../operation.js';
 import { requestHost } from './crossorigin.js';
+import { effectivePermissions } from './permissions.js';
 import type { IdentityPrincipal, IdentityService } from './service.js';
+import type { IdentityStore } from './store.js';
 import { extractCredential } from './token.js';
 
 /*
@@ -48,6 +50,42 @@ export function principalOf(p: IdentityPrincipal): Principal {
 /** The identity principal an identityAuthenticator established, or undefined for any other principal. */
 export function identityPrincipalOf(principal: Principal | null | undefined): IdentityPrincipal | undefined {
   return principal ? identityPrincipals.get(unwrapPrincipal(principal)) : undefined;
+}
+
+/**
+ * The principal a durable MCP task runs as (SEP-2663, #1106), from its
+ * caller, the principal's subject the endpoint recorded as JSON with the
+ * calling service's deployable: the user the subject names, with the
+ * roles the user holds when the task runs, so a role taken away since the
+ * call is not held. A task of a caller with no subject runs with none. A
+ * user since disabled, or waiting for approval, is refused, and the task
+ * fails. An API key's narrowing of the roles is not kept: the task runs
+ * with the user's roles.
+ */
+export function identityTaskPrincipal(service: { readonly store: IdentityStore }): (caller: string) => Promise<Principal | null> {
+  return async caller => {
+    let subject: unknown = caller;
+    try {
+      const parsed: unknown = JSON.parse(caller);
+      if (Array.isArray(parsed)) subject = parsed[0];
+    } catch {
+      // A bare subject.
+    }
+    if (typeof subject !== 'string' || subject === '') return null;
+    const user = await service.store.getUser(subject);
+    if (user.disabled) throw new Error(`user ${subject} is disabled`);
+    if (user.pending) throw new Error(`user ${subject} waits for approval`);
+    return principalOf({
+      id: user.id,
+      login: user.login,
+      name: user.name,
+      roles: user.roles,
+      permissions: effectivePermissions(user.roles),
+      sessionId: '',
+      apiKeyId: '',
+      transport: 'bearer',
+    });
+  };
 }
 
 /**

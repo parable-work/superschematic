@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
@@ -7,7 +7,12 @@ import {
   MCP_TASKS_EXTENSION,
   MemoryMcpEventStore,
   MemoryMcpTaskStore,
+  SqlMcpEventStore,
+  SqlMcpTaskStore,
   type McpEventDefinition,
+  type McpEventSet,
+  type McpTaskRecord,
+  type McpTaskSet,
   type McpTaskToolConfig,
   type McpToolSet,
   relatedTaskMeta,
@@ -16,6 +21,7 @@ import {
   validateWebhookCallbackUrl,
   verifyStandardWebhook,
 } from "./mcp.js";
+import { mcpStoreBackends, type McpStoreBackend } from "./mcp-sql.testing.js";
 
 const TESTDATA_DIR = resolve(import.meta.dir, "../../testdata");
 const tasksCorpus = JSON.parse(readFileSync(resolve(TESTDATA_DIR, "mcp_tasks_parity.json"), "utf8"));
@@ -54,14 +60,43 @@ function modernRequest(
   });
 }
 
-describe("MCP Tasks parity corpus (SEP-2663)", () => {
+/**
+ * A task set and the steps a worker takes on it: the in-memory store's,
+ * which answer at once, or the durable store's on SQLite or Postgres.
+ */
+interface TaskBackend {
+  readonly store: McpTaskSet;
+  setInputRequired(taskId: string, inputRequests: Record<string, Record<string, unknown>>, statusMessage?: string): Promise<unknown> | unknown;
+  complete(taskId: string, result: Record<string, unknown>, statusMessage?: string): Promise<McpTaskRecord | undefined> | McpTaskRecord;
+}
+
+const backends: readonly McpStoreBackend[] = await mcpStoreBackends("parity");
+afterAll(() => Promise.all(backends.map(backend => backend.close())));
+
+for (const backend of [undefined, ...backends]) {
+describe(`MCP Tasks parity corpus (SEP-2663) on ${backend?.name ?? "memory"}`, () => {
   test("replays all task scenarios identically", async () => {
     let nowMs = Date.parse("2026-07-28T00:00:00.000Z");
     let seq = 0;
-    const taskStore = new MemoryMcpTaskStore({
-      now: () => nowMs,
-      idGenerator: () => `tsk_${++seq}`,
-    });
+    const now = () => nowMs;
+    let taskStore: TaskBackend;
+    if (!backend) {
+      taskStore = (() => {
+        const store = new MemoryMcpTaskStore({ now, idGenerator: () => `tsk_${++seq}` });
+        return {
+          store,
+          setInputRequired: (id, requests, message) => store.setInputRequired(id, requests, message),
+          complete: (id, result, message) => store.complete(id, result, message),
+        };
+      })();
+    } else {
+      const store = new SqlMcpTaskStore(await backend.fresh(), { now, tools: tasksCorpus.tools });
+      taskStore = {
+        store,
+        setInputRequired: (id, requests, message) => store.setInputRequired(id, requests, message),
+        complete: (id, result, message) => store.complete(id, result, message),
+      };
+    }
 
     const taskConfigs = new Map<string, McpTaskToolConfig>();
     for (const t of tasksCorpus.tools) {
@@ -85,11 +120,11 @@ describe("MCP Tasks parity corpus (SEP-2663)", () => {
       }
       if (sc.setInputRequired) {
         const tid = capturedTaskIds.get(sc.setInputRequired.taskRef)!;
-        taskStore.setInputRequired(tid, sc.setInputRequired.inputRequests, sc.setInputRequired.statusMessage);
+        await taskStore.setInputRequired(tid, sc.setInputRequired.inputRequests, sc.setInputRequired.statusMessage);
       }
       if (sc.completeTask) {
         const tid = capturedTaskIds.get(sc.completeTask.taskRef)!;
-        taskStore.complete(tid, sc.completeTask.result, sc.completeTask.statusMessage);
+        await taskStore.complete(tid, sc.completeTask.result, sc.completeTask.statusMessage);
       }
 
       const params: Record<string, unknown> = { ...(sc.params ?? {}) };
@@ -109,7 +144,7 @@ describe("MCP Tasks parity corpus (SEP-2663)", () => {
         {
           serverInfo: { name: "parity-api", version: "1.0.0" },
           caller: sc.caller,
-          tasks: taskStore,
+          tasks: taskStore.store,
         },
       );
 
@@ -156,6 +191,7 @@ describe("MCP Tasks parity corpus (SEP-2663)", () => {
     }
   });
 });
+}
 
 describe("MCP Events parity corpus (SEP-3415)", () => {
   test("verifies Standard Webhooks golden vectors and replay protection", async () => {
@@ -187,16 +223,58 @@ describe("MCP Events parity corpus (SEP-3415)", () => {
     }
   });
 
+});
+
+/**
+ * An event set and its publish, the in-memory store's or the durable
+ * store's: the durable log keys each occurrence by a UUID and checks a
+ * reader against the occurrence's subject, so the corpus's ids map to the
+ * ids it gives and its allowedCallers are the subject's readers.
+ */
+interface EventBackend {
+  readonly store: McpEventSet;
+  publish(event: { eventId: string; name: string; timestamp?: string; data: unknown; allowedCallers: string[] }): Promise<void>;
+  /** The id the store answers for the corpus's eventId. */
+  id(eventId: string): string;
+}
+
+for (const backend of [undefined, ...backends]) {
+describe(`MCP Events parity corpus (SEP-3415) on ${backend?.name ?? "memory"}`, () => {
   test("serves discover, events/list, events/poll, events/stream, events/subscribe, and events/unsubscribe", async () => {
     const nowMs = Date.parse("2026-07-28T00:00:00.000Z");
     const defs: McpEventDefinition[] = eventsCorpus.definitions;
-    const eventStore = new MemoryMcpEventStore({
-      definitions: defs,
-      maxRetainedEvents: 2,
-      webhookMaxTtlSeconds: 3600,
-      now: () => nowMs,
-      authorizeEvent: (caller, def) => caller === "user:alice" || def.name === "ticket.changed",
-    });
+    const authorizeEvent = (caller: string, def: McpEventDefinition) => caller === "user:alice" || def.name === "ticket.changed";
+    let events: EventBackend;
+    if (!backend) {
+      const store = new MemoryMcpEventStore({ definitions: defs, maxRetainedEvents: 2, webhookMaxTtlSeconds: 3600, now: () => nowMs, authorizeEvent });
+      events = {
+        store,
+        publish: async e => void store.publish(e.name, e.data, { eventId: e.eventId, ...(e.timestamp ? { timestamp: e.timestamp } : {}), allowedCallers: e.allowedCallers }),
+        id: eventId => eventId,
+      };
+    } else {
+      const readers = new Map<string, readonly string[]>();
+      const ids = new Map<string, string>();
+      const store = new SqlMcpEventStore(await backend.fresh(), {
+        definitions: defs,
+        maxRetainedEvents: 2,
+        webhookMaxTtlSeconds: 3600,
+        now: () => nowMs,
+        authorizeEvent,
+        authorizeSubject: (caller, subject) => readers.get(subject.subjectKey)?.includes(caller) ?? false,
+        fieldKeys: backend.fieldKeys,
+      });
+      events = {
+        store,
+        publish: async e => {
+          readers.set(e.eventId, e.allowedCallers);
+          const published = await store.publish(e.name, e.data, { ...(e.timestamp ? { timestamp: e.timestamp } : {}), subjectTable: "parity", subjectKey: e.eventId });
+          ids.set(e.eventId, published.eventId);
+        },
+        id: eventId => ids.get(eventId) ?? eventId,
+      };
+    }
+    const eventStore = events.store;
 
     const toolSet: McpToolSet = {
       list: () => [],
@@ -229,32 +307,32 @@ describe("MCP Events parity corpus (SEP-3415)", () => {
 
     // 4. Publish first two events, test filter & caller isolation
     const [e1, e2, e3] = eventsCorpus.publishedEvents;
-    eventStore.publish(e1.name, e1.data, { eventId: e1.eventId, timestamp: e1.timestamp, allowedCallers: e1.allowedCallers });
-    eventStore.publish(e2.name, e2.data, { eventId: e2.eventId, timestamp: e2.timestamp, allowedCallers: e2.allowedCallers });
+    await events.publish(e1);
+    await events.publish(e2);
 
     const pollAliceFiltered: any = await (
       await call("user:alice", "events/poll", { name: "ticket.changed", arguments: { status: "closed" }, cursor: "0" })
     ).json();
-    expect(pollAliceFiltered.result.events.map((e: any) => e.eventId)).toEqual(["evt_2"]);
+    expect(pollAliceFiltered.result.events.map((e: any) => e.eventId)).toEqual([events.id("evt_2")]);
 
     const pollBob: any = await (
       await call("user:bob", "events/poll", { name: "ticket.changed", cursor: "0" })
     ).json();
-    expect(pollBob.result.events.map((e: any) => e.eventId)).toEqual(["evt_1"]);
+    expect(pollBob.result.events.map((e: any) => e.eventId)).toEqual([events.id("evt_1")]);
 
     // 5. Retention truncation: publishing a 3rd event evicts seq 1 (maxRetained=2)
-    eventStore.publish(e3.name, e3.data, { eventId: e3.eventId, timestamp: e3.timestamp, allowedCallers: e3.allowedCallers });
+    await events.publish(e3);
     const pollTruncated: any = await (
       await call("user:alice", "events/poll", { name: "ticket.changed", cursor: "0" })
     ).json();
     expect(pollTruncated.result.truncated).toBeUndefined(); // cursor "0" means from start; let's check cursor "1" vs evicted seq 1
     // Publish a 4th event so minSeq becomes 3, then cursor "1" < minSeq-1 (2) => truncated: true
-    eventStore.publish("ticket.changed", { id: "t3", status: "open" }, { eventId: "evt_4", allowedCallers: ["user:alice"] });
+    await events.publish({ eventId: "evt_4", name: "ticket.changed", data: { id: "t3", status: "open" }, allowedCallers: ["user:alice"] });
     const pollEvicted: any = await (
       await call("user:alice", "events/poll", { name: "ticket.changed", cursor: "1" })
     ).json();
     expect(pollEvicted.result.truncated).toBe(true);
-    expect(pollEvicted.result.events.map((e: any) => e.eventId)).toEqual(["evt_4"]);
+    expect(pollEvicted.result.events.map((e: any) => e.eventId)).toEqual([events.id("evt_4")]);
 
     // 6. events/stream SSE frames
     const streamController = new AbortController();
@@ -273,7 +351,7 @@ describe("MCP Events parity corpus (SEP-3415)", () => {
     streamController.abort();
     const decoded = new TextDecoder().decode(firstChunk.value);
     expect(decoded).toContain("notifications/events/occurrence");
-    expect(decoded).toContain("evt_4");
+    expect(decoded).toContain(events.id("evt_4"));
 
     // 7. events/subscribe refused on non-webhook event
     const subDenied: any = await (
@@ -311,3 +389,4 @@ describe("MCP Events parity corpus (SEP-3415)", () => {
     expect(unsubAlice.result.unsubscribed).toBe(true);
   });
 });
+}

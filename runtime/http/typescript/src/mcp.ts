@@ -87,6 +87,32 @@ export {
   validateWebhookCallbackUrl,
   verifyStandardWebhook,
 } from './mcp-events.js';
+export {
+  DEFAULT_MCP_TASK_TABLE,
+  SqlMcpTaskStore,
+  postgresMcpTaskStore,
+  sqliteMcpTaskStore,
+} from './mcp-tasks-sql.js';
+export type { McpStoredTask, McpTaskTable, McpTaskTool, McpTaskWorkAction, McpTaskWorkMessage, SqlMcpTaskStoreOptions } from './mcp-tasks-sql.js';
+export { mcpTaskCallerOf, mcpTaskRunner } from './mcp-task-runner.js';
+export type { McpTaskCallResult, McpTaskRunner, McpTaskRunnerOptions } from './mcp-task-runner.js';
+export {
+  DEFAULT_MCP_EVENT_LOG_TABLE,
+  DEFAULT_MCP_EVENT_RETENTION_SECONDS,
+  DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE,
+  DEFAULT_MCP_EVENT_WAKE_INTERVAL_MS,
+  SqlMcpEventStore,
+  postgresMcpEventStore,
+  sqliteMcpEventStore,
+} from './mcp-events-sql.js';
+export type {
+  McpEventLogTable,
+  McpEventPublishOptions,
+  McpEventSubject,
+  McpEventSubscriptionTable,
+  PerMcpEvent,
+  SqlMcpEventStoreOptions,
+} from './mcp-events-sql.js';
 export type {
   McpEventDefinition,
   McpEventDeliveryMode,
@@ -906,6 +932,15 @@ function isCallOutcome(value: McpCallOutcome | ProblemBody): value is McpCallOut
 /** Whether a tool call refusal status guarantees no mutation occurred and may undo the confirmation claim (#675). */
 function isReleasableRefusal(status: number): boolean {
   return status >= 400 && (status < 500 || status === 503);
+}
+
+/**
+ * The tool result tools/call answers for outcome: a route's value as its
+ * structured content, its problem as a tool error. A durable task keeps
+ * the same as its result (mcp-task-runner.ts).
+ */
+export function mcpToolCallResult(outcome: McpCallOutcome): Record<string, unknown> {
+  return outcomeResult(outcome);
 }
 
 function outcomeResult(outcome: McpCallOutcome): Record<string, unknown> {
