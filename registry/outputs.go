@@ -112,6 +112,13 @@ type APIOutputConfig struct {
 	// Subscriptions configures live subscription transport and resilience
 	// settings for @subscribable operations (#927).
 	Subscriptions *APISubscriptionsConfig `json:"subscriptions,omitempty"`
+
+	// Standalone writes the API's standalone package beside its server
+	// (#1098), at <out>/standalone/<service>: the entry of a self-contained
+	// ES module for Node, the script that bundles it, and the two documents
+	// a host reads without running it, openapi.json and mcp-manifest.json.
+	// A TypeScript API alone takes it; ParseOutputs refuses it on another.
+	Standalone bool `json:"standalone,omitempty"`
 }
 
 // APISubscriptionsConfig configures outputs.api.subscriptions (#927).
@@ -322,6 +329,11 @@ func (o *Outputs) APIConformanceTrace() bool {
 // SQLConformanceTrace is outputs.sql.conformanceTrace (#928).
 func (o *Outputs) SQLConformanceTrace() bool {
 	return o != nil && o.SQL != nil && o.SQL.ConformanceTrace
+}
+
+// APIStandalone is outputs.api.standalone on an enabled API output (#1098).
+func (o *Outputs) APIStandalone() bool {
+	return o != nil && o.API != nil && o.API.Enabled && o.API.Standalone
 }
 
 // MCPInstructions is outputs.api.mcpInstructions, or "".
@@ -551,6 +563,10 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 	}
 	if err := errors.Join(missingTypes...); err != nil {
 		return nil, err
+	}
+	// The standalone package bundles the TypeScript API's package (#1098).
+	if outputs.APIStandalone() && outputs.API.Language != APILanguageTypeScript {
+		return nil, fmt.Errorf("outputs.api.standalone is set and outputs.api.language is %s: the standalone bundle is the TypeScript API's package bundled for Node; set language to %s, or remove standalone", outputs.API.Language, APILanguageTypeScript)
 	}
 	// The MCP endpoint's confirmation key names a secret as the encryption
 	// key does (D93).

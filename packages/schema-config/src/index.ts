@@ -153,6 +153,10 @@ export type ApiOutputConfig = {
    * Live subscription transport and resilience settings for `@subscribable` operations (#927).
    */
   readonly subscriptions?: ApiSubscriptionsConfig;
+  /**
+   * Write the API's standalone package at `<out>/standalone/<service>` (#1098): the entry of a self-contained ES module for Node 24 and later, bundle.ts, which bundles it into bundle.mjs and copies the WebAssembly modules it reads beside it, and the two documents a host reads without running it, openapi.json and mcp-manifest.json. The same schema gives the same bytes wherever it is built. A TYPESCRIPT API alone takes it. Unset is false.
+   */
+  readonly standalone?: boolean;
 };
 
 /**
