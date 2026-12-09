@@ -22,6 +22,23 @@ const EventSinksFile = "event-sinks.ts"
 // worker's entrypoint calls with the API's Deps.
 const EventSinksFunc = "createEventSinks"
 
+// checkEventSinksResolved refuses an API one of whose behavior workers
+// declares a sink the loader did not resolve (#1096): a schema loaded
+// without its database is held to none of the sinks' rules, and its worker
+// would hand the event to a Workers method as if no sink were declared.
+// The loader resolves every sink of a schema that verified.
+func checkEventSinksResolved(schema *ir.Schema) error {
+	for _, w := range schema.Workers {
+		if !w.HasEventSinks() {
+			continue
+		}
+		if declared, resolved := len(w.BehaviorWorker.Sinks), len(w.BoundSinks); declared != resolved {
+			return fmt.Errorf("tsrestgen: worker %s of %s declares %d event sinks, and the loader resolved %d: load the API with its database, which holds each sink to the schema before a worker runs it (#1096)", w.Name, schema.Name, declared, resolved)
+		}
+	}
+	return nil
+}
+
 // HasSinks reports whether the behavior worker dispatches any event by a
 // sink the schema declares (#1096).
 func (w WorkerInfo) HasSinks() bool { return w.Behavior != nil && w.Behavior.HasSinks() }

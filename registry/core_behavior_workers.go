@@ -15,8 +15,9 @@ import (
 // records the worker in Schema.Workers, as @worker's does, with
 // BehaviorWorker set and no queue, which the loader fills from the table's
 // database. Its sinks option binds the events the table's behaviors emit
-// to targets the schema names (#1096, event_sinks.go). The rules that read the API's database are the verification
-// pass's (verify.CheckBehaviorWorkers).
+// to targets the schema names (#1096, core_event_sinks.go). The rules that
+// read the API's database are the verification pass's
+// (verify.CheckBehaviorWorkers, verify.CheckEventSinks).
 func behaviorWorkerDecorator() DecoratorSpec {
 	return DecoratorSpec{
 		Name: "behaviorWorker", Packages: []string{pkgAPI}, Target: TargetType,
@@ -45,7 +46,7 @@ func behaviorWorkerOf(td *ir.TypeDef, args []any) (*ir.Worker, error) {
 		return nil, fmt.Errorf("@behaviorWorker class %s extends or implements another class; a worker's class declares the worker and nothing else", td.Name)
 	}
 	if len(args) < 1 || len(args) > 2 {
-		return nil, fmt.Errorf("@behaviorWorker takes the table and an optional options object: { concurrency, grace, permissions }")
+		return nil, fmt.Errorf("@behaviorWorker takes the table and an optional options object: { concurrency, grace, permissions, sinks }")
 	}
 	table, err := DecodeClassRef(args[0])
 	if err != nil {
@@ -55,7 +56,7 @@ func behaviorWorkerOf(td *ir.TypeDef, args []any) (*ir.Worker, error) {
 	if len(args) == 2 {
 		obj, ok := args[1].(map[string]any)
 		if !ok {
-			return nil, ArgErrorf(1, "@behaviorWorker takes the table and an optional options object: { concurrency, grace, permissions }")
+			return nil, ArgErrorf(1, "@behaviorWorker takes the table and an optional options object: { concurrency, grace, permissions, sinks }")
 		}
 		for _, key := range slices.Sorted(maps.Keys(obj)) {
 			value := obj[key]

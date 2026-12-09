@@ -1511,6 +1511,9 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			return nil, fmt.Errorf("tsrestgen: operation %s.%s: @rateLimit key %q is an extension's, which only Go routers read; the TypeScript router counts per 'ip' or 'principal'", ep.Namespace, ep.Name, ep.RateLimitKey)
 		}
 	}
+	if err := checkEventSinksResolved(schema); err != nil {
+		return nil, err
+	}
 
 	b := newBuilder(schema, opts)
 	output := &APIOutput{
