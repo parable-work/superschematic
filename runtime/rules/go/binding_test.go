@@ -109,7 +109,7 @@ func TestNativeDeclarationsAreTheFiles(t *testing.T) {
 	}
 	// The declarative behaviors (D103's step 5) another test of this
 	// process handed the native core follow its own (rules.Declare).
-	if want := []string{"Workflow", "Reactions", "Constants", "StateRules", "Approvals", "Timers", "Lease", "Presence", "Budget", "Retries", "Seats", "Reconcile", "Schedules", "Pool", "Rollups", "Dependencies", "Numbering", "Revisions", "Comments", "Derived", "Provenance", "Stock", "Holds", "Calendar", "Payments", "Recurrence", "Blueprint", "Aliased", "Moderation"}; len(names) < len(want) || !slices.Equal(names[:len(want)], want) {
+	if want := []string{"Workflow", "Reactions", "Constants", "StateRules", "Approvals", "Timers", "Lease", "Presence", "Budget", "Retries", "Seats", "Reconcile", "Schedules", "Pool", "Rollups", "Dependencies", "Numbering", "Revisions", "Comments", "Derived", "Provenance", "Stock", "Holds", "Calendar", "Payments", "Recurrence", "Blueprint", "Aliased", "Moderation", "Collaborative"}; len(names) < len(want) || !slices.Equal(names[:len(want)], want) {
 		t.Fatalf("the core declares %q, want %q first", names, want)
 	}
 	// Comments' writes are beside the row (D103's step 4).

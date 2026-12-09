@@ -369,6 +369,10 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				if behavior.ValidateConfig(ref.Config) == nil {
 					checkDerivedConfig(schema, td, ref, r)
 				}
+			case collaborativeBehavior:
+				if behavior.ValidateConfig(ref.Config) == nil {
+					checkCollaborativeConfig(schema, td, ref, r)
+				}
 			case provenanceBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
 					checkProvenanceConfig(schema, td, ref, r)

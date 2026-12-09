@@ -21,6 +21,7 @@ import {
   hashResult,
   matchesWatch,
   parseSubscriptionNotice,
+  publishBehaviorSignals,
   subscriptionWatchParams,
   type OperationSubscribable,
 } from './subscribe.js';
@@ -1044,5 +1045,113 @@ describe('SQLite in-process subscriptions', () => {
       db.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('behavior signal streaming on SubscriptionHub (#697)', () => {
+  test('delivers draftUpdate and ephemeral presence as event: signal frames without extra DB queries for presence', async () => {
+    const hub = createSubscriptionHub();
+    const app = new Hono();
+    let reads = 0;
+    let draftSeq = 0;
+
+    mountOperation(
+      app,
+      makeSpec({
+        watches: [{ table: 'Note', sqlTable: 'note', key: 'orderId' }],
+        maxStreamsPerCaller: 4,
+        minIntervalMs: 0,
+        maxLifetimeSeconds: 60,
+      }),
+      async () => {
+        reads++;
+        return { draftSeq, pending: draftSeq > 0 };
+      },
+      {
+        subscriptions: hub,
+        authenticate: async () => ({ subject: 'alice', permissions: ['orders.read'] }),
+      }
+    );
+
+    const res = await app.fetch(
+      new Request('http://localhost/api/teams/t-1/orders/n-1', {
+        headers: { accept: 'text/event-stream' },
+      })
+    );
+    expect(res.status).toBe(200);
+    const sse = new SseReader(res);
+
+    // 1. Initial snapshot read.
+    const initial = await sse.next();
+    expect(initial?.event).toBe('data');
+    expect(JSON.parse(initial!.data)).toEqual({ draftSeq: 0, pending: false });
+    expect(reads).toBe(1);
+
+    // 2. Ephemeral presence signal: delivered immediately, ZERO extra DB reads.
+    publishBehaviorSignals(
+      hub,
+      [
+        {
+          row: { type: 'Note', key: 'n-1' },
+          useId: 'Collaborative',
+          name: 'presence',
+          data: { clientId: 'tab-b', state: { cursor: 12 } },
+        },
+      ],
+      { tableName: () => 'note' }
+    );
+    const presenceFrame = await sse.next();
+    expect(presenceFrame?.event).toBe('signal');
+    expect(JSON.parse(presenceFrame!.data)).toEqual({
+      useId: 'Collaborative',
+      name: 'presence',
+      data: { clientId: 'tab-b', state: { cursor: 12 } },
+      ephemeral: true,
+    });
+    expect(reads).toBe(1);
+
+    // 3. Non-ephemeral draftUpdate signal: delivered immediately AND triggers snapshot refresh.
+    draftSeq = 1;
+    publishBehaviorSignals(
+      hub,
+      [
+        {
+          row: { type: 'Note', key: 'n-1' },
+          useId: 'Collaborative',
+          name: 'draftUpdate',
+          data: { seq: 1, author: 'bob', pending: true, committed: false, pendingReasons: [] },
+        },
+      ],
+      { tableName: () => 'note' }
+    );
+    const updateSignal = await sse.next();
+    expect(updateSignal?.event).toBe('signal');
+    expect(JSON.parse(updateSignal!.data)).toMatchObject({
+      useId: 'Collaborative',
+      name: 'draftUpdate',
+      data: { seq: 1, author: 'bob', pending: true },
+    });
+    const refreshed = await sse.next();
+    expect(refreshed?.event).toBe('data');
+    expect(JSON.parse(refreshed!.data)).toEqual({ draftSeq: 1, pending: true });
+    expect(reads).toBe(2);
+
+    // 4. parseSubscriptionNotice preserves signal payload for MemoryStore pub/sub bridge.
+    const parsed = parseSubscriptionNotice(
+      JSON.stringify({
+        table: 'note',
+        key: 'n-1',
+        signal: { useId: 'Collaborative', name: 'presence', data: { clientId: 'tab-b' }, ephemeral: true },
+      })
+    );
+    expect(parsed?.signal).toEqual({
+      useId: 'Collaborative',
+      name: 'presence',
+      data: { clientId: 'tab-b' },
+      ephemeral: true,
+    });
+
+    hub.close();
+    await sse.close();
   });
 });

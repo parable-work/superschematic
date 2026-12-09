@@ -375,11 +375,24 @@ export interface SubscriptionClosedEvent {
   readonly status?: number;
   readonly message?: string;
 }
+{{- if .HasCollaborativeEndpoints}}
+
+/** Behavior signal frame emitted over a live subscription (#697). */
+export interface SubscriptionSignalEvent {
+  readonly useId: string;
+  readonly name: string;
+  readonly data: unknown;
+  readonly ephemeral?: boolean;
+}
+{{- end}}
 
 /** Typed frame yielded by multiplexed subscriptions (#927). */
 export type SubscriptionEvent<T> =
   | { readonly type: 'item'; readonly subId: string; readonly cursor: string; readonly data: T }
   | { readonly type: 'snapshot'; readonly subId: string; readonly cursor: string; readonly data: T }
+{{- if .HasCollaborativeEndpoints}}
+  | { readonly type: 'signal'; readonly subId: string; readonly signal: SubscriptionSignalEvent }
+{{- end}}
   | SubscriptionGoneEvent
   | SubscriptionEoseEvent
   | SubscriptionResetEvent
@@ -410,6 +423,10 @@ export interface SubscribeOptions extends RequestOptions {
   onReset?: (event: SubscriptionResetEvent) => void;
   /** Invoked when the server emits a `closed` frame (#927). */
   onClosed?: (event: SubscriptionClosedEvent) => void;
+{{- if .HasCollaborativeEndpoints}}
+  /** Invoked when the server emits a behavior `signal` frame (#697). */
+  onSignal?: (event: SubscriptionSignalEvent) => void;
+{{- end}}
 {{- if .MultiplexWebSocketPath}}
   /**
    * The socket the subscription shares with others (#698): a

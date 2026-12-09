@@ -115,7 +115,7 @@ drop() {
   grep -E -v -e "$1" || [ $? -eq 1 ]
 }
 
-hits="$(scan -i 'parable' . -- third_party node_modules target '*.lock' LICENSE bin scripts/scrub-check.sh \
+hits="$(scan -i 'parable' . -- third_party runtime/engine/rust/patches node_modules target '*.lock' LICENSE bin scripts/scrub-check.sh \
   | drop 'github.com/parable-work/|parable-work/superschematic|parable-work/superscalar|parable-work.github.io' \
   | drop '^\./(README|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT)\.md:[0-9]+:.*(Parable Work|maintained by Parable|Parable maintains)' \
   | drop 'authors = \["Parable Work, Inc\."\]' \
@@ -131,7 +131,7 @@ fi
 # Source-tree identifiers that have no meaning outside the monorepo: ticket
 # prefixes, decision-record ids, the schema tree and the old module paths.
 ids="$(scan 'PARABLE-[0-9]|PAR-[0-9]|EDR-[0-9]|PLG-[0-9]|platform-schemas|parable-platform|utils/psgen|utils/parable-|parable\.work' \
-  . -- third_party node_modules target '*.lock' bin scripts/scrub-check.sh)"
+  . -- third_party runtime/engine/rust/patches node_modules target '*.lock' bin scripts/scrub-check.sh)"
 
 if [ -n "$ids" ]; then
   echo "scrub: monorepo identifiers:" >&2
@@ -144,7 +144,7 @@ fi
 # "Phase 1/3" progress line is not one), and the source tree's generator
 # name in any case (a placeholder token, a vendor key). Lockfiles and go.sum
 # are skipped: a base64 hash can spell a wave id by chance.
-hashes=(third_party node_modules target '*.lock' package-lock.json go.sum bin scripts/scrub-check.sh)
+hashes=(third_party runtime/engine/rust/patches node_modules target '*.lock' package-lock.json go.sum bin scripts/scrub-check.sh)
 shapes="$(scan '(^|[^A-Za-z0-9_])(W[0-9]+[a-z]?([^A-Za-z0-9_]|$)|R[0-9]+ review|Phase [0-9]+([^0-9/]|$))' \
   . -- "${hashes[@]}")"
 generator="$(scan -i 'psgen' . -- "${hashes[@]}")"

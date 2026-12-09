@@ -1017,10 +1017,13 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 		return nil, fmt.Errorf("behaviorlayout: table %s has no key column", td.Name)
 	}
 	t.Spec = TypeSpec{Name: td.Name, Uses: []UseSpec{}, Fields: fieldSpecs(t.Own, relations)}
-	// A field a Derived use derives carries its JSON Schema, the output a
-	// deriver asks for, which the core hashes and holds a value to (D73).
+	// A field a Derived use derives, or a Collaborative use names, carries its
+	// JSON Schema so the core holds values to the field's scalars and Validate
+	// constraints (D73, #697).
 	for i, spec := range t.Spec.Fields {
 		if output := DerivedOutput(schema, td, spec.Name); output != nil {
+			t.Spec.Fields[i].Schema = output
+		} else if output := CollaborativeOutput(schema, td, spec.Name); output != nil {
 			t.Spec.Fields[i].Schema = output
 		}
 	}
@@ -1454,6 +1457,259 @@ func DerivedOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessa
 		return nil
 	}
 	return text
+}
+
+// CollaborativeFieldKind classifies an own field into the Loro CRDT container
+// kind Collaborative serves (#697): "text" (LoroText), "map" (LoroMap), or
+// "list" (LoroMovableList). Returns "" when the field is not an eligible
+// collaborative type.
+func CollaborativeFieldKind(schema *ir.Schema, fd *ir.FieldDef) string {
+	if fd == nil {
+		return ""
+	}
+	if fd.TypeRef.IsMap {
+		return "map"
+	}
+	if fd.TypeRef.IsArray {
+		return "list"
+	}
+	name := fd.TypeRef.Name
+	if name == "Generic.JSON" {
+		return "map"
+	}
+	if schema != nil {
+		if target := schema.Types[name]; target != nil && target.JsonField {
+			return "map"
+		}
+		if schema.Enums[name] != nil {
+			return ""
+		}
+		if scalar := schema.Scalars[name]; scalar != nil {
+			if scalar.IsAnyJSON() {
+				return "map"
+			}
+			if scalar.LanguagePrimitive == ir.LanguageString {
+				return "text"
+			}
+			return ""
+		}
+	}
+	switch name {
+	case "string", "String":
+		return "text"
+	}
+	return ""
+}
+
+// CollaborativeOutput returns the JSON Schema (including scalar constraints,
+// Validate rules, nested @jsonField properties, list bounds, and
+// x-collaborative-kind) for an own field named by a Collaborative use on td
+// (#697). Returns nil when Collaborative does not name the field.
+func CollaborativeOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessage {
+	collab := false
+	for _, ref := range td.TableBehaviors() {
+		if ref.Name != "Collaborative" || ref.FieldAnchored() {
+			continue
+		}
+		var config struct {
+			Fields []string `json:"fields"`
+		}
+		if json.Unmarshal(ref.Config, &config) == nil && slices.Contains(config.Fields, name) {
+			collab = true
+			break
+		}
+	}
+	if !collab {
+		return nil
+	}
+	var field *ir.FieldDef
+	for _, fd := range td.Fields {
+		if fd != nil && fd.Name == name {
+			field = fd
+			break
+		}
+	}
+	if field == nil {
+		return nil
+	}
+	kind := CollaborativeFieldKind(schema, field)
+	if kind == "" {
+		return nil
+	}
+	out := collaborativeFieldSchema(schema, field, map[string]bool{})
+	out["x-collaborative-kind"] = kind
+	text, err := json.Marshal(out)
+	if err != nil {
+		return nil
+	}
+	return text
+}
+
+func collaborativeFieldSchema(schema *ir.Schema, field *ir.FieldDef, seen map[string]bool) map[string]any {
+	elem := collaborativeTypeSchema(schema, field.TypeRef.Name, field.ValueRules, seen)
+	var out map[string]any
+	switch {
+	case field.TypeRef.IsMap && field.TypeRef.IsArray:
+		arr := map[string]any{"type": "array", "items": elem}
+		applyListBounds(arr, field.ValueRules)
+		out = map[string]any{"type": "object", "additionalProperties": arr}
+	case field.TypeRef.IsMap:
+		out = map[string]any{"type": "object", "additionalProperties": elem}
+	case field.TypeRef.IsArrayOfArrays:
+		inner := map[string]any{"type": "array", "items": elem}
+		out = map[string]any{"type": "array", "items": inner}
+		applyListBounds(out, field.ValueRules)
+	case field.TypeRef.IsArray:
+		out = map[string]any{"type": "array", "items": elem}
+		applyListBounds(out, field.ValueRules)
+	default:
+		out = elem
+	}
+	if !field.Required {
+		if t, ok := out["type"].(string); ok {
+			out["type"] = []string{t, "null"}
+		}
+		if vals, ok := out["enum"].([]any); ok {
+			out["enum"] = append(vals, nil)
+		}
+	}
+	return out
+}
+
+func applyListBounds(node map[string]any, rules ir.ValueRules) {
+	if rules.ValidateListMin != nil {
+		node["minItems"] = *rules.ValidateListMin
+	}
+	if rules.ValidateListMax != nil {
+		node["maxItems"] = *rules.ValidateListMax
+	}
+}
+
+func collaborativeTypeSchema(schema *ir.Schema, typeName string, rules ir.ValueRules, seen map[string]bool) map[string]any {
+	if typeName == "Generic.JSON" {
+		return map[string]any{}
+	}
+	if schema != nil {
+		if enum := schema.Enums[typeName]; enum != nil && len(enum.Values) > 0 {
+			vals := make([]any, 0, len(enum.Values))
+			for _, v := range enum.Values {
+				vals = append(vals, v.Serialized())
+			}
+			return map[string]any{"type": "string", "enum": vals}
+		}
+		if target := schema.Types[typeName]; target != nil && target.JsonField {
+			if seen[typeName] {
+				return map[string]any{"type": "object"}
+			}
+			seen[typeName] = true
+			defer delete(seen, typeName)
+			props := map[string]any{}
+			var required []string
+			for _, f := range target.Fields {
+				if f == nil || f.Owned() {
+					continue
+				}
+				props[f.Name] = collaborativeFieldSchema(schema, f, seen)
+				if f.Required {
+					required = append(required, f.Name)
+				}
+			}
+			obj := map[string]any{"type": "object", "properties": props}
+			if len(required) > 0 {
+				obj["required"] = required
+			}
+			if target.StrictJSON {
+				obj["additionalProperties"] = false
+			}
+			return obj
+		}
+		if scalar := schema.Scalars[typeName]; scalar != nil {
+			if scalar.IsAnyJSON() {
+				return map[string]any{}
+			}
+			node := map[string]any{}
+			switch scalar.LanguagePrimitive {
+			case ir.LanguageString:
+				node["type"] = "string"
+				if scalar.MinLength > 0 {
+					node["minLength"] = scalar.MinLength
+				}
+				if scalar.MaxLength > 0 {
+					node["maxLength"] = scalar.MaxLength
+				}
+				if scalar.Pattern != "" {
+					node["pattern"] = scalar.Pattern
+				}
+				if scalar.Format != "" {
+					node["format"] = scalar.Format
+				}
+			case ir.LanguageNumber:
+				if strings.HasPrefix(typeName, "Generic.Int") || strings.HasPrefix(typeName, "Generic.UInt") {
+					node["type"] = "integer"
+				} else {
+					node["type"] = "number"
+				}
+				if scalar.Minimum != nil {
+					node["minimum"] = *scalar.Minimum
+				}
+				if scalar.Maximum != nil {
+					node["maximum"] = *scalar.Maximum
+				}
+			case ir.LanguageBoolean:
+				node["type"] = "boolean"
+			case ir.LanguageObject:
+				node["type"] = "object"
+			default:
+				node["type"] = "string"
+			}
+			applyValueRules(node, rules)
+			return node
+		}
+	}
+	node := map[string]any{}
+	switch typeName {
+	case "string", "String", "ID":
+		node["type"] = "string"
+	case "number", "Float":
+		node["type"] = "number"
+	case "Int":
+		node["type"] = "integer"
+	case "boolean", "Boolean":
+		node["type"] = "boolean"
+	default:
+		switch {
+		case strings.HasPrefix(typeName, "Generic.Int") || strings.HasPrefix(typeName, "Generic.UInt"):
+			node["type"] = "integer"
+		case strings.HasPrefix(typeName, "Generic.Float") || strings.HasPrefix(typeName, "Generic.Decimal"):
+			node["type"] = "number"
+		default:
+			node["type"] = "string"
+		}
+	}
+	applyValueRules(node, rules)
+	return node
+}
+
+func applyValueRules(node map[string]any, rules ir.ValueRules) {
+	if rules.ValidateMinLength != nil {
+		if prev, ok := node["minLength"].(int); !ok || *rules.ValidateMinLength > prev {
+			node["minLength"] = *rules.ValidateMinLength
+		}
+	}
+	if rules.ValidateMaxLength != nil {
+		if prev, ok := node["maxLength"].(int); !ok || *rules.ValidateMaxLength < prev {
+			node["maxLength"] = *rules.ValidateMaxLength
+		}
+	}
+	if rules.ValidatePattern != "" {
+		node["pattern"] = rules.ValidatePattern
+	}
+	if rules.ValidateMin != nil {
+		node["minimum"] = *rules.ValidateMin
+	}
+	if rules.ValidateMax != nil {
+		node["maximum"] = *rules.ValidateMax
+	}
 }
 
 // fieldSpecs are own's columns as the core's spec holds the type's own

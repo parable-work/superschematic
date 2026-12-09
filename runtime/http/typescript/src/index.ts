@@ -671,6 +671,12 @@ export { SECRET_MASK, SecretValue, revealed } from './secret.js';
 export type { Revealable } from './secret.js';
 export type { LogFields, LogLevel, Logger, LoggerOptions } from './logger.js';
 export {
+  BehaviorSignalCollector,
+  reportBehaviorSignals,
+  type BehaviorSignal,
+  type BehaviorSignalHook,
+} from './behavior-signal.js';
+export {
   DEFAULT_MAX_BACKFILL_ROWS,
   DEFAULT_MAX_LIFETIME_SECONDS,
   DEFAULT_MAX_QUEUE_BYTES,
@@ -683,6 +689,7 @@ export {
   acceptsEventStream,
   attachMemoryStoreSubscriptions,
   attachSqliteSubscriptions,
+  behaviorSignalHook,
   canonicalJson,
   compareDeltaCursors,
   createSubscriptionHub,
@@ -695,7 +702,10 @@ export {
   parseLastEventIdHash,
   parseLastEventIdSeq,
   parseSubscriptionNotice,
+  publishBehaviorSignals,
   serveSubscription,
+  type BehaviorSignalLike,
+  type SubscriptionSignal,
   subscriptionWatchParams,
   toSubscriptionErrorEvent,
 } from './subscribe.js';

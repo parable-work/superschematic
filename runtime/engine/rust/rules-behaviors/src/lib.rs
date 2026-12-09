@@ -136,6 +136,7 @@ pub mod blueprint;
 pub mod budget;
 pub mod calendar;
 pub mod capacity;
+pub mod collaborative;
 pub mod comments;
 pub mod constants;
 pub mod currency;
@@ -179,6 +180,7 @@ pub use approvals::{Approvals, ApprovalsConfig, ApprovalsGate};
 pub use blueprint::{Blueprint, BlueprintConfig, BlueprintStep, BlueprintWhen};
 pub use budget::{Budget, BudgetConfig, BudgetMeter, BudgetReset, BudgetScope, INTEGER_SEGMENTS};
 pub use calendar::{Calendar, CalendarConfig};
+pub use collaborative::{Collaborative, CollaborativeConfig, CollaborativeHistoryConfig};
 pub use comments::{Comments, CommentsConfig};
 pub use constants::{
     Constants, ConstantsConfig, ConstantsOneWay, OneWayDirection, OneWayKind, ONE_WAY_BOOLEANS,
@@ -226,7 +228,7 @@ use superschematic_rules::Core;
 /// (`behaviors::NAMES`) of the ones ported so far, then the ones only the
 /// core implements (D104), then those D103's step 4 ports in its later
 /// waves, in the order they were ported.
-pub const NAMES: [&str; 29] = [
+pub const NAMES: [&str; 30] = [
     workflow::NAME,
     reactions::NAME,
     constants::NAME,
@@ -256,6 +258,7 @@ pub const NAMES: [&str; 29] = [
     blueprint::NAME,
     aliased::NAME,
     moderation::NAME,
+    collaborative::NAME,
 ];
 
 /// The declaration file of each behavior [`core`] registers, in its order:
@@ -263,7 +266,7 @@ pub const NAMES: [&str; 29] = [
 /// a binding hands its host whole (D103), each field's column type, the
 /// value field, the sub-tables, whether it arms deadlines and whether it
 /// hears its row's writes with the rest.
-pub const DECLARATIONS: [&str; 29] = [
+pub const DECLARATIONS: [&str; 30] = [
     workflow::DECLARATION,
     reactions::DECLARATION,
     constants::DECLARATION,
@@ -293,6 +296,7 @@ pub const DECLARATIONS: [&str; 29] = [
     blueprint::DECLARATION,
     aliased::DECLARATION,
     moderation::DECLARATION,
+    collaborative::DECLARATION,
 ];
 
 /// The contracts between behaviors the core defines (D104), each a name a
@@ -334,7 +338,34 @@ pub fn core() -> Core {
         .with(Blueprint)
         .with(Aliased)
         .with(Moderation)
+        .with(Collaborative)
 }
+
+#[cfg(all(
+    target_arch = "wasm32",
+    not(target_os = "emscripten"),
+    not(target_os = "wasi")
+))]
+fn pure_wasm_getrandom(dest: &mut [u8]) -> Result<(), getrandom::Error> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let mut offset = 0;
+    while offset < dest.len() {
+        let bytes = COUNTER
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .to_le_bytes();
+        let take = (dest.len() - offset).min(bytes.len());
+        dest[offset..offset + take].copy_from_slice(&bytes[..take]);
+        offset += take;
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    target_arch = "wasm32",
+    not(target_os = "emscripten"),
+    not(target_os = "wasi")
+))]
+getrandom::register_custom_getrandom!(pure_wasm_getrandom);
 
 // registered is a behavior of the core whose registered declaration states
 // its rules (D103's step 5): Constants and StateRules, which the core runs

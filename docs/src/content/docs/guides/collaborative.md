@@ -1,0 +1,166 @@
+---
+title: Collaborative Editing
+description: Composable Loro CRDT collaborative editing over named fields, validation-gated atomic commits, live draft and presence streaming, and offline-capable SDK sessions.
+sidebar:
+  order: 5.75
+---
+
+Composable collaborative editing (`#697`) lets multiple users edit named fields of a database table concurrently using [Loro](https://loro.dev/) CRDTs while keeping the committed SQL row valid at all times.
+
+## Declare a collaborative table
+
+Attach `implements Collaborative<Table, Config>` to any table in your database schema and list the fields that participate in the row's shared Loro document:
+
+```ts
+import { Generic, Identity, Temporal } from 'superscalar';
+import {
+  AutoGenerate,
+  Collaborative,
+  jsonField,
+  key,
+  versioned,
+} from '@superschematic/db';
+
+@jsonField
+export class DocMeta {
+  summary?: string;
+  pinned?: boolean;
+}
+
+@versioned()
+export abstract class Document
+  implements
+    Collaborative<
+      Document,
+      {
+        fields: ['title', 'body', 'meta', 'tags'];
+        autoCommit: true;
+        history: { enabled: true; maxEntries: 100 };
+        maxDocumentBytes: 1_048_576;
+        maxUpdateBytes: 262_144;
+        maxUpdatesPerMinute: 600;
+        compactAfterUpdates: 64;
+        shallowAfterCommits: 100;
+      }
+    >
+{
+  @key
+  id: AutoGenerate<Identity.UUID>;
+
+  title: string;
+  body: string;
+  meta: DocMeta;
+  tags: string[];
+
+  updatedBy?: Identity.UUID;
+  updatedAt: Temporal.DateTime;
+}
+```
+
+### Eligible fields and container mapping
+
+Each named field maps deterministically to a Loro container inside the row's `LoroDoc`:
+
+| Schema field shape | Loro container | Notes |
+| --- | --- | --- |
+| `string` and string scalars (`Markdown`, `Name`, etc.) | `LoroText` | Rich text / ProseMirror (`loro-prosemirror`) and CodeMirror (`loro-codemirror`) compatible |
+| `@jsonField` structs, maps (`Record<K, V>`), `Generic.JSON` | `LoroMap` | Nested objects and arrays become nested Loro containers |
+| Lists (`T[]`) | `LoroMovableList` | Supports concurrent inserts, deletes, and index moves |
+
+The schema verifier refuses fields that cannot be collaboratively merged: `@key` columns, relations and relation FK columns, `@stateMachine` columns, `@fenced` counters, behavior-owned columns, `Constants` fields, `Secret<T>`, and `Encrypted<T>`.
+
+## Expose HTTP routes and live streams
+
+Expose the table's behavior operations in your API schema with `@behaviorOperations`:
+
+```ts
+import { behaviorOperations } from '@superschematic/api';
+import { Document } from '@schemas/my-db';
+
+@behaviorOperations(Document)
+export abstract class Documents {}
+```
+
+This generates the complete set of routes under `/api/documents/{id}/collaborative/...`:
+
+| Route | Method | Purpose |
+| --- | --- | --- |
+| `.../apply-update` | `POST` | Merges a base64 binary Loro update into the row's draft, validates, and auto-commits when valid and `autoCommit` is enabled |
+| `.../read-draft` | `POST` | Reads current merged values, `pendingReasons`, contributors, snapshot, and/or incremental updates after `sinceSeq` |
+| `.../draft` | `GET` | `@subscribable` endpoint: returns the current draft snapshot on normal GET, or opens a live SSE / multiplexed WebSocket stream (`#696`) delivering snapshots and `event: signal` frames (`draftUpdate`, `draftCommitted`, `draftDiscarded`, `presence`) |
+| `.../commit` | `POST` | Explicitly validates and commits a pending draft (optionally fenced by `expectedSeq`) |
+| `.../discard-draft` | `POST` | Resets uncommitted draft edits back to the row's committed values and emits `draftDiscarded` |
+| `.../list-history` | `GET`/`POST` | Paginates the truncated commit history sub-table when `history.enabled` is true |
+| `.../send-presence` | `POST` | Validates and broadcasts an ephemeral `presence` signal (cursor, selection, or Loro `EphemeralStore` payload) without writing any database rows |
+
+### Streaming committed signals to `SubscriptionHub`
+
+Wire `OrmOptions.onBehaviorSignals` with `behaviorSignalHook(hub)` so committed behavior signals (`draftUpdate`, `draftCommitted`, `draftDiscarded`, `presence`) publish to open SSE and multiplexed WebSocket subscribers after `COMMIT` (and drop automatically on rollback):
+
+```ts
+import { behaviorSignalHook, createSubscriptionHub } from '@superschematic/http-runtime';
+import { createOrm } from '@schemas/my-db';
+
+const subscriptions = createSubscriptionHub();
+const orm = createOrm(pool, {
+  onBehaviorSignals: behaviorSignalHook(subscriptions),
+});
+```
+
+## Validation gate, atomic commits, and `@versioned`
+
+Every binary Loro update merges into the row's shared draft. After merging, the rules core materializes the named fields and validates them against:
+
+1. **Field schemas and `Validate` rules** (length bounds, patterns, item limits, nested `@jsonField` shapes).
+2. **Behavior guards** (`StateRules`, `Workflow`, `Freezes`, etc.) via `Cx::validate_update`.
+3. **Database constraints** (`UNIQUE`, `FOREIGN KEY`, `CHECK`, `NOT NULL`) via savepoint fallback on commit.
+
+When the merged draft is valid and `autoCommit` is `true` (the default), the merged fields are written to the table row in **one atomic transaction**. When any check fails — or when `autoCommit` is `false` — the merged CRDT draft stays intact in the row's sub-tables with structured `pendingReasons`, while the committed columns on the main row remain on their last valid state.
+
+- **`updatedBy` and `lastEditor`**: `lastEditor` records the subject of the last editor in the batch; `contributors` tracks all editors who contributed to the commit; `updatedBy` is stamped on commit.
+- **`@versioned` and optional `history`**: Uncommitted draft updates never modify the collaborative columns on the row. For a lightweight bounded log of collaborative commits (including `contributors` and `lastEditor`), enable `history: { enabled: true, maxEntries: 100 }`.
+
+## TypeScript SDK client (`loro-crdt`)
+
+Every generated TypeScript SDK whose API exposes a `Collaborative` table includes `collaborative.ts` (`createCollaborativeSession` and `bindCollaborativeRow`). Pass `() => new LoroDoc()` from `loro-crdt` so the SDK stays lightweight for non-collaborative apps:
+
+```ts
+import { LoroDoc } from 'loro-crdt';
+import {
+  bindCollaborativeRow,
+  createCollaborativeSession,
+} from '@schemas/my-api-sdk';
+
+const session = createCollaborativeSession(
+  bindCollaborativeRow(sdk.documents.collaborative, documentId),
+  {
+    createDoc: () => new LoroDoc(),
+    onPresence: event => updateRemoteCursor(event),
+    onReset: ({ reason, doc }) => rebindEditor(doc, reason),
+  }
+);
+
+await session.connect();
+
+// Local edits automatically flush via applyUpdate (and queue offline with backoff)
+session.doc.getText('body').insert(0, 'Hello ');
+session.doc.commit();
+
+// Broadcast ephemeral cursor / selection state
+await session.sendPresence({ selection: { from: 6, to: 6 } });
+
+// Clean up on unmount
+session.disconnect();
+```
+
+### Offline queue and reset on refusal
+
+- **Local-echo deduplication**: Each session tags outbound updates with a `clientId` and ignores its own echoed `draftUpdate` signals.
+- **Offline queue**: Local binary updates queue in FIFO order while offline or experiencing transient 5xx failures and drain automatically with exponential backoff once connectivity returns.
+- **Reset on refusal**: If the server refuses an update with `403`, `404`, `stale_base`, `invalid_update`, `update_too_large`, `document_too_large`, or `rate_limited` — or emits `draftDiscarded` — the session drops its rejected queue, fetches the authoritative snapshot from `readDraft`, recreates its local `LoroDoc`, and invokes `onReset` so editors rebind cleanly.
+
+## Compaction, shallow snapshots, and limits
+
+- **`compactAfterUpdates`** (default `64`): Folds pending incremental updates in the `updates` sub-table into the single row snapshot so reads stay fast.
+- **`shallowAfterCommits`** (default `100`): Periodically truncates the Loro DAG into a **shallow snapshot** to bound storage growth. Clients holding updates older than the shallow root receive `409 stale_base`, causing `CollaborativeSession` to reset cleanly to the latest snapshot.
+- **Size and rate limits**: `maxUpdateBytes` (default 256 KiB), `maxDocumentBytes` (default 1 MiB, measured on the compressed Loro snapshot), and `maxUpdatesPerMinute` (default `600` per editor per row) protect the database from oversized payloads and abuse.

@@ -57,6 +57,9 @@ import { {{.ClassName}} } from './namespaces/{{lower .Name}}';
 
 // Re-export types and errors for convenience
 export * from './types';
+{{- if .HasCollaborativeEndpoints}}
+export * from './collaborative';
+{{- end}}
 {{- range .Namespaces}}
 {{- $ns := .}}
 {{- range .FilteredEndpoints}}

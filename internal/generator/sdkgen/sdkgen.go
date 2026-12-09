@@ -335,21 +335,22 @@ func (a ScalarArg) Validator() string {
 
 // SDKOutput contains all generated SDK code metadata
 type SDKOutput struct {
-	SchemaName               string          // Schema name (e.g., "my-api")
-	Author                   string          // package.json author, from Naming.PackageAuthor
-	SDKClassName             string          // Main SDK class name (e.g., "WebApiSDK")
-	PackageName              string          // NPM package name (e.g., "@schemas/my-api-sdk")
-	TypesPackage             string          // Types package name (e.g., "@schemas/my-api-types")
-	Namespaces               []NamespaceInfo // All namespaces
-	HasAuth                  bool            // Whether any endpoint requires auth
-	HasFilteredEndpoints     bool            // Whether any endpoint takes a filter (FilterBy, D106), which gates filterParams and withFilter in client.ts
-	HasPagedEndpoints        bool            // Whether any endpoint is @paginated (gates Page and pageItems, D60)
-	HasSubscribableEndpoints bool            // Whether any endpoint is @subscribable (gates SubscribeOptions and HttpClient.subscribe, #696)
-	MultiplexWebSocketPath   string          // Configured outputs.api.subscriptions.multiplexWebSocket path (#927), empty when disabled
-	HasSortedEndpoints       bool            // Whether a paged endpoint takes a sort (SortBy, D60 amended), which the README's paged lists then name
-	HasPushDevices           bool            // Whether the API's database declares @notifier("pushDevices") (#932)
-	Timestamp                string          // Generation timestamp
-	Version                  string          // Package version
+	SchemaName                string          // Schema name (e.g., "my-api")
+	Author                    string          // package.json author, from Naming.PackageAuthor
+	SDKClassName              string          // Main SDK class name (e.g., "WebApiSDK")
+	PackageName               string          // NPM package name (e.g., "@schemas/my-api-sdk")
+	TypesPackage              string          // Types package name (e.g., "@schemas/my-api-types")
+	Namespaces                []NamespaceInfo // All namespaces
+	HasAuth                   bool            // Whether any endpoint requires auth
+	HasFilteredEndpoints      bool            // Whether any endpoint takes a filter (FilterBy, D106), which gates filterParams and withFilter in client.ts
+	HasPagedEndpoints         bool            // Whether any endpoint is @paginated (gates Page and pageItems, D60)
+	HasSubscribableEndpoints  bool            // Whether any endpoint is @subscribable (gates SubscribeOptions and HttpClient.subscribe, #696)
+	HasCollaborativeEndpoints bool            // Whether any behavior member uses Collaborative (gates collaborative.ts and onSignal, #697)
+	MultiplexWebSocketPath    string          // Configured outputs.api.subscriptions.multiplexWebSocket path (#927), empty when disabled
+	HasSortedEndpoints        bool            // Whether a paged endpoint takes a sort (SortBy, D60 amended), which the README's paged lists then name
+	HasPushDevices            bool            // Whether the API's database declares @notifier("pushDevices") (#932)
+	Timestamp                 string          // Generation timestamp
+	Version                   string          // Package version
 
 	// CookieSessions reports whether the API's sessions can travel in the
 	// session cookie (D50): its authDb has a User table. SDKConfig then
@@ -563,6 +564,9 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 			info := BehaviorMemberInfo{
 				Name: tsutil.ToCamelCase(member.Use), Use: member.Use, Type: member.Type, Behavior: member.Behavior,
 				ClassName: tsutil.ToClassName(ns) + codegen.ToPascalCase(member.Use) + "Operations",
+			}
+			if member.Behavior == "Collaborative" {
+				output.HasCollaborativeEndpoints = true
 			}
 			for _, ep := range member.Endpoints {
 				info.Endpoints = append(info.Endpoints, behaviorEndpoints[ep.HandlerName])
@@ -1069,6 +1073,16 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 	// @subscribable operation left.
 	if err := writeLive(renderer, output, outputDir, customFuncs); err != nil {
 		return err
+	}
+
+	// Collaborative CRDT session client (#697), or removal of a stale copy.
+	collaborativePath := filepath.Join(outputDir, "collaborative.ts")
+	if output.HasCollaborativeEndpoints {
+		if err := generateFile(renderer, "collaborative.tmpl", collaborativePath, output, customFuncs); err != nil {
+			return fmt.Errorf("failed to generate collaborative.ts: %w", err)
+		}
+	} else if err := os.Remove(collaborativePath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove collaborative.ts: %w", err)
 	}
 
 	// Generate main SDK file (index.ts)

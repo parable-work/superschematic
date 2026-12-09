@@ -1110,6 +1110,13 @@ export interface RulesHost {
    * is told.
    */
   readonly onQueued?: (messages: readonly QueuedBehaviorMessage[]) => void;
+  /**
+   * Told the signals a command emitted about its rows (D77's primitive 2, #697)
+   * once its statements have applied. Callers publish them to open subscription
+   * streams (SubscriptionHub) once the transaction commits and drop them on
+   * rollback. Absent, signals are only returned on RulesResult.changes.signals.
+   */
+  readonly onSignals?: (signals: readonly CoreSignal[]) => void;
 }
 
 /** What an applied command came to. */
@@ -1370,7 +1377,49 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
     }
     const { changes, reads, captures } = settled;
     const statements = [...fencesOf(host, reads, captures), ...(await statementsOf(host, type, run, changes, options, spend))];
-    if (await host.store.apply(statements)) {
+    let applied: boolean;
+    try {
+      applied = await host.store.apply(statements);
+    } catch (error) {
+      if (isDatabaseConstraintError(error) && run.action.kind === 'operation') {
+        const opAction = run.action;
+        const use = table.uses.find(u => u.id === opAction.useId);
+        if (use?.behavior === 'Collaborative') {
+          const reasonMessage = error instanceof Error ? error.message : String(error);
+          if (opAction.operation === 'applyUpdate') {
+            const rawParams = (opAction.params ?? {}) as Record<string, unknown>;
+            if (rawParams._deferCommitReason === undefined) {
+              const deferredCommand: CoreCommand = {
+                ...command,
+                action: {
+                  ...opAction,
+                  params: {
+                    ...rawParams,
+                    _deferCommitReason: { code: 'db_constraint', message: reasonMessage },
+                  },
+                },
+              };
+              return perform(host, type, deferredCommand, options, spending);
+            }
+          } else if (opAction.operation === 'commit') {
+            throw new RulesRefusal({
+              code: 'vetoed',
+              status: 422,
+              class: 'RuleError',
+              message: `merged draft failed database constraint: ${reasonMessage}`,
+              details: {
+                useId: opAction.useId,
+                behavior: 'Collaborative',
+                vetoCode: 'invalid_draft',
+                vetoDetails: { reasons: [{ code: 'db_constraint', message: reasonMessage }] },
+              },
+            });
+          }
+        }
+      }
+      throw error;
+    }
+    if (applied) {
       if (host.onReceipt && changes.receipts) {
         for (const rec of changes.receipts) {
           await host.onReceipt(rec);
@@ -1379,6 +1428,9 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
       if (host.onQueued) {
         const queued = queuedMessages(host.layout, changes);
         if (queued.length > 0) host.onQueued(queued);
+      }
+      if (host.onSignals && changes.signals && changes.signals.length > 0) {
+        host.onSignals(changes.signals);
       }
       wakeQueues(host, changes);
       return { ran: true, result: { changes, result: changes.result ?? null, key: keyOfCommand(run), attempts: attempt } };
@@ -1400,6 +1452,28 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
  * trigger writes no message for an update of no column it hears, so a
  * change may be named here that left none: a wake that finds nothing.
  */
+/** Returns true when an error raised by SQL apply is a database constraint violation (UNIQUE, FK, CHECK, NOT NULL, EXCLUSION) across Postgres and SQLite. */
+function isDatabaseConstraintError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'string') {
+    if (code === '23505' || code === '23503' || code === '23514' || code === '23502' || code === '23P01') return true;
+    if (code.startsWith('SQLITE_CONSTRAINT')) return true;
+  }
+  const message = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
+  return (
+    message.includes('SQLITE_CONSTRAINT') ||
+    message.includes('UNIQUE constraint failed') ||
+    message.includes('FOREIGN KEY constraint failed') ||
+    message.includes('CHECK constraint failed') ||
+    message.includes('NOT NULL constraint failed') ||
+    message.includes('duplicate key value violates unique constraint') ||
+    message.includes('violates check constraint') ||
+    message.includes('violates foreign key constraint') ||
+    message.includes('violates not-null constraint')
+  );
+}
+
 export function queuedMessages(layout: RulesLayout, changes: CoreChangeSet): QueuedBehaviorMessage[] {
   const out: QueuedBehaviorMessage[] = [];
   for (const change of changes.deadlines ?? []) {

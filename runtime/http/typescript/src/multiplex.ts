@@ -587,6 +587,10 @@ export class MultiplexSubscriptionSession {
         }
         if (!matched) return;
       }
+      if (notice?.signal !== undefined) {
+        this.#sendFrame({ type: 'signal', subId: sub.subId, signal: notice.signal });
+        if (notice.signal.ephemeral) return;
+      }
       if (sub.phase === 'buffering' || sub.phase === 'draining') {
         if (sub.bufferedNotices.length < 1024) {
           sub.bufferedNotices.push(notice);

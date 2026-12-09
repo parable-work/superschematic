@@ -1,3 +1,4 @@
+import type { BehaviorSignalHook } from './behavior-signal.js';
 import { hasAnyPermission, type PermissionMatcher, type Principal } from './auth.js';
 import { withCaller } from './caller.js';
 import { OperationResult } from './envelope.js';
@@ -75,6 +76,15 @@ export type SubscribableMode = 'snapshot' | 'delta';
 /** Lifecycle phase of one registered subscription (#927). */
 export type SubscriptionPhase = 'buffering' | 'draining' | 'live' | 'closed';
 
+/** A behavior signal carried on a SubscriptionNotice (D77, #697). */
+export interface SubscriptionSignal {
+  readonly useId: string;
+  readonly name: string;
+  readonly data: unknown;
+  /** When true (e.g. ephemeral presence), deliver directly without triggering a DB re-query. */
+  readonly ephemeral?: boolean;
+}
+
 /** One database change notice emitted by a @notifyChanges trigger or MemoryStore bridge. */
 export interface SubscriptionNotice {
   readonly table: string;
@@ -88,6 +98,8 @@ export interface SubscriptionNotice {
   readonly scopeId?: string;
   /** Optional unique event identifier for cross-transport deduplication (#927). */
   readonly eventId?: string;
+  /** Optional behavior signal delivered directly to open streams on this row (D77, #697). */
+  readonly signal?: SubscriptionSignal;
 }
 
 /** One column filter narrowing a subscription watch by path param or caller subject. */
@@ -149,6 +161,7 @@ export function rerunIntervalMsOf(subscribable: Pick<OperationSubscribable, 'rer
 export type SubscriptionFrame<T = unknown> =
   | { readonly type: 'item'; readonly subId: string; readonly cursor: string; readonly data: T }
   | { readonly type: 'snapshot'; readonly subId: string; readonly cursor: string; readonly data: T }
+  | { readonly type: 'signal'; readonly subId: string; readonly signal: SubscriptionSignal }
   | { readonly type: 'gone'; readonly subId: string; readonly cursor: string; readonly id: string }
   | { readonly type: 'eose'; readonly subId: string; readonly cursor: string }
   | { readonly type: 'reset'; readonly subId: string; readonly reason: string }
@@ -573,6 +586,18 @@ export function parseSubscriptionNotice(payload: string): SubscriptionNotice | u
   const origin = typeof obj.origin === 'string' && obj.origin !== '' ? obj.origin : undefined;
   const scopeId = typeof obj.scopeId === 'string' && obj.scopeId !== '' ? obj.scopeId : undefined;
   const eventId = typeof obj.eventId === 'string' && obj.eventId !== '' ? obj.eventId : undefined;
+  let signal: SubscriptionSignal | undefined;
+  if (obj.signal !== undefined) {
+    if (typeof obj.signal !== 'object' || obj.signal === null || Array.isArray(obj.signal)) return undefined;
+    const rawSig = obj.signal as Record<string, unknown>;
+    if (typeof rawSig.useId !== 'string' || typeof rawSig.name !== 'string') return undefined;
+    signal = {
+      useId: rawSig.useId,
+      name: rawSig.name,
+      data: rawSig.data,
+      ...(typeof rawSig.ephemeral === 'boolean' ? { ephemeral: rawSig.ephemeral } : {}),
+    };
+  }
   return {
     table: obj.table,
     key: obj.key,
@@ -581,6 +606,7 @@ export function parseSubscriptionNotice(payload: string): SubscriptionNotice | u
     ...(origin !== undefined ? { origin } : {}),
     ...(scopeId !== undefined ? { scopeId } : {}),
     ...(eventId !== undefined ? { eventId } : {}),
+    ...(signal !== undefined ? { signal } : {}),
   };
 }
 
@@ -1397,6 +1423,10 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
             }
             return;
           }
+          if (notice?.signal !== undefined) {
+            enqueueFrame('signal', JSON.stringify(notice.signal));
+            if (notice.signal.ephemeral) return;
+          }
           scheduleRun();
         },
         params.scopeId ?? ''
@@ -1441,4 +1471,70 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
       'x-accel-buffering': 'no',
     },
   });
+}
+
+/** Minimal shape of a behavior signal emitted by the pure core (D77, #697). */
+export interface BehaviorSignalLike {
+  readonly row: { readonly type: string; readonly key?: string };
+  readonly useId: string;
+  readonly name: string;
+  readonly data: unknown;
+}
+
+/**
+ * Publishes committed behavior signals (D77, #697) onto a SubscriptionHub so
+ * open draft/row streams receive them locally and across replicas via any
+ * attached MemoryStore bridge.
+ */
+export function publishBehaviorSignals(
+  hub: SubscriptionHub,
+  signals: readonly BehaviorSignalLike[],
+  options: {
+    readonly tableName?: (type: string) => string;
+    readonly scopeId?: string;
+    readonly ephemeralSignals?: ReadonlySet<string>;
+  } = {}
+): void {
+  const ephemeralNames = options.ephemeralSignals ?? new Set(['presence', 'typing', 'viewing']);
+  for (const sig of signals) {
+    if (!sig.row.key) continue;
+    const table = options.tableName ? options.tableName(sig.row.type) : sig.row.type;
+    hub.notifyLocal({
+      table,
+      key: sig.row.key,
+      ...(options.scopeId ? { scopeId: options.scopeId } : {}),
+      signal: {
+        useId: sig.useId,
+        name: sig.name,
+        data: sig.data,
+        ...(ephemeralNames.has(sig.name) ? { ephemeral: true } : {}),
+      },
+    });
+  }
+}
+
+/**
+ * Returns an OrmOptions.onBehaviorSignals hook that publishes committed
+ * behavior signals directly onto a SubscriptionHub (#697).
+ */
+export function behaviorSignalHook(
+  hub: SubscriptionHub,
+  options: { readonly scopeId?: string } = {}
+): BehaviorSignalHook {
+  return signals => {
+    for (const sig of signals) {
+      if (sig.key === undefined || sig.key === null) continue;
+      hub.notifyLocal({
+        table: sig.table,
+        key: String(sig.key),
+        ...(options.scopeId ? { scopeId: options.scopeId } : {}),
+        signal: {
+          useId: sig.useId,
+          name: sig.name,
+          data: sig.data,
+          ...(sig.ephemeral ? { ephemeral: true } : {}),
+        },
+      });
+    }
+  };
 }

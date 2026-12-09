@@ -1,0 +1,1063 @@
+{
+  "name": "Collaborative",
+  "description": "Collaborative CRDT editing over named fields of a table (#697): stores a Loro CRDT draft document (snapshot + update log) in sub-tables of each row, merges concurrent edits through the server, validates the merged draft against the table's scalars and constraints before writing it to the row in one transaction, streams updates and ephemeral presence as signals, and optionally retains a truncated history of collaborative commits. The behaviors' core alone implements it, on a table.",
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "autoCommit": {
+        "description": "Automatically commit the merged draft to the row in one transaction whenever it validates; true when absent.",
+        "type": "boolean"
+      },
+      "compactAfterUpdates": {
+        "description": "Number of pending updates before compacting the update log into the snapshot; 64 when absent.",
+        "maximum": 10000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "fields": {
+        "description": "Own fields of the table edited collaboratively as one Loro CRDT document.",
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "history": {
+        "additionalProperties": false,
+        "description": "Optional truncated history sub-table of collaborative commits.",
+        "properties": {
+          "enabled": {
+            "description": "Record committed collaborative changes in the truncated history sub-table.",
+            "type": "boolean"
+          },
+          "maxEntries": {
+            "description": "Maximum number of history entries retained per row; 100 when absent.",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "maxDocumentBytes": {
+        "description": "Maximum serialized CRDT document size in bytes; 1048576 (1 MiB) when absent.",
+        "maximum": 67108864,
+        "minimum": 1024,
+        "type": "integer"
+      },
+      "maxUpdateBytes": {
+        "description": "Maximum single update payload size in bytes; 262144 (256 KiB) when absent.",
+        "maximum": 16777216,
+        "minimum": 64,
+        "type": "integer"
+      },
+      "maxUpdatesPerMinute": {
+        "description": "Maximum number of updates one editor may apply per minute; 600 when absent.",
+        "maximum": 60000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "shallowAfterCommits": {
+        "description": "Number of commits before compaction truncates history to a shallow snapshot (0 disables shallow truncation); 100 when absent.",
+        "maximum": 100000,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "fields"
+    ],
+    "type": "object"
+  },
+  "references": [
+    {
+      "path": "fields[]",
+      "kind": "field"
+    }
+  ],
+  "fields": [
+    {
+      "name": "draftSeq",
+      "description": "Monotonic sequence number of the latest CRDT update applied to this row's draft.",
+      "type": "Generic.Int64"
+    },
+    {
+      "name": "committedSeq",
+      "description": "Draft sequence number at the most recent successful commit.",
+      "type": "Generic.Int64"
+    },
+    {
+      "name": "draftPending",
+      "description": "True when uncommitted edits remain in the draft or a commit is held back.",
+      "type": "boolean"
+    },
+    {
+      "name": "lastEditor",
+      "description": "Subject of the last editor who applied an update to the draft or commit.",
+      "type": "string"
+    },
+    {
+      "name": "pendingReasons",
+      "description": "Validation or commit-refusal reasons holding the current draft back.",
+      "type": "Generic.JSON"
+    },
+    {
+      "name": "commitsCount",
+      "description": "Number of collaborative commits recorded on this row.",
+      "type": "Generic.Int64"
+    }
+  ],
+  "tables": [
+    {
+      "name": "snapshots",
+      "description": "Compacted Loro snapshot of the row's collaborative draft, keyed by slot (\"current\"). Deleted when the row is deleted.",
+      "key": "slot",
+      "fields": [
+        {
+          "name": "slot",
+          "description": "Snapshot slot key (\"current\").",
+          "type": "string"
+        },
+        {
+          "name": "data",
+          "description": "Base64-encoded Loro binary snapshot.",
+          "type": "string"
+        },
+        {
+          "name": "versionVector",
+          "description": "Base64-encoded Loro version vector at this snapshot.",
+          "type": "string"
+        },
+        {
+          "name": "seq",
+          "description": "Draft sequence number covered by this snapshot.",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "shallow",
+          "description": "True when this snapshot is a shallow snapshot truncated at a past frontier.",
+          "type": "boolean"
+        },
+        {
+          "name": "bytes",
+          "description": "Raw byte length of the snapshot.",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "updatedAt",
+          "description": "When the snapshot was last updated, in epoch milliseconds.",
+          "type": "Temporal.DateTime"
+        }
+      ]
+    },
+    {
+      "name": "updates",
+      "description": "Append-only log of Loro binary updates applied since the last snapshot compaction, keyed by zero-padded sequence number. Deleted when the row is deleted.",
+      "key": "seq",
+      "fields": [
+        {
+          "name": "seq",
+          "description": "Update sequence number, zero-padded to 10 digits so key order matches sequence order.",
+          "type": "string"
+        },
+        {
+          "name": "data",
+          "description": "Base64-encoded Loro binary update bytes.",
+          "type": "string"
+        },
+        {
+          "name": "author",
+          "description": "Subject of the caller who applied this update.",
+          "type": "string"
+        },
+        {
+          "name": "clientId",
+          "description": "Optional client/session tag for local-echo deduplication.",
+          "type": "string"
+        },
+        {
+          "name": "bytes",
+          "description": "Raw byte length of the binary update.",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "createdAt",
+          "description": "When the update was applied, in epoch milliseconds.",
+          "type": "Temporal.DateTime"
+        }
+      ]
+    },
+    {
+      "name": "contributors",
+      "description": "Editors who have contributed updates to the row's current draft, plus per-editor sliding-window rate-limit counters. Deleted when the row is deleted.",
+      "key": "subject",
+      "fields": [
+        {
+          "name": "subject",
+          "description": "Subject of the contributing editor.",
+          "type": "string"
+        },
+        {
+          "name": "updatesCount",
+          "description": "Number of updates this editor contributed to the current draft batch.",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "lastUpdateSeq",
+          "description": "Latest draftSeq contributed by this editor.",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "lastUpdateAt",
+          "description": "When this editor last applied an update, in epoch milliseconds.",
+          "type": "Temporal.DateTime"
+        },
+        {
+          "name": "windowStartAt",
+          "description": "Start of the current 60-second rate-limit window, in epoch milliseconds.",
+          "type": "Temporal.DateTime"
+        },
+        {
+          "name": "windowCount",
+          "description": "Updates applied by this editor within the current 60-second window.",
+          "type": "Generic.Int64"
+        }
+      ]
+    },
+    {
+      "name": "history",
+      "description": "Optional truncated history of committed collaborative changes, keyed by zero-padded commit entry number, capped at history.maxEntries. Deleted when the row is deleted.",
+      "key": "entry",
+      "fields": [
+        {
+          "name": "entry",
+          "description": "Commit entry number, zero-padded to 10 digits so key order matches commit order.",
+          "type": "string"
+        },
+        {
+          "name": "seq",
+          "description": "Draft sequence number committed.",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "values",
+          "description": "Collaborative field values written by this commit.",
+          "type": "Generic.JSON"
+        },
+        {
+          "name": "contributors",
+          "description": "Array of contributor subjects for this commit.",
+          "type": "Generic.JSON"
+        },
+        {
+          "name": "lastEditor",
+          "description": "Subject of the last editor in this commit batch.",
+          "type": "string"
+        },
+        {
+          "name": "committedBy",
+          "description": "Subject of the caller who triggered the commit.",
+          "type": "string"
+        },
+        {
+          "name": "committedAt",
+          "description": "When this commit was recorded, in epoch milliseconds.",
+          "type": "Temporal.DateTime"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "applyUpdate",
+      "description": "Applies a client's binary Loro CRDT update to the row's shared draft, validates the merged collaborative fields, auto-commits to the row in one transaction when valid and autoCommit is enabled, and emits the draftUpdate signal.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "clientId": {
+            "description": "Optional client/session tag echoed on the draftUpdate signal for local-echo deduplication.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "commit": {
+            "description": "Override autoCommit for this call: true attempts to commit immediately; false appends to the draft without committing.",
+            "type": "boolean"
+          },
+          "update": {
+            "description": "Base64-encoded Loro binary update or snapshot delta produced by a client document.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "update"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "committed": {
+            "description": "True when this call committed the merged draft to the row.",
+            "type": "boolean"
+          },
+          "committedSeq": {
+            "description": "Draft sequence number at the most recent commit.",
+            "type": "integer"
+          },
+          "compacted": {
+            "description": "True when the snapshot was compacted during this call.",
+            "type": "boolean"
+          },
+          "contributors": {
+            "description": "Subjects of editors who contributed to the current draft or commit.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lastEditor": {
+            "description": "Subject of the last editor who applied an update.",
+            "type": "string"
+          },
+          "pending": {
+            "description": "True when uncommitted edits remain in the draft.",
+            "type": "boolean"
+          },
+          "pendingReasons": {
+            "description": "Validation or commit-refusal reasons holding the draft back; empty when clean.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "description": "Machine-readable reason code (e.g. schema keyword, behavior veto code, or database constraint).",
+                  "type": "string"
+                },
+                "field": {
+                  "description": "Field name associated with the validation or commit failure, when scoped to one field.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "Human-readable explanation of why the merged draft could not commit.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Monotonic draft sequence number assigned to this update.",
+            "type": "integer"
+          },
+          "values": {
+            "description": "Current merged values of the collaborative fields.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "seq",
+          "committedSeq",
+          "committed",
+          "pending",
+          "pendingReasons",
+          "values",
+          "contributors",
+          "lastEditor",
+          "compacted"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "readDraft",
+      "description": "Reads the row's current collaborative draft: merged field values, pending status and reasons, contributors, and the Loro snapshot and/or incremental updates after sinceSeq.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "includeSnapshot": {
+            "description": "Include the base64-encoded Loro snapshot; true when absent or when sinceSeq predates compaction.",
+            "type": "boolean"
+          },
+          "sinceSeq": {
+            "description": "Return incremental updates with seq greater than sinceSeq instead of only the full snapshot.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "committedSeq": {
+            "description": "Draft sequence number at the most recent commit.",
+            "type": "integer"
+          },
+          "contributors": {
+            "description": "Subjects of editors who contributed to the current draft.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "draftSeq": {
+            "description": "Latest draft sequence number.",
+            "type": "integer"
+          },
+          "lastEditor": {
+            "description": "Subject of the last editor who applied an update; absent before the first update.",
+            "type": "string"
+          },
+          "pending": {
+            "description": "True when uncommitted edits remain in the draft.",
+            "type": "boolean"
+          },
+          "pendingReasons": {
+            "description": "Validation or commit-refusal reasons holding the draft back; empty when clean.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "description": "Machine-readable reason code (e.g. schema keyword, behavior veto code, or database constraint).",
+                  "type": "string"
+                },
+                "field": {
+                  "description": "Field name associated with the validation or commit failure, when scoped to one field.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "Human-readable explanation of why the merged draft could not commit.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "shallow": {
+            "description": "True when the stored snapshot is a shallow snapshot truncated at a past commit frontier.",
+            "type": "boolean"
+          },
+          "snapshot": {
+            "description": "Base64-encoded Loro snapshot covering the draft when included.",
+            "type": "string"
+          },
+          "updates": {
+            "description": "Incremental updates after sinceSeq when available without a snapshot reset.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "author": {
+                  "description": "Subject of the caller who applied this update.",
+                  "type": "string"
+                },
+                "clientId": {
+                  "description": "Optional client/session tag supplied with the update.",
+                  "type": "string"
+                },
+                "createdAt": {
+                  "description": "When the update was applied, in epoch milliseconds.",
+                  "type": "integer"
+                },
+                "data": {
+                  "description": "Base64-encoded Loro binary update payload.",
+                  "type": "string"
+                },
+                "seq": {
+                  "description": "Monotonic draft sequence number.",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "seq",
+                "data",
+                "author",
+                "createdAt"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "values": {
+            "description": "Current merged values of the collaborative fields.",
+            "type": "object"
+          },
+          "versionVector": {
+            "description": "Base64-encoded Loro version vector of the current draft.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draftSeq",
+          "committedSeq",
+          "pending",
+          "pendingReasons",
+          "values",
+          "contributors",
+          "shallow"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "draft",
+      "description": "Reads or subscribes to the row's current collaborative draft snapshot and live signal stream (draftUpdate, draftCommitted, draftDiscarded, presence).",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "committedSeq": {
+            "description": "Draft sequence number at the most recent commit.",
+            "type": "integer"
+          },
+          "contributors": {
+            "description": "Subjects of editors who contributed to the current draft.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "draftSeq": {
+            "description": "Latest draft sequence number.",
+            "type": "integer"
+          },
+          "lastEditor": {
+            "description": "Subject of the last editor who applied an update; absent before the first update.",
+            "type": "string"
+          },
+          "pending": {
+            "description": "True when uncommitted edits remain in the draft.",
+            "type": "boolean"
+          },
+          "pendingReasons": {
+            "description": "Validation or commit-refusal reasons holding the draft back; empty when clean.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "description": "Machine-readable reason code (e.g. schema keyword, behavior veto code, or database constraint).",
+                  "type": "string"
+                },
+                "field": {
+                  "description": "Field name associated with the validation or commit failure, when scoped to one field.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "Human-readable explanation of why the merged draft could not commit.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "shallow": {
+            "description": "True when the stored snapshot is a shallow snapshot truncated at a past commit frontier.",
+            "type": "boolean"
+          },
+          "snapshot": {
+            "description": "Base64-encoded Loro snapshot covering the draft when included.",
+            "type": "string"
+          },
+          "updates": {
+            "description": "Incremental updates after sinceSeq when available without a snapshot reset.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "author": {
+                  "description": "Subject of the caller who applied this update.",
+                  "type": "string"
+                },
+                "clientId": {
+                  "description": "Optional client/session tag supplied with the update.",
+                  "type": "string"
+                },
+                "createdAt": {
+                  "description": "When the update was applied, in epoch milliseconds.",
+                  "type": "integer"
+                },
+                "data": {
+                  "description": "Base64-encoded Loro binary update payload.",
+                  "type": "string"
+                },
+                "seq": {
+                  "description": "Monotonic draft sequence number.",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "seq",
+                "data",
+                "author",
+                "createdAt"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "values": {
+            "description": "Current merged values of the collaborative fields.",
+            "type": "object"
+          },
+          "versionVector": {
+            "description": "Base64-encoded Loro version vector of the current draft.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draftSeq",
+          "committedSeq",
+          "pending",
+          "pendingReasons",
+          "values",
+          "contributors",
+          "shallow"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "commit",
+      "description": "Validates the row's merged collaborative draft and commits it to the row in one transaction, compacting the snapshot and optionally recording a truncated history entry. Refuses with invalid_draft when validation fails.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedSeq": {
+            "description": "Optional optimistic draftSeq guard: refuses with seq_mismatch if the draft moved since the caller read it.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "committed": {
+            "description": "True when the draft was committed (or was already committed with no pending changes).",
+            "type": "boolean"
+          },
+          "committedSeq": {
+            "description": "Draft sequence number at the most recent commit.",
+            "type": "integer"
+          },
+          "compacted": {
+            "description": "True when the snapshot was compacted during commit.",
+            "type": "boolean"
+          },
+          "contributors": {
+            "description": "Subjects of editors who contributed to the committed batch.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lastEditor": {
+            "description": "Subject of the last editor in the committed batch (recorded as updatedBy).",
+            "type": "string"
+          },
+          "seq": {
+            "description": "Draft sequence number committed.",
+            "type": "integer"
+          },
+          "values": {
+            "description": "Committed values of the collaborative fields.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "committed",
+          "seq",
+          "committedSeq",
+          "values",
+          "contributors",
+          "compacted"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "discardDraft",
+      "description": "Discards uncommitted draft edits by resetting the Loro document snapshot back to the row's currently committed collaborative field values and emits the draftDiscarded signal.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "discarded": {
+            "description": "True when the draft was reset to the row's committed collaborative field values.",
+            "type": "boolean"
+          },
+          "seq": {
+            "description": "Current draft sequence number after discard.",
+            "type": "integer"
+          },
+          "snapshot": {
+            "description": "Base64-encoded Loro snapshot rebuilt from the row's committed values.",
+            "type": "string"
+          },
+          "values": {
+            "description": "Committed values of the collaborative fields.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "discarded",
+          "seq",
+          "snapshot",
+          "values"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "listHistory",
+      "description": "Lists the row's truncated collaborative commit history, oldest first, one page at a time. Requires history.enabled in the behavior config.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "Cursor returned by the previous page.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "At most this many history entries; 50 when absent.",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "committedAt": {
+                  "description": "When this commit was recorded, in epoch milliseconds.",
+                  "type": "integer"
+                },
+                "committedBy": {
+                  "description": "Subject of the caller who triggered this commit.",
+                  "type": "string"
+                },
+                "contributors": {
+                  "description": "Subjects of editors who contributed updates to this commit.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "entry": {
+                  "description": "Monotonic commit entry number.",
+                  "type": "integer"
+                },
+                "lastEditor": {
+                  "description": "Subject of the last editor in this commit batch.",
+                  "type": "string"
+                },
+                "seq": {
+                  "description": "Draft sequence number committed.",
+                  "type": "integer"
+                },
+                "values": {
+                  "description": "Collaborative field values written by this commit.",
+                  "type": "object"
+                }
+              },
+              "required": [
+                "entry",
+                "seq",
+                "values",
+                "contributors",
+                "lastEditor",
+                "committedBy",
+                "committedAt"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next": {
+            "description": "Cursor of the next page; null after the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "sendPresence",
+      "description": "Broadcasts an ephemeral cursor, selection, or Loro EphemeralStore presence update to subscribers of this row without writing any database rows.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "clientId": {
+            "description": "Client/session identifier for this editor instance.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "payload": {
+            "description": "Optional base64-encoded Loro EphemeralStore update payload.",
+            "maxLength": 3000,
+            "type": "string"
+          },
+          "state": {
+            "description": "Optional structured cursor, selection, or typing state.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "clientId"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "sent": {
+            "description": "True when the ephemeral presence signal was validated and emitted.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sent"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    }
+  ],
+  "signals": [
+    {
+      "name": "draftUpdate",
+      "description": "Delivered to open streams on the row after applyUpdate commits, carrying the sequence number, author, inline update (when small), and pending validation state.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "description": "Subject of the editor who submitted the update.",
+            "type": "string"
+          },
+          "bytes": {
+            "description": "Raw byte length of the binary Loro update.",
+            "type": "integer"
+          },
+          "clientId": {
+            "description": "Optional client/session tag echoed for local-echo deduplication.",
+            "type": "string"
+          },
+          "committed": {
+            "description": "True when this update triggered an auto-commit.",
+            "type": "boolean"
+          },
+          "pending": {
+            "description": "True when uncommitted edits remain in the draft.",
+            "type": "boolean"
+          },
+          "pendingReasons": {
+            "description": "Validation reasons holding the draft back; empty when valid.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "description": "Machine-readable reason code (e.g. schema keyword, behavior veto code, or database constraint).",
+                  "type": "string"
+                },
+                "field": {
+                  "description": "Field name associated with the validation or commit failure, when scoped to one field.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "Human-readable explanation of why the merged draft could not commit.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Sequence number of the applied update.",
+            "type": "integer"
+          },
+          "update": {
+            "description": "Inline base64 Loro update when small enough to fit in a signal; absent for larger updates so subscribers fetch via readDraft(sinceSeq).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "author",
+          "bytes",
+          "pending",
+          "committed",
+          "pendingReasons"
+        ],
+        "type": "object"
+      },
+      "access": "operation"
+    },
+    {
+      "name": "draftCommitted",
+      "description": "Delivered to open streams on the row when the merged draft commits to the row.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "committedBy": {
+            "description": "Subject of the caller who triggered the commit.",
+            "type": "string"
+          },
+          "contributors": {
+            "description": "Subjects of editors who contributed to this commit.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lastEditor": {
+            "description": "Subject of the last editor in the committed batch.",
+            "type": "string"
+          },
+          "seq": {
+            "description": "Draft sequence number committed.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "committedBy",
+          "lastEditor",
+          "contributors"
+        ],
+        "type": "object"
+      },
+      "access": "operation"
+    },
+    {
+      "name": "draftDiscarded",
+      "description": "Delivered to open streams on the row when an editor discards the draft so connected clients reset to the committed state.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "discardedBy": {
+            "description": "Subject of the caller who discarded the draft.",
+            "type": "string"
+          },
+          "seq": {
+            "description": "Draft sequence number after discard.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "discardedBy"
+        ],
+        "type": "object"
+      },
+      "access": "operation"
+    },
+    {
+      "name": "presence",
+      "description": "Ephemeral presence, cursor, selection, or Loro EphemeralStore awareness payload sent by an active editor and kept nowhere.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "clientId": {
+            "description": "Client/session identifier for this editor instance.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "payload": {
+            "description": "Optional base64-encoded Loro EphemeralStore update payload.",
+            "maxLength": 3000,
+            "type": "string"
+          },
+          "state": {
+            "description": "Optional structured cursor, selection, or typing state.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "clientId"
+        ],
+        "type": "object"
+      },
+      "access": "write"
+    }
+  ],
+  "vetoes": [
+    {
+      "code": "invalid_update",
+      "description": "applyUpdate received a payload that is not valid base64 or not a valid Loro binary update."
+    },
+    {
+      "code": "stale_base",
+      "description": "The update predates the row's compacted shallow snapshot root; the client must reset to the server snapshot."
+    },
+    {
+      "code": "update_too_large",
+      "description": "The update payload exceeds the configured maxUpdateBytes limit."
+    },
+    {
+      "code": "document_too_large",
+      "description": "The merged CRDT document exceeds the configured maxDocumentBytes limit."
+    },
+    {
+      "code": "rate_limited",
+      "description": "The caller exceeded the configured maxUpdatesPerMinute rate limit on this row."
+    },
+    {
+      "code": "invalid_draft",
+      "description": "commit refused because the merged draft fails schema or behavior validation; pendingReasons explains why."
+    },
+    {
+      "code": "seq_mismatch",
+      "description": "commit expected a different draftSeq than the row currently holds."
+    },
+    {
+      "code": "no_history",
+      "description": "listHistory was called on a table whose Collaborative config does not enable history."
+    }
+  ]
+}

@@ -139,6 +139,9 @@ export function toSubscribeOptions(
     onEose: value.onEose,
     onReset: value.onReset,
     onClosed: value.onClosed,
+{{- if .HasCollaborativeEndpoints}}
+    onSignal: value.onSignal,
+{{- end}}
 {{- if .MultiplexWebSocketPath}}
     multiplex: value.multiplex,
 {{- end}}
@@ -1732,6 +1735,16 @@ export class HttpClient {
                 yield decode(parsed);
               }
             }
+{{- if .HasCollaborativeEndpoints}}
+
+            if (eventType === 'signal' && dataLines.length > 0) {
+              failureAttempt = 0;
+              consecutiveFailures = 0;
+              const parsed = JSON.parse(payloadText);
+              options.onSignal?.(parsed);
+              continue;
+            }
+{{- end}}
           }
 
           if (immediateReconnect || drainingReconnect || chunk.done) {
@@ -2235,6 +2248,11 @@ export class SubscriptionClient implements MultiplexTransport {
         case 'closed':
           options.onClosed?.(event);
           break;
+{{- if .HasCollaborativeEndpoints}}
+        case 'signal':
+          options.onSignal?.(event.signal);
+          break;
+{{- end}}
       }
     }
   }
@@ -2500,6 +2518,16 @@ export class SubscriptionClient implements MultiplexTransport {
       });
       return;
     }
+{{- if .HasCollaborativeEndpoints}}
+    if (parsed.type === 'signal' && parsed.signal && typeof parsed.signal === 'object') {
+      this.pushEvent(sub, {
+        type: 'signal',
+        subId,
+        signal: parsed.signal,
+      });
+      return;
+    }
+{{- end}}
     if (parsed.type === 'gone') {
       const cur = typeof parsed.cursor === 'string' ? parsed.cursor : '';
       if (cur) sub.cursor = cur;

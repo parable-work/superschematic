@@ -1367,3 +1367,45 @@ export interface ModerationOn<T> {
  * non-moderator `@source` views and `Comments` reads when removed.
  */
 export type Moderation<T, C extends ModerationOn<T>> = NonNullable<unknown>;
+
+/** Optional truncated commit history config for Collaborative (#697). */
+export interface CollaborativeHistoryOn {
+  /** Record committed collaborative changes in the truncated history sub-table. */
+  readonly enabled?: boolean;
+  /** Maximum number of history entries retained per row; 100 when absent. */
+  readonly maxEntries?: number;
+}
+
+/** Collaborative's config on a table (#697): named collaborative fields, auto-commit behavior, size/rate limits, compaction, and optional truncated history. */
+export interface CollaborativeOn<T> {
+  /** Own fields of the table edited collaboratively as one Loro CRDT document (text, @jsonField objects, maps, or lists). */
+  readonly fields: readonly [FieldOf<T>, ...FieldOf<T>[]];
+  /** Automatically commit the merged draft to the row in one transaction whenever it validates; true when absent. */
+  readonly autoCommit?: boolean;
+  /** Maximum serialized CRDT document size in bytes; 1048576 (1 MiB) when absent. */
+  readonly maxDocumentBytes?: number;
+  /** Maximum single update payload size in bytes; 262144 (256 KiB) when absent. */
+  readonly maxUpdateBytes?: number;
+  /** Maximum number of updates one editor may apply per minute; 600 when absent. */
+  readonly maxUpdatesPerMinute?: number;
+  /** Number of pending updates before compacting the update log into the snapshot; 64 when absent. */
+  readonly compactAfterUpdates?: number;
+  /** Number of commits before compaction truncates history to a shallow snapshot (0 disables shallow truncation); 100 when absent. */
+  readonly shallowAfterCommits?: number;
+  /** Optional truncated history sub-table of collaborative commits. */
+  readonly history?: CollaborativeHistoryOn;
+}
+
+/**
+ * Collaborative CRDT editing over named fields of a table (#697):
+ * `export abstract class Note implements Collaborative<Note, { fields: ["title", "body"] }>`.
+ * The type stays a table. Named collaborative fields (text, @jsonField
+ * objects, maps, lists) are edited as one Loro CRDT draft stored in sub-tables
+ * (`snapshots`, `updates`, `contributors`, and optional `history`), merged
+ * through the server, validated against the table's scalars and constraints
+ * before committing to the row in one transaction, and streamed to editors as
+ * signals (`draftUpdate`, `draftCommitted`, `draftDiscarded`, `presence`).
+ * Like Timers, it resolves to the empty object type; the first type argument
+ * is the table itself.
+ */
+export type Collaborative<T, C extends CollaborativeOn<T>> = NonNullable<unknown>;

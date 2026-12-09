@@ -15,13 +15,13 @@ import (
 )
 
 // coreBehaviorNames are the behaviors New registers, sorted.
-var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Comments", "Constants", "Dependencies", "Derived", "Holds", "Lease", "Moderation", "Numbering",
+var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "Holds", "Lease", "Moderation", "Numbering",
 	"Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "StateRules", "Stock", "Timers", "Workflow"}
 
 // rulesOnlyBehaviorNames are the core behaviors the behaviors' core alone
 // implements (RulesPackage, D104), which only a table composes; the rest
 // name EnginePackage, since a General schema's @behavior composes them.
-var rulesOnlyBehaviorNames = []string{"Aliased", "Moderation", "Pool", "Reconcile", "Recurrence", "Schedules", "Seats"}
+var rulesOnlyBehaviorNames = []string{"Aliased", "Collaborative", "Moderation", "Pool", "Reconcile", "Recurrence", "Schedules", "Seats"}
 
 // A registry with no extension declares the core's behaviors under bare
 // names, each with the package its registration names, and holds each

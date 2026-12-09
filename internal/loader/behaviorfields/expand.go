@@ -281,6 +281,14 @@ func expandType(td *ir.TypeDef, reg *registry.Registry) ([]string, error) {
 	if !td.Versioned {
 		td.Optimistic = true
 	}
+	if td.NotifyChanges == nil {
+		for _, ref := range td.TableBehaviors() {
+			if ref.Name == "Collaborative" {
+				td.NotifyChanges = &ir.NotifyChangesDef{}
+				break
+			}
+		}
+	}
 	return scalars, nil
 }
 

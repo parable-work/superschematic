@@ -92,8 +92,8 @@ func TestEveryBehaviorIsListed(t *testing.T) {
 			t.Errorf("behavior %s has no entry", beh.Name)
 		}
 	}
-	if coreOnly != 7 {
-		t.Errorf("%d behaviors only a table composes, want Seats, Reconcile, Schedules, Pool, Recurrence, Aliased and Moderation", coreOnly)
+	if coreOnly != 8 {
+		t.Errorf("%d behaviors only a table composes, want Seats, Reconcile, Schedules, Pool, Recurrence, Aliased, Moderation and Collaborative", coreOnly)
 	}
 	if folded != 0 {
 		t.Errorf("%d folded behaviors registered, want none", folded)

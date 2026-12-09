@@ -17,7 +17,11 @@
     "./types": {
       "types": "./types.ts",
       "import": "./types.ts"
-    }{{if .OperationPermissions}},
+    }{{if .HasCollaborativeEndpoints}},
+    "./collaborative": {
+      "types": "./collaborative.ts",
+      "import": "./collaborative.ts"
+    }{{end}}{{if .OperationPermissions}},
     "./permissions": {
       "types": "./permissions.ts",
       "import": "./permissions.ts"

@@ -17,6 +17,12 @@ default = []
 jit = ["dep:superschematic-dataplane-jit"]
 
 [dependencies]
+# Collaborative's CRDT engine (#697): Loro (MIT), patched via workspace
+# [patch.crates-io] so wasm32-unknown-unknown compiles with zero host imports
+# (no wasm-bindgen, no Date.now, no getrandom/js). base64 encodes binary Loro
+# snapshots and updates in the core's JSON contract.
+base64 = "0.22.1"
+loro = { version = "1.20.0", default-features = false }
 # Schedules' cron lines and time zones (D104): the IANA database bundled into
 # the binary (tzdb-bundle-always) and no other, neither the host's zone files
 # nor its system zone (no tzdb-zoneinfo, tz-system), so every host, the wasm32
@@ -38,6 +44,12 @@ superschematic-rules = { path = "../rules" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 superschematic-dataplane-jit = { path = "../../../dataplane/rust", default-features = false, optional = true }
+
+# Pure deterministic getrandom hook on hostless wasm32-unknown-unknown so
+# transitive rand/getrandom consumers inside Loro emit zero WebAssembly host
+# imports; Collaborative sets explicit deterministic peer IDs on every doc.
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten"), not(target_os = "wasi")))'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }
 
 [dev-dependencies]
 # Finance.Currency's ISO 4217 table, which the commerce behaviors' copy

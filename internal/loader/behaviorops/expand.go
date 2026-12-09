@@ -414,6 +414,16 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 	if !op.Writes {
 		out.Docs.ReplayMode = ir.DocsReplayModeReadOnly
 	}
+	if ref.Name == "Collaborative" && op.Name == "draft" {
+		out.HTTPMethod = "GET"
+		out.Subscribable = &ir.SubscribableConfig{
+			Watches: []string{td.Name},
+			WatchKeys: []ir.SubscribableWatchKey{{
+				Table: td.Name,
+				Key:   key.Name,
+			}},
+		}
+	}
 	params, _ := narrowed.Params[op.Name].(map[string]any)
 	properties, _ := params["properties"].(map[string]any)
 	preconditioned := b.preconditioned != "" && !table

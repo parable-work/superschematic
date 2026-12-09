@@ -30,7 +30,8 @@
     "Recurrence",
     "Blueprint",
     "Aliased",
-    "Moderation"
+    "Moderation",
+    "Collaborative"
   ],
   "scenarios": [
     {

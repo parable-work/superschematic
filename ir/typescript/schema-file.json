@@ -1299,6 +1299,92 @@
           "if": {
             "properties": {
               "name": {
+                "const": "Collaborative"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "additionalProperties": false,
+                "properties": {
+                  "autoCommit": {
+                    "description": "Automatically commit the merged draft to the row in one transaction whenever it validates; true when absent.",
+                    "type": "boolean"
+                  },
+                  "compactAfterUpdates": {
+                    "description": "Number of pending updates before compacting the update log into the snapshot; 64 when absent.",
+                    "maximum": 10000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "fields": {
+                    "description": "Own fields of the table edited collaboratively as one Loro CRDT document.",
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "history": {
+                    "additionalProperties": false,
+                    "description": "Optional truncated history sub-table of collaborative commits.",
+                    "properties": {
+                      "enabled": {
+                        "description": "Record committed collaborative changes in the truncated history sub-table.",
+                        "type": "boolean"
+                      },
+                      "maxEntries": {
+                        "description": "Maximum number of history entries retained per row; 100 when absent.",
+                        "maximum": 10000,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "maxDocumentBytes": {
+                    "description": "Maximum serialized CRDT document size in bytes; 1048576 (1 MiB) when absent.",
+                    "maximum": 67108864,
+                    "minimum": 1024,
+                    "type": "integer"
+                  },
+                  "maxUpdateBytes": {
+                    "description": "Maximum single update payload size in bytes; 262144 (256 KiB) when absent.",
+                    "maximum": 16777216,
+                    "minimum": 64,
+                    "type": "integer"
+                  },
+                  "maxUpdatesPerMinute": {
+                    "description": "Maximum number of updates one editor may apply per minute; 600 when absent.",
+                    "maximum": 60000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "shallowAfterCommits": {
+                    "description": "Number of commits before compaction truncates history to a shallow snapshot (0 disables shallow truncation); 100 when absent.",
+                    "maximum": 100000,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "fields"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "config"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
                 "const": "Comments"
               }
             }
@@ -4387,6 +4473,7 @@
             "Blueprint",
             "Budget",
             "Calendar",
+            "Collaborative",
             "Comments",
             "Constants",
             "Dependencies",

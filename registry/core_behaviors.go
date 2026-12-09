@@ -71,6 +71,7 @@ var coreBehaviors = []struct{ file, pkg string }{
 	{"recurrence", RulesPackage},
 	{"aliased", RulesPackage},
 	{"moderation", RulesPackage},
+	{"collaborative", RulesPackage},
 }
 
 // EngineImplements reports whether a General schema's @behavior composes
@@ -134,6 +135,8 @@ var RulesBehaviors = []string{"Workflow", "Reactions", "Constants", "StateRules"
 	"Aliased",
 	// #931's Moderation, the core's alone.
 	"Moderation",
+	// #697's Collaborative, the core's alone.
+	"Collaborative",
 }
 
 // tableCreatesRows are the behaviors a table's create of a row runs that

@@ -20,6 +20,13 @@ resolver = "2"
 # and opens a connection with the TLS its sslmode asks. The engine of D58,
 # whose crates sat here beside these, is gone (D103, #587).
 members = ["audit", "ifc", "pg", "rules", "rules-adapter", "rules-behaviors", "rules-dev", "rules-handler", "rules-handler-wasm", "rules-runtime", "rules-testkit", "rules-wasm"]
+exclude = ["patches/loro-internal"]
+
+# Pure hostless wasm32-unknown-unknown build of Loro for the Collaborative
+# behavior (#697, loro-dev/loro#1223): keeps superschematic_rules_wasm.wasm at
+# zero host imports (WebAssembly.Module.imports === []).
+[patch.crates-io]
+loro-internal = { path = "patches/loro-internal" }
 
 [workspace.package]
 version = "0.0.0"

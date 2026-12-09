@@ -38,6 +38,7 @@ import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from '.
 import type { CalendarSourceDefinition } from './calendar.js';
 import type { SqlDatabase } from './d1.js';
 import { SchemaBindingError, boundExtensionSchemasOf, boundSchemaOf, runTransaction, schemaPool } from './schema-binding.js';
+import { BehaviorSignalCollector, reportBehaviorSignals, type BehaviorSignal, type BehaviorSignalHook } from './behavior-signal.js';
 import { BehaviorWakeCollector, reportBehaviorWakes, type BehaviorWake, type BehaviorWakeHook } from './behavior-wake.js';
 
 /*
@@ -2063,6 +2064,12 @@ export interface OrmOptions {
    * throws or rejects is logged, and the write stands.
    */
   readonly onBehaviorWake?: BehaviorWakeHook;
+  /**
+   * Called once after a transaction has committed, and its connection is back
+   * in the pool, with every behavior signal emitted during that transaction
+   * (D77 primitive 2, #697). Not called on rollback or empty signal sets.
+   */
+  readonly onBehaviorSignals?: BehaviorSignalHook;
 }
 
 /** Who acts: a principal, as ctx.principal holds one, with its kind, whom it acts for and its grants, which its reads keep to (D156). */
@@ -2287,6 +2294,10 @@ interface Runner {
   readonly wake?: WakeReport;
   /** The behavior queues the runner's transaction has written messages to; absent outside one. */
   readonly wakes?: BehaviorWakeCollector;
+  /** Whom a committed transaction's behavior signals are reported to (OrmOptions.onBehaviorSignals, #697). */
+  readonly signalHook?: BehaviorSignalHook;
+  /** The behavior signals the runner's transaction has emitted; absent outside one. */
+  readonly signals?: BehaviorSignalCollector;
 }
 
 /** What an ORM reports a committed transaction's behavior queues with: the host's hook, and the schema the ORM is bound to. */
@@ -2295,8 +2306,8 @@ interface WakeReport {
   readonly schema?: string;
 }
 
-/** What a transaction's runner keeps of the runner it began on: the types each statement reads with, SQLite's pool (OrmSqlite), the permissions lookup, and what its behavior queues are reported with and collected in. */
-type RunnerBase = Pick<Runner, 'types' | 'sqlite' | 'permissionsLookup' | 'wake' | 'wakes'>;
+/** What a transaction's runner keeps of the runner it began on: the types each statement reads with, SQLite's pool (OrmSqlite), the permissions lookup, and what its behavior queues and signals are reported with and collected in. */
+type RunnerBase = Pick<Runner, 'types' | 'sqlite' | 'permissionsLookup' | 'wake' | 'wakes' | 'signalHook' | 'signals'>;
 
 async function run(runner: Runner, text: string, values: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }> {
   const result = await runner.queryable.query(runner.types === undefined ? { text, values } : { text, values, types: runner.types });
@@ -2387,12 +2398,14 @@ function beginStatement(options: TransactionOptions = {}): string {
 async function inTransaction<T>(
   pool: OrmPool,
   begin: string,
-  fn: (client: OrmQueryable, wakes: BehaviorWakeCollector) => Promise<T>,
+  fn: (client: OrmQueryable, wakes: BehaviorWakeCollector, signals: BehaviorSignalCollector) => Promise<T>,
   tenantLocal?: TenantLocalStatement,
-  wake?: WakeReport
+  wake?: WakeReport,
+  signalHook?: BehaviorSignalHook
 ): Promise<T> {
   const wakes = new BehaviorWakeCollector(wake?.schema);
-  const work = (client: OrmQueryable): Promise<T> => fn(client, wakes);
+  const signals = new BehaviorSignalCollector();
+  const work = (client: OrmQueryable): Promise<T> => fn(client, wakes, signals);
   let out: T;
   if (pool.transaction) {
     out =
@@ -2407,6 +2420,7 @@ async function inTransaction<T>(
   }
   // Committed, and its connection back in the pool.
   if (wake?.hook) await reportBehaviorWakes(wake.hook, wakes.take());
+  if (signalHook) await reportBehaviorSignals(signalHook, signals.take());
   return out;
 }
 
@@ -3124,7 +3138,7 @@ class TableRepository implements PlainRepository<Values> {
     return inTransaction(
       pool,
       'BEGIN',
-      (client, wakes) => {
+      (client, wakes, signals) => {
         const txRunner: Runner = {
           queryable: client,
           inTransaction: true,
@@ -3133,6 +3147,8 @@ class TableRepository implements PlainRepository<Values> {
           permissionsLookup: this.runner.permissionsLookup,
           wake: this.runner.wake,
           wakes,
+          signalHook: this.runner.signalHook,
+          signals,
         };
         const repo = new TableRepository(
           this.orm,
@@ -3172,7 +3188,8 @@ class TableRepository implements PlainRepository<Values> {
         return fn(repo);
       },
       tenantLocal,
-      this.runner.wake
+      this.runner.wake,
+      this.runner.signalHook
     );
   }
 
@@ -5981,17 +5998,23 @@ class TableRepository implements PlainRepository<Values> {
     // What the merge's commands leave the behaviors' queues is the
     // savepoint's: kept when it is released, dropped when it is rolled back.
     const wakes = this.runner.wakes;
+    const signals = this.runner.signals;
     wakes?.begin();
+    signals?.begin();
     let released = false;
     try {
       const result = await fold(this);
       await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
       wakes?.release();
+      signals?.release();
       released = true;
       wakeMerged(result);
       return result;
     } catch (error) {
-      if (!released) wakes?.discard();
+      if (!released) {
+        wakes?.discard();
+        signals?.discard();
+      }
       await run(this.runner, 'ROLLBACK TO SAVEPOINT merge_into', []);
       await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
       throw error;
@@ -6362,9 +6385,24 @@ class TableRepository implements PlainRepository<Values> {
       const peer = Object.values(this.peers).find(p => p.def.name === type) ?? (this.def.name === type ? this : undefined);
       return peer ? peer.accessConditions(args, offset, false) : [];
     };
-    // What a command leaves the behaviors' queues is collected in the
-    // transaction it runs in, and reported once that has committed (#1095).
+    // What a command leaves the behaviors' queues and signals is collected in
+    // the transaction it runs in, and reported once that has committed (#1095, #697).
     const wakes = this.runner.wakes;
+    const signals = this.runner.signals;
+    const onSignals = signals
+      ? (emitted: readonly { readonly row: { readonly type: string; readonly key?: string | null }; readonly useId: string; readonly name: string; readonly data: unknown }[]) => {
+          const layoutTypes = this.orm.rules?.types;
+          const mapped: BehaviorSignal[] = emitted.map(sig => ({
+            table: layoutTypes?.[sig.row.type]?.table ?? sig.row.type,
+            key: sig.row.key ?? null,
+            useId: sig.useId,
+            name: sig.name,
+            data: sig.data,
+            ...(sig.name === 'presence' || sig.name === 'typing' || sig.name === 'viewing' ? { ephemeral: true } : {}),
+          }));
+          signals.add(mapped);
+        }
+      : undefined;
     if (this.orm.dialect === 'sqlite') {
       const sqlite = this.runner.sqlite;
       if (sqlite === undefined) throw new Error(`orm: ${this.def.name} composes behaviors (D103), and the repositories on SQLite run over no SqlDatabase; open them with sqliteOrm`);
@@ -6381,6 +6419,7 @@ class TableRepository implements PlainRepository<Values> {
         readFilter,
         ...(lookup ? { permissionsLookup: lookup } : {}),
         ...(wakes ? { onQueued: messages => wakes.add(messages) } : {}),
+        ...(onSignals ? { onSignals } : {}),
       };
     }
     const queryable = this.runner.queryable;
@@ -6393,6 +6432,7 @@ class TableRepository implements PlainRepository<Values> {
       readFilter,
       ...(permissionsLookup ? { permissionsLookup } : {}),
       ...(wakes ? { onQueued: messages => wakes.add(messages) } : {}),
+      ...(onSignals ? { onSignals } : {}),
     };
   }
 
@@ -7360,17 +7400,20 @@ function txOf<R>(
       // What fn leaves the behaviors' queues is the savepoint's (#1095):
       // kept when it is released, dropped when it is rolled back.
       runner.wakes?.begin();
+      runner.signals?.begin();
       let out: T;
       try {
         out = await fn(txOf<R>(orm, base, client, acting, keys, rules, behaviorCaller, depth + 1, viewer, boundTenant, systemBypass));
       } catch (error) {
         runner.wakes?.discard();
+        runner.signals?.discard();
         await client.query({ text: `ROLLBACK TO SAVEPOINT ${savepoint}`, values: [] });
         await client.query({ text: `RELEASE SAVEPOINT ${savepoint}`, values: [] });
         throw error;
       }
       await client.query({ text: `RELEASE SAVEPOINT ${savepoint}`, values: [] });
       runner.wakes?.release();
+      runner.signals?.release();
       return out;
     },
   }) as unknown as OrmTx<R>;
@@ -7434,12 +7477,17 @@ export function ormOfRuntime<R>(pool: OrmPool, orm: OrmDefinition, runtime: OrmR
     ...runtime,
     ...(opts.permissionsLookup ? { permissionsLookup: opts.permissionsLookup } : {}),
     wake: { ...(opts.onBehaviorWake ? { hook: opts.onBehaviorWake } : {}), ...(schema !== undefined ? { schema } : {}) },
+    ...(opts.onBehaviorSignals ? { signalHook: opts.onBehaviorSignals } : {}),
   };
   return ormWith<R>(bound, orm, opened, opts.user === undefined ? CALLER : userOf(opts.user), keys, opts.rules, undefined, opts.user === undefined ? CALLER : viewerOf(opts.user));
 }
 
-/** What an ORM was opened with beside its dialect's runtime: the permissions lookup its options name, and what its behavior queues are reported with. */
-type OpenedRuntime = OrmRuntime & { readonly permissionsLookup?: PermissionsLookup; readonly wake?: WakeReport };
+/** What an ORM was opened with beside its dialect's runtime: the permissions lookup its options name, and what its behavior queues and signals are reported with. */
+type OpenedRuntime = OrmRuntime & {
+  readonly permissionsLookup?: PermissionsLookup;
+  readonly wake?: WakeReport;
+  readonly signalHook?: BehaviorSignalHook;
+};
 
 /**
  * The pool an ORM runs on (#1094): pool itself for options that name no
@@ -7487,7 +7535,16 @@ function ormWith<R>(
   boundTenant: TenantContext | undefined = undefined,
   systemBypass = false
 ): Orm<R> {
-  const runner: Runner = { queryable: pool, inTransaction: false, pool, types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup, wake: runtime.wake };
+  const runner: Runner = {
+    queryable: pool,
+    inTransaction: false,
+    pool,
+    types: runtime.types,
+    sqlite: pool.sqlite,
+    permissionsLookup: runtime.permissionsLookup,
+    wake: runtime.wake,
+    signalHook: runtime.signalHook,
+  };
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, boundTenant, systemBypass, {
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
@@ -7507,11 +7564,11 @@ function ormWith<R>(
       return inTransaction(
         pool,
         beginStatement(options),
-        (client, wakes) =>
+        (client, wakes, signals) =>
           fn(
             txOf<R>(
               orm,
-              { types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup, wake: runtime.wake, wakes },
+              { types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup, wake: runtime.wake, wakes, signalHook: runtime.signalHook, signals },
               client,
               acting,
               keys,
@@ -7524,7 +7581,8 @@ function ormWith<R>(
             )
           ),
         local,
-        runtime.wake
+        runtime.wake,
+        runtime.signalHook
       );
     },
     query,
