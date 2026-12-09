@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -242,6 +243,14 @@ type BehaviorWorkerInfo struct {
 	EventQueue string
 	Events     []ir.BehaviorWorkerEvent
 
+	// Sinks are the worker's sinks as the loader resolved them
+	// (ir.Worker.BoundSinks, #1096). DispatchesSinks is set by a generator
+	// whose workers run them, TypeScript's: an event with a sink is then
+	// none of WorkerEvents. Unset, as the Go and Rust generators leave it,
+	// every event is handed to its Workers method as before.
+	Sinks           []*ir.EventSinkBinding
+	DispatchesSinks bool
+
 	// Subject is the subject the worker's commands run as,
 	// ir.BehaviorWorkerSubject(api, worker).
 	Subject string
@@ -302,6 +311,7 @@ func BehaviorWorkerOf(schema *ir.Schema, deps map[string]*ir.Schema, w *ir.Worke
 		Table:       bw.Type,
 		Queues:      slices.Clone(w.Queues),
 		Events:      slices.Clone(w.Events),
+		Sinks:       slices.Clone(w.BoundSinks),
 		Subject:     ir.BehaviorWorkerSubject(schema.Name, w.Name),
 		Permissions: slices.Clone(bw.Permissions),
 	}
@@ -388,9 +398,77 @@ func (b *BehaviorWorkerInfo) WorkerEvents() []ir.BehaviorWorkerEvent {
 		if b.HasNotifier && NotifierBehaviorEvent(event.Behavior) {
 			continue
 		}
+		if len(b.SinksOf(event)) > 0 {
+			continue
+		}
 		out = append(out, event)
 	}
 	return out
+}
+
+// SinksOf are the sinks the worker runs for event (#1096), in the order
+// they run: none unless the generator's workers dispatch sinks
+// (DispatchesSinks) and the schema binds some to the event's use and kind.
+func (b *BehaviorWorkerInfo) SinksOf(event ir.BehaviorWorkerEvent) []*ir.EventSinkBinding {
+	if b == nil || !b.DispatchesSinks {
+		return nil
+	}
+	var out []*ir.EventSinkBinding
+	for _, sink := range b.Sinks {
+		if sink != nil && sink.Use == event.Use && sink.Kind == event.Kind {
+			out = append(out, sink)
+		}
+	}
+	return out
+}
+
+// SinkEvents are the events this worker dispatches by its sinks (#1096),
+// in the order the loader lists them: each is handed to no method of the
+// implementation's Workers.
+func (b *BehaviorWorkerInfo) SinkEvents() []ir.BehaviorWorkerEvent {
+	if b == nil {
+		return nil
+	}
+	var out []ir.BehaviorWorkerEvent
+	for _, event := range b.Events {
+		if len(b.SinksOf(event)) > 0 {
+			out = append(out, event)
+		}
+	}
+	return out
+}
+
+// HasSinks reports whether this worker dispatches any event by a sink.
+func (b *BehaviorWorkerInfo) HasSinks() bool { return len(b.SinkEvents()) > 0 }
+
+// HostSinks are the names of the host sinks this worker hands events to
+// (#1096), sorted and each once, with the type of each one's payload.
+func (b *BehaviorWorkerInfo) HostSinks() []HostSinkInfo {
+	if b == nil || !b.DispatchesSinks {
+		return nil
+	}
+	payloads := map[string]string{}
+	for _, sink := range b.Sinks {
+		if sink != nil && sink.Host != nil {
+			payloads[sink.Host.Name] = sink.Host.Payload
+		}
+	}
+	out := make([]HostSinkInfo, 0, len(payloads))
+	for _, name := range slices.Sorted(maps.Keys(payloads)) {
+		out = append(out, HostSinkInfo{Name: name, Payload: payloads[name]})
+	}
+	return out
+}
+
+// HasHostSinks reports whether this worker hands any event to a host sink,
+// which its entrypoint needs the host's dispatcher for.
+func (b *BehaviorWorkerInfo) HasHostSinks() bool { return len(b.HostSinks()) > 0 }
+
+// HostSinkInfo is a host sink a behavior worker hands events to: its name
+// and the API type of its payload.
+type HostSinkInfo struct {
+	Name    string
+	Payload string
 }
 
 // Notifies reports whether this worker forwards any behavior event
@@ -400,6 +478,14 @@ func (b *BehaviorWorkerInfo) Notifies() bool { return len(b.NotifierEvents()) > 
 // NeedsWorkers reports whether this worker hands any behavior event to
 // methods of the implementation's Workers (#713).
 func (b *BehaviorWorkerInfo) NeedsWorkers() bool { return len(b.WorkerEvents()) > 0 }
+
+// BuildsDeps reports whether the worker's entrypoint builds the API's Deps
+// for its events: for the implementation's Workers, the notifier, or the
+// host's sinks (#1096). A worker whose every event runs an operation sink
+// builds none.
+func (b *BehaviorWorkerInfo) BuildsDeps() bool {
+	return b.NeedsWorkers() || b.Notifies() || b.HasHostSinks()
+}
 
 // Runs names what the worker runs for a generator's refusal: Deadlines()
 // alone, "<Table>'s changes" alone, "<Table>'s deadlines and changes", or,

@@ -6,6 +6,9 @@ export * from './deps';
 {{- if .HasBehaviorWorkers }}
 export * from './behavior-workers';
 {{- end }}
+{{- if .HasEventSinks }}
+export * from './event-sinks';
+{{- end }}
 {{- if .HasProviders }}
 export * from './providers';
 {{- end }}

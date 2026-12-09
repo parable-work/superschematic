@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -753,6 +754,9 @@ func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, se
 				return err
 			}
 		}
+		if err := checkEventSinkWorker(stackName, w, services); err != nil {
+			return err
+		}
 		api := w.Worker.API
 		if checked[api] || len(implemented[api]) == 0 {
 			continue
@@ -811,13 +815,20 @@ func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, se
 					continue
 				}
 				for _, event := range worker.Events {
+					// An event the schema binds sinks to is no method of
+					// Workers: the worker runs its sinks (#1096).
+					if len(worker.SinksOf(event.Use, event.Kind)) > 0 {
+						continue
+					}
 					methods = append(methods, fmt.Sprintf("    async %s(event, tx, signal) {\n      // handle %s\n    },", tsutil.ToCamelCase(event.Method), handles(worker, event)))
 				}
 			}
-			if len(methods) == 0 {
-				continue
+			if len(methods) > 0 {
+				if err := r.checkTypeScriptExport(stackName, api, "workers", tsrestgen.WorkersFunc, "WorkersConstructor", methods, "8.8"); err != nil {
+					return err
+				}
 			}
-			if err := r.checkTypeScriptExport(stackName, api, "workers", tsrestgen.WorkersFunc, "WorkersConstructor", methods, "8.8"); err != nil {
+			if err := r.checkTypeScriptEventSinks(stackName, api, implemented[api]); err != nil {
 				return err
 			}
 			continue
@@ -1018,6 +1029,74 @@ func (r run) typeScriptDispatcherQueues(services []stack.Service, api string) ma
 		}
 	}
 	return out
+}
+
+// checkEventSinkWorker refuses a worker that is not TypeScript's when the
+// behavior worker it runs declares event sinks (#1096). A TypeScript worker
+// runs an event's sinks in the transaction that completes it. The Go and
+// Rust generators read no sink: their worker hands every event to its
+// method of the implementation's Workers, so the operation the schema
+// names would not run and its host sink would hear nothing. The build says
+// so here rather than let the declaration pass unread.
+func checkEventSinkWorker(stackName string, w *ir.ResolvedDeployable, services []stack.Service) error {
+	if w == nil || w.Worker == nil || w.Language == APILanguageTypeScript {
+		return nil
+	}
+	for _, svc := range services {
+		if svc.Name != w.Worker.API {
+			continue
+		}
+		for i := range svc.Workers {
+			worker := &svc.Workers[i]
+			if worker.Name != w.Worker.Name || !worker.HasEventSinks() {
+				continue
+			}
+			language := w.Language
+			if language == "" {
+				language = APILanguageGo
+			}
+			return fmt.Errorf("stack %s: worker %s runs %s of %s as a %s worker, and %s declares event sinks (#1096), which a TypeScript worker runs: a %s worker reads none, so the operations and host sinks the schema binds %s's events to would not run; serve %s's workers in TypeScript, or drop the sinks and handle the events in the implementation's Workers",
+				stackName, w.Name, worker.Name, svc.Name, language, worker.Name, language, worker.BehaviorWorker.Type, svc.Name)
+		}
+	}
+	return nil
+}
+
+// checkTypeScriptEventSinks refuses a TypeScript API one of whose behavior
+// workers hands an event to a host sink (#1096) while its implementation
+// exists and exports no createEventSinks: the worker's entrypoint builds
+// the host's dispatcher with it, and the build no longer writes into the
+// implementation, so Bun would fail only when the worker starts.
+func (r run) checkTypeScriptEventSinks(stackName, api string, workers []ir.Worker) error {
+	hosts := map[string]bool{}
+	for i := range workers {
+		for _, sink := range workers[i].BoundSinks {
+			if sink != nil && sink.Host != nil {
+				hosts[sink.Host.Name] = true
+			}
+		}
+	}
+	if len(hosts) == 0 {
+		return nil
+	}
+	dir := r.Options.Naming.TypeScriptImplementationDir(r.Options.RepositoryRoot, api)
+	exists, err := tsrestgen.ImplementationExists(dir)
+	if err != nil || !exists {
+		return err
+	}
+	exports, err := tsrestgen.ExportsName(dir, tsrestgen.EventSinksFunc)
+	if err != nil || exports {
+		return err
+	}
+	var handlers []string
+	for _, name := range slices.Sorted(maps.Keys(hosts)) {
+		handlers = append(handlers, fmt.Sprintf("    async %s(delivery) {\n      // take the event; delivery.eventId is the same on every delivery of it\n    },", tsutil.Quote(name)))
+	}
+	pkg := r.Options.Naming.NpmAPIPackage(api)
+	return fmt.Errorf("stack %s: %s declares event sinks that name host sinks (#1096), and its implementation at %s, which the build no longer writes into, exports no %s; add\n\n"+
+		"  export const %s: EventSinksConstructor = deps =>\n    eventSinkDispatcher<EventSinkPayloads>({\n%s\n    });\n\n"+
+		"importing EventSinksConstructor and EventSinkPayloads from %s, and eventSinkDispatcher from %s/event-sinks (docs/stack-model.md, section 8.8)",
+		stackName, api, dir, tsrestgen.EventSinksFunc, tsrestgen.EventSinksFunc, strings.Join(handlers, "\n"), pkg, r.Options.Naming.HTTPRuntimeNpmPackage)
 }
 
 // checkTypeScriptExport refuses a TypeScript API whose implementation

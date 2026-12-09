@@ -1,0 +1,25 @@
+# fixture-event-sinks-api in TypeScript on the local target (#1096): its
+# default server serves the operations of fixture-schedules-db's Problem,
+# and its behavior worker ProblemWakeUps, the deployable
+# fixture-event-sinks-api-problem-wake-ups, runs each problem's wake-ups as
+# they fall due and the writes of its rows its Schedules hears, and takes
+# the events its wake-ups emit by the sinks its schema declares: the
+# operation ProblemActions.schedulesReportRun, through the database's
+# repositories, then the host sink wake, through the dispatcher the
+# implementation's createEventSinks builds. It hands no event to a Workers
+# method: the API declares none.
+kind: Stack
+types:
+  EventSinks:
+    name: EventSinks
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: fixture-event-sinks-api, kind: API }
+      expose:
+        - service: { name: fixture-event-sinks-api, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local

@@ -12,11 +12,17 @@
 {{- if .WorkerEvents }}
 // Each event handler fails every event until you implement it.
 {{- end }}
+{{- if .HasHostSinks }}
+// Each host sink fails every event until you implement it.
+{{- end }}
 {{- if .HasDerivers }}
 // Each deriver fails every field until you implement it.
 {{- end }}
 
 import { notImplemented{{ if .WebhookProviders }}, unauthorized{{ end }} } from '{{ .RuntimePackage }}';
+{{- if .HasHostSinks }}
+import { eventSinkDispatcher } from '{{ .RuntimePackage }}/event-sinks';
+{{- end }}
 {{- if .HasPublicNamespaces }}
 import { publicDepsOf } from '{{ .PackageName }}';
 {{- end }}
@@ -36,6 +42,10 @@ import type {
 {{- end }}
 {{- if .HasDerivers }}
   DeriversConstructor,
+{{- end }}
+{{- if .HasHostSinks }}
+  EventSinkPayloads,
+  EventSinksConstructor,
 {{- end }}
 {{- if .HasJobs }}
   JobsConstructor,
@@ -152,6 +162,26 @@ export const createWorkers: WorkersConstructor = deps => ({
   },
 {{- end }}
 });
+{{- end }}
+{{- if .HasHostSinks }}
+
+/**
+ * Builds the host's dispatcher of {{ .SchemaName }}'s host sinks from its
+ * dependencies (#1096). Its type is the generated EventSinksConstructor. A
+ * behavior worker's entrypoint hands each event the schema binds to a host
+ * sink to the sink's handler, before the event's transaction commits; the
+ * event is taken when the handler resolves, and fails, to be retried, when
+ * it rejects. An event may come again with the same eventId, so a handler
+ * tells a repeat by it.
+ */
+export const createEventSinks: EventSinksConstructor = deps =>
+  eventSinkDispatcher<EventSinkPayloads>({
+{{- range .HostSinks }}
+    async {{ tsString .Name }}(delivery) {
+      throw notImplemented('host sink {{ .Name }}');
+    },
+{{- end }}
+  });
 {{- end }}
 {{- if .HasDerivers }}
 

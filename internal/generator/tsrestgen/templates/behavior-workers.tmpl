@@ -42,6 +42,14 @@ slot.{{ else }} nextDue tells a
 run that drains, a wake's on Workers (D151) or a worker's in drain mode
 (D145), when the next falls due, and slot takes the lock a worker in drain
 mode holds while it runs, its first queue's for them all (runWorkers).{{ end }}{{ end }}
+{{- if .HasEventSinks }}
+
+An event kind the schema binds sinks to (#1096) is handed to no Workers
+method: in the same transaction, after the claim is spent, the runtime's
+dispatcher runs its sinks as event-sinks.ts lists them (dispatchEventSinks),
+the operations through the repositories as the worker and then the host
+sinks, and anything that throws rolls all of it back and fails the message.
+{{- end }}
 */
 {{ if .DepsSQLite }}
 import type { Logger } from '{{ .RuntimePackage }}';
@@ -61,6 +69,10 @@ import type { {{ join .BehaviorEventMessages ", " }} } from '{{ .Deps.DatabaseTy
 import type { {{ join .BehaviorEventTypes ", " }} } from '{{ .TypesPackage }}/types';
 import type { Workers } from './deps';
 {{- end }}
+{{- if .HasEventSinks }}
+import { dispatchEventSinks } from '{{ .RuntimePackage }}/event-sinks';
+import { {{ join .SinkConsts ", " }}{{ if .HasHostSinks }}, type EventSinks{{ end }} } from './event-sinks';
+{{- end }}
 {{- range .BehaviorWorkers }}
 
 /** The caller {{ .Possessive }} commands run as (D103). */
@@ -75,6 +87,11 @@ const {{ .CallerConst }}: CoreCaller = { subject: {{ tsString .Behavior.Subject 
  * workers its use and kind name ({{ .EventFunc }}), with the repositories in
  * the transaction that spends its claim, as the worker. The worker's main
  * runs them with runWorkers.
+{{- if .HasSinks }}
+ * An event the schema binds sinks to (#1096) runs them instead, as
+ * {{ .SinksConst }} lists them{{ if .HasHostSinks }}, its host sinks through sinks, the host's
+ * dispatcher{{ end }}.
+{{- end }}
 {{- else }}
  * The queues of the behavior worker {{ .Name }} (D103): {{ $.Deps.Database }}'s
  * {{ .Behavior.Table }}'s {{ .QueueKinds }}{{ .QueueOrder }}, each run through the
@@ -82,7 +99,7 @@ const {{ .CallerConst }}: CoreCaller = { subject: {{ tsString .Behavior.Subject 
  * {{ .CallerConst }}. The worker's main runs them with runWorkers.
 {{- end }}
  */
-export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}pool: Pool{{ end }}, orm: {{ $.Deps.ORM }}, {{ if .NeedsWorkers }}workers: Workers, {{ end }}{{ if .Notifies }}notifier: Notifier, {{ end }}logger?: Logger): WorkerQueue[] {
+export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}pool: Pool{{ end }}, orm: {{ $.Deps.ORM }}, {{ if .NeedsWorkers }}workers: Workers, {{ end }}{{ if .Notifies }}notifier: Notifier, {{ end }}{{ if .HasHostSinks }}sinks: EventSinks, {{ end }}logger?: Logger): WorkerQueue[] {
 {{- if .DeadlineQueueConst }}
   const deadlines = {{ if $.DepsSQLite }}claimsOver(db, {{ .DeadlineQueueConst }}){{ else }}postgresQueue(pool, {{ .DeadlineQueueConst }}){{ end }};
 {{- end }}
@@ -180,19 +197,19 @@ export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}
           attempt: claim.attempt,
 {{- if $.BehaviorWorkersTenancy }}
           ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
-          handle: async ({{ if .NeedsWorkers }}signal: AbortSignal{{ end }}) => {
+          handle: async ({{ if .TakesSignal }}signal: AbortSignal{{ end }}) => {
             const tenant = claim.tenantId !== undefined && claim.tenantId !== '' ? restoreWorkerTenantContext(claim.tenantId) : undefined;
             const scopedOrm = (tenant ? orm.inTenant(tenant) : orm).withBehaviorCaller({{ .CallerConst }});
             const run = await (tenant
-              ? withTenant(tenant, () => scopedOrm.transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .NeedsWorkers }}, signal{{ end }}))))
-              : scopedOrm.transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .NeedsWorkers }}, signal{{ end }}))));
+              ? withTenant(tenant, () => scopedOrm.transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}{{ if .HasHostSinks }}sinks, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .HasSinks }}, claim{{ end }}{{ if .TakesSignal }}, signal{{ end }}))))
+              : scopedOrm.transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}{{ if .HasHostSinks }}sinks, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .HasSinks }}, claim{{ end }}{{ if .TakesSignal }}, signal{{ end }}))));
             if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
           },
 {{- else }}
-          handle: async ({{ if .NeedsWorkers }}signal: AbortSignal{{ end }}) => {
+          handle: async ({{ if .TakesSignal }}signal: AbortSignal{{ end }}) => {
             const run = await orm
               .withBehaviorCaller({{ .CallerConst }})
-              .transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .NeedsWorkers }}, signal{{ end }})));
+              .transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}{{ if .HasHostSinks }}sinks, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .HasSinks }}, claim{{ end }}{{ if .TakesSignal }}, signal{{ end }})));
             if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
           },
 {{- end }}
@@ -219,8 +236,17 @@ export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}
  * repository method takes, its time in epoch milliseconds and its payload,
  * as the method's types say. An event no method takes rejects, failing its
  * message, which is dead after its retries, for an operator.
+{{- if .HasSinks }}
+ * An event the schema binds sinks to (#1096) is dispatched by them, as
+ * {{ .SinksConst }} lists them, with its claim's id as the event's id.
+{{- end }}
  */
-async function {{ .EventFunc }}({{ if .NeedsWorkers }}workers: Workers, {{ end }}{{ if .Notifies }}notifier: Notifier, {{ end }}tx: {{ $.DepsTx }}, message: {{ .Behavior.EventQueue }}{{ if .NeedsWorkers }}, signal: AbortSignal{{ end }}): Promise<void> {
+async function {{ .EventFunc }}({{ if .NeedsWorkers }}workers: Workers, {{ end }}{{ if .Notifies }}notifier: Notifier, {{ end }}{{ if .HasHostSinks }}sinks: EventSinks, {{ end }}tx: {{ $.DepsTx }}, message: {{ .Behavior.EventQueue }}{{ if .HasSinks }}, claim: { readonly id: string; readonly attempt: number; readonly tenantId?: string | undefined }{{ end }}{{ if .TakesSignal }}, signal: AbortSignal{{ end }}): Promise<void> {
+{{- range .SinkEvents }}
+  if (message.useId === {{ tsString .Use }} && message.kind === {{ tsString .Kind }}) {
+    return dispatchEventSinks({{ $.SinksConstOf .Worker }}, tx, { id: claim.id, attempt: claim.attempt, tenantId: claim.tenantId, message }, { {{ if $.WorkerHasHostSinks .Worker }}dispatcher: sinks, {{ end }}signal });
+  }
+{{- end }}
 {{- range .NotifierEvents }}
   if (message.useId === {{ tsString .Use }} && message.kind === {{ tsString .Kind }}) {
     await notifier.fromBehaviorEvent(tx, {{ tsString .Table }}, {{ tsString .Member }}, {

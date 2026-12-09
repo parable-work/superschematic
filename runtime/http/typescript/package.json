@@ -74,6 +74,10 @@
       "types": "./dist/worker.d.ts",
       "import": "./dist/worker.js"
     },
+    "./event-sinks": {
+      "types": "./dist/event-sinks.d.ts",
+      "import": "./dist/event-sinks.js"
+    },
     "./deriver": {
       "types": "./dist/deriver.d.ts",
       "import": "./dist/deriver.js"

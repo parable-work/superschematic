@@ -480,11 +480,33 @@ type WorkerInfo struct {
 	// MCP is true when @worker({ mcp: true }) opted in to attaching the
 	// API's generated mcpBridge onto Deps.agents inside worker entrypoints (#793).
 	MCP bool
+
+	// KeyUUID reports that a behavior worker's table's key is a UUID,
+	// which its event sinks are given in its wire form (#1096).
+	KeyUUID bool
 }
 
 // Dispatcher reports whether the worker's handler is the agent
 // dispatcher's (D183).
 func (w WorkerInfo) Dispatcher() bool { return w.Runtime == WorkerAgents }
+
+// eventKeyIsUUID reports whether the key of a behavior worker's table is a
+// UUID, read from the type the loader adds for its first event: a sink is
+// then given the key in its wire form (#1096).
+func eventKeyIsUUID(schema *ir.Schema, w *ir.Worker) bool {
+	for _, event := range w.Events {
+		td := schema.Types[event.Event]
+		if td == nil {
+			continue
+		}
+		for _, fd := range td.Fields {
+			if fd != nil && fd.Name == "key" {
+				return fd.TypeRef.Name == ir.CanonicalUUIDScalarName || fd.TypeRef.Name == "Identity.UserID"
+			}
+		}
+	}
+	return false
+}
 
 // jobsOf reads the API's jobs, sorted by name.
 func jobsOf(schema *ir.Schema) []JobInfo {
@@ -515,6 +537,10 @@ func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) []WorkerInfo {
 		if w.BehaviorWorker != nil {
 			info.Method = ""
 			info.Behavior = apigen.BehaviorWorkerOf(schema, deps, w)
+			// A TypeScript worker runs the sinks the schema declares
+			// (#1096): an event with one is no method of Workers.
+			info.Behavior.DispatchesSinks = true
+			info.KeyUUID = eventKeyIsUUID(schema, w)
 		}
 		workers = append(workers, info)
 	}

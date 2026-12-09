@@ -72,6 +72,9 @@ import type { PermissionMatcher } from '{{ .RuntimePackage }}';
 {{- if .HasProviders }}
 import type { Providers } from '{{ .RuntimePackage }}/providers';
 {{- end }}
+{{- if .HasHostSinks }}
+import type { EventSinks } from './event-sinks';
+{{- end }}
 {{- if .WorkerEventTypes }}
 import type { {{ join .WorkerEventTypes ", " }} } from '{{ .TypesPackage }}/types';
 {{- end }}
@@ -572,6 +575,18 @@ export interface Workers {
  * exports createWorkers: WorkersConstructor.
  */
 export type WorkersConstructor = (deps: Deps) => Workers | Promise<Workers>;
+{{- end }}
+{{- if .HasHostSinks }}
+
+/**
+ * The type of the implementation's createEventSinks (#1096), which a
+ * behavior worker's entrypoint calls with the API's Deps: the host's
+ * dispatcher of the host sinks {{ .SchemaName }}'s event sinks name, a handler
+ * per sink that takes the payload the schema declares for it
+ * (event-sinks.ts's EventSinkPayloads). The scaffolded implementation
+ * exports createEventSinks: EventSinksConstructor.
+ */
+export type EventSinksConstructor = (deps: Deps) => EventSinks | Promise<EventSinks>;
 {{- end }}
 {{- if .HasDerivers }}
 
