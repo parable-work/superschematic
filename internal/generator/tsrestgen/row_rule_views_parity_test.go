@@ -180,6 +180,12 @@ func rowRulesOfListOperations(t *testing.T, api *ir.Schema) map[string]sqlgen.Ro
 // the route refuses and the view serves nothing. The DDL is applied with a
 // schema of the test's own alone on the search_path.
 //
+// Each caller is compared twice: as the principal an authenticator
+// establishes, and as a caller a gateway resolved, who arrives through the
+// generated buildRequestRouter's binder with an external permission set
+// (#1094), over repositories bound to the schema on a pool whose
+// connections name none. The view, and both routers, answer alike.
+//
 // The Incident table composes Seats, so its repositories load the
 // behaviors' core, whose npm package the test builds. Set
 // SUPERSCHEMATIC_ROW_RULE_PARITY_SEATS=0 to leave Incident out on a machine
@@ -240,12 +246,12 @@ func TestRowRuleViewsMatchTheTypeScriptHandlers(t *testing.T) {
 // row-rule view serves with the keys the generated router lists.
 const rowRuleParityScript = `import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import pg from 'pg';
 import type { Principal, RequestContext } from '@superschematic/http-runtime';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
 import { createOrm } from '@schemas/memos-db-types/orm';
-import { buildRouter } from './router';
+import { buildRequestRouter, buildRouter } from './router';
 
 const dsn = process.env.PG_DSN!;
 const createSql = readFileSync(process.env.CREATE_SQL_PATH!, 'utf8');
@@ -317,6 +323,10 @@ const authenticate = Object.assign(
 let admin: pg.Client;
 let pool: pg.Pool;
 let app: Hono;
+/** A pool whose connections' search_path does not name the schema. */
+let unbound: pg.Pool;
+/** The same API for callers a gateway resolved: each request bound to the schema's repositories and its caller's permission set. */
+let bound: Hono;
 
 beforeAll(async () => {
   admin = new pg.Client({ connectionString: dsn });
@@ -329,6 +339,20 @@ beforeAll(async () => {
   app.route('/', buildRouter({}, { authenticate, orm: createOrm(pool) }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
+  unbound = new pg.Pool({ connectionString: dsn, max: 2 });
+  const orm = createOrm(unbound, { schema, requireSchema: true });
+  bound = new Hono();
+  bound.route(
+    '/',
+    buildRequestRouter((c: Context) => {
+      const header = c.req.header('authorization');
+      if (!header?.startsWith('Bearer ')) return { orm, caller: null };
+      const caller = JSON.parse(decodeURIComponent(header.slice('Bearer '.length))) as { subject: string; permissions: string[] };
+      return { orm, caller: { principal: { subject: caller.subject }, permissions: caller.permissions } };
+    }, {}),
+  );
+  bound.notFound(notFoundHandler());
+  bound.onError(errorHandler());
 
   const one = async (sql: string, values: unknown[]): Promise<string> => (await pool.query(sql, values)).rows[0].id;
   const core = await one("INSERT INTO team (handle) VALUES ('core') RETURNING id", []);
@@ -376,15 +400,16 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await pool?.end();
+  await unbound?.end();
   await admin?.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE');
   await admin?.end();
 });
 
 /** The keys the generated router's list answers the caller, or none for a caller it refuses. */
-async function listed(path: string, caller: Caller | null): Promise<{ status: number; ids: string[] }> {
+async function listed(path: string, caller: Caller | null, through: Hono = app): Promise<{ status: number; ids: string[] }> {
   const headers: Record<string, string> = {};
   if (caller) headers.authorization = 'Bearer ' + encodeURIComponent(JSON.stringify({ subject: caller.subject, permissions: caller.permissions }));
-  const res = await app.request('/api/' + path, { headers });
+  const res = await through.request('/api/' + path, { headers });
   if (res.status !== 200) return { status: res.status, ids: [] };
   const body = (await res.json()) as { data: { items: { id: string }[]; next: string | null } };
   // One page holds every row: the fixture is smaller than the page.
@@ -423,6 +448,9 @@ describe('a row-rule view serves what the generated list operation answers (#109
         expect({ caller: caller.name, status: api.status }).toEqual({ caller: caller.name, status: 200 });
         const sql = await served(view, settingsOf(caller));
         expect({ caller: caller.name, view: sql }).toEqual({ caller: caller.name, view: api.ids });
+        // The same caller through the binder, its permission set external.
+        const viaBind = await listed(path, caller, bound);
+        expect({ caller: caller.name, bound: viaBind }).toEqual({ caller: caller.name, bound: api });
         for (const id of api.ids) reached.add(id);
         widest = Math.max(widest, api.ids.length);
       }
@@ -437,6 +465,7 @@ describe('a row-rule view serves what the generated list operation answers (#109
     test(view + ': no caller, and settings that are unset or empty', async () => {
       // The route refuses a request with no caller, and the view serves it nothing.
       expect((await listed(path, null)).status).toBe(401);
+      expect((await listed(path, null, bound)).status).toBe(401);
       expect(await served(view, {})).toEqual([]);
       const admin = callers.find(c => c.name === 'ada, an admin too')!;
       expect((await served(view, settingsOf(admin))).length).toBeGreaterThan(0);

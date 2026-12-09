@@ -1068,10 +1068,13 @@ async function runRoute<E extends Env>(
     // An authenticator that reads Authorization itself gets the header as
     // the client sent it. In-process bridged dispatches (createRouterMcpBridge)
     // carry an already-verified Principal via AsyncLocalStorage and skip Bearer
-    // extraction while still running accessLog and authorize().
+    // extraction while still running accessLog and authorize(). So does a
+    // request whose binding names its caller (#1097): the header is the
+    // gateway's, in whatever form it forwards it, and is not parsed.
     if (!options.authenticate?.readsAuthorization) {
       const bearer = bearerMiddleware(contextOf);
-      middleware.push(async (current, next) => (standsIn || currentBridgedPrincipal() ? next() : bearer(current, next)));
+      const bound = (): boolean => options.bind !== undefined && contextOf().binding?.caller !== undefined;
+      middleware.push(async (current, next) => (standsIn || currentBridgedPrincipal() || bound() ? next() : bearer(current, next)));
     }
     middleware.push(
       refusing(async ctx => {

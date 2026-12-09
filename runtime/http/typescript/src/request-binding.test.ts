@@ -210,6 +210,21 @@ describe("a binding's caller", () => {
     }
   });
 
+  test("is established without the route parsing Authorization, which is the gateway's to forward as it is", async () => {
+    // A Bearer header hono/bearer-auth answers 400 to, as a token of its own form is not.
+    const malformed = { authorization: 'Bearer {"sub":"u1"}' };
+    const withCaller = router({ bind: () => ({ caller: { principal: { subject: 'u1' }, permissions: ['orders.read'] } }) });
+    expect((await call(withCaller, read, malformed)).status).toBe(200);
+    expect((await call(withCaller, write, malformed)).status).toBe(403);
+    const noCaller = router({ bind: () => ({ caller: null }) });
+    expect((await call(noCaller, read, malformed)).status).toBe(401);
+    // With no caller in the binding the authenticator's path is what it was: the header is parsed.
+    const authenticated = router({ bind: () => ({}), authenticate: async () => ({ subject: 'u1', permissions: ['orders.read'] }) });
+    expect((await call(authenticated, read, malformed)).status).toBe(400);
+    expect((await call(authenticated, read, { authorization: 'Bearer abc' })).status).toBe(200);
+    expect((await call(router({ authenticate: async () => ({ subject: 'u1', permissions: ['orders.read'] }) }), read, malformed)).status).toBe(400);
+  });
+
   test('is not read on a public route, which has no caller', async () => {
     const app = router({ bind: () => ({ caller: { principal: { subject: 'u1' }, permissions: ['orders'] } }) });
     const seen = await call(app, open);
