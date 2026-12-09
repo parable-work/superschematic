@@ -163,6 +163,9 @@ export const mcpTools: readonly McpRouteTool[] = [
     },
     "_meta": {
       "invocationPolicy": "ask",
+      "superschematic/boundaries": {
+        "confirmationRequired": true
+      },
       "superschematic/operation-guidance": {
         "useWhen": "",
         "doNotUseWhen": "",

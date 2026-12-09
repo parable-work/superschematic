@@ -7,6 +7,7 @@ import type { OperationSpec } from '../operation.js';
 import {
   applyApiOutputTransform,
   createVfsSession,
+  formatToolManPage,
   defaultToolArea,
   extractApiPresentationFlags,
   formatSpillPreview,
@@ -1177,5 +1178,37 @@ describe('Smart auto-spill, /tmp/ byte quota, and checkpoint snapshots', () => {
     await expect(
       restoredSession.restoreTmpSnapshot([{ path: '/etc/passwd', content: 'root', bytes: 4 }])
     ).rejects.toThrow(/inside \/tmp\//i);
+  });
+
+  it('renders superschematic/limits and superschematic/boundaries metadata on /ops man-pages when present', () => {
+    const page = formatToolManPage(
+      {
+        name: 'pay_invoice',
+        title: 'Pay invoice',
+        description: 'Pays an invoice.',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+        _meta: {
+          invocationPolicy: 'ask',
+          'superschematic/limits': {
+            rateLimitPerMinute: 30,
+            rateLimitKey: 'principal',
+            timeoutSeconds: 15,
+            taskTtlSeconds: 300,
+          },
+          'superschematic/boundaries': {
+            autonomyClass: 'moneyMovement',
+            autonomyMode: 'ask',
+            confirmationRequired: true,
+            requireOwnership: true,
+            requiredPermissions: ['invoices.pay'],
+          },
+        },
+      },
+      'billing'
+    );
+    expect(page).toContain('- **Limits:** rate limit 30/min (principal), timeout 15s, task TTL 300s');
+    expect(page).toContain(
+      '- **Boundaries:** autonomy `moneyMovement` (ask); human confirmation required; ownership check; permissions: `invoices.pay`'
+    );
   });
 });
