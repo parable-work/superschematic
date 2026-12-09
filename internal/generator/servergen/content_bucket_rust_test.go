@@ -56,7 +56,7 @@ func TestRustContentAddressedBucketWiring(t *testing.T) {
 		}
 		server := main(content, "rs-stock")
 		if !strings.Contains(server, "        rs_media: ContentBucket::new(Arc::clone(&rs_media_bucket), "+test.want+"),\n") ||
-			!strings.Contains(server, "::bucket::{Bucket, ContentBucket};") || strings.Count(server, "let rs_media_bucket = open_bucket(") != 1 {
+			!strings.Contains(server, "::bucket::{self, Bucket, ContentBucket};") || strings.Count(server, "let rs_media_bucket = open_bucket(") != 1 {
 			t.Errorf("rs-stock's main.rs of a content-addressed bucket of %d bytes:\n%s", test.maxBytes, server)
 		}
 		for _, background := range []string{rustStockJob, rustStockWorker} {
@@ -73,7 +73,8 @@ func TestRustContentAddressedBucketWiring(t *testing.T) {
 // server's, job's and worker's crates, which build it over the bucket each
 // opens, pass clippy with warnings denied and build, with rs-stock's
 // implementation signing its URL through the content bucket's raw bucket
-// (D142).
+// (D142); rs-stock's server passes clippy with every bucket provider of the
+// runtime turned on too (#1088).
 func TestRustContentAddressedBucketCompiles(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping cargo build in -short mode")
@@ -108,6 +109,10 @@ func TestRustContentAddressedBucketCompiles(t *testing.T) {
 	target := rustTargetDir(t)
 	cargoCommand(t, cargo, out, target, "clippy", "--locked", "--workspace", "--quiet", "--", "-D", "warnings")
 	cargoCommand(t, cargo, out, target, "build", "--locked", "--workspace", "--quiet")
+	// The server's crate forwards the runtime's other bucket providers, off
+	// by default, and opens each bucket through bucket::open, which a build
+	// with all of them passes clippy with too (#1088).
+	cargoCommand(t, cargo, out, target, "clippy", "--locked", "--package", "schemas-rs-stack-rs-stock-server", "--features", "bucket-all", "--quiet", "--", "-D", "warnings")
 }
 
 func read(t *testing.T, root string, parts ...string) string {

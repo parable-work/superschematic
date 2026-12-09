@@ -24,3 +24,13 @@ tokio = { version = "1.52.2", features = ["macros", "net", "rt-multi-thread", "s
 schemas-fixture-references-api-api = { path = "../../../api/fixture-references-api" }
 schemas-fixture-references-api-implementation = { path = "../../../impl/fixture-references-api" }
 superschematic-http-runtime = { path = "../../../../../runtime/http/rust", features = ["gcs", "logging", "otel", "postgres"] }
+
+# The HTTP runtime's bucket providers beside GCS (#1088), off by default:
+# build with --features bucket-all, or bucket-s3, bucket-azure or
+# bucket-local, for an environment whose <field>_PROVIDER names s3, azure
+# or local.
+[features]
+bucket-all = ["superschematic-http-runtime/bucket-all"]
+bucket-azure = ["superschematic-http-runtime/bucket-azure"]
+bucket-local = ["superschematic-http-runtime/bucket-local"]
+bucket-s3 = ["superschematic-http-runtime/bucket-s3"]

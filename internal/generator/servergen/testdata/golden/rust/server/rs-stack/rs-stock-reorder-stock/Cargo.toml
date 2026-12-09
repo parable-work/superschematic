@@ -23,3 +23,13 @@ schemas-rs-pricing-sdk = { path = "../../../sdk/rust/rs-pricing" }
 schemas-rs-stock-api = { path = "../../../api/rs-stock" }
 schemas-rs-stock-implementation = { path = "../../../impl/rs-stock" }
 superschematic-http-runtime = { path = "../../../../../runtime/http/rust", features = ["gcs", "http-client", "identity", "identity-postgres", "logging", "memorystore-redis", "otel", "postgres"] }
+
+# The HTTP runtime's bucket providers beside GCS (#1088), off by default:
+# build with --features bucket-all, or bucket-s3, bucket-azure or
+# bucket-local, for an environment whose <field>_PROVIDER names s3, azure
+# or local.
+[features]
+bucket-all = ["superschematic-http-runtime/bucket-all"]
+bucket-azure = ["superschematic-http-runtime/bucket-azure"]
+bucket-local = ["superschematic-http-runtime/bucket-local"]
+bucket-s3 = ["superschematic-http-runtime/bucket-s3"]
