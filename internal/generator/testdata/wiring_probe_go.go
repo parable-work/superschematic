@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/parable-work/superschematic/runtime/http/go/agents"
+	"github.com/parable-work/superschematic/runtime/http/go/mcp"
 	"github.com/parable-work/superschematic/runtime/http/go/notify"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
@@ -39,6 +40,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	if args[0] == "verify" {
+		return verify(args[1:])
+	}
 	pool, err := pgxpool.New(ctx, os.Getenv("PROBE_DATABASE_URL"))
 	if err != nil {
 		return err
@@ -210,4 +214,20 @@ func query(ctx context.Context, pool *pgxpool.Pool, sql string, args ...string) 
 		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(out)
+}
+
+// verify <secret> <webhook-id> <webhook-timestamp> <webhook-signature>
+// <body file>: whether the runtime's verifier accepts a webhook's
+// Standard Webhooks headers for its body (#1106); an error when not.
+func verify(args []string) error {
+	body, err := os.ReadFile(args[4])
+	if err != nil {
+		return err
+	}
+	headers := map[string]string{"webhook-id": args[1], "webhook-timestamp": args[2], "webhook-signature": args[3]}
+	if !mcp.VerifyStandardWebhook(args[0], headers, body, time.Now().Unix(), 0) {
+		return fmt.Errorf("probe: the webhook's signature does not verify")
+	}
+	fmt.Println("verified")
+	return nil
 }
