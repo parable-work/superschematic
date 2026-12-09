@@ -114,6 +114,7 @@ func taskFields() ([]*ir.FieldDef, []ir.IndexDef) {
 	fields := []*ir.FieldDef{
 		fielddef.Key(),
 		fielddef.Required("callerSubject", "string", "Authenticated principal subject owning this MCP task."),
+		fielddef.Optional("callerJson", jsonScalar, "The creating caller's principal: subject, deployable and the permissions it was granted, narrowed as the call was."),
 		fielddef.Required("toolName", "string", "MCP tool handle that created this task."),
 		fielddef.Required("operationKey", "string", "Router operation key (<namespace>.<name>) backing this task."),
 		fielddef.Optional("idempotencyKey", "string", "Optional caller idempotency key deduplicating task creation."),
