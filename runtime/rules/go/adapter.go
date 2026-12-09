@@ -123,9 +123,10 @@ type Host struct {
 	Wake func(queue string)
 	// ReadFilter, when set, returns additional SQL WHERE conditions (and appends
 	// their bound values to args, with placeholders numbered from offset+1) that
-	// restrict a caller-scoped linked read (ReadRequest.AsCaller, e.g., Rollups'
-	// view) of typeName to rows ctx's caller may read by the linked table's
-	// @audience and row access rules. Nil applies no extra filter.
+	// restrict a caller-scoped read (ReadRequest.AsCaller: a linked read's, e.g.,
+	// Rollups' view, and a row read's, e.g., a Comments ref block's row) of
+	// typeName to rows ctx's caller may read by the read table's @audience and
+	// row access rules. Nil applies no extra filter.
 	ReadFilter func(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error)
 	// PersistReceipt persists an accepted governance decision receipt inside
 	// the caller's transaction right after the change set applies (#925).
@@ -653,13 +654,33 @@ func ReadRow(ctx context.Context, host Host, typeName, key string) (*Row, error)
 }
 
 func readRow(ctx context.Context, store Store, table *Table, key string) (*Row, error) {
+	return readRowKept(ctx, store, table, key, nil)
+}
+
+// readRowKept is readRow with a caller's read filter (Host.ReadFilter): a
+// row read as its caller (ReadRequest.AsCaller, e.g., a Comments ref
+// block's row) is the row when the filter keeps it, and none for one it
+// does not, as for a key the table holds no row of. A nil filter keeps
+// every row.
+func readRowKept(ctx context.Context, store Store, table *Table, key string, readFilter func(context.Context, string, *[]any, int) ([]string, error)) (*Row, error) {
 	dialect := store.Dialect()
-	text := fmt.Sprintf("SELECT %s FROM %s WHERE %s = %s%s", strings.Join(rowSelect(table), ", "), quote(table.Table), quote(table.Key.Column), placeholder(dialect, 1), live(table))
 	bound, err := keyValue(table, key)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := store.Query(ctx, text, bound)
+	values := []any{bound}
+	where := fmt.Sprintf("%s = %s%s", quote(table.Key.Column), placeholder(dialect, 1), live(table))
+	if readFilter != nil {
+		extra, err := readFilter(ctx, table.Type, &values, len(values))
+		if err != nil {
+			return nil, err
+		}
+		for _, condition := range extra {
+			where += " AND (" + condition + ")"
+		}
+	}
+	text := fmt.Sprintf("SELECT %s FROM %s WHERE %s", strings.Join(rowSelect(table), ", "), quote(table.Table), where)
+	rows, err := store.Query(ctx, text, values...)
 	if err != nil {
 		return nil, err
 	}
@@ -1046,7 +1067,11 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 		if table == nil {
 			return Answer{Kind: ReadKindRow}, nil, nil
 		}
-		row, err := readRow(ctx, host.Store, table, request.Key)
+		var readFilter func(context.Context, string, *[]any, int) ([]string, error)
+		if request.AsCaller {
+			readFilter = host.ReadFilter
+		}
+		row, err := readRowKept(ctx, host.Store, table, request.Key, readFilter)
 		if err != nil {
 			return Answer{}, nil, err
 		}
@@ -1192,6 +1217,13 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 				return nil, err
 			}
 			if read.Answer.Row == nil {
+				// A row read as the caller that answered none says the
+				// caller reads no such row, not that the table holds none,
+				// and is held by no check: whether the caller reads it is
+				// read once.
+				if read.Request.AsCaller {
+					continue
+				}
 				found := fmt.Sprintf("SELECT 1 FROM %s WHERE %s = %s%s", quote(table.Table), quote(table.Key.Column), placeholder(dialect, 1), live(table))
 				fences = append(fences, Statement{Text: "NOT EXISTS (" + found + ")", Values: []any{key}, Check: true})
 				continue

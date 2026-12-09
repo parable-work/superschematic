@@ -230,5 +230,40 @@ fn on_sqlite(transaction: &rusqlite::Transaction<'_>) -> Result<(), Box<dyn std:
         let picked = by.runner()?.untyped().table_operation("pool", "pick", &json!({}))?;
         assert_eq!(picked["member"]["key"], runner["id"], "pick for {who}: {picked}");
     }
+
+    case("a ref block names a row its caller reads, and none it is kept from");
+    // A ref block names a row by its type and key. One that names a row
+    // kept from its caller is vetoed ref_not_found, word for word as one
+    // that names a key no live row holds.
+    let open = create(task("Plan the trip", json!("everyone"), "followRole"));
+    let kept = create(task("Renew passport", json!("private"), "followRole"));
+    let nowhere = create(task("Cancelled", json!("everyone"), "followRole"));
+    tasks.untyped().delete_one(&nowhere, &none)?;
+    let post = |orm: &sqlite::Repositories<'_>, key: &Value| {
+        let blocks = json!([{"kind": "ref", "schema": "Task", "id": key}]);
+        orm.task()
+            .unwrap()
+            .untyped()
+            .operation("comments", "post", &open, &json!({"body": "See this.", "blocks": blocks}), &none)
+    };
+    // The veto of a ref block that names `key`, with the key written as <key>.
+    let vetoed = |answered: Result<Value, Error>, key: &Value| -> String {
+        match answered {
+            Err(Error::Refused(refusal)) if refusal.details["vetoCode"] == "ref_not_found" => {
+                format!("{refusal:?}").replace(key.as_str().expect("a key"), "<key>")
+            }
+            other => panic!("a ref block to Task {key}: {other:?}, want the veto ref_not_found"),
+        }
+    };
+    let hidden = user(CAROL).task()?.untyped().get_one(&kept);
+    assert!(matches!(hidden, Err(Error::NotFound(_))), "carol's read of the kept task: {hidden:?}");
+    post(&user(CAROL), &open)?;
+    let missing = vetoed(post(&user(CAROL), &nowhere), &nowhere);
+    let held = vetoed(post(&user(CAROL), &kept), &kept);
+    assert_eq!(held, missing, "a row kept from its caller is refused as a key no row holds is");
+    assert_eq!(messages(&open), 1, "a refused post wrote");
+    // Its owner names it, and so do the repositories opened for no caller.
+    post(&user(ALICE), &kept)?;
+    post(&setup, &kept)?;
     Ok(())
 }

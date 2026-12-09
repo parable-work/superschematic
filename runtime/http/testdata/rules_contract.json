@@ -328,7 +328,8 @@
       {
         "kind": "row",
         "type": "Order",
-        "key": "o1"
+        "key": "o1",
+        "asCaller": true
       },
       {
         "kind": "hasRows",
@@ -653,7 +654,8 @@
         "request": {
           "kind": "row",
           "type": "Order",
-          "key": "o1"
+          "key": "o1",
+          "asCaller": true
         },
         "answer": {
           "row": {
@@ -678,7 +680,8 @@
             "request": {
               "kind": "row",
               "type": "Order",
-              "key": "o1"
+              "key": "o1",
+              "asCaller": true
             },
             "answer": {
               "row": {
@@ -707,7 +710,8 @@
           {
             "kind": "row",
             "type": "Order",
-            "key": "o1"
+            "key": "o1",
+            "asCaller": true
           }
         ]
       },

@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 use superschematic_rules::{
@@ -34,6 +34,10 @@ pub struct Memory {
     /// rule that reads another type's rows reads (Revisions' evidence).
     pub others: BTreeMap<(String, String), Row>,
     pub specs: BTreeMap<String, TypeSpec>,
+    /// The rows a read as the command's caller answers none of
+    /// ([`ReadRequest::row_as_caller`]), by type and key: those a host's
+    /// access rules keep from the caller.
+    pub kept: BTreeSet<(String, String)>,
     /// The permissions each subject holds now, which a permissions read
     /// answers (D200); a subject absent here is one the host cannot answer
     /// for.
@@ -48,12 +52,22 @@ pub struct Memory {
 impl Source for Memory {
     fn answer(&mut self, request: &ReadRequest) -> Result<Answer, Refusal> {
         match request {
-            ReadRequest::Row { type_name, key } => Ok(Answer::Row(
-                self.others
-                    .get(&(type_name.clone(), key.clone()))
-                    .or_else(|| self.rows.get(key))
-                    .cloned(),
-            )),
+            ReadRequest::Row {
+                type_name,
+                key,
+                as_caller,
+            } => {
+                let named = (type_name.clone(), key.clone());
+                if *as_caller && self.kept.contains(&named) {
+                    return Ok(Answer::Row(None));
+                }
+                Ok(Answer::Row(
+                    self.others
+                        .get(&named)
+                        .or_else(|| self.rows.get(key))
+                        .cloned(),
+                ))
+            }
             ReadRequest::Spec { type_name } => Ok(Answer::Spec(self.specs.get(type_name).cloned())),
             ReadRequest::HasRows { .. } => Ok(Answer::HasRows(!self.rows.is_empty())),
             ReadRequest::SubRows {

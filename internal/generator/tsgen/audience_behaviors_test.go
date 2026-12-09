@@ -42,10 +42,12 @@ var audienceBehaviorsCases = []string{
 	"a named row's behaviors answer the principals it names, and are not found for anyone else, on bun:sqlite",
 	"a create that names no audience takes the table's defaults, on bun:sqlite",
 	"pick answers no runner its caller does not see, on bun:sqlite",
+	"a ref block names a row its caller reads, and none it is kept from, on bun:sqlite",
 	"a private row's behaviors answer its owner, and are not found for anyone else, on Postgres",
 	"a named row's behaviors answer the principals it names, and are not found for anyone else, on Postgres",
 	"a create that names no audience takes the table's defaults, on Postgres",
 	"pick answers no runner its caller does not see, on Postgres",
+	"a ref block names a row its caller reads, and none it is kept from, on Postgres",
 }
 
 // TestAudienceBehaviorsEndToEnd holds behaviors on an @audience table to

@@ -594,7 +594,7 @@ impl Store {
     /// kind of read this host does not answer.
     pub fn answer(&self, request: &ReadRequest) -> Option<Answer> {
         match request {
-            ReadRequest::Row { type_name, key } => {
+            ReadRequest::Row { type_name, key, .. } => {
                 Some(Answer::Row(self.row(type_name, key).map(StoredRow::as_row)))
             }
             ReadRequest::HasRows { type_name } => Some(Answer::HasRows(self.has_rows(type_name))),

@@ -196,6 +196,7 @@ fn row_request() -> ReadRequest {
     ReadRequest::Row {
         type_name: "Order".to_owned(),
         key: "o1".to_owned(),
+        as_caller: true,
     }
 }
 

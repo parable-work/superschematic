@@ -412,6 +412,9 @@ lacks, or a table its behavior does not declare, is a defect),
 `ctx.row_of(type, key)?` (a row of any type as the run has it: its writes so
 far applied when the run reached it, else the host's; `None` when there is
 none of the key or the run deleted it),
+`ctx.row_of_as_caller(type, key)?` (the same of a row the command's caller
+names: a row the run has not reached is the host's when the caller may
+read it, and `None` when it may not, as for a key no row holds),
 `ctx.read(&request)?` or `ctx.read_many(&requests)?` for several at once. With the answer in hand it returns it; without, it
 stops the run with the request (`Stop::Read`), which the run returns as its
 step. The run returns every read it asked for and was not given even when a

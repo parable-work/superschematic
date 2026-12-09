@@ -17,6 +17,9 @@
 // On each, a create that names neither audience nor agentAccess takes its
 // table's defaults: a task is everyone's, and a note its author's alone.
 // And Pool's pick answers no member for a runner its caller does not see.
+// A Comments ref block names a row its caller reads: one that names a row
+// kept from its caller is vetoed ref_not_found word for word as one that
+// names a key no row holds, so the answer never says which.
 import { Database } from 'bun:sqlite';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -137,6 +140,58 @@ async function pickedRunner(orm: FixtureAudienceBehaviorsDbOrm, as: (user: strin
   expect((await pick(orm))?.key).toBe(runner.id);
 }
 
+/** A ref block of a type's row. */
+const ref = (schema: string, id: string) => ({ kind: 'ref', schema, id });
+
+/** What run's rejection answers: the problem's status, code, message and details. */
+async function refused(run: () => Promise<unknown>): Promise<{ status: number; code: string | undefined; message: string; details: unknown }> {
+  const problem = await run().then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  expect(problem).toBeInstanceOf(HttpProblem);
+  const { status, code, message, details } = problem as HttpProblem;
+  return { status, code, message, details };
+}
+
+/**
+ * A ref block names a row its caller reads. One that names a row kept from
+ * its caller is vetoed ref_not_found, in the words of one that names a key
+ * no row holds, on a post and on an edit; the row's owner, a principal it
+ * names and the system actor name it.
+ */
+async function refBlocks(orm: FixtureAudienceBehaviorsDbOrm, as: (user: string) => FixtureAudienceBehaviorsDbOrm): Promise<void> {
+  const open = (await orm.task.createOne({ title: 'Plan the trip', owner: alice } as never)).id as string;
+  const kept = (await orm.task.createOne({ title: 'Renew passport', owner: alice, audience: 'private' } as never)).id as string;
+  const asCarol = as(carol);
+  const post = (by: FixtureAudienceBehaviorsDbOrm, blocks: unknown[]): Promise<any> => by.task.comments.post(open as never, { body: 'See this.', blocks } as never) as Promise<any>;
+  // Carol reads the open task and posts in it, and does not read the kept one.
+  await expect(asCarol.task.getOne(kept as never)).rejects.toBeInstanceOf(NotFoundError);
+  const hers = await post(asCarol, [ref('Task', open)]);
+  expect([hers.author, hers.blocks]).toEqual([carol, [ref('Task', open)]]);
+  const missing = await refused(() => post(asCarol, [ref('Task', nowhere)]));
+  const reason = `block 0 refers to Task ${nowhere}, which is not an instance ${carol} may read`;
+  expect(missing).toEqual({
+    status: 409,
+    code: 'vetoed',
+    message: `behavior Comments vetoes post of Task ${open}: ${reason}`,
+    details: { behavior: 'Comments', action: 'post', reason, vetoCode: 'ref_not_found', vetoDetails: { block: 0, schema: 'Task', id: nowhere } },
+  });
+  const held = await refused(() => post(asCarol, [ref('Task', kept)]));
+  expect(JSON.parse(JSON.stringify(held).replaceAll(kept, nowhere))).toEqual(missing);
+  // An edit adds none either, in the same words.
+  const edit = (id: string) => asCarol.task.comments.edit(open as never, { message: hers.id, body: 'And this.', blocks: [ref('Task', open), ref('Task', id)] } as never);
+  const heldEdit = await refused(() => edit(kept));
+  expect(heldEdit).toMatchObject({ status: 409, code: 'vetoed', details: { vetoCode: 'ref_not_found', vetoDetails: { block: 1, schema: 'Task', id: kept } } });
+  expect(JSON.parse(JSON.stringify(heldEdit).replaceAll(kept, nowhere))).toEqual(await refused(() => edit(nowhere)));
+  // Its owner names it, and so does the system actor.
+  expect((await post(orm, [ref('Task', kept)])).blocks).toEqual([ref('Task', kept)]);
+  expect((await post(orm.asSystem(), [ref('Task', kept)])).blocks).toEqual([ref('Task', kept)]);
+  // Once the row names carol, she does too.
+  await orm.task.updateOne(kept as never, { audience: 'named', audienceNamed: [carol] } as never);
+  expect((await post(asCarol, [ref('Task', kept)])).blocks).toEqual([ref('Task', kept)]);
+}
+
 describe('bun:sqlite', () => {
   let dir: string;
   let db: SqliteDatabase;
@@ -187,6 +242,10 @@ describe('bun:sqlite', () => {
   test("pick answers no runner its caller does not see, on bun:sqlite", async () => {
     await pickedRunner(createSqliteOrm(db, alice), user => createSqliteOrm(db, user));
   });
+
+  test('a ref block names a row its caller reads, and none it is kept from, on bun:sqlite', async () => {
+    await refBlocks(createSqliteOrm(db, alice), user => createSqliteOrm(db, user));
+  });
 });
 
 describe.skipIf(dsn === '')('Postgres', () => {
@@ -216,5 +275,9 @@ describe.skipIf(dsn === '')('Postgres', () => {
 
   test("pick answers no runner its caller does not see, on Postgres", async () => {
     await pickedRunner(orm, user => createOrm(db.pool, user));
+  });
+
+  test('a ref block names a row its caller reads, and none it is kept from, on Postgres', async () => {
+    await refBlocks(orm, user => createOrm(db.pool, user));
   });
 });

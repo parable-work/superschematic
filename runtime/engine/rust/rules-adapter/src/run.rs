@@ -1253,8 +1253,13 @@ async fn answer_of<S: Store>(
 ) -> Result<(Answer, Option<RawSubRowsCapture>), Error> {
     let layout = host.layout;
     match request {
-        ReadRequest::Row { type_name, key } => Ok((
+        ReadRequest::Row {
+            type_name,
+            key,
+            as_caller,
+        } => Ok((
             Answer::Row(match layout.table(type_name) {
+                Some(table) if *as_caller => read_row_as_caller(host, store, table, key).await?,
                 Some(table) => read_row_of(store, table, key).await?,
                 None => None,
             }),
@@ -1441,6 +1446,42 @@ async fn read_row_of<S: Store>(store: &S, table: &Table, key: &str) -> Result<Op
         live_and(table)
     );
     let rows = store.query(&text, &[key_value(table, key)?]).await?;
+    let Some(cells) = rows.into_iter().next() else {
+        return Ok(None);
+    };
+    Ok(Some(row_of(cells.into_iter(), table, key)?))
+}
+
+/// A row by its key as the command's caller may read it
+/// (`ReadRequest::Row { as_caller: true }`): [`read_row_of`]'s row when the
+/// host's read filter keeps it, and none for one it does not, as for a key
+/// the table holds no row of. A host with no read filter keeps every row.
+async fn read_row_as_caller<S: Store>(
+    host: &Host<'_>,
+    store: &S,
+    table: &Table,
+    key: &str,
+) -> Result<Option<Row>, Error> {
+    let dialect = store.dialect();
+    let mut values = vec![key_value(table, key)?];
+    let mut text = format!(
+        "SELECT {} FROM {} WHERE {} = {}{}",
+        row_list(dialect, table).join(", "),
+        quote(&table.table),
+        quote(&table.key.column),
+        placeholder(dialect, 1),
+        live_and(table)
+    );
+    let (conditions, extra) = host
+        .read_filter(&table.type_name, values.len())
+        .map_err(internal)?;
+    for condition in conditions {
+        text.push_str(&format!(" AND ({condition})"));
+    }
+    for value in extra {
+        values.push(Bind::of_json(&value));
+    }
+    let rows = store.query(&text, &values).await?;
     let Some(cells) = rows.into_iter().next() else {
         return Ok(None);
     };
@@ -1961,10 +2002,24 @@ fn fences_of<S: Store>(
             continue;
         }
         match (request, answer) {
-            (ReadRequest::Row { type_name, key }, Answer::Row(row)) => {
+            (
+                ReadRequest::Row {
+                    type_name,
+                    key,
+                    as_caller,
+                },
+                Answer::Row(row),
+            ) => {
                 let Some(table) = layout.table(type_name) else {
                     continue;
                 };
+                // A row read as the caller that answered none says the
+                // caller reads no such row, not that the table holds none,
+                // and is held by no check: whether the caller reads it is
+                // read once, as on a store that holds its locks.
+                if *as_caller && row.is_none() {
+                    continue;
+                }
                 let mut values = vec![key_value(table, key)?];
                 let at = match row {
                     Some(row) if !table.version.is_empty() => {
@@ -2029,7 +2084,7 @@ fn fences_of<S: Store>(
                 // and not their row has nothing to hold them to.
                 let row_held = answers.reads.iter().any(|read| {
                     read.held > 0
-                        && matches!(&read.request, ReadRequest::Row { type_name: of, key: at } if of == type_name && at == key)
+                        && matches!(&read.request, ReadRequest::Row { type_name: of, key: at, .. } if of == type_name && at == key)
                 });
                 if !row_held {
                     return Err(internal(format!(

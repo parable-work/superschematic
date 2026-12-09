@@ -39,7 +39,7 @@ impl Source for Memory {
     fn answer(&mut self, request: &ReadRequest) -> Result<Answer, Refusal> {
         self.reads.push(request.clone());
         match request {
-            ReadRequest::Row { type_name, key } => Ok(Answer::Row(
+            ReadRequest::Row { type_name, key, .. } => Ok(Answer::Row(
                 self.rows.get(&(type_name.clone(), key.clone())).cloned(),
             )),
             ReadRequest::HasRows { type_name } => Ok(Answer::HasRows(

@@ -435,6 +435,55 @@ fn the_parameters_are_the_declaration_files_schemas() {
     );
 }
 
+// A ref block's row is read as the command's caller (the contract's
+// Blocks): a row the host keeps from the caller is refused in the words of
+// a key no row holds, and the row the command is on, which the run has, is
+// named with no read of it.
+#[test]
+fn a_ref_block_names_a_row_its_caller_reads_and_none_the_host_keeps_from_it() {
+    let alice = caller("alice", &[]);
+    let mut host = Host::new(core(), review(json!({})));
+    for key in ["r1", "r2", "r3"] {
+        changed(host.create(&alice, key, json!({"title": key})));
+    }
+    host.memory
+        .kept
+        .insert(("Review".to_owned(), "r3".to_owned()));
+    let block = |id: &str| json!({"kind": "ref", "schema": "Review", "id": id});
+    let naming = |id: &str| json!({"body": "See this.", "blocks": [block(id)]});
+    assert_eq!(
+        post(&mut host, "alice", naming("r2"))["blocks"],
+        json!([block("r2")])
+    );
+    host.memory
+        .kept
+        .insert(("Review".to_owned(), "r1".to_owned()));
+    assert_eq!(
+        post(&mut host, "alice", naming("r1"))["blocks"],
+        json!([block("r1")])
+    );
+    let kept = refused(host.invoke(&alice, "r1", USE, "post", naming("r3")));
+    let none = refused(host.invoke(&alice, "r1", USE, "post", naming("r9")));
+    assert_eq!(kept["details"]["vetoCode"], json!("ref_not_found"));
+    assert_eq!(
+        kept["details"]["vetoDetails"],
+        json!({"block": 0, "schema": "Review", "id": "r3"})
+    );
+    assert_eq!(kept.to_string().replace("r3", "r9"), none.to_string());
+    // An edit holds a block new to the message to the same read.
+    let edited = refused(host.invoke(
+        &alice,
+        "r1",
+        USE,
+        "edit",
+        json!({"message": 1, "body": "And this.", "blocks": [block("r2"), block("r3")]}),
+    ));
+    assert_eq!(
+        edited["details"]["vetoDetails"],
+        json!({"block": 1, "schema": "Review", "id": "r3"})
+    );
+}
+
 #[test]
 fn every_write_is_beside_the_row_and_its_conversations_row_holds_two_apart() {
     let mut host = Host::new(

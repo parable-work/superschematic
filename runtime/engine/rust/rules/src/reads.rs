@@ -38,11 +38,18 @@ use crate::spec::TypeSpec;
 #[non_exhaustive]
 pub enum ReadRequest {
     /// One row of a type by its key: its own fields, its uses' owned
-    /// fields and its version ([`Answer::Row`]).
+    /// fields and its version ([`Answer::Row`]). When `as_caller` is true
+    /// (a row a command's caller names, such as a Comments ref block's),
+    /// the host answers the row when the command's caller may read it by
+    /// its table's `@audience` and row access rules, and none otherwise, as
+    /// it answers a key no row holds; when false (a rule's own read), the
+    /// row whoever the caller is.
     Row {
         #[serde(rename = "type")]
         type_name: String,
         key: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        as_caller: bool,
     },
     /// Whether a type has any rows ([`Answer::HasRows`]): what a config
     /// change that would strand a row's state reads.
@@ -227,6 +234,17 @@ impl ReadRequest {
         ReadRequest::Row {
             type_name: type_name.into(),
             key: key.into(),
+            as_caller: false,
+        }
+    }
+
+    /// A row of a type by its key that the command's caller may read (by
+    /// its table's `@audience` and row access rules).
+    pub fn row_as_caller(type_name: impl Into<String>, key: impl Into<String>) -> Self {
+        ReadRequest::Row {
+            type_name: type_name.into(),
+            key: key.into(),
+            as_caller: true,
         }
     }
 
