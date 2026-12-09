@@ -440,12 +440,14 @@ func TestTenantUserOptionalBool(t *testing.T) {
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	types "example.com/schemas/types/go/fixture-db"
 )
@@ -674,10 +676,21 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, ` + "`" + 
 		{"seat_counts", "ARRAY[1, NULL]::double precision[]", "seatCounts[1]: null element"},
 	} {
 		id := mustUUID(t, fmt.Sprintf("00000000-0000-0000-0000-0000000005%02d", i))
-		execStrategyASQL(t, pool, ` + "`" + `INSERT INTO tenant (id, name, slug, email, status, is_active, seat_count, metadata, metadata_list, metadata_by_name, ` + "`" + `+tc.column+` + "`" + `)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, ` + "`" + `+tc.value+` + "`" + `)` + "`" + `,
-			id.ToUUID(), "Null Corp", fmt.Sprintf("native-null-%d", i), "null@example.com", "active", true, 5,
-			` + "`" + `{}` + "`" + `, ` + "`" + `[]` + "`" + `, ` + "`" + `{}` + "`" + `)
+		statement := ` + "`" + `INSERT INTO tenant (id, name, slug, email, status, is_active, seat_count, metadata, metadata_list, metadata_by_name, ` + "`" + `+tc.column+` + "`" + `)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, ` + "`" + `+tc.value+` + "`" + `)` + "`" + `
+		args := []any{id.ToUUID(), "Null Corp", fmt.Sprintf("native-null-%d", i), "null@example.com", "active", true, 5,
+			` + "`" + `{}` + "`" + `, ` + "`" + `[]` + "`" + `, ` + "`" + `{}` + "`" + `}
+		if tc.column == "past_statuses" {
+			// New schemas enforce the enum array's CHECK. Also exercise the
+			// readers against a legacy row, in this disposable test schema.
+			_, err := pool.Exec(context.Background(), statement, args...)
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "ck_tenant_past_statuses" {
+				t.Fatalf("enum array with a null element: %v, want ck_tenant_past_statuses check violation", err)
+			}
+			execStrategyASQL(t, pool, "ALTER TABLE tenant DROP CONSTRAINT ck_tenant_past_statuses")
+		}
+		execStrategyASQL(t, pool, statement, args...)
 		assertReadsRefused(id, tc.column+" = "+tc.value, tc.want)
 	}
 

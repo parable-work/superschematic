@@ -41,7 +41,7 @@ func TestPartiesFixtureLoads(t *testing.T) {
 	want := map[*ir.TypeDef][]string{
 		db.ConversationsTable(ir.ConversationsPart): {"id", "channelKind", "address", "partyTable", "party", "subject", "lastMessageAt"},
 		db.ConversationsTable(ir.MessagesPart):      {"id", "conversation", "direction", "via", "fromAddress", "body", "messageId", "inReplyTo", "threadRefs", "authentication", "identity", "party", "author", "forSubject", "disposition", "state", "triage", "grant"},
-		db.RunRequestsQueue():                       {"trigger", "party", "message", "grant"},
+		db.RunRequestsQueue():                       {"trigger", "party", "message", "grant", "channel"},
 	}
 	for td, fields := range want {
 		if td == nil {

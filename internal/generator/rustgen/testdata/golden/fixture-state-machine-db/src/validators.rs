@@ -331,11 +331,9 @@ mod stream_sign_off {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::SignOff, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_0.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::SignOffStep::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"requested\"")) {
-                    raw.f_0 = def_val;
-                }
+        if fill_defaults && raw.f_0.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::SignOffStep::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"requested\"")) {
+                raw.f_0 = def_val;
             }
         }
         Ok(crate::types::SignOff {
@@ -578,16 +576,14 @@ mod stream_ticket {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::Ticket, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_2.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::TicketState::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"open\"")) {
-                    raw.f_2 = def_val;
-                }
+        if fill_defaults && raw.f_2.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::TicketState::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"open\"")) {
+                raw.f_2 = def_val;
             }
-            if raw.f_5.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::types::AccountStatus::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"active\"")) {
-                    raw.f_5 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_5.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::types::AccountStatus::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"active\"")) {
+                raw.f_5 = def_val;
             }
         }
         Ok(crate::types::Ticket {

@@ -3205,26 +3205,24 @@ mod stream_channel_identity {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::ChannelIdentity, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_3.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"user\"")) {
-                    raw.f_3 = def_val;
-                }
+        if fill_defaults && raw.f_3.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"user\"")) {
+                raw.f_3 = def_val;
             }
-            if raw.f_6.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"unverified\"")) {
-                    raw.f_6 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_6.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"unverified\"")) {
+                raw.f_6 = def_val;
             }
-            if raw.f_11.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
-                    raw.f_11 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_11.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
+                raw.f_11 = def_val;
             }
-            if raw.f_15.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::BoolSlot, &mut serde_json::Deserializer::from_str("false")) {
-                    raw.f_15 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_15.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::BoolSlot, &mut serde_json::Deserializer::from_str("false")) {
+                raw.f_15 = def_val;
             }
         }
         Ok(crate::types::ChannelIdentity {
@@ -4218,21 +4216,19 @@ mod stream_delivery {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::Delivery, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_2.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"notice\"")) {
-                    raw.f_2 = def_val;
-                }
+        if fill_defaults && raw.f_2.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"notice\"")) {
+                raw.f_2 = def_val;
             }
-            if raw.f_7.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("1")) {
-                    raw.f_7 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_7.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("1")) {
+                raw.f_7 = def_val;
             }
-            if raw.f_8.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"queued\"")) {
-                    raw.f_8 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_8.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"queued\"")) {
+                raw.f_8 = def_val;
             }
         }
         Ok(crate::types::Delivery {
@@ -5293,16 +5289,14 @@ mod stream_notice_preference {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::NoticePreference, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_2.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"*\"")) {
-                    raw.f_2 = def_val;
-                }
+        if fill_defaults && raw.f_2.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"*\"")) {
+                raw.f_2 = def_val;
             }
-            if raw.f_3.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"*\"")) {
-                    raw.f_3 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_3.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"*\"")) {
+                raw.f_3 = def_val;
             }
         }
         Ok(crate::types::NoticePreference {
@@ -6584,7 +6578,7 @@ pub fn parse_role_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Resu
 }
 
 /// The fields `RunRequest` declares, by their wire names.
-pub const RUN_REQUEST_FIELDS: &[&str] = &["trigger", "party", "message", "grant"];
+pub const RUN_REQUEST_FIELDS: &[&str] = &["trigger", "party", "message", "grant", "channel"];
 
 /// Validates a JSON value as `RunRequest`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -6617,6 +6611,10 @@ pub fn validate_run_request(value: &Value) -> ValidationErrors {
         if !rt::is_absent(field) {
             errors.set_result("grant", scalars::validate_identity_uuid(field));
         }
+    }
+    {
+        let field = value.get("channel");
+        rt::expect_string(&mut errors, "channel", field);
     }
     errors
 }
@@ -6972,16 +6970,14 @@ mod stream_search_index {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::SearchIndex, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_3.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"\"")) {
-                    raw.f_3 = def_val;
-                }
+        if fill_defaults && raw.f_3.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"\"")) {
+                raw.f_3 = def_val;
             }
-            if raw.f_9.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
-                    raw.f_9 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_9.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+                raw.f_9 = def_val;
             }
         }
         Ok(crate::types::SearchIndex {

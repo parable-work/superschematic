@@ -506,7 +506,7 @@ func TestParties(t *testing.T) {
 		}
 		// The run request, as the agent dispatcher (D158) takes it.
 		pending := w.pendingRuns()
-		if want := (inbound.RunRequest{Trigger: "inbound", Party: orchestration.PartyRef{Table: "Contact", Key: w.dee}, Message: outcome.Message, Grant: w.grant}); len(pending) != 1 || pending[0] != want {
+		if want := (inbound.RunRequest{Trigger: "inbound", Party: orchestration.PartyRef{Table: "Contact", Key: w.dee}, Message: outcome.Message, Grant: w.grant, Channel: "sms"}); len(pending) != 1 || pending[0] != want {
 			t.Fatalf("the run requests: %+v, want %+v", pending, want)
 		}
 		message := w.message(outcome.Message)
@@ -878,7 +878,7 @@ func TestParties(t *testing.T) {
 		if message.Str("partyTable") != "Contact" || message.Str("disposition") != "run" || message.Str("trust") != "entered" || message.Str("triage") != "closed" || message.Str("triageClosedBy") != w.ann {
 			t.Fatalf("settled message: %v", message)
 		}
-		if pending := w.pendingRuns(); len(pending) != 1 || pending[0] != (inbound.RunRequest{Trigger: "inbound", Party: party, Message: held.Message, Grant: fayGrant}) {
+		if pending := w.pendingRuns(); len(pending) != 1 || pending[0] != (inbound.RunRequest{Trigger: "inbound", Party: party, Message: held.Message, Grant: fayGrant, Channel: "sms"}) {
 			t.Fatalf("pending runs: %+v", pending)
 		}
 		if !slices.Contains(w.backlinks("Contact", fay), held.Message) {
@@ -930,7 +930,7 @@ func TestParties(t *testing.T) {
 		if msg := w.message(held.Message); msg.Str("partyTable") != "Contact" || msg.Str("disposition") != "run" || msg.Str("trust") != "verified" || msg.Str("triage") != "closed" || msg.Str("triageClosedBy") != w.ann {
 			t.Fatalf("settled after verification: %v", msg)
 		}
-		if pending := w.pendingRuns(); len(pending) != 1 || pending[0] != (inbound.RunRequest{Trigger: "inbound", Party: party, Message: held.Message, Grant: fayGrant}) {
+		if pending := w.pendingRuns(); len(pending) != 1 || pending[0] != (inbound.RunRequest{Trigger: "inbound", Party: party, Message: held.Message, Grant: fayGrant, Channel: "sms"}) {
 			t.Fatalf("pending after verification: %+v", pending)
 		}
 	})
@@ -948,7 +948,7 @@ func TestParties(t *testing.T) {
 		if _, err := w.inbound.SettleOnto(ctx, w.staff, held.Message, inbound.SettleOntoInput{Party: orchestration.PartyRef{Table: "Contact", Key: uuid.NewString()}, Trust: "entered"}); err == nil || !strings.Contains(err.Error(), "no party") {
 			t.Fatalf("missing party: %v", err)
 		}
-		w.exec(`INSERT INTO channel_identity (kind, address, principal_kind, principal, trust) VALUES ('phone', $1, 'user', $2, 'unverified')`, phoneStranger, w.ann)
+		w.exec(`INSERT INTO channel_identity (kind, address, principal_kind, principal, trust) VALUES ('phone', $1, 'user', $2, 'unverified')`, phoneStranger, rowrefs.UUIDToDB(w.ann))
 		if _, err := w.inbound.SettleOnto(ctx, w.staff, held.Message, inbound.SettleOntoInput{Party: party, Trust: "entered"}); err == nil || !strings.Contains(err.Error(), "user's") {
 			t.Fatalf("user address: %v", err)
 		}

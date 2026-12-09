@@ -311,7 +311,8 @@ func testLostClaimRaceTakesNothing(t *testing.T) {
 			// Worker one's claim, the queue's own statement, in its transaction.
 			var id, token, accountID, reason string
 			var attempt int
-			if err := one.QueryRow(ctx, syncRequestedQueue.statements.claim, 1, 60.0).Scan(&id, &token, &attempt, &accountID, &reason); err != nil || reason != "m1" {
+			var traceparent *string
+			if err := one.QueryRow(ctx, syncRequestedQueue.statements.claim, 1, 60.0).Scan(&id, &token, &attempt, &accountID, &reason, &traceparent); err != nil || reason != "m1" {
 				t.Fatalf("worker one's claim took %q (%v), want m1", reason, err)
 			}
 			if err := late.Commit(ctx); err != nil {

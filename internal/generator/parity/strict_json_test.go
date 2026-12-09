@@ -12,6 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/pygen"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
+	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -101,12 +102,12 @@ for (const bad of `+vectors+`) {
 }
 assert.equal(parseOrdinaryJsonNonStrict({ name: 'ordinary', future: true }).name, 'ordinary');
 `)
-		install := exec.Command(bunPath, "install")
+		install := exec.Command(bunPath, "add", "--dev", "@types/node@"+tsrestgen.NodeTypesVersion)
 		install.Dir = dir
 		if output, err := install.CombinedOutput(); err != nil {
 			testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed (likely offline): %v\n%s", err, output))
 		}
-		run(t, dir, bunPath, "x", "tsc", "--noEmit")
+		run(t, dir, bunPath, "x", "tsc", "--noEmit", "--types", "node")
 		run(t, dir, bunPath, "run", "strict.test.ts")
 	})
 

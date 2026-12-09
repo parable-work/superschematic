@@ -72,7 +72,10 @@ fn compared(value: Value) -> Value {
 fn refusal(err: &Error) -> Value {
     match err {
         Error::NotFound(_) => json!("not found"),
+        Error::TooManyRows(_) => json!("too many rows"),
         Error::NoUser => json!("no user"),
+        Error::NoTenant(_) => json!("no tenant"),
+        Error::ListLimit(_) => json!("list limit"),
         Error::PageKey(_) => json!("page key"),
         Error::VersionConflict(_) => json!("version conflict"),
         Error::Invalid(_) => json!("invalid"),
@@ -81,10 +84,8 @@ fn refusal(err: &Error) -> Value {
         }
         Error::Constraint(constraint) => json!(format!("{:?}", constraint.kind)),
         Error::Busy(_) => json!("busy"),
-        Error::AccessRefused(_) => json!("access refused"),
         Error::Refused(refusal) => json!({"refused": refusal.code}),
         Error::Merge { code, .. } => json!({"merge": code}),
-        Error::AccessRefused(_) => json!("access refused"),
         Error::Encryption(_) => json!("encryption"),
         Error::Definition(message) => json!({"definition": message}),
         Error::Database(message) => json!({"database": message}),

@@ -563,7 +563,7 @@ func partiesCases(t *testing.T, open func(*testing.T) dialect) map[string]any {
 			t.Fatalf("the outcome: %+v", outcome)
 		}
 		pending := w.pendingRuns()
-		if want := (inbound.RunRequest{Trigger: "inbound", Party: orchestration.PartyRef{Table: "Contact", Key: w.dee}, Message: outcome.Message, Grant: w.grant}); len(pending) != 1 || pending[0] != want {
+		if want := (inbound.RunRequest{Trigger: "inbound", Party: orchestration.PartyRef{Table: "Contact", Key: w.dee}, Message: outcome.Message, Grant: w.grant, Channel: "sms"}); len(pending) != 1 || pending[0] != want {
 			t.Fatalf("the run requests: %+v, want %+v", pending, want)
 		}
 		message := w.message(outcome.Message)
@@ -726,7 +726,7 @@ func partiesCases(t *testing.T, open func(*testing.T) dialect) map[string]any {
 			t.Fatalf("settled message: %v", message)
 		}
 		pending := w.pendingRuns()
-		if len(pending) != 1 || pending[0] != (inbound.RunRequest{Trigger: "inbound", Party: party, Message: held.Message, Grant: fayGrant}) {
+		if len(pending) != 1 || pending[0] != (inbound.RunRequest{Trigger: "inbound", Party: party, Message: held.Message, Grant: fayGrant, Channel: "sms"}) {
 			t.Fatalf("pending runs: %+v", pending)
 		}
 		if !slices.Contains(w.backlinks("Contact", fay), held.Message) {
@@ -779,7 +779,7 @@ func partiesCases(t *testing.T, open func(*testing.T) dialect) map[string]any {
 			t.Fatalf("settled after verification: %v", msg)
 		}
 		pending := w.pendingRuns()
-		if len(pending) != 1 || pending[0] != (inbound.RunRequest{Trigger: "inbound", Party: party, Message: held.Message, Grant: fayGrant}) {
+		if len(pending) != 1 || pending[0] != (inbound.RunRequest{Trigger: "inbound", Party: party, Message: held.Message, Grant: fayGrant, Channel: "sms"}) {
 			t.Fatalf("pending after verification: %+v", pending)
 		}
 		answers["settleVerified"] = map[string]any{

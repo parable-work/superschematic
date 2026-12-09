@@ -41,9 +41,11 @@ use super::activity::{
     ProjectRunActivityResult,
 };
 use super::lifecycle::{LifecycleHookProvider, OnSilentTurn};
+#[cfg(feature = "server")]
+use super::memory::MemoryScope;
 use super::memory::{
-    AgentMemoryStore, MemoryError, MemoryScope, MemorySizeLimits, StoreAgentMemoryStore,
-    DEFAULT_COLD_MAX_BYTES, DEFAULT_CORE_MAX_BYTES,
+    AgentMemoryStore, MemoryError, MemorySizeLimits, StoreAgentMemoryStore, DEFAULT_COLD_MAX_BYTES,
+    DEFAULT_CORE_MAX_BYTES,
 };
 use super::plane::{
     is_platform_tool_name, platform_permissions, require_plane2_caller, strip_builder_prod_secrets,

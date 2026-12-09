@@ -1011,8 +1011,11 @@ func TestListPartsFiltersEachPageOfASort(t *testing.T) {
 // (runtime/http/testdata/filter_parity.json).
 type filterVectors struct {
 	Reads []struct {
-		Name    string
-		Query   string
+		Name  string
+		Query string
+		Spec  struct {
+			Or bool
+		}
 		Problem map[string]any
 	}
 }
@@ -1044,6 +1047,7 @@ func TestListPartsRefusesAFilterAsTheVectors(t *testing.T) {
 	}
 	cases := []refusal{
 		{"a field FilterBy does not name", "filter[secret]=x", refusedFilter("filter[secret]", "is not a field this operation filters by; expected one of "+fields)},
+		{"a grouped field FilterBy does not name", "filter[or][0][stateId]=open", refusedFilter("filter[or][0][stateId]", "is not a field this operation filters by; expected one of "+fields)},
 		{"a field in another case", "filter[Kind]=nut", refusedFilter("filter[Kind]", "is not a field this operation filters by; expected one of "+fields)},
 		{"an operator no field takes", "filter[kind][neq]=nut", refusedFilter("filter[kind]", "takes no operator neq; expected one of eq, ne, in, notIn")},
 		{"an order on an enum", "filter[kind][gt]=nut", refusedFilter("filter[kind]", "takes no operator gt; expected one of eq, ne, in, notIn")},
@@ -1074,6 +1078,13 @@ func TestListPartsRefusesAFilterAsTheVectors(t *testing.T) {
 	fromVectors := 0
 	for _, vector := range vectors.Reads {
 		details, _ := vector.Problem["details"].(map[string]any)
+		parameter, _ := details["parameter"].(string)
+		// listParts takes groups. A group-disabled vector has a different
+		// grammar, covered by the runtime parity tests. Its unknown grouped
+		// field is checked by the route-specific case above.
+		if !vector.Spec.Or && strings.HasPrefix(parameter, "filter[or]") {
+			continue
+		}
 		// A refusal that names no field of the vector's own FilterBy.
 		if details["parameter"] == "filter" || details["reason"] == "expected filter[field] or filter[field][operator]" {
 			fromVectors++

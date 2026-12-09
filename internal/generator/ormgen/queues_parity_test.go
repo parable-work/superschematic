@@ -1364,6 +1364,9 @@ func testDrainSlotsAndTheWakeHook(t *testing.T) {
 	if fmt.Sprint(woken) != "[fixture-queue-db/OrderPlaced]" {
 		t.Errorf("OnEnqueue was told %v, want fixture-queue-db/OrderPlaced once", woken)
 	}
+	if due, ok, err := p.db.OrderPlacedQueue().NextDue(p.ctx); err != nil || ok {
+		t.Errorf("NextDue of a queue whose messages are due = %s, %t, %v", due, ok, err)
+	}
 	// A delayed enqueue past the 5m wake horizon does not wake immediately (D145, #596).
 	far := order("e0000000-0000-4000-8000-000000000009")
 	if err := p.enqueueIn(&far, 6*time.Minute); err != nil {
@@ -1381,12 +1384,10 @@ func testDrainSlotsAndTheWakeHook(t *testing.T) {
 		t.Errorf("an enqueue after OnEnqueue(nil) told the old function: %v", woken)
 	}
 
-	// NextDue reads how long until the first ready message that waits
-	// falls due, which a worker in drain mode waits for within its
-	// horizon: none while every ready message is due already, and a
-	// delayed one's delay once one waits.
-	if due, ok, err := p.db.OrderPlacedQueue().NextDue(p.ctx); err != nil || ok {
-		t.Errorf("NextDue of a queue whose messages are due = %s, %t, %v", due, ok, err)
+	// NextDue ignores ready messages that are already due. The far
+	// message enqueued above remains scheduled for six minutes from now.
+	if due, ok, err := p.db.OrderPlacedQueue().NextDue(p.ctx); err != nil || !ok || due <= 5*time.Minute || due > 6*time.Minute {
+		t.Errorf("NextDue of a message delayed 6m = %s, %t, %v", due, ok, err)
 	}
 	msg = order("e0000000-0000-4000-8000-000000000003")
 	if err := p.enqueueIn(&msg, 40*time.Second); err != nil {

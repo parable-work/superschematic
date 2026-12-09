@@ -145,5 +145,6 @@ func runRequestFields() []*ir.FieldDef {
 		fielddef.Optional("party", jsonScalar, "The party the run acts for: { table, key }."),
 		fielddef.Optional("message", uuidScalar, "The inbound message that asked for it."),
 		fielddef.Optional("grant", uuidScalar, "The party's grant it acts under: the one the message's thread ran under, else the party's newest active grant."),
+		fielddef.Optional("channel", "string", "The kind of channel the inbound message came on: sms, email or chat."),
 	}
 }

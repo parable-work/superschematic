@@ -2551,6 +2551,12 @@
           "type": "TEXT"
         },
         {
+          "name": "channel",
+          "nullable": true,
+          "origin": "RunRequest.channel",
+          "type": "TEXT"
+        },
+        {
           "default": "'ready'",
           "name": "state",
           "type": "TEXT"

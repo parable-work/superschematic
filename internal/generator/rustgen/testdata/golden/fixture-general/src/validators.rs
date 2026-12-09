@@ -320,16 +320,14 @@ mod stream_fixture_config {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::FixtureConfig, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_2.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::FloatSlot, &mut serde_json::Deserializer::from_str("8080")) {
-                    raw.f_2 = def_val;
-                }
+        if fill_defaults && raw.f_2.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::FloatSlot, &mut serde_json::Deserializer::from_str("8080")) {
+                raw.f_2 = def_val;
             }
-            if raw.f_3.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::FixtureEnvironment::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"development\"")) {
-                    raw.f_3 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_3.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::FixtureEnvironment::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"development\"")) {
+                raw.f_3 = def_val;
             }
         }
         Ok(crate::types::FixtureConfig {
