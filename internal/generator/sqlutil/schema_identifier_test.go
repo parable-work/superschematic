@@ -17,7 +17,7 @@ func TestCheckSchemaIdentifier(t *testing.T) {
 			t.Errorf("%q: %v", name, err)
 		}
 	}
-	for _, name := range []string{"", "App", "1app", "app-one", "app.one", `app"`, "app one", "pg_app", "pg_", "information_schema", strings.Repeat("a", 64), "schéma"} {
+	for _, name := range []string{"", "App", "1app", "app-one", "app.one", `app"`, "app one", "pg_app", "pg_", "information_schema", strings.Repeat("a", 64), "sch\u00e9ma"} {
 		err := CheckSchemaIdentifier(name)
 		var bad *SchemaIdentifierError
 		if !errors.As(err, &bad) || bad.Name != name || bad.Reason == "" {

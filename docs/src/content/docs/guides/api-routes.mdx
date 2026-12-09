@@ -3685,7 +3685,9 @@ lock writers share. A row that is later is lowered under a lock of the
 schema, so two writers of two queues take their rows in one order and do
 not deadlock, and the later of two writers of one row waits for the
 first's commit and compares again, so the earlier time is never lost. A
-writer in a `REPEATABLE READ` or `SERIALIZABLE` transaction that commits
+transaction that sets its constraints immediate (`SET CONSTRAINTS ALL
+IMMEDIATE`) fires the trigger at each write instead, and holds its lock
+until it commits. A writer in a `REPEATABLE READ` or `SERIALIZABLE` transaction that commits
 after another moved its queue's row gets a serialization failure at its
 commit, as it would from any row it wrote, and retries.
 
