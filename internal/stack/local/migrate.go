@@ -64,6 +64,9 @@ func databaseURL(req registry.ProvisionRequest, m *Migration) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("local: migrate %s, a SQLite database under the state directory, but %w", m.Service, err)
 	}
+	if d1Path, ok := workerdD1Path(dir, m.Service); ok {
+		return SQLiteURL(d1Path), nil
+	}
 	return SQLiteURL(filepath.Join(dir, filepath.FromSlash(m.File))), nil
 }
 

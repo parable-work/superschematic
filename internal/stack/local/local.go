@@ -35,6 +35,8 @@ package local
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -237,6 +239,70 @@ const (
 	// names, runs from there (D57, D65).
 	LanguageRust = "rust"
 )
+
+// The TypeScript execution runtimes the local target supports (#1085).
+const (
+	// RuntimeBun runs TypeScript servers, jobs and workers directly on Bun
+	// (`bun main.ts`). It is the default.
+	RuntimeBun = "bun"
+
+	// RuntimeWorkerd bundles TypeScript servers, jobs and workers with
+	// `bun bundle.ts` and runs them under a local `workerd` process with
+	// native D1, R2, MemoryStoreObject SQLite Durable Objects, Assets,
+	// Cron Triggers and Workflows (#1085).
+	RuntimeWorkerd = "workerd"
+
+	// RuntimeEnv overrides the local TypeScript runtime when --runtime is
+	// unset (`bun` or `workerd`).
+	RuntimeEnv = "SUPERSCHEMATIC_LOCAL_RUNTIME"
+
+	// WorkerdEnv overrides the `workerd` executable path for local workerd
+	// mode.
+	WorkerdEnv = "SUPERSCHEMATIC_WORKERD"
+
+	// WorkerdDir is the directory under an environment's state directory
+	// that holds local workerd bundles, generated config and persisted
+	// D1/R2/DO/Workflows state.
+	WorkerdDir = "workerd"
+)
+
+// ValidateRuntime normalizes and validates a local TypeScript runtime name.
+// Empty defaults to RuntimeBun.
+func ValidateRuntime(raw string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "", RuntimeBun:
+		return RuntimeBun, nil
+	case RuntimeWorkerd:
+		return RuntimeWorkerd, nil
+	default:
+		return "", fmt.Errorf("local: unknown runtime %q; expected %q or %q", raw, RuntimeBun, RuntimeWorkerd)
+	}
+}
+
+// RuntimeOf returns the TypeScript runtime configured on env's local values,
+// defaulting to RuntimeBun.
+func RuntimeOf(env registry.StackEnvironment) string {
+	if raw, ok := env.Values["runtime"].(string); ok && strings.TrimSpace(raw) != "" {
+		if rt, err := ValidateRuntime(raw); err == nil {
+			return rt
+		}
+	}
+	return RuntimeBun
+}
+
+// EnvironmentRuntime returns the TypeScript runtime configured on a resolved
+// local environment's values, defaulting to RuntimeBun.
+func EnvironmentRuntime(env *ir.ResolvedEnvironment) string {
+	if env == nil {
+		return RuntimeBun
+	}
+	if raw, ok := env.Values["runtime"].(string); ok && strings.TrimSpace(raw) != "" {
+		if rt, err := ValidateRuntime(raw); err == nil {
+			return rt
+		}
+	}
+	return RuntimeBun
+}
 
 // Register adds the local target, its platforms and connectors,
 // the schema of each resource type they emit, and its provisioner. The
@@ -458,6 +524,7 @@ const localNetworkValues = `{
 const targetValues = `{
   "type": "object",
   "properties": {
+    "runtime": {"type": "string", "enum": ["bun", "workerd"]},
     "postgresImage": {"type": "string", "minLength": 1},
     "postgresPort": {"type": "integer", "x-superschematic-scalar": "Network.Port", "minimum": 1, "maximum": 65535},
     "storageImage": {"type": "string", "minLength": 1},

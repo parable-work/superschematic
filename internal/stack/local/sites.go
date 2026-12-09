@@ -220,6 +220,10 @@ func (p *Provisioner) startSites(ctx context.Context, req registry.ProvisionRequ
 	if req.OutputRoot == "" || req.RepositoryRoot == "" {
 		return errors.New("local: the request names no output root, whose Bun workspace each site is a member of, or no repository root, under which each site's package lies")
 	}
+	rt, err := p.effectiveRuntime(req.Environment)
+	if err != nil {
+		return err
+	}
 	bun, err := p.lookPath("bun")
 	if err != nil {
 		return err
@@ -249,6 +253,20 @@ func (p *Provisioner) startSites(ctx context.Context, req registry.ProvisionRequ
 		root := filepath.Join(dir, filepath.FromSlash(s.Output))
 		if info, err := os.Stat(root); err != nil || !info.IsDir() {
 			return fmt.Errorf("local: site %s: its build wrote no directory %s", s.Deployable, root)
+		}
+		if rt == RuntimeWorkerd {
+			prog, err := ProgramOf(req.Environment)
+			if err != nil {
+				return err
+			}
+			if err := p.stopSite(k, s.ID); err != nil {
+				return err
+			}
+			if err := p.registerWorkerdSite(ctx, req, prog, s, root); err != nil {
+				return err
+			}
+			p.printf("serve site %s at %s from %s (workerd)", s.Deployable, s.URL, root)
+			continue
 		}
 		config, err := json.Marshal(s.Config)
 		if err != nil {

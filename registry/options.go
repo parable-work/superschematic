@@ -91,6 +91,13 @@ type Options struct {
 	// scaffold; build and build-all set it under --scaffold.
 	ImplementationRoot string
 
+	// ForceWorkersBundles, when true, directs the stack server generator to
+	// emit Cloudflare Workers / workerd entrypoints (fetch.ts, scheduled.ts,
+	// drain.ts, behavior_drain.ts, bundle.ts, workers.d.ts) for every
+	// TypeScript server, job and worker in the stack even when no environment
+	// declared a bundle platform (used by `stack dev --runtime workerd`, #1085).
+	ForceWorkersBundles bool
+
 	// RepositoryRoot is the repository root, the parent of the schemas
 	// root, which every build of the CLI sets. A stack's server
 	// entrypoints find each served API's implementation under it at the

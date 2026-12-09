@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -42,11 +43,14 @@ const JobsDir = "jobs"
 // Rust job's binary or Bun with main.ts, its module directory and its
 // whole environment.
 type builtJob struct {
-	job    *Job
-	binary string
-	args   []string
-	module string
-	env    []string
+	job     *Job
+	binary  string
+	args    []string
+	module  string
+	env     []string
+	workerd bool
+	req     registry.ProvisionRequest
+	prog    *Program
 }
 
 // What started a job's run (JobRun.Trigger).
@@ -211,6 +215,16 @@ func (p *Provisioner) buildJob(ctx context.Context, req registry.ProvisionReques
 		return nil, err
 	}
 	if j.Language == LanguageTypeScript {
+		rt, err := p.effectiveRuntime(req.Environment)
+		if err != nil {
+			return nil, err
+		}
+		if rt == RuntimeWorkerd {
+			if err := p.registerWorkerdJob(ctx, req, prog, j); err != nil {
+				return nil, err
+			}
+			return &builtJob{job: j, module: module, workerd: true, req: req, prog: prog}, nil
+		}
 		bun, err := p.lookPath("bun")
 		if err != nil {
 			return nil, err
@@ -424,9 +438,20 @@ func (p *Provisioner) runJob(ctx context.Context, b *builtJob, what string, run 
 	return err
 }
 
-// runOnce runs the job's binary once with its environment.
+// runOnce runs the job's binary once with its environment, or invokes its
+// scheduled.ts entrypoint under local workerd.
 func (p *Provisioner) runOnce(ctx context.Context, b *builtJob) error {
 	j := b.job
+	if b.workerd {
+		timeout := time.Duration(j.TimeoutSeconds) * time.Second
+		runCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		err := p.runWorkerdJob(runCtx, b.req, b.prog, j)
+		if err != nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return fmt.Errorf("timed out after %s, the job's timeout", timeout)
+		}
+		return err
+	}
 	c := p.out()
 	stdout, stderr := c.writer(j.Deployable), c.writer(j.Deployable)
 	defer stdout.Flush()
@@ -539,7 +564,11 @@ func (p *Provisioner) RunJobFor(ctx context.Context, req registry.ProvisionReque
 // runOnDemand is RunJob's run of job j of prog, which asker asked for,
 // counted on run.
 func (p *Provisioner) runOnDemand(ctx context.Context, req registry.ProvisionRequest, prog *Program, j *Job, run *JobRun, asker string) error {
-	if err := p.checkRunning(ctx, prog); err != nil {
+	rt, err := p.effectiveRuntime(req.Environment)
+	if err != nil {
+		return err
+	}
+	if err := p.checkRunning(ctx, req.Environment, rt, prog); err != nil {
 		return fmt.Errorf("local: environment %s is not running: %w; start it with superschematic stack dev, then run the job from another terminal", req.Environment.Environment, err)
 	}
 	lock, held, err := p.lockJob(req, j)
@@ -550,9 +579,15 @@ func (p *Provisioner) runOnDemand(ctx context.Context, req registry.ProvisionReq
 		return fmt.Errorf("local: a run of job %s goes on, from stack dev's schedule; run it again once that run ends", j.Deployable)
 	}
 	defer unlock(lock)
-	b, err := p.buildJob(ctx, req, prog, j)
-	if err != nil {
-		return err
+	var b *builtJob
+	if j.Language == LanguageTypeScript && rt == RuntimeWorkerd {
+		b = &builtJob{job: j, workerd: true, req: req, prog: prog}
+	} else {
+		var err error
+		b, err = p.buildJob(ctx, req, prog, j)
+		if err != nil {
+			return err
+		}
 	}
 	if err := p.runJob(ctx, b, "the run "+asker+" asked for", run); err != nil {
 		return fmt.Errorf("local: job %s failed: %w", j.Deployable, err)
@@ -566,13 +601,19 @@ func (p *Provisioner) runOnDemand(ctx context.Context, req registry.ProvisionReq
 // does not accept a connection on its port, which it dials alone (D78). A
 // worker has no port to ask (D53), and a job does not need one, so it is
 // not asked.
-func (p *Provisioner) checkRunning(ctx context.Context, prog *Program) error {
-	if len(prog.Containers) > 0 {
+func (p *Provisioner) checkRunning(ctx context.Context, env *ir.ResolvedEnvironment, rt string, prog *Program) error {
+	var activeContainers []*Container
+	for _, c := range prog.Containers {
+		if !skipContainer(env, rt, c.ID) {
+			activeContainers = append(activeContainers, c)
+		}
+	}
+	if len(activeContainers) > 0 {
 		docker, err := p.lookPath("docker")
 		if err != nil {
 			return err
 		}
-		for _, c := range prog.Containers {
+		for _, c := range activeContainers {
 			state, err := p.inspect(ctx, docker, c)
 			if err != nil {
 				return err

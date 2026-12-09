@@ -373,6 +373,9 @@ type closureBuild struct {
 	scaffoldRoot string
 	// apiLanguage replaces a service's outputs.api.language, by service.
 	apiLanguage map[string]string
+	// forceWorkersBundles emits Workers entrypoints for TypeScript deployables
+	// even when no environment declares a bundle platform (`stack dev --runtime workerd`).
+	forceWorkersBundles bool
 }
 
 // buildClosure builds closure, a slice of the discovered services in
@@ -397,19 +400,20 @@ func buildClosure(cmd *cobra.Command, reg *registry.Registry, names naming.Namin
 	}
 
 	ctx := buildAllTaskContext{
-		outputRoot:     opts.outputRoot,
-		schemasRoot:    opts.schemasRoot,
-		repoRoot:       filepath.Dir(opts.schemasRoot),
-		loadOpts:       []loader.Option{loader.WithSchemaCatalog(catalog), loader.WithNaming(names), loader.WithRegistry(reg)},
-		schemaCache:    newSharedSchemaCache(),
-		serviceByName:  serviceByName,
-		profileWriter:  cmd.ErrOrStderr(),
-		profileEnabled: opts.profile,
-		skipFormat:     opts.skipFormat,
-		naming:         names,
-		registry:       reg,
-		loaded:         newLoadedServices(),
-		scaffoldRoot:   opts.scaffoldRoot,
+		outputRoot:          opts.outputRoot,
+		schemasRoot:         opts.schemasRoot,
+		repoRoot:            filepath.Dir(opts.schemasRoot),
+		loadOpts:            []loader.Option{loader.WithSchemaCatalog(catalog), loader.WithNaming(names), loader.WithRegistry(reg)},
+		schemaCache:         newSharedSchemaCache(),
+		serviceByName:       serviceByName,
+		profileWriter:       cmd.ErrOrStderr(),
+		profileEnabled:      opts.profile,
+		skipFormat:          opts.skipFormat,
+		naming:              names,
+		registry:            reg,
+		loaded:              newLoadedServices(),
+		scaffoldRoot:        opts.scaffoldRoot,
+		forceWorkersBundles: opts.forceWorkersBundles,
 	}
 	tsServiceDirs, err := tsServiceDirectories(closure)
 	if err != nil {

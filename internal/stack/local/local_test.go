@@ -746,6 +746,19 @@ func TestRefusals(t *testing.T) {
 		s.Environments[0].Values = map[string]any{"project": "acme"}
 		wantFailure(t, resolveErr(t, s, stacktest.AcmeShop(), "Dev"), stack.CodeInvalidValues, "project")
 	})
+	t.Run("an invalid runtime value", func(t *testing.T) {
+		s := shop()
+		s.Environments[0].Values = map[string]any{"runtime": "deno"}
+		wantFailure(t, resolveErr(t, s, stacktest.AcmeShop(), "Dev"), stack.CodeInvalidValues, "runtime")
+	})
+	t.Run("workerd runtime value resolves cleanly", func(t *testing.T) {
+		s := shop()
+		s.Environments[0].Values = map[string]any{"runtime": local.RuntimeWorkerd}
+		env := resolve(t, assemble(t), s, stacktest.AcmeShop(), "Dev")
+		if got := local.EnvironmentRuntime(env); got != local.RuntimeWorkerd {
+			t.Fatalf("EnvironmentRuntime = %q, want %q", got, local.RuntimeWorkerd)
+		}
+	})
 }
 
 // TestDatabaseName: a hosted schema's database is its name in lower snake

@@ -64,6 +64,9 @@ type buildServiceOptions struct {
 	// RewriteMigrations is generator.Options.RewriteMigrations: build
 	// --rewrite-migration's stamps, else empty.
 	RewriteMigrations []string
+
+	// ForceWorkersBundles is generator.Options.ForceWorkersBundles.
+	ForceWorkersBundles bool
 }
 
 type buildServiceResult struct {
@@ -237,6 +240,7 @@ func generateService(opts buildServiceOptions, schema *ir.Schema, cfg *schemacon
 			LoadDependencyConfig: opts.LoadDependencyConfig,
 			Stage:                opts.Stage,
 			ImplementationRoot:   opts.ImplementationRoot,
+			ForceWorkersBundles:  opts.ForceWorkersBundles,
 			RewriteMigrations:    opts.RewriteMigrations,
 			RepositoryRoot:       repositoryRoot,
 			SchemasRoot:          opts.SchemasRoot,

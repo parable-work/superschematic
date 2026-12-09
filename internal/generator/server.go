@@ -137,7 +137,7 @@ func (r run) generateServers() error {
 				scaffolding[sc.output.SchemaName] = true
 			}
 		case APILanguageTypeScript:
-			server, scaffolds, providers, err := r.planTypeScriptServer(st.Name, s, cloudSQL[s.Name], cors, facts.bundles[s.Name], facts.bundleProviders[s.Name], envSearch)
+			server, scaffolds, providers, err := r.planTypeScriptServer(st.Name, s, cloudSQL[s.Name], cors, facts.bundles[s.Name] || r.Options.ForceWorkersBundles, facts.bundleProviders[s.Name], envSearch)
 			if err != nil {
 				return err
 			}
@@ -181,7 +181,7 @@ func (r run) generateServers() error {
 			plans = append(plans, planned{server: job})
 		case APILanguageTypeScript:
 			withJobRun(j, services)
-			job, _, providers, err := r.planTypeScriptServer(st.Name, j, cloudSQL[j.Name], nil, facts.bundles[j.Name], facts.bundleProviders[j.Name], nil)
+			job, _, providers, err := r.planTypeScriptServer(st.Name, j, cloudSQL[j.Name], nil, facts.bundles[j.Name] || r.Options.ForceWorkersBundles, facts.bundleProviders[j.Name], nil)
 			if err != nil {
 				return err
 			}
@@ -220,7 +220,7 @@ func (r run) generateServers() error {
 			if err := r.checkTypeScriptQueue(st.Name, w, services); err != nil {
 				return err
 			}
-			worker, _, providers, err := r.planTypeScriptServer(st.Name, w, cloudSQL[w.Name], nil, facts.bundles[w.Name], facts.bundleProviders[w.Name], envSearch)
+			worker, _, providers, err := r.planTypeScriptServer(st.Name, w, cloudSQL[w.Name], nil, facts.bundles[w.Name] || r.Options.ForceWorkersBundles, facts.bundleProviders[w.Name], envSearch)
 			if err != nil {
 				return err
 			}
@@ -1848,8 +1848,10 @@ func environmentFacts(c registry.GenerateContext, st *ir.Stack, services []stack
 		for _, e := range env.Edges {
 			edges[e.ID] = e
 		}
+		localWorkerd := env.Target == "local" && env.Values != nil && env.Values["runtime"] == "workerd"
 		for _, d := range env.Deployables {
-			if d.HasBundle() {
+			wantsBundle := d.HasBundle() || (localWorkerd && d.Language == APILanguageTypeScript && (d.Kind == ir.DeployableServer || d.Kind == ir.DeployableJob || d.Kind == ir.DeployableWorker))
+			if wantsBundle {
 				out.bundles[d.Name] = true
 				byAPI := out.bundleProviders[d.Name]
 				if byAPI == nil {

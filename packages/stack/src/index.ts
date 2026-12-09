@@ -38,6 +38,7 @@ export interface Targets {
  */
 export interface LocalTarget {
   values: {
+    runtime?: "bun" | "workerd";
     postgresImage?: string;
     postgresPort?: number;
     storageImage?: string;

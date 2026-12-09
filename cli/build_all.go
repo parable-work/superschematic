@@ -615,6 +615,9 @@ type buildAllTaskContext struct {
 	// scaffoldRoot is the repository root under --scaffold, else empty.
 	scaffoldRoot string
 
+	// forceWorkersBundles is generator.Options.ForceWorkersBundles.
+	forceWorkersBundles bool
+
 	// loaded hands each split service's base stage result to its server
 	// stage.
 	loaded *loadedServices
@@ -821,9 +824,10 @@ func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.
 		Registry:    ctx.registry,
 		APILanguage: task.apiLanguage,
 
-		Stage:              generatorStage,
-		Loaded:             loaded,
-		ImplementationRoot: ctx.scaffoldRoot,
+		Stage:               generatorStage,
+		Loaded:              loaded,
+		ImplementationRoot:  ctx.scaffoldRoot,
+		ForceWorkersBundles: ctx.forceWorkersBundles,
 	})
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", service.Name, err)

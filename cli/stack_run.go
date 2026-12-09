@@ -29,6 +29,7 @@ type localJobRunner interface {
 
 func newStackRunCmd(a *app) *cobra.Command {
 	flags := &stackFlags{}
+	var localRuntime string
 	cmd := &cobra.Command{
 		Use:   "run <environment> <job>",
 		Short: "Run a job of an environment once, outside its schedule",
@@ -77,24 +78,29 @@ Examples:
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			if c.env.Target == local.Target {
-				return runLocalJob(ctx, cmd, c, params, args[1])
+				return runLocalJob(ctx, cmd, c, params, args[1], localRuntime)
 			}
 			return stackdeploy.RunJob(ctx, stackdeploy.RunJobOptions{Options: c.options(cmd, params), Job: args[1]})
 		},
 	}
 	flags.register(cmd, true)
 	cmd.Flags().StringVar(&flags.outputRoot, "out", "", "the output root the build wrote, stack dev's --out (default <schemas-root>/dist)")
+	cmd.Flags().StringVar(&localRuntime, "runtime", "", "TypeScript runtime on the local target: bun (default) or workerd (overrides SUPERSCHEMATIC_LOCAL_RUNTIME and local.runtime)")
 	return cmd
 }
 
 // runLocalJob runs a job once against the local environment stack dev
 // runs: the environment the last build resolved, whose program stack dev
 // rendered, with the state directory that holds its secrets and keys.
-func runLocalJob(ctx context.Context, cmd *cobra.Command, c *deployContext, params map[string]string, job string) error {
+func runLocalJob(ctx context.Context, cmd *cobra.Command, c *deployContext, params map[string]string, job, runtimeFlag string) error {
 	p := c.project
 	env, err := p.environment(c.env.Environment)
 	if err != nil {
 		return fmt.Errorf("%w; stack run runs a job against the environment stack dev runs: start it with superschematic stack dev --environment %s", err, c.env.Environment)
+	}
+	tsRuntime, err := resolveStackDevRuntime(runtimeFlag, os.Getenv(local.RuntimeEnv), env)
+	if err != nil {
+		return err
 	}
 	spec, ok := p.reg.Provisioner(env.Provisioner)
 	if !ok {
@@ -106,6 +112,9 @@ func runLocalJob(ctx context.Context, cmd *cobra.Command, c *deployContext, para
 	}
 	if s, ok := spec.Provisioner.(outputSetter); ok {
 		s.SetOutput(cmd.OutOrStdout())
+	}
+	if s, ok := spec.Provisioner.(runtimeSetter); ok {
+		s.SetRuntime(tsRuntime)
 	}
 	buildEnv, err := releaseBuildEnv(ctx, p.names, env, cmd.OutOrStdout())
 	if err != nil {

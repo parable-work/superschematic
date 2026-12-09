@@ -126,6 +126,9 @@ func runningDatabaseURL(req registry.ProvisionRequest, service string) (string, 
 	if !onSQLite {
 		return "", err
 	}
+	if d1Path, ok := workerdD1Path(dir, service); ok {
+		return SQLiteURL(d1Path), nil
+	}
 	return existingSQLiteURL(env, service, file)
 }
 

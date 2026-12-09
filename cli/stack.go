@@ -202,6 +202,10 @@ func findStackService(a *app, namingPath string) (string, error) {
 // last, after every service whose IR and outputs its environments and
 // server entrypoints read.
 func (p *stackProject) build(cmd *cobra.Command) error {
+	return p.buildWithOptions(cmd, false)
+}
+
+func (p *stackProject) buildWithOptions(cmd *cobra.Command, forceWorkersBundles bool) error {
 	catalog := make(map[string]registry.SchemaCatalogEntry, len(p.services))
 	for _, service := range p.services {
 		catalog[service.Name] = registry.SchemaCatalogEntry{Kind: string(service.Config.Kind), AuthDB: service.Config.AuthDB}
@@ -234,8 +238,9 @@ func (p *stackProject) build(cmd *cobra.Command) error {
 	}
 	closure = append(closure, p.stack)
 	return buildClosure(cmd, p.reg, p.names, p.services, closure, p.stack.Name, closureBuild{
-		outputRoot:  p.outputRoot,
-		schemasRoot: p.schemasRoot,
+		outputRoot:          p.outputRoot,
+		schemasRoot:         p.schemasRoot,
+		forceWorkersBundles: forceWorkersBundles,
 	})
 }
 
@@ -287,6 +292,7 @@ type stackDevFlags struct {
 	removeData  bool
 	buildSites  bool
 	rustCodegen string
+	runtime     string
 
 	// consolePort is --console-port, and consoleSet whether it was given:
 	// without it, the console is served on a port derived for the
@@ -400,6 +406,7 @@ Examples:
 	cmd.Flags().BoolVar(&flags.buildSites, "build-sites", false, "build each site once and serve its files, a site with a dev server (site.dev) too, as a deploy does, in place of running its dev server")
 	cmd.Flags().IntVar(&flags.consolePort, "console-port", 0, "serve the console, its pages and their API, over the environment on 127.0.0.1 at this port; 0 serves none (default a port shifted by the checkout)")
 	cmd.Flags().StringVar(&flags.rustCodegen, "rust-codegen", "", "Rust codegen backend for local dev builds: llvm (default) or cranelift (opt-in nightly cg_clif dev profile; overrides SUPERSCHEMATIC_RUST_CODEGEN and [rust] dev_codegen_backend)")
+	cmd.Flags().StringVar(&flags.runtime, "runtime", "", "TypeScript runtime for local dev: bun (default) or workerd (overrides SUPERSCHEMATIC_LOCAL_RUNTIME and local.runtime)")
 	// The flag's name before the storage emulator's container joined
 	// Postgres's (D54): it removes both.
 	cmd.Flags().BoolVar(&flags.removeData, "remove-database", false, "")
@@ -498,6 +505,7 @@ type (
 	outputSetter      interface{ SetOutput(io.Writer) }
 	siteBuilder       interface{ SetBuildSites(bool) }
 	rustCodegenSetter interface{ SetRustCodegen(string) }
+	runtimeSetter     interface{ SetRuntime(string) }
 	waiter            interface {
 		Wait(context.Context, registry.ProvisionRequest) error
 	}
@@ -525,12 +533,37 @@ func resolveStackDevRustCodegen(flagVal, envVal string, rust naming.RustConfig) 
 	return local.RustCodegenLLVM, nil
 }
 
+// resolveStackDevRuntime picks the TypeScript runtime for `stack dev` and
+// `stack run` in precedence order: --runtime flag > SUPERSCHEMATIC_LOCAL_RUNTIME
+// env > local environment's `runtime` value > default ("bun").
+func resolveStackDevRuntime(flagVal, envVal string, env *ir.ResolvedEnvironment) (string, error) {
+	if strings.TrimSpace(flagVal) != "" {
+		return local.ValidateRuntime(flagVal)
+	}
+	if strings.TrimSpace(envVal) != "" {
+		return local.ValidateRuntime(envVal)
+	}
+	return local.EnvironmentRuntime(env), nil
+}
+
 func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) error {
 	if flags.consolePort < 0 || flags.consolePort > 65535 {
 		return fmt.Errorf("--console-port %d: name a port from 1 to 65535, or 0 to serve no console", flags.consolePort)
 	}
 	if strings.TrimSpace(flags.rustCodegen) != "" {
 		if _, err := local.ValidateRustCodegen(flags.rustCodegen); err != nil {
+			return err
+		}
+	}
+	overrideRuntime := ""
+	if strings.TrimSpace(flags.runtime) != "" {
+		var err error
+		if overrideRuntime, err = local.ValidateRuntime(flags.runtime); err != nil {
+			return err
+		}
+	} else if strings.TrimSpace(os.Getenv(local.RuntimeEnv)) != "" {
+		var err error
+		if overrideRuntime, err = local.ValidateRuntime(os.Getenv(local.RuntimeEnv)); err != nil {
 			return err
 		}
 	}
@@ -542,10 +575,14 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	if err != nil {
 		return err
 	}
-	if err := p.build(cmd); err != nil {
+	if err := p.buildWithOptions(cmd, overrideRuntime == local.RuntimeWorkerd); err != nil {
 		return err
 	}
 	env, err := p.devEnvironment(flags.environment)
+	if err != nil {
+		return err
+	}
+	tsRuntime, err := resolveStackDevRuntime(flags.runtime, os.Getenv(local.RuntimeEnv), env)
 	if err != nil {
 		return err
 	}
@@ -591,6 +628,11 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	if rustCodegen != "" {
 		if s, ok := prov.(rustCodegenSetter); ok {
 			s.SetRustCodegen(rustCodegen)
+		}
+	}
+	if tsRuntime != "" {
+		if s, ok := prov.(runtimeSetter); ok {
+			s.SetRuntime(tsRuntime)
 		}
 	}
 	buildEnv, err := releaseBuildEnv(cmd.Context(), p.names, env, out)

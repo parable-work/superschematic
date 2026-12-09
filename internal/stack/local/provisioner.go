@@ -168,9 +168,22 @@ type Provisioner struct {
 	// (opt-in nightly cg_clif dev-profile build with per-package LLVM pins).
 	RustCodegen string
 
+	// Runtime selects the TypeScript execution runtime for local dev:
+	// "" or "bun" (default) or "workerd" (#1085).
+	Runtime string
+
+	// Workerd is the path of the `workerd` executable when Runtime is
+	// "workerd"; empty falls back to WorkerdEnv, PATH, or the repository's
+	// bundled test binary.
+	Workerd string
+
 	mu      sync.Mutex
 	console *console
 	running map[string][]*runningServer
+
+	// workerd holds the shared local workerd process per environment when
+	// Runtime is "workerd" (#1085).
+	workerd map[string]*runningWorkerd
 
 	// installed are the output roots whose Bun workspace this provisioner
 	// installed: one `bun install` serves every TypeScript server of every
@@ -296,14 +309,24 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 	if err != nil {
 		return nil, err
 	}
+	rt, err := p.effectiveRuntime(req.Environment)
+	if err != nil {
+		return nil, err
+	}
+	var activeContainers []*Container
+	for _, c := range prog.Containers {
+		if !skipContainer(req.Environment, rt, c.ID) {
+			activeContainers = append(activeContainers, c)
+		}
+	}
 	var changes []registry.PlannedChange
 	running := map[string]bool{}
-	if len(prog.Containers) > 0 {
+	if len(activeContainers) > 0 {
 		docker, err := p.lookPath("docker")
 		if err != nil {
 			return nil, err
 		}
-		for _, c := range prog.Containers {
+		for _, c := range activeContainers {
 			state, err := p.inspect(ctx, docker, c)
 			if err != nil {
 				return nil, err
@@ -346,6 +369,9 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 			}
 		}
 		for _, b := range prog.Buckets {
+			if skipContainer(req.Environment, rt, b.Container) {
+				continue
+			}
 			exists := false
 			if running[b.Container] {
 				if exists, err = p.bucketExists(ctx, b); err != nil {
@@ -364,7 +390,16 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 		}
 		exists := map[string]bool{}
 		for _, db := range prog.SQLiteDatabases {
-			if _, err := os.Stat(db.path(dir)); err == nil {
+			targetPath := db.path(dir)
+			if rt == RuntimeWorkerd {
+				if d1Path, ok := workerdD1Path(dir, db.Service); ok {
+					targetPath = d1Path
+				} else {
+					changes = append(changes, registry.PlannedChange{Resource: db.ID, Action: "create"})
+					continue
+				}
+			}
+			if _, err := os.Stat(targetPath); err == nil {
 				exists[db.ID] = true
 			} else {
 				changes = append(changes, registry.PlannedChange{Resource: db.ID, Action: "create"})
@@ -429,6 +464,10 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 	if err != nil {
 		return err
 	}
+	rt, err := p.effectiveRuntime(req.Environment)
+	if err != nil {
+		return err
+	}
 	if step.Step == ir.StepJobs {
 		return p.runDeployJobs(ctx, req, step.Deployables)
 	}
@@ -458,13 +497,17 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 	var sites []*Site
 	for _, id := range step.Resources {
 		if c := prog.container(id); c != nil {
-			containers = append(containers, c)
+			if !skipContainer(req.Environment, rt, c.ID) {
+				containers = append(containers, c)
+			}
 		} else if db := prog.database(id); db != nil {
 			databases = append(databases, db)
 		} else if lite := prog.sqliteDatabase(id); lite != nil {
 			sqliteDatabases = append(sqliteDatabases, lite)
 		} else if b := prog.bucket(id); b != nil {
-			buckets = append(buckets, b)
+			if !skipContainer(req.Environment, rt, b.Container) {
+				buckets = append(buckets, b)
+			}
 		} else if k := prog.keyPair(id); k != nil {
 			keyPairs = append(keyPairs, k)
 		} else if s := prog.server(id); s != nil {
@@ -478,17 +521,23 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 		}
 	}
 	if len(sqliteDatabases) > 0 {
-		dir, err := stateDirOf(req.Backend)
-		if err != nil {
-			return fmt.Errorf("local: environment %s has SQLite databases to keep, but %w", req.Environment.Environment, err)
-		}
-		for _, db := range sqliteDatabases {
-			created, err := ensureSQLiteFile(db.path(dir))
-			if err != nil {
-				return fmt.Errorf("local: create database %s: %w", db.Service, err)
+		if rt == RuntimeWorkerd {
+			if err := p.ensureWorkerdD1Files(ctx, req, sqliteDatabases); err != nil {
+				return err
 			}
-			if created {
-				p.printf("create database %s: %s, a SQLite file", db.Service, db.path(dir))
+		} else {
+			dir, err := stateDirOf(req.Backend)
+			if err != nil {
+				return fmt.Errorf("local: environment %s has SQLite databases to keep, but %w", req.Environment.Environment, err)
+			}
+			for _, db := range sqliteDatabases {
+				created, err := ensureSQLiteFile(db.path(dir))
+				if err != nil {
+					return fmt.Errorf("local: create database %s: %w", db.Service, err)
+				}
+				if created {
+					p.printf("create database %s: %s, a SQLite file", db.Service, db.path(dir))
+				}
 			}
 		}
 	}
@@ -593,7 +642,23 @@ func (p *Provisioner) destroy(ctx context.Context, req registry.ProvisionRequest
 	if err != nil {
 		return err
 	}
-	errs := []error{p.stopSites(key(req.Environment)), p.stopServers(key(req.Environment))}
+	rt, err := p.effectiveRuntime(req.Environment)
+	if err != nil {
+		return err
+	}
+	errs := []error{p.stopSites(key(req.Environment)), p.stopWorkerd(key(req.Environment)), p.stopServers(key(req.Environment))}
+	if purge {
+		if dir, err := stateDirOf(req.Backend); err == nil {
+			workDir := filepath.Join(dir, WorkerdDir)
+			if _, statErr := os.Stat(workDir); statErr == nil {
+				if err := os.RemoveAll(workDir); err != nil {
+					errs = append(errs, fmt.Errorf("local: remove workerd state %s: %w", workDir, err))
+				} else {
+					p.printf("removed workerd state %s", workDir)
+				}
+			}
+		}
+	}
 	if purge && len(prog.SQLiteDatabases) > 0 {
 		// The SQLite files are the environment's data as the containers'
 		// volumes are; Destroy keeps them, Purge removes them.
@@ -611,12 +676,18 @@ func (p *Provisioner) destroy(ctx context.Context, req registry.ProvisionRequest
 			}
 		}
 	}
-	if len(prog.Containers) > 0 {
+	var activeContainers []*Container
+	for _, c := range prog.Containers {
+		if !skipContainer(req.Environment, rt, c.ID) {
+			activeContainers = append(activeContainers, c)
+		}
+	}
+	if len(activeContainers) > 0 {
 		docker, err := p.lookPath("docker")
 		if err != nil {
 			return errors.Join(append(errs, err)...)
 		}
-		for _, c := range prog.Containers {
+		for _, c := range activeContainers {
 			state, err := p.inspect(ctx, docker, c)
 			switch {
 			case err != nil:
@@ -713,8 +784,12 @@ func (p *Provisioner) Wait(ctx context.Context, req registry.ProvisionRequest) e
 	p.mu.Lock()
 	servers := slices.Clone(p.running[key(req.Environment)])
 	sites := slices.Clone(p.sites[key(req.Environment)])
+	var workerdProc Process
+	if rw := p.workerd[key(req.Environment)]; rw != nil {
+		workerdProc = rw.proc
+	}
 	p.mu.Unlock()
-	exited := make(chan error, len(servers)+len(sites))
+	exited := make(chan error, len(servers)+len(sites)+1)
 	watch := func(proc Process, describe func() error) {
 		go func() {
 			select {
@@ -723,6 +798,11 @@ func (p *Provisioner) Wait(ctx context.Context, req registry.ProvisionRequest) e
 			case <-ctx.Done():
 			}
 		}()
+	}
+	if workerdProc != nil {
+		watch(workerdProc, func() error {
+			return fmt.Errorf("local: workerd exited: %v", exitReason(workerdProc.Err()))
+		})
 	}
 	for _, rs := range servers {
 		watch(rs.proc, func() error {
@@ -1069,6 +1149,35 @@ func (p *Provisioner) startServers(ctx context.Context, req registry.ProvisionRe
 	if req.OutputRoot == "" {
 		return errors.New("local: the request names no output root, where the build wrote each server's entrypoint module")
 	}
+	rt, err := p.effectiveRuntime(req.Environment)
+	if err != nil {
+		return err
+	}
+	if rt == RuntimeWorkerd {
+		var native, workerdServers []*Server
+		for _, s := range servers {
+			if isWorkerdServer(s) {
+				workerdServers = append(workerdServers, s)
+			} else {
+				native = append(native, s)
+			}
+		}
+		if len(native) > 0 {
+			if err := p.startNativeServers(ctx, req, prog, native); err != nil {
+				return err
+			}
+		}
+		if len(workerdServers) > 0 {
+			if err := p.startWorkerdServers(ctx, req, prog, workerdServers); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return p.startNativeServers(ctx, req, prog, servers)
+}
+
+func (p *Provisioner) startNativeServers(ctx context.Context, req registry.ProvisionRequest, prog *Program, servers []*Server) error {
 	envs := make([][]EnvVar, len(servers))
 	for i, s := range servers {
 		envs[i] = s.Env
