@@ -2920,10 +2920,13 @@ are the jobs and workers of a Rust API (D65; sections 8.7 and 8.8).
     (`stackconfig::credential_source`) and its header names; the end user
     travels per call, `RequestOptions::forward`;
   - opens one bucket per Bucket service, shared by every API that lists
-    it, with the runtime's `gcs::open_bucket`, which makes no request: on
+    it, with the runtime's `bucket::open`, which makes no request: on
     GCS as the workload's account, or on the emulator its connection
-    names (section 8.9). The crate turns on the runtime's `gcs` feature
-    only when one of its APIs lists a bucket;
+    names (section 8.9), or on S3, Azure or a local directory when the
+    connection's `<field>_PROVIDER` names one (#1088). The crate turns on
+    the runtime's `gcs` feature only when one of its APIs lists a bucket,
+    and forwards `bucket-s3`, `bucket-azure`, `bucket-local` and
+    `bucket-all` as features of its own, off by default;
   - calls each implementation's `create` with its `Deps`, then builds, for
     an API over the user model, one identity store per database
     (`identity::store` over `PostgresPool`) and the API's identity service
@@ -3980,8 +3983,12 @@ export default defineConfig({ name: "shop-api", kind: SchemaKind.API, authDb: Sh
   A TypeScript server opens each bucket with `openBucket` from the HTTP
   runtime's `./gcs` entry, whose `@google-cloud/storage` is an optional
   peer, and its `package.json` depends on it only with a bucket. A Rust
-  server, job or worker opens each with `gcs::open_bucket`, behind the
-  runtime's `gcs` feature, which its crate turns on only with a bucket.
+  server, job or worker opens each with `bucket::open`, which calls
+  `gcs::open_bucket` behind the runtime's `gcs` feature, which its crate
+  turns on only with a bucket; a connection whose `<field>_PROVIDER` names
+  s3, azure or local opens through the runtime's `bucket-s3`,
+  `bucket-azure` or `bucket-local` feature instead (#1088), which no
+  target derives yet.
   It links no Google library, as Rust's Cloud SQL connection links none
   (D57): it calls Cloud Storage's JSON API over the runtime's reqwest
   client with an OAuth access token for the workload's account from the

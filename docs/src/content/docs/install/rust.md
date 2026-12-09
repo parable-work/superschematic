@@ -807,7 +807,7 @@ one line each.
 | --- | --- | --- |
 | `<db>_database` | `stackconfig::Database` | the API's database, its `authDb` or its one DB dependency |
 | `<api>_service` | `stackconfig::Service` | each API it `calls` |
-| `<bucket>_bucket` | `stackconfig::Bucket` | each bucket it lists in `buckets` (D54) |
+| `<bucket>_bucket` | `stackconfig::Bucket` | each bucket it lists in `buckets` (D54): `<FIELD>_NAME` and `_ENDPOINT` on GCS, or `_PROVIDER`, `_PREFIX`, `_REGION`, `_PATH_STYLE`, `_ACCOUNT`, `_ROOT` or `_URL` on S3, Azure or a local directory ([Rust on another provider](/superschematic/guides/buckets/#rust-on-another-provider)) |
 | `<store>_memory_store` | `Option<stackconfig::MemoryStore>` | each memory store it lists in `memoryStores` (D75); `None` when the field is unset, a disabled store |
 | `<api>_callers` | `ServiceAuthConfig` | an API with `@requireService` or `@allowService`; `values-schema.json` lists its variables, which a deployment outside a stack sets |
 | `<api>_cors` | `stackconfig::Cors` | every API: the origins of the sites that call it, none where no site does |
@@ -851,9 +851,13 @@ deletes and lists objects and signs URLs for them, or, for a Bucket
 service whose config says `contentAddressed`, the `bucket::ContentBucket`
 over it, which names each object by the SHA-256 of its bytes
 ([Buckets](/superschematic/guides/buckets/)); the server, job or worker
-opens it on GCS, or on the emulator `stack dev` runs, with the runtime's
-`gcs` feature, which the entrypoint's crate turns on and the API crate
-does not. A memory store is the runtime's `memorystore::MemoryStore`,
+opens it with the runtime's `bucket::open`, on GCS, or on the emulator
+`stack dev` runs, with the runtime's `gcs` feature, which the entrypoint's
+crate turns on and the API crate does not. On S3, Azure Blob Storage or a
+local directory, which `<FIELD>_PROVIDER` names, it opens it with the
+runtime's `bucket-s3`, `bucket-azure` or `bucket-local` feature, off by
+default: the entrypoint's crate forwards them, and `bucket-all`, as
+features of its own, for `cargo build --features bucket-all`. A memory store is the runtime's `memorystore::MemoryStore`,
 whose channels and keys the store's definitions crate builds
 ([Memory stores](/superschematic/guides/memory-stores/)); the entrypoint
 opens it on Redis or Valkey with the runtime's `memorystore-redis`
