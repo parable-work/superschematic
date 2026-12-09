@@ -378,6 +378,37 @@ pub struct RouteAutonomy {
     pub mode: Option<&'static str>,
 }
 
+/// The caller an in-process call runs as, which a durable MCP task's run
+/// puts on the request it makes to its tool's route (#1106): the route's
+/// auth step takes it in place of authenticating the request, then tells
+/// the authenticator of the call and checks the route's permissions
+/// against it, as for any caller. It holds no more than the task's caller
+/// held when it made the task. Only code in the process puts a request
+/// extension on a request, and the MCP endpoint drops one an incoming
+/// request carries.
+#[derive(Clone, PartialEq)]
+pub struct TaskPrincipal(pub Principal);
+
+impl fmt::Debug for TaskPrincipal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("TaskPrincipal")
+            .field(&self.0.subject)
+            .finish()
+    }
+}
+
+/// The caller `parts` carries: its [`TaskPrincipal`] when an in-process
+/// call put one on it, else the one `authenticator` establishes.
+pub(crate) async fn caller_of_request(
+    authenticator: &dyn Authenticator,
+    parts: &Parts,
+) -> Result<Option<Principal>, ApiError> {
+    if let Some(TaskPrincipal(principal)) = parts.extensions.get::<TaskPrincipal>() {
+        return Ok(Some(principal.clone()));
+    }
+    authenticator.authenticate(parts).await
+}
+
 /// Request extension marker inserted by the MCP endpoint when its `CallGate`
 /// has already gated a tool call, so the underlying route handler does not
 /// gate the same agent run call a second time (#622).

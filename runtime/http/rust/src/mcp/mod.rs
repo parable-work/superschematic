@@ -60,10 +60,14 @@
 
 mod confirm;
 mod events;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod events_sql;
 mod json;
 mod mount;
 mod route;
 mod tasks;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod tasks_sql;
 mod transport;
 
 use crate::BoxError;
@@ -81,19 +85,27 @@ pub use confirm::{
     DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_MAX_CONFIRMATION_CLAIMS, MIN_CONFIRMATION_KEY_BYTES,
 };
 pub use events::{
-    sign_standard_webhook, validate_webhook_callback_url, verify_standard_webhook, EventAuthorizer,
-    EventClock, EventDefinition, EventError, EventFilterMatcher, EventOccurrence, EventPollRequest,
-    EventPollResult, EventSet, EventStreamRequest, EventStreamResult, EventSubscribeRequest,
-    EventSubscribeResult, EventUnsubscribeResult, MemoryEventStore, StandardWebhookHeaders,
+    default_event_filter_match, sign_standard_webhook, validate_webhook_callback_url,
+    verify_standard_webhook, EventAuthorizer, EventClock, EventDefinition, EventError,
+    EventFilterMatcher, EventOccurrence, EventPollRequest, EventPollResult, EventSet,
+    EventStreamRequest, EventStreamResult, EventSubscribeRequest, EventSubscribeResult,
+    EventUnsubscribeResult, MemoryEventStore, StandardWebhookHeaders,
     DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS, DEFAULT_STANDARD_WEBHOOK_TOLERANCE_SECONDS,
     EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH, EVENT_DELIVERY_WEBHOOK, MCP_EVENTS_EXTENSION,
+};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use events_sql::{
+    EventPublish, EventSubjectAuthorizer, McpEventLogColumns, McpEventLogTable,
+    McpEventSubscriptionColumns, McpEventSubscriptionTable, SqlEventSet,
+    DEFAULT_EVENT_RETENTION_SECONDS, DEFAULT_EVENT_STREAM_FALLBACK, DEFAULT_EVENT_STREAM_WAIT,
+    MCP_EVENTS_NOTICE_CHANNEL,
 };
 pub use json::canonical_json;
 #[cfg(feature = "server")]
 pub use mount::{reached, Mount};
 pub use mount::{
     reached_bytes, BytesHandler, ChallengeFn, ConfirmationKey, DirectEndpoint, DirectMount,
-    EndpointOptions,
+    EndpointOptions, McpRouteTaskRunner,
 };
 pub use route::{
     caller_of, check_route_tools, outcome_of, problem_of, tool_request, with_confirmation_argument,
@@ -105,10 +117,18 @@ pub use route::{
 #[cfg(feature = "server")]
 pub(crate) use route::{encode, wire_text, PATH_KEPT, QUERY_KEPT};
 pub use tasks::{
-    related_task_meta, CreateTaskResult, MemoryTaskStore, TaskCancelHook, TaskClock,
+    related_task_meta, CreateTaskResult, MemoryTaskStore, TaskCaller, TaskCancelHook, TaskClock,
     TaskCreateRequest, TaskError, TaskErrorPayload, TaskIdGenerator, TaskMode, TaskRecord, TaskSet,
     TaskStatus, TaskToolConfig, TaskUpdateHook, DEFAULT_TASK_POLL_INTERVAL_MS, DEFAULT_TASK_TTL_MS,
     MCP_RELATED_TASK_KEY, MCP_TASKS_EXTENSION,
+};
+#[cfg(all(feature = "identity", any(feature = "postgres", feature = "sqlite")))]
+pub use tasks_sql::IdentityTaskPermissions;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use tasks_sql::{
+    narrow_task_permissions, McpTaskAction, McpTaskColumns, McpTaskOutcome, McpTaskPermissions,
+    McpTaskProgress, McpTaskRow, McpTaskRunner, McpTaskTable, McpTaskWork, McpTaskWorker,
+    NoMcpTaskRunner, SqlTaskSet, DEFAULT_TASK_CHECK_INTERVAL,
 };
 pub use transport::serve;
 
@@ -181,7 +201,18 @@ pub struct Options {
     pub tasks: Option<Arc<dyn TaskSet>>,
     /// MCP Events (`io.modelcontextprotocol/events`, SEP-3415) backend.
     pub events: Option<Arc<dyn EventSet>>,
+    /// Whether the caller holds an event's required permissions
+    /// ([`EventDefinition::required_permissions`]): an event it does not
+    /// hold them for is unknown to it. Without it, only events that
+    /// require none are offered.
+    pub event_permits: Option<EventPermits>,
+    /// The caller's principal, which a task created for the request keeps.
+    pub caller_principal: Option<TaskCaller>,
 }
+
+/// Whether a request's caller holds permissions a definition requires,
+/// given those required, which are never empty.
+pub type EventPermits = Arc<dyn Fn(&[String]) -> bool + Send + Sync>;
 
 impl fmt::Debug for Options {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -193,6 +224,8 @@ impl fmt::Debug for Options {
             .field("request_id", &self.request_id)
             .field("tasks", &self.tasks.as_ref().map(|_| ".."))
             .field("events", &self.events.as_ref().map(|_| ".."))
+            .field("event_permits", &self.event_permits.as_ref().map(|_| ".."))
+            .field("caller_principal", &self.caller_principal)
             .finish()
     }
 }
@@ -209,6 +242,8 @@ impl Options {
             request_id: None,
             tasks: None,
             events: None,
+            event_permits: None,
+            caller_principal: None,
         }
     }
 
@@ -252,6 +287,31 @@ impl Options {
     pub fn with_events(mut self, events: Arc<dyn EventSet>) -> Self {
         self.events = Some(events);
         self
+    }
+
+    /// The options whose caller holds the required permissions `permits`
+    /// admits.
+    #[must_use]
+    pub fn with_event_permits(mut self, permits: EventPermits) -> Self {
+        self.event_permits = Some(permits);
+        self
+    }
+
+    /// The options of a request whose caller's principal is `principal`.
+    #[must_use]
+    pub fn with_caller_principal(mut self, principal: TaskCaller) -> Self {
+        self.caller_principal = Some(principal);
+        self
+    }
+
+    /// Whether the caller may see `def`: it requires no permission, or
+    /// the caller holds one it requires.
+    pub(crate) fn admits_event(&self, def: &EventDefinition) -> bool {
+        def.required_permissions.is_empty()
+            || self
+                .event_permits
+                .as_ref()
+                .is_some_and(|permits| permits(&def.required_permissions))
     }
 }
 

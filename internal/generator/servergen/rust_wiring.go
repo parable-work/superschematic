@@ -1,6 +1,7 @@
 package servergen
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
@@ -45,6 +46,17 @@ type RustWiring struct {
 	RouteGate bool
 	Tools     bool
 
+	// McpTasks and McpEvents are whether a server's MCP endpoint keeps its
+	// tasks and its events in the database (#1106), and McpEventsHub the
+	// SubscriptionHub whose change notices wake its streams on Postgres.
+	McpTasks     bool
+	McpEvents    bool
+	McpEventsHub string
+	// McpTasksRun is the task that runs the endpoint's tasks in the
+	// server's process (Wired::run_mcp_tasks), when the API declares no
+	// @worker of their work queue (#1106); empty otherwise.
+	McpTasksRun string
+
 	// EnvironmentSearch holds stack-level environment search wiring when the
 	// stack names a search database (@stack({ search }), #740).
 	EnvironmentSearch *RustEnvironmentSearch
@@ -53,9 +65,16 @@ type RustWiring struct {
 // planRustWiring plans the runtime parts of a's API, o, when its crate
 // builds them: a job's, a worker's and a deriver's Deps hold them too, and
 // a server mounts their routes.
-func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken rustNames, stem string, background bool) {
+func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken rustNames, stem string, background, runsWired bool) {
 	w := o.Wiring()
 	if w == nil || a.Database == nil {
+		return
+	}
+	if background && !runsWired && !w.Notifier() && !w.Agents() && !w.Inbound && !a.Providers {
+		// A job, a deriver or a worker of the implementation's own
+		// queue takes none of the parts into its Deps and runs no queue
+		// through Wired, so it builds none: a database whose parts are
+		// the MCP endpoint's, say (#1106).
 		return
 	}
 	wiring := &RustWiring{
@@ -81,6 +100,11 @@ func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken rustNames, stem 
 		wiring.Gate = w.Agents() && o.MCP != nil
 		wiring.RouteGate = w.Agents()
 		wiring.Tools = (len(w.Search) > 0 || w.Calendar) && o.MCP != nil
+		wiring.McpTasks = w.McpTasks != "" && o.MCP != nil
+		wiring.McpEvents = o.WiresMcpEvents()
+		if wiring.McpTasks && o.ServerRunsMcpTasks() {
+			wiring.McpTasksRun = taken.take(stem + "_mcp_tasks")
+		}
 	}
 	a.Wiring = wiring
 }
@@ -237,6 +261,18 @@ func (a *RustAPI) McpOptions(indent string) string {
 	if a.Wiring != nil && a.Wiring.Tools {
 		calls = append(calls, ".with_tools("+a.Wiring.Wired+".mcp_tools())")
 	}
+	if a.Wiring != nil && a.Wiring.McpTasks {
+		// The endpoint, once mounted, is what the generated runner runs
+		// each task's call through, as its caller (#1106).
+		calls = append(calls, ".with_tasks("+a.Wiring.Wired+".mcp_tasks())", ".with_task_runner("+a.Wiring.Wired+".mcp_route_runner())")
+	}
+	if a.Wiring != nil && a.Wiring.McpEvents {
+		if a.Wiring.McpEventsHub != "" {
+			calls = append(calls, ".with_events("+a.Wiring.Wired+".mcp_events_on(&"+a.Wiring.McpEventsHub+"))")
+		} else {
+			calls = append(calls, ".with_events("+a.Wiring.Wired+".mcp_events())")
+		}
+	}
 	field := indent + "mcp: " + root + strings.Join(calls, "") + ","
 	if len(calls) == 1 && !strings.Contains(calls[0], "\n") && len(field) <= rustWidth {
 		return field
@@ -244,11 +280,43 @@ func (a *RustAPI) McpOptions(indent string) string {
 	return indent + "mcp: " + root + "\n" + indent + "    " + strings.Join(calls, "\n"+indent+"    ") + ","
 }
 
+// McpTaskPermissionsLet is the statement that narrows the API's tasks to
+// the roles their users hold now, from the identity runtime's store
+// (#1106); empty for an API without both.
+func (a *RustAPI) McpTaskPermissionsLet() string {
+	if a.Wiring == nil || !a.Wiring.McpTasks || a.Identity == "" || a.Database == nil || a.Database.Store == "" {
+		return ""
+	}
+	const indent = "    "
+	w, store := a.Wiring.Wired, a.Database.Store
+	let := indent + "let " + w + " = " + w + ".with_mcp_task_permissions(Arc::new(IdentityTaskPermissions::new(Arc::clone(&" + store + "))));"
+	if len(let) > rustWidth {
+		// As rustfmt breaks the call.
+		let = indent + "let " + w + " = " + w + ".with_mcp_task_permissions(Arc::new(\n" +
+			indent + indent + "IdentityTaskPermissions::new(Arc::clone(&" + store + ")),\n" +
+			indent + "));"
+	}
+	return indent + "// A task runs with no permission its caller had when it made it and\n" +
+		indent + "// does not hold now: the roles its user holds in the identity store.\n" + let
+}
+
+// RunsMcpTasks reports whether the server runs an API's MCP tasks in its
+// process (#1106).
+func (s *RustServer) RunsMcpTasks() bool {
+	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.Wiring != nil && a.Wiring.McpTasksRun != "" })
+}
+
+// McpTaskPermissions reports whether an API narrows its MCP tasks with the
+// identity runtime's store (#1106).
+func (s *RustServer) McpTaskPermissions() bool {
+	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.McpTaskPermissionsLet() != "" })
+}
+
 // WiresMcp reports whether the API's MCP endpoint takes options of its
-// runtime parts: the dispatcher's call gate or the calendar's and the
-// search's tools.
+// runtime parts: the dispatcher's call gate, the calendar's and the
+// search's tools, or its durable tasks and events (#1106).
 func (a *RustAPI) WiresMcp() bool {
-	return a.Wiring != nil && (a.Wiring.Gate || a.Wiring.Tools)
+	return a.Wiring != nil && (a.Wiring.Gate || a.Wiring.Tools || a.Wiring.McpTasks || a.Wiring.McpEvents)
 }
 
 // WiresRouteGate reports whether the API's HTTP router takes the dispatcher's

@@ -30,7 +30,7 @@ use crate::response::{error_bytes_response, problem_body};
 use crate::{error_response, handle, RouteControls};
 use crate::{
     ApiError, Authenticator, OperationInfo, Principal, ServiceAuthenticator, ServiceCaller,
-    DEFAULT_OPENAPI_VERSION,
+    TaskPrincipal, DEFAULT_OPENAPI_VERSION,
 };
 use async_trait::async_trait;
 #[cfg(feature = "server")]
@@ -160,6 +160,9 @@ pub struct EndpointOptions {
     pub tasks: Option<Arc<dyn TaskSet>>,
     /// MCP Events (`io.modelcontextprotocol/events`, SEP-3415) backend.
     pub events: Option<Arc<dyn EventSet>>,
+    /// What runs the endpoint's durable tasks through its routes (#1106):
+    /// the endpoint, once built, is what it runs each task's call through.
+    pub task_runner: Option<McpRouteTaskRunner>,
 }
 
 impl EndpointOptions {
@@ -211,6 +214,13 @@ impl EndpointOptions {
         self.events = Some(events);
         self
     }
+    /// The options with the runner of the endpoint's durable tasks, which
+    /// the built endpoint runs each task's call through (#1106).
+    #[must_use]
+    pub fn with_task_runner(mut self, runner: McpRouteTaskRunner) -> Self {
+        self.task_runner = Some(runner);
+        self
+    }
 }
 
 // Debug leaves the key out, and says only whether a store is given.
@@ -235,6 +245,7 @@ impl fmt::Debug for EndpointOptions {
             .field("challenge", &self.challenge.as_ref().map(|_| ".."))
             .field("tasks", &self.tasks.as_ref().map(|_| ".."))
             .field("events", &self.events.as_ref().map(|_| ".."))
+            .field("task_runner", &self.task_runner.as_ref().map(|_| ".."))
             .finish()
     }
 }
@@ -272,7 +283,13 @@ impl PartialEq for EndpointOptions {
             (Some(one), Some(other)) => std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
             _ => false,
         };
+        let same_runner = match (&self.task_runner, &other.task_runner) {
+            (None, None) => true,
+            (Some(one), Some(other)) => Arc::ptr_eq(&one.endpoint, &other.endpoint),
+            _ => false,
+        };
         same_store
+            && same_runner
             && same_gate
             && same_challenge
             && same_tasks
@@ -329,8 +346,12 @@ impl DirectMount<'_> {
             self.authenticator,
             options,
         )?;
+        let endpoint = Arc::new(endpoint);
+        if let Some(runner) = &options.task_runner {
+            runner.mount(&endpoint);
+        }
         Ok(DirectEndpoint {
-            endpoint: Arc::new(endpoint),
+            endpoint,
             requires_auth: self.requires_auth,
             service_authenticator: self.service_authenticator,
             challenge: options.challenge.clone(),
@@ -359,6 +380,8 @@ impl DirectEndpoint {
             return stamp_request_id(response, &request_id);
         }
         let (mut parts, body) = request.into_parts();
+        // A task's principal is an in-process call's, never a request's.
+        parts.extensions.remove::<TaskPrincipal>();
         let challenge_header = self.challenge.as_ref().and_then(|f| f(&parts));
         let auth_result = check_service_and_auth(
             &parts,
@@ -401,7 +424,12 @@ impl DirectEndpoint {
                 principal.as_ref().map(|p| p.subject.as_str()),
                 service.as_ref().map(|c| c.deployable.as_str()),
             ))
-            .with_request_id(request_id.as_str());
+            .with_request_id(request_id.as_str())
+            .with_event_permits(event_permits(
+                self.endpoint.authenticator.clone(),
+                principal.as_ref(),
+            ))
+            .with_caller_principal(task_caller(principal.as_ref(), service.as_ref()));
         let tools = RouterTools {
             endpoint: &self.endpoint,
             incoming: &request,
@@ -645,6 +673,9 @@ impl Mount<'_> {
             controls = controls.timeout_seconds(seconds);
         }
         let endpoint = Arc::new(endpoint);
+        if let Some(runner) = &options.task_runner {
+            runner.mount(&endpoint);
+        }
         let route = controls.apply(post(answer).get(answer).delete(answer));
         let mut router = Router::new().route(MCP_PATH, route).with_state(endpoint);
         if let Some(challenge) = options.challenge.clone() {
@@ -705,6 +736,7 @@ async fn answer(State(endpoint): State<Arc<Endpoint>>, request: Request) -> Resp
     // call's: the route of the call establishes its own.
     let principal = parts.extensions.remove::<Principal>();
     let service = parts.extensions.remove::<ServiceCaller>();
+    parts.extensions.remove::<TaskPrincipal>();
     parts.extensions.remove::<MatchedPath>();
     parts.extensions.remove::<OriginalUri>();
     let request_id = request_id_of(&parts.headers);
@@ -722,7 +754,12 @@ async fn answer(State(endpoint): State<Arc<Endpoint>>, request: Request) -> Resp
                 .map(|principal| principal.subject.as_str()),
             service.as_ref().map(|caller| caller.deployable.as_str()),
         ))
-        .with_request_id(request_id.as_str());
+        .with_request_id(request_id.as_str())
+        .with_event_permits(event_permits(
+            endpoint.authenticator.clone(),
+            principal.as_ref(),
+        ))
+        .with_caller_principal(task_caller(principal.as_ref(), service.as_ref()));
     let tools = RouterTools {
         endpoint: &endpoint,
         incoming: &request,
@@ -730,6 +767,35 @@ async fn answer(State(endpoint): State<Arc<Endpoint>>, request: Request) -> Resp
         request_id: &request_id,
     };
     serve(&request, &tools, &options).await.map(Body::from)
+}
+
+// task_caller is the principal a task the request creates runs as: the
+// caller's subject and the permissions the call holds, an API key's
+// narrowing among them, and the calling service; none for neither.
+fn task_caller(
+    principal: Option<&Principal>,
+    service: Option<&ServiceCaller>,
+) -> super::TaskCaller {
+    super::TaskCaller {
+        subject: principal.map(|p| p.subject.clone()).unwrap_or_default(),
+        deployable: service.map(|s| s.deployable.clone()),
+        permissions: principal.map(|p| p.permissions.clone()).unwrap_or_default(),
+    }
+}
+
+// event_permits is whether the caller holds an event's required
+// permissions, as the endpoint's authenticator checks a route's: none
+// without a caller.
+fn event_permits(
+    authenticator: Option<Arc<dyn Authenticator>>,
+    principal: Option<&Principal>,
+) -> super::EventPermits {
+    let held = principal.map(|p| p.permissions.clone());
+    Arc::new(move |required: &[String]| match (&held, &authenticator) {
+        (None, _) => false,
+        (Some(held), Some(authenticator)) => authenticator.permits(held, required),
+        (Some(held), None) => crate::auth::has_any_permission(held, required),
+    })
 }
 
 // read_capped reads a body up to limit bytes and one frame past it, which
@@ -918,6 +984,156 @@ impl ToolSet for RouterTools<'_> {
             .find(|entry| entry.tool.tool.name == name)
             .filter(|entry| self.offered(entry))
             .and_then(|entry| entry.tool.task.clone()))
+    }
+}
+
+/// What runs an MCP endpoint's durable tasks (#1106): each task's tool
+/// call, a request to the tool's route made in process as the task's
+/// caller ([`TaskPrincipal`]), so the route's auth step, permission check,
+/// gate, row rules and validation apply to the principal the task recorded,
+/// narrowed to what the subject holds now. What the route answers, an
+/// error among it, is the task's result, as `tools/call` would answer it.
+///
+/// It runs nothing until an endpoint built with it
+/// ([`EndpointOptions::with_task_runner`]) is mounted in the process: a
+/// task it takes before then fails, saying so. Clones share the endpoint.
+#[derive(Clone, Default)]
+pub struct McpRouteTaskRunner {
+    endpoint: Arc<std::sync::OnceLock<Arc<Endpoint>>>,
+}
+
+impl fmt::Debug for McpRouteTaskRunner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpRouteTaskRunner")
+            .field("mounted", &self.endpoint.get().is_some())
+            .finish()
+    }
+}
+
+impl McpRouteTaskRunner {
+    /// A runner of no endpoint yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether an endpoint built with the runner is mounted.
+    pub fn mounted(&self) -> bool {
+        self.endpoint.get().is_some()
+    }
+
+    // mount makes the runner run its tasks through endpoint, the first
+    // endpoint built with it.
+    fn mount(&self, endpoint: &Arc<Endpoint>) {
+        let _ = self.endpoint.set(Arc::clone(endpoint));
+    }
+
+    /// What a call of `tool` with `arguments` answers, as a `tools/call`
+    /// result, run as `principal` (none: the request carries no caller).
+    pub async fn call(
+        &self,
+        tool: &str,
+        arguments: &Map<String, Value>,
+        principal: Option<Principal>,
+    ) -> Result<Value, String> {
+        let endpoint = self.endpoint.get().ok_or_else(|| {
+            format!("the server runs no MCP endpoint in this process, so the task's call of {tool} does not run here")
+        })?;
+        let entry = endpoint
+            .entries
+            .iter()
+            .find(|entry| entry.tool.tool.name == tool)
+            .ok_or_else(|| format!("{} has no tool {}", endpoint.api, Value::from(tool)))?;
+        let request_id = request_id_of(&http::HeaderMap::new());
+        let incoming = http::Request::new(Bytes::new());
+        let mut request = match tool_request(
+            &entry.tool,
+            &entry.method,
+            entry.operation.path,
+            arguments,
+            &incoming,
+            &request_id,
+        ) {
+            Ok(request) => request,
+            Err(problem) => {
+                return Ok(super::transport::tool_result(CallOutcome::Problem(problem)))
+            }
+        };
+        if entry.operation.manual && !endpoint.manual_routes {
+            let problem = problem_body(
+                &ApiError::not_implemented(format!(
+                    "{} has no manual route handler",
+                    entry.operation.name
+                )),
+                Some(&request_id),
+            );
+            return Ok(super::transport::tool_result(CallOutcome::Problem(problem)));
+        }
+        if let Some(gate) = &endpoint.call_gate {
+            match gate.check(principal.as_ref(), &entry.tool, arguments).await {
+                Ok(Some(problem)) => {
+                    return Ok(super::transport::tool_result(CallOutcome::Problem(problem)))
+                }
+                Ok(None) => {}
+                Err(err) => return Err(err.to_string()),
+            }
+            request.extensions_mut().insert(crate::McpGated);
+        }
+        if let Some(principal) = principal {
+            request.extensions_mut().insert(TaskPrincipal(principal));
+        }
+        let path = request.uri().path().to_owned();
+        let response = (endpoint.routes)(request).await;
+        Ok(super::transport::tool_result(outcome_of(
+            &response,
+            &request_id,
+            &path,
+        )))
+    }
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[async_trait]
+impl super::McpTaskRunner for McpRouteTaskRunner {
+    async fn run(
+        &self,
+        task: &super::McpTaskRow,
+        caller: &super::TaskCaller,
+        _progress: &super::McpTaskProgress,
+    ) -> Result<super::McpTaskOutcome, super::TaskErrorPayload> {
+        // The caller the task recorded, with the permissions it runs with;
+        // a task of a call with no caller makes a request with none.
+        let principal = (!caller.subject.is_empty()).then(|| Principal {
+            subject: caller.subject.clone(),
+            permissions: caller.permissions.clone(),
+            ..Principal::default()
+        });
+        // The task's operation key names the route when the row holds one,
+        // else its tool does.
+        let tool = self
+            .endpoint
+            .get()
+            .and_then(|endpoint| {
+                endpoint.entries.iter().find(|entry| {
+                    !task.operation.is_empty() && entry.operation.name == task.operation
+                })
+            })
+            .map_or(task.tool.as_str(), |entry| entry.tool.tool.name.as_str());
+        let result = self
+            .call(tool, &task.arguments, principal)
+            .await
+            .map_err(|message| super::TaskErrorPayload {
+                code: -32603,
+                message,
+                data: None,
+            })?;
+        match result {
+            Value::Object(result) => Ok(super::McpTaskOutcome::Completed(result)),
+            other => Err(super::TaskErrorPayload {
+                code: -32603,
+                message: format!("the call answered {other}, which is no tool result"),
+                data: None,
+            }),
+        }
     }
 }
 

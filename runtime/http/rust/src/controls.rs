@@ -546,7 +546,9 @@ impl Authorization {
         seam: &mut crate::conformance::SeamGuard,
     ) -> Result<Principal, ApiError> {
         let required = self.permissions.to_vec();
-        let principal = match self.authenticator.authenticate(parts).await {
+        let principal = match crate::auth::caller_of_request(self.authenticator.as_ref(), parts)
+            .await
+        {
             Ok(principal) => principal,
             Err(err) => {
                 crate::conformance::set_actor(None, crate::conformance::ACTOR_KIND_ANONYMOUS, None);

@@ -215,6 +215,12 @@ native-tls = "0.2.18"
 name = "client_version_parity"
 required-features = ["server"]
 
+# The durable MCP task and event sets: on SQLite always, and on Postgres
+# with the postgres feature and a test database.
+[[test]]
+name = "mcp_sql_stores"
+required-features = ["sqlite"]
+
 [[test]]
 name = "cors_parity"
 required-features = ["server"]

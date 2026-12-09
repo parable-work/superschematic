@@ -131,7 +131,7 @@ use std::sync::Arc;
 
 // The API's MCP endpoint (outputs.api.mcp, D81, D116): its tools, and the
 // routes' checks when a tool asks the person first.
-mod mcp;
+{{ if .WiresMcpStores }}pub(crate) {{ end }}mod mcp;
 {{- end }}
 {{- range .Patterns }}
 
