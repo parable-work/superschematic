@@ -276,6 +276,14 @@ import type { {{ join .GraphFacades ", " }} } from '{{ .GraphFacadeModule }}';
 import type { Implementations{{ range .FilterTypeNames }}, {{ . }}{{ end }} } from './interfaces';
 {{- if .MCP }}
 import { {{ if .MCP.Instructions }}mcpInstructions, {{ end }}mcpTools } from './mcp';
+{{- if .DurableMCPTasks }}
+// The durable task set the server builds over the database (#1106).
+export { mcpTaskStore, mcpTaskTable } from './mcp';
+{{- end }}
+{{- if .DurableMCPEvents }}
+// The durable event set the server builds over the database (#1106).
+export { mcpEventLog, mcpEventStore, mcpEvents } from './mcp';
+{{- end }}
 {{- if .MCP.Instructions }}
 export { mcpInstructions };
 {{- end }}

@@ -1,0 +1,65 @@
+name: ts-tasks
+kind: API
+imports:
+  - package: "@schemas/ts-tasks-db"
+    types: [McpTaskWork]
+types:
+  ReportView:
+    name: ReportView
+    role: APIView
+    fields:
+      - name: name
+        typeRef: { name: string }
+        required: true
+      - name: rows
+        typeRef: { name: number }
+        required: true
+operationSets:
+  - name: Reports
+    operations:
+      # A tool whose calls run as durable tasks when the client says it
+      # takes them.
+      - name: runReport
+        typeRef: { name: ReportView }
+        required: true
+        httpMethod: POST
+        restPath: reports
+        # A repeat of a call with its idempotencyKey answers the first
+        # call's answer, and makes no second task (D140).
+        idempotent: {}
+        arguments:
+          - name: name
+            typeRef: { name: string }
+            required: true
+        docs:
+          title: Run a report
+          description: Counts a report's rows, which takes a while.
+          capability: reports.run
+          lifecycle: active
+          visibility: public
+          mappingStatus: mapped
+        mcp:
+          handle: run_report
+          hidden: false
+          task: { mode: optional, pollIntervalMs: 100, ttlSeconds: 3600, cancellable: true }
+      # A read whose changes the endpoint serves as the MCP event
+      # report.ready, from the database's log.
+      - name: getReport
+        typeRef: { name: ReportView }
+        required: true
+        httpMethod: GET
+        restPath: reports/{name}
+        arguments:
+          - name: name
+            typeRef: { name: string }
+            required: true
+        subscribable:
+          watches: [Report]
+          mode: delta
+          cursorField: rows
+          mcpEvent: { name: report.ready, description: A report is ready. }
+workers:
+  - name: RunTasks
+    queue: McpTaskWork
+    concurrency: 2
+    grace: 2s

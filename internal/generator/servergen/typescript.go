@@ -462,6 +462,12 @@ type TypeScriptWorker struct {
 	// drain.ts (#793).
 	MCP bool
 
+	// MCPTasks is set for a worker of the @mcpTasks("work") queue
+	// (#1106): worker.ts builds the API's router, as for mcp: true, and
+	// hands each message to mcpTaskRunner, which runs the task's tool call
+	// through mcpBridge(router) as the task's caller.
+	MCPTasks bool
+
 	// TenantScoped reports whether the worker's queue (or any of a behavior
 	// worker's queues) carries a tenant_id column (#923): worker entrypoints
 	// restore TenantContext via restoreWorkerTenantContext and withTenant
@@ -750,6 +756,22 @@ type TypeScriptAPI struct {
 	// in across replicas (#668), nil for the in-process fallback.
 	MCPConfirmationKey   string
 	MCPConfirmationStore *TypeScriptMemoryStore
+
+	// MCPTaskStore and MCPEventStore are the expressions that build its
+	// MCP endpoint's durable task and event sets over its database
+	// (#1106), which its router options carry as mcp.tasks and mcp.events;
+	// empty for an API whose database declares no @mcpTasks or
+	// @mcpEvents tables, or whose endpoint serves no task tool or event.
+	// MCPEventHub is the hub of its database's change notices, which
+	// wakes an events/stream when another replica publishes; empty on
+	// Workers.
+	// MCPEventStore is the database variable the event set is built over,
+	// and MCPEventFieldKeys the expression of the keys its subscriptions'
+	// secrets are sealed with, empty for none.
+	MCPTaskStore      string
+	MCPEventStore     string
+	MCPEventHub       string
+	MCPEventFieldKeys string
 
 	// Row-level multi-tenancy (#923): populated when the API or its database
 	// enables tenancy and the entrypoint builds a router.
@@ -1110,6 +1132,14 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 		// A runtime piece's queue: its handler takes each message.
 		s.Worker.planRuntimeHandler(o, w)
+		if s.Worker.MCPTasks {
+			if !o.DurableMCPTasks() {
+				return nil, fmt.Errorf("stack %s: worker %s of %s claims %s, the @mcpTasks(\"work\") queue of %s, and %s's MCP endpoint serves no @mcp({ task }) tool whose tasks it would run; turn outputs.api.mcp on and give an operation a task, or drop the worker (#1106)", in.Stack, in.Server, o.SchemaName, w.Queue, o.Deps.Database, o.SchemaName)
+			}
+			if in.Workers {
+				return nil, fmt.Errorf("stack %s: worker %s of %s claims %s, the @mcpTasks(\"work\") queue, whose durable MCP tasks a Workers drain does not run yet; run the worker in a container (#1106)", in.Stack, in.Server, o.SchemaName, w.Queue)
+			}
+		}
 		if w.Behavior != nil {
 			// A behavior worker runs its table's deadlines and changes
 			// through the repositories, claimed over the pool, or over the
@@ -1162,7 +1192,9 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 	}
 	background := s.Background()
-	workerMCP := s.Worker != nil && s.Worker.MCP
+	// A worker of the @mcpTasks("work") queue runs each task's call through
+	// the router too (#1106).
+	workerMCP := s.Worker != nil && (s.Worker.MCP || s.Worker.MCPTasks)
 	mountRoutes := !background && s.App == nil
 	needsRouter := mountRoutes || workerMCP
 	if in.Workers {
@@ -1257,6 +1289,11 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		// The runtime pieces its database declares (D159, D153, D157,
 		// D152, D155, D156, D158).
 		api.planRuntime(o, stem, taken, !needsRouter)
+		if s.Worker != nil && s.Worker.MCPTasks && api.Router == "" {
+			// The task worker runs each task's call through the router
+			// (#1106).
+			api.Router = taken.take(stem + "Router")
+		}
 		if !mountRoutes {
 			// A worker with mcp: true attaches mcpBridge(router) without mounting HTTP runtime routes (#793).
 			api.RuntimeRoutes = ""
@@ -1306,6 +1343,31 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 					store = "sqliteIdempotencyStore"
 				}
 				api.IdempotencyStore = fmt.Sprintf("%s(%s, %s.idempotencyTable)", store, d.Var, api.Module)
+			}
+			if o.DurableMCPTasks() && needsRouter {
+				// The endpoint's durable tasks, each step a message of the
+				// work queue (#1106).
+				api.MCPTaskStore = fmt.Sprintf("%s.mcpTaskStore(%s)", api.Module, d.Var)
+			}
+			if o.DurableMCPEvents() && needsRouter {
+				// The endpoint's durable events (#1106): a server's stream
+				// wakes on the database's change notices, which the hub
+				// hears, as the @subscribable routes' do.
+				if key := o.Deps.ORMFieldKeys; key != "" && api.Config != "" {
+					// A webhook subscription's secret is sealed as an
+					// Encrypted field is (D85).
+					api.MCPEventFieldKeys = api.Config + "." + key
+				}
+				if mountRoutes {
+					if d.SubscriptionsHub == "" {
+						d.SubscriptionsHub = taken.take(varStem(db) + "Subscriptions")
+						if !d.SQLite {
+							d.SubscriptionsListener = taken.take(varStem(db) + "SubscriptionListener")
+						}
+					}
+					api.MCPEventHub = d.SubscriptionsHub
+				}
+				api.MCPEventStore = d.Var
 			}
 			if o.HasSubscribable() && mountRoutes {
 				if d.SubscriptionsHub == "" {
@@ -1713,6 +1775,25 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 	}
 	// The runtime pieces' tools beside the routes' (D152, D155).
 	mcp = append(mcp, a.runtimeMCPOptions()...)
+	if a.MCPTaskStore != "" {
+		// Its task tools' calls run as durable tasks (#1106).
+		mcp = append(mcp, "tasks: "+a.MCPTaskStore)
+	}
+	if a.MCPEventStore != "" {
+		// Its events are read from the database's log (#1106).
+		var opts []string
+		if a.MCPEventFieldKeys != "" {
+			opts = append(opts, "fieldKeys: "+a.MCPEventFieldKeys)
+		}
+		if !workers && a.MCPEventHub != "" {
+			opts = append(opts, "subscriptions: "+a.MCPEventHub)
+		}
+		events := a.Module + ".mcpEventStore(" + a.MCPEventStore
+		if len(opts) > 0 {
+			events += ", { " + strings.Join(opts, ", ") + " }"
+		}
+		mcp = append(mcp, "events: "+events+")")
+	}
 	if len(mcp) > 0 {
 		out = append(out, "mcp: { "+strings.Join(mcp, ", ")+" }")
 	}

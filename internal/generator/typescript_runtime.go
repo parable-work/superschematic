@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -198,6 +199,46 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 	deps.Routes.AccessLog = db.AccessLogTable() != nil
 	deps.Routes.Teams = db.TeamMembersTable() != nil
 	deps.Routes.Moderation = db.ModerationTable(ir.ModerationRestrictions) != nil
+	// The durable MCP task and event sets (#1106): the task table with
+	// its work queue, and the event log with its subscriptions.
+	if tasks, work := db.MCPTasksPart(ir.MCPTasksPartTasks), db.MCPTasksPart(ir.MCPTasksPartWork); tasks != nil && work != nil && work.Queue != nil {
+		deps.MCPTasks = &tsrestgen.DepsMCPTasks{Tasks: mcpTableOf(db, tasks, mcpTaskMembers), Work: work.Name}
+	}
+	if log := db.MCPEventsPart(ir.MCPEventsPartLog); log != nil {
+		deps.MCPEvents = &tsrestgen.DepsMCPEvents{Log: mcpTableOf(db, log, mcpEventLogMembers)}
+		if subs := db.MCPEventsPart(ir.MCPEventsPartSubscriptions); subs != nil {
+			table := mcpTableOf(db, subs, mcpEventSubscriptionMembers)
+			deps.MCPEvents.Subscriptions = &table
+		}
+	}
+}
+
+// The fields of each expanded @mcpTasks and @mcpEvents table the runtime's
+// durable sets read, each the member its table interface names it by
+// (mcp-tasks-sql.ts, mcp-events-sql.ts).
+var (
+	mcpTaskMembers = []string{"id", "callerSubject", "toolName", "operationKey", "idempotencyKey", "argumentsJson", "status", "statusMessage",
+		"inputRequestsJson", "inputResponsesJson", "resultJson", "errorJson", "pollIntervalMs", "expiresAt", "traceparent", "createdAt", "updatedAt"}
+	mcpEventLogMembers          = []string{"id", "seq", "eventId", "name", "subjectTable", "subjectKey", "payloadJson", "createdAt"}
+	mcpEventSubscriptionMembers = []string{"id", "callerSubject", "eventName", "filterJson", "callbackUrl", "secret", "expiresAt", "lastSeq", "createdAt", "updatedAt"}
+)
+
+// mcpTableOf is td's names as the runtime reads them: its SQL table, and
+// the column of each of members, the field of its name, which the loader
+// adds unless the class declares it.
+func mcpTableOf(db *ir.Schema, td *ir.TypeDef, members []string) tsrestgen.MCPTable {
+	out := tsrestgen.MCPTable{Type: td.Name, Table: sqlutil.TableName(td)}
+	for _, member := range members {
+		column := sqlutil.ColumnNameOf(member)
+		for _, f := range td.Fields {
+			if f != nil && f.Name == member {
+				column = sqlutil.ColumnNameIn(db, f)
+				break
+			}
+		}
+		out.Columns = append(out.Columns, tsrestgen.MCPColumn{Member: member, Column: column})
+	}
+	return out
 }
 
 // typeScriptRuntimeQueues are the queues of db, schema, whose @worker a
@@ -214,5 +255,8 @@ func (r run) typeScriptRuntimeQueues(db string, schema *ir.Schema) []string {
 		out = append(out, deps.Notifier.Dispatch)
 	}
 	out = append(out, deps.Routes.SearchQueues...)
+	if deps.MCPTasks != nil {
+		out = append(out, deps.MCPTasks.Work)
+	}
 	return append(out, deps.Routes.AudienceQueues...)
 }

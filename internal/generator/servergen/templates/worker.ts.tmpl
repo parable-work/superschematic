@@ -37,6 +37,12 @@ import { {{ if .CloudSQL }}{{ end }}connectPostgres{{ if not $db.SQLite }}, post
 import { {{ if $db.SQLite }}claimsOver, {{ end }}openSqlite, sqliteFile, type SqliteDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/sqlite';
 {{- end }}
 import { runWorker, workerConcurrency, workerDrain } from '{{ .Naming.HTTPRuntimeNpmPackage }}/worker';
+{{- if .Worker.MCPTasks }}
+import { mcpTaskPrincipalOf, mcpTaskRunner } from '{{ .Naming.HTTPRuntimeNpmPackage }}/mcp';
+{{- if $api.Identity }}
+import { identityTaskPrincipal } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
+{{- end }}
+{{- end }}
 import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/telemetry';
 {{- if .Identity }}
 import { parseIdentityConfigJSON, {{ join .IdentityStoreImports ", " }}, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
@@ -105,9 +111,21 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const {{ $api.ManualRoutes }} = await construct({{ tsQuote $api.Service }}, 'manual routes', () => {{ $api.Impl }}.createManualRoutes({{ $api.Deps }}));
 {{- end }}
   const {{ $api.Router }} = {{ $api.Module }}.buildRouter({{ $api.Implementations }}{{ if $api.RouterOptions }}, { {{ join $api.RouterOptions ", " }} }{{ end }});
+{{- if .Worker.MCP }}
   {{ $api.Deps }}.agents.attachMcp({{ $api.Module }}.mcpBridge({{ $api.Router }}{{ if $api.RuntimeMCP }}, { served: {{ $api.Module }}.runtimeMcpTools({{ $api.Deps }}, {{ $api.RuntimeOptions }}{{ if $api.EnvironmentSearch }}, {{ $api.EnvironmentSearch.Var }}{{ end }}) }{{ end }}));
 {{- end }}
-{{- if .Worker.Handler }}
+{{- end }}
+{{- if .Worker.MCPTasks }}
+  // The @mcpTasks("work") queue (#1106): each message is a step of a
+  // durable MCP task, which the runner runs through the router's MCP tools
+  // as the task's caller{{ if $api.Identity }} (the implementation's mcpTaskPrincipal, or the
+  // user the identity store names){{ else }} (the implementation's mcpTaskPrincipal, or none){{ end }}, recording its result in the task.
+  const mcpTasks = mcpTaskRunner({
+    tasks: {{ $api.Module }}.mcpTaskStore({{ $db.Var }}),
+    tools: {{ $api.Module }}.mcpBridge({{ $api.Router }}),
+    principalOf: await mcpTaskPrincipalOf({{ $api.Impl }}, {{ $api.Deps }}{{ if $api.Identity }}, identityTaskPrincipal({{ $api.Identity }}){{ end }}),
+  });
+{{- else if .Worker.Handler }}
   // A queue of {{ .Worker.HandlerPiece }}: its handler takes each
   // message as it is, and the implementation has no method for it.
 {{- else }}
@@ -143,17 +161,17 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
           ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
           handle: (handlerSignal: AbortSignal) => {
             const tenant = restoreWorkerTenantContext(claim.tenantId ?? '');
-            return withTenant(tenant, () => telemetry.message(queue.name, claim, () => {{ if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}));
+            return withTenant(tenant, () => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}));
           },
 {{- else }}
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
+          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
 {{- end }}
         })),
       extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
       complete: (id, token) => queue.complete(id, token),
       fail: (id, token, cause) => queue.fail(id, token, cause),
       release: (id, token) => queue.release(id, token),
-      prune: {{ if .Worker.Transcripts }}async limit => (await queue.prune(limit)) + (await {{ $api.Deps }}.agents.prune(limit)){{ else if .Worker.Upkeep }}async limit => (await queue.prune(limit)) + (await upkeep(limit)){{ else }}limit => queue.prune(limit){{ end }},
+      prune: {{ if .Worker.MCPTasks }}async limit => (await queue.prune(limit)) + (await mcpTasks.prune(limit)){{ else if .Worker.Transcripts }}async limit => (await queue.prune(limit)) + (await {{ $api.Deps }}.agents.prune(limit)){{ else if .Worker.Upkeep }}async limit => (await queue.prune(limit)) + (await upkeep(limit)){{ else }}limit => queue.prune(limit){{ end }},
 {{- if not $db.SQLite }}
       slot: slots => queue.slot(slots),
 {{- end }}
