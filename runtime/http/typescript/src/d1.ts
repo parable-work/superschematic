@@ -68,6 +68,12 @@ export type {
 export { AccessRefusedError, ImportForbiddenError, ListLimitError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, VersionConflictError, audienceConditions, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
 // SQLite has no schemas: createOrm throws it for OrmOptions.schema (#1094).
 export { SchemaBindingError, type SchemaBindingReason } from './schema-binding.js';
+// What a committed transaction left a behavior worker (#1095):
+// OrmOptions.onBehaviorWake is called with it once the transaction has
+// committed, and takeBehaviorWakes hands it to a host that reports it
+// itself.
+export { takeBehaviorWakes } from './orm.js';
+export type { BehaviorQueueKind, BehaviorWake, BehaviorWakeHook, QueuedBehaviorMessage } from './behavior-wake.js';
 export { queriesOf } from './queries.js';
 export type { QueryDefinition, QueryOrderDefinition, QueryPageDefinition, QueryPageOptions, QueryRun, QueryTenant, QueryTenantMark, QueryTenantScope } from './queries.js';
 export { NoTenantError, TenantContext, currentTenant, isSystemBypass, isTenantContext, restoreWorkerTenantContext, withSystemBypass, withTenant, type TenantResolvedFrom } from './tenancy.js';
@@ -457,6 +463,7 @@ export {
   execute,
   lazyCore,
   prepareCreate,
+  queuedMessages,
   readArmedDeadlines,
   readLinked,
   readMember,

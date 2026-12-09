@@ -2,6 +2,7 @@ import type { SqlDatabase, SqlValue } from './d1.js';
 import type { OrmOptions, OrmQueryable } from './orm.js';
 import { localDateTimeOfDate, wallDateTimeText } from './pgtext.js';
 import { HttpProblem } from './problem.js';
+import type { QueuedBehaviorMessage } from './behavior-wake.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import { readPermissions } from './rules-permissions.js';
 import { quoteIdentifier as quote } from './sql-text.js';
@@ -1093,6 +1094,16 @@ export interface RulesHost {
    * answer, and a layout that names none holds every subject to none.
    */
   readonly permissionsLookup?: PermissionsLookup;
+  /**
+   * Told the messages of the behaviors' queues a command's unit left, once
+   * the unit has applied and before the caller's transaction commits
+   * (#1095): each deadline it armed, each event it emitted, and each row
+   * it wrote of a table that keeps a change queue (queuedMessages). The
+   * generated repositories collect them for OrmOptions.onBehaviorWake,
+   * which reports them once the transaction has committed. Absent, nothing
+   * is told.
+   */
+  readonly onQueued?: (messages: readonly QueuedBehaviorMessage[]) => void;
 }
 
 /** What an applied command came to. */
@@ -1359,12 +1370,47 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
           await host.onReceipt(rec);
         }
       }
+      if (host.onQueued) {
+        const queued = queuedMessages(host.layout, changes);
+        if (queued.length > 0) host.onQueued(queued);
+      }
       wakeQueues(host, changes);
       return { ran: true, result: { changes, result: changes.result ?? null, key: keyOfCommand(run), attempts: attempt } };
     }
     if (queue !== undefined && spending.claim !== undefined && !(await claimHeld(host, queue, spending.claim))) return { ran: false, why: 'claim lost' };
   }
   throw new RulesRefusal(busyRefusal(type, run, MAX_ATTEMPTS));
+}
+
+/**
+ * The messages of the behaviors' queues a command's unit left (#1095), read
+ * from the change set its statements were written from: each deadline it
+ * armed, on its table's deadline queue, due at the time its message's
+ * due_at holds (deadlineStatements); each event, on its table's event
+ * queue, due when written (eventStatement); and each row it wrote, on its
+ * table's change queue, whose trigger writes the message, due when
+ * written. A row found gone is no write, and a deadline cleared arms
+ * nothing. A table that keeps no such queue leaves none. The change
+ * trigger writes no message for an update of no column it hears, so a
+ * change may be named here that left none: a wake that finds nothing.
+ */
+export function queuedMessages(layout: RulesLayout, changes: CoreChangeSet): QueuedBehaviorMessage[] {
+  const out: QueuedBehaviorMessage[] = [];
+  for (const change of changes.deadlines ?? []) {
+    if (change.kind !== 'arm') continue;
+    const queue = layout.types[change.row.type]?.deadlines;
+    if (queue !== undefined) out.push({ queue: queue.table, name: queue.queue, kind: 'deadlines', dueAt: change.at });
+  }
+  for (const event of changes.events ?? []) {
+    const queue = layout.types[event.row.type]?.events;
+    if (queue !== undefined) out.push({ queue: queue.table, name: queue.queue, kind: 'events' });
+  }
+  for (const row of changes.rows ?? []) {
+    if (row.kind === 'gone') continue;
+    const queue = layout.types[row.type]?.changes;
+    if (queue !== undefined) out.push({ queue: queue.table, name: queue.queue, kind: 'changes' });
+  }
+  return out;
 }
 
 /**

@@ -343,6 +343,12 @@ export type { Revealable } from './secret.js';
 export { ImportForbiddenError, ListLimitError, MergeError, NoUserError, NotFoundError, ORM_MEMBERS, PageKeyError, READ_METHODS, TooManyRowsError, VersionConflictError, fill, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
 export { NoTenantError, TenantContext, currentTenant, isSystemBypass, isTenantContext, restoreWorkerTenantContext, withSystemBypass, withTenant, type TenantResolvedFrom } from './tenancy.js';
 export { ormOf, POSTGRES_ORM_RUNTIME } from './orm-postgres.js';
+// What a committed transaction left a behavior worker (#1095):
+// OrmOptions.onBehaviorWake is called with it once the transaction has
+// committed, and takeBehaviorWakes hands it to a host that reports it
+// itself.
+export { takeBehaviorWakes } from './orm.js';
+export type { BehaviorQueueKind, BehaviorWake, BehaviorWakeHook, QueuedBehaviorMessage } from './behavior-wake.js';
 // A schema binding (#1094): an ORM opened with OrmOptions.schema runs every
 // statement in a transaction that sets its search_path to the schema alone,
 // and schemaPool binds a pool the same way for what reads the schema's
@@ -912,6 +918,7 @@ export {
   postgresRulesStore,
   tenantRulesStore,
   prepareCreate,
+  queuedMessages,
   readArmedDeadlines,
   readHolding,
   readLinked,

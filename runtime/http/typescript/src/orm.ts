@@ -38,6 +38,7 @@ import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from '.
 import type { CalendarSourceDefinition } from './calendar.js';
 import type { SqlDatabase } from './d1.js';
 import { SchemaBindingError, boundSchemaOf, runTransaction, schemaPool } from './schema-binding.js';
+import { BehaviorWakeCollector, reportBehaviorWakes, type BehaviorWake, type BehaviorWakeHook } from './behavior-wake.js';
 
 /*
 The generated repositories' runtime (D79): a DB service's TypeScript types
@@ -219,6 +220,17 @@ there, before any statement: for a name that is no schema's, for none
 where requireSchema says one is required, and for a definition of
 SQLite's, which has no schemas. Without a schema the statements and their
 transactions are what they were.
+
+An ORM opened with onBehaviorWake (#1095, ./behavior-wake) reports the
+behavior queues a transaction wrote messages to once it has committed: a
+behavior's command notes each deadline it armed, each event it emitted and
+each row it wrote of a table that keeps a change queue, as its unit
+applies; a savepoint that is rolled back drops what was noted in it; and
+the hook is called once, after COMMIT and after the connection is back in
+the pool, with the earliest due time of each queue. A transaction that
+rolls back, or whose COMMIT fails, reports nothing. A behavior's command
+always runs in a transaction, the caller's or one of its own, so every
+such write is reported at the commit of the transaction that holds it.
 */
 
 /** A column of a table, as a types package's ./orm entry describes it: a RowField, and what the repositories write and filter. */
@@ -2018,6 +2030,23 @@ export interface OrmOptions {
    * in place of the layout's identity tables.
    */
   readonly permissionsLookup?: PermissionsLookup;
+  /**
+   * Called once after a transaction has committed, and its connection is
+   * back in the pool, with each behavior queue the transaction wrote
+   * messages to (#1095, ./behavior-wake's BehaviorWakeHook): the schema
+   * the ORM is bound to, the queue's table and name, and the earliest
+   * time a deadline it armed is due. A host publishes it as a hint to the
+   * worker that drains the queues; the database's wake table
+   * (outputs.sql.behaviorWake) is what survives a crash.
+   *
+   * It is not called for a transaction that wrote no such message, that
+   * rolled back, or whose COMMIT failed, and what a rolled back savepoint
+   * wrote is not reported. A transaction the host opened (orm.transaction)
+   * reports at its own commit, never when an operation inside it ends.
+   * What it returns is awaited before the write resolves; a hook that
+   * throws or rejects is logged, and the write stands.
+   */
+  readonly onBehaviorWake?: BehaviorWakeHook;
 }
 
 /** Who acts: a principal, as ctx.principal holds one, with its kind, whom it acts for and its grants, which its reads keep to (D156). */
@@ -2113,6 +2142,24 @@ const ORM_DIALECT = Symbol.for('superschematic.orm.dialect');
 
 /** The key an ORM and a transaction hold their bound tenant and system-bypass flags under. */
 const ORM_TENANT = Symbol.for('superschematic.orm.tenant');
+
+/** The key a transaction holds the behavior queues it has written messages to under (takeBehaviorWakes). */
+const ORM_WAKES = Symbol.for('superschematic.orm.behaviorWakes');
+
+/**
+ * Takes the behavior queues a transaction has written messages to so far
+ * (#1095), and leaves none behind: OrmOptions.onBehaviorWake then reports
+ * only what the transaction writes after. It is for a host that commits
+ * the work of a transaction as part of something larger and sends the
+ * hint itself once that has committed, or drops it when it has not. On an
+ * ORM that is in no transaction, and on anything else, it takes nothing.
+ * What it takes inside a savepoint that is rolled back afterwards was
+ * never committed: take at the end.
+ */
+export function takeBehaviorWakes(tx: object): BehaviorWake[] {
+  const collector = tx === null || typeof tx !== 'object' ? undefined : (tx as { [ORM_WAKES]?: BehaviorWakeCollector })[ORM_WAKES];
+  return collector instanceof BehaviorWakeCollector ? collector.take() : [];
+}
 
 /**
  * The dialect an ORM or a transaction runs its statements in (D186):
@@ -2220,10 +2267,20 @@ interface Runner {
   readonly sqlite?: OrmSqlite;
   /** What answers the behaviors' core's permissions read (OrmOptions.permissionsLookup); absent for an ORM opened with none. */
   readonly permissionsLookup?: PermissionsLookup;
+  /** Whom a committed transaction's behavior queues are reported to, and the schema they are in (OrmOptions.onBehaviorWake). */
+  readonly wake?: WakeReport;
+  /** The behavior queues the runner's transaction has written messages to; absent outside one. */
+  readonly wakes?: BehaviorWakeCollector;
 }
 
-/** What a transaction's runner keeps of the runner it began on: the types each statement reads with, SQLite's pool (OrmSqlite), and the permissions lookup. */
-type RunnerBase = Pick<Runner, 'types' | 'sqlite' | 'permissionsLookup'>;
+/** What an ORM reports a committed transaction's behavior queues with: the host's hook, and the schema the ORM is bound to. */
+interface WakeReport {
+  readonly hook?: BehaviorWakeHook;
+  readonly schema?: string;
+}
+
+/** What a transaction's runner keeps of the runner it began on: the types each statement reads with, SQLite's pool (OrmSqlite), the permissions lookup, and what its behavior queues are reported with and collected in. */
+type RunnerBase = Pick<Runner, 'types' | 'sqlite' | 'permissionsLookup' | 'wake' | 'wakes'>;
 
 async function run(runner: Runner, text: string, values: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }> {
   const result = await runner.queryable.query(runner.types === undefined ? { text, values } : { text, values, types: runner.types });
@@ -2304,23 +2361,37 @@ function beginStatement(options: TransactionOptions = {}): string {
  * (schemaPool), whose transaction sets its search_path before tenantLocal
  * runs. On Postgres both end in runTransaction (./schema-binding), the one
  * place a transaction of the repositories begins, commits and rolls back.
+ *
+ * fn is handed the collector of the behavior queues the transaction
+ * writes messages to (#1095). Once the transaction has committed and its
+ * connection is released, wake's hook is called with what it holds, and
+ * awaited; a transaction that throws, in fn, at its COMMIT or at its
+ * rollback, reports nothing.
  */
 async function inTransaction<T>(
   pool: OrmPool,
   begin: string,
-  fn: (client: OrmQueryable) => Promise<T>,
-  tenantLocal?: TenantLocalStatement
+  fn: (client: OrmQueryable, wakes: BehaviorWakeCollector) => Promise<T>,
+  tenantLocal?: TenantLocalStatement,
+  wake?: WakeReport
 ): Promise<T> {
+  const wakes = new BehaviorWakeCollector(wake?.schema);
+  const work = (client: OrmQueryable): Promise<T> => fn(client, wakes);
+  let out: T;
   if (pool.transaction) {
-    if (tenantLocal && !pool.sqlite) {
-      return pool.transaction(begin, async client => {
-        await client.query({ text: tenantLocal.sql, values: tenantLocal.values });
-        return fn(client);
-      });
-    }
-    return pool.transaction(begin, fn);
+    out =
+      tenantLocal && !pool.sqlite
+        ? await pool.transaction(begin, async client => {
+            await client.query({ text: tenantLocal.sql, values: tenantLocal.values });
+            return work(client);
+          })
+        : await pool.transaction(begin, work);
+  } else {
+    out = await runTransaction(pool, begin, tenantLocal ? [tenantLocal] : [], work);
   }
-  return runTransaction(pool, begin, tenantLocal ? [tenantLocal] : [], fn);
+  // Committed, and its connection back in the pool.
+  if (wake?.hook) await reportBehaviorWakes(wake.hook, wakes.take());
+  return out;
 }
 
 /** The text of a unique key's values in a row, each a column's value in its wire form, as an upsert matches the rows it returns to its inputs (D89); undefined when a value is unset. */
@@ -3037,13 +3108,15 @@ class TableRepository implements PlainRepository<Values> {
     return inTransaction(
       pool,
       'BEGIN',
-      client => {
+      (client, wakes) => {
         const txRunner: Runner = {
           queryable: client,
           inTransaction: true,
           types: this.runner.types,
           sqlite: this.runner.sqlite,
           permissionsLookup: this.runner.permissionsLookup,
+          wake: this.runner.wake,
+          wakes,
         };
         const repo = new TableRepository(
           this.orm,
@@ -3082,7 +3155,8 @@ class TableRepository implements PlainRepository<Values> {
         }
         return fn(repo);
       },
-      tenantLocal
+      tenantLocal,
+      this.runner.wake
     );
   }
 
@@ -5888,16 +5962,22 @@ class TableRepository implements PlainRepository<Values> {
     // In a caller's transaction, a savepoint: a merge that is refused or
     // fails writes nothing there either, and leaves the transaction usable.
     await run(this.runner, 'SAVEPOINT merge_into', []);
+    // What the merge's commands leave the behaviors' queues is the
+    // savepoint's: kept when it is released, dropped when it is rolled back.
+    this.runner.wakes?.begin();
+    let result: MergeResult;
     try {
-      const result = await fold(this);
-      await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
-      wakeMerged(result);
-      return result;
+      result = await fold(this);
     } catch (error) {
+      this.runner.wakes?.discard();
       await run(this.runner, 'ROLLBACK TO SAVEPOINT merge_into', []);
       await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
       throw error;
     }
+    await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
+    this.runner.wakes?.release();
+    wakeMerged(result);
+    return result;
   }
 
   // ---- @versioned history readers (D17, D32, D79) ----
@@ -6264,6 +6344,9 @@ class TableRepository implements PlainRepository<Values> {
       const peer = Object.values(this.peers).find(p => p.def.name === type) ?? (this.def.name === type ? this : undefined);
       return peer ? peer.accessConditions(args, offset, false) : [];
     };
+    // What a command leaves the behaviors' queues is collected in the
+    // transaction it runs in, and reported once that has committed (#1095).
+    const wakes = this.runner.wakes;
     if (this.orm.dialect === 'sqlite') {
       const sqlite = this.runner.sqlite;
       if (sqlite === undefined) throw new Error(`orm: ${this.def.name} composes behaviors (D103), and the repositories on SQLite run over no SqlDatabase; open them with sqliteOrm`);
@@ -6272,7 +6355,15 @@ class TableRepository implements PlainRepository<Values> {
       // it as on Postgres (D151, #702); a process with no waker, a server
       // over a SQLite file, sends nothing.
       const lookup = this.runner.permissionsLookup;
-      return { core: this.rules, layout: this.orm.rules, store: wrapTenant(sqliteRulesStore(sqlite.db)), reaches, readFilter, ...(lookup ? { permissionsLookup: lookup } : {}) };
+      return {
+        core: this.rules,
+        layout: this.orm.rules,
+        store: wrapTenant(sqliteRulesStore(sqlite.db)),
+        reaches,
+        readFilter,
+        ...(lookup ? { permissionsLookup: lookup } : {}),
+        ...(wakes ? { onQueued: messages => wakes.add(messages) } : {}),
+      };
     }
     const queryable = this.runner.queryable;
     const permissionsLookup = this.runner.permissionsLookup;
@@ -6283,6 +6374,7 @@ class TableRepository implements PlainRepository<Values> {
       reaches,
       readFilter,
       ...(permissionsLookup ? { permissionsLookup } : {}),
+      ...(wakes ? { onQueued: messages => wakes.add(messages) } : {}),
     };
   }
 
@@ -7228,6 +7320,7 @@ function txOf<R>(
   return withRowFeatures(orm, viewer, boundTenant, systemBypass, {
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
     [ORM_TENANT]: { tenant: boundTenant, bypass: systemBypass },
+    [ORM_WAKES]: runner.wakes,
     ...repositories(orm, runner, acting, keys, rules, behaviorCaller, viewer, boundTenant, systemBypass),
     ...declaredQueries(orm, runner, viewer, boundTenant, systemBypass),
     get actingUser() {
@@ -7246,15 +7339,20 @@ function txOf<R>(
     async transaction<T>(fn: (tx: OrmTx<R>) => Promise<T>): Promise<T> {
       const savepoint = `sp_${depth + 1}`;
       await client.query({ text: `SAVEPOINT ${savepoint}`, values: [] });
+      // What fn leaves the behaviors' queues is the savepoint's (#1095):
+      // kept when it is released, dropped when it is rolled back.
+      runner.wakes?.begin();
       let out: T;
       try {
         out = await fn(txOf<R>(orm, base, client, acting, keys, rules, behaviorCaller, depth + 1, viewer, boundTenant, systemBypass));
       } catch (error) {
+        runner.wakes?.discard();
         await client.query({ text: `ROLLBACK TO SAVEPOINT ${savepoint}`, values: [] });
         await client.query({ text: `RELEASE SAVEPOINT ${savepoint}`, values: [] });
         throw error;
       }
       await client.query({ text: `RELEASE SAVEPOINT ${savepoint}`, values: [] });
+      runner.wakes?.release();
       return out;
     },
   }) as unknown as OrmTx<R>;
@@ -7311,12 +7409,19 @@ export function ormOfRuntime<R>(pool: OrmPool, orm: OrmDefinition, runtime: OrmR
   const keys = opts.fieldKeys === undefined ? undefined : keyringOf(opts.fieldKeys, runtime);
   // A system actor that is no UUID throws here, not at a job's first write.
   systemActorOf(orm);
-  const opened: OpenedRuntime = opts.permissionsLookup ? { ...runtime, permissionsLookup: opts.permissionsLookup } : runtime;
+  // The schema a committed transaction's behavior queues are reported in is
+  // the one the ORM is bound to, and none for an ORM bound to none.
+  const schema = boundSchemaOf(bound);
+  const opened: OpenedRuntime = {
+    ...runtime,
+    ...(opts.permissionsLookup ? { permissionsLookup: opts.permissionsLookup } : {}),
+    wake: { ...(opts.onBehaviorWake ? { hook: opts.onBehaviorWake } : {}), ...(schema !== undefined ? { schema } : {}) },
+  };
   return ormWith<R>(bound, orm, opened, opts.user === undefined ? CALLER : userOf(opts.user), keys, opts.rules, undefined, opts.user === undefined ? CALLER : viewerOf(opts.user));
 }
 
-/** What an ORM was opened with beside its dialect's runtime: the permissions lookup its options name. */
-type OpenedRuntime = OrmRuntime & { readonly permissionsLookup?: PermissionsLookup };
+/** What an ORM was opened with beside its dialect's runtime: the permissions lookup its options name, and what its behavior queues are reported with. */
+type OpenedRuntime = OrmRuntime & { readonly permissionsLookup?: PermissionsLookup; readonly wake?: WakeReport };
 
 /**
  * The pool an ORM runs on (#1094): pool itself for options that name no
@@ -7355,7 +7460,7 @@ function ormWith<R>(
   boundTenant: TenantContext | undefined = undefined,
   systemBypass = false
 ): Orm<R> {
-  const runner: Runner = { queryable: pool, inTransaction: false, pool, types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup };
+  const runner: Runner = { queryable: pool, inTransaction: false, pool, types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup, wake: runtime.wake };
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, boundTenant, systemBypass, {
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
@@ -7375,11 +7480,11 @@ function ormWith<R>(
       return inTransaction(
         pool,
         beginStatement(options),
-        client =>
+        (client, wakes) =>
           fn(
             txOf<R>(
               orm,
-              { types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup },
+              { types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup, wake: runtime.wake, wakes },
               client,
               acting,
               keys,
@@ -7391,7 +7496,8 @@ function ormWith<R>(
               systemBypass
             )
           ),
-        local
+        local,
+        runtime.wake
       );
     },
     query,
