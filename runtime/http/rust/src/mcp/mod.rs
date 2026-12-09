@@ -65,6 +65,7 @@ mod mount;
 mod route;
 mod tasks;
 mod transport;
+mod webhook_policy;
 
 use crate::BoxError;
 use async_trait::async_trait;
@@ -81,7 +82,8 @@ pub use confirm::{
     DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_MAX_CONFIRMATION_CLAIMS, MIN_CONFIRMATION_KEY_BYTES,
 };
 pub use events::{
-    sign_standard_webhook, validate_webhook_callback_url, verify_standard_webhook, EventAuthorizer,
+    sign_standard_webhook, validate_webhook_callback_url,
+    validate_webhook_callback_url_with_policy, verify_standard_webhook, EventAuthorizer,
     EventClock, EventDefinition, EventError, EventFilterMatcher, EventOccurrence, EventPollRequest,
     EventPollResult, EventSet, EventStreamRequest, EventStreamResult, EventSubscribeRequest,
     EventSubscribeResult, EventUnsubscribeResult, MemoryEventStore, StandardWebhookHeaders,
@@ -111,6 +113,14 @@ pub use tasks::{
     MCP_RELATED_TASK_KEY, MCP_TASKS_EXTENSION,
 };
 pub use transport::serve;
+#[cfg(feature = "http-client")]
+pub use webhook_policy::{
+    webhook_http_client, webhook_http_client_with, WebhookLookup, WebhookResolver,
+};
+pub use webhook_policy::{
+    WebhookCidr, WebhookPolicy, WebhookPolicyError, WebhookRefusal, WebhookRefusalReason,
+    MCP_WEBHOOK_ALLOW_CIDRS, MCP_WEBHOOK_ALLOW_HOSTS, MCP_WEBHOOK_ALLOW_HTTP,
+};
 
 /// The 2025 revisions `initialize` negotiates, the newest first: the one a
 /// client asks for when it is here, else the first.
