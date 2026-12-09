@@ -88,9 +88,11 @@ Beside them it exports these namespaces:
 | Namespace | What it holds | When |
 | --- | --- | --- |
 | `orm` | the database's repositories; `orm.createOrm(pool)` opens them | the API has a database whose types write repositories |
+| `graphs` | the facade of each [version graph](/superschematic/reference/version-graphs/) of the database, such as `graphs.RecipeGraph` | the database declares a graph |
 | `runtime` | the HTTP runtime's root entry: `createLogger`, `HttpProblem`, the request context | always |
 | `hono` | the runtime's Hono entry: `errorHandler`, `notFoundHandler` | always |
 | `postgres` | the runtime's Postgres entry: `connectPostgres`, the queues | the API has a database |
+| `versiongraph` | the version graph's Postgres client: `versiongraph.pgPool(pool)`, which a facade is built over | the database declares a graph |
 | `worker` | the runtime's worker entry: `runWorkers`, which runs a worker's queues, a behavior worker's among them | always |
 
 `artifacts.json` lists the names the bundle exports
@@ -119,6 +121,14 @@ const orm = api.orm.createOrm(pool);
 const router = api.buildRouter(implementations, { authenticate, orm });
 
 const response = await router.fetch(new Request("https://api.example.com/api/teams"));
+```
+
+An API that serves a version graph's operations takes each graph's facade
+too, built from the bundle's own exports:
+
+```js
+const recipe = new api.graphs.RecipeGraph(api.versiongraph.pgPool(pool));
+const router = api.buildRouter(implementations, { authenticate, orm, graphs: { recipe } });
 ```
 
 ### The WebAssembly modules

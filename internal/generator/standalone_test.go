@@ -393,6 +393,11 @@ func requireStandaloneTools(t *testing.T) standaloneTools {
 	// The workspace overrides the runtime with its checkout, which a
 	// consumer reads from its dist/.
 	testpaths.BuildHTTPRuntime(t, tools.bun, tools.paths)
+	// bundle.ts resolves the scalar library to the build that imports its
+	// WebAssembly module as a file.
+	if _, err := os.Stat(filepath.Join(tools.paths.ScalarTypeScript, "dist", standalonegen.WasmCondition, "superscalar_wasm_bg.wasm")); err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("superscalar's workerd build is not built (scripts/superscalar-dep.sh builds it): %v", err))
+	}
 	t.Logf("bun %s (the build pins %s), node %s", tools.bunVersion, servergen.BunVersion, tools.nodeVersion)
 	return tools
 }
@@ -526,9 +531,9 @@ func copyArtifacts(t *testing.T, from string) string {
 }
 
 // runUnderNode runs script, one of testdata/standalone, under Node on the
-// artifacts of dir, on the Postgres behaviorServerDatabaseEnv names when
-// it names one, with createSQL the database's create.sql.
-func (s standaloneTools) runUnderNode(t *testing.T, script, dir, createSQL string) string {
+// artifacts of dir, on the Postgres the variable databaseEnv names when it
+// names one, with createSQL the database's create.sql.
+func (s standaloneTools) runUnderNode(t *testing.T, script, dir, createSQL, databaseEnv string) string {
 	t.Helper()
 	path, err := filepath.Abs(filepath.Join("testdata", "standalone", script))
 	if err != nil {
@@ -537,12 +542,12 @@ func (s standaloneTools) runUnderNode(t *testing.T, script, dir, createSQL strin
 	cmd := exec.Command(s.node, path, dir)
 	cmd.Dir = dir
 	cmd.Env = os.Environ()
-	if dsn := os.Getenv(behaviorServerDatabaseEnv); dsn != "" {
+	if dsn := os.Getenv(databaseEnv); dsn != "" {
 		prepared := filepath.Join(t.TempDir(), "create.sql")
 		pgtest.WriteCreateSQL(t, createSQL, prepared)
 		cmd.Env = append(cmd.Env, "DATABASE_URL="+dsn, "CREATE_SQL="+prepared)
 	} else {
-		t.Logf("%s is unset: %s serves the routes that read no database alone", behaviorServerDatabaseEnv, script)
+		t.Logf("%s is unset: %s serves the routes that read no database alone", databaseEnv, script)
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -693,7 +698,7 @@ func TestStandaloneBundleIsDeterministicAndServesUnderNode(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		out := tools.runUnderNode(t, "tracker.mjs", loaded, createSQL)
+		out := tools.runUnderNode(t, "tracker.mjs", loaded, createSQL, behaviorServerDatabaseEnv)
 		for _, want := range []string{"ok: served GET /api/teams/{id}/summary", "ok: served the OpenAPI document of openapi.json", "ok: tools/list answers the manifest's"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("tracker.mjs did not print %q:\n%s", want, out)
@@ -759,11 +764,61 @@ func TestStandaloneBundleCarriesTheBehaviorsCore(t *testing.T) {
 
 	loaded := copyArtifacts(t, build.out)
 	createSQL := filepath.Join(SQLDir(build.outputRoot, db), "create.sql")
-	out := tools.runUnderNode(t, "approvals.mjs", loaded, createSQL)
+	out := tools.runUnderNode(t, "approvals.mjs", loaded, createSQL, behaviorServerDatabaseEnv)
 	if !strings.Contains(out, "ok: tools/list answers the manifest's") {
 		t.Errorf("approvals.mjs did not list the manifest's tools:\n%s", out)
 	}
 	if os.Getenv(behaviorServerDatabaseEnv) != "" && !strings.Contains(out, "ok: ran the behaviors through the core on Postgres") {
 		t.Errorf("approvals.mjs did not run the behaviors on Postgres:\n%s", out)
+	}
+}
+
+// TestStandaloneBundleCarriesTheVersionGraphCore: the standalone artifacts
+// of an API that serves a version graph's operations (fixture-graph-api)
+// hold the version graph's core, a WebAssembly module, which the bundle
+// reads beside itself under Node from another directory; the bundle
+// exports each graph's facade and the client it is built over, and the
+// facade runs on the core, on Postgres too when
+// SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL names one
+// (testdata/standalone/graph.mjs). It skips in -short mode, without Bun or
+// Node 24 and without the version-graph package's dist/, which a test
+// never builds in place, unless SUPERSCHEMATIC_REQUIRE_TS_CHECKS says the
+// gate must run.
+func TestStandaloneBundleCarriesTheVersionGraphCore(t *testing.T) {
+	const db, api = "fixture-version-graph-db", "fixture-graph-api"
+	const module = "superschematic_versiongraph.wasm"
+	tools := requireStandaloneTools(t)
+	for _, file := range []string{"facade.d.ts", module} {
+		if _, err := os.Stat(filepath.Join(tools.paths.VersionGraphTypeScript, "dist", file)); err != nil {
+			testpaths.RequireOrSkipTS(t, fmt.Sprintf("build %s (bun install && bun run build) for the version graph's core: %v", tools.paths.VersionGraphTypeScript, err))
+		}
+	}
+	build := tools.buildStandalone(t, db, api, "build", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	files, list := readArtifacts(t, build.out)
+	core, err := os.ReadFile(filepath.Join(tools.paths.VersionGraphTypeScript, "dist", module))
+	if err != nil || !bytes.Equal(core, files[module]) {
+		t.Fatalf("the version graph's core beside the bundle is not the version-graph package's module: %v (the assets are %+v)", err, list.Assets)
+	}
+	for _, name := range []string{"graphs", "versiongraph", "orm", "postgres"} {
+		if !slices.Contains(list.Bundle.Exports, name) {
+			t.Errorf("the bundle does not export %s: %v", name, list.Bundle.Exports)
+		}
+	}
+	for _, path := range []string{build.root, testpaths.RepoRoot(t)} {
+		if bytes.Contains(files[standalonegen.BundleFile], []byte(path)) {
+			t.Errorf("%s holds the path %s", standalonegen.BundleFile, path)
+		}
+	}
+
+	loaded := copyArtifacts(t, build.out)
+	createSQL := filepath.Join(SQLDir(build.outputRoot, db), "create.sql")
+	out := tools.runUnderNode(t, "graph.mjs", loaded, createSQL, graphServerDatabaseEnv)
+	for _, want := range []string{"ok: the version graph core made order keys", "ok: tools/list answers the manifest's"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("graph.mjs did not print %q:\n%s", want, out)
+		}
+	}
+	if os.Getenv(graphServerDatabaseEnv) != "" && !strings.Contains(out, "ok: ran the version graph on Postgres") {
+		t.Errorf("graph.mjs did not run the version graph on Postgres:\n%s", out)
 	}
 }

@@ -58,13 +58,14 @@ export const authenticate = Object.assign(
  * Postgres entry opens. A pool connects when it is first used, so without
  * a database the routes that read none are served all the same.
  */
-export async function serve({ bundle, manifest }, implementations, schema) {
+export async function serve({ bundle, manifest }, implementations, schema, options = () => ({})) {
   const pool = await bundle.postgres.connectPostgres(
     { url: dsn ?? 'postgres://nobody@127.0.0.1:9/none' },
     { pool: { max: 2, ...(dsn ? { options: `-c search_path=${schema},public` } : {}) }, onIdleError: () => {} },
   );
   const orm = bundle.orm.createOrm(pool);
-  const app = bundle.buildRouter(implementations, { authenticate, orm });
+  // options adds what the router of this API takes beside its repositories.
+  const app = bundle.buildRouter(implementations, { authenticate, orm, ...options(pool) });
 
   async function send(method, path, body, authorization) {
     return app.fetch(

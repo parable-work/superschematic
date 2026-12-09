@@ -178,9 +178,17 @@ func Plan(in Input) (*Package, error) {
 			deps[n.RulesNpmPackage] = "*"
 		}
 	}
-	if api.DepsGraphs() || api.HasGraphs() {
-		// A graph's facade runs on the version graph's core (D138).
+	graphs := api.DepsGraphs() || api.HasGraphs()
+	if graphs {
+		// A graph's facade runs on the version graph's core (D138), over
+		// the version-graph package's client of the database's pool.
 		deps[n.VersionGraphNpmPackage] = "*"
+		deps[api.Deps.DatabaseTypesPackage] = "workspace:*"
+		p.Namespaces = append(p.Namespaces, Namespace{
+			Name:   "graphs",
+			Module: api.GraphFacadeModule(),
+			Doc:    fmt.Sprintf("the facade of each version graph of %s, built over versiongraph.pgPool of a pool", api.Deps.Database),
+		})
 	}
 	p.Namespaces = append(p.Namespaces,
 		Namespace{Name: "runtime", Module: runtime, Doc: "the HTTP runtime the API runs on: its logger, its problems and its request context"},
@@ -190,6 +198,12 @@ func Plan(in Input) (*Package, error) {
 		p.Namespaces = append(p.Namespaces, Namespace{
 			Name: "postgres", Module: runtime + "/postgres",
 			Doc: "the runtime's Postgres entry, whose connectPostgres opens the pool Deps.db is",
+		})
+	}
+	if graphs {
+		p.Namespaces = append(p.Namespaces, Namespace{
+			Name: "versiongraph", Module: n.VersionGraphNpmPackage + "/postgres",
+			Doc: "the version graph's Postgres client, whose pgPool a graph's facade is built over",
 		})
 	}
 	p.Namespaces = append(p.Namespaces, Namespace{

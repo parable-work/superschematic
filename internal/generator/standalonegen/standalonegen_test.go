@@ -486,6 +486,80 @@ func TestStandalonePackageFollowsNaming(t *testing.T) {
 	}
 }
 
+// TestStandalonePackageOfAnAPIOverADatabase: an API whose Deps holds its
+// database's repositories exports them, and the runtime's Postgres entry
+// that opens their pool; one whose database declares a version graph
+// exports each graph's facade and the client it is built over, and its
+// package depends on the database's types and on the version-graph
+// package, which bundle.ts resolves from it.
+func TestStandalonePackageOfAnAPIOverADatabase(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-mcp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := apigen.Generate(schema, apigen.Options{Provider: sessionauth.Provider{}, SchemaName: "fixture-mcp", Clock: fixedClock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := func(deps tsrestgen.DepsInfo) map[string][]byte {
+		api, err := tsrestgen.Generate(schema, routes, tsrestgen.Options{SchemaName: "fixture-mcp", Clock: fixedClock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := api.SetDeps(deps); err != nil {
+			t.Fatal(err)
+		}
+		pkg, err := standalonegen.Plan(standalonegen.Input{API: api, Routes: routes, Clock: fixedClock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filesOf(t, pkg)
+	}
+	exports := func(files map[string][]byte) []string {
+		var lines []string
+		for _, line := range strings.Split(string(files[standalonegen.EntryFile]), "\n") {
+			if strings.HasPrefix(line, "export ") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+
+	database := tsrestgen.DepsInfo{Database: "shop-db", DatabaseTypesPackage: "@schemas/shop-db-types", ORM: "ShopDbOrm"}
+	files := plan(database)
+	if got, want := exports(files), []string{
+		"export * from '@schemas/fixture-mcp-api';",
+		"export * as orm from '@schemas/shop-db-types/orm';",
+		"export * as runtime from '@superschematic/http-runtime';",
+		"export * as hono from '@superschematic/http-runtime/hono';",
+		"export * as postgres from '@superschematic/http-runtime/postgres';",
+		"export * as worker from '@superschematic/http-runtime/worker';",
+	}; !reflect.DeepEqual(got, want) {
+		t.Errorf("entry.ts over a database exports\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if pkg := string(files[standalonegen.PackageFile]); !strings.Contains(pkg, `"@schemas/shop-db-types": "workspace:*"`) || strings.Contains(pkg, "versiongraph") || strings.Contains(pkg, "rules") {
+		t.Errorf("package.json over a database with no graph and no behavior:\n%s", pkg)
+	}
+
+	database.Graphs = []tsrestgen.DepsGraph{{Member: "recipe", Facade: "RecipeGraph"}}
+	files = plan(database)
+	if got, want := exports(files), []string{
+		"export * from '@schemas/fixture-mcp-api';",
+		"export * as orm from '@schemas/shop-db-types/orm';",
+		"export * as graphs from '@schemas/shop-db-types/versiongraph';",
+		"export * as runtime from '@superschematic/http-runtime';",
+		"export * as hono from '@superschematic/http-runtime/hono';",
+		"export * as postgres from '@superschematic/http-runtime/postgres';",
+		"export * as versiongraph from '@superschematic/versiongraph/postgres';",
+		"export * as worker from '@superschematic/http-runtime/worker';",
+	}; !reflect.DeepEqual(got, want) {
+		t.Errorf("entry.ts over a database with a version graph exports\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if pkg := string(files[standalonegen.PackageFile]); !strings.Contains(pkg, `"@superschematic/versiongraph": "*"`) {
+		t.Errorf("package.json over a database with a version graph does not depend on the version-graph package:\n%s", pkg)
+	}
+}
+
 // TestPlanRefusesADatabaseOnSQLite: the bundle opens a Postgres database,
 // so an API whose database lists sqlite first is refused by name.
 func TestPlanRefusesADatabaseOnSQLite(t *testing.T) {
