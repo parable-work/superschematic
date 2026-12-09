@@ -20,6 +20,11 @@
 // error, so a reference cannot list a decorator a schema cannot import. An
 // extension's decorators have no declaration here; their entries give the
 // argument's JSON Schema instead.
+//
+// A registry with a capability profile (registry.CapabilityProfile) prints
+// the profile's subset: every catalog leaves out what the profile
+// prohibits (profile.go), so a page teaches nothing the loader refuses.
+// Without a profile every page is written as before.
 package agentcatalog
 
 import (
@@ -58,8 +63,20 @@ type Sources struct {
 	CapabilityMap []byte
 }
 
-// Render returns the named catalog as Markdown.
+// Render returns the named catalog as Markdown, narrowed to the registry's
+// capability profile when it has one.
 func Render(name string, reg *registry.Registry, src Sources) ([]byte, error) {
+	page, err := renderPage(name, reg, src)
+	if err != nil {
+		return nil, err
+	}
+	if p := prohibitionsOf(reg); p != nil {
+		page = scrub(page, p)
+	}
+	return page, nil
+}
+
+func renderPage(name string, reg *registry.Registry, src Sources) ([]byte, error) {
 	switch name {
 	case Scalars:
 		return []byte("# Scalars\n\n" + ScalarBody(reg)), nil
@@ -293,10 +310,17 @@ func renderDecorators(decls map[string][]export, reg *registry.Registry) ([]byte
 		name  string
 		specs []registry.DecoratorSpec
 	}
+	// What the registry's capability profile prohibits is left out: a
+	// decorator, a kind, a type wrapper, and a behavior written as a
+	// field's type.
+	prohibited := prohibitionsOf(reg)
 	byPackage := map[string][]*entry{}
 	index := map[string]*entry{}
 	var extensionPackages []string
 	for _, spec := range reg.Decorators() {
+		if !reg.AllowsDecorator(spec) {
+			continue
+		}
 		if len(spec.Packages) == 0 {
 			return nil, fmt.Errorf("decorator @%s names no authoring package", spec.Name)
 		}
@@ -331,14 +355,22 @@ func renderDecorators(decls map[string][]export, reg *registry.Registry) ([]byte
 	b.WriteString("Operation sets and operations exist only in API schemas. Every kind may\n")
 	b.WriteString("import `superscalar` and the packages not listed here.\n\n")
 	b.WriteString("| Package | Kinds that may import it |\n| --- | --- |\n")
-	for _, pkg := range packages {
+	listed := packages
+	packages = nil
+	for _, pkg := range listed {
 		var kinds []string
 		for _, kind := range reg.Kinds() {
 			spec, _ := reg.Kind(kind)
-			if !spec.ForbiddenPackages[pkg] && reg.PackageAllowsKind(pkg, kind) {
+			if !spec.ForbiddenPackages[pkg] && reg.PackageAllowsKind(pkg, kind) && reg.AllowsKind(kind) {
 				kinds = append(kinds, kind)
 			}
 		}
+		// Under a profile, a package no allowed kind may import has no row
+		// and no section.
+		if prohibited != nil && len(kinds) == 0 {
+			continue
+		}
+		packages = append(packages, pkg)
 		fmt.Fprintf(&b, "| `%s` | %s |\n", pkg, strings.Join(kinds, ", "))
 	}
 
@@ -417,10 +449,13 @@ func renderDecorators(decls map[string][]export, reg *registry.Registry) ([]byte
 		var wrappers []export
 		for _, file := range wrapperFiles[pkg] {
 			for _, d := range decls[pkg] {
-				if d.file == file && (d.kind == "type" || strings.HasSuffix(d.kind, "class")) {
+				if d.file == file && (d.kind == "type" || strings.HasSuffix(d.kind, "class")) && !prohibited.name(d.name) {
 					wrappers = append(wrappers, d)
 				}
 			}
+		}
+		if prohibited != nil {
+			wrappers = usedWrappers(wrappers, reg)
 		}
 		if len(wrappers) > 0 {
 			b.WriteString("\n### Type wrappers and bases\n")
@@ -436,7 +471,7 @@ func renderDecorators(decls map[string][]export, reg *registry.Registry) ([]byte
 			}
 		}
 
-		types := namedTypes(decls[pkg], refs, printed)
+		types := slices.DeleteFunc(namedTypes(decls[pkg], refs, printed), func(d export) bool { return prohibited.name(d.name) })
 		if len(types) > 0 {
 			b.WriteString("\n### Types the declarations name\n")
 			for _, d := range types {
@@ -448,6 +483,39 @@ func renderDecorators(decls map[string][]export, reg *registry.Registry) ([]byte
 		}
 	}
 	return b.Bytes(), nil
+}
+
+// usedWrappers is wrappers under a capability profile: the type wrappers,
+// the behaviors written as a field's type and the base classes, and of the
+// other types of the wrapper files, which are the types of their
+// arguments, only those one of these names. So a prohibited wrapper's
+// config type goes with it.
+func usedWrappers(wrappers []export, reg *registry.Registry) []export {
+	byName := map[string]export{}
+	for _, d := range wrappers {
+		byName[d.name] = d
+	}
+	used := map[string]bool{}
+	var visit func(d export)
+	visit = func(d export) {
+		if used[d.name] {
+			return
+		}
+		used[d.name] = true
+		for _, name := range d.names() {
+			if helper, ok := byName[name]; ok {
+				visit(helper)
+			}
+		}
+	}
+	for _, d := range wrappers {
+		_, behavior := reg.Behavior(d.name)
+		_, bundle := reg.Bundle(d.name)
+		if reg.IsTypeWrapper(d.name) || behavior || bundle || strings.HasSuffix(d.kind, "class") {
+			visit(d)
+		}
+	}
+	return slices.DeleteFunc(wrappers, func(d export) bool { return !used[d.name] })
 }
 
 // declarationsOf is the declarations of name in the first of packages that

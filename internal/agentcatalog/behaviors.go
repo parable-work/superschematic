@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/parable-work/superschematic/registry"
@@ -58,7 +59,14 @@ func renderBehaviors(exports []export, reg *registry.Registry) ([]byte, error) {
 	b.WriteString("behaviors are named `<extension>.<Name>`, and their configs are given as\n")
 	b.WriteString("the JSON Schema the declaration checks them against.\n")
 
+	// A behavior the registry's capability profile prohibits is left out,
+	// with its config type.
+	narrowed := false
 	for _, beh := range reg.Behaviors() {
+		if !reg.AllowsBehavior(beh.Name) {
+			narrowed = true
+			continue
+		}
 		if !registry.EngineImplements(beh) {
 			continue
 		}
@@ -171,11 +179,29 @@ func renderBehaviors(exports []export, reg *registry.Registry) ([]byte, error) {
 
 	b.WriteString("\n## Config types\n")
 	include := closure(exports, []string{behaviorConfigs})
+	prohibitedMember := func(name string) bool { return !reg.AllowsBehavior(name) }
+	if narrowed {
+		// BehaviorConfigs names every core behavior's config type: the
+		// types printed are those the allowed behaviors' members name.
+		roots := []string{}
+		for name, config := range configTypes {
+			if !prohibitedMember(name) {
+				roots = append(roots, config)
+			}
+		}
+		sort.Strings(roots)
+		include = closure(exports, roots)
+		include[behaviorConfigs] = true
+	}
 	for _, d := range typeDecls(exports) {
 		if !include[d.name] {
 			continue
 		}
-		fmt.Fprintf(&b, "\n```ts\n%s\n```\n", d.signature())
+		signature := d.signature()
+		if narrowed && d.name == behaviorConfigs {
+			signature = withoutMembers(signature, prohibitedMember)
+		}
+		fmt.Fprintf(&b, "\n```ts\n%s\n```\n", signature)
 		if d.comment != "" {
 			b.WriteString("\n" + d.comment + "\n")
 		}
