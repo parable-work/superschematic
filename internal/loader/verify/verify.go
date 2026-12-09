@@ -3,7 +3,7 @@
 // generation, and owns the checks that are properties of the IR rather than
 // of any one authoring syntax: schema-kind / import-path compatibility,
 // cross-kind type-reference rules, the classes decorator arguments name,
-// full @source structural verification,
+// full @source structural verification, the registry's capability profile,
 // trait shape checks, version graph declarations, the one @envVars class
 // that is a service's config (D94),
 // the User and UserRole traits and the user model's route sets, a table's
@@ -105,6 +105,12 @@ type Input struct {
 
 	// ImportSites lists every package import occurrence with its location.
 	ImportSites []ImportSite
+
+	// CapabilityUses lists every core decorator and type wrapper the
+	// sources write, with its location, for the registry's capability
+	// profile (checkCapabilityProfile). The readers fill it only when the
+	// registry has a profile.
+	CapabilityUses []CapabilityUse
 
 	// ExternalTypes maps service-qualified type names (e.g. "web-db.User")
 	// to their flattened definitions, for @source targets declared in other
@@ -318,6 +324,10 @@ func CheckBehaviors(schema *ir.Schema, in Input) *Result {
 // checks, then every registered CheckSpec for the kind.
 func Run(schema *ir.Schema, in Input) *Result {
 	r := &Result{}
+	// A nil registry is the core's, which has no profile.
+	if in.Registry != nil {
+		checkCapabilityProfile(schema, in, in.Registry, r)
+	}
 	checkImports(schema, in, r)
 	checkClassRefs(schema, r)
 	checkEncryptedFields(schema, r)

@@ -426,6 +426,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 			for _, imp := range doc.Imports {
 				vin.ImportSites = append(vin.ImportSites, verify.ImportSite{Package: imp.Package, File: rel})
 			}
+			vin.CapabilityUses = append(vin.CapabilityUses, documentCapabilityUses(doc, rel, reg)...)
 			errs = append(errs, schemafile.MergeWith(doc, schema, rel, reg)...)
 		}
 		return nil
@@ -1072,6 +1073,12 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	reg := vin.Registry
 	if reg == nil {
 		reg = registry.New(vin.Naming.OrDefault())
+	}
+	// A schema that uses what the registry's capability profile prohibits
+	// fails on that, before anything is inferred or expanded from the
+	// prohibited construct.
+	if err := verify.CheckCapabilityProfile(schema, vin).Err(); err != nil {
+		return nil, err
 	}
 	// A class with no key that only @jsonField fields hold is a JSON
 	// shape, not a table, before anything models the tables.

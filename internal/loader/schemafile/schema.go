@@ -39,7 +39,21 @@ const schemaResourceName = "schema-file.json"
 // The root is a oneOf over the multi-definition Document and the
 // single-definition forms (a TypeDef, or an Enum / Union / Scalar /
 // OperationSet file carrying a "kind" discriminator).
-func generateDefinition(reg *registry.Registry) ([]byte, error) {
+//
+// With profiled set and a capability profile registered
+// (registry.CapabilityProfile), the schema is narrowed to the profile: the
+// kinds a document and a service reference may name, the behaviors and
+// bundles a type may list, and the properties core decorators and type
+// wrappers write (restrictToProfile). Without a profile the two documents
+// are the same bytes.
+func generateDefinition(reg *registry.Registry, profiled bool) ([]byte, error) {
+	if _, ok := reg.CapabilityProfile(); !ok {
+		profiled = false
+	}
+	kinds := reg.Kinds()
+	if profiled {
+		kinds = allowedKinds(reg)
+	}
 	r := &invopop.Reflector{Anonymous: true}
 	reflected := r.Reflect(&Document{})
 
@@ -64,8 +78,8 @@ func generateDefinition(reg *registry.Registry) ([]byte, error) {
 		property string
 		values   []string
 	}{
-		{"Document", "kind", reg.Kinds()},
-		{"ServiceRef", "kind", reg.Kinds()},
+		{"Document", "kind", kinds},
+		{"ServiceRef", "kind", kinds},
 		{"TypeDef", "role", roleNames()},
 		{"ScalarDef", "languagePrimitive", []string{
 			string(ir.LanguageString), string(ir.LanguageNumber),
@@ -125,11 +139,11 @@ func generateDefinition(reg *registry.Registry) ([]byte, error) {
 		return nil, err
 	}
 
-	if err := closeBehaviors(defs, reg); err != nil {
+	if err := closeBehaviors(defs, reg, profiled); err != nil {
 		return nil, err
 	}
 
-	if err := closeBundles(defs, reg); err != nil {
+	if err := closeBundles(defs, reg, profiled); err != nil {
 		return nil, err
 	}
 
@@ -147,6 +161,14 @@ func generateDefinition(reg *registry.Registry) ([]byte, error) {
 
 	if err := addEncoderDefaults(defs); err != nil {
 		return nil, err
+	}
+
+	// After every pass that reads a definition's properties, and before
+	// the single-definition forms copy them.
+	if profiled {
+		if err := restrictToProfile(defs, reg); err != nil {
+			return nil, err
+		}
 	}
 
 	// Single-definition file forms: the definition shape plus a required
@@ -504,8 +526,9 @@ func closeExtensionSlots(defs map[string]any, reg *registry.Registry) error {
 // schema that rejects {} makes the key required. With no behavior
 // registered a type's behaviors list takes no entry (maxItems 0) and name
 // has no enum, since JSON Schema asks for at least one value in an enum and
-// ajv refuses an empty one.
-func closeBehaviors(defs map[string]any, reg *registry.Registry) error {
+// ajv refuses an empty one. With profiled set, the behaviors are the ones
+// the registry's capability profile allows.
+func closeBehaviors(defs map[string]any, reg *registry.Registry, profiled bool) error {
 	if _, ok := defs["BehaviorRef"]; !ok {
 		return fmt.Errorf("generated schema is missing the BehaviorRef definition")
 	}
@@ -518,6 +541,9 @@ func closeBehaviors(defs map[string]any, reg *registry.Registry) error {
 		return fmt.Errorf("$defs/TypeDef has no behaviors property")
 	}
 	behaviors := reg.Behaviors()
+	if profiled {
+		behaviors = slices.DeleteFunc(behaviors, func(b registry.Behavior) bool { return !reg.AllowsBehavior(b.Name) })
+	}
 	names := make([]any, 0, len(behaviors))
 	branches := make([]any, 0, len(behaviors))
 	for _, b := range behaviors {
@@ -624,8 +650,9 @@ func widenWorkflowTransitions(config any) error {
 // config schema. A bundle without a settings schema takes none, which the
 // empty closed object expresses; one whose schema rejects {} makes the
 // key required. With no bundle registered a type's bundles list takes no
-// entry (maxItems 0) and name has no enum.
-func closeBundles(defs map[string]any, reg *registry.Registry) error {
+// entry (maxItems 0) and name has no enum. With profiled set, the bundles
+// are the ones the registry's capability profile allows.
+func closeBundles(defs map[string]any, reg *registry.Registry, profiled bool) error {
 	if _, ok := defs["BundleRef"]; !ok {
 		return fmt.Errorf("generated schema is missing the BundleRef definition")
 	}
@@ -638,6 +665,9 @@ func closeBundles(defs map[string]any, reg *registry.Registry) error {
 		return fmt.Errorf("$defs/TypeDef has no bundles property")
 	}
 	bundles := reg.Bundles()
+	if profiled {
+		bundles = slices.DeleteFunc(bundles, func(b registry.Bundle) bool { return !reg.AllowsBundle(b.Name) })
+	}
 	names := make([]any, 0, len(bundles))
 	branches := make([]any, 0, len(bundles))
 	for _, b := range bundles {
@@ -783,7 +813,13 @@ func propertiesOf(defs map[string]any, defName string) (map[string]any, error) {
 }
 
 // compiled is the JSON Schema and its per-definition validators for one
-// registry, built once per registry composition per process.
+// registry, built once per registry composition per process. bytes is the
+// document `superschematic json-schema` prints, narrowed to the registry's
+// capability profile when it has one. defs validate against the document
+// that is not narrowed: the readers hold a file to the whole grammar, and
+// the verification pass reports what the profile prohibits, by name and
+// with the profile's (verify.CheckCapabilityProfile). With no profile the
+// two are one document.
 type compiled struct {
 	once  sync.Once
 	bytes []byte
@@ -795,10 +831,13 @@ type compiled struct {
 // is no longer referenced (test registries, mostly) be collected together with
 // its compiled schema instead of pinning several megabytes each; the extension
 // list makes a registry that gains an extension after its first Decode
-// recompile rather than validate against the stale core-only schema.
+// recompile rather than validate against the stale core-only schema, and the
+// profile's name does the same for a registry that gains a capability
+// profile.
 type compiledKey struct {
 	reg        weak.Pointer[registry.Registry]
 	extensions string
+	profile    string
 }
 
 var (
@@ -833,7 +872,11 @@ func Definition() ([]byte, error) {
 
 // DefinitionFor returns the canonical schema-file JSON Schema document for a
 // registry (nil for the core one): what `superschematic json-schema` emits and what
-// both readers validate against. The result is cached per registry.
+// both readers validate against. For a registry with a capability profile
+// it is narrowed to the profile, so an editor refuses what the profile
+// prohibits; the readers validate against the document that is not, and
+// the verification pass names the profile and the construct. The result is
+// cached per registry.
 func DefinitionFor(reg *registry.Registry) ([]byte, error) {
 	c := ensureCompiled(orCore(reg))
 	return c.bytes, c.err
@@ -842,19 +885,26 @@ func DefinitionFor(reg *registry.Registry) ([]byte, error) {
 // ensureCompiled generates the JSON Schema and compiles a validator per
 // dispatchable definition, once per registry.
 func ensureCompiled(reg *registry.Registry) *compiled {
-	key := compiledKey{reg: weak.Make(reg), extensions: strings.Join(reg.Extensions(), ",")}
+	profile, _ := reg.CapabilityProfile()
+	key := compiledKey{reg: weak.Make(reg), extensions: strings.Join(reg.Extensions(), ","), profile: profile.Name}
 	entry, loaded := compiledByRegistry.LoadOrStore(key, &compiled{})
 	if !loaded {
 		runtime.AddCleanup(reg, func(k compiledKey) { compiledByRegistry.Delete(k) }, key)
 	}
 	c := entry.(*compiled)
 	c.once.Do(func() {
-		c.bytes, c.err = generateDefinition(reg)
+		c.bytes, c.err = generateDefinition(reg, true)
 		if c.err != nil {
 			return
 		}
+		grammar := c.bytes
+		if profile.Name != "" {
+			if grammar, c.err = generateDefinition(reg, false); c.err != nil {
+				return
+			}
+		}
 
-		c.defs, c.err = definitionValidators(reg.Naming().MetaSchemaURL(schemaResourceName), c.bytes)
+		c.defs, c.err = definitionValidators(reg.Naming().MetaSchemaURL(schemaResourceName), grammar)
 	})
 	return c
 }

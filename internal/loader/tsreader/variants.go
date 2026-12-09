@@ -27,6 +27,7 @@ func (w *walker) variantAlias(node *astNode) bool {
 func (w *walker) walkVariantAlias(node *astNode) {
 	name := node.Name().Text()
 	ref := node.AsTypeAliasDeclaration().Type.AsTypeReferenceNode()
+	w.recordTypeWrapperUse("Variant", node.AsTypeAliasDeclaration().Type)
 	if ref.TypeArguments == nil || len(ref.TypeArguments.Nodes) != 2 {
 		w.addErr(errorAtNode(node, "%s: %s", name, variantUsage))
 		return

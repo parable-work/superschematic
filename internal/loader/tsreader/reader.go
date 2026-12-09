@@ -228,6 +228,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *Sch
 	in := &verify.Input{
 		Dependencies:   deps,
 		ImportSites:    w.importSites,
+		CapabilityUses: w.capabilityUses,
 		ExternalTypes:  w.externalTypes,
 		ExternalEnums:  w.externalEnums,
 		ExternalUnions: w.externalUnions,

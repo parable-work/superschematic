@@ -245,9 +245,11 @@ func (w *walker) resolveTypeReference(node *astNode) (*typeInfo, *SchemaError) {
 		if refNode.TypeArguments != nil && len(refNode.TypeArguments.Nodes) != 0 {
 			return nil, errorAtNode(node, "RequiredNull takes no type arguments")
 		}
+		w.recordTypeWrapperUse(id.name, node)
 		return &typeInfo{requiredNull: true}, nil
 	}
 	if w.isAuthoring(id) && wrapperNames[id.name] {
+		w.recordTypeWrapperUse(id.name, node)
 		return w.resolveWrapper(node, id)
 	}
 	if w.isAuthoring(id) && id.name == "Variant" {

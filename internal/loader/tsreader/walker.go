@@ -2,6 +2,7 @@ package tsreader
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sort"
@@ -56,6 +57,15 @@ type walker struct {
 	// importSites collects every package import occurrence with its source
 	// location, for the format-agnostic verification pass.
 	importSites []verify.ImportSite
+
+	// capabilityUses collects every core decorator and type wrapper the
+	// service's own sources write, with its location, for the registry's
+	// capability profile (verify.Input.CapabilityUses). It stays empty when
+	// the registry has no profile. capabilityUseSeen holds the sites
+	// recorded, since a class's fields are resolved once for the class and
+	// once for each class that extends it.
+	capabilityUses    []verify.CapabilityUse
+	capabilityUseSeen map[string]bool
 
 	// externalTypes collects the flattened definitions of cross-service
 	// @source targets (keyed by service-qualified name), resolved through
@@ -230,6 +240,39 @@ func (w *walker) siteOf(node *astNode) registry.Site {
 	return registry.Site{File: file, Line: line, Col: col}
 }
 
+// recordCapabilityUse records one core decorator or type wrapper written at
+// node, for the registry's capability profile. It records nothing when the
+// registry has no profile, and nothing for a node outside the service's
+// directory: a class another service declares, which the walker resolves
+// for a @source view or a relation, is held to the profile by that
+// service's own load.
+func (w *walker) recordCapabilityUse(use verify.CapabilityUse, node *astNode) {
+	if w.reg == nil {
+		return
+	}
+	if _, profiled := w.reg.CapabilityProfile(); !profiled {
+		return
+	}
+	use.File, use.Line, use.Col = locationOfNode(node)
+	if !strings.HasPrefix(use.File, w.servicePath+"/") {
+		return
+	}
+	key := fmt.Sprintf("%s:%d:%d:%v:%v", use.File, use.Line, use.Col, use.Decorators, use.TypeWrappers)
+	if w.capabilityUseSeen[key] {
+		return
+	}
+	if w.capabilityUseSeen == nil {
+		w.capabilityUseSeen = map[string]bool{}
+	}
+	w.capabilityUseSeen[key] = true
+	w.capabilityUses = append(w.capabilityUses, use)
+}
+
+// recordTypeWrapperUse records the type wrapper name written at node.
+func (w *walker) recordTypeWrapperUse(name string, node *astNode) {
+	w.recordCapabilityUse(verify.CapabilityUse{TypeWrappers: []string{name}}, node)
+}
+
 // applyDecorator dispatches one decorator through the registry: the (name,
 // target) lookup plus the declaring-package check replace the walker's old
 // switch and its default arm; the kind gate reproduces the per-decorator kind
@@ -240,6 +283,10 @@ func (w *walker) applyDecorator(d decoratorRef, target registry.DecoratorTarget,
 	spec, ok := w.reg.Decorator(d.id.name, target)
 	if !ok || !spec.DeclaredIn(d.id.pkg) {
 		return errorAtNode(d.node, "decorator @%s is not valid on %s", d.id.name, target)
+	}
+	// An extension's decorator is outside a capability profile.
+	if spec.Extension == "" {
+		w.recordCapabilityUse(verify.CapabilityUse{Decorators: []string{spec.Name}}, d.node)
 	}
 	kind := string(w.cfg.Kind)
 	if !spec.AllowsKind(kind) && !w.foreignClass {
