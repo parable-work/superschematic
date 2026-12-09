@@ -11,7 +11,8 @@ import (
 
 // SQLOptions returns the sqlgen options a build passes for the DB service
 // cfg configures: its name, its declared dependencies (deps, keyed by
-// service name), outputs.sql.viewOwner and sourceSchema, and the naming's
+// service name), outputs.sql.viewOwner, sourceSchema and behaviorWake,
+// and the naming's
 // metadata key prefix, history actor setting and [sql] table, its
 // projection_timestamptz included. The clock is
 // left to the caller.
@@ -32,5 +33,7 @@ func SQLOptions(cfg *schemaconfig.SchemaConfig, outputs *registry.Outputs, deps 
 		StateGuardRefused:   n.SQL.StateGuardRefused,
 
 		NaiveProjectionTimestamps: n.SQL.ProjectionTimestamptz == naming.SQLTimestamptzNaive,
+
+		BehaviorWakeSchema: outputs.SQLBehaviorWakeSchema(),
 	}
 }

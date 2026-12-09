@@ -352,6 +352,22 @@
       },
       "type": "object"
     },
+    "SqlBehaviorWakeConfig": {
+      "additionalProperties": false,
+      "description": "Where the behavior wake table of a DB service's database is kept (#1095).",
+      "properties": {
+        "schema": {
+          "description": "The coordination schema that holds the wake table, \"<schema>\".\"behavior_wake\", which every schema of the database shares: a lowercase Postgres schema name of at most 63 bytes that neither starts with pg_ nor is information_schema.",
+          "maxLength": 63,
+          "pattern": "^[a-z_][a-z0-9_]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema"
+      ],
+      "type": "object"
+    },
     "SqlDialect": {
       "description": "A database the DB kind's sql output is built for.",
       "enum": [
@@ -378,6 +394,10 @@
       "additionalProperties": false,
       "description": "The DB kind's sql output. The DDL and the ORM are implied by the kind; this block places and owns the generated projection view migrations and lists the dialects the DDL is written for.",
       "properties": {
+        "behaviorWake": {
+          "$ref": "#/definitions/SqlBehaviorWakeConfig",
+          "description": "Keep the database's behavior wake table (#1095), for one worker that drains the behavior queues of many schemas of one Postgres database: each behavior queue's table gets a trigger that lowers its queue's row to a ready message's due time in the writer's own transaction, at its commit, and the schema gets behavior_wake_settle(queue), which the worker calls once it has drained a queue. The table is the database's: it is created when it is missing and never dropped. Postgres alone. Unset writes none."
+        },
         "conformanceTrace": {
           "description": "Arm the repositories' runtime conformance seams (#928) in the Go, TypeScript and Rust ORMs: reads of tenant-scoped and audience-guarded tables, and writes of those and of state-machine and fenced tables, record trace steps while a conformance sink is installed. Unset is false.",
           "type": "boolean"

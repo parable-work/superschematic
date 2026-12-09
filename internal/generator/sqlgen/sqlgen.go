@@ -450,6 +450,11 @@ type DDLOutput struct {
 	// SeedRows are the rows each table's @seedRows declares, in table
 	// order, then declaration order (seed_rows.go, #625).
 	SeedRows []SeedRow
+
+	// BehaviorWake is the schema's half of the database's wake table, for
+	// a service whose outputs.sql.behaviorWake names its schema (wake.go,
+	// #1095); nil for every other.
+	BehaviorWake *BehaviorWake
 }
 
 // RLSPolicies returns all non-nil RLS policies across entity/queue tables,
@@ -533,6 +538,11 @@ type Options struct {
 	// file's sql.projection_timestamptz = "naive"). False gives it the
 	// zone "UTC".
 	NaiveProjectionTimestamps bool
+
+	// BehaviorWakeSchema is the coordination schema that holds the
+	// database's behavior wake table (outputs.sql.behaviorWake.schema,
+	// #1095). Empty writes no wake table and no wake trigger.
+	BehaviorWakeSchema string
 }
 
 // plainIdentifierPattern constrains Options.ViewOwner to a plain role name
@@ -819,6 +829,10 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	behaviorWake, err := buildBehaviorWake(opts.BehaviorWakeSchema, schema, tables)
+	if err != nil {
+		return nil, err
+	}
 	projections, err := buildProjections(schema, opts.Dependencies, tableMap, scalarMapping, opts.NaiveProjectionTimestamps)
 
 	if err != nil {
@@ -921,6 +935,7 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 		MetadataKeyPrefix: metadataKeyPrefix,
 	}
 	output.TargetChangeTriggers = targetChangeTriggers
+	output.BehaviorWake = behaviorWake
 
 	return output, nil
 }

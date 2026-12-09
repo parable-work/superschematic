@@ -236,6 +236,22 @@ export type SqlOutputConfig = {
    * Arm the repositories' runtime conformance seams (#928) in the Go, TypeScript and Rust ORMs: reads of tenant-scoped and audience-guarded tables, and writes of those and of state-machine and fenced tables, record trace steps while a conformance sink is installed. Unset is false.
    */
   readonly conformanceTrace?: boolean;
+  /**
+   * Keep the database's behavior wake table (#1095), for one worker that drains the behavior queues of many schemas of one Postgres database: each behavior queue's table gets a trigger that lowers its queue's row to a ready message's due time in the writer's own transaction, at its commit, and the schema gets behavior_wake_settle(queue), which the worker calls once it has drained a queue. The table is the database's: it is created when it is missing and never dropped. Postgres alone. Unset writes none.
+   */
+  readonly behaviorWake?: SqlBehaviorWakeConfig;
+};
+
+/**
+ * Where the behavior wake table of a DB service's database is kept (#1095).
+ */
+export type SqlBehaviorWakeConfig = {
+  /**
+   * The coordination schema that holds the wake table, "<schema>"."behavior_wake", which every schema of the database shares: a lowercase Postgres schema name of at most 63 bytes that neither starts with pg_ nor is information_schema.
+   * @pattern ^[a-z_][a-z0-9_]*$
+   * @maxLength 63
+   */
+  readonly schema: string;
 };
 
 /**

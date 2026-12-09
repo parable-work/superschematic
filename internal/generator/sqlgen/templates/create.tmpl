@@ -349,6 +349,19 @@ CREATE POLICY {{ pgQuote $rls.PolicyName }} ON {{ $rls.QuotedTableName }}
 {{ $child.Trigger.SQL }};
 {{- end }}
 {{- end }}
+{{- if .BehaviorWake }}
+
+-- Create the behavior wake table of the database when it is missing, the
+-- function a worker settles a drained queue's row with, and the trigger
+-- that lowers a queue's row when a message of it is written ready (#1095)
+{{ .BehaviorWake.EnsureSQL }};
+
+{{ .BehaviorWake.ArmFunctionSQL }};
+{{- range $queue := .BehaviorWake.Queues }}
+
+{{ $queue.TriggerSQL }};
+{{- end }}
+{{- end }}
 {{- if .Projections }}
 
 -- Create projection views: read-only relations over the tables above. A

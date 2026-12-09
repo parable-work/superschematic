@@ -1,0 +1,71 @@
+{
+  "dialect": "postgres",
+  "from": "60a035a4f6c98e5fcb576eeece7ecd31d9fbc2e114fd4ef4ec994a239ebb6248",
+  "hash": "f5f9bfeebfd62c8608bebc53950db42e281c6409668ed139330804af1e06c271",
+  "service": "fixture-reactions-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION \"behavior_wake_arm\"() RETURNS trigger AS $$\nBEGIN\n  -- Lowers the row of the written queue in \"coordination\".\"behavior_wake\" to the message's\n  -- due time, in the writer's transaction, at its commit (#1095). The row\n  -- is the queue's own schema's, the table's, whatever the search_path.\n  -- A row that is already as early is left, locked FOR KEY SHARE, which\n  -- writers share and a settle does not pass.\n  PERFORM 1 FROM \"coordination\".\"behavior_wake\" AS w\n    WHERE w.schema_name = TG_TABLE_SCHEMA::pg_catalog.text AND w.queue_name = TG_TABLE_NAME::pg_catalog.text\n      AND w.next_due_at \u003c= NEW.\"due_at\"\n    FOR KEY SHARE;\n  IF FOUND THEN\n    RETURN NULL;\n  END IF;\n  -- A row that is later, or missing, is lowered under the schema's lock,\n  -- so writers of two queues take their rows in one order.\n  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('behavior_wake'), pg_catalog.hashtext(TG_TABLE_SCHEMA::pg_catalog.text));\n  INSERT INTO \"coordination\".\"behavior_wake\" AS w (schema_name, queue_name, next_due_at)\n  VALUES (TG_TABLE_SCHEMA::pg_catalog.text, TG_TABLE_NAME::pg_catalog.text, NEW.\"due_at\")\n  ON CONFLICT (schema_name, queue_name) DO UPDATE\n    SET next_due_at = EXCLUDED.next_due_at, updated_at = pg_catalog.clock_timestamp()\n    WHERE w.next_due_at \u003e EXCLUDED.next_due_at;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/behavior_wake_arm",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "DO $wake$\nDECLARE\n  path text;\nBEGIN\n  -- The wake table is the database's: every schema whose behaviors it\n  -- wakes shares it, so it is created when it is missing and never dropped\n  -- (#1095).\n  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('behavior_wake'), 0);\n  IF pg_catalog.to_regnamespace('\"coordination\"') IS NULL THEN\n    CREATE SCHEMA \"coordination\";\n  END IF;\n  IF pg_catalog.to_regclass('\"coordination\".\"behavior_wake\"') IS NULL THEN\n    CREATE TABLE \"coordination\".\"behavior_wake\" (\n      schema_name TEXT NOT NULL,\n      queue_name TEXT NOT NULL,\n      next_due_at TIMESTAMPTZ NOT NULL,\n      updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n      PRIMARY KEY (schema_name, queue_name)\n    );\n    CREATE INDEX \"behavior_wake_next_due_at\" ON \"coordination\".\"behavior_wake\" (next_due_at);\n  END IF;\n  -- The settle function reads this schema's queues on the schemas this\n  -- statement is applied with and pg_temp last, never on its caller's\n  -- search_path.\n  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path\n  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)\n  WHERE pg_catalog.left(s.name, 7) \u003c\u003e 'pg_temp';\n  IF path IS NULL THEN\n    RAISE EXCEPTION 'the search_path names no schema to create the function in';\n  END IF;\n  EXECUTE $fn$CREATE OR REPLACE FUNCTION \"behavior_wake_settle\"(queue pg_catalog.text) RETURNS pg_catalog.timestamptz AS $$\nDECLARE\n  own pg_catalog.text := pg_catalog.current_schema();\n  held pg_catalog.timestamptz;\n  pending pg_catalog.timestamptz;\nBEGIN\n  -- Moves the row of one of this schema's behavior queues in\n  -- \"coordination\".\"behavior_wake\" to the earliest time a message of it is due\n  -- again, once a worker has drained it (#1095). It answers that time,\n  -- or NULL for a row a writer holds or that is not there, which it leaves.\n  IF queue IS NULL OR queue NOT IN ('cycle_change_queue', 'cycle_deadline_queue', 'project_change_queue', 'task_change_queue') THEN\n    RAISE EXCEPTION '% is no behavior queue of %', queue, own USING ERRCODE = 'invalid_parameter_value';\n  END IF;\n  -- It reads the queue after it locks the row, which only a statement of\n  -- its own snapshot sees.\n  IF pg_catalog.current_setting('transaction_isolation') \u003c\u003e 'read committed' THEN\n    RAISE EXCEPTION 'a settle runs in a read committed transaction' USING ERRCODE = 'feature_not_supported';\n  END IF;\n  SELECT w.next_due_at INTO held FROM \"coordination\".\"behavior_wake\" AS w\n    WHERE w.schema_name = own AND w.queue_name = queue\n    FOR UPDATE SKIP LOCKED;\n  IF NOT FOUND THEN\n    RETURN NULL;\n  END IF;\n  EXECUTE pg_catalog.format('SELECT pg_catalog.min(m.at) FROM (SELECT pg_catalog.min(\"due_at\") AS at FROM %1$I WHERE \"state\" = ''ready'' UNION ALL SELECT pg_catalog.min(\"claim_expires_at\") FROM %1$I WHERE \"state\" = ''claimed'') AS m', queue) INTO pending;\n  pending := COALESCE(pending, 'infinity'::pg_catalog.timestamptz);\n  UPDATE \"coordination\".\"behavior_wake\" AS w SET next_due_at = pending, updated_at = pg_catalog.clock_timestamp()\n    WHERE w.schema_name = own AND w.queue_name = queue;\n  RETURN pending;\nEND;\n$$ LANGUAGE plpgsql SET search_path = $fn$ || path || ', pg_temp';\nEND\n$wake$"
+      ],
+      "subject": "function/behavior_wake_settle",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE CONSTRAINT TRIGGER \"trg_cycle_change_queue_wake\"\n  AFTER INSERT OR UPDATE ON \"cycle_change_queue\"\n  DEFERRABLE INITIALLY DEFERRED\n  FOR EACH ROW WHEN (NEW.\"state\" = 'ready') EXECUTE FUNCTION \"behavior_wake_arm\"()"
+      ],
+      "subject": "trigger/cycle_change_queue/trg_cycle_change_queue_wake",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE CONSTRAINT TRIGGER \"trg_cycle_deadline_queue_wake\"\n  AFTER INSERT OR UPDATE ON \"cycle_deadline_queue\"\n  DEFERRABLE INITIALLY DEFERRED\n  FOR EACH ROW WHEN (NEW.\"state\" = 'ready') EXECUTE FUNCTION \"behavior_wake_arm\"()"
+      ],
+      "subject": "trigger/cycle_deadline_queue/trg_cycle_deadline_queue_wake",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE CONSTRAINT TRIGGER \"trg_project_change_queue_wake\"\n  AFTER INSERT OR UPDATE ON \"project_change_queue\"\n  DEFERRABLE INITIALLY DEFERRED\n  FOR EACH ROW WHEN (NEW.\"state\" = 'ready') EXECUTE FUNCTION \"behavior_wake_arm\"()"
+      ],
+      "subject": "trigger/project_change_queue/trg_project_change_queue_wake",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE CONSTRAINT TRIGGER \"trg_task_change_queue_wake\"\n  AFTER INSERT OR UPDATE ON \"task_change_queue\"\n  DEFERRABLE INITIALLY DEFERRED\n  FOR EACH ROW WHEN (NEW.\"state\" = 'ready') EXECUTE FUNCTION \"behavior_wake_arm\"()"
+      ],
+      "subject": "trigger/task_change_queue/trg_task_change_queue_wake",
+      "transactional": true
+    }
+  ],
+  "to": "535f4fa9e0793644748f6374f29e2b3f95c313a9c74e9586149a08f5dca0c041",
+  "toModel": null,
+  "version": 1
+}

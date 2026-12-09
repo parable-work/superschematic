@@ -18,6 +18,18 @@ DROP {{ if $view.Materialized }}MATERIALIZED {{ end }}VIEW IF EXISTS {{ $view.Qu
 {{- end }}
 {{- end }}
 
+{{- if .BehaviorWake }}
+
+-- Drop the behavior wake triggers and functions, and this schema's rows of
+-- the database's wake table, which stays (#1095)
+{{- range $queue := .BehaviorWake.Queues }}
+DROP TRIGGER IF EXISTS {{ pgQuote $queue.TriggerName }} ON {{ $queue.QuotedTable }};
+{{- end }}
+{{- range .BehaviorWake.DropFunctionsSQL }}
+{{ . }};
+{{- end }}
+{{ .BehaviorWake.ForgetSQL }};
+{{- end }}
 {{- if .EnqueueTriggers }}
 
 -- Drop the triggers and functions that enqueue on a write

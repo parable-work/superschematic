@@ -55,6 +55,9 @@ type SQLConfig struct {
 	ViewOwners   map[string]string         `json:"viewOwners,omitempty"`
 	SourceSchema string                    `json:"sourceSchema,omitempty"`
 	Search       *registry.SQLSearchConfig `json:"search,omitempty"`
+	// BehaviorWake is outputs.sql.behaviorWake (#1095), whose objects a
+	// plan creates and drops.
+	BehaviorWake *registry.SQLBehaviorWakeConfig `json:"behaviorWake,omitempty"`
 }
 
 // QueryCheck configures Postgres @query preparation against the new model's
@@ -465,6 +468,7 @@ func (env Env) sqlOutputs() *registry.Outputs {
 			ViewOwners:   env.SQL.ViewOwners,
 			SourceSchema: env.SQL.SourceSchema,
 			Search:       env.SQL.Search,
+			BehaviorWake: env.SQL.BehaviorWake,
 		},
 	}
 }

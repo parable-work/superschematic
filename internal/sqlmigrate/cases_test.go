@@ -100,6 +100,9 @@ type planCase struct {
 	readersAfter  []Read
 	// viewOwner is the new version's outputs.sql.viewOwner.
 	viewOwner string
+	// optsBefore and optsAfter change each version's sqlgen options, as
+	// its outputs.sql would: a wake table's schema (#1095).
+	optsBefore, optsAfter func(o *sqlgen.Options)
 	// noConverge leaves the case out of the convergence tests, and
 	// noSeed applies it to tables with no rows, each with the reason.
 	noConverge string
@@ -163,6 +166,12 @@ func (pc planCase) versions(t *testing.T) (from, to *ir.Schema, fromOpts, toOpts
 	from, to = pc.load(t, pc.before), pc.load(t, pc.after)
 	fromOpts = sqlgen.Options{SchemaName: pc.service()}
 	toOpts = sqlgen.Options{SchemaName: pc.service(), ViewOwner: pc.viewOwner}
+	if pc.optsBefore != nil {
+		pc.optsBefore(&fromOpts)
+	}
+	if pc.optsAfter != nil {
+		pc.optsAfter(&toOpts)
+	}
 	return from, to, fromOpts, toOpts
 }
 
@@ -1000,6 +1009,23 @@ var planCases = []planCase{
 		fieldNamed(s, "Note", "body").ConflictUnit = ir.ConflictUnitExcluded
 		typeNamed(s, "Recipe").VersionGraph.SchemaEpoch = 2
 	}},
+	// The database's behavior wake table (#1095): a service that names its
+	// schema gains the functions and each behavior queue's trigger in
+	// expand, and one that names none loses them in contract. The table is
+	// the database's: the statement that creates the settle function
+	// creates it when it is missing, and no plan drops it.
+	{name: "add-behavior-wake", noSQLite: "SQLite has no wake table", base: filepath.Join(sqlgenFixtures, "fixture-reactions-db"),
+		noSeed:    "the fixture's tables are the behaviors' core's to write",
+		optsAfter: behaviorWake("coordination")},
+	{name: "drop-behavior-wake", noSQLite: "SQLite has no wake table", base: filepath.Join(sqlgenFixtures, "fixture-reactions-db"),
+		noSeed:     "the fixture's tables are the behaviors' core's to write",
+		noConverge: "the wake table is the database's and stays, so the database holds a schema and a table the new version's create.sql does not create",
+		optsBefore: behaviorWake("coordination")},
+}
+
+// behaviorWake names the coordination schema of a version's wake table.
+func behaviorWake(schema string) func(*sqlgen.Options) {
+	return func(o *sqlgen.Options) { o.BehaviorWakeSchema = schema }
 }
 
 // waitingTwice are two ready messages of one order, which the plan that

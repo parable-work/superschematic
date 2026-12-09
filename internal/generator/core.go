@@ -53,6 +53,12 @@ var sqlOutputSchema = json.RawMessage(`{
 			"type": "object",
 			"additionalProperties": false,
 			"properties": {"foldDiacritics": {"type": "boolean"}, "environment": {"type": "boolean"}, "environmentIndex": {"type": "boolean"}}
+		},
+		"behaviorWake": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["schema"],
+			"properties": {"schema": {"type": "string", "pattern": "^[a-z_][a-z0-9_]*$", "maxLength": 63}}
 		}
 	}
 }`)

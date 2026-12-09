@@ -204,6 +204,20 @@ type SQLOutputConfig struct {
 	// conformance sink is installed. The repositories are the DB
 	// service's, which has no outputs.api, so the switch is its own.
 	ConformanceTrace bool `json:"conformanceTrace,omitempty"`
+
+	// BehaviorWake places the database's behavior wake table (#1095). Nil
+	// writes no wake table and no wake trigger.
+	BehaviorWake *SQLBehaviorWakeConfig `json:"behaviorWake,omitempty"`
+}
+
+// SQLBehaviorWakeConfig is outputs.sql.behaviorWake (#1095): where the
+// wake table of the database a DB service's tables live in is kept.
+type SQLBehaviorWakeConfig struct {
+	// Schema is the coordination schema that holds the wake table,
+	// "<schema>"."behavior_wake", which every schema of the database
+	// shares. It is a lowercase Postgres schema name, at most 63 bytes,
+	// that neither starts with pg_ nor is information_schema.
+	Schema string `json:"schema"`
 }
 
 // SQLSearchConfig is outputs.sql.search (#740).
@@ -334,6 +348,15 @@ func (o *Outputs) SQLConformanceTrace() bool {
 // APIStandalone is outputs.api.standalone on an enabled API output (#1098).
 func (o *Outputs) APIStandalone() bool {
 	return o != nil && o.API != nil && o.API.Enabled && o.API.Standalone
+}
+
+// SQLBehaviorWakeSchema is outputs.sql.behaviorWake.schema, or "" for a
+// service with no wake table (#1095).
+func (o *Outputs) SQLBehaviorWakeSchema() string {
+	if o == nil || o.SQL == nil || o.SQL.BehaviorWake == nil {
+		return ""
+	}
+	return o.SQL.BehaviorWake.Schema
 }
 
 // MCPInstructions is outputs.api.mcpInstructions, or "".
@@ -642,6 +665,12 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 		// nothing would say why.
 		if p := sql.ImportPermission; p != strings.TrimSpace(p) {
 			return nil, fmt.Errorf("outputs.sql.importPermission %q must not have surrounding whitespace", p)
+		}
+		// A wake table with no schema is one nobody reads: an empty name is
+		// refused here, and the name's shape where the DDL is written
+		// (sqlgen).
+		if w := sql.BehaviorWake; w != nil && w.Schema == "" {
+			return nil, fmt.Errorf("outputs.sql.behaviorWake.schema must name the Postgres schema that holds the database's wake table")
 		}
 	}
 

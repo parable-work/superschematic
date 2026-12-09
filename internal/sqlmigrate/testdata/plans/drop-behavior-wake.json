@@ -1,0 +1,72 @@
+{
+  "dialect": "postgres",
+  "expanded": "535f4fa9e0793644748f6374f29e2b3f95c313a9c74e9586149a08f5dca0c041",
+  "from": "535f4fa9e0793644748f6374f29e2b3f95c313a9c74e9586149a08f5dca0c041",
+  "hash": "86f3ed0a6dce67debcca03ff100a64815e1e4e124829a1382026f632111fa08d",
+  "service": "fixture-reactions-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER trg_cycle_change_queue_wake ON cycle_change_queue"
+      ],
+      "subject": "trigger/cycle_change_queue/trg_cycle_change_queue_wake",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER trg_cycle_deadline_queue_wake ON cycle_deadline_queue"
+      ],
+      "subject": "trigger/cycle_deadline_queue/trg_cycle_deadline_queue_wake",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER trg_project_change_queue_wake ON project_change_queue"
+      ],
+      "subject": "trigger/project_change_queue/trg_project_change_queue_wake",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER trg_task_change_queue_wake ON task_change_queue"
+      ],
+      "subject": "trigger/task_change_queue/trg_task_change_queue_wake",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "dropFunction",
+      "phase": "contract",
+      "statements": [
+        "DROP FUNCTION behavior_wake_arm()"
+      ],
+      "subject": "function/behavior_wake_arm",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "dropFunction",
+      "phase": "contract",
+      "statements": [
+        "DROP FUNCTION behavior_wake_settle(TEXT)"
+      ],
+      "subject": "function/behavior_wake_settle",
+      "transactional": true
+    }
+  ],
+  "to": "60a035a4f6c98e5fcb576eeece7ecd31d9fbc2e114fd4ef4ec994a239ebb6248",
+  "toModel": null,
+  "version": 1
+}

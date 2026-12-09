@@ -3545,6 +3545,87 @@ queues is refused. A Rust one builds in a
 checkout that sets `[paths] rules_adapter_rust` and `rules_behaviors_rust`,
 as a Rust server with behavior operations does.
 
+### One worker for many schemas: the wake table
+
+A database may hold many schemas, one application each, drained by one
+worker of your own instead of a worker per schema. Reading every schema's
+behavior queues to learn which is due costs a query a queue. The DB
+service's `outputs.sql.behaviorWake` gives the database one table that
+says it (#1095):
+
+```ts
+outputs: { sql: { behaviorWake: { schema: "coordination" } } }
+```
+
+`schema` is the coordination schema, a lowercase Postgres schema name of
+at most 63 bytes that neither starts with `pg_` nor is
+`information_schema`. The table is `"<schema>"."behavior_wake"`, one row a
+queue:
+
+| Column | Holds |
+| --- | --- |
+| `schema_name` | the schema of the queue's table |
+| `queue_name` | the queue's table: `ticket_deadline_queue`, `ticket_change_queue` |
+| `next_due_at` | the earliest time a message of the queue may be due; `infinity` for a queue a settle found idle |
+| `updated_at` | when the row was last written |
+
+Its key is `(schema_name, queue_name)`. The worker reads the queues that
+are due in one statement, `SELECT schema_name, queue_name FROM
+coordination.behavior_wake WHERE next_due_at <= now()`.
+
+Each behavior queue's table of the service, a table's deadlines', its
+changes' and its events', gets a trigger. A message written ready, or made
+ready again, lowers its queue's row to its `due_at` in the writer's own
+transaction: the row commits with the message, and a rollback leaves
+neither. A change is due when it is written. The row is the schema of
+the queue's own table, whatever the writer's `search_path`.
+
+The trigger is deferred to the commit. A writer takes no lock on the
+table while its transaction runs, however long, and holds one only while
+it commits. A row that is already as early is left as it is, under a
+lock writers share. A row that is later is lowered under a lock of the
+schema, so two writers of two queues take their rows in one order and do
+not deadlock, and the later of two writers of one row waits for the
+first's commit and compares again, so the earlier time is never lost. A
+writer in a `REPEATABLE READ` or `SERIALIZABLE` transaction that commits
+after another moved its queue's row gets a serialization failure at its
+commit, as it would from any row it wrote, and retries.
+
+Nothing but the worker moves a row later. Once it has drained a queue it
+calls `behavior_wake_settle('<queue>')`, a function of the queue's own
+schema, in a `READ COMMITTED` transaction:
+
+```sql
+SELECT "app_one".behavior_wake_settle('ticket_deadline_queue');
+```
+
+It locks the row, reads the earliest time a message is due again, a
+ready one's `due_at` or a claimed one's `claim_expires_at`, and writes it,
+or `infinity` for a queue with neither. It answers the new time. It never
+waits for a writer: a row a committing writer holds it leaves, and
+answers null. A row is so never later than a message's due time. A row
+that is too early costs a read that finds nothing; no wake is lost. A
+settle of a `@tenantScoped` queue reads every tenant's messages, so it
+needs `app.tenant_bypass` set to `on`, and is refused without it.
+
+The table is the database's, not the service's. The statement that
+creates the settle function creates the schema and the table when they
+are missing, and no plan and no `drop.sql` drops them. A migration plan
+creates the two functions and the triggers in its expand phase when the
+option is set, and drops them when it goes; `drop.sql` also deletes its
+schema's rows. Rows of a schema dropped any other way stay until you
+delete them.
+
+| Role | Needs |
+| --- | --- |
+| the role that commits a behavior write | `USAGE` on the coordination schema; `SELECT`, `INSERT` and `UPDATE` on the table. The trigger runs with its rights, for a change's message too |
+| the worker | `USAGE` on the coordination schema and on each application's; `SELECT` and `UPDATE` on the table; what it needs to drain the queues |
+| the role that migrates | `CREATE` on the database when it creates the schema and the table, and `USAGE` on the schema when they are there already. Where more than one role migrates, create them ahead, with the statements `create.sql` holds, and grant each role: the statement creates neither when it finds them |
+
+The generated `@behaviorWorker` does not read the table: it runs its own
+table's queues as before. SQLite has no wake table, since a file holds
+one application.
+
 ### Its operations
 
 | | `Ticket`'s Timers, `fireTimer` |

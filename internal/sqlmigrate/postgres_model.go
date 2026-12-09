@@ -280,6 +280,22 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		m.Triggers = append(m.Triggers, trigger)
 	}
 
+	// The behavior wake table's half of the schema (#1095): the statement
+	// that creates the settle function, which creates the database's wake
+	// table when it is missing, the trigger function, and each queue
+	// table's trigger. A plan creates, replaces and drops them as it does
+	// any function and trigger; the table is the database's, and no plan
+	// drops it.
+	if w := out.BehaviorWake; w != nil {
+		m.Functions = append(m.Functions,
+			&Function{Name: sqlgen.BehaviorWakeSettleFunction, Arguments: sqlgen.BehaviorWakeSettleArguments, Definition: w.EnsureSQL()},
+			&Function{Name: sqlgen.BehaviorWakeArmFunction, Definition: w.ArmFunctionSQL()},
+		)
+		for _, q := range w.Queues {
+			m.Triggers = append(m.Triggers, &Trigger{Name: q.TriggerName, Table: q.Table, Definition: q.TriggerSQL(), Origin: q.Row})
+		}
+	}
+
 	schemas := map[string]bool{}
 	for _, view := range out.Projections {
 		// A view without a pool is created beside the tables (D90), in a
