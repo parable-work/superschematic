@@ -38,6 +38,23 @@ type MCPInfo struct {
 	// Idempotency-Key, as the TypeScript router reads it from its
 	// operation table.
 	Idempotent map[string]*ir.IdempotentConfig
+	// EventAccess is what the runtime holds of each event beyond its
+	// definition, by its name (#1106): the permissions a caller needs to
+	// see it and how long a durable log keeps its occurrences.
+	EventAccess map[string]rustEventAccess
+}
+
+// rustEventAccess is an event's required permissions and retention, which
+// the runtime's EventDefinition reads and never sends.
+type rustEventAccess struct {
+	RequiredPermissions []string `json:"requiredPermissions,omitempty"`
+	RetentionSeconds    int      `json:"retentionSeconds,omitempty"`
+}
+
+// rustEvent is an event as the runtime's EventDefinition reads it.
+type rustEvent struct {
+	mcptools.Event
+	rustEventAccess
 }
 
 // rustRouteTool is a tool as the Rust runtime's RouteTool reads it: the
@@ -75,9 +92,14 @@ func (m *MCPInfo) InstructionsRust() string {
 	return rustutil.RawString(m.Instructions)
 }
 
-// EventsRust is the SEP-3415 event table as a Rust raw string literal of its JSON.
+// EventsRust is the SEP-3415 event table as a Rust raw string literal of
+// its JSON, each event with its required permissions and retention.
 func (m *MCPInfo) EventsRust() (string, error) {
-	literal, err := m.EventsLiteral()
+	events := make([]rustEvent, len(m.Events))
+	for i, ev := range m.Events {
+		events[i] = rustEvent{Event: ev, rustEventAccess: m.EventAccess[ev.Name]}
+	}
+	literal, err := mcptools.JSONLiteral(events, true)
 	if err != nil {
 		return "", err
 	}
@@ -147,7 +169,14 @@ func mcpInfo(output *APIOutput, api *apigen.APIOutput, clock codegen.Clock) (*MC
 	if err != nil {
 		return nil, err
 	}
-	info := &MCPInfo{Endpoint: endpoint, Idempotent: map[string]*ir.IdempotentConfig{}}
+	info := &MCPInfo{Endpoint: endpoint, Idempotent: map[string]*ir.IdempotentConfig{}, EventAccess: map[string]rustEventAccess{}}
+	for _, ev := range api.MCPEvents {
+		access := rustEventAccess{RequiredPermissions: ev.RequiredPerms}
+		if ev.RetentionSeconds != ir.DefaultMCPEventRetentionSeconds {
+			access.RetentionSeconds = ev.RetentionSeconds
+		}
+		info.EventAccess[ev.Name] = access
+	}
 	for _, endpoint := range output.AllEndpoints() {
 		if endpoint.Idempotent != nil {
 			info.Idempotent[endpoint.OperationKey()] = endpoint.Idempotent

@@ -42,6 +42,14 @@ pub struct EventDefinition {
     pub input_schema: Value,
     pub payload_schema: Value,
     pub delivery_modes: Vec<String>,
+    /// The permissions a caller needs to see the event, any one of them
+    /// as a route's are checked; empty for any caller. Never sent.
+    #[serde(default, skip_serializing)]
+    pub required_permissions: Vec<String>,
+    /// How long the event's occurrences stay in a durable log, in seconds;
+    /// the log's default when `None`. Never sent.
+    #[serde(default, skip_serializing)]
+    pub retention_seconds: Option<u64>,
 }
 
 /// One event occurrence returned by `events/poll`, `events/stream`, or
@@ -786,7 +794,7 @@ impl EventSet for MemoryEventStore {
     }
 }
 
-fn parse_event_cursor(cursor: &str) -> Result<u64, EventError> {
+pub(super) fn parse_event_cursor(cursor: &str) -> Result<u64, EventError> {
     if cursor.is_empty() || !cursor.bytes().all(|b| b.is_ascii_digit()) {
         return Err(EventError::invalid_params(format!(
             "Invalid event cursor: {cursor:?}"
@@ -797,7 +805,10 @@ fn parse_event_cursor(cursor: &str) -> Result<u64, EventError> {
         .map_err(|_| EventError::invalid_params(format!("Invalid event cursor: {cursor:?}")))
 }
 
-fn default_event_filter_match(args: &Map<String, Value>, data: &Value) -> bool {
+/// The default match of a poll's or a stream's arguments against an
+/// occurrence's payload: each non-null argument equals the payload's member
+/// of its name, as JSON or as text.
+pub fn default_event_filter_match(args: &Map<String, Value>, data: &Value) -> bool {
     if args.is_empty() {
         return true;
     }

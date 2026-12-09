@@ -1019,6 +1019,10 @@ type APIOutput struct {
 	// POST /api/mcp.
 	MCP *MCPInfo
 
+	// MCPEventSettings are each MCP event's retention and longest webhook
+	// subscription, which the durable event set keeps (#1106).
+	MCPEventSettings []MCPEventSetting
+
 	// Row-level multi-tenancy (#923), inspected from schema.Tenancy and
 	// dependent DB schemas (authDb / DB dependencies).
 	HasTenancy                   bool
@@ -1785,6 +1789,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		}
 		mcp.Instructions = opts.MCPInstructions
 		output.MCP = mcp
+		output.MCPEventSettings = mcpEventSettings(apiOutput)
 	}
 	return output, nil
 }

@@ -696,6 +696,18 @@ type API struct {
 	MCPConfirmationKey   string
 	MCPConfirmationStore *MemoryStore
 
+	// MCPTasks and MCPEvents are the tables of the durable task and event
+	// sets the endpoint keeps its tasks and events in (#1106), in
+	// Database, nil for none: the entrypoint builds each over the
+	// database's handle, runs the task work queue's worker in process,
+	// and wakes events/stream on MCPEventsHub, which a Postgres LISTEN on
+	// the event log's channel, MCPEventsListener, feeds, or which is the
+	// SQLite file's commit-hook hub.
+	MCPTasks          *apigen.GoMCPTasks
+	MCPEvents         *apigen.GoMCPEvents
+	MCPEventsHub      string
+	MCPEventsListener string
+
 	// Subscriptions is the variable of the subscribe.Hub passed as
 	// Config.Subscriptions when this API serves @subscribable operations
 	// (#696). Empty when none or for a background entrypoint.
@@ -836,8 +848,11 @@ type Database struct {
 	// Idempotency is true when an API on the database keeps the keys of
 	// its @idempotent operations in it (D140): the entrypoint opens the
 	// database/sql handle over the pool that each one's store reads
-	// through, as the identity store does.
+	// through, as the identity store does. MCPStores is true when an
+	// API's MCP endpoint keeps its tasks or events in it (#1106), which
+	// read through that handle too.
 	Idempotency bool
+	MCPStores   bool
 
 	// Field is the derived config field the connection is read from, and
 	// From the expression that reads it from the first API's config.
@@ -1384,6 +1399,18 @@ func Plan(in Input) (*Server, error) {
 		// A job, worker, deriver or app does not mount the API's generated router.
 		api.ClientVersions = o.HasEnvConfig() && o.EnvConfig.ClientVersions && !s.Background() && s.App == nil
 		planMCP(api, o, s)
+		if api.MCPEvents != nil {
+			if api.Database.SQLite {
+				// The SQLite file's commit hook wakes events/stream.
+				if api.Database.SubscriptionsHub == "" {
+					api.Database.SubscriptionsHub = taken.take(varStem(api.Database.Service) + "Subscriptions")
+				}
+				api.MCPEventsHub = api.Database.SubscriptionsHub
+			} else {
+				api.MCPEventsHub = taken.take(api.Var + "MCPEventsHub")
+				api.MCPEventsListener = taken.take(api.Var + "MCPEventsListener")
+			}
+		}
 	}
 	s.APIs = apis
 	s.planWiring(in)
@@ -2102,7 +2129,16 @@ func templateFuncs() template.FuncMap {
 			return slices.ContainsFunc(databases, func(d *Database) bool { return d.SubscriptionsHub != "" })
 		},
 		"anyPostgresHandle": func(databases []*Database) bool {
-			return slices.ContainsFunc(databases, func(d *Database) bool { return !d.SQLite && (d.Identity || d.Idempotency) })
+			return slices.ContainsFunc(databases, func(d *Database) bool { return !d.SQLite && (d.Identity || d.Idempotency || d.MCPStores) })
+		},
+		"anyMCPStores": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.MCPTasks != nil || a.MCPEvents != nil })
+		},
+		"anyMCPTasks": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.MCPTasks != nil })
+		},
+		"anyMCPEventsListener": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.MCPEventsListener != "" })
 		},
 		"anyCORS": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.CORS })

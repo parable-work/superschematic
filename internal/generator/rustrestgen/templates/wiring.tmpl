@@ -30,6 +30,13 @@
 //! - the grants' authenticator or the access log around the
 //!   implementation's (D156, D181);
 {{- end }}
+{{- if $w.McpTasks }}
+//! - the MCP endpoint's task set, over the `@mcpTasks("tasks")` table, whose
+//!   tasks the `@mcpTasks("work")` queue's worker runs (#1106);
+{{- end }}
+{{- if .WiresMcpEvents }}
+//! - the MCP endpoint's event set, over the `@mcpEvents("log")` table (#1106);
+{{- end }}
 //!
 //! each built in the order the parts take each other and handed to the
 //! implementation's `Wire`, whose methods' defaults are the generated
@@ -47,6 +54,12 @@
 {{- range .RuntimeWorkers }}
 //! - {{ .Name }}, `Wired::{{ .RunFunc }}`;
 {{- end }}
+{{- end }}
+{{- if .ServerRunsMcpTasks }}
+//!
+//! With no @worker of the `@mcpTasks("work")` queue, the server runs the MCP
+//! endpoint's tasks in process, `Wired::run_mcp_tasks`, where it mounts the
+//! endpoint whose routes each task's call runs through (#1106).
 {{- end }}
 
 {{ if $w.SearchEnvironment -}}
@@ -100,12 +113,8 @@ use crate::runtime::moderation::{AuthenticatorOptions as ModerationAuthenticator
 {{ end -}}
 {{ end -}}
 {{ end -}}
-{{ if and $w.Agents (or $w.Search $w.Calendar) -}}
-use crate::runtime::mcp::{CallGate, EndpointTool};
-{{ else if $w.Agents -}}
-use crate::runtime::mcp::CallGate;
-{{ else if or $w.Search $w.Calendar -}}
-use crate::runtime::mcp::EndpointTool;
+{{ with .WiringMcpUse -}}
+{{ . }}
 {{ end -}}
 {{ if and $w.Agents (.RunsRuntime "runs") -}}
 use crate::runtime::orm::agents::{AgentRunRequest, Agents};
@@ -195,7 +204,11 @@ use crate::runtime::providers::Providers;
 {{ with .WiringQueueUse -}}
 {{ . }}
 {{ end -}}
-{{ if .RuntimeWorkers -}}
+{{ if and .WiresMcpEvents (not $w.SQLite) -}}
+#[cfg(feature = "server")]
+use crate::runtime::subscribe::SubscriptionHub;
+{{ end -}}
+{{ if or .RuntimeWorkers .ServerRunsMcpTasks -}}
 use crate::runtime::worker::{run_worker, Options};
 use crate::runtime::{Authenticator, BoxError, Shutdown};
 {{ else -}}
@@ -236,7 +249,7 @@ pub struct WiringDeps {
 /// a part as the generated wiring built it, in the order the parts take
 /// each other, and answers the part the server runs; each default answers
 /// it as built.
-{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .WiringAuthenticates) }}
+{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .WiringAuthenticates $w.McpTasks) }}
 pub trait Wire: Send + Sync {}
 {{- else }}
 pub trait Wire: Send + Sync {
@@ -309,6 +322,26 @@ pub trait Wire: Send + Sync {
         let _ = implementation;
         wired
     }
+{{- $gap = "\n" }}
+{{- end }}
+{{- if $w.McpTasks }}
+{{ $gap }}    /// What runs the tasks of the API's MCP endpoint (#1106), each
+    /// task-backed tool call, which the `@mcpTasks("work")` queue's worker
+    /// takes: `runner` by default, the generated runner, which runs the
+    /// call through the tool's route in process as the task's caller, once
+    /// the server has mounted the endpoint.
+    fn mcp_task_runner(&self, runner: Arc<dyn McpTaskRunner>) -> Arc<dyn McpTaskRunner> {
+        runner
+    }
+
+    /// The permissions a task's subject holds now, which each task's
+    /// recorded permissions are narrowed to before it runs (#1106): none
+    /// by default, so a task runs with the permissions its call held, or
+    /// the identity runtime's user roles on a server that has it
+    /// (`Wired::with_mcp_task_permissions`).
+    fn mcp_task_permissions(&self) -> Option<Arc<dyn McpTaskPermissions>> {
+        None
+    }
 {{- end }}
 }
 {{- end }}
@@ -361,6 +394,17 @@ pub struct Wired {
 {{- end }}
 {{- if $w.Calendar }}
     pub calendar: CalendarOptions,
+{{- end }}
+{{- if $w.McpTasks }}
+    /// The MCP endpoint's tasks (#1106), and what runs them.
+    pub mcp_tasks: SqlTaskSet,
+    pub mcp_task_runner: Arc<dyn McpTaskRunner>,
+    pub mcp_route_runner: McpRouteTaskRunner,
+    pub mcp_task_permissions: Option<Arc<dyn McpTaskPermissions>>,
+{{- end }}
+{{- if .WiresMcpEvents }}
+    /// The MCP endpoint's events (#1106).
+    pub mcp_events: SqlEventSet,
 {{- end }}
 {{- if .WiringAuthenticates }}
     /// The implementation's `Wire`, which `wrap_authenticator` asks for the
@@ -424,11 +468,43 @@ impl Wired {
         agents.set_inbound(inbound.clone());
 {{- end }}
 {{- end }}
-{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .WiringAuthenticates) }}
+{{- if $w.McpTasks }}
+{{- if $w.McpWork }}
+        let mcp_work = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ $w.McpWorkConst }})?;
+{{- end }}
+        let mcp_tasks = SqlTaskSet::{{ if $w.SQLite }}sqlite{{ else }}postgres{{ end }}(deps.db.clone(), {{ $w.McpTaskTableExpr }}){{ if $w.McpWork }}
+            .with_work_queue(mcp_work){{ end }}{{ if .MCP }}
+            .with_tools_json(crate::router::mcp::TOOLS)?{{ end }};
+        let mcp_route_runner = McpRouteTaskRunner::new();
+{{- end }}
+{{- if .WiresMcpEvents }}
+        let mcp_event_definitions: Vec<EventDefinition> =
+            serde_json::from_str(crate::router::mcp::EVENTS)?;
+        let mcp_events = SqlEventSet::{{ if $w.SQLite }}sqlite{{ else }}postgres{{ end }}(
+            deps.db.clone(),
+            {{ $w.McpEventLogTableExpr }},
+            mcp_event_definitions,
+        );
+{{- if $w.McpEventSubscriptions }}
+        // A webhook subscription's secret is sealed with the field keys.
+        let mcp_events = match tables.keys() {
+            Some(keys) => mcp_events.with_subscriptions(
+                {{ $w.McpEventSubscriptionTableExpr }},
+                Arc::clone(keys),
+            ),
+            None => mcp_events,
+        };
+{{- end }}
+{{- end }}
+{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .WiringAuthenticates .WiresMcpStores) }}
         // No part asks `wire` for anything, nor does `handlers`.
         let _ = wire;
         Ok(Self { tables })
 {{- else }}
+{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .WiringAuthenticates $w.McpTasks) }}
+        // No part asks `wire` for anything, nor does `handlers`.
+        let _ = wire;
+{{- end }}
         Ok(Self {
             tables,
 {{- if $w.Notifier }}
@@ -448,6 +524,15 @@ impl Wired {
 {{- end }}
 {{- if $w.Calendar }}
             calendar: wire.calendar(),
+{{- end }}
+{{- if $w.McpTasks }}
+            mcp_tasks,
+            mcp_task_runner: wire.mcp_task_runner(Arc::new(mcp_route_runner.clone())),
+            mcp_route_runner,
+            mcp_task_permissions: wire.mcp_task_permissions(),
+{{- end }}
+{{- if .WiresMcpEvents }}
+            mcp_events,
 {{- end }}
 {{- if .WiringAuthenticates }}
             wire,
@@ -685,6 +770,66 @@ impl Wired {
 {{- end }}
     }
 {{- end }}
+{{- if $w.McpTasks }}
+
+    /// The task set of the API's MCP endpoint (#1106), over the
+    /// `@mcpTasks("tasks")` table.
+    pub fn mcp_tasks(&self) -> Arc<dyn TaskSet> {
+        Arc::new(self.mcp_tasks.clone())
+    }
+
+    /// The generated runner of the endpoint's tasks, which the server
+    /// passes the endpoint (`EndpointOptions::with_task_runner`): once it
+    /// mounts the endpoint, each task's call runs through its tool's route.
+    pub fn mcp_route_runner(&self) -> McpRouteTaskRunner {
+        self.mcp_route_runner.clone()
+    }
+
+    /// The parts with `permissions`, what each task's subject holds now,
+    /// unless the implementation's `Wire::mcp_task_permissions` named its
+    /// own: a server that signs its users in with the identity runtime
+    /// passes its users' roles (`IdentityTaskPermissions`, #1106).
+    #[must_use]
+    pub fn with_mcp_task_permissions(mut self, permissions: Arc<dyn McpTaskPermissions>) -> Self {
+        if self.mcp_task_permissions.is_none() {
+            self.mcp_task_permissions = Some(permissions);
+        }
+        self
+    }
+{{- if .ServerRunsMcpTasks }}
+
+    /// Runs the MCP endpoint's tasks{{ if $w.SQLite }} on the file{{ end }}, which the server runs in
+    /// process (#1106): each message of the queue {{ $w.McpWork }} starts, resumes
+    /// or cancels a task, which `Wire::mcp_task_runner` runs, or prunes the
+    /// expired tasks (`McpTaskWorker::handle`).
+    pub async fn run_mcp_tasks(
+        &self,
+        options: Options,
+        shutdown: Shutdown,
+    ) -> Result<(), QueueError> {
+        let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ $w.McpWorkConst }})?;
+{{- template "mcp-task-worker" $w }}
+    }
+{{- end }}
+{{- end }}
+{{- if .WiresMcpEvents }}
+
+    /// The event set of the API's MCP endpoint (#1106), over the
+    /// `@mcpEvents("log")` table: a stream waits for the next occurrence,
+    /// woken by {{ if $w.SQLite }}a commit to the file{{ else }}this process's publishes{{ end }}.
+    pub fn mcp_events(&self) -> Arc<dyn EventSet> {
+        Arc::new(self.mcp_events.clone())
+    }
+{{- if not $w.SQLite }}
+
+    /// `mcp_events`, whose streams wake on the change notices `hub` hears
+    /// too, which the publishes of every replica send.
+    #[cfg(feature = "server")]
+    pub fn mcp_events_on(&self, hub: &SubscriptionHub) -> Arc<dyn EventSet> {
+        Arc::new(self.mcp_events.clone().with_hub(hub))
+    }
+{{- end }}
+{{- end }}
 {{- range .RuntimeWorkers }}
 {{- if eq .Runtime "notifier" }}
 
@@ -737,6 +882,20 @@ impl Wired {
             async move { agents.handle(request).await.map_err(BoxError::from) }
         };
         run_worker(self.inbound.run_queue(), handle, options, shutdown).await
+    }
+{{- else if eq .Runtime "mcptasks" }}
+
+    /// Runs the worker {{ .Name }} of the queue {{ .Queue }}{{ if $w.SQLite }} on the file{{ end }}: each message
+    /// starts, resumes or cancels a task of the MCP endpoint, which
+    /// `Wire::mcp_task_runner` runs, or prunes the expired tasks
+    /// (`McpTaskWorker::handle`, #1106).
+    pub async fn {{ .RunFunc }}(
+        &self,
+        options: Options,
+        shutdown: Shutdown,
+    ) -> Result<(), QueueError> {
+        let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ .QueueConst }})?;
+{{- template "mcp-task-worker" $w }}
     }
 {{- else if and (eq .Runtime "audience") (not $w.SQLite) }}
 
@@ -870,3 +1029,21 @@ impl Wired {
 {{- end }}
 {{- end }}
 }
+{{- define "mcp-task-worker" }}
+{{- if .SQLite }}
+        let queue = PartQueue::<McpTaskWork>::of(&Store::from(self.tables.clone()), definition)?;
+{{- else }}
+        let queue = PostgresQueue::<McpTaskWork>::new(self.tables.pool().clone(), definition);
+{{- end }}
+        // Each task runs as its call was made, with no more permissions.
+        let mut worker =
+            McpTaskWorker::new(self.mcp_tasks.clone(), Arc::clone(&self.mcp_task_runner));
+        if let Some(permissions) = &self.mcp_task_permissions {
+            worker = worker.with_current_permissions(Arc::clone(permissions));
+        }
+        let handle = move |message: McpTaskWork| {
+            let worker = worker.clone();
+            async move { worker.handle(message).await }
+        };
+        run_worker(queue, handle, options, shutdown).await
+{{- end }}

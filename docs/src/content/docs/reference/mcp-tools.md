@@ -1223,12 +1223,89 @@ status message, `input_requests`, terminal result/error, and TTL expiry) and
 `McpTaskWork` (transactional work queue) automatically so `sqlgen`, `ormgen`,
 and workers persist and resume tasks across restarts and replicas.
 
+In TypeScript the tasks are durable now. A server whose database declares both
+classes, and whose endpoint serves a task tool, builds the runtime's
+`SqlMcpTaskStore` over them (`mcpTaskStore` in the API package's `mcp.ts`), on
+Postgres or SQLite. `tools/call` writes the task and its first work message in
+one transaction. A repeat with the same `idempotencyKey` answers the same task.
+Declare a `@worker` of the work queue to run the tasks:
+
+```ts
+@worker({ queue: McpTaskWork })
+export abstract class RunMcpTasks {}
+```
+
+Its entrypoint runs each task's tool call through the API's router, as the
+task's caller, and records the result, a tool error, a failure, or nothing for
+a task cancelled meanwhile.
+
+A task never runs with more than its caller could do. `tools/call` records the
+caller's principal in the task's `callerJson`: its subject, the calling
+service, and the permissions it was granted, an API key's narrowed ones among
+them. The worker runs the call with exactly those. When the API uses the
+identity runtime, the worker also looks the user up and keeps only the
+permissions the user's roles still grant, so a role revoked since takes
+effect. A user since disabled fails the task. An implementation may export
+`mcpTaskPrincipal(deps)`, which answers a function from the task's caller to
+the principal, to look the caller up instead. Its answer is narrowed the same
+way. A task whose row has no `callerJson` fails and runs nothing. A Workers
+drain does not run tasks yet.
+
+In a generated Go server, the API package's `MCPTaskStore` builds the task set
+over these tables on Postgres or SQLite, and `main.go` sets it as
+`Config.MCP.Tasks`. The replica that accepts a task-enabled call runs it
+through the tool's route as the caller. It writes the result, the failure, or
+the progress (`mcp.TaskOf(ctx).Progress`) to the task row, and stamps the row
+while the call runs. Every replica runs the work queue's worker in process.
+The worker fails a task whose replica stopped before its call ended, with code
+`-32603` and a message that asks the client to call the tool again. A
+completed, failed, or cancelled task reads the same on any replica and after
+a restart, until its TTL ends. A call that was cut off is not run again.
+
+The task row's `callerJson` records the creating caller: the subject, the
+deployable, and the permissions the caller held, with an API key's narrowing.
+The call runs with those permissions only. With the identity runtime, the call
+also loses any of them that the subject no longer holds. A task whose row has
+no `callerJson` fails without running.
+
 ### Protocol behavior
 
 - `server/discover` advertises `capabilities.extensions["io.modelcontextprotocol/tasks"] = {}` whenever a `TaskSet` is wired on the MCP endpoint (`options.mcp.tasks` in TypeScript, `Config.MCP.Tasks` in Go, `RouterOptions.mcp.tasks` in Rust).
 - When a `2026-07-28` client advertises `io.modelcontextprotocol/tasks`, `tools/call` runs pre-flight route checks first, creates a task, and returns `resultType: "task"` with `taskId`, `status: "working"`, `pollIntervalMs`, and `ttlMs`.
 - When `mode: "required"` and the client does not advertise `io.modelcontextprotocol/tasks`, the endpoint refuses the call with a tool error (`code: "task_extension_required"`). When `mode: "optional"`, the tool runs synchronously as usual.
 - Clients poll via `tasks/get`, answer mid-flight `input_required` prompts via `tasks/update`, and cooperatively cancel via `tasks/cancel`. All task methods enforce caller isolation and TTL expiration.
+
+In Rust, a generated server keeps its tasks in the database when the API's
+database declares `@mcpTasks("tasks")`. The crate's `Wired` builds a
+`SqlTaskSet` on Postgres or on the SQLite file, and the server passes it to
+the endpoint. A task survives a restart, and every replica sees it. The
+`@queue() @mcpTasks("work")` queue gets a message for each start, resume and
+cancel.
+
+The server runs that queue in its own process, with `Wired::run_mcp_tasks`,
+and stops it when it stops. Each task runs through the generated runner,
+`McpRouteTaskRunner`, which the server mounts on the endpoint. The runner
+calls the tool's own route with the task's arguments, as the synchronous
+`tools/call` does. The route's auth and permission checks see the task's
+caller, not the server. The runner records the result, or the failure, in
+the task's row; a cancelled or expired task stops. `Wire::mcp_task_runner`
+takes the generated runner and may return another.
+
+An API may declare a `@worker` of the work queue instead. That worker runs
+the queue through `Wired`, and the server does not. The worker mounts no
+endpoint, so its tasks fail unless `Wire::mcp_task_runner` returns a runner
+of the implementation's.
+
+A Rust task runs as the call that created it. The row's `callerJson` holds
+the caller's subject, its service and the permissions the call held, an API
+key's narrowing among them. The task never runs with more permissions than
+the call held. A server whose API signs its users in with the identity
+runtime also drops the permissions the user no longer holds, such as those
+of a revoked role: it narrows each task to the roles the identity store
+grants the user now (`IdentityTaskPermissions`). A server without the
+identity runtime keeps the permissions the call held, unless
+`Wire::mcp_task_permissions` returns a lookup. A row with no `callerJson`
+fails and does not run.
 
 ## MCP Events (`io.modelcontextprotocol/events`, SEP-3415)
 
@@ -1271,4 +1348,51 @@ export class OrderEvents {
 ### Runtime endpoints
 
 Wire an `EventSet` (`options.mcp.events` in TypeScript, `Config.MCP.Events` in Go, `RouterOptions.mcp.events` in Rust) to advertise `capabilities.extensions["io.modelcontextprotocol/events"] = { deliveryModes }` in `server/discover` and serve `events/list`, `events/poll`, `events/stream` (SSE), `events/subscribe`, and `events/unsubscribe`.
+
+In TypeScript a server whose database declares `@mcpEvents("log")` builds the
+runtime's `SqlMcpEventStore` over it (`mcpEventStore` in `mcp.ts`) and wires it
+for you. `events/poll` and `events/stream` read the log, so every replica
+answers the same cursors. A stream wakes on the database's change notices
+(Postgres `LISTEN` on `superschematic_changes`, a SQLite file's commits in the
+process), and looks again every 30 seconds. Each event's occurrences are kept
+for its `retentionSeconds`. A cursor older than that is answered
+`truncated: true`. `events/subscribe` keeps a subscription in
+`@mcpEvents("subscriptions")` with its secret encrypted. Writing database
+events into the log, and delivering webhooks, are not built yet.
+
+An event is read only by a caller its operation's route would admit. An event
+whose operation needs a signed-in caller, or names permissions, is left out of
+`events/list` for any other caller, and `events/poll`, `events/stream` and
+`events/subscribe` answer it as an unknown event. The check is the route's:
+the implementation's `permissionMatcher` when it exports one.
+
+In a generated Go server, the API package's `MCPEventStore` builds the event
+set over `@mcpEvents("log")` and `@mcpEvents("subscriptions")` on Postgres or
+SQLite, and `main.go` sets it as `Config.MCP.Events`. Each occurrence in the
+log has the next `seq`, which is its cursor. The log keeps an event's
+occurrences for its `retentionSeconds`, and always keeps the last one. A poll
+from a cursor older than the oldest kept occurrence is `truncated`. On
+Postgres, a write to the log sends `NOTIFY superschematic_mcp_events` with the
+`seq` as the payload, and each replica's LISTEN wakes its `events/stream`
+readers. On SQLite, the file's commit hook wakes them. `events/subscribe` stores
+the caller's subscription with its signing secret sealed by the database's
+field keys. An event whose operation names permissions is listed and served
+only to a caller who passes the same permission check as a route with those
+permissions. The Go server does not yet write the log from database `@event`
+rows or deliver webhooks.
+
+In Rust, a generated server keeps its events' occurrences in the database
+when the API's database declares `@mcpEvents("log")`. The crate's `Wired`
+builds a `SqlEventSet` with the API's event definitions. With
+`@mcpEvents("subscriptions")` it also keeps webhook subscriptions there, with
+each secret sealed by the field keys. The app appends an occurrence with
+`SqlEventSet::publish`. `events/stream` waits up to 25 seconds for the next
+occurrence when none is past its cursor. On Postgres, a publish sends a
+notice on `superschematic_changes`, so the streams of every replica wake. On
+SQLite, a commit to the file wakes them.
+
+A Rust event with required permissions is hidden from a caller who lacks
+them. `events/list` leaves it out, and `events/poll`, `events/stream` and
+`events/subscribe` answer that the event is unknown. The endpoint checks
+them as it checks a tool's, through the authenticator's `permits`.
 

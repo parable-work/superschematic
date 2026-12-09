@@ -29,6 +29,17 @@ func planMCP(api *API, o *apigen.APIOutput, s *Server) {
 		return
 	}
 	api.MCP = true
+	if api.Database != nil && (o.MCP.Tasks != nil || o.MCP.Events != nil) {
+		// The durable task and event sets read and write the API's
+		// database through its database/sql handle (#1106).
+		if o.MCP.Tasks != nil && o.MCP.Tasks.Database == api.Database.Service {
+			api.MCPTasks = o.MCP.Tasks
+		}
+		if o.MCP.Events != nil && o.MCP.Events.Database == api.Database.Service {
+			api.MCPEvents = o.MCP.Events
+		}
+		api.Database.MCPStores = api.MCPTasks != nil || api.MCPEvents != nil
+	}
 	if o.MCP.ConfirmationKey != "" && api.Config {
 		api.MCPConfirmationKey = api.Var + "Config." + o.MCP.ConfirmationKey
 		if api.RateLimitStore != nil {
@@ -37,6 +48,15 @@ func planMCP(api *API, o *apigen.APIOutput, s *Server) {
 			api.MCPConfirmationStore = api.MemoryStores[0].Store
 		}
 	}
+}
+
+// MCPDialect is the runtime's dialect of the database the endpoint's
+// durable task and event sets keep their rows in.
+func (a *API) MCPDialect() string {
+	if a.Database != nil && a.Database.SQLite {
+		return "runtimemcp.SQLite"
+	}
+	return "runtimemcp.Postgres"
 }
 
 // MCPGate reports whether the endpoint holds a call to an agent run's
@@ -62,6 +82,12 @@ func (a *API) MCPOptions() []string {
 	}
 	if a.MCPTools() {
 		out = append(out, "Tools: "+a.Package+".MCPTools("+a.Database.Var+".CrossTables(), "+a.WiringVar()+")")
+	}
+	if a.MCPTasks != nil {
+		out = append(out, "Tasks: "+a.Var+"MCPTasks")
+	}
+	if a.MCPEvents != nil {
+		out = append(out, "Events: "+a.Var+"MCPEvents")
 	}
 	return out
 }

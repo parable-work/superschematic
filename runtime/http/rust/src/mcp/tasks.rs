@@ -148,6 +148,27 @@ pub struct TaskCreateRequest {
     pub ttl_ms: u64,
     pub cancellable: bool,
     pub status_message: Option<String>,
+    /// The caller's principal as the call established it, which a durable
+    /// store keeps so the task runs with no more than the caller could do;
+    /// `None` when the endpoint established none.
+    pub caller_principal: Option<TaskCaller>,
+}
+
+/// The principal a task's call was made as: its subject, the calling
+/// service's deployable, and the permissions the call held, an API key's
+/// narrowing among them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCaller {
+    /// The principal's subject; empty for a call with none.
+    #[serde(default)]
+    pub subject: String,
+    /// The calling service's deployable, when a service called.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployable: Option<String>,
+    /// The permissions the call held, as granted.
+    #[serde(default)]
+    pub permissions: Vec<String>,
 }
 
 /// Error returned by a [`TaskSet`] that maps directly to a JSON-RPC error.

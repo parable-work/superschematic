@@ -16,6 +16,12 @@
 {{- end }}
 
 import type { {{ if .MCP.Events }}McpEventDefinition, {{ end }}McpRouteTool } from '{{ .RuntimePackage }}/mcp';
+{{- if .MCPDurableImports }}
+import { {{ join .MCPDurableImports ", " }} } from '{{ .RuntimePackage }}/mcp';
+{{- end }}
+{{- if .DurableMCPTasks }}
+import { {{ .MCPTaskWorkConst }} } from '{{ .Deps.DatabaseTypesPackage }}{{ .QueuesEntry }}';
+{{- end }}
 
 export const mcpTools: readonly McpRouteTool[] = {{ .MCP.ToolsLiteral }};
 {{- if .MCP.Events }}
@@ -25,4 +31,63 @@ export const mcpEvents: readonly McpEventDefinition[] = {{ .MCP.EventsLiteral }}
 {{- if .MCP.Instructions }}
 
 export const mcpInstructions: string = {{ tsString .MCP.Instructions }};
+{{- end }}
+{{- if .DurableMCPTasks }}
+
+/** The table of {{ .Deps.Database }} that keeps the durable MCP tasks (@mcpTasks("tasks"), SEP-2663). */
+export const mcpTaskTable: McpTaskTable = {{ .MCPTaskTableLiteral }};
+
+/**
+ * The endpoint's durable task set over db, {{ .Deps.Database }}'s connection: each
+ * task a row of mcpTaskTable, each of its steps a message of the
+ * @mcpTasks("work") queue {{ .Deps.MCPTasks.Work }}, which a @worker of the queue runs
+ * through this API's router as the task's caller (mcpTaskRunner).
+ */
+export function mcpTaskStore(db: McpStoreDatabase): SqlMcpTaskStore {
+  return new SqlMcpTaskStore(db, { table: mcpTaskTable, work: {{ .MCPTaskWorkConst }}, tools: mcpTools });
+}
+{{- end }}
+{{- if .DurableMCPEvents }}
+
+/** The log of {{ .Deps.Database }} that keeps the MCP events' occurrences (@mcpEvents("log"), SEP-3415). */
+export const mcpEventLog: McpEventLogTable = {{ .MCPEventLogLiteral }};
+{{- if .MCPEventSubscriptionsLiteral }}
+
+/** The table of {{ .Deps.Database }} that keeps the webhook subscriptions (@mcpEvents("subscriptions")). */
+export const mcpEventSubscriptions: McpEventSubscriptionTable = {{ .MCPEventSubscriptionsLiteral }};
+{{- end }}
+
+/**
+ * What each event asks of its reader, as its operation's route asks its
+ * caller: a principal, and one of the permissions named.
+ */
+export const mcpEventRequirements: Readonly<Record<string, McpEventRequirement>> = {{ .MCPEventRequirementsLiteral }};
+
+/**
+ * The endpoint's durable event set over db, {{ .Deps.Database }}'s connection:
+ * events/poll and events/stream read mcpEventLog, each event's occurrences
+ * kept for its retentionSeconds{{ if .MCPEventSubscriptionsLiteral }}, and events/subscribe keeps each webhook
+ * subscription in mcpEventSubscriptions, its secret sealed with
+ * options.fieldKeys{{ end }}. options.subscriptions, the database's change
+ * notices, wakes a stream when another replica publishes. A reader sees
+ * only the events whose mcpEventRequirements its principal meets, by
+ * options.permissionMatcher, the implementation's, as its routes are
+ * checked.
+ */
+export function mcpEventStore(
+  db: McpStoreDatabase,
+  options: Omit<SqlMcpEventStoreOptions, 'definitions'> & { readonly permissionMatcher?: PermissionMatcher } = {},
+): SqlMcpEventStore {
+  const { permissionMatcher, authorizeEvent, ...rest } = options;
+  const permitted = mcpEventAuthorizer(mcpEventRequirements, permissionMatcher);
+  return new SqlMcpEventStore(db, {
+    definitions: mcpEvents,
+    log: mcpEventLog,
+    subscriptionTable: {{ if .MCPEventSubscriptionsLiteral }}mcpEventSubscriptions{{ else }}null{{ end }},
+    retentionSeconds: {{ .MCPEventRetentionLiteral }},
+    webhookMaxTtlSeconds: {{ .MCPEventWebhookMaxTTLLiteral }},
+    ...rest,
+    authorizeEvent: (caller, def, who) => permitted(caller, def, who) && (authorizeEvent?.(caller, def, who) ?? true),
+  });
+}
 {{- end }}

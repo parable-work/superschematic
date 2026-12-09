@@ -382,6 +382,8 @@ func runtimeOf(deps DepsInfo, queue string) string {
 		return WorkerSearch
 	case slices.Contains(deps.Routes.AudienceQueues, queue):
 		return WorkerAudience
+	case deps.MCPTasks != nil && queue == deps.MCPTasks.Work:
+		return WorkerMCPTasks
 	}
 	return ""
 }

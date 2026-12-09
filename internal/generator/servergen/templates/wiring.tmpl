@@ -16,7 +16,7 @@ exactly as a server does.
 {{- if anyPlainSQLite .Databases }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/sqlitefile"
 {{- end }}
-{{- if anySubscriptions .Databases }}
+{{- if or (anySubscriptions .Databases) (anyMCPEventsListener .APIs) }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/subscribe"
 {{- end }}
 {{- if anyIdempotent .APIs }}
@@ -25,7 +25,7 @@ exactly as a server does.
 {{- if anyIdentity .APIs }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/identity"
 {{- end }}
-{{- if anyMCPConfirmationStore .APIs }}
+{{- if or (anyMCPConfirmationStore .APIs) (anyMCPStores .APIs) }}
 	runtimemcp "{{ .Naming.HTTPRuntimeGoModule }}/mcp"
 {{- end }}
 {{- if .Clients }}
@@ -38,7 +38,7 @@ exactly as a server does.
 {{- if anyQueues .Databases }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/wake"
 {{- end }}
-{{- if .Worker }}
+{{- if or .Worker (anyMCPTasks .APIs) }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/worker"
 {{- end }}
 {{- if .EnvironmentSearch }}
@@ -171,9 +171,9 @@ exactly as a server does.
 	{{ .Package }}.OnEnqueue(wakes.Enqueued)
 	{{ .Package }}.TraceparentFromContext(telemetry.Traceparent)
 {{- end }}
-{{- if and .Idempotency (not .Identity) }}
-	// The handle the idempotency keys in {{ .Service }} are read and written
-	// through (D140), over the same pool.
+{{- if and (or .Idempotency .MCPStores) (not .Identity) }}
+	// The handle the {{ if .Idempotency }}idempotency keys{{ end }}{{ if and .Idempotency .MCPStores }} and the {{ end }}{{ if .MCPStores }}MCP tasks and events{{ end }} in {{ .Service }} are read and written
+	// through ({{ if .Idempotency }}D140{{ end }}{{ if and .Idempotency .MCPStores }}, {{ end }}{{ if .MCPStores }}#1106{{ end }}), over the same pool.
 	{{ .Var }}SQL := stdlib.OpenDBFromPool({{ .Var }}Pool)
 	defer {{ .Var }}SQL.Close()
 {{- end }}
