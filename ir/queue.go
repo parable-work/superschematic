@@ -359,6 +359,14 @@ type Worker struct {
 	// it; the data forms have no key for it.
 	Events []BehaviorWorkerEvent `json:"events,omitempty" yaml:"events,omitempty" jsonschema:"-"`
 
+	// BoundSinks are a behavior worker's sinks (BehaviorWorker.Sinks) as
+	// the loader resolved them (#1096), in the order of Events and, for one
+	// event, its operation sinks in the order declared and then its host
+	// sinks in the order declared. An event with one is dispatched by what
+	// they say, and a TypeScript worker hands it to no method of the API's
+	// Workers. The loader fills it; the data forms have no key for it.
+	BoundSinks []*EventSinkBinding `json:"boundSinks,omitempty" yaml:"boundSinks,omitempty" jsonschema:"-"`
+
 	// Concurrency is how many messages an instance handles at a time.
 	// Zero is DefaultWorkerConcurrency; an environment's settings change
 	// it.
@@ -415,6 +423,11 @@ type BehaviorWorkerConfig struct {
 	// the core checks a move's permission against (a Workflow transition's
 	// that a Timers deadline's then makes). None unless set.
 	Permissions []string `json:"permissions,omitempty" yaml:"permissions,omitempty"`
+
+	// Sinks bind the events the table's behaviors emit to targets the
+	// schema names, with no method of the project's (#1096): each an
+	// operation of the schema or a named host sink. None unless set.
+	Sinks []*EventSink `json:"sinks,omitempty" yaml:"sinks,omitempty"`
 }
 
 // BehaviorWorkerSubject is the subject a behavior worker's commands run as

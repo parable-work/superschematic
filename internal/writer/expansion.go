@@ -90,9 +90,10 @@ func withoutExpansion(schema *ir.Schema) *ir.Schema {
 		view.Workers[i] = worker
 		if worker != nil && worker.Origin != "" {
 			// A behavior worker names its table; the loader gave it the
-			// queues and the events it hands to the Workers (D103, D104).
+			// queues and the events it hands to the Workers (D103, D104),
+			// and what its sinks resolve to (#1096).
 			copied := *worker
-			copied.Queue, copied.Queues, copied.Events, copied.Origin = "", nil, nil, ""
+			copied.Queue, copied.Queues, copied.Events, copied.BoundSinks, copied.Origin = "", nil, nil, nil, ""
 			view.Workers[i] = &copied
 		}
 	}

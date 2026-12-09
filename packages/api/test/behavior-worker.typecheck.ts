@@ -2,7 +2,7 @@
 // run: @behaviorWorker takes a class, the table, and an optional options
 // object, and goes on a class with no members (D103).
 import { behaviorWorker } from "@superschematic/api";
-import type { BehaviorWorkerOptions } from "@superschematic/api";
+import type { BehaviorWorkerOptions, EventSink, EventSinkSource, HostEventSink, OperationEventSink } from "@superschematic/api";
 
 declare abstract class Ticket {
   id: string;
@@ -35,3 +35,44 @@ export class Methods {
   @behaviorWorker(Ticket)
   run(): void {}
 }
+
+// An event sink (#1096) is data: the event's use and kind, one target, and
+// a mapping whose sources are event.key, event.at, event.id or one payload
+// field by name, with constants the schema writes.
+declare abstract class TicketWoke {
+  ticket: string;
+  schedule: string;
+}
+
+const operationSink: OperationEventSink = { use: "Schedules", kind: "run", operation: "TicketActions.statusTransition", map: { id: "event.key" }, constants: { to: "working" } };
+const hostSink: HostEventSink = { use: "Schedules", kind: "run", host: "wake", payload: TicketWoke, map: { ticket: "event.key", schedule: "payload.name" } };
+const sinks: readonly EventSink[] = [operationSink, hostSink];
+const source: EventSinkSource = "event.id";
+void [sinks, source];
+
+@behaviorWorker(Ticket, { sinks: [operationSink, hostSink] })
+export abstract class SunkTicketEvents {}
+
+// @ts-expect-error a source is a string, not a function of the event
+@behaviorWorker(Ticket, { sinks: [{ use: "Schedules", kind: "run", operation: "TicketActions.statusTransition", map: { id: (event: { key: string }) => event.key } }] })
+export abstract class ClosureSource {}
+
+// @ts-expect-error a source names the event or one payload field
+@behaviorWorker(Ticket, { sinks: [{ use: "Schedules", kind: "run", operation: "TicketActions.statusTransition", map: { id: "row.id" } }] })
+export abstract class UnknownSource {}
+
+// @ts-expect-error a sink takes no handler
+@behaviorWorker(Ticket, { sinks: [{ use: "Schedules", kind: "run", handle: async () => {} }] })
+export abstract class InlineHandler {}
+
+// @ts-expect-error a sink has one target, an operation or a host sink
+@behaviorWorker(Ticket, { sinks: [{ use: "Schedules", kind: "run", operation: "TicketActions.statusTransition", host: "wake", payload: TicketWoke }] })
+export abstract class TwoTargets {}
+
+// @ts-expect-error a host sink's payload is a class, not its name
+@behaviorWorker(Ticket, { sinks: [{ use: "Schedules", kind: "run", host: "wake", payload: "TicketWoke" }] })
+export abstract class PayloadByName {}
+
+// @ts-expect-error a constant is a string, a number or a boolean
+@behaviorWorker(Ticket, { sinks: [{ use: "Schedules", kind: "run", operation: "TicketActions.statusTransition", constants: { to: ["working"] } }] })
+export abstract class ListConstant {}

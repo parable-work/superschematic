@@ -151,6 +151,10 @@ func generateDefinition(reg *registry.Registry, profiled bool) ([]byte, error) {
 		return nil, err
 	}
 
+	if err := constrainEventSinks(defs); err != nil {
+		return nil, err
+	}
+
 	if err := replaceDisplayDefs(defs, reg); err != nil {
 		return nil, err
 	}
@@ -733,6 +737,41 @@ func behaviorWorkerQueue(defs map[string]any) error {
 	def["required"] = kept
 	def["if"] = map[string]any{"not": map[string]any{"required": []any{"behaviorWorker"}}}
 	def["then"] = map[string]any{"required": []any{"queue"}}
+	return nil
+}
+
+// constrainEventSinks closes what a behavior worker's sink holds (#1096),
+// which the reflector cannot see: a source of its map is a string of the
+// source pattern (ir.EventSinkSourcePattern), so nothing but event.key,
+// event.at, event.id or one payload field is one, and a constant is a
+// string, a number or a boolean. A host sink's name is held to its
+// pattern. The reflected map values are any string and any value.
+func constrainEventSinks(defs map[string]any) error {
+	props, err := propertiesOf(defs, "EventSink")
+	if err != nil {
+		return err
+	}
+	sources, ok := props["map"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("$defs/EventSink has no map property")
+	}
+	sources["additionalProperties"] = map[string]any{"type": "string", "pattern": ir.EventSinkSourcePattern}
+	constants, ok := props["constants"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("$defs/EventSink has no constants property")
+	}
+	constants["additionalProperties"] = map[string]any{
+		"oneOf": []any{
+			map[string]any{"type": "string"},
+			map[string]any{"type": "number"},
+			map[string]any{"type": "boolean"},
+		},
+	}
+	host, ok := props["host"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("$defs/EventSink has no host property")
+	}
+	host["pattern"] = ir.EventSinkHostPattern
 	return nil
 }
 

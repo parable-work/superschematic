@@ -447,12 +447,56 @@ func (e *emitter) emitBehaviorWorker(worker *ir.Worker) {
 	if len(worker.BehaviorWorker.Permissions) > 0 {
 		parts = append(parts, "permissions: "+stringListLiteral(worker.BehaviorWorker.Permissions))
 	}
+	if sinks := worker.BehaviorWorker.Sinks; len(sinks) > 0 {
+		items := make([]string, 0, len(sinks))
+		for _, sink := range sinks {
+			if sink != nil {
+				items = append(items, e.eventSinkLiteral(worker, sink))
+			}
+		}
+		parts = append(parts, "sinks: ["+strings.Join(items, ", ")+"]")
+	}
 	if len(parts) > 0 {
 		args += ", " + objectLiteral(parts)
 	}
 	e.body.WriteString("\n")
 	e.comment("", worker.Comment)
 	fmt.Fprintf(&e.body, "@%s(%s)\nexport abstract class %s {}\n", e.use("behaviorWorker"), args, e.ident(worker.Name, "worker"))
+}
+
+// eventSinkLiteral renders one sink of a behavior worker as the object the
+// reader reads it from (#1096): its use and kind, its target, a host sink's
+// payload the class itself, and its map and constants, their members in
+// name order.
+func (e *emitter) eventSinkLiteral(worker *ir.Worker, sink *ir.EventSink) string {
+	parts := []string{"use: " + quote(sink.Use), "kind: " + quote(sink.Kind)}
+	if sink.Operation != "" {
+		parts = append(parts, "operation: "+quote(sink.Operation))
+	}
+	if sink.Host != "" {
+		parts = append(parts, "host: "+quote(sink.Host))
+	}
+	if sink.Payload != "" {
+		if _, declared := e.doc.Types[sink.Payload]; !declared {
+			e.failf("worker %s: the payload %s of host sink %s is not a type of the document", worker.Name, sink.Payload, sink.Host)
+		}
+		parts = append(parts, "payload: "+e.ident(sink.Payload, "type"))
+	}
+	if len(sink.Map) > 0 {
+		members := make([]string, 0, len(sink.Map))
+		for _, name := range slices.Sorted(maps.Keys(sink.Map)) {
+			members = append(members, propertyName(name)+": "+quote(sink.Map[name]))
+		}
+		parts = append(parts, "map: "+objectLiteral(members))
+	}
+	if len(sink.Constants) > 0 {
+		members := make([]string, 0, len(sink.Constants))
+		for _, name := range slices.Sorted(maps.Keys(sink.Constants)) {
+			members = append(members, propertyName(name)+": "+valueLiteral(sink.Constants[name]))
+		}
+		parts = append(parts, "constants: "+objectLiteral(members))
+	}
+	return objectLiteral(parts)
 }
 
 // queueArgs renders @queue's argument (D53): the options it sets, or none.

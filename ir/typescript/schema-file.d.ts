@@ -180,6 +180,7 @@ export interface BehaviorRef {
 
 export interface BehaviorWorkerConfig {
   permissions?: string[];
+  sinks?: EventSink[];
   type: string;
 }
 
@@ -429,6 +430,16 @@ export interface EventRaise {
   fields?: string[];
   on: string[];
   when?: EnqueueCondition[];
+}
+
+export interface EventSink {
+  constants?: { [key: string]: string | number | boolean };
+  host?: string;
+  kind: string;
+  map?: { [key: string]: string };
+  operation?: string;
+  payload?: string;
+  use: string;
 }
 
 export interface Fence {

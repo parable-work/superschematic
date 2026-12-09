@@ -4481,6 +4481,13 @@
           },
           "type": "array"
         },
+        "sinks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EventSink"
+          },
+          "type": "array"
+        },
         "type": {
           "type": "string"
         }
@@ -5687,6 +5694,60 @@
       },
       "required": [
         "on"
+      ],
+      "type": "object"
+    },
+    "EventSink": {
+      "additionalProperties": false,
+      "properties": {
+        "constants": {
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "default": {},
+          "type": "object"
+        },
+        "host": {
+          "default": "",
+          "pattern": "^[a-z][a-z0-9]*([.-][a-z0-9]+)*$",
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "map": {
+          "additionalProperties": {
+            "pattern": "^(event\\.(key|at|id)|payload\\.[A-Za-z_][A-Za-z0-9_]*)$",
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "operation": {
+          "default": "",
+          "type": "string"
+        },
+        "payload": {
+          "default": "",
+          "type": "string"
+        },
+        "use": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "use",
+        "kind"
       ],
       "type": "object"
     },

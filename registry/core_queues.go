@@ -388,6 +388,9 @@ func CheckWorker(worker *ir.Worker) error {
 				return fmt.Errorf("permissions is a list of permissions, each a non-empty string")
 			}
 		}
+		if err := CheckEventSinks(worker.BehaviorWorker.Sinks); err != nil {
+			return err
+		}
 	}
 	return nil
 }

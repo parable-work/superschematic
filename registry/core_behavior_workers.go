@@ -14,7 +14,8 @@ import (
 // deadlines) through the behaviors' core. The class is no type: Apply
 // records the worker in Schema.Workers, as @worker's does, with
 // BehaviorWorker set and no queue, which the loader fills from the table's
-// database. The rules that read the API's database are the verification
+// database. Its sinks option binds the events the table's behaviors emit
+// to targets the schema names (#1096, event_sinks.go). The rules that read the API's database are the verification
 // pass's (verify.CheckBehaviorWorkers).
 func behaviorWorkerDecorator() DecoratorSpec {
 	return DecoratorSpec{
@@ -35,7 +36,7 @@ func behaviorWorkerDecorator() DecoratorSpec {
 }
 
 // behaviorWorkerOf reads @behaviorWorker(Type, { concurrency, grace,
-// permissions }) on td.
+// permissions, sinks }) on td.
 func behaviorWorkerOf(td *ir.TypeDef, args []any) (*ir.Worker, error) {
 	if len(td.Fields) > 0 {
 		return nil, fmt.Errorf("@behaviorWorker class %s has fields; it runs its table's behaviors, so its class holds none", td.Name)
@@ -90,8 +91,14 @@ func behaviorWorkerOf(td *ir.TypeDef, args []any) (*ir.Worker, error) {
 				if len(permissions) > 0 {
 					worker.BehaviorWorker.Permissions = permissions
 				}
+			case "sinks":
+				sinks, err := eventSinksOf(value)
+				if err != nil {
+					return nil, ArgErrorf(1, "@behaviorWorker %s", err)
+				}
+				worker.BehaviorWorker.Sinks = sinks
 			default:
-				return nil, ArgErrorf(1, "@behaviorWorker has no option %q; it takes concurrency, grace and permissions", key)
+				return nil, ArgErrorf(1, "@behaviorWorker has no option %q; it takes concurrency, grace, permissions and sinks", key)
 			}
 		}
 	}

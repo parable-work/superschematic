@@ -388,6 +388,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkRustFeatures(schema, in, r)
 	checkWorkers(schema, in, r)
 	checkBehaviorWorkers(schema, in, r)
+	checkEventSinks(schema, in, r)
 	checkDerivers(schema, in, r)
 	checkMemoryStore(schema, in, r)
 	checkApps(schema, r)

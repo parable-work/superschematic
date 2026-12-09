@@ -1154,6 +1154,59 @@ export function erasureOperations(_root: abstract new (...args: never[]) => unkn
   return noopClassDecorator;
 }
 
+/**
+ * Where a parameter of an event sink's target takes its value from (#1096):
+ * the row's key, when the command that emitted the event ran in epoch
+ * milliseconds, the event's id, which is the same on every delivery, or one
+ * field of the kind's payload by name. A source is one of these strings and
+ * nothing else: no path, expression or function.
+ */
+export type EventSinkSource = "event.key" | "event.at" | "event.id" | `payload.${string}`;
+
+/** A value an event sink's target takes that the schema writes. */
+export type EventSinkConstant = string | number | boolean;
+
+/** What every event sink names: the event it takes and the mapping to its target. */
+type EventSinkBase = {
+  /** The use that emits the event: the behavior's name for one the table implements ("Schedules"), the field's for one on a field. */
+  readonly use: string;
+  /** The event's kind in the behavior's declaration ("run"). */
+  readonly kind: string;
+  /** Each parameter of the target and its source in the event. */
+  readonly map?: Readonly<Record<string, EventSinkSource>>;
+  /** Each parameter of the target the schema gives a value: a string, a number or a boolean. */
+  readonly constants?: Readonly<Record<string, EventSinkConstant>>;
+};
+
+/**
+ * An event sink that runs an operation of the schema (#1096): one a
+ * @behaviorOperations set serves and that writes, named by its set and its
+ * name joined by a dot ("ProblemActions.statusTransition"). The worker runs
+ * it as itself, holding the permissions @behaviorWorker lists, in the
+ * transaction that completes the event.
+ */
+export type OperationEventSink = EventSinkBase & {
+  readonly operation: `${string}.${string}`;
+  readonly host?: never;
+  readonly payload?: never;
+};
+
+/**
+ * An event sink that hands the event to a sink the host registers by name
+ * (#1096), with a payload of a type the schema declares. The host is called
+ * before the event is marked complete, at least once, with the event's id
+ * to tell a repeat by.
+ */
+export type HostEventSink = EventSinkBase & {
+  readonly host: string;
+  /** The class of what the host sink is handed, a type of the schema. */
+  readonly payload: abstract new (...args: never[]) => unknown;
+  readonly operation?: never;
+};
+
+/** An event sink of a behavior worker (#1096): data alone, checked when the schema loads. */
+export type EventSink = OperationEventSink | HostEventSink;
+
 /** The options of a behavior worker (D103). */
 export type BehaviorWorkerOptions = {
   /** How many messages of each of the table's behavior queues an instance handles at a time; one unless set. An environment's settings change it. */
@@ -1162,6 +1215,13 @@ export type BehaviorWorkerOptions = {
   readonly grace?: string;
   /** The permissions the worker's commands hold, which the core checks a move's permission against (a Workflow transition's that a Timers deadline's then makes); none unless set. */
   readonly permissions?: readonly string[];
+  /**
+   * Binds events the table's behaviors emit to targets the schema names
+   * (#1096), with no handler of the project's: each an operation of the
+   * schema or a named host sink. An event with no sink is handed to its
+   * method of the API's Workers, as before.
+   */
+  readonly sinks?: readonly EventSink[];
 };
 
 /**
@@ -1179,6 +1239,21 @@ export type BehaviorWorkerOptions = {
  * ```ts
  * @behaviorWorker(Ticket, { concurrency: 2 })
  * export abstract class TicketTimers {}
+ * ```
+ *
+ * A table whose behaviors emit events hands each to a method of the API's
+ * Workers, unless sinks binds its kind to an operation of the schema or to
+ * a named host sink (#1096):
+ *
+ * ```ts
+ * @behaviorWorker(Problem, {
+ *   permissions: ["problems.schedule"],
+ *   sinks: [
+ *     { use: "Schedules", kind: "run", operation: "ProblemActions.statusTransition", map: { id: "event.key" }, constants: { to: "working" } },
+ *     { use: "Schedules", kind: "run", host: "wake", payload: ProblemWoke, map: { problem: "event.key", schedule: "payload.name" } },
+ *   ],
+ * })
+ * export abstract class ProblemWakeUps {}
  * ```
  */
 export function behaviorWorker(_table: abstract new (...args: never[]) => unknown, _options?: BehaviorWorkerOptions): ClassDecorator {

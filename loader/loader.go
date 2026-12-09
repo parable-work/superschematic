@@ -1400,6 +1400,12 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	if len(refused) > 0 {
 		return nil, refused[0]
 	}
+	// After the pass, which holds each sink of a behavior worker to the
+	// schema: what each resolves to joins the worker's events, for the
+	// generators to read (#1096).
+	if err := behaviorops.BindEventSinks(schema, vin.Database); err != nil {
+		return nil, err
+	}
 	// After the pass, which holds each field a seed row names to the
 	// table's, the fields the expansions filled among them (#625).
 	if err := validateSeedRowValues(schema, vin.ExternalEnums); err != nil {
