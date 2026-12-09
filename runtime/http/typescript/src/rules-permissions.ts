@@ -1,4 +1,4 @@
-import type { RulesPermissions, RulesStore } from './rules.js';
+import type { PermissionsLookup, RulesPermissions, RulesStore } from './rules.js';
 import { quoteIdentifier as quote } from './sql-text.js';
 import { base62UUID, hyphenateUUID, uuidValue } from './uuid.js';
 
@@ -6,7 +6,8 @@ import { base62UUID, hyphenateUUID, uuidValue } from './uuid.js';
 The core's permissions read (D200): what an Approvals requirement with
 recheckPermission reads of the subjects who signed earlier, answered from
 the layout's identity tables as the identity runtime's store reads a
-principal's roles.
+principal's roles, or, for a host whose identity tables are elsewhere, by
+the lookup it names (#1097).
 */
 
 const UUID_TYPES: ReadonlySet<string> = new Set(['Identity.UUID', 'Identity.UserID']);
@@ -18,13 +19,19 @@ const UUID_TYPES: ReadonlySet<string> = new Set(['Identity.UUID', 'Identity.User
  * is no key of the user table, is left out, and the core holds it to no
  * permission; so is every subject of a layout that names no identity
  * tables (from undefined), whose database the adapter cannot answer for.
+ *
+ * With lookup (#1097), the host's own answer stands in place of the
+ * identity tables, which are not read: it is asked now, for these
+ * subjects and Agents, and what it says is all they hold (lookedUp).
  */
 export async function readPermissions(
   store: RulesStore,
   from: RulesPermissions | undefined,
   subjects: readonly string[],
-  agents: readonly string[] = []
+  agents: readonly string[] = [],
+  lookup?: PermissionsLookup
 ): Promise<Record<string, string[]>> {
+  if (lookup !== undefined) return lookedUp(lookup, subjects, agents);
   const out: Record<string, string[]> = await readAgentPermissions(store, from, agents);
   if (from === undefined || subjects.length === 0) return out;
   const uuid = UUID_TYPES.has(from.user.type);
@@ -65,6 +72,33 @@ export async function readPermissions(
   for (const [subject, matched] of bySubject) {
     const permissions = held.get(matched);
     if (permissions !== undefined) out[subject] = permissions;
+  }
+  return out;
+}
+
+/**
+ * What lookup says subjects and agents hold now, each one's permissions
+ * once. It fails closed: a subject lookup leaves out, or names with what
+ * is no list, is left out here, and the core holds it to none; so is every
+ * subject when lookup throws or resolves to what is no object. Only the
+ * subjects and Agents asked about are answered for, and a permission that
+ * is no string, or is empty, is dropped.
+ */
+async function lookedUp(lookup: PermissionsLookup, subjects: readonly string[], agents: readonly string[]): Promise<Record<string, string[]>> {
+  const out: Record<string, string[]> = {};
+  if (subjects.length === 0 && agents.length === 0) return out;
+  let held: unknown;
+  try {
+    held = await lookup({ subjects: [...subjects], agents: [...agents] });
+  } catch {
+    return out;
+  }
+  if (held === null || typeof held !== 'object' || Array.isArray(held)) return out;
+  for (const name of new Set([...agents, ...subjects])) {
+    if (!Object.hasOwn(held, name)) continue;
+    const list: unknown = (held as Record<string, unknown>)[name];
+    if (!Array.isArray(list)) continue;
+    out[name] = [...new Set(list.filter((item): item is string => typeof item === 'string' && item !== ''))];
   }
   return out;
 }

@@ -26,7 +26,7 @@ import { canonicalJson as fieldCanonicalJson, isFieldKeyring, parseWebFieldKeys,
 import { columnKey, decodeRow, decodeValue, encodeParam, type RowField } from './pgcodec.js';
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
-import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
+import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
@@ -2009,6 +2009,15 @@ export interface OrmOptions {
    * the connection's own search_path.
    */
   readonly requireSchema?: boolean;
+  /**
+   * Answers the permissions subjects hold now, for the behaviors' core
+   * (#1097, ./rules's PermissionsLookup): what an Approvals requirement
+   * with recheckPermission reads of the subjects who signed earlier, where
+   * the identity tables are not the database's. It is asked each time the
+   * core asks, never from what a request's caller held when it began, and
+   * in place of the layout's identity tables.
+   */
+  readonly permissionsLookup?: PermissionsLookup;
 }
 
 /** Who acts: a principal, as ctx.principal holds one, with its kind, whom it acts for and its grants, which its reads keep to (D156). */
@@ -2209,10 +2218,12 @@ interface Runner {
   readonly pool?: OrmPool;
   /** What the pool over SQLite gives the repositories (OrmSqlite); absent on Postgres. */
   readonly sqlite?: OrmSqlite;
+  /** What answers the behaviors' core's permissions read (OrmOptions.permissionsLookup); absent for an ORM opened with none. */
+  readonly permissionsLookup?: PermissionsLookup;
 }
 
-/** What a transaction's runner keeps of the runner it began on: the types each statement reads with, and SQLite's pool (OrmSqlite). */
-type RunnerBase = Pick<Runner, 'types' | 'sqlite'>;
+/** What a transaction's runner keeps of the runner it began on: the types each statement reads with, SQLite's pool (OrmSqlite), and the permissions lookup. */
+type RunnerBase = Pick<Runner, 'types' | 'sqlite' | 'permissionsLookup'>;
 
 async function run(runner: Runner, text: string, values: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }> {
   const result = await runner.queryable.query(runner.types === undefined ? { text, values } : { text, values, types: runner.types });
@@ -3027,7 +3038,13 @@ class TableRepository implements PlainRepository<Values> {
       pool,
       'BEGIN',
       client => {
-        const txRunner: Runner = { queryable: client, inTransaction: true, types: this.runner.types, sqlite: this.runner.sqlite };
+        const txRunner: Runner = {
+          queryable: client,
+          inTransaction: true,
+          types: this.runner.types,
+          sqlite: this.runner.sqlite,
+          permissionsLookup: this.runner.permissionsLookup,
+        };
         const repo = new TableRepository(
           this.orm,
           this.def,
@@ -6254,15 +6271,18 @@ class TableRepository implements PlainRepository<Values> {
       // deadline due before the next one, its events and its writes wake
       // it as on Postgres (D151, #702); a process with no waker, a server
       // over a SQLite file, sends nothing.
-      return { core: this.rules, layout: this.orm.rules, store: wrapTenant(sqliteRulesStore(sqlite.db)), reaches, readFilter };
+      const lookup = this.runner.permissionsLookup;
+      return { core: this.rules, layout: this.orm.rules, store: wrapTenant(sqliteRulesStore(sqlite.db)), reaches, readFilter, ...(lookup ? { permissionsLookup: lookup } : {}) };
     }
     const queryable = this.runner.queryable;
+    const permissionsLookup = this.runner.permissionsLookup;
     return {
       core: this.rules,
       layout: this.orm.rules,
       store: wrapTenant(postgresRulesStore({ query: config => queryable.query(this.runner.types === undefined ? config : { ...config, types: this.runner.types }) })),
       reaches,
       readFilter,
+      ...(permissionsLookup ? { permissionsLookup } : {}),
     };
   }
 
@@ -7291,8 +7311,12 @@ export function ormOfRuntime<R>(pool: OrmPool, orm: OrmDefinition, runtime: OrmR
   const keys = opts.fieldKeys === undefined ? undefined : keyringOf(opts.fieldKeys, runtime);
   // A system actor that is no UUID throws here, not at a job's first write.
   systemActorOf(orm);
-  return ormWith<R>(bound, orm, runtime, opts.user === undefined ? CALLER : userOf(opts.user), keys, opts.rules, undefined, opts.user === undefined ? CALLER : viewerOf(opts.user));
+  const opened: OpenedRuntime = opts.permissionsLookup ? { ...runtime, permissionsLookup: opts.permissionsLookup } : runtime;
+  return ormWith<R>(bound, orm, opened, opts.user === undefined ? CALLER : userOf(opts.user), keys, opts.rules, undefined, opts.user === undefined ? CALLER : viewerOf(opts.user));
 }
+
+/** What an ORM was opened with beside its dialect's runtime: the permissions lookup its options name. */
+type OpenedRuntime = OrmRuntime & { readonly permissionsLookup?: PermissionsLookup };
 
 /**
  * The pool an ORM runs on (#1094): pool itself for options that name no
@@ -7322,7 +7346,7 @@ function keyringOf(keys: FieldKeys, runtime: OrmRuntime): FieldKeyringLike {
 function ormWith<R>(
   pool: OrmPool,
   orm: OrmDefinition,
-  runtime: OrmRuntime,
+  runtime: OpenedRuntime,
   acting: Acting,
   keys: FieldKeyringLike | undefined,
   rules: RulesCore | undefined,
@@ -7331,7 +7355,7 @@ function ormWith<R>(
   boundTenant: TenantContext | undefined = undefined,
   systemBypass = false
 ): Orm<R> {
-  const runner: Runner = { queryable: pool, inTransaction: false, pool, types: runtime.types, sqlite: pool.sqlite };
+  const runner: Runner = { queryable: pool, inTransaction: false, pool, types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup };
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, boundTenant, systemBypass, {
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
@@ -7351,7 +7375,22 @@ function ormWith<R>(
       return inTransaction(
         pool,
         beginStatement(options),
-        client => fn(txOf<R>(orm, { types: runtime.types, sqlite: pool.sqlite }, client, acting, keys, rules, behaviorCaller, 0, viewer, boundTenant, systemBypass)),
+        client =>
+          fn(
+            txOf<R>(
+              orm,
+              { types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup },
+              client,
+              acting,
+              keys,
+              rules,
+              behaviorCaller,
+              0,
+              viewer,
+              boundTenant,
+              systemBypass
+            )
+          ),
         local
       );
     },

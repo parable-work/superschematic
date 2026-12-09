@@ -959,6 +959,8 @@ export type {
   DeadlineRun,
   EventRun,
   ExecuteOptions,
+  PermissionsLookup,
+  PermissionsLookupRequest,
   QueuedEvent,
   RulesCallOptions,
   RulesChanges,

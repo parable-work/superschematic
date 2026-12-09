@@ -107,5 +107,103 @@ for (const dialect of dialects) {
     test('a layout that names no identity tables answers no subject', async () => {
       expect(await db.transaction(store => readPermissions(store, undefined, [ANN]))).toEqual({});
     });
+
+    test("a host's lookup that says what the identity tables say answers as the built-in read does, and stands in place of the tables (#1097)", async () => {
+      const ann = base62UUID(uuidValue(ANN)!);
+      const subjects = [ann, BEN, CAM, DOV, EVE, NOBODY, 'no-uuid'];
+      const builtIn = await db.transaction(store => readPermissions(store, identity, subjects));
+      // The same roles, as a gateway holds them: a disabled and a pending user hold none there too.
+      const external: Record<string, string[]> = {
+        [ann]: ['changes.read', 'changes.approve', 'changes.approve', 'changes.lead'],
+        [BEN]: [],
+        [CAM]: [],
+        [DOV]: [],
+        [EVE]: ['changes.approve', 'changes.lead'],
+      };
+      const lookedUp = await db.transaction(store => readPermissions(store, undefined, subjects, [], async () => external));
+      expect(lookedUp).toEqual(builtIn);
+      // Where the layout names the tables too, the lookup alone answers: a role the tables grant and it does not is not held.
+      const narrowed = await db.transaction(store => readPermissions(store, identity, subjects, [], async () => ({ [ann]: ['changes.read'] })));
+      expect(narrowed).toEqual({ [ann]: ['changes.read'] });
+    });
   });
 }
+
+/*
+The permissions read with a host's lookup (#1097): what answers Approvals'
+recheckPermission where the identity tables are not the database's. It is
+asked each time the core asks, in place of the identity tables, and
+whatever it does not plainly say is held to none.
+*/
+describe("the permissions read with a host's lookup", () => {
+  /** A store whose tables must not be read: the lookup stands in their place. */
+  const unread = { dialect: 'postgres', query: () => Promise.reject(new Error('the identity tables were read')) } as unknown as Parameters<typeof readPermissions>[0];
+
+  test('answers what the lookup says of the subjects and the Agents asked about, each permission once, and reads no table', async () => {
+    const asked: unknown[] = [];
+    const lookup = async (request: { subjects: readonly string[]; agents: readonly string[] }) => {
+      asked.push(request);
+      return { [ANN]: ['changes.read', 'changes.approve', 'changes.read'], [BEN]: [], [TRIAGE]: ['changes.approve'], [NOBODY]: ['changes.lead'] };
+    };
+    // The layout names identity tables too: with a lookup they are not read.
+    expect(await readPermissions(unread, withAgents, [ANN, BEN, CAM], [TRIAGE, SORTER], lookup)).toEqual({
+      [ANN]: ['changes.read', 'changes.approve'],
+      [BEN]: [],
+      [TRIAGE]: ['changes.approve'],
+    });
+    expect(asked).toEqual([{ subjects: [ANN, BEN, CAM], agents: [TRIAGE, SORTER] }]);
+    // Nobody asked about: nothing to look up.
+    expect(await readPermissions(unread, undefined, [], [], lookup)).toEqual({});
+    expect(asked).toHaveLength(1);
+  });
+
+  test('is asked each time, so a permission revoked between two reads is no longer held', async () => {
+    const granted = new Map<string, string[]>([[ANN, ['changes.approve']]]);
+    let calls = 0;
+    const lookup = async (request: { subjects: readonly string[] }) => {
+      calls++;
+      return Object.fromEntries(request.subjects.filter(s => granted.has(s)).map(s => [s, granted.get(s)!]));
+    };
+    expect(await readPermissions(unread, undefined, [ANN], [], lookup)).toEqual({ [ANN]: ['changes.approve'] });
+    granted.delete(ANN);
+    expect(await readPermissions(unread, undefined, [ANN], [], lookup)).toEqual({});
+    granted.set(ANN, ['changes.approve']);
+    expect(await readPermissions(unread, undefined, [ANN], [], lookup)).toEqual({ [ANN]: ['changes.approve'] });
+    expect(calls).toBe(3);
+  });
+
+  test('holds every subject to none when the lookup throws, rejects, or resolves to what is no object', async () => {
+    const failing: (() => unknown)[] = [
+      () => {
+        throw new Error('gateway down');
+      },
+      () => Promise.reject(new Error('gateway down')),
+      () => undefined,
+      () => null,
+      () => 'changes.approve',
+      () => [ANN],
+      () => 7,
+    ];
+    for (const lookup of failing) {
+      expect(await readPermissions(unread, identity, [ANN, EVE], [TRIAGE], lookup as never)).toEqual({});
+    }
+  });
+
+  test('holds a subject to none when the lookup leaves it out or names it with what is no list, and drops what is no permission', async () => {
+    const lookup = () => ({
+      [ANN]: 'changes.approve',
+      [BEN]: { 'changes.approve': true },
+      [CAM]: null,
+      [DOV]: ['changes.approve', 7, null, '', ['changes.lead'], 'changes.read'],
+      'no-uuid': ['changes.approve'],
+    });
+    expect(await readPermissions(unread, identity, [ANN, BEN, CAM, DOV, EVE], [], lookup as never)).toEqual({ [DOV]: ['changes.approve', 'changes.read'] });
+    // A member every object inherits is no answer.
+    expect(await readPermissions(unread, identity, ['toString', 'constructor', '__proto__'], [], (() => ({})) as never)).toEqual({});
+  });
+
+  test('with no lookup and no identity tables, every subject is held to none', async () => {
+    expect(await readPermissions(unread, undefined, [ANN, EVE], [TRIAGE])).toEqual({});
+    expect(await readPermissions(unread, undefined, [ANN, EVE], [TRIAGE], undefined)).toEqual({});
+  });
+});
