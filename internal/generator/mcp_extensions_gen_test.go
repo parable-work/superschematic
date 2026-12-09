@@ -55,6 +55,14 @@ func TestSQLGenHandlesMCPTasksAndEventsDBParts(t *testing.T) {
 	mcptasks.Expand(schema)
 	mcpevents.Expand(schema)
 
+	// A webhook's signing secret is Encrypted<string>, sealed at rest with
+	// the database's field keys (D85), not a request envelope (D20).
+	for _, fd := range schema.Types["McpEventSubscription"].Fields {
+		if fd.Name == "secret" && (!fd.EncryptedAtRest || !fd.Secret || fd.Encrypted) {
+			t.Errorf("subscription secret: EncryptedAtRest %t, Secret %t, Encrypted %t; want true, true, false", fd.EncryptedAtRest, fd.Secret, fd.Encrypted)
+		}
+	}
+
 	fixedClock := codegen.FixedClock(time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC))
 
 	pgOut, err := sqlgen.Generate(schema, sqlgen.Options{SchemaName: "mcp-extensions-db", Clock: fixedClock})
