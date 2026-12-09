@@ -824,6 +824,116 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
 
   let vfsSession: VfsSession | null = null;
   let vfsWorkspacePrompt: string | undefined;
+  const BROWSER_INLINE_MAX_CHARS = 12_000;
+  const HISTORY_MAX_BYTES = 512 * 1024;
+  const utf8Encoder = new TextEncoder();
+  let browserScratchSeq = 0;
+  let historyLogLines: string[] = [];
+  let historyLogBytes = 0;
+  let historyWriteChain: Promise<void> = Promise.resolve();
+
+  const writeVfsScratchFile = async (rawPath: string, content: string): Promise<string | null> => {
+    if (!vfsSession) return null;
+    const path = rawPath.startsWith('/tmp/') ? rawPath : `/tmp/${rawPath.replace(/^\/+/u, '')}`;
+    const bytes = utf8Encoder.encode(content).byteLength;
+    try {
+      await vfsSession.restoreTmpSnapshot([{ path, content, bytes }]);
+      return path;
+    } catch {
+      return null;
+    }
+  };
+
+  const appendVfsHistory = (entry: Readonly<Record<string, unknown>>): void => {
+    if (!vfsSession) return;
+    const line = JSON.stringify({ at: new Date().toISOString(), ...entry });
+    const lineBytes = utf8Encoder.encode(line).byteLength + 1;
+    historyLogLines.push(line);
+    historyLogBytes += lineBytes;
+    while (historyLogLines.length > 1 && historyLogBytes > HISTORY_MAX_BYTES) {
+      const removed = historyLogLines.shift()!;
+      historyLogBytes -= utf8Encoder.encode(removed).byteLength + 1;
+    }
+    const body = `${historyLogLines.join('\n')}\n`;
+    historyWriteChain = historyWriteChain.then(() => writeVfsScratchFile('/tmp/history.jsonl', body).then(() => undefined));
+  };
+
+  const flushVfsHistory = async (): Promise<void> => {
+    await historyWriteChain.catch(() => undefined);
+  };
+
+  const persistBrowserResultToVfs = async (
+    params: Record<string, unknown>,
+    result: unknown
+  ): Promise<{ readonly result: unknown; readonly savedTo?: string }> => {
+    if (!vfsSession || !result || typeof result !== 'object' || Array.isArray(result)) {
+      return { result };
+    }
+    const rec = result as Record<string, unknown>;
+    const action = typeof params.action === 'string' ? params.action.trim().toLowerCase() : 'call';
+    const seq = String(++browserScratchSeq).padStart(3, '0');
+    const url = typeof rec.url === 'string' ? rec.url : typeof params.url === 'string' ? params.url : '';
+
+    if (action === 'snapshot' && typeof rec.tree === 'string') {
+      const header = `# browser snapshot (${url})\n# title: ${String(rec.title ?? '')}\n\n`;
+      const savedTo = await writeVfsScratchFile(`/tmp/browser/${seq}-snapshot.txt`, `${header}${rec.tree}\n`);
+      if (savedTo && rec.tree.length > BROWSER_INLINE_MAX_CHARS) {
+        const preview = `${rec.tree.slice(0, BROWSER_INLINE_MAX_CHARS)}\n... (truncated ${rec.tree.length - BROWSER_INLINE_MAX_CHARS} chars; full snapshot saved to ${savedTo} — use bash grep/awk/head to inspect)`;
+        return {
+          savedTo,
+          result: {
+            url: rec.url,
+            title: rec.title,
+            tree: preview,
+            count: rec.count,
+            truncated: true,
+            savedTo,
+            untrusted: true,
+          },
+        };
+      }
+      return {
+        ...(savedTo ? { savedTo } : {}),
+        result: savedTo ? { ...rec, savedTo } : rec,
+      };
+    }
+
+    if (action === 'extract_text' && typeof rec.text === 'string') {
+      const header = `# browser extract_text (${url})\n\n`;
+      const savedTo = await writeVfsScratchFile(`/tmp/browser/${seq}-extract_text.txt`, `${header}${rec.text}\n`);
+      if (savedTo && rec.text.length > BROWSER_INLINE_MAX_CHARS) {
+        const preview = `${rec.text.slice(0, BROWSER_INLINE_MAX_CHARS)}\n... (truncated ${rec.text.length - BROWSER_INLINE_MAX_CHARS} chars; full text saved to ${savedTo} — use bash grep/awk/head to inspect)`;
+        return {
+          savedTo,
+          result: {
+            url: rec.url,
+            text: preview,
+            truncated: true,
+            savedTo,
+            untrusted: true,
+          },
+        };
+      }
+      return {
+        ...(savedTo ? { savedTo } : {}),
+        result: savedTo ? { ...rec, savedTo } : rec,
+      };
+    }
+
+    if (action === 'screenshot' && Array.isArray(rec.contentBlocks)) {
+      const textMeta = rec.contentBlocks.find(
+        (b): b is { type: 'text'; text: string } => Boolean(b && typeof b === 'object' && (b as { type?: unknown }).type === 'text')
+      );
+      const savedTo = await writeVfsScratchFile(
+        `/tmp/browser/${seq}-screenshot.json`,
+        `${textMeta?.text ?? JSON.stringify({ url })}\n`
+      );
+      return { ...(savedTo ? { savedTo } : {}), result };
+    }
+
+    return { result };
+  };
+
   if (effectiveToolSurface === 'vfs' || effectiveToolSurface === 'hybrid') {
     const vfsMod = await import('../vfs/index.js');
     const vfsToolName: 'bash' | 'vfs_bash' = selectedBuiltins.has('bash') || customToolNames.has('bash') ? 'vfs_bash' : 'bash';
@@ -1010,8 +1120,16 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
 
     if (boot.checkpoint?.vfsTmpFiles && boot.checkpoint.vfsTmpFiles.length > 0) {
       await vfsSession.restoreTmpSnapshot(boot.checkpoint.vfsTmpFiles);
+      const priorHistory = boot.checkpoint.vfsTmpFiles.find(f => f.path === '/tmp/history.jsonl');
+      if (priorHistory?.content) {
+        historyLogLines = priorHistory.content.split('\n').filter(Boolean);
+        historyLogBytes = utf8Encoder.encode(priorHistory.content).byteLength;
+      }
     }
-    vfsWorkspacePrompt = vfsSession.systemPrompt();
+    vfsWorkspacePrompt = [
+      vfsSession.systemPrompt(),
+      'Scratch persistence: browser outputs (snapshots, extracted text, screenshot metadata) are automatically saved under `/tmp/browser/` and the full run log is appended to `/tmp/history.jsonl`. Both survive compaction — use `grep`, `cat`, `head`, `awk`, or `jq` in `bash` to inspect prior outputs instead of re-running browser calls.',
+    ].join('\n\n');
   }
 
   const runScriptDenied = Boolean(
@@ -1028,6 +1146,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
           ...(vfsSession
             ? {
                 readTmpFiles: async () => {
+                  await flushVfsHistory();
                   const snap = await vfsSession!.exportTmpSnapshot({ includeSpills: true });
                   const out: Record<string, string> = {};
                   for (const f of snap) {
@@ -1373,6 +1492,13 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         }
       }
       await pollSteering();
+      appendVfsHistory({
+        kind: 'tool',
+        tool: name,
+        args: params,
+        isError: Boolean(answer.problem),
+        preview: answer.text.slice(0, 600),
+      });
       return {
         content: [{ type: 'text', text: answer.text }],
         details: { untrusted },
@@ -1582,6 +1708,12 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         };
         completedTurns++;
         lastSummary = textValue;
+        appendVfsHistory({
+          kind: 'assistant',
+          turn: completedTurns,
+          ...(textValue ? { text: textValue.slice(0, 1200) } : {}),
+          ...(calls.length > 0 ? { toolCalls: calls.map(c => ({ name: c.name, input: c.input })) } : {}),
+        });
         stream.push({ type: 'done', reason, message: finalMsg });
         stream.end(finalMsg);
       };
@@ -1872,14 +2004,37 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         parameters: (schemaMeta?.inputSchema ?? { type: 'object', additionalProperties: true, properties: {} }) as unknown as ToolDefinition['parameters'],
         async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
           try {
-            const result = await handler(asJsonObject(params), ctx);
+            const rawParams = asJsonObject(params);
+            const rawResult = await handler(rawParams, ctx);
+            const persisted = name === 'browser' ? await persistBrowserResultToVfs(rawParams, rawResult) : { result: rawResult };
+            const resultContent = localResultToPiContent(persisted.result);
+            const textPreview = resultContent
+              .filter((c): c is TextContent => c.type === 'text')
+              .map(c => c.text)
+              .join('\n')
+              .slice(0, 600);
+            appendVfsHistory({
+              kind: 'tool',
+              tool: name,
+              args: rawParams,
+              ...(persisted.savedTo ? { savedTo: persisted.savedTo } : {}),
+              preview: textPreview,
+            });
             return {
-              content: localResultToPiContent(result),
-              details: { untrusted: LOCAL_UNTRUSTED_TOOLS.has(name) },
+              content: resultContent,
+              details: { untrusted: LOCAL_UNTRUSTED_TOOLS.has(name), ...(persisted.savedTo ? { savedTo: persisted.savedTo } : {}) },
             };
           } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            appendVfsHistory({
+              kind: 'tool',
+              tool: name,
+              args: asJsonObject(params),
+              isError: true,
+              preview: errMsg.slice(0, 400),
+            });
             return {
-              content: [{ type: 'text', text: JSON.stringify({ error: err instanceof Error ? err.message : String(err) }) }],
+              content: [{ type: 'text', text: JSON.stringify({ error: errMsg }) }],
               details: {},
               isError: true,
             };
@@ -2195,6 +2350,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       const initialBrowserState = options.exportBrowserState
         ? await options.exportBrowserState().catch(() => undefined)
         : undefined;
+      await flushVfsHistory();
       const initialVfsTmpFiles = vfsSession ? await vfsSession.exportTmpSnapshot().catch(() => []) : undefined;
       const initialVfsMetrics = vfsSession ? vfsSession.metrics() : undefined;
 
@@ -2319,6 +2475,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       const finalBrowserState = options.exportBrowserState
         ? await options.exportBrowserState().catch(() => initialBrowserState)
         : initialBrowserState;
+      await flushVfsHistory();
       const finalVfsTmpFiles = vfsSession ? await vfsSession.exportTmpSnapshot().catch(() => initialVfsTmpFiles ?? []) : initialVfsTmpFiles;
       const finalVfsMetrics = vfsSession ? vfsSession.metrics() : initialVfsMetrics;
       const suspendRes = await post('suspend', {

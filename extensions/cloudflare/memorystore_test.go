@@ -91,6 +91,9 @@ func TestAMemoryStoreDeploysAsDurableObject(t *testing.T) {
 	if mig := jsonOf(t, storeVersion.Properties["migrations"]); !strings.Contains(mig, `"newSqliteClasses":["MemoryStoreObject"]`) {
 		t.Errorf("shop-cache.version migrations = %s, want MemoryStoreObject sqlite class", mig)
 	}
+	if storeVersion.Properties["bindings"] != nil {
+		t.Errorf("shop-cache.version bindings = %#v, want nil (Cloudflare refuses DO self-binding alongside migration, code 100123)", storeVersion.Properties["bindings"])
+	}
 
 	// Consumer Worker waits for store worker on destroy and store deployment on create.
 	sfWorker := env.Resources.Resource("shop-storefront.worker")

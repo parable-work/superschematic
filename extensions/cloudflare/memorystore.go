@@ -36,9 +36,10 @@ const (
 	// MemoryStoreModule.
 	MemoryStoreClassName = "MemoryStoreObject"
 
-	// MemoryStoreSelfBinding is the Durable Object namespace binding declared
-	// on the memory store Worker's own version so Cloudflare registers the
-	// SQLite Durable Object migration cleanly.
+	// MemoryStoreSelfBinding is the Durable Object namespace binding name used
+	// by local workerd test harnesses for MemoryStoreObject. It is NOT attached
+	// to the deployed WorkerVersion alongside its SQLite migration (Cloudflare
+	// Workers Versions API refuses code 100123); callers bind cross-script.
 	MemoryStoreSelfBinding = "MEMORY_STORE"
 
 	// WorkersMemoryStoreConnector, CronMemoryStoreConnector, and
@@ -99,13 +100,11 @@ func lowerMemoryStore(ctx registry.PlatformContext) (registry.Lowered, error) {
 			"contentBase64": base64.StdEncoding.EncodeToString([]byte(memoryStoreObjectScript)),
 		}},
 		"compatibilityDate": settingString(d.Settings, "compatibilityDate", CompatibilityDate),
-		"bindings": []any{
-			map[string]any{
-				"type":      bindingDurableObject,
-				"name":      MemoryStoreSelfBinding,
-				"className": MemoryStoreClassName,
-			},
-		},
+		// Do NOT attach a self-binding to MemoryStoreObject in the same
+		// WorkerVersion as its SQLite migration: Cloudflare's Workers Versions
+		// API refuses (code 100123) any version that both declares a DO
+		// migration and binds to the newly created class. Callers reach
+		// MemoryStoreObject via cross-script durable_object_namespace bindings.
 		"migrations": map[string]any{
 			"newSqliteClasses": []any{MemoryStoreClassName},
 			"newTag":           "v1",

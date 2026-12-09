@@ -3,7 +3,13 @@ Hidden lifecycle hooks (_Stop, _PostCompact), advisory reply guard, and
 tri-state usage/billing-identity accounting for @agents (#941).
 */
 
-import { isHiddenLifecycleHookName, type McpCallOutcome, type McpTool } from './mcp.js';
+import type { McpCallOutcome, McpTool } from './mcp.js';
+
+/** Reports whether a tool name is a hidden internal lifecycle hook (bare name prefixed with `_`, e.g. `_Stop`, `_PostCompact`) (#941). */
+export function isHiddenLifecycleHookName(name: string): boolean {
+  const bare = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
+  return bare.startsWith('_');
+}
 
 export const DEFAULT_STOP_MAX_REJECTIONS = 2;
 export const DEFAULT_MAX_REPLY_REMINDERS = 2;
@@ -307,4 +313,4 @@ export function lifecycleProviderFromMcp(toolSet: {
   };
 }
 
-export { isHiddenLifecycleHookName, type McpTool };
+export { type McpTool };

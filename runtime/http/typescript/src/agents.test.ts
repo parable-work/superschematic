@@ -1000,6 +1000,9 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
 
     const bucket: any = opts.bucketFiles
       ? {
+          async put(key: string, body: Uint8Array, putOpts?: { contentType?: string }) {
+            opts.bucketFiles![key] = { bytes: body, ...(putOpts?.contentType ? { contentType: putOpts.contentType } : {}) };
+          },
           async get(key: string) {
             const item = opts.bucketFiles![key];
             if (!item) throw new Error(`missing bucket object ${key}`);
@@ -1397,11 +1400,12 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     const samplePdfBytes = new TextEncoder().encode('Acme Statement DOC-1001 Annual Total $100 Effective Dec 1, 2026');
     const sampleImgBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 1]);
 
+    const bucketFiles: Record<string, { bytes: Uint8Array; contentType?: string }> = {
+      'sha256/pdf-obj': { bytes: samplePdfBytes, contentType: 'application/pdf' },
+      'sha256/img-obj': { bytes: sampleImgBytes, contentType: 'image/png' },
+    };
     const h = makeHarness({
-      bucketFiles: {
-        'sha256/pdf-obj': { bytes: samplePdfBytes, contentType: 'application/pdf' },
-        'sha256/img-obj': { bytes: sampleImgBytes, contentType: 'image/png' },
-      },
+      bucketFiles,
       attachments: [
         {
           id: 'att-pdf-indexed',
@@ -1487,10 +1491,18 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     expect(sentToModel1.content[1]).toEqual({ type: 'image', mediaType: 'image/png', dataBase64: imgBase64 });
     expect(sentToModel1.untrusted).toBe(true);
 
-    // Verify persisted transcript holds zero raw base64.
+    // Verify persisted transcript holds zero raw base64 and stores media in the bucket with objectKey.
     const storedTranscriptJson = JSON.stringify(run.row.transcript);
     expect(storedTranscriptJson).not.toContain(imgBase64);
     expect(storedTranscriptJson).toContain('document_ref');
+    const docRefEntry = (run.row.transcript as any[])
+      .flatMap(e => (Array.isArray(e.content) ? e.content : []))
+      .find(b => b?.type === 'document_ref');
+    expect(docRefEntry?.objectKey).toMatch(new RegExp(`^agent-runs/${run.id}/media/[0-9a-f-]+\\.png$`));
+    expect(bucketFiles[docRefEntry.objectKey]).toMatchObject({
+      bytes: sampleImgBytes,
+      contentType: 'image/png',
+    });
 
     // Next turn replays the earlier multimodal message cleanly as text reminder.
     const turn2 = await h.postRoute('turn', run.token, {

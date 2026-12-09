@@ -314,6 +314,7 @@ export interface BrowserSnapshotElement {
   readonly role: string;
   readonly name: string;
   readonly selector: string;
+  readonly href?: string;
   readonly frame?: string;
 }
 
@@ -346,7 +347,12 @@ export interface BrowserDriver {
   click(selector: string, opts?: { readonly frameSelector?: string }): Promise<void>;
   fill(selector: string, value: string, opts?: { readonly frameSelector?: string }): Promise<void>;
   textContent(selector?: string): Promise<string>;
-  snapshot?(opts?: { readonly maxElements?: number }): Promise<BrowserSnapshotResult>;
+  snapshot?(opts?: {
+    readonly maxElements?: number;
+    readonly selector?: string;
+    readonly filter?: string;
+    readonly exclude?: string;
+  }): Promise<BrowserSnapshotResult>;
   screenshot?(opts?: { readonly fullPage?: boolean; readonly selector?: string; readonly quality?: number }): Promise<BrowserScreenshotResult>;
   waitFor?(opts: {
     readonly selector?: string;
@@ -368,6 +374,12 @@ export interface BrowserDriver {
 export interface BrowserToolOptions extends HardenedNetworkOptions {
   /** Custom or mocked BrowserDriver (or async factory); lazily loads `playwright` chromium when omitted. */
   readonly driver?: BrowserDriver | (() => Promise<BrowserDriver>);
+  /** Optional remote Chrome DevTools Protocol (CDP) endpoint URL (e.g. `https://browser.example.com` or `wss://...`). Falls back to local headless Chromium if unreachable. */
+  readonly cdpUrl?: string;
+  /** Optional HTTP headers sent when connecting to `cdpUrl` (e.g. `Authorization: Bearer ...`). */
+  readonly cdpHeaders?: Readonly<Record<string, string>>;
+  /** Timeout in ms for connecting to `cdpUrl` before falling back to local headless Chromium; defaults to 10000. */
+  readonly cdpTimeoutMs?: number;
   /** Maximum characters returned from extract_text; defaults to 65536. */
   readonly maxTextChars?: number;
 }
@@ -388,13 +400,40 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-async function createPlaywrightDriver(): Promise<BrowserDriver> {
-  const modName = 'playwright';
-  const pw = (await import(modName).catch(() => null)) as { chromium?: { launch(opts?: Record<string, unknown>): Promise<any> } } | null;
+async function createPlaywrightDriver(options?: {
+  readonly cdpUrl?: string;
+  readonly cdpHeaders?: Readonly<Record<string, string>>;
+  readonly cdpTimeoutMs?: number;
+}): Promise<BrowserDriver> {
+  // Runtime-constructed specifier so browser/Workers bundlers never statically trace playwright-core.
+  const modName = ['play', 'wright'].join('');
+  const pw = (await import(modName).catch(() => null)) as {
+    chromium?: {
+      launch(opts?: Record<string, unknown>): Promise<any>;
+      connectOverCDP?(endpointURL: string, opts?: Record<string, unknown>): Promise<any>;
+    };
+  } | null;
   if (!pw?.chromium) {
     throw new Error('playwright is not installed in this sandbox container; install playwright or supply a BrowserDriver');
   }
-  const browser = await pw.chromium.launch({ headless: true });
+  const cdpUrl = options?.cdpUrl?.trim();
+  let browser: any = null;
+  if (cdpUrl && typeof pw.chromium.connectOverCDP === 'function') {
+    try {
+      browser = await pw.chromium.connectOverCDP(cdpUrl, {
+        ...(options?.cdpHeaders ? { headers: { ...options.cdpHeaders } } : {}),
+        timeout: options?.cdpTimeoutMs ?? 10_000,
+      });
+    } catch (err) {
+      console.warn(
+        `[sandbox-tools] connectOverCDP(${cdpUrl}) failed, falling back to local headless Chromium:`,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+  if (!browser) {
+    browser = await pw.chromium.launch({ headless: true });
+  }
   let context = await browser.newContext();
   let page = await context.newPage();
 
@@ -405,7 +444,15 @@ async function createPlaywrightDriver(): Promise<BrowserDriver> {
     currentUrl: () => String(page.url() || ''),
     async goto(url: string) {
       const resp = await page.goto(url, { waitUntil: 'domcontentloaded' });
-      return { url: String(page.url()), title: String(await page.title()), ...(resp ? { status: Number(resp.status()) } : {}) };
+      let title = '';
+      try {
+        title = String(await page.title());
+      } catch {
+        // Client-side redirects right after domcontentloaded can destroy the execution context.
+        await page.waitForLoadState?.('domcontentloaded', { timeout: 5000 }).catch(() => undefined);
+        title = String(await page.title().catch(() => ''));
+      }
+      return { url: String(page.url()), title, ...(resp ? { status: Number(resp.status()) } : {}) };
     },
     async click(selector: string, opts?: { readonly frameSelector?: string }) {
       await locatorOf(selector, opts?.frameSelector).click();
@@ -417,26 +464,72 @@ async function createPlaywrightDriver(): Promise<BrowserDriver> {
       const text = selector ? await page.textContent(selector) : await page.innerText('body');
       return String(text ?? '');
     },
-    async snapshot(opts?: { readonly maxElements?: number }): Promise<BrowserSnapshotResult> {
+    async snapshot(opts?: {
+      readonly maxElements?: number;
+      readonly selector?: string;
+      readonly filter?: string;
+      readonly exclude?: string;
+    }): Promise<BrowserSnapshotResult> {
       const maxElements = Math.max(1, Math.min(opts?.maxElements ?? 200, 500));
+      const scopeSelector = opts?.selector?.trim() || '';
+      const filterNeedle = (opts?.filter ?? '').trim().toLowerCase();
+      const excludeNeedle = (opts?.exclude ?? '').trim().toLowerCase();
       const url = String(page.url() || '');
-      const title = String(await page.title());
-      const elements = (await page.evaluate((limit: number) => {
-        const nodes = Array.from(
-          (globalThis as any).document.querySelectorAll('a, button, input, select, textarea, [role="button"], [role="link"], [role="textbox"], [role="combobox"], [role="checkbox"], [role="radio"]')
-        );
-        const out: { ref: string; role: string; name: string; selector: string }[] = [];
-        for (let i = 0; i < nodes.length && out.length < limit; i++) {
-          const el = nodes[i] as any;
-          const tag = String(el.tagName || '').toLowerCase();
-          const role = el.getAttribute?.('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox' : 'textbox');
-          const name = String(el.getAttribute?.('aria-label') || el.innerText || el.placeholder || el.name || el.id || '').trim().slice(0, 120);
-          const idAttr = el.id ? `#${el.id}` : el.name ? `${tag}[name="${el.name}"]` : `${tag}:nth-of-type(${i + 1})`;
-          out.push({ ref: `e${out.length + 1}`, role, name, selector: idAttr });
-        }
-        return out;
-      }, maxElements)) as BrowserSnapshotElement[];
-      const tree = elements.map(e => `[${e.ref}] ${e.role} ${JSON.stringify(e.name)} (${e.selector})`).join('\n');
+      let title = '';
+      try {
+        title = String(await page.title());
+      } catch {
+        title = '';
+      }
+      const elements = (await page.evaluate(
+        (params: { limit: number; scopeSelector: string; filterNeedle: string; excludeNeedle: string }) => {
+          const doc = (globalThis as any).document;
+          const root = params.scopeSelector ? doc.querySelector(params.scopeSelector) || doc : doc;
+          const nodes = Array.from(
+            root.querySelectorAll('a, button, input, select, textarea, [role="button"], [role="link"], [role="textbox"], [role="combobox"], [role="checkbox"], [role="radio"]')
+          );
+          const cssEscape = (v: string) =>
+            typeof (globalThis as any).CSS?.escape === 'function'
+              ? (globalThis as any).CSS.escape(v)
+              : v.replace(/[^a-zA-Z0-9_-]/gu, '\\$&');
+          const out: { ref: string; role: string; name: string; selector: string; href?: string }[] = [];
+          for (let i = 0; i < nodes.length && out.length < params.limit; i++) {
+            const el = nodes[i] as any;
+            const tag = String(el.tagName || '').toLowerCase();
+            const role = el.getAttribute?.('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox' : 'textbox');
+            const name = String(el.getAttribute?.('aria-label') || el.innerText || el.placeholder || el.name || el.id || '')
+              .replace(/\s+/gu, ' ')
+              .trim()
+              .slice(0, 120);
+            const rawHref = tag === 'a' && typeof el.href === 'string' && /^https?:\/\//iu.test(el.href) ? el.href.slice(0, 240) : undefined;
+            if (!name && !rawHref) continue;
+            const hay = `${role} ${name} ${rawHref ?? ''}`.toLowerCase();
+            if (params.excludeNeedle && hay.includes(params.excludeNeedle)) continue;
+            if (params.filterNeedle && !hay.includes(params.filterNeedle)) continue;
+            const ref = `e${out.length + 1}`;
+            try {
+              el.setAttribute?.('data-ss-ref', ref);
+            } catch {
+              // Ignore read-only elements.
+            }
+            let selector = `[data-ss-ref="${ref}"]`;
+            if (el.id && typeof el.id === 'string') {
+              try {
+                const idSel = `#${cssEscape(el.id)}`;
+                if (doc.querySelectorAll(idSel).length === 1) selector = idSel;
+              } catch {
+                // Keep data-ss-ref selector.
+              }
+            }
+            out.push({ ref, role, name, selector, ...(rawHref ? { href: rawHref } : {}) });
+          }
+          return out;
+        },
+        { limit: maxElements, scopeSelector, filterNeedle, excludeNeedle }
+      )) as BrowserSnapshotElement[];
+      const tree = elements
+        .map(e => `[${e.ref}] ${e.role} ${JSON.stringify(e.name)} (${e.selector})${e.href ? ` -> ${e.href}` : ''}`)
+        .join('\n');
       return { url, title, tree, elements };
     },
     async screenshot(opts?: { readonly fullPage?: boolean; readonly selector?: string; readonly quality?: number }): Promise<BrowserScreenshotResult> {
@@ -525,7 +618,11 @@ export function createBrowserTool(options: BrowserToolOptions = {}): BrowserTool
     } else if (options.driver) {
       activeDriver = options.driver;
     } else {
-      activeDriver = await createPlaywrightDriver();
+      activeDriver = await createPlaywrightDriver({
+        ...(options.cdpUrl ? { cdpUrl: options.cdpUrl } : {}),
+        ...(options.cdpHeaders ? { cdpHeaders: options.cdpHeaders } : {}),
+        ...(options.cdpTimeoutMs !== undefined ? { cdpTimeoutMs: options.cdpTimeoutMs } : {}),
+      });
     }
     if (hasPendingRestore && activeDriver.restoreStorageState) {
       const state = pendingRestoreState;
@@ -575,6 +672,8 @@ export function createBrowserTool(options: BrowserToolOptions = {}): BrowserTool
         additionalProperties: { type: 'string' },
       },
       maxElements: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum interactive elements returned by snapshot.' },
+      filter: { type: 'string', description: 'Optional case-insensitive substring filter for snapshot (keeps only matching elements).' },
+      exclude: { type: 'string', description: 'Optional case-insensitive substring exclusion for snapshot (e.g. "Occupied" on seat maps).' },
       fullPage: { type: 'boolean', description: 'Capture full scrollable page in screenshot.' },
       quality: { type: 'integer', minimum: 1, maximum: 100, description: 'Optional JPEG quality (1-100) for screenshot.' },
       text: { type: 'string', description: 'Visible text to wait for in wait_for.' },
@@ -726,8 +825,25 @@ export function createBrowserTool(options: BrowserToolOptions = {}): BrowserTool
       case 'snapshot': {
         if (!driver.snapshot) throw new Error('browser driver does not support snapshot');
         const maxElements = typeof input.maxElements === 'number' && input.maxElements > 0 ? Math.floor(input.maxElements) : undefined;
-        const snap = await driver.snapshot(maxElements !== undefined ? { maxElements } : undefined);
-        return { ...snap, untrusted: true };
+        const selector = typeof input.selector === 'string' && input.selector.trim() ? input.selector.trim() : undefined;
+        const filter = typeof input.filter === 'string' && input.filter.trim() ? input.filter.trim() : undefined;
+        const exclude = typeof input.exclude === 'string' && input.exclude.trim() ? input.exclude.trim() : undefined;
+        const snap = await driver.snapshot({
+          ...(maxElements !== undefined ? { maxElements } : {}),
+          ...(selector ? { selector } : {}),
+          ...(filter ? { filter } : {}),
+          ...(exclude ? { exclude } : {}),
+        });
+        // Avoid duplicating huge element arrays in model context when `tree` already carries every ref/name/selector/href.
+        const compact = snap.elements.length > 25;
+        return {
+          url: snap.url,
+          title: snap.title,
+          tree: snap.tree,
+          count: snap.elements.length,
+          ...(!compact ? { elements: snap.elements } : {}),
+          untrusted: true,
+        };
       }
       case 'screenshot': {
         if (!driver.screenshot) throw new Error('browser driver does not support screenshot');

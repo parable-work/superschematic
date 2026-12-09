@@ -842,8 +842,15 @@ describe('First-class VFS & hybrid mode for background Pi sub-agents', () => {
       const waitingRun = await harness.orm.agentRun.findOne({ id: { eq: runId } });
       const cp = (waitingRun.input as Row)._checkpoint as { vfsTmpFiles?: { path: string; content: string }[] };
       expect(cp.vfsTmpFiles).toBeDefined();
-      expect(cp.vfsTmpFiles!.map(f => f.path)).toEqual(['/tmp/notes.txt']);
-      expect(cp.vfsTmpFiles![0]!.content).toBe('checkpoint-note-42');
+      expect(cp.vfsTmpFiles!.map(f => f.path).sort()).toEqual(['/tmp/history.jsonl', '/tmp/notes.txt']);
+      expect(cp.vfsTmpFiles!.find(f => f.path === '/tmp/notes.txt')!.content).toBe('checkpoint-note-42');
+      const historyLines = cp.vfsTmpFiles!
+        .find(f => f.path === '/tmp/history.jsonl')!
+        .content.trim()
+        .split('\n')
+        .map(line => JSON.parse(line));
+      expect(historyLines.length).toBeGreaterThan(0);
+      expect(historyLines.some(entry => entry.kind === 'assistant')).toBe(true);
 
       // Wake the run (simulating action submission) and start Container #2
       await harness.agents.handle({ step: 'start', run: runId });

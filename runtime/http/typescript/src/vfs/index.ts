@@ -6,10 +6,11 @@
 // /ops, optional lazy read-only /data, writable /tmp), and the `api` CLI
 // command wired directly into McpToolSet.call(...).
 import { Bash, InMemoryFs, MountableFs, type CustomCommand, type InitialFiles } from 'just-bash/browser';
-import { isHiddenLifecycleHookName, type McpTool, type McpToolSet } from '../mcp.js';
+import type { McpTool, McpToolSet } from '../mcp.js';
 import type { ModelTool } from '../providers/model.js';
 import {
   callLifecycleHooks,
+  isHiddenLifecycleHookName,
   lifecycleProviderFromMcp,
   type LifecycleHookName,
   type LifecycleHookProvider,

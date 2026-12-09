@@ -1,4 +1,5 @@
 import type { Context, Env, Hono } from 'hono';
+import { isHiddenLifecycleHookName } from './agents-lifecycle.js';
 import { authorize } from './auth.js';
 import { withBridgedPrincipal } from './caller.js';
 import { checkRoute, mountManualOperation, type RouterRuntimeOptions } from './hono.js';
@@ -257,11 +258,7 @@ export class McpUnknownToolError extends Error {
   }
 }
 
-/** Reports whether a tool name is a hidden internal lifecycle hook (bare name prefixed with `_`, e.g. `_Stop`, `_PostCompact`) (#941). */
-export function isHiddenLifecycleHookName(name: string): boolean {
-  const bare = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
-  return bare.startsWith('_');
-}
+export { isHiddenLifecycleHookName };
 
 /** The tools one request is served: those its caller is offered, and how a call runs. */
 export interface McpToolSet {

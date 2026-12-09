@@ -2170,7 +2170,7 @@ func (w *walker) operationFromMethod(setName string, m *astNode) (*ir.FieldDef, 
 		return nil, nil, serr
 	}
 
-	if op.HTTPMethod == "" && !op.ManualRouteRegistration {
+	if op.HTTPMethod == "" && !op.ManualRouteRegistration && op.MCPEvent == nil {
 		return nil, nil, errorAtNode(m, "operation %s needs @rest(method, path?) or @manualRouteRegistration", op.Name)
 	}
 

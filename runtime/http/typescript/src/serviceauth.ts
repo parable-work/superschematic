@@ -501,7 +501,7 @@ export async function fetchKeySet(url: string, headers: Record<string, string> =
   const init: RequestInit & { tls?: { ca: string } } = { headers, signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS) };
   if (ca !== undefined) {
     if (!certificatePem.test(ca)) throw new Error(`GET ${url}: the CA file holds no PEM certificate`);
-    if ((globalThis as { Bun?: unknown }).Bun === undefined) {
+    if (Reflect.get(globalThis, 'Bun') === undefined) {
       throw new Error(`GET ${url}: this runtime's fetch takes no CA; pass fetchKeys a fetch that trusts the CA file`);
     }
     init.tls = { ca };

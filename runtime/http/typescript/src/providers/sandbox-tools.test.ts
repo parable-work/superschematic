@@ -696,4 +696,58 @@ describe('capability profiles, sizing tiers, egress control, credential broker, 
     expect(jsonRes.truncated).toBe(true);
     expect(jsonRes.body.length).toBe(32_768);
   });
+
+  test('browser snapshot forwards selector/filter/exclude and uses compact mode when elements exceed 25', async () => {
+    const seenOpts: unknown[] = [];
+    const manyElements = Array.from({ length: 30 }, (_, i) => ({
+      ref: `e${i + 1}`,
+      role: 'button',
+      name: `Seat A${i + 1}`,
+      selector: `[data-ss-ref="e${i + 1}"]`,
+    }));
+    const driver: BrowserDriver = {
+      currentUrl: () => 'https://example.com/seats',
+      async goto(url) {
+        return { url, title: 'Seats', status: 200 };
+      },
+      async click() {},
+      async fill() {},
+      async textContent() {
+        return '';
+      },
+      async snapshot(opts) {
+        seenOpts.push(opts);
+        const list = opts?.filter === 'A1' ? manyElements.slice(0, 2) : manyElements;
+        return {
+          url: 'https://example.com/seats',
+          title: 'Seats',
+          tree: list.map(e => `[${e.ref}] ${e.role} "${e.name}" (${e.selector})`).join('\n'),
+          elements: list,
+        };
+      },
+      async close() {},
+    };
+
+    const pack = createBrowserTool({ driver });
+    const ctx = { enableInternet: true, credentials: [], async useCredential() { throw new Error('unused'); } };
+
+    const large = (await pack.handlers.browser!(
+      { action: 'snapshot', selector: '#seat-map', exclude: 'Occupied', maxElements: 100 },
+      ctx
+    )) as any;
+    expect(seenOpts[0]).toEqual({ maxElements: 100, selector: '#seat-map', exclude: 'Occupied' });
+    expect(large.count).toBe(30);
+    expect(large.elements).toBeUndefined();
+    expect(large.tree).toContain('[e1] button "Seat A1"');
+    expect(large.untrusted).toBe(true);
+
+    const small = (await pack.handlers.browser!(
+      { action: 'snapshot', filter: 'A1' },
+      ctx
+    )) as any;
+    expect(seenOpts[1]).toEqual({ filter: 'A1' });
+    expect(small.count).toBe(2);
+    expect(small.elements).toHaveLength(2);
+    await pack.close();
+  });
 });

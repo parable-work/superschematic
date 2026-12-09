@@ -12,7 +12,14 @@ export type ModelContentBlock =
   | { readonly type: 'text'; readonly text: string }
   | { readonly type: 'image'; readonly mediaType: string; readonly dataBase64: string }
   | { readonly type: 'document'; readonly mediaType: 'application/pdf'; readonly dataBase64: string; readonly title?: string }
-  | { readonly type: 'document_ref'; readonly fileId?: string; readonly name: string; readonly bytes: number; readonly mediaType: string };
+  | {
+      readonly type: 'document_ref';
+      readonly fileId?: string;
+      readonly name: string;
+      readonly bytes: number;
+      readonly mediaType: string;
+      readonly objectKey?: string;
+    };
 
 /** Flattens a ModelMessage's string or multimodal content blocks to plain text (for providers or logs needing text). */
 export function modelContentText(content: string | readonly ModelContentBlock[] | undefined): string {

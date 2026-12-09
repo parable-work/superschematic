@@ -2470,25 +2470,86 @@ export function createAgents(options: AgentsOptions): Agents {
     await runs().updateOne(runId, { input });
   };
 
+  const mediaExtFor = (mediaType: string): string => {
+    const clean = mediaType.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (clean === 'image/jpeg' || clean === 'image/jpg') return 'jpg';
+    if (clean === 'image/png') return 'png';
+    if (clean === 'image/webp') return 'webp';
+    if (clean === 'image/gif') return 'gif';
+    if (clean === 'application/pdf') return 'pdf';
+    return 'bin';
+  };
+
+  const decodeBase64Bytes = (b64: string): Uint8Array => {
+    const clean = b64.replace(/\s+/gu, '');
+    const bin = atob(clean);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+
+  /**
+   * Persists any binary image/document content blocks into the run's object bucket
+   * under `agent-runs/<runId>/media/<uuid>.<ext>` and returns compact `document_ref`
+   * placeholders carrying `objectKey` so UIs can inspect attached screenshots/files.
+   */
+  const persistBinaryContentBlocks = async (
+    runId: string,
+    content: string | readonly ModelContentBlock[]
+  ): Promise<string | readonly ModelContentBlock[]> => {
+    if (typeof content === 'string') return content;
+    const mediaBucket = options.bucket ?? options.transcripts;
+    if (!mediaBucket) return stripBinaryContentBlocks(content);
+    const out: ModelContentBlock[] = [];
+    for (const block of content) {
+      if (block.type === 'image' || block.type === 'document') {
+        const name = block.type === 'document' ? (block.title ?? 'document.pdf') : 'image';
+        const ext = mediaExtFor(block.mediaType);
+        try {
+          const bytes = decodeBase64Bytes(block.dataBase64);
+          const assetName = `${crypto.randomUUID()}.${ext}`;
+          const objectKey = `agent-runs/${runId}/media/${assetName}`;
+          await mediaBucket.put(objectKey, bytes, { contentType: block.mediaType });
+          out.push({
+            type: 'document_ref',
+            name,
+            mediaType: block.mediaType,
+            bytes: bytes.byteLength,
+            objectKey,
+          });
+        } catch {
+          const fallback = stripBinaryContentBlocks([block]);
+          out.push(...(Array.isArray(fallback) ? fallback : []));
+        }
+      } else {
+        out.push(block);
+      }
+    }
+    return out;
+  };
+
   const append = async (db: any, runId: string, entries: readonly Omit<TranscriptEntry, 'at'>[]): Promise<void> => {
     if (entries.length === 0) return;
+    const prepared = await Promise.all(
+      entries.map(async ({ providerState, content, ...entry }) => {
+        const strippedContent = content !== undefined ? await persistBinaryContentBlocks(runId, content) : undefined;
+        return { entry, providerState, strippedContent };
+      })
+    );
     await db.transaction(async (tx: any) => {
       const row = await runs(tx).findOne({ id: { eq: runId } });
       if (!row) return;
       const at = now().toISOString();
       const existing = await loadTranscript(row);
-      // Every member is redacted as it is written (and binary base64 blocks are stripped
-      // to compact document_ref placeholders) except a completion's providerState, which
-      // the turns after it pass back as it was.
+      // Every member is redacted as it is written (and binary base64 blocks are persisted
+      // to bucket storage as compact document_ref placeholders) except a completion's
+      // providerState, which the turns after it pass back as it was.
       const next = [
         ...existing,
-        ...entries.map(({ providerState, content, ...entry }) => {
-          const strippedContent = content !== undefined ? stripBinaryContentBlocks(content) : undefined;
-          return {
-            ...redact({ at, ...entry, ...(strippedContent !== undefined ? { content: strippedContent } : {}) }),
-            ...(providerState !== undefined ? { providerState } : {}),
-          };
-        }),
+        ...prepared.map(({ providerState, strippedContent, entry }) => ({
+          ...redact({ at, ...entry, ...(strippedContent !== undefined ? { content: strippedContent } : {}) }),
+          ...(providerState !== undefined ? { providerState } : {}),
+        })),
       ];
       const stored = await persistLiveTranscript(runId, row, next);
       await runs(tx).updateOne(runId, stored);
@@ -7336,9 +7397,10 @@ export function createAgents(options: AgentsOptions): Agents {
     let incomingDisarmedReply = false;
     let incomingHasToolError = false;
 
-    const incomingPairs = ((body.messages as ModelMessage[] | undefined) ?? [])
-      .filter(m => m.role === 'tool' || m.role === 'user')
-      .map(m => {
+    const incomingPairs = await Promise.all(
+      ((body.messages as ModelMessage[] | undefined) ?? [])
+        .filter(m => m.role === 'tool' || m.role === 'user')
+        .map(async m => {
         const callId = m.toolCallId ? String(m.toolCallId) : undefined;
         const resolvedTool =
           m.role === 'tool'
@@ -7363,7 +7425,7 @@ export function createAgents(options: AgentsOptions): Agents {
             incomingHasToolError = true;
           }
         }
-        const storedContent = stripBinaryContentBlocks(liveContent);
+        const storedContent = await persistBinaryContentBlocks(String(run.id), liveContent);
         const entry: Omit<TranscriptEntry, 'at'> = {
           kind: 'message' as const,
           role: m.role,
@@ -7382,7 +7444,8 @@ export function createAgents(options: AgentsOptions): Agents {
           ...(isUntrusted ? { untrusted: true } : {}),
         };
         return { entry, liveMessage };
-      });
+      })
+    );
     const incoming = incomingPairs.map(p => p.entry);
 
     // If runner submitted an explicit compaction, invoke _PostCompact hooks and inject as untrusted user-role block (#941).
