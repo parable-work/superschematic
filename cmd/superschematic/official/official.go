@@ -18,6 +18,7 @@ import (
 	"github.com/parable-work/superschematic/extensions/gcp"
 	"github.com/parable-work/superschematic/extensions/keyauth"
 	"github.com/parable-work/superschematic/extensions/kubernetes"
+	"github.com/parable-work/superschematic/extensions/oidc"
 	"github.com/parable-work/superschematic/extensions/pulumi"
 	"github.com/parable-work/superschematic/extensions/resolvers"
 	"github.com/parable-work/superschematic/extensions/tailscale"
@@ -38,6 +39,7 @@ func Extensions() []registry.Extension {
 		embedded.Extension{},
 		resolvers.Extension{},
 		keyauth.Extension{},
+		oidc.Extension{},
 		kubernetes.Extension{},
 		workerd.Extension{},
 		pulumi.Extension{ProviderVersions: map[string]string{

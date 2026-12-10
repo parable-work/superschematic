@@ -9,6 +9,7 @@ require (
 	github.com/parable-work/superschematic/extensions/gcp v0.0.0
 	github.com/parable-work/superschematic/extensions/keyauth v0.0.0
 	github.com/parable-work/superschematic/extensions/kubernetes v0.0.0
+	github.com/parable-work/superschematic/extensions/oidc v0.0.0
 	github.com/parable-work/superschematic/extensions/pulumi v0.0.0
 	github.com/parable-work/superschematic/extensions/resolvers v0.0.0
 	github.com/parable-work/superschematic/extensions/tailscale v0.0.0
@@ -203,6 +204,8 @@ replace github.com/parable-work/superschematic/extensions/resolvers => ../../ext
 replace github.com/parable-work/superschematic/extensions/keyauth => ../../extensions/keyauth
 
 replace github.com/parable-work/superschematic/extensions/kubernetes => ../../extensions/kubernetes
+
+replace github.com/parable-work/superschematic/extensions/oidc => ../../extensions/oidc
 
 replace github.com/parable-work/superschematic/extensions/tailscale => ../../extensions/tailscale
 

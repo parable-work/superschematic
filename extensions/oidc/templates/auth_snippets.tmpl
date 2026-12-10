@@ -1,0 +1,80 @@
+{{/* oidc AuthProvider Go snippets: minimal session delegation so schemas
+     that also emit Go alongside TypeScript/Rust stay valid. */}}
+
+{{ define "contextImports" }}
+
+	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
+{{- end }}
+
+{{ define "contextAuth" }}
+
+func ContextWithPrincipalID(ctx context.Context, principalID string) context.Context {
+	return runtimesession.ContextWithPrincipalID(ctx, principalID)
+}
+
+func GetPrincipalID(ctx context.Context) string {
+	return runtimesession.GetPrincipalID(ctx)
+}
+
+func HasPrincipalID(ctx context.Context) bool {
+	return runtimesession.HasPrincipalID(ctx)
+}
+
+func GetRoles(ctx context.Context) []runtimesession.Role {
+	return runtimesession.GetRoles(ctx)
+}
+{{- end }}
+
+{{ define "middlewareStdImports" }}{{ end }}
+
+{{ define "middlewareImports" }}
+	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
+{{- end }}
+
+{{ define "middlewareAliases" }}
+
+type Role = runtimesession.Role
+
+type Principal = runtimesession.Principal
+{{- end }}
+
+{{ define "middlewareAuthz" }}
+
+var (
+	RequireAuth        = runtimesession.RequireAuth
+	RequirePermissions = runtimesession.RequirePermissions
+	HasAnyPermission   = runtimesession.HasAnyPermission
+)
+{{- end }}
+
+{{ define "middlewareStores" }}{{ end }}
+
+{{ define "routesImports" }}
+{{- if .HasPermissionEndpoints }}
+	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
+{{- end }}
+{{- end }}
+
+{{ define "routesConfigStores" }}{{ end }}
+{{ define "routesConfigMiddlewares" }}{{ end }}
+{{ define "routesConfigFields" }}{{ end }}
+{{ define "routesConfigValidate" }}{{ end }}
+{{ define "routesConfigExample" }}{{ end }}
+{{ define "routesConfigPrepare" }}{{ end }}
+{{ define "routeUploadBody" }}{{ end }}
+{{ define "routeQueryList" }}{{ end }}
+{{ define "routesSetupPre" }}{{ end }}
+{{ define "routesSetup" }}{{ end }}
+{{ define "routesProtectedMiddleware" }}{{ end }}
+{{ define "routeMiddlewaresFirst" }}{{ end }}
+
+{{ define "routePermissions" }}
+				runtimesession.RequirePermissions({{- range $i, $perm := .RequiredPerms }}{{ if $i }}, {{ end }}"{{ $perm }}"{{- end }}),
+{{- end }}
+
+{{ define "routeMiddlewaresAfterDecrypt" }}{{ end }}
+{{ define "routesDeclarations" }}{{ end }}
+{{ define "moduleRequires" }}{{ end }}
+{{ define "moduleReplaces" }}{{ end }}
+{{ define "callerImports" }}{{ end }}
+{{ define "callerPrincipal" }}runtimesession.GetCaller(ctx){{ end }}
