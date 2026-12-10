@@ -210,8 +210,12 @@ A service whose load fails only because a service it reads failed, such
 as an API whose user model reads its `authDb`, is `blocked` by that
 service rather than reported with the same errors again. A finding in a
 dependency's file is the dependency's. The command exits 1 when any
-finding is an error; warnings, such as a view that omits a
-`@sourceMustProject` field, leave it at 0.
+finding is an error; warnings—such as a view that omits a
+`@sourceMustProject` field, or MCP/prompt hygiene lints (a `read_only`
+tool with a confirming `invocationPolicy`, more than 25 visible `@mcp`
+tools in one API, ALL-CAPS prompt booster emphasis or legacy reasoning /
+verification scaffolds in `@docs` or `outputs.api.mcpInstructions`, or
+standing `mcpInstructions` over 4,000 characters)—leave it at 0.
 
 `--json` writes one document instead, for a coding agent or an editor to
 read:

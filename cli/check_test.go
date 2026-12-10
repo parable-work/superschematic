@@ -887,3 +887,64 @@ func TestCheckWritesTheTablesAVersionGraphGenerates(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, strings.Count(string(index), `export * from "./tables.generated";`))
 }
+
+func TestCheckReportsMCPHygieneWarningsWithoutFailing(t *testing.T) {
+	servicesRoot := t.TempDir()
+	writeJSONService(t, servicesRoot, "shop-api",
+		`{
+			"name": "shop-api",
+			"kind": "API",
+			"outputs": {
+				"types": {"go": {"enabled": true}},
+				"api": {
+					"enabled": true,
+					"mcp": true,
+					"mcpInstructions": "CRITICAL: Think step by step before answering."
+				}
+			}
+		}`,
+		`{
+			"operationSets": [{
+				"name": "Orders",
+				"operations": [{
+					"name": "getOrder",
+					"httpMethod": "GET",
+					"restPath": "orders/{id}",
+					"typeRef": {"name": "string"},
+					"required": true,
+					"arguments": [{"name": "id", "typeRef": {"name": "string"}, "required": true}],
+					"docs": {
+						"title": "Get order",
+						"description": "IMPORTANT: YOU MUST check permissions.",
+						"capability": "orders.get",
+						"lifecycle": "active",
+						"visibility": "public",
+						"mappingStatus": "mapped",
+						"replayMode": "read_only"
+					},
+					"mcp": {
+						"handle": "get_order",
+						"hidden": false,
+						"invocationPolicy": "ask"
+					}
+				}]
+			}]
+		}`)
+
+	report, err := checkJSON(t, servicesRoot)
+	require.NoError(t, err, "diagnostics: %+v", report.Diagnostics)
+	assert.True(t, report.OK)
+	assert.Equal(t, 0, report.Errors)
+	assert.Equal(t, 4, report.Warnings)
+	var msgs []string
+	for _, d := range report.Diagnostics {
+		assert.Equal(t, "warning", d.Severity)
+		assert.Equal(t, "shop-api", d.Service)
+		msgs = append(msgs, d.Message)
+	}
+	joined := strings.Join(msgs, "\n")
+	assert.Contains(t, joined, "replayMode read_only")
+	assert.Contains(t, joined, "Orders.getOrder (@docs.description): prompt booster emphasis")
+	assert.Contains(t, joined, "shop-api (outputs.api.mcpInstructions): prompt booster emphasis")
+	assert.Contains(t, joined, "shop-api (outputs.api.mcpInstructions): legacy reasoning or verification scaffold")
+}
