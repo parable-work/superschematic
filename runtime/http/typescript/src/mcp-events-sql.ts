@@ -43,6 +43,7 @@ import { partyPrincipal } from './parties.js';
 import type { QueueDefinition } from './queue-core.js';
 import type { QueueQueryable } from './queue-orm.js';
 import { SUBSCRIPTION_NOTIFY_CHANNEL, type SubscriptionHub } from './subscribe.js';
+import { hasTeamMembers, teamsOf } from './teams.js';
 import { NoTenantError, currentTenant, withTenant, type TenantContext } from './tenancy.js';
 
 /*
@@ -84,8 +85,8 @@ With deliveries, the @mcpEvents("deliveries") queue, a publish of an event
 with webhook delivery fans out: one delivery, in the same transaction, per
 unexpired subscription of the event whose filter the data matches and
 whose subscriber may see the event and its subject. The subscriber's
-principal, as it subscribed or from subscriberPrincipal, is checked
-against the event and reads the subject. A delivery's payloadJson is the
+principal, as it subscribed or from subscriberPrincipal, with the teams
+it is in now (#1167), is checked against the event and reads the subject. A delivery's payloadJson is the
 body its POST sends: the occurrence, as events/poll returns it, and the
 subscriptionId it goes to.
 
@@ -291,6 +292,8 @@ export interface SqlMcpEventStoreOptions {
    * with before a fan-out checks the event and the row against it: a
    * user's permissions to those it holds now. Null keeps what it
    * subscribed with; a throw, for a user since disabled, delivers it none.
+   * An answer that names no teams gets those the subscriber is in now,
+   * when subjects has a @teamMembers table (#1167).
    */
   readonly subscriberPrincipal?: McpEventSubscriberLookup;
   /** The database's ORM: without authorizeSubject, an occurrence's subject is read through its table's repository as each reader. */
@@ -526,15 +529,24 @@ export class SqlMcpEventStore implements McpEventSet {
    * (a user's permissions to those both hold, the grants it holds now); a
    * party's or an agent run's grants, when the lookup names none, those it
    * holds now in subjects (db, a transaction, when given), none without
-   * the @accessGrants table. Throws when the lookup refuses it.
+   * the @accessGrants table. Its teams, when the lookup names none, are
+   * those it is in now (#1167), read as teamAuthenticator reads a caller's
+   * (teamsOf) through the @teamMembers table of subjects, or of db, the
+   * fan-out's transaction, so the fan-out reads the row as a poll would.
+   * Throws when the lookup refuses it.
    */
   private async subscriberNow(subscriber: McpEventSubscriber, db?: object): Promise<Principal | null> {
     const recorded = subscriberPrincipal(subscriber);
     if (!recorded) return null;
     const current = this.options.subscriberPrincipal ? await this.options.subscriberPrincipal(subscriber) : null;
-    const principal = narrowSubscriber(recorded, current);
-    if ((principal.kind === 'party' || principal.kind === 'agent') && principal.grants === undefined && (db ?? this.options.subjects)) {
-      return { ...principal, grants: await heldGrants(db ?? this.options.subjects!, principal.subject) };
+    let principal = narrowSubscriber(recorded, current);
+    const orm = db ?? this.options.subjects;
+    if ((principal.kind === 'party' || principal.kind === 'agent') && principal.grants === undefined && orm) {
+      principal = { ...principal, grants: await heldGrants(orm, principal.subject) };
+    }
+    if (principal.teams === undefined && orm && hasTeamMembers(orm)) {
+      const teams = await teamsOf(orm, [principal.subject]);
+      if (teams.length > 0) principal = { ...principal, teams };
     }
     return principal;
   }

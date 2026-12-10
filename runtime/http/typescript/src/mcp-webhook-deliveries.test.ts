@@ -338,6 +338,82 @@ for (const backend of backends) {
       expect(await count()).toBe(3);
     });
 
+    test("a subscriber reads the row with the teams it is in at the fan-out, read in the fan-out's transaction (#1167)", async () => {
+      const db = await freshWithDeliveries(backend);
+      const team = '7a1e2c3d-4b5f-4a6e-8d9c-0b1a2c3d4e5f';
+      const member = 'b1f0c8e2-7d4a-4a51-9a3c-1f6e2d8c4b70';
+      const other = 'c2e1d9f3-8e5b-4b62-8a4d-2f7e3d9c5a81';
+      // The @teamMembers table, as teamsOf reads it: the teams of the ids.
+      const membership = new Map<string, Set<string>>([[team, new Set([member])]]);
+      const reads: string[] = [];
+      // An ORM, or a transaction of one, with a @teamMembers table, whose
+      // Ticket "open" anyone reads and "named" a member of the team alone,
+      // as an audience that names the team admits it.
+      const ormNamed = (label: string) => ({
+        teamMembers: { def: { name: 'TeamMember', key: 'id', access: 'teamMembers', teams: 'SELECT team_id AS id FROM team_member WHERE member_id = ANY($1)' } },
+        asSystem: () => ({
+          query: async (_text: string, values: readonly unknown[]) => {
+            reads.push(label);
+            // SQLite's statement takes the ids as JSON text.
+            const ids = (typeof values[0] === 'string' ? JSON.parse(values[0]) : values[0]) as string[];
+            return { rows: [...membership].filter(([, held]) => ids.some(id => held.has(id))).map(([id]) => ({ id })) };
+          },
+        }),
+        as: (principal: Principal) => ({
+          tickets: {
+            def: { name: 'Ticket', key: 'id' },
+            findOne: async (filter: { id: { eq: string } }) => (filter.id.eq === 'open' || (principal.teams ?? []).includes(team) ? { id: filter.id.eq } : null),
+          },
+        }),
+      });
+      // Who a subscriber is now, as the identity store answers it: roles, no teams.
+      let lookup = (sub: { readonly subject?: string }): Principal | null => ({ subject: sub.subject!, permissions: ['tickets.read'] });
+      const store = new SqlMcpEventStore(db, {
+        definitions,
+        deliveries,
+        fieldKeys: backend.fieldKeys,
+        webhookPolicy: policy,
+        subjects: ormNamed('orm'),
+        authorizeEvent: mcpEventAuthorizer({ 'ticket.changed': { required: true, permissions: ['tickets.read'] } }),
+        subscriberPrincipal: sub => lookup(sub),
+      });
+      const subOf = async (subject: string, path: string) =>
+        wire((await store.subscribe(alice, { name: 'ticket.changed', callbackUrl: `http://127.0.0.1:9/${path}`, secret: SECRET }, { principal: { subject, permissions: ['tickets.read'] } })).subscriptionId);
+      const wire = (id: string) => id.slice('sub_'.length);
+      const subs = { [await subOf(member, 'member')]: 'member', [await subOf(other, 'other')]: 'other' };
+      const sentFor = async (cursor: string) => (await queued(db)).filter(m => m.cursor === cursor).map(m => subs[m.subscriptionId.replaceAll('-', '')]).sort();
+
+      // A ticket anyone reads goes to both; one the team reads, to its member alone.
+      const open = await store.publish('ticket.changed', { id: 'open' }, { subjectTable: 'Ticket', subjectKey: 'open' });
+      expect(await sentFor(open.cursor)).toEqual(['member', 'other']);
+      const named = await store.publish('ticket.changed', { id: 'named' }, { subjectTable: 'Ticket', subjectKey: 'named' });
+      expect(await sentFor(named.cursor)).toEqual(['member']);
+      expect(reads.every(label => label === 'orm')).toBe(true);
+
+      // In a transaction (the notifier's route), the teams are read in it.
+      reads.length = 0;
+      const sql = mcpSqlOf(db);
+      const inTx = await sql.transaction(async tx => {
+        const orm = Object.assign(ormTxOver({ query: async config => ({ rows: (await tx.query(config.text.replace(/\$\d+/g, '?'), config.values as never)).rows }) }, tx.dialect), ormNamed('tx'));
+        return store.publishIn(orm, 'ticket.changed', { id: 'named' }, { subjectTable: 'Ticket', subjectKey: 'named' });
+      });
+      expect(await sentFor(inTx.cursor)).toEqual(['member']);
+      expect(reads.length).toBeGreaterThan(0);
+      expect(reads.every(label => label === 'tx')).toBe(true);
+
+      // A member removed from the team before the event is sent none.
+      membership.get(team)!.delete(member);
+      const after = await store.publish('ticket.changed', { id: 'named' }, { subjectTable: 'Ticket', subjectKey: 'named' });
+      expect(await sentFor(after.cursor)).toEqual([]);
+
+      // A lookup that answers its own teams keeps them: none here, though the
+      // membership holds the member again.
+      membership.get(team)!.add(member);
+      lookup = sub => ({ subject: sub.subject!, permissions: ['tickets.read'], teams: [] });
+      const own = await store.publish('ticket.changed', { id: 'named' }, { subjectTable: 'Ticket', subjectKey: 'named' });
+      expect(await sentFor(own.cursor)).toEqual([]);
+    });
+
     test('a party subscriber reads the row through the grants it holds now', async () => {
       const db = await freshWithDeliveries(backend);
       const party = 'c2e1d9f3-8e5b-4b62-8a4d-2f7e3d9c5a81';

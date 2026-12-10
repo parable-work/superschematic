@@ -96,7 +96,8 @@ export function identityTaskPrincipal(service: { readonly store: IdentityStore }
  * subscriber was granted when it subscribed. A user since disabled, or
  * waiting for approval, is refused, and gets no delivery. Another kind of
  * subscriber, a party or an agent run, is not the identity store's: null,
- * which keeps what it subscribed with.
+ * which keeps what it subscribed with. The user's teams are not the
+ * identity store's either: the fan-out reads them (#1167).
  */
 export function identityEventSubscriberPrincipal(service: { readonly store: IdentityStore }): (subscriber: { readonly subject?: string; readonly kind?: string }) => Promise<Principal | null> {
   const lookup = identityTaskPrincipal(service);

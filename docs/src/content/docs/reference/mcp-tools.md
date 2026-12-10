@@ -1454,6 +1454,14 @@ run reads the row through the grants it holds now. An implementation that
 exports `mcpEventSubscriberPrincipal(deps)` answers who a subscriber is now
 instead. Without either, the recorded permissions stand.
 
+On a database with `@teamMembers`, the subscriber reads the row with the
+teams it is in when the event fans out. They are read as `teamAuthenticator`
+reads a caller's teams, in the fan-out's transaction, so a webhook and a poll
+read a row as the same principal. A row whose audience names a team goes to
+the team's members, and a member removed before the event gets none. An
+implementation's `mcpEventSubscriberPrincipal` gets the teams too, unless it
+answers `teams` itself (#1167).
+
 On a tenant-scoped database (`tenancy: { defaultScoped: true }`), the
 log, the subscriptions and the deliveries queue are tenant-scoped like any
 other table, and the TypeScript store names the tenant in every statement on
