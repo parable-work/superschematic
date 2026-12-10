@@ -862,11 +862,17 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 
 	// Per-route @bodyLimit: 1 MiB route rejects > 1 MiB (both Content-Length
 	// and streamed unknown length); 3 MiB route accepts > 2 MiB and rejects
-	// > 3 MiB.
+	// > 3 MiB. A Content-Length past the limit is refused before the body is
+	// read, and the server then closes the connection with the body unread,
+	// so a client still writing it can meet a reset before it reads the 413
+	// ("write: broken pipe"). Those requests ask Expect: 100-continue, as
+	// curl does for a large body, and the client sends no body unless the
+	// server asks for it, which a refusal by Content-Length never does.
 	const mib = 1024 * 1024
 	overOneMiB := bytes.Repeat([]byte("a"), mib+1)
 	smallTooBigResp, smallTooBigBody := doRequest(http.MethodPost, api.base+"/api/small", bytes.NewReader(overOneMiB), map[string]string{
 		"Content-Type": "application/json",
+		"Expect":       "100-continue",
 	})
 	if smallTooBigResp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(smallTooBigBody, `"code":"payload_too_large"`) {
 		t.Fatalf("POST /api/small (>1 MiB) = %d %s, want 413 payload_too_large", smallTooBigResp.StatusCode, smallTooBigBody)
@@ -891,6 +897,7 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 	overThreeMiB := bytes.Repeat([]byte("a"), 3*mib+1)
 	largeTooBigResp, largeTooBigBody := doRequest(http.MethodPost, api.base+"/api/large", bytes.NewReader(overThreeMiB), map[string]string{
 		"Content-Type": "application/json",
+		"Expect":       "100-continue",
 	})
 	if largeTooBigResp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(largeTooBigBody, `"code":"payload_too_large"`) {
 		t.Fatalf("POST /api/large (>3 MiB) = %d %s, want 413 payload_too_large", largeTooBigResp.StatusCode, largeTooBigBody)
