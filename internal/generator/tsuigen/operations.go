@@ -34,6 +34,9 @@ type Operation struct {
 	Record string
 	// Submit is the TypeScript of its submit function.
 	Submit string
+	// values are the TypeScript of each argument beside the input, by
+	// its name, as submit reads them.
+	values map[string]string
 }
 
 // PermissionsLiteral is the permissions as a TypeScript array.
@@ -74,7 +77,7 @@ func (g *generator) operations() error {
 			continue
 		}
 		g.pkg.Operations = append(g.pkg.Operations, op)
-		g.modeled[api.Operation] = modeled{op: op, ep: found.ep}
+		g.modeled[api.Operation] = modeled{op: op, ep: found.ep, ns: found.ns}
 	}
 	return nil
 }
@@ -188,6 +191,7 @@ func (g *generator) operation(api apigen.EndpointInfo, ep sdkgen.EndpointInfo, n
 	if ep.HasFileUpload {
 		files = "v.files"
 	}
+	o.values = values
 	o.Submit = fmt.Sprintf("(sdk: %s, v: OperationValue, signal?: AbortSignal) => %s", g.pkg.SDKClass, g.call("sdk", ns, ep, values, input, files, "v.query", "signal"))
 	return o, "", nil
 }

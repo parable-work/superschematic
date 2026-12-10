@@ -321,3 +321,27 @@ func TestAResourcesOtherOperationsAreItsActionsOrNoted(t *testing.T) {
 		t.Errorf("notes %q lack %q", f.notes, note)
 	}
 }
+
+// TestASubscribableListReadsThroughTheLiveClient: the fixture's ticket list
+// is @subscribable, so its list reads through the SDK's live client (#698)
+// with the arguments and the query its submit sends; a list that is not
+// has no live read, and neither does a package whose SDK has no live
+// client.
+func TestASubscribableListReadsThroughTheLiveClient(t *testing.T) {
+	f := loadFixture(t)
+	if f.pkg.LiveClass != "FixtureUiApiLive" || f.pkg.LivePackage != "@schemas/fixture-ui-api-sdk/live" {
+		t.Errorf("live client %q from %q", f.pkg.LiveClass, f.pkg.LivePackage)
+	}
+	l := f.pkg.Resources[0].List
+	want := "(live: FixtureUiApiLive, v: OperationValue) => live.ticket.listTickets({ ...v.query, q: v.args.q } as never)"
+	if l == nil || l.Live != want {
+		t.Errorf("live read %q, want %q", l.Live, want)
+	}
+	f = loadFixture(t, func(schema *ir.Schema) {
+		_, list := operationNamed(t, schema, "listTickets")
+		list.Subscribable = nil
+	})
+	if f.pkg.LiveClass != "" || f.pkg.Resources[0].List.Live != "" {
+		t.Errorf("a list that is not @subscribable reads through %q: %q", f.pkg.LiveClass, f.pkg.Resources[0].List.Live)
+	}
+}

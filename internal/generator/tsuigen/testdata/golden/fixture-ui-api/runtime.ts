@@ -830,7 +830,7 @@ export interface FilterField {
  * sort, the filters and the search it takes. sort and filter name the
  * members of the SDK method's query that hold them.
  */
-export interface ListModel<Client = any> {
+export interface ListModel<Client = any, Live = any> {
   readonly operation: OperationModel<Client, unknown>;
   /** A paged list's page size when the caller asks for none, and the most it may ask for. */
   readonly page?: { readonly defaultLimit: number; readonly maxLimit: number };
@@ -839,7 +839,29 @@ export interface ListModel<Client = any> {
   readonly filter?: { readonly param: string; readonly fields: readonly FilterField[] };
   /** The argument that holds the search text. */
   readonly search?: string;
+  /**
+   * The list read through the API's live client (#698), when its operation
+   * is @subscribable: a query the server keeps current, which a list view
+   * reads in place of submit, so the list changes with no refetch.
+   */
+  readonly live?: (live: Live, value: OperationValue) => LiveQuery;
 }
+
+/**
+ * A read of the SDK's live client (#698), as its Query is: its state, a
+ * listener of each change of it, and a retry after an error.
+ */
+export interface LiveQuery<T = unknown> {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): LiveState<T>;
+  retry(): void;
+}
+
+/** Where a live read stands: loading, its latest result, or its error. */
+export type LiveState<T = unknown> =
+  | { readonly status: 'loading' }
+  | { readonly status: 'success'; readonly data: T; readonly stale?: boolean }
+  | { readonly status: 'error'; readonly error: unknown };
 
 /**
  * An action of a resource: a delete, a merge, an add or a remove of a
@@ -918,6 +940,32 @@ export function pageOf(result: unknown): ItemsPage {
     items: Array.isArray(page?.items) ? page.items : [],
     next: typeof page?.next === 'string' && page.next !== '' ? page.next : null,
   };
+}
+
+/** Where a list's page stands: the page it shows while the next loads, the filters' errors, or the call's failure. */
+export type ListLoad =
+  | { readonly status: 'idle' }
+  | { readonly status: 'loading'; readonly page?: ItemsPage }
+  | { readonly status: 'success'; readonly page: ItemsPage }
+  | { readonly status: 'invalid'; readonly errors: FieldErrors; readonly page?: ItemsPage }
+  | { readonly status: 'error'; readonly error: unknown; readonly page?: ItemsPage };
+
+/**
+ * A list's load from its live read's state: the page its latest result
+ * holds, or previous, the page shown before, while the read loads or after
+ * it fails; a 400's errors at their paths.
+ */
+export function liveLoad(state: LiveState, previous?: ItemsPage): ListLoad {
+  switch (state.status) {
+    case 'loading':
+      return { status: 'loading', page: previous };
+    case 'success':
+      return { status: 'success', page: pageOf(state.data) };
+    case 'error': {
+      const errors = errorsOf(state.error);
+      return errors !== undefined ? { status: 'invalid', errors, page: previous } : { status: 'error', error: state.error, page: previous };
+    }
+  }
 }
 
 /** The sort a list shows: its state's, else its default's first term, as a field and a direction. */

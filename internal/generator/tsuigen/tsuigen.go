@@ -79,6 +79,11 @@ type Package struct {
 	// Permissions is the operation model of GET auth/me, which answers
 	// the caller's permissions, empty when the API serves none.
 	Permissions string
+	// LiveClass is the class of the SDK's live client (#698), which a
+	// @subscribable list reads through, and LivePackage the entry it is
+	// imported from; both empty when no list reads through it.
+	LiveClass   string
+	LivePackage string
 }
 
 // Enum is the options of one enum: <Enum>Options.
@@ -168,10 +173,12 @@ type generator struct {
 	modeled map[*ir.FieldDef]modeled
 }
 
-// modeled is an operation's model and its SDK method.
+// modeled is an operation's model, its SDK method and the method's
+// namespace.
 type modeled struct {
 	op *Operation
 	ep sdkgen.EndpointInfo
+	ns sdkgen.NamespaceInfo
 }
 
 func (g *generator) note(text string) {

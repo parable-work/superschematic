@@ -8,6 +8,7 @@
 // package's validators, which the SDK's methods run, and submits through
 // the SDK. runtime.ts reads and writes the models; react.tsx renders them.
 import type { FixtureUiApiSDK } from '@schemas/fixture-ui-api-sdk';
+import type { FixtureUiApiLive } from '@schemas/fixture-ui-api-sdk/live';
 import type { Address, AddressInput, AvatarInput, Capabilities, CurrentUser, Order, OrderInput, OrderLine, OrderLineInput, Product, Profile, RoleRef, SessionUser, TicketInput, TicketPatch, TicketView } from '@schemas/fixture-ui-api-types';
 import { validateAvatarInput, validateOrderInput, validateTicketInput, validateTicketPatch } from '@schemas/fixture-ui-api-types';
 import { defineOperation, toChoices } from './runtime';
@@ -450,6 +451,7 @@ export const ticketResource: ResourceModel<FixtureUiApiSDK> = {
       ],
     },
     search: 'q',
+    live: (live: FixtureUiApiLive, v: OperationValue) => live.ticket.listTickets({ ...v.query, q: v.args.q } as never),
   },
   read: ticketGetTicketOperation,
   create: ticketCreateTicketOperation,

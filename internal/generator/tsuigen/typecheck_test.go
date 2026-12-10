@@ -16,9 +16,11 @@ import (
 
 // The React releases the render test installs beside the package's
 // own devDependencies: a site brings its own React, the package's peer.
+// react-test-renderer runs the hooks, whose effects a static render skips.
 const (
-	reactVersion    = "19.2.0"
-	reactDOMVersion = "19.2.0"
+	reactVersion             = "19.2.0"
+	reactDOMVersion          = "19.2.0"
+	reactTestRendererVersion = "19.2.0"
 )
 
 // TestTheGoldenPackageTypeChecksAndRenders writes fixture-ui-api's types
@@ -30,7 +32,8 @@ const (
 // models read and validate a form through the types package's validators,
 // submit through the SDK, map a 400's errors to their paths, and React's
 // components render a form, its errors and a record, and a resource's
-// list, detail, create and edit views.
+// list, detail, create and edit views; a @subscribable list stays current
+// through the SDK's live client.
 func TestTheGoldenPackageTypeChecksAndRenders(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the TypeScript check in -short mode")
@@ -103,7 +106,7 @@ func TestTheGoldenPackageTypeChecksAndRenders(t *testing.T) {
 	if err := os.MkdirAll(reactDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	manifest := fmt.Sprintf(`{"name":"react-for-tests","private":true,"dependencies":{"react":%q,"react-dom":%q}}`, reactVersion, reactDOMVersion)
+	manifest := fmt.Sprintf(`{"name":"react-for-tests","private":true,"dependencies":{"react":%q,"react-dom":%q,"react-test-renderer":%q}}`, reactVersion, reactDOMVersion, reactTestRendererVersion)
 	if err := os.WriteFile(filepath.Join(reactDir, "package.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +115,7 @@ func TestTheGoldenPackageTypeChecksAndRenders(t *testing.T) {
 	if out, err := reactInstall.CombinedOutput(); err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install of react failed (likely offline): %v\n%s", err, out))
 	}
-	for _, pkg := range []string{"react", "react-dom"} {
+	for _, pkg := range []string{"react", "react-dom", "react-test-renderer"} {
 		link := filepath.Join(uiDir, "node_modules", pkg)
 		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 			t.Fatal(err)

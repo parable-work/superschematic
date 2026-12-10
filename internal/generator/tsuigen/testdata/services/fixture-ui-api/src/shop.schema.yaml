@@ -413,7 +413,8 @@ operationSets:
     operations:
       # The tickets, by title, two to a page unless the caller asks for up
       # to ten, searched by q, sorted by title or priority, and filtered by
-      # priority, whether open, and title.
+      # priority, whether open, and title; a subscriber hears each page
+      # again when a ticket changes.
       - name: listTickets
         typeRef: { name: TicketView, isArray: true }
         required: true
@@ -422,6 +423,7 @@ operationSets:
         permissions: [tickets.read]
         tableOperation: {}
         page: { defaultLimit: 2, maxLimit: 10, defaultSort: title }
+        subscribable: { watches: [Ticket] }
         filter:
           argument: filter
           fields:

@@ -136,6 +136,9 @@ import type { {{ .SDKClass }} } from {{ quote .SDKPackage }};
 {{- else if .Operations }}
 import type { {{ .SDKClass }} } from {{ quote .SDKPackage }};
 {{- end }}
+{{- if .LiveClass }}
+import type { {{ .LiveClass }} } from {{ quote .LivePackage }};
+{{- end }}
 {{- with .TypeImports }}
 import type { {{ join . ", " }} } from {{ quote $.TypesPackage }};
 {{- end }}

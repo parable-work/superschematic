@@ -9,7 +9,7 @@
 // its actions' buttons, each shown only to a caller who may take it. The
 // components hold no style: each element has a class name, sf-<part>, for
 // a site's own CSS. A site imports the ones it wants and writes the rest.
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import {
   allows,
@@ -19,6 +19,7 @@ import {
   itemState,
   keyOf,
   listValue,
+  liveLoad,
   messagesAt,
   needsForm,
   nextPage,
@@ -54,7 +55,9 @@ import type {
   FormState,
   GroupField,
   ItemsPage,
+  ListLoad,
   ListModel,
+  LiveState,
   ListState,
   ObjectField,
   ObjectRowsField,
@@ -78,6 +81,11 @@ import type {
  */
 export interface UIContextValue {
   readonly client?: unknown;
+  /**
+   * The API's live client (#698), over the same SDK: a list whose
+   * operation is @subscribable reads through it and stays current.
+   */
+  readonly live?: unknown;
   readonly choices?: { readonly [pathOrName: string]: readonly Choice[] };
   /**
    * The caller's permissions, when the site holds them already: a
@@ -88,10 +96,10 @@ export interface UIContextValue {
 
 const UIContext = createContext<UIContextValue>({});
 
-/** Gives the components below it a client of the API's SDK, the app's choices, and the caller's permissions. */
+/** Gives the components below it a client of the API's SDK and its live client, the app's choices, and the caller's permissions. */
 export function UIProvider(props: UIContextValue & { readonly children?: ReactNode }): ReactNode {
-  const { client, choices, permissions, children } = props;
-  const value = useMemo(() => ({ client, choices, permissions }), [client, choices, permissions]);
+  const { client, live, choices, permissions, children } = props;
+  const value = useMemo(() => ({ client, live, choices, permissions }), [client, live, choices, permissions]);
   return <UIContext.Provider value={value}>{children}</UIContext.Provider>;
 }
 
@@ -897,32 +905,62 @@ export function usePermissions(source?: PermissionSource, client?: unknown): Per
   return loaded;
 }
 
-/** Where a list's page stands: the page it shows while the next loads, the filters' errors, or the call's failure. */
-export type ListLoad =
-  | { readonly status: 'idle' }
-  | { readonly status: 'loading'; readonly page?: ItemsPage }
-  | { readonly status: 'success'; readonly page: ItemsPage }
-  | { readonly status: 'invalid'; readonly errors: FieldErrors; readonly page?: ItemsPage }
-  | { readonly status: 'error'; readonly error: unknown; readonly page?: ItemsPage };
+export type { ListLoad } from './runtime';
+
+const LOADING: LiveState = { status: 'loading' };
+const NO_SUBSCRIPTION = () => () => undefined;
 
 /**
  * A list's controls and its page, held for a component: the page loads
  * through the client whenever the state or args change, and again on
  * reload. initialPage shows a page the site loaded already, and asks for
- * none until the state changes.
+ * none until the state changes. A list whose operation is @subscribable
+ * reads through the live client, options.live or a UIProvider's, when
+ * there is one: the server sends the page again when a row it shows
+ * changes, so it stays current with no refetch, and reload only reopens a
+ * read that failed.
  */
-export function useList<Client>(
-  list: ListModel<Client>,
-  options: { readonly client?: Client; readonly args?: { readonly [name: string]: unknown }; readonly initialState?: ListState; readonly initialPage?: ItemsPage } = {}
+export function useList<Client, Live = unknown>(
+  list: ListModel<Client, Live>,
+  options: {
+    readonly client?: Client;
+    readonly live?: Live;
+    readonly args?: { readonly [name: string]: unknown };
+    readonly initialState?: ListState;
+    readonly initialPage?: ItemsPage;
+  } = {}
 ) {
   const { client, args, initialState, initialPage } = options;
+  const ui = useUI();
+  const live = options.live ?? (ui.live as Live | undefined);
   const [state, setState] = useState<ListState>(() => initialState ?? newListState());
   const [load, setLoad] = useState<ListLoad>(() => (initialPage !== undefined ? { status: 'success', page: initialPage } : { status: 'idle' }));
   const [version, setVersion] = useState(0);
   const read = useMemo(() => listValue(list, state, args), [list, state, args]);
   const key = JSON.stringify(read.value);
+  const invalid = hasErrors(read.errors);
+  // The live read of the list's state; none while a filter cannot be read.
+  const query = useMemo(
+    () => (list.live !== undefined && live !== undefined && !invalid ? list.live(live, read.value) : undefined),
+    // key holds read.value's contents.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [list, live, key, invalid]
+  );
+  const subscribe = useMemo(() => (query !== undefined ? (listener: () => void) => query.subscribe(listener) : NO_SUBSCRIPTION), [query]);
+  const snapshot = useCallback(() => query?.getSnapshot() ?? LOADING, [query]);
+  const liveState = useSyncExternalStore(subscribe, snapshot, snapshot);
+  // The page a live read shows while its next result loads: its last, or
+  // the one the site gave.
+  const shownPage = useRef<ItemsPage | undefined>(initialPage);
+  const liveShown = query !== undefined ? liveLoad(liveState, shownPage.current) : undefined;
+  useEffect(() => {
+    if (liveShown?.status === 'success') shownPage.current = liveShown.page;
+  });
   const skip = useRef(initialPage !== undefined);
   useEffect(() => {
+    if (query !== undefined) {
+      return;
+    }
     if (skip.current) {
       skip.current = false;
       return;
@@ -953,9 +991,9 @@ export function useList<Client>(
     return () => controller.abort();
     // key holds read.value's contents.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, list, key, version]);
-  const reload = useCallback(() => setVersion(v => v + 1), []);
-  return { state, setState, load, reload };
+  }, [client, list, key, version, query]);
+  const reload = useCallback(() => (query !== undefined ? query.retry() : setVersion(v => v + 1)), [query]);
+  return { state, setState, load: liveShown ?? load, reload };
 }
 
 /** How a filter's control names each operator. */
@@ -1191,12 +1229,15 @@ function Actions<Client>(props: {
  * A resource's list: its search box, its filters, a table of its items
  * whose sortable columns sort it, each item's actions, and its pager.
  * onSelect hears an item chosen, onCreate the New button, onAction an
- * action's result, after which the page loads again. args are the parents
- * a nested resource's list is given.
+ * action's result, after which the page loads again, unless the list reads
+ * through the live client, which keeps it current. args are the parents a
+ * nested resource's list is given.
  */
 export function ResourceList<Client>(props: {
   readonly resource: ResourceModel<Client>;
   readonly client?: Client;
+  /** The API's live client, which a @subscribable list reads through; a UIProvider's when absent. */
+  readonly live?: unknown;
   readonly args?: { readonly [name: string]: unknown };
   readonly onSelect?: (item: unknown) => void;
   readonly onCreate?: () => void;
@@ -1209,7 +1250,13 @@ export function ResourceList<Client>(props: {
   const client = (props.client ?? ui.client) as Client | undefined;
   const list = resource.list;
   const permissions = usePermissions(resource.permissions, client);
-  const { state, setState, load, reload } = useList<Client>(list ?? EMPTY_LIST, { client: list !== undefined ? client : undefined, args, initialState, initialPage });
+  const { state, setState, load, reload } = useList<Client>(list ?? EMPTY_LIST, {
+    client: list !== undefined ? client : undefined,
+    live: props.live,
+    args,
+    initialState,
+    initialPage,
+  });
   if (list === undefined) {
     return null;
   }

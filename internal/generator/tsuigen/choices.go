@@ -151,6 +151,19 @@ func (g *generator) endpointOf(op *ir.FieldDef) (sdkgen.EndpointInfo, sdkgen.Nam
 // operation's input and its files, and query spread into the method's
 // query object beside its query parameters.
 func (g *generator) call(client string, ns sdkgen.NamespaceInfo, ep sdkgen.EndpointInfo, values map[string]string, input, files, query, signal string) string {
+	target, args := methodCall(client, ns, ep, values, input, files, query)
+	if ep.Encrypted && apigen.EncryptedBodyMethod(ep.Method) {
+		args = append(args, "{ signal: "+signal+" }")
+	} else {
+		args = append(args, signal)
+	}
+	return target + "(" + strings.Join(args, ", ") + ")"
+}
+
+// methodCall is the method of ep on client, the SDK's or its live
+// client's, whose members are named alike, and the arguments the method
+// takes before its options, as call describes them.
+func methodCall(client string, ns sdkgen.NamespaceInfo, ep sdkgen.EndpointInfo, values map[string]string, input, files, query string) (string, []string) {
 	value := func(name string) string {
 		if expr, ok := values[name]; ok {
 			return expr
@@ -210,12 +223,7 @@ func (g *generator) call(client string, ns sdkgen.NamespaceInfo, ep sdkgen.Endpo
 			args = append(args, queryObject()+" as never")
 		}
 	}
-	if ep.Encrypted && apigen.EncryptedBodyMethod(ep.Method) {
-		args = append(args, "{ signal: "+signal+" }")
-	} else {
-		args = append(args, signal)
-	}
-	return target + "(" + strings.Join(args, ", ") + ")"
+	return target, args
 }
 
 // scopeArgument is the name of the argument a scoped namespace's

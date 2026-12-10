@@ -4,7 +4,11 @@
 // beside the package's SDK and types package and React.
 import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
+// react-test-renderer runs effects, which a static render skips.
+// @ts-expect-error: the test's React host brings it, untyped.
+import { act, create } from 'react-test-renderer';
 import { FixtureUiApiSDK, ApiError } from '@schemas/fixture-ui-api-sdk';
+import { FixtureUiApiLive } from '@schemas/fixture-ui-api-sdk/live';
 import {
   OrderInputForm,
   OrderRecord,
@@ -30,6 +34,7 @@ import {
   errorsOf,
   itemState,
   listValue,
+  liveLoad,
   needsForm,
   newListState,
   nextPage,
@@ -538,5 +543,121 @@ describe("React's resource views", () => {
       </UIProvider>
     );
     expect(reader).toBe('');
+  });
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// react-test-renderer is deprecated in React 19 and says so once, and React
+// notes that it renders UIProvider beside the static renderer above; it
+// still renders, and the hooks need nothing of a DOM.
+const quiet = console.error;
+console.error = (...args: unknown[]) => {
+  if (typeof args[0] === 'string' && (args[0].includes('react-test-renderer is deprecated') || args[0].includes('multiple renderers concurrently'))) return;
+  quiet(...args);
+};
+
+/** A stream of a subscribe method, which the test pushes results into. */
+function stream(options: { signal?: AbortSignal }) {
+  const queue: unknown[] = [];
+  let wake: (() => void) | undefined;
+  const handle = {
+    closed: false,
+    push(value: unknown) {
+      queue.push(value);
+      wake?.();
+    },
+    iterable: undefined as unknown as AsyncIterable<unknown>,
+  };
+  options.signal?.addEventListener('abort', () => {
+    handle.closed = true;
+    wake?.();
+  });
+  handle.iterable = (async function* () {
+    while (!handle.closed) {
+      if (queue.length === 0) {
+        await new Promise<void>(resolve => (wake = resolve));
+        wake = undefined;
+        continue;
+      }
+      yield queue.shift();
+    }
+  })();
+  return handle;
+}
+
+/**
+ * A live client over a fake SDK, whose ticket list's subscribe method
+ * opens a stream the test pushes pages into, and whose list method fails:
+ * a list read through the live client calls it never.
+ */
+function liveOf() {
+  const streams: { params: unknown; push(value: unknown): void; closed: boolean }[] = [];
+  const sdk = {
+    ticket: {
+      subscribeListTickets(params: unknown, options: { signal?: AbortSignal }) {
+        const s = stream(options);
+        streams.push({ params, push: s.push, get closed() { return s.closed; } });
+        return s.iterable;
+      },
+      listTickets() {
+        throw new Error('a live list refetched');
+      },
+    },
+  };
+  return { live: new FixtureUiApiLive(sdk as unknown as FixtureUiApiSDK), sdk: sdk as unknown as FixtureUiApiSDK, streams };
+}
+
+/** Lets the streams' pushes reach the store and React. */
+async function settle() {
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
+}
+
+describe('a list that stays current', () => {
+  test('a @subscribable list reads through the live client, with its search, sort, filter and page', () => {
+    const { live, streams } = liveOf();
+    const state = nextPage(sortBy(list, refine(newListState(), { search: 'jam', filters: { priority: { operator: 'gte', value: '2' } } }), 'priority'), 'c2');
+    const query = list.live!(live, listValue(list, state).value);
+    const stop = query.subscribe(() => undefined);
+    expect(streams[0]?.params).toEqual({ sort: 'priority', cursor: 'c2', filter: { priority: { gte: 2 } }, q: 'jam' });
+    stop();
+    expect(ticketResource.list?.live).toBeDefined();
+  });
+
+  test('a live read’s state is a list’s load', () => {
+    const before = { items: [], next: null };
+    expect(liveLoad({ status: 'loading' }, before)).toEqual({ status: 'loading', page: before });
+    expect(liveLoad({ status: 'success', data: tickets })).toEqual({ status: 'success', page: tickets });
+    const failed = new ApiError('invalid', 400, undefined, { q: [{ validator: 'maxLength', message: 'too long' }] });
+    expect(liveLoad({ status: 'error', error: failed }, before).status).toBe('invalid');
+    expect(liveLoad({ status: 'error', error: new Error('down') }, before)).toEqual({ status: 'error', error: new Error('down'), page: before });
+  });
+
+  test('a list view shows each page the server sends, with no refetch', async () => {
+    const { live, sdk, streams } = liveOf();
+    let view: { toJSON(): unknown; unmount(): void } | undefined;
+    await act(async () => {
+      view = create(
+        <UIProvider client={sdk} live={live} permissions={['tickets.read']}>
+          <ResourceList resource={ticketResource} />
+        </UIProvider>
+      );
+    });
+    const text = () => JSON.stringify(view!.toJSON());
+    expect(streams.length).toBe(1);
+    expect(text()).toContain('Loading…');
+    streams[0]!.push(tickets);
+    await settle();
+    expect(text()).toContain('Printer jam');
+    expect(text()).toContain('No coffee');
+    // A ticket changes: the server sends the page again, and the view
+    // shows it, over the one stream.
+    streams[0]!.push({ items: [ticket(TICKET_A, 'Printer fixed', 2)], next: null });
+    await settle();
+    expect(text()).toContain('Printer fixed');
+    expect(text()).not.toContain('No coffee');
+    expect(streams.length).toBe(1);
+    await act(async () => view!.unmount());
   });
 });

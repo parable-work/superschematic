@@ -1,6 +1,7 @@
 # A user model (D50), whose GET auth/me answers the caller's permissions,
 # and a table of tickets: each titled, searched by its title, with a
-# priority, an open flag and the users who watch it.
+# priority, an open flag and the users who watch it, whose changes a
+# subscriber hears.
 name: fixture-ui-db
 kind: DB
 scalars:
@@ -55,6 +56,7 @@ types:
   Ticket:
     name: Ticket
     role: DBTable
+    notifyChanges: {}
     fields:
       - name: id
         typeRef: { name: Identity.UUID }

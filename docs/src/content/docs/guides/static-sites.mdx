@@ -328,7 +328,30 @@ holds the permissions already, or loads them once for every view, gives
 them to `UIProvider` as `permissions`, and no view asks. While they load, nothing a permission guards shows. An API
 without `GET auth/me` has no source: its views show every action, and the
 server refuses the ones the caller may not take, as it checks every call
-either way. `runtime.ts` holds the list's state without React
+either way.
+
+A list whose operation is
+[`@subscribable`](/superschematic/guides/subscriptions/) stays current.
+Its model's `live` reads it through the SDK's
+[live client](/superschematic/guides/subscriptions/#the-typescript-live-client-and-react-hooks),
+with the search, sort, filters and page the view holds, and `useList`
+reads it that way when it has a live client, given to `UIProvider` as
+`live` or to `ResourceList` itself. The server sends the page again when
+a row it shows changes, so the list changes with no refetch, and two
+views of the same page share one stream. Without a live client the list
+loads through the SDK as any other does:
+
+```tsx
+import { ShopApiLive } from "@acme/shop-api-sdk/live";
+
+const live = new ShopApiLive(sdk);
+
+<UIProvider client={sdk} live={live}>
+  <ResourceList resource={ticketResource} />
+</UIProvider>;
+```
+
+`runtime.ts` holds the list's state without React
 (`newListState`, `listValue`, `sortBy`, `nextPage`, `readFilter`), for a
 site that renders a resource another way.
 
