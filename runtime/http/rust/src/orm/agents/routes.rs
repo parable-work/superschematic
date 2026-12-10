@@ -155,6 +155,10 @@ impl Agents {
                 &format!("{base}/runs/{{id}}/activity"),
                 any(activity_run_route),
             )
+            .route(
+                &format!("{base}/runs/{{id}}/harness-issues"),
+                any(harness_issues_run_route),
+            )
             .with_state(state)
     }
 
@@ -1088,6 +1092,35 @@ fn activity_sse_response(res: &ProjectRunActivityResult) -> Response {
         out,
     )
         .into_response()
+}
+
+async fn harness_issues_run_route(
+    State(routes): State<Arc<AgentRoutes>>,
+    request: Request,
+) -> Response {
+    detached(serve_harness_issues_run(routes, request)).await
+}
+
+async fn serve_harness_issues_run(routes: Arc<AgentRoutes>, request: Request) -> Response {
+    if request.method() != Method::GET {
+        return refusal(405, "method_not_allowed", "reading harness issues is a GET");
+    }
+    let path = request.uri().path().to_owned();
+    let mut segments = path.rsplit('/');
+    let _suffix = segments.next();
+    let run_id = segments.next().unwrap_or_default().to_owned();
+    let (parts, _) = request.into_parts();
+    let who = match &routes.authenticate {
+        Some(authenticate) => authenticate.authenticate(&parts).await.ok().flatten(),
+        None => None,
+    };
+    let Some(who) = who else {
+        return refusal(401, "unauthorized", "Authentication required");
+    };
+    match routes.agents.harness_issues_for_viewer(&who, &run_id).await {
+        Ok(issues) => json_response(200, &json!({ "runId": run_id, "issues": issues })),
+        Err(err) => refusal(err.status, &err.code, &err.message),
+    }
 }
 
 async fn activity_run_route(State(routes): State<Arc<AgentRoutes>>, request: Request) -> Response {

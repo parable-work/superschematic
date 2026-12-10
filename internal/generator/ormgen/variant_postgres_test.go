@@ -328,9 +328,7 @@ func TestProjectionVariantDecoders(t *testing.T) {
 
 func TestVariantProjectionAndHistoryOnPostgres(t *testing.T) {` + strings.Replace(pageTestSetup, "PREFIX", "variant_ver_proj", 1) + `
 	ctx = WithUserID(ctx, types.NewUUID())
-	if _, err := pool.Exec(ctx, "CREATE VIEW step_summary AS SELECT id, result, kind, title FROM step"); err != nil {
-		t.Fatalf("create step_summary view: %v", err)
-	}
+	// The generated create.sql already materializes the declared projection.
 
 	step, err := db.Step.CreateOne(ctx, &types.Step{
 		Title:  "check",

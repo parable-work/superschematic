@@ -16,9 +16,10 @@ import (
 func newAuditCmd(_ *app) *cobra.Command {
 	auditCmd := &cobra.Command{
 		Use:   "audit",
-		Short: "Offline audit chain and decision receipt verification tools",
+		Short: "Offline audit chain, decision receipt, and agent harness auditing tools",
 	}
 	auditCmd.AddCommand(newAuditVerifyCmd())
+	auditCmd.AddCommand(newAuditHarnessCmd())
 	return auditCmd
 }
 

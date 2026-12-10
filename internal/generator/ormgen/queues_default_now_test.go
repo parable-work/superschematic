@@ -251,7 +251,7 @@ export abstract class Job {
 			if err := (tsgen.WorkspaceRoot{OutputRoot: root, Paths: paths}).Write(); err != nil {
 				t.Fatal(err)
 			}
-			tsScriptDir := filepath.Join(root, "server", "default-now-ts")
+			tsScriptDir := filepath.Join(root, "server", "default-now", "runner")
 			if err := os.MkdirAll(tsScriptDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -293,11 +293,12 @@ export abstract class Job {
 	}
 }
 
-const queueDefaultNowTSScript = `import { openBunSqlite, enqueueSqlite, sqliteQueue } from "@superschematic/http-runtime/bun-sqlite";
-import { jobStampedQueue, type JobStamped, type JobStampedEnqueue } from "@TYPES@";
+const queueDefaultNowTSScript = `import { openSqlite, enqueueSqlite, sqliteQueue } from "@superschematic/http-runtime/sqlite";
+import { jobStampedQueue } from "@TYPES@/queues";
+import type { JobStamped, JobStampedEnqueue } from "@TYPES@/types";
 
 const [step, dbPath] = process.argv.slice(2);
-const db = openBunSqlite(dbPath);
+const db = openSqlite(dbPath);
 try {
   if (step === "enqueue") {
     // JobStampedEnqueue allows omitting Default<T, "now"> fields at compile time.

@@ -20,6 +20,12 @@ import (
 //go:embed testdata/rowfeatures_go_server.go
 var rowFeaturesGoServerTest string
 
+//go:embed testdata/rowfeatures_go_postgres.go
+var rowFeaturesGoPostgresTest string
+
+//go:embed testdata/rowfeatures_go_sqlite.go
+var rowFeaturesGoSQLiteTest string
+
 // rowFeaturesGoCases are the cases testdata/rowfeatures_go_server.go runs:
 // D154's "done when" through the generated Go server's routes (#723).
 var rowFeaturesGoCases = []string{
@@ -111,10 +117,17 @@ func runGoRowFeatures(t *testing.T, dialect, dsn string) {
 	if err := os.WriteFile(filepath.Join(apiDir, "rowfeatures_server_test.go"), []byte(rowFeaturesGoServerTest), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	setup := rowFeaturesGoPostgresTest
+	if dialect == "sqlite" {
+		setup = rowFeaturesGoSQLiteTest
+	}
+	if err := os.WriteFile(filepath.Join(apiDir, "rowfeatures_db_test.go"), []byte(setup), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	names := naming.Default()
 	sdkModule := names.GoSDKModule(api)
 	dbTypes := names.GoTypesModule(db)
-	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t), "ROW_FEATURES_TEST_DIALECT=" + dialect}
+	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t)}
 	if dsn != "" {
 		env = append(env, "ROW_FEATURES_TEST_DATABASE_URL="+dsn)
 	}

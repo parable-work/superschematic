@@ -85,6 +85,12 @@ type GoOptionalShapes struct {
 	// default is not its zero value drops omitempty instead
 	// (GoKeepsZeroValue).
 	KeepZero bool
+
+	// KeepNullJSONListElements is go.json_list_null_elements = "keep" as the
+	// ORM reads it: a list of Generic.JSON keeps a null element as the JSON
+	// null token on every read and write, as the generated types'
+	// UnmarshalJSON does (typegen KeepsNullJSONElements). Only ormgen sets it.
+	KeepNullJSONListElements bool
 }
 
 // PrimitiveIsPointer reports whether a boolean, number or string field is

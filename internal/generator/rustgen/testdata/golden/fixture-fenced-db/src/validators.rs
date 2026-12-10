@@ -490,21 +490,19 @@ mod stream_delivery {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::Delivery, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_3.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
-                    raw.f_3 = def_val;
-                }
+        if fill_defaults && raw.f_3.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
+                raw.f_3 = def_val;
             }
-            if raw.f_4.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
-                    raw.f_4 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_4.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
+                raw.f_4 = def_val;
             }
-            if raw.f_6.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
-                    raw.f_6 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_6.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
+                raw.f_6 = def_val;
             }
         }
         Ok(crate::types::Delivery {
@@ -724,11 +722,9 @@ mod stream_depot {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::Depot, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_3.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
-                    raw.f_3 = def_val;
-                }
+        if fill_defaults && raw.f_3.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
+                raw.f_3 = def_val;
             }
         }
         Ok(crate::types::Depot {
@@ -930,11 +926,9 @@ mod stream_parcel {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::Parcel, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_4.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
-                    raw.f_4 = def_val;
-                }
+        if fill_defaults && raw.f_4.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
+                raw.f_4 = def_val;
             }
         }
         Ok(crate::types::Parcel {

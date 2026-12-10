@@ -599,11 +599,9 @@ mod stream_order_changed {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::OrderChanged, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_2.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::Priority::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"low\"")) {
-                    raw.f_2 = def_val;
-                }
+        if fill_defaults && raw.f_2.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::Priority::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"low\"")) {
+                raw.f_2 = def_val;
             }
         }
         Ok(crate::types::OrderChanged {
@@ -1053,11 +1051,9 @@ mod stream_order_placed {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::OrderPlaced, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_2.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::Priority::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"low\"")) {
-                    raw.f_2 = def_val;
-                }
+        if fill_defaults && raw.f_2.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::Priority::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"low\"")) {
+                raw.f_2 = def_val;
             }
         }
         Ok(crate::types::OrderPlaced {

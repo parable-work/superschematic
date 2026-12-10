@@ -40,10 +40,12 @@ use super::activity::{
     ActivitySchemaDisplay, ActivityTranscriptEntry, ActivityVfsMetrics, ProjectRunActivityInput,
     ProjectRunActivityResult,
 };
-use super::lifecycle::{LifecycleHookProvider, OnSilentTurn};
+use super::lifecycle::{HarnessIssueReport, LifecycleHookProvider, OnHarnessIssue, OnSilentTurn};
+#[cfg(feature = "server")]
+use super::memory::MemoryScope;
 use super::memory::{
-    AgentMemoryStore, MemoryError, MemoryScope, MemorySizeLimits, StoreAgentMemoryStore,
-    DEFAULT_COLD_MAX_BYTES, DEFAULT_CORE_MAX_BYTES,
+    AgentMemoryStore, MemoryError, MemorySizeLimits, StoreAgentMemoryStore, DEFAULT_COLD_MAX_BYTES,
+    DEFAULT_CORE_MAX_BYTES,
 };
 use super::plane::{
     is_platform_tool_name, platform_permissions, require_plane2_caller, strip_builder_prod_secrets,
@@ -638,6 +640,7 @@ pub(super) struct Inner {
     pub memory_onboarding_nudge: bool,
     pub memory_limits: MemorySizeLimits,
     pub on_silent_turn: Option<OnSilentTurn>,
+    pub on_harness_issue: Option<OnHarnessIssue>,
     pub activity_schema_display: Option<ActivitySchemaDisplay>,
     pub activity_vfs_metrics_of: Option<ActivityVfsMetricsLookup>,
     pub activity_resolve_target: Option<ActivityTargetResolver>,
@@ -894,6 +897,7 @@ impl Agents {
                     cold_max_bytes: DEFAULT_COLD_MAX_BYTES,
                 },
                 on_silent_turn: None,
+                on_harness_issue: None,
                 activity_schema_display: None,
                 activity_vfs_metrics_of: None,
                 activity_resolve_target: None,
@@ -1182,6 +1186,77 @@ impl Agents {
     #[must_use]
     pub fn with_on_silent_turn(self, cb: OnSilentTurn) -> Self {
         self.edit(|inner| inner.on_silent_turn = Some(cb))
+    }
+
+    /// Configures a callback invoked when an agent calls `report_harness_issue`.
+    #[must_use]
+    pub fn with_on_harness_issue(self, cb: OnHarnessIssue) -> Self {
+        self.edit(|inner| inner.on_harness_issue = Some(cb))
+    }
+
+    /// Returns the redacted harness issues recorded for `run_id`.
+    pub async fn harness_issues(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<HarnessIssueReport>, AgentsError> {
+        let Some(run) = self.run_row(run_id).await? else {
+            return Ok(Vec::new());
+        };
+        let raw = run
+            .get("input")
+            .and_then(Value::as_object)
+            .and_then(|m| m.get("_harnessIssues"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut out = Vec::with_capacity(raw.len());
+        for entry in raw {
+            if let Ok(mut rep) = serde_json::from_value::<HarnessIssueReport>(entry) {
+                rep.summary = self.redact_text(&rep.summary);
+                rep.tool = rep.tool.map(|t| self.redact_text(&t));
+                rep.evidence = rep.evidence.map(|e| self.redact_text(&e));
+                out.push(rep);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Returns harness issues for `run_id` after enforcing viewer authorization.
+    pub async fn harness_issues_for_viewer(
+        &self,
+        viewer: &Principal,
+        run_id: &str,
+    ) -> Result<Vec<HarnessIssueReport>, AgentsError> {
+        if viewer.kind == PrincipalKind::Agent {
+            return Err(AgentsError::new(
+                403,
+                "forbidden",
+                "an agent run may not read harness issues",
+            ));
+        }
+        let Some(run) = self.run_row(run_id).await? else {
+            return Err(AgentsError::new(
+                404,
+                "not_found",
+                format!("run {run_id} not found"),
+            ));
+        };
+        let has_admin = viewer.permissions.iter().any(|p| {
+            covers(p, super::permissions::APPROVE)
+                || covers(p, super::permissions::DEFINE)
+                || covers(p, super::permissions::PAUSE)
+                || covers(p, super::permissions::AUTONOMY)
+                || covers(p, super::permissions::BUDGETS)
+        });
+        let is_requester = opt(&run, "requestedBy").as_deref() == Some(viewer.subject.as_str());
+        if !has_admin && !is_requester {
+            return Err(AgentsError::new(
+                403,
+                "forbidden",
+                "insufficient permissions to read harness issues for this run",
+            ));
+        }
+        self.harness_issues(run_id).await
     }
 
     /// Configures schema display hints for the semantic activity feed (#943).

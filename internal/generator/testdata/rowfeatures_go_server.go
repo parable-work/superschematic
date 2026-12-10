@@ -14,7 +14,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -22,8 +21,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,11 +29,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 	"go.uber.org/zap"
-	_ "modernc.org/sqlite"
 
 	api "example.com/schemas/api/fixture-references-api"
 	orm "example.com/schemas/orm/fixture-references-db"
@@ -175,68 +170,6 @@ func put(t *testing.T, upload types.RowAttachmentUpload, contentType string, bod
 func hexOf(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
-}
-
-// openDatabase is the ORM of fixture-references-db: on a SQLite file when
-// ROW_FEATURES_TEST_DIALECT=sqlite, or in a Postgres schema of its own.
-func openDatabase(t *testing.T) orm.DatabaseInterface {
-	t.Helper()
-	ctx := context.Background()
-	if os.Getenv("ROW_FEATURES_TEST_DIALECT") == "sqlite" {
-		ddl, err := os.ReadFile("testdata/sqlite.sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := sql.Open("sqlite", orm.SQLiteDSN(filepath.Join(t.TempDir(), "references.sqlite")))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := raw.ExecContext(ctx, string(ddl)); err != nil {
-			t.Fatalf("apply sqlite.sql: %v", err)
-		}
-		db, err := orm.OpenSQLite(ctx, raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(db.Close)
-		return db
-	}
-	target := os.Getenv("ROW_FEATURES_TEST_DATABASE_URL")
-	if target == "" {
-		t.Skip("set ROW_FEATURES_TEST_DATABASE_URL")
-	}
-	admin, err := pgxpool.New(ctx, target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(admin.Close)
-	schema := fmt.Sprintf("row_features_go_%d", time.Now().UnixNano())
-	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE") })
-	cfg, err := pgxpool.ParseConfig(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	ddl, err := os.ReadFile("testdata/create.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, string(ddl)); err != nil {
-		t.Fatalf("apply create.sql: %v", err)
-	}
-	db, err := orm.ConnectWithPool(pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return db
 }
 
 // failure is the status and code of a refused call.

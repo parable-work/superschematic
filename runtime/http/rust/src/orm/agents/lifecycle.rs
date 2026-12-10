@@ -31,6 +31,44 @@ pub const HOOK_POST_COMPACT: &str = "_PostCompact";
 pub const DEFAULT_REPLY_TOOL_NAMES: &[&str] =
     &["message_party", "reply", "comments_post", "message_user"];
 
+/// Maximum harness issue reports accepted per run.
+pub const MAX_HARNESS_ISSUES_PER_RUN: usize = 20;
+
+/// Valid categories for `report_harness_issue`.
+pub const HARNESS_ISSUE_CATEGORIES: &[&str] = &[
+    "missing_context",
+    "broken_tool",
+    "credential_error",
+    "undersized_limit",
+    "unclear_goal",
+    "schema_mismatch",
+    "other",
+];
+
+/// Returns true when `category` is a supported `report_harness_issue` category.
+pub fn is_harness_issue_category(category: &str) -> bool {
+    HARNESS_ISSUE_CATEGORIES.contains(&category)
+}
+
+/// Redacted diagnostic issue reported by an agent via `report_harness_issue`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessIssueReport {
+    pub id: String,
+    pub run_id: String,
+    pub agent: String,
+    pub category: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    pub reported_at: String,
+}
+
+/// Callback invoked when an agent records a `report_harness_issue` entry.
+pub type OnHarnessIssue = Arc<dyn Fn(HarnessIssueReport) + Send + Sync>;
+
 /// Tracks an optional token counter across usage-bearing rounds (#941).
 ///
 /// `state` is `"unseen"`, `"exact"`, or `"poisoned"`.

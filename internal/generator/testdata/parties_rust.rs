@@ -633,6 +633,7 @@ async fn a_text_with_a_photo_becomes_a_row_on_the_granted_record() {
             grant: w.grant.clone(),
             thread_id: None,
             is_group: false,
+            channel: Some("sms".to_owned()),
         }]
     );
     let message = w.message(&id).await;
@@ -1010,6 +1011,7 @@ async fn held_message_settled_by_entered_address_is_filed() {
             grant: fay_grant.clone(),
             thread_id: None,
             is_group: false,
+            channel: Some("sms".to_owned()),
         }]
     );
     assert!(w
@@ -1104,6 +1106,7 @@ async fn held_message_settled_to_be_verified_waits_for_code() {
             grant: fay_grant,
             thread_id: None,
             is_group: false,
+            channel: Some("sms".to_owned()),
         }]
     );
     answer(

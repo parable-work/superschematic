@@ -434,6 +434,11 @@ func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet
 			return a.askPrincipal(ctx, principal, run, args)
 		})
 	}
+	if shouldOfferHarnessIssueTool(run, definition) && allowed(definition, "report_harness_issue") {
+		set.add(harnessIssueToolDefinition(), func(ctx context.Context, args map[string]any) (CallOutcome, error) {
+			return a.reportHarnessIssue(ctx, run, definition, args)
+		})
+	}
 	if allowed(definition, "request_action") {
 		set.add(MCPTool{
 			Name:        "request_action",
@@ -598,7 +603,7 @@ func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet
 		set.calls[searchTool.Name] = searchCall
 		set.calls["discover_tools"] = searchCall
 		core := make([]MCPTool, 0, 8)
-		coreNames := map[string]bool{"search": true, "message_party": true, "ask_principal": true, "request_action": true}
+		coreNames := map[string]bool{"search": true, "message_party": true, "ask_principal": true, "request_action": true, "report_harness_issue": true}
 		for _, t := range allTools {
 			if coreNames[t.Name] {
 				core = append(core, t)

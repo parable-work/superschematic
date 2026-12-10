@@ -957,21 +957,19 @@ mod stream_document {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::Document, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_6.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"inherit\"")) {
-                    raw.f_6 = def_val;
-                }
+        if fill_defaults && raw.f_6.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"inherit\"")) {
+                raw.f_6 = def_val;
             }
-            if raw.f_8.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
-                    raw.f_8 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_8.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+                raw.f_8 = def_val;
             }
-            if raw.f_10.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
-                    raw.f_10 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_10.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+                raw.f_10 = def_val;
             }
         }
         Ok(crate::types::Document {
@@ -1461,21 +1459,19 @@ mod stream_folder {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::Folder, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_4.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"everyone\"")) {
-                    raw.f_4 = def_val;
-                }
+        if fill_defaults && raw.f_4.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"everyone\"")) {
+                raw.f_4 = def_val;
             }
-            if raw.f_6.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
-                    raw.f_6 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_6.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+                raw.f_6 = def_val;
             }
-            if raw.f_8.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
-                    raw.f_8 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_8.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+                raw.f_8 = def_val;
             }
         }
         Ok(crate::types::Folder {
@@ -3312,16 +3308,14 @@ mod stream_search_index {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::SearchIndex, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_3.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"\"")) {
-                    raw.f_3 = def_val;
-                }
+        if fill_defaults && raw.f_3.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"\"")) {
+                raw.f_3 = def_val;
             }
-            if raw.f_9.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
-                    raw.f_9 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_9.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+                raw.f_9 = def_val;
             }
         }
         Ok(crate::types::SearchIndex {

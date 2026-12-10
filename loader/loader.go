@@ -329,6 +329,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 		vin.GoServer = goServer(cfg)
 		vin.TypeScriptServer = typeScriptServer(cfg)
 		vin.MCPServer = mcpServer(cfg)
+		vin.MCPInstructions = mcpInstructions(cfg)
 		vin.TypesLanguages = typesLanguages(cfg)
 		vin.RustOutput = rustOutput(cfg)
 
@@ -403,6 +404,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 		vin.GoServer = goServer(cfg)
 		vin.TypeScriptServer = typeScriptServer(cfg)
 		vin.MCPServer = mcpServer(cfg)
+		vin.MCPInstructions = mcpInstructions(cfg)
 		vin.RustOutput = rustOutput(cfg)
 	}
 

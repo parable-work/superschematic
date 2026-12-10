@@ -772,21 +772,19 @@ mod stream_note {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::Note, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_4.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"everyone\"")) {
-                    raw.f_4 = def_val;
-                }
+        if fill_defaults && raw.f_4.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"everyone\"")) {
+                raw.f_4 = def_val;
             }
-            if raw.f_6.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
-                    raw.f_6 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_6.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+                raw.f_6 = def_val;
             }
-            if raw.f_8.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
-                    raw.f_8 = def_val;
-                }
+        }
+        if fill_defaults && raw.f_8.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+                raw.f_8 = def_val;
             }
         }
         Ok(crate::types::Note {
@@ -1226,11 +1224,9 @@ mod stream_note_references {
 
     #[allow(clippy::too_many_lines)]
     pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::NoteReferences, rt::ParseError> {
-        if fill_defaults {
-            if raw.f_4.is_absent() {
-                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"\"")) {
-                    raw.f_4 = def_val;
-                }
+        if fill_defaults && raw.f_4.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"\"")) {
+                raw.f_4 = def_val;
             }
         }
         Ok(crate::types::NoteReferences {

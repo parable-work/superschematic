@@ -374,6 +374,8 @@ type Options struct {
 	Activity *ActivityOptions
 	// OnSilentTurn is called when a turn finishes silently with minimal tokens (#941).
 	OnSilentTurn func(SilentTurnWarning)
+	// OnHarnessIssue is called when an agent calls report_harness_issue.
+	OnHarnessIssue func(HarnessIssueReport)
 	// IFC configures information-flow control lattices and egress enforcement (#924).
 	IFC *IFCOptions
 	// Now is the clock; time.Now unless set.

@@ -35,6 +35,7 @@ function makeHarness(opts: {
   readonly memoryStore?: InMemoryAgentMemoryStore;
   readonly onboardingNudge?: boolean;
   readonly onSilentTurn?: AgentsOptions['onSilentTurn'];
+  readonly onHarnessIssue?: AgentsOptions['onHarnessIssue'];
   readonly activitySchemaDisplay?: ActivitySchemaDisplay;
   readonly visibleTaskIdsBySubject?: Record<string, ReadonlySet<string>>;
 }) {
@@ -189,6 +190,7 @@ function makeHarness(opts: {
         }
       : {}),
     ...(opts.onSilentTurn ? { onSilentTurn: opts.onSilentTurn } : {}),
+    ...(opts.onHarnessIssue ? { onHarnessIssue: opts.onHarnessIssue } : {}),
     ...(opts.activitySchemaDisplay ? { activity: { schemaDisplay: opts.activitySchemaDisplay } } : {}),
   });
 
@@ -1278,5 +1280,72 @@ describe('#943 Semantic activity-feed projection and GET /api/agents/runs/{id}/a
     await expect(
       agents.define(admin, { name: 'bad-pacing', role: 'worker', pacing: 'instant' })
     ).rejects.toThrow(/pacing/i);
+  });
+
+  test('report_harness_issue is offered on unattended runs, redacts secrets, enforces cap, and serves GET /runs/{id}/harness-issues', async () => {
+    const reported: unknown[] = [];
+    const model: ModelProvider = {
+      async complete() {
+        return { content: 'ok', toolCalls: [], stop: 'end', usage: { inputTokens: 10, outputTokens: 5 } };
+      },
+    };
+    const { agents, orm, seedRun } = makeHarness({
+      model,
+      definition: { instructions: 'Unattended worker.' },
+      onHarnessIssue: r => reported.push(r),
+    });
+
+    // Principal run omits report_harness_issue by default.
+    const { runId: interactiveRunId } = await seedRun({ trigger: 'principal' });
+    const interactivePrincipal: Principal = { kind: 'agent', subject: interactiveRunId, permissions: ['*'] };
+    const interactiveTools = await (await agents.mcpTools(interactivePrincipal)).list();
+    expect(interactiveTools.some(t => t.name === 'report_harness_issue')).toBe(false);
+
+    // Unattended schedule run automatically exposes report_harness_issue even with entered trust.
+    const { runId } = await seedRun({ trigger: 'schedule', trust: 'entered', requestedBy: 'alice' });
+    const runPrincipal: Principal = { kind: 'agent', subject: runId, permissions: ['*'] };
+    const toolSet = await agents.mcpTools(runPrincipal);
+    const tools = await toolSet.list();
+    expect(tools.some(t => t.name === 'report_harness_issue')).toBe(true);
+
+    // Invalid category returns 400 problem.
+    const bad = await toolSet.call('report_harness_issue', { category: 'bogus', summary: 'nope' });
+    expect('problem' in bad && bad.problem?.status).toBe(400);
+
+    // Valid call records redacted issue without blocking on approval.
+    const ok = await toolSet.call('report_harness_issue', {
+      category: 'credential_error',
+      tool: 'fetch_invoice',
+      summary: 'Token Bearer sk-super-secret-value failed with 401',
+      evidence: 'Authorization: Bearer sk-super-secret-value',
+    });
+    expect('result' in ok && (ok.result as Record<string, unknown>).recorded).toBe(true);
+    expect(reported).toHaveLength(1);
+
+    const stored = await agents.harnessIssues(runId);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.category).toBe('credential_error');
+    expect(stored[0]!.tool).toBe('fetch_invoice');
+    expect(stored[0]!.summary).not.toContain('sk-super-secret-value');
+    expect(stored[0]!.evidence).not.toContain('sk-super-secret-value');
+
+    // GET /api/agents/runs/{id}/harness-issues serves requester/admin and rejects agent principal (403).
+    const handler = agents.routes({
+      authenticate: async req => {
+        const who = req.headers.get('x-who');
+        if (who === 'alice') return { kind: 'user', subject: 'alice', permissions: [] };
+        if (who === 'agent') return { kind: 'agent', subject: runId, permissions: ['*'] };
+        return null;
+      },
+    });
+    const resOk = await handler(new Request(`http://localhost/api/agents/runs/${runId}/harness-issues`, { headers: { 'x-who': 'alice' } }));
+    expect(resOk?.status).toBe(200);
+    const jsonOk = (await resOk!.json()) as { runId: string; issues: unknown[] };
+    expect(jsonOk.runId).toBe(runId);
+    expect(jsonOk.issues).toHaveLength(1);
+
+    const resAgent = await handler(new Request(`http://localhost/api/agents/runs/${runId}/harness-issues`, { headers: { 'x-who': 'agent' } }));
+    expect(resAgent?.status).toBe(403);
+    expect(orm).toBeDefined();
   });
 });

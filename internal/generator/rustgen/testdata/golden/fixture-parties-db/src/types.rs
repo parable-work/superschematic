@@ -6366,6 +6366,8 @@ pub struct RunRequest {
     pub message: Option<IdentityUUID>,
     /// The party's grant it acts under: the one the message's thread ran under, else the party's newest active grant.
     pub grant: Option<IdentityUUID>,
+    /// The kind of channel the inbound message came on: sms, email or chat.
+    pub channel: Option<String>,
 }
 
 impl Serialize for RunRequest {
@@ -6384,6 +6386,9 @@ impl Serialize for RunRequest {
         if self.grant.is_some() {
             len += 1;
         }
+        if self.channel.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("RunRequest", len)?;
         state.serialize_field("trigger", &self.trigger)?;
         if let Some(ref value) = self.party {
@@ -6395,6 +6400,9 @@ impl Serialize for RunRequest {
         if let Some(ref value) = self.grant {
             state.serialize_field("grant", value)?;
         }
+        if let Some(ref value) = self.channel {
+            state.serialize_field("channel", value)?;
+        }
         state.end()
     }
 }
@@ -6404,7 +6412,7 @@ impl<'de> Deserialize<'de> for RunRequest {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["trigger", "party", "message", "grant"];
+        const FIELDS: &[&str] = &["trigger", "party", "message", "grant", "channel"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -6412,6 +6420,7 @@ impl<'de> Deserialize<'de> for RunRequest {
             F1,
             F2,
             F3,
+            F4,
             Ignore,
         }
 
@@ -6432,6 +6441,7 @@ impl<'de> Deserialize<'de> for RunRequest {
                     "party" => Ok(Field::F1),
                     "message" => Ok(Field::F2),
                     "grant" => Ok(Field::F3),
+                    "channel" => Ok(Field::F4),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -6463,6 +6473,7 @@ impl<'de> Deserialize<'de> for RunRequest {
                 let mut f_1: Option<Option<GenericJSON>> = None;
                 let mut f_2: Option<Option<IdentityUUID>> = None;
                 let mut f_3: Option<Option<IdentityUUID>> = None;
+                let mut f_4: Option<Option<String>> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -6499,6 +6510,12 @@ impl<'de> Deserialize<'de> for RunRequest {
                             }
                             f_3 = Some(map.next_value()?);
                         }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("channel"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
@@ -6508,11 +6525,13 @@ impl<'de> Deserialize<'de> for RunRequest {
                 let f_1 = f_1.unwrap_or_default();
                 let f_2 = f_2.unwrap_or_default();
                 let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
                 Ok(RunRequest {
                     trigger: f_0,
                     party: f_1,
                     message: f_2,
                     grant: f_3,
+                    channel: f_4,
                 })
             }
         }

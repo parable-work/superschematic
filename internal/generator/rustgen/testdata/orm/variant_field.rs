@@ -262,7 +262,7 @@ async fn on_postgres(pool: &deadpool_postgres::Pool) -> Result<(), Box<dyn std::
         awaited,
         client
             .execute(
-                "INSERT INTO step (id, title, kind, result) VALUES ($1::uuid, $2, $3, $4::jsonb)",
+                "INSERT INTO step (id, title, kind, result) VALUES ($1::text::uuid, $2, $3, $4::text::jsonb)",
                 &[
                     &"00000000-0000-4000-8000-000000000099",
                     &"overlap",

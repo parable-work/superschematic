@@ -475,18 +475,14 @@ func emitStreamingParseBytes(s StreamTypeSpec) string {
 			b.WriteString("            return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::unknown_field(first, &[])));\n")
 			b.WriteString("        }\n")
 		}
-		if hasDefaults {
-			b.WriteString("        if fill_defaults {\n")
-			for i, f := range s.Fields {
-				if f.DefaultJSON == "" {
-					continue
-				}
-				fmt.Fprintf(&b, "            if raw.f_%d.is_absent() {\n", i)
-				fmt.Fprintf(&b, "                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(%s, &mut serde_json::Deserializer::from_str(%s)) {\n", slotSeedExpr(f), rustutil.Quote(f.DefaultJSON))
-				fmt.Fprintf(&b, "                    raw.f_%d = def_val;\n", i)
-				b.WriteString("                }\n")
-				b.WriteString("            }\n")
+		for i, f := range s.Fields {
+			if f.DefaultJSON == "" {
+				continue
 			}
+			fmt.Fprintf(&b, "        if fill_defaults && raw.f_%d.is_absent() {\n", i)
+			fmt.Fprintf(&b, "            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(%s, &mut serde_json::Deserializer::from_str(%s)) {\n", slotSeedExpr(f), rustutil.Quote(f.DefaultJSON))
+			fmt.Fprintf(&b, "                raw.f_%d = def_val;\n", i)
+			b.WriteString("            }\n")
 			b.WriteString("        }\n")
 		}
 		if len(s.Fields) == 0 {
