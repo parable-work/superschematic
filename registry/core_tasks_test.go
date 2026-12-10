@@ -498,21 +498,23 @@ func TestTaskFamilyDecoratorArgsAndApply(t *testing.T) {
 		t.Errorf("array holds = %s", got)
 	}
 
-	// @task accepts { family, output, by: "covering" } and refuses by: "unit" / optional.
+	// @task accepts { family, output, by: "covering" } and { task, output, by: "covering" }
+	// and refuses by: "unit" / optional.
 	taskValidFamUse := map[string]any{
 		"run": []any{"deploy"},
 		"uses": []any{
 			map[string]any{"family": map[string]any{"class": "SchemaFamily"}, "output": "generated", "by": "covering"},
+			map[string]any{"task": map[string]any{"class": "SchemaBuild"}, "output": "generated", "by": "covering"},
 		},
 	}
 	if err := taskSpec.ValidateArgs([]any{taskValidFamUse}); err != nil {
-		t.Fatalf("ValidateArgs(@task using family covering): %v", err)
+		t.Fatalf("ValidateArgs(@task using covering): %v", err)
 	}
 	tdTask := &ir.TypeDef{Name: "Deploy"}
 	if err := taskSpec.Apply(Node{Type: tdTask}, []any{taskValidFamUse}, Site{}); err != nil {
-		t.Fatalf("Apply(@task using family covering): %v", err)
+		t.Fatalf("Apply(@task using covering): %v", err)
 	}
-	if len(tdTask.Task.Uses) != 1 || tdTask.Task.Uses[0].Family != "SchemaFamily" || tdTask.Task.Uses[0].By != "covering" {
+	if len(tdTask.Task.Uses) != 2 || tdTask.Task.Uses[0].Family != "SchemaFamily" || tdTask.Task.Uses[0].By != "covering" || tdTask.Task.Uses[1].Task != "SchemaBuild" || tdTask.Task.Uses[1].By != "covering" {
 		t.Errorf("@task uses = %+v", tdTask.Task.Uses)
 	}
 	for name, bad := range map[string]map[string]any{
@@ -682,6 +684,13 @@ func TestVerifyTaskFamilies(t *testing.T) {
 		{"output absolute path with placeholder", func(s *ir.Schema) { fam(s, "BuildFamily").Outputs[0].Paths = []string{"/abs/{unit}"} }, `output bin: path "/abs/{unit}"`},
 		{"keyBy content on non-hermetic family", func(s *ir.Schema) { fam(s, "UncheckedFamily").Outputs[0].KeyBy = ir.TaskOutputKeyByContent }, `output result sets keyBy "content" on a task that is not hermetic`},
 		{"task uses family with by unit", func(s *ir.Schema) { task(s, "Release").Uses[0].By = "unit" }, `a task may only use a family with no by or by: "covering"`},
+		{"task uses task with by unit", func(s *ir.Schema) {
+			task(s, "Release").Uses = []ir.TaskUse{{Task: "Lint", Output: "report", By: "unit"}}
+		}, `a task use may only set by: "covering"`},
+		{"task uses task covering on non-paths output", func(s *ir.Schema) {
+			task(s, "Lint").Outputs = []ir.TaskOutput{{Name: "digest", Kind: ir.TaskOutputValue}}
+			task(s, "Release").Uses = []ir.TaskUse{{Task: "Lint", Output: "digest", By: "covering"}}
+		}, `by: "covering", which requires an output of kind paths`},
 		{"task uses family with optional", func(s *ir.Schema) { task(s, "Release").Uses[0].Optional = true }, `optional is only valid on a family's by: "unit" use`},
 		{"task uses family covering on value output", func(s *ir.Schema) { task(s, "Release").Uses[0].Output = "digest" }, `by: "covering", which requires an output of kind paths`},
 		{"task uses family via task field", func(s *ir.Schema) { task(s, "Release").Uses = []ir.TaskUse{{Task: "BuildFamily", Output: "bin"}} }, "with task, which is a task family (use family instead)"},

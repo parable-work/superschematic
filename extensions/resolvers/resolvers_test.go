@@ -1505,3 +1505,79 @@ func TestJSPackageFollowsTSConfigPaths(t *testing.T) {
 		registry.TaskGeneratedPath{Path: "schemas/dist/base", From: "configs/tsconfig.base.json"},
 	)
 }
+
+func TestRustCrateStandaloneWorkspaceDoesNotLeakExternalWorkspaceSiblings(t *testing.T) {
+	files := map[string]string{
+		// Root Cargo workspace with two members: crates/shared and crates/server.
+		// crates/server depends on an untracked generated crate, and the root
+		// workspace also has a literal untracked member and a workspace patch.
+		"Cargo.toml": `
+[workspace]
+members = ["crates/shared", "crates/server", "schemas/dist/ws-gen"]
+
+[workspace.package]
+version = "0.1.0"
+
+[patch.crates-io]
+patched = { path = "vendor/patched" }
+`,
+		"Cargo.lock":               "# root lock\n",
+		"vendor/patched/Cargo.toml": "[package]\nname = \"patched\"\n",
+		"vendor/patched/src/lib.rs": "\n",
+		"crates/shared/Cargo.toml": `
+[package]
+name = "shared"
+version.workspace = true
+`,
+		"crates/shared/src/lib.rs": "pub fn ok() {}\n",
+		"crates/server/Cargo.toml": `
+[package]
+name = "server"
+[dependencies]
+gen_types = { path = "../../schemas/dist/server-types" }
+`,
+		"crates/server/src/main.rs": "fn main() {}\n",
+
+		// Separate standalone [workspace] crate that path-depends on crates/shared.
+		"tools/runner/Cargo.toml": `
+[package]
+name = "runner"
+version = "0.1.0"
+
+[workspace]
+
+[dependencies]
+shared = { path = "../../crates/shared" }
+`,
+		"tools/runner/Cargo.lock":  "# runner lock\n",
+		"tools/runner/src/main.rs": "fn main() { shared::ok(); }\n",
+	}
+
+	// Resolving tools/runner must include its own workspace + transitive path dep
+	// crates/shared (+ root Cargo.toml for version.workspace inheritance), and
+	// must NOT pull unrelated root workspace siblings, patches, lockfile, or
+	// generated paths.
+	res := mustResolve(t, files, resolvers.RustCrate, `{"dir":"tools/runner"}`)
+	wantPaths(t, res,
+		"Cargo.toml",
+		"tools/runner/Cargo.toml",
+		"tools/runner/Cargo.lock",
+		"tools/runner/src/main.rs",
+		"crates/shared/Cargo.toml",
+		"crates/shared/src/lib.rs",
+	)
+	wantGenerated(t, res)
+
+	// Resolving crates/shared directly still loads its own workspace's sibling
+	// manifests, lockfile, patches, and generated workspace dependencies.
+	res = mustResolve(t, files, resolvers.RustCrate, `{"dir":"crates/shared"}`)
+	for _, want := range []string{"Cargo.toml", "Cargo.lock", "crates/server/Cargo.toml", "vendor/patched/Cargo.toml"} {
+		if !contains(res.Paths, want) {
+			t.Errorf("crates/shared missing %s: %v", want, res.Paths)
+		}
+	}
+	wantGenerated(t, res,
+		registry.TaskGeneratedPath{Path: "schemas/dist/server-types", From: "crates/server/Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "schemas/dist/ws-gen", From: "Cargo.toml"},
+	)
+}

@@ -572,6 +572,7 @@ func TestTaskFamiliesFileEncodeDecodeAndHelpers(t *testing.T) {
 				Run: []string{"make", "release"},
 				Uses: []Use{
 					{Task: "setup", Output: "tools"},
+					{Task: "setup", Output: "tools", By: EdgeByCovering},
 					{Family: "go-build", Output: "bin"},
 					{Family: "go-build", Output: "bin", By: EdgeByCovering},
 				},
@@ -595,6 +596,7 @@ func TestTaskFamiliesFileEncodeDecodeAndHelpers(t *testing.T) {
 				},
 				Uses: []Use{
 					{Task: "setup", Output: "tools"},
+					{Task: "setup", Output: "tools", By: EdgeByCovering},
 					{Family: "go-build", Output: "bin"},
 					{Family: "go-build", Output: "bin", By: EdgeByUnit},
 					{Family: "go-build", Output: "bin", By: EdgeByUnit, Optional: true},
@@ -714,7 +716,7 @@ func TestTaskFamiliesFileValidationAndV1Refusals(t *testing.T) {
 		{"use both task and family", func(d map[string]any) {
 			fam(d)["uses"] = []any{map[string]any{"task": "build", "family": "go-build", "output": "bin"}}
 		}, "use"},
-		{"task use with by", func(d map[string]any) {
+		{"task use with by unit", func(d map[string]any) {
 			task(d)["uses"] = []any{map[string]any{"task": "build", "output": "bin", "by": "unit"}}
 		}, "use"},
 		{"task use with optional", func(d map[string]any) {

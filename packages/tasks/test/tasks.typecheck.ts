@@ -226,6 +226,7 @@ export abstract class BazelFamily {}
 @task({
   run: ["deploy.sh"],
   uses: [
+    { task: SchemaBuild, output: "generated", by: "covering" },
     { family: SchemaFamily, output: "generated" },
     { family: SchemaFamily, output: "generated", by: "covering" }
   ],
@@ -258,6 +259,14 @@ export abstract class FamilyBadOverName {}
 // @ts-expect-error a regular @task cannot use a family by unit
 @task({ run: ["true"], uses: [{ family: SchemaFamily, output: "generated", by: "unit" }] })
 export abstract class TaskUsesByUnit {}
+
+// @ts-expect-error a task use cannot set by: "unit"
+@task({ run: ["true"], uses: [{ task: SchemaBuild, output: "generated", by: "unit" }] })
+export abstract class TaskUsesSingleTaskByUnit {}
+
+// @ts-expect-error a family use of a single task cannot set optional: true
+@taskFamily({ over: { kind: "go-module" }, run: ["true"], uses: [{ task: SchemaBuild, output: "generated", by: "covering", optional: true }] })
+export abstract class FamilyUsesSingleTaskOptional {}
 
 // @ts-expect-error a regular @task cannot mark a family use optional
 @task({ run: ["true"], uses: [{ family: SchemaFamily, output: "generated", optional: true }] })

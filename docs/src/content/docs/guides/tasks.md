@@ -699,7 +699,8 @@ Tasks and families can depend on a task family in three ways:
 | --- | --- | --- |
 | `{ family: F, output: "o" }` / `after: [F]` | `@task`, `@taskFamily` | **Whole family**: depends on every expanded member of `F` |
 | `{ family: F, output: "o", by: "unit", optional? }` / `after: [{ family: F, by: "unit", optional? }]` | `@taskFamily` | **Per unit**: member `<self>-<u>` depends only on `<F>-<u>`. Fails at plan time if `F` has no unit `<u>`, unless `optional: true` |
-| `{ family: F, output: "o", by: "covering" }` | `@task`, `@taskFamily` (`uses` only) | **By covering**: resolves the consumer's inputs first and wires `uses` only to the member(s) of `F` whose `paths` output covers a generated path reported by the consumer's manifests. Fails if multiple members cover the same generated path |
+| `{ family: F, output: "o", by: "covering" }` | `@task`, `@taskFamily` (`uses` only) | **By covering (family)**: resolves the consumer's inputs first and wires `uses` only to the member(s) of `F` whose `paths` output covers a generated path reported by the consumer's manifests. Fails if multiple members cover the same generated path |
+| `{ task: T, output: "o", by: "covering" }` | `@task`, `@taskFamily` (`uses` only) | **By covering (single task)**: resolves the consumer's inputs first and wires `uses` to `T` only when `T`'s `paths` output covers a generated path reported by the consumer's manifests |
 
 `by: "covering"` requires an output of kind `paths` and works with
 `keyBy: "content"`: in the example above, if `go/api/go.mod` has a

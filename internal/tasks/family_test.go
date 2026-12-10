@@ -814,6 +814,91 @@ func TestFamilyCoveringUsesAndContentKeyedPreKey(t *testing.T) {
 	require.ErrorContains(t, err, "no-such-svc, which no tracked file of the commit holds and no task's output covers")
 }
 
+func TestPlanSingleTaskCoveringUses(t *testing.T) {
+	f := func(s string) MemoryFile { return MemoryFile{Data: []byte(s)} }
+	files := map[string]MemoryFile{
+		"schemas/app/schema.config.ts": f("export default {};\n"),
+		"pkgs/consumer/pkg.json":       f(`{"name":"consumer"}`),
+		"pkgs/consumer/deps.txt":       f("schemas/dist/app/types\n"),
+		"pkgs/independent/pkg.json":    f(`{"name":"independent"}`),
+	}
+	reg := familyTestRegistry(t, nil)
+	tree := MemoryTree(FormatSHA1, files)
+
+	// 1. @taskFamily using a single @task producer with by: "covering".
+	fileWithFam := &tasks.File{
+		Version:  tasks.FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]tasks.Task{
+			"schema-build": {
+				Run:    []string{"superschematic", "build-all", "schemas"},
+				Inputs: []tasks.Input{{Kind: "path", Spec: json.RawMessage(`{"paths":["schemas/**"]}`)}},
+				Outputs: []tasks.Output{{
+					Name:  "generated",
+					Kind:  tasks.OutputPaths,
+					Paths: []string{"schemas/dist/**"},
+					KeyBy: tasks.OutputKeyByContent,
+				}},
+				Hermetic: true,
+			},
+		},
+		Families: map[string]tasks.Family{
+			"pkg-test": {
+				Over:     tasks.FamilyOver{Kind: "fake-pkg"},
+				Run:      []string{"test", "{unit}"},
+				Inputs:   []tasks.Input{{Kind: "fake-pkg", Spec: json.RawMessage(`{"dir":"{unit.dir}"}`)}},
+				Uses:     []tasks.Use{{Task: "schema-build", Output: "generated", By: tasks.EdgeByCovering}},
+				Hermetic: true,
+			},
+		},
+	}
+
+	plan, err := Plan(PlanInput{Registry: reg, File: fileWithFam, Tree: tree, Format: FormatSHA1, Commit: commitA})
+	require.NoError(t, err)
+
+	consumer := plan.Tasks["pkg-test-consumer"]
+	require.Nil(t, consumer.Key)
+	require.NotNil(t, consumer.PreKey)
+	require.Equal(t, []tasks.Use{{Task: "schema-build", Output: "generated"}}, consumer.Uses)
+	require.Equal(t, []tasks.Await{{Task: "schema-build", Output: "generated", By: tasks.AwaitByContent}}, consumer.Awaits)
+
+	independent := plan.Tasks["pkg-test-independent"]
+	require.NotNil(t, independent.Key)
+	require.Nil(t, independent.PreKey)
+	require.Empty(t, independent.Uses)
+	require.Empty(t, independent.Awaits)
+
+	// 2. Standalone @task consumers (no families in the file at all) using a
+	// single @task producer with by: "covering".
+	filePlain := &tasks.File{
+		Version:  tasks.FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]tasks.Task{
+			"schema-build": fileWithFam.Tasks["schema-build"],
+			"app-consumer": {
+				Run:      []string{"test", "consumer"},
+				Inputs:   []tasks.Input{{Kind: "fake-pkg", Spec: json.RawMessage(`{"dir":"pkgs/consumer"}`)}},
+				Uses:     []tasks.Use{{Task: "schema-build", Output: "generated", By: tasks.EdgeByCovering}},
+				Hermetic: true,
+			},
+			"app-independent": {
+				Run:      []string{"test", "independent"},
+				Inputs:   []tasks.Input{{Kind: "fake-pkg", Spec: json.RawMessage(`{"dir":"pkgs/independent"}`)}},
+				Uses:     []tasks.Use{{Task: "schema-build", Output: "generated", By: tasks.EdgeByCovering}},
+				Hermetic: true,
+			},
+		},
+	}
+
+	plainPlan, err := Plan(PlanInput{Registry: reg, File: filePlain, Tree: tree, Format: FormatSHA1, Commit: commitA})
+	require.NoError(t, err)
+	require.Equal(t, []tasks.Use{{Task: "schema-build", Output: "generated"}}, plainPlan.Tasks["app-consumer"].Uses)
+	require.Empty(t, plainPlan.Tasks["app-independent"].Uses)
+	require.NotNil(t, plainPlan.Tasks["app-independent"].Key)
+}
+
 func TestFamilyUnitSectionsMergeAndStaleOverride(t *testing.T) {
 	reg := testRegistry(t)
 	tree := MemoryTree(FormatSHA1, testFiles())

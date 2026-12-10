@@ -1261,9 +1261,15 @@ fn validate_use(u: &Use, allow_family_and_platform: bool, ctx: &str) -> Result<(
                     u.task
                 )));
             }
-            if !u.by.is_empty() || u.optional {
+            if !u.by.is_empty() && u.by != EDGE_BY_COVERING {
                 return Err(Error::invalid(format!(
-                    "{ctx}: task use cannot set by or optional"
+                    "{ctx}: task use has invalid by {:?}; only \"covering\" is supported",
+                    u.by
+                )));
+            }
+            if u.optional {
+                return Err(Error::invalid(format!(
+                    "{ctx}: task use cannot set optional"
                 )));
             }
             Ok(())
