@@ -413,7 +413,10 @@ fn steer_sse_response(messages: &[super::SteeringMessage], latest: i64) -> Respo
         })
 }
 
-fn classify_local_tool(tool: &str, input: &Map<String, Value>) -> (OperationClass, bool) {
+pub(super) fn classify_local_tool(
+    tool: &str,
+    input: &Map<String, Value>,
+) -> (OperationClass, bool) {
     let lower = tool.trim().to_ascii_lowercase();
     let uses_ephemeral = input
         .get("ref")
@@ -569,7 +572,10 @@ async fn serve_local_gate(agents: &Agents, principal: &Principal, body: &Value) 
         if untrusted {
             counts.push(("untrusted", 1));
         }
-        let _ = agents.record(&run_id, tool, &input, "done", &counts).await;
+        let call_id = body.get("toolCallId").and_then(Value::as_str);
+        let _ = agents
+            .record_call(&run_id, tool, &input, "done", call_id, &counts, untrusted)
+            .await;
         return json_response(200, &json!({ "allowed": true, "untrusted": untrusted }));
     }
     match agents
@@ -860,12 +866,16 @@ async fn serve_credential_fill(agents: &Agents, principal: &Principal, body: &Va
         )
         .await;
     let _ = agents
-        .record(
+        .record_call(
             &run_id,
             "credential_fill",
             &args,
             "done",
+            body.get("toolCallId")
+                .and_then(Value::as_str)
+                .map(str::trim),
             &[("writes", 1), ("untrusted", 1)],
+            true,
         )
         .await;
     let mut resp = json_response(

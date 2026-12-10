@@ -397,7 +397,29 @@ impl Agents {
         outcome: &str,
         counts: &[(&str, i64)],
     ) -> Result<(), AgentsError> {
-        if !counts.is_empty() {
+        self.record_call(run, name, args, outcome, None, counts, false)
+            .await
+    }
+
+    /// `record` of a call the runner named by its id, `call_id`, which the
+    /// call's transcript entry holds as its ref; `untrusted_call` adds the
+    /// id to the run's untrustedCalls, so the completion that takes the
+    /// call's result in marks it untrusted and counts it no second time
+    /// (#1150).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn record_call(
+        &self,
+        run: &str,
+        name: &str,
+        args: &Map<String, Value>,
+        outcome: &str,
+        call_id: Option<&str>,
+        counts: &[(&str, i64)],
+        untrusted_call: bool,
+    ) -> Result<(), AgentsError> {
+        let call_id = call_id.filter(|c| !c.is_empty());
+        let untrusted_call = untrusted_call.then_some(call_id).flatten();
+        if !counts.is_empty() || untrusted_call.is_some() {
             let mut client = self.store().client().await?;
             let tx = client.transaction().await?;
             {
@@ -414,8 +436,16 @@ impl Agents {
                 for (field, by) in counts {
                     update.insert((*field).to_owned(), json!(number(&current, field) + by));
                 }
-                runs.update_one(&json!(run), &update, &WriteOptions::default())
-                    .await?;
+                if let Some(call) = untrusted_call {
+                    let mut calls = untrusted_calls_of(&current);
+                    if calls.insert(call.to_owned()) {
+                        update.insert("untrustedCalls".to_owned(), json!(calls));
+                    }
+                }
+                if !update.is_empty() {
+                    runs.update_one(&json!(run), &update, &WriteOptions::default())
+                        .await?;
+                }
             }
             tx.commit().await?;
         }
@@ -437,11 +467,11 @@ impl Agents {
                 }
             }
         }
-        self.append(
-            run,
-            vec![json!({ "kind": "call", "tool": name, "args": args, "outcome": outcome })],
-        )
-        .await
+        let mut entry = json!({ "kind": "call", "tool": name, "args": args, "outcome": outcome });
+        if let Some(call) = call_id {
+            entry["ref"] = json!(call);
+        }
+        self.append(run, vec![entry]).await
     }
 
     /// The tools offered to the model from `set` plus the sandbox's own,
@@ -692,10 +722,24 @@ impl Agents {
         if !incoming.is_empty() {
             self.append(&run_id, incoming.clone()).await?;
         }
-        let outside = incoming
+        // An untrusted result counts once: not again when the gate or the MCP
+        // tool that ran its call counted it (#1150).
+        let results: Vec<IncomingToolResult> = incoming
             .iter()
             .filter(|e| e["untrusted"] == json!(true) && e["role"] == json!("tool"))
-            .count() as i64;
+            .map(|e| IncomingToolResult {
+                call_id: e
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                tool: e.get("tool").and_then(Value::as_str).map(str::to_owned),
+            })
+            .collect();
+        let counted_before =
+            untrusted_results_counted(&recorded, &untrusted_calls, &results, |tool| {
+                untrusted.contains(tool) || super::routes::classify_local_tool(tool, &Map::new()).1
+            });
+        let outside = (results.len() - counted_before.len()) as i64;
         if outside > 0 {
             self.update(
                 &self.parts().runs,
@@ -1432,6 +1476,121 @@ fn reply_tool_list_of(definition: &Values) -> Vec<String> {
 
 fn reply_tool_names_of(definition: &Values) -> BTreeSet<String> {
     reply_tool_list_of(definition).into_iter().collect()
+}
+
+/// The outcomes of a call entry whose counters the gate, a credential route
+/// or an MCP tool moved: the call was allowed, or ran.
+const COUNTED_CALL_OUTCOMES: [&str; 3] = ["allowed", "done", "ok"];
+
+/// A tool result a completion takes in: its call's id and the tool the call
+/// named.
+#[derive(Debug, Clone, Default)]
+pub(super) struct IncomingToolResult {
+    pub(super) call_id: Option<String>,
+    pub(super) tool: Option<String>,
+}
+
+/// Which of a completion's incoming untrusted tool results the run already
+/// counted, by index in `incoming`, so each untrusted call counts once
+/// (#1150). The gate and the credential routes count a call as they allow
+/// or run it and record it under its id (ref): a record under the call's id
+/// counted it when the call is among `untrusted_calls`, which the gate fills
+/// for an untrusted call. An MCP tool counts the call it runs too, but its
+/// record holds no call id: it counted the result of a call to it that the
+/// completion which made the call issued, a record after that completion to
+/// a result, in order, the results already taken in having had theirs.
+/// `tool_untrusted` says whether a tool is untrusted of itself, as the MCP
+/// tool that counted it was.
+pub(super) fn untrusted_results_counted(
+    recorded: &[Value],
+    untrusted_calls: &BTreeSet<String>,
+    incoming: &[IncomingToolResult],
+    tool_untrusted: impl Fn(&str) -> bool,
+) -> BTreeSet<usize> {
+    let text = |e: &Value, key: &str| {
+        e.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let counted_outcome = |e: &Value| COUNTED_CALL_OUTCOMES.contains(&text(e, "outcome").as_str());
+    let mut counted = BTreeSet::new();
+    let refs: BTreeSet<String> = recorded
+        .iter()
+        .filter(|e| text(e, "kind") == "call" && !text(e, "ref").is_empty() && counted_outcome(e))
+        .map(|e| text(e, "ref"))
+        .collect();
+    let calls_of = |e: &Value| -> Vec<(String, String)> {
+        e.get("toolCalls")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|c| (text(c, "id"), text(c, "name")))
+            .collect()
+    };
+    let mut left: BTreeMap<(usize, String), Vec<usize>> = BTreeMap::new();
+    for (at, result) in incoming.iter().enumerate() {
+        let Some(call_id) = result.call_id.as_deref().filter(|c| !c.is_empty()) else {
+            continue;
+        };
+        if refs.contains(call_id) {
+            if untrusted_calls.contains(call_id) {
+                counted.insert(at);
+            }
+            continue;
+        }
+        let Some(tool) = result
+            .tool
+            .as_deref()
+            .filter(|t| !t.is_empty() && tool_untrusted(t))
+        else {
+            continue;
+        };
+        let Some(issued) = recorded.iter().position(|e| {
+            text(e, "kind") == "completion"
+                && calls_of(e)
+                    .iter()
+                    .any(|(id, name)| id == call_id && name == tool)
+        }) else {
+            continue;
+        };
+        let records = left.entry((issued, tool.to_owned())).or_insert_with(|| {
+            let calls: BTreeSet<String> = calls_of(&recorded[issued])
+                .into_iter()
+                .filter(|(_, name)| name == tool)
+                .map(|(id, _)| id)
+                .collect();
+            let mut records: Vec<usize> = (issued + 1..recorded.len())
+                .filter(|&i| {
+                    let e = &recorded[i];
+                    text(e, "kind") == "call"
+                        && text(e, "ref").is_empty()
+                        && text(e, "tool") == tool
+                        && counted_outcome(e)
+                })
+                .collect();
+            // The results of the completion's calls already taken in had a record each.
+            for e in &recorded[issued + 1..] {
+                if records.is_empty() {
+                    break;
+                }
+                let id = text(e, "toolCallId");
+                if text(e, "kind") == "message"
+                    && text(e, "role") == "tool"
+                    && calls.contains(&id)
+                    && !refs.contains(&id)
+                {
+                    records.remove(0);
+                }
+            }
+            records
+        });
+        if !records.is_empty() {
+            records.remove(0);
+            counted.insert(at);
+        }
+    }
+    counted
 }
 
 fn untrusted_calls_of(run: &Values) -> BTreeSet<String> {
@@ -2992,4 +3151,47 @@ fn harness_issue_tool_definition() -> Tool {
 
 fn clip_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod untrusted_count_tests {
+    use super::*;
+
+    /// An MCP tool's records, which hold no call id, each counted one result
+    /// of a call to it the completion before them made, in order; a gated
+    /// call counted it when untrusted (#1150).
+    #[test]
+    fn untrusted_results_counted_pairs_records_with_results() {
+        let recorded = vec![
+            json!({ "kind": "completion", "toolCalls": [
+                { "id": "c1", "name": "search" }, { "id": "c2", "name": "search" }, { "id": "c3", "name": "search" }
+            ] }),
+            json!({ "kind": "call", "tool": "search", "outcome": "done" }),
+            json!({ "kind": "call", "tool": "search", "outcome": "done" }),
+            json!({ "kind": "call", "tool": "search", "outcome": "failed 500" }),
+            json!({ "kind": "message", "role": "tool", "toolCallId": "c1", "tool": "search" }),
+            json!({ "kind": "call", "tool": "gated", "ref": "g1", "outcome": "allowed" }),
+            json!({ "kind": "call", "tool": "gated", "ref": "g2", "outcome": "allowed" }),
+        ];
+        let result = |id: &str, tool: &str| IncomingToolResult {
+            call_id: Some(id.to_owned()),
+            tool: Some(tool.to_owned()),
+        };
+        let incoming = [
+            result("c2", "search"),
+            result("c3", "search"),
+            result("g1", "gated"),
+            result("g2", "gated"),
+        ];
+        let counted = untrusted_results_counted(
+            &recorded,
+            &BTreeSet::from(["g1".to_owned()]),
+            &incoming,
+            |tool| tool == "search",
+        );
+        // c1 had the first search record; c2 has the second; c3's call
+        // failed, so nothing counted it. g1's gate counted it untrusted;
+        // g2's did not.
+        assert_eq!(counted, BTreeSet::from([0, 2]));
+    }
 }

@@ -315,6 +315,9 @@ the transcript, a log or the model.
 
 A tool marked `untrusted`, such as a fetch of a web page, and a party's
 inbound message reach the model marked untrusted, and the run counts them.
+An untrusted tool call counts once: the gate or the MCP tool that runs it
+counts it, and the turn that takes its result in counts only a result no
+earlier step counted, such as one from a tool the runner ran itself.
 
 ## The API's tools in a run
 
