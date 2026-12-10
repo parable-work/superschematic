@@ -24,10 +24,12 @@ import (
 //     `peerDependencies` and `optionalDependencies`;
 //   - the workspace root's package.json, its lockfiles and its package
 //     manager's configuration;
-//   - each tsconfig its tsconfig files extend, and each project they
-//     reference: a referenced directory that holds a package.json is
+//   - each tsconfig its tsconfig files extend, each project they
+//     reference (a referenced directory that holds a package.json is
 //     taken as a package, with what it depends on, and any other with
-//     the files under it.
+//     the files under it), and each local path target declared in
+//     `compilerOptions.paths` (resolved against `compilerOptions.baseUrl`
+//     or the declaring tsconfig's directory).
 //
 // The workspace is the nearest package.json at or above the package that
 // has `workspaces`, or the nearest pnpm-workspace.yaml. Its members are
@@ -788,20 +790,32 @@ func localPath(spec string) (string, bool) {
 }
 
 // tsconfigs takes each tsconfig the tsconfig files of dir extend by a
-// path, and each those extend in turn. A base a package's name gives
-// (`extends: "@tsconfig/node22"`) is the registry's.
+// path, each project they reference, and each target declared in
+// compilerOptions.paths (including inherited paths along extends chains).
+// A base a package's name gives (`extends: "@tsconfig/node22"`) is the
+// registry's.
 func (j *jsResolution) tsconfigs(dir string) error {
-	var pending []string
+	type pendingConfig struct {
+		file         string
+		ownerDir     string
+		inheritPaths bool
+	}
+	var pending []pendingConfig
 	for _, entry := range registry.TaskEntriesUnder(j.tree.Entries(), dir) {
 		base := path.Base(entry.Path)
 		if parentOf(entry.Path) == dir && strings.HasPrefix(base, "tsconfig") && strings.HasSuffix(base, ".json") {
-			pending = append(pending, entry.Path)
+			pending = append(pending, pendingConfig{file: entry.Path, ownerDir: dir, inheritPaths: true})
 		}
 	}
 	for len(pending) > 0 {
-		name := pending[0]
+		item := pending[0]
 		pending = pending[1:]
-		if !j.visit("tsconfig:" + name) {
+		name := item.file
+		// Visit per (file, ownerDir, inheritPaths) only when needed: a base
+		// tsconfig with ${configDir} or inherited paths may resolve differently
+		// for different child packages, while plain files visit once.
+		visitKey := fmt.Sprintf("tsconfig:%s\x00%s\x00%t", name, item.ownerDir, item.inheritPaths)
+		if !j.visit(visitKey) {
 			continue
 		}
 		if !j.add(name) {
@@ -816,6 +830,10 @@ func (j *jsResolution) tsconfigs(dir string) error {
 			References []struct {
 				Path string `json:"path"`
 			} `json:"references"`
+			CompilerOptions struct {
+				BaseURL string              `json:"baseUrl"`
+				Paths   map[string][]string `json:"paths"`
+			} `json:"compilerOptions"`
 		}
 		if err := json.Unmarshal(stripJSONC(data), &config); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
@@ -840,18 +858,24 @@ func (j *jsResolution) tsconfigs(dir string) error {
 					return err
 				}
 				if has(j.tree, tsconfig) {
-					pending = append(pending, tsconfig)
+					pending = append(pending, pendingConfig{file: tsconfig, ownerDir: project, inheritPaths: true})
 				}
 			case has(j.tree, tsconfig):
 				// A project that is no package: the files under it.
 				if j.visit("project:" + project) {
 					j.addUnder(project, j.inner(project))
 				}
-				pending = append(pending, tsconfig)
+				pending = append(pending, pendingConfig{file: tsconfig, ownerDir: project, inheritPaths: true})
 			default:
 				j.generate(target, name)
 			}
 		}
+		if item.inheritPaths && len(config.CompilerOptions.Paths) > 0 {
+			if err := j.tsconfigPaths(name, item.ownerDir, config.CompilerOptions.BaseURL, config.CompilerOptions.Paths); err != nil {
+				return err
+			}
+		}
+		nextInheritPaths := item.inheritPaths && config.CompilerOptions.Paths == nil
 		var bases []string
 		var one string
 		if json.Unmarshal(config.Extends, &one) == nil {
@@ -871,12 +895,151 @@ func (j *jsResolution) tsconfigs(dir string) error {
 				target += ".json"
 			}
 			if has(j.tree, target) {
-				pending = append(pending, target)
+				pending = append(pending, pendingConfig{file: target, ownerDir: item.ownerDir, inheritPaths: nextInheritPaths})
 			} else {
 				j.generate(target, name)
 			}
 		}
 	}
+	return nil
+}
+
+// tsExtensions are the extensions TypeScript tries when a compilerOptions.paths
+// target omits an extension.
+var tsExtensions = []string{".ts", ".tsx", ".mts", ".cts", ".d.ts", ".d.mts", ".d.cts", ".js", ".jsx", ".mjs", ".cjs", ".json"}
+
+// tsconfigPaths resolves local file and directory targets from a tsconfig's
+// compilerOptions.paths (relative to baseUrl when set, or the tsconfig's
+// directory otherwise). Tracked targets are added to the input set and
+// untracked targets are reported as generated.
+func (j *jsResolution) tsconfigPaths(tsconfig, ownerDir, baseURL string, paths map[string][]string) error {
+	tsconfigDir := parentOf(tsconfig)
+	baseDir := tsconfigDir
+	if baseURL != "" {
+		effBase, rel, ok := resolveTSPathBase(baseURL, tsconfigDir, ownerDir)
+		if !ok {
+			return nil
+		}
+		var err error
+		baseDir, err = joinDir(effBase, rel, tsconfig)
+		if err != nil {
+			return err
+		}
+	}
+	keys := make([]string, 0, len(paths))
+	for k := range paths {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		for _, rawTarget := range paths[key] {
+			if rawTarget == "" {
+				continue
+			}
+			effBase, resolvedTarget, ok := resolveTSPathBase(rawTarget, baseDir, ownerDir)
+			if !ok {
+				continue
+			}
+			if strings.Contains(resolvedTarget, "*") {
+				if err := j.addTSWildcardPath(tsconfig, effBase, resolvedTarget); err != nil {
+					return err
+				}
+				continue
+			}
+			target, err := joinDir(effBase, resolvedTarget, tsconfig)
+			if err != nil {
+				return err
+			}
+			if target == "" || hasSegment(target, "node_modules") {
+				continue
+			}
+			if err := j.addTSExactPath(tsconfig, target); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// resolveTSPathBase resolves TypeScript's ${configDir} prefix against ownerDir
+// (the inheriting tsconfig's directory) instead of baseDir. It returns ok=false
+// when an unknown ${...} placeholder is present.
+func resolveTSPathBase(raw, baseDir, ownerDir string) (effectiveBase, rel string, ok bool) {
+	if !strings.Contains(raw, "${") {
+		return baseDir, raw, true
+	}
+	if raw == "${configDir}" {
+		return ownerDir, ".", true
+	}
+	if rest, had := strings.CutPrefix(raw, "${configDir}/"); had && !strings.Contains(rest, "${") {
+		return ownerDir, rest, true
+	}
+	return "", "", false
+}
+
+func (j *jsResolution) addTSWildcardPath(tsconfig, baseDir, rawTarget string) error {
+	// Take leading slash-separated segments before the first wildcard.
+	segs := strings.Split(rawTarget, "/")
+	n := 0
+	for n < len(segs) && !strings.Contains(segs[n], "*") {
+		n++
+	}
+	prefixRel := strings.Join(segs[:n], "/")
+	var prefix string
+	var err error
+	if prefixRel == "" {
+		prefix = baseDir
+	} else {
+		prefix, err = joinDir(baseDir, prefixRel, tsconfig)
+		if err != nil {
+			return err
+		}
+	}
+	// Do not turn a catch-all "*" at the repo root or a node_modules path into
+	// a repo-wide input.
+	if prefix == "" || hasSegment(prefix, "node_modules") {
+		return nil
+	}
+	if has(j.tree, file(prefix, "package.json")) {
+		return j.pkg(prefix, tsconfig)
+	}
+	entries := registry.TaskEntriesUnder(j.tree.Entries(), prefix)
+	if len(entries) == 0 {
+		j.generate(prefix, tsconfig)
+		return nil
+	}
+	if j.visit("ts-path:" + prefix) {
+		j.addUnder(prefix, j.inner(prefix))
+		for _, member := range j.members {
+			if member == prefix || within(member, []string{prefix}) {
+				if err := j.pkg(member, tsconfig); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (j *jsResolution) addTSExactPath(tsconfig, target string) error {
+	if j.add(target) {
+		return nil
+	}
+	for _, ext := range tsExtensions {
+		if j.add(target + ext) {
+			return nil
+		}
+	}
+	if has(j.tree, file(target, "package.json")) {
+		return j.pkg(target, tsconfig)
+	}
+	if len(registry.TaskEntriesUnder(j.tree.Entries(), target)) > 0 {
+		if j.visit("ts-path:" + target) {
+			j.addUnder(target, j.inner(target))
+		}
+		return nil
+	}
+	j.generate(target, tsconfig)
 	return nil
 }
 
