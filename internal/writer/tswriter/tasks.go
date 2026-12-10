@@ -26,6 +26,9 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 		if t.Image != "" {
 			parts = append(parts, "image: "+quote(t.Image))
 		}
+		if t.Toolchain != "" {
+			parts = append(parts, "toolchain: "+quote(t.Toolchain))
+		}
 		if t.Platform != "" {
 			parts = append(parts, "platform: "+quote(t.Platform))
 		}
@@ -65,6 +68,9 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 		}
 		if t.Image != "" {
 			parts = append(parts, "image: "+quote(t.Image))
+		}
+		if t.Toolchain != "" {
+			parts = append(parts, "toolchain: "+quote(t.Toolchain))
 		}
 		if t.Platform != "" {
 			parts = append(parts, "platform: "+quote(t.Platform))
@@ -108,6 +114,9 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 		}
 		if f.Image != "" {
 			parts = append(parts, "image: "+quote(f.Image))
+		}
+		if f.Toolchain != "" {
+			parts = append(parts, "toolchain: "+quote(f.Toolchain))
 		}
 		if f.Platform != "" {
 			parts = append(parts, "platform: "+quote(f.Platform))

@@ -742,6 +742,16 @@ func TestVerifyTaskFamilies(t *testing.T) {
 		{"unitOverrides merged section fails schema", func(s *ir.Schema) {
 			fam(s, "BuildFamily").UnitOverrides = map[string]ir.TaskFamilyUnitOverride{"shop-api": {Sections: map[string]map[string]any{"ci": {"timeout": "slow"}}}}
 		}, `unitOverrides["shop-api"]: section "ci":`},
+		{"task sets both image and toolchain", func(s *ir.Schema) {
+			s.Types["Lint"].Task.Image = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918"
+			s.Types["Lint"].Task.Toolchain = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		}, "sets both image and toolchain"},
+		{"tasks sets both image and toolchain", func(s *ir.Schema) {
+			s.Types["Repo"].Tasks.Toolchain = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		}, "@tasks sets both image and toolchain"},
+		{"task toolchain bad digest", func(s *ir.Schema) {
+			s.Types["Lint"].Task.Toolchain = "xcode-16"
+		}, "toolchain is \"xcode-16\""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := valid()
@@ -755,5 +765,45 @@ func TestVerifyTaskFamilies(t *testing.T) {
 			}
 			t.Fatalf("want an error holding %q, got %v", tc.want, f.errs)
 		})
+	}
+}
+
+func TestVerifyTasksAcceptsHermeticToolchainWithoutImage(t *testing.T) {
+	reg := tasksRegistry(t)
+	spec, ok := reg.Kind(string(ir.SchemaKindTasks))
+	if !ok {
+		t.Fatal("Tasks kind not registered")
+	}
+	tcDigest := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	imgDigest := "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918"
+	schema := &ir.Schema{
+		Name: "repo-tasks",
+		Kind: ir.SchemaKindTasks,
+		Types: map[string]*ir.TypeDef{
+			"Repo": {
+				Name:  "Repo",
+				Owner: "src/tasks.schema.ts",
+				Tasks: &ir.TasksDecl{Image: imgDigest, Platform: "linux/amd64"},
+			},
+			"DarwinCheck": {
+				Name:  "DarwinCheck",
+				Owner: "src/tasks.schema.ts",
+				Task: &ir.TaskDecl{
+					Run:       []string{"swift", "test"},
+					Platform:  "darwin/arm64",
+					Toolchain: tcDigest,
+				},
+			},
+			"LinuxCheck": {
+				Name:  "LinuxCheck",
+				Owner: "src/tasks.schema.ts",
+				Task:  &ir.TaskDecl{Run: []string{"go", "test", "./..."}},
+			},
+		},
+	}
+	var f findings
+	spec.Verify(schema, &f)
+	if len(f.errs) > 0 {
+		t.Fatalf("unexpected verification errors: %v", f.errs)
 	}
 }

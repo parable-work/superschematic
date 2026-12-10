@@ -466,11 +466,12 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 	}
 
 	outFile := &tasks.File{
-		Version:  file.Version,
-		Image:    file.Image,
-		Platform: file.Platform,
-		Tasks:    make(map[string]tasks.Task, len(file.Tasks)),
-		Sections: file.Sections,
+		Version:   file.Version,
+		Image:     file.Image,
+		Toolchain: file.Toolchain,
+		Platform:  file.Platform,
+		Tasks:     make(map[string]tasks.Task, len(file.Tasks)),
+		Sections:  file.Sections,
 	}
 	for name, t := range file.Tasks {
 		outFile.Tasks[name] = t
@@ -720,15 +721,16 @@ func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Ta
 	}
 
 	return tasks.Task{
-		Run:      run,
-		Inputs:   inputs,
-		Outputs:  outputs,
-		Services: services,
-		Env:      env,
-		Image:    fam.Image,
-		Platform: fam.Platform,
-		Hermetic: fam.Hermetic,
-		Sections: sections,
+		Run:       run,
+		Inputs:    inputs,
+		Outputs:   outputs,
+		Services:  services,
+		Env:       env,
+		Image:     fam.Image,
+		Toolchain: fam.Toolchain,
+		Platform:  fam.Platform,
+		Hermetic:  fam.Hermetic,
+		Sections:  sections,
 	}, nil
 }
 

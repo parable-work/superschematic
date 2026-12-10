@@ -25,7 +25,7 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 	if decl == nil {
 		return file, nil
 	}
-	file.Image, file.Platform = decl.Image, decl.Platform
+	file.Image, file.Toolchain, file.Platform = decl.Image, decl.Toolchain, decl.Platform
 	sections, err := canonicalSections(decl.Sections)
 	if err != nil {
 		return nil, fmt.Errorf("@tasks sections: %w", err)
@@ -43,6 +43,9 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 		}
 		if t.OwnImage {
 			task.Image = t.Image
+		}
+		if t.OwnToolchain {
+			task.Toolchain = t.Toolchain
 		}
 		if t.OwnPlatform {
 			task.Platform = t.Platform
@@ -87,6 +90,9 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 			}
 			if f.OwnImage {
 				fam.Image = f.Image
+			}
+			if f.OwnToolchain {
+				fam.Toolchain = f.Toolchain
 			}
 			if f.OwnPlatform {
 				fam.Platform = f.Platform

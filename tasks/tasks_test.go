@@ -1000,3 +1000,59 @@ func TestPlanExpandedFamilyMembers(t *testing.T) {
 		}
 	}
 }
+
+func TestToolchainDigestAndWorkHashCompatibility(t *testing.T) {
+	imgA := "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918"
+	tcA := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	tcB := "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+	// A task with toolchain overrides the file's default image without inheriting it.
+	f := &File{
+		Version:  FileVersion,
+		Image:    imgA,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"linux-test":  {Run: []string{"go", "test"}, Hermetic: true},
+			"darwin-test": {Run: []string{"go", "test"}, Platform: "darwin/arm64", Toolchain: tcA, Hermetic: true},
+		},
+	}
+	encoded, err := f.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	decoded, err := Decode(encoded)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if decoded.ImageOf("darwin-test") != "" || decoded.ToolchainOf("darwin-test") != tcA {
+		t.Fatalf("darwin-test env = (image=%q, toolchain=%q)", decoded.ImageOf("darwin-test"), decoded.ToolchainOf("darwin-test"))
+	}
+	if decoded.ImageOf("linux-test") != imgA || decoded.ToolchainOf("linux-test") != "" {
+		t.Fatalf("linux-test env = (image=%q, toolchain=%q)", decoded.ImageOf("linux-test"), decoded.ToolchainOf("linux-test"))
+	}
+
+	// Changing toolchain changes WorkHash.
+	h1, err := decoded.WorkHash("darwin-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded.Tasks["darwin-test"] = Task{Run: []string{"go", "test"}, Platform: "darwin/arm64", Toolchain: tcB, Hermetic: true}
+	h2, err := decoded.WorkHash("darwin-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h1 == h2 {
+		t.Fatalf("changing toolchain left WorkHash unchanged: %s", h1)
+	}
+
+	// Mutual exclusivity and v1 refusal in Decode.
+	for _, bad := range []string{
+		`{"version":2,"image":"` + imgA + `","toolchain":"` + tcA + `","tasks":{}}`,
+		`{"version":2,"tasks":{"a":{"run":["true"],"hermetic":true,"image":"` + imgA + `","toolchain":"` + tcA + `"}}}`,
+		`{"version":1,"toolchain":"` + tcA + `","tasks":{}}`,
+	} {
+		if _, err := Decode([]byte(bad)); err == nil {
+			t.Errorf("Decode accepted invalid %s", bad)
+		}
+	}
+}

@@ -8923,6 +8923,10 @@
           },
           "type": "array"
         },
+        "toolchain": {
+          "default": "",
+          "type": "string"
+        },
         "uses": {
           "default": [],
           "items": {
@@ -9026,6 +9030,10 @@
             "$ref": "#/$defs/TaskService"
           },
           "type": "array"
+        },
+        "toolchain": {
+          "default": "",
+          "type": "string"
         },
         "unitOverrides": {
           "additionalProperties": {
@@ -9255,6 +9263,10 @@
           },
           "default": {},
           "type": "object"
+        },
+        "toolchain": {
+          "default": "",
+          "type": "string"
         }
       },
       "type": "object"

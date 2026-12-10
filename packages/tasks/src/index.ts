@@ -254,8 +254,10 @@ type Sections<S> = S & { readonly [section: string]: object | undefined };
 
 /** The defaults of a schema's tasks, and each section's part of the file. */
 export type TasksOptions = {
-  /** The digest of the image a task runs from unless it names its own. The plan command ships in it. */
+  /** The digest of the image a task runs from unless it names its own. The plan command ships in it. Mutually exclusive with `toolchain`. */
   readonly image?: `sha256:${string}`;
+  /** The digest of a pinned non-container toolchain environment a task runs with unless it names its own. Mutually exclusive with `image`. */
+  readonly toolchain?: `sha256:${string}`;
   /** The platform a task runs on unless it names its own, as `linux/amd64`. */
   readonly platform?: `${string}/${string}`;
   /** Each section's part that belongs to the file. */
@@ -280,8 +282,10 @@ export type TaskOptions = {
   readonly services?: readonly Service[];
   /** The environment the command starts with. */
   readonly env?: { readonly [name: string]: string };
-  /** The digest of the image this task runs from, in place of the file's. */
+  /** The digest of the image this task runs from, in place of the file's. Mutually exclusive with `toolchain`. */
   readonly image?: `sha256:${string}`;
+  /** The digest of a pinned non-container toolchain environment this task runs with, in place of the file's. Mutually exclusive with `image`. */
+  readonly toolchain?: `sha256:${string}`;
   /** The platform this task runs on, in place of the file's. */
   readonly platform?: `${string}/${string}`;
   /** False for a task whose result its inputs do not decide: it has no key and is never reused. */
@@ -326,8 +330,10 @@ export type TaskFamilyOptions = {
   readonly services?: readonly Service[];
   /** The environment each unit's command starts with. Values may use `{unit}`, `{unit.dir}`, and `{unit.file}`. */
   readonly env?: { readonly [name: string]: string };
-  /** The digest of the image each unit runs from, in place of the file's. */
+  /** The digest of the image each unit runs from, in place of the file's. Mutually exclusive with `toolchain`. */
   readonly image?: `sha256:${string}`;
+  /** The digest of a pinned non-container toolchain environment each unit runs with, in place of the file's. Mutually exclusive with `image`. */
+  readonly toolchain?: `sha256:${string}`;
   /** The platform each unit runs on, in place of the file's. */
   readonly platform?: `${string}/${string}`;
   /** False for a family whose units' results their inputs do not decide. */

@@ -97,7 +97,8 @@ the forms.
 | `outputs` | The named results the task declares. | yes |
 | `services` | The service containers the task runs beside, each by its image's digest. | yes |
 | `env` | The environment the command starts with. | yes |
-| `image` | The digest of the image the task runs from, in place of the default. | yes |
+| `image` | The digest of the image the task runs from, in place of the default. Mutually exclusive with `toolchain`. | yes |
+| `toolchain` | The digest of a pinned non-container toolchain environment the task runs with, in place of the default (for native runners without a container image). Mutually exclusive with `image`. | yes |
 | `platform` | The platform the task runs on, as `linux/amd64`, in place of the default. | yes |
 | `hermetic` | `false` for a task whose result its inputs do not decide. | yes |
 | `after` | The tasks that must pass before this one starts. | no |
@@ -957,10 +958,12 @@ network or the clock says `hermetic: false`. It has no key, and its key
 in the plan is `null`. A forge never reuses it, and its outputs are that
 run's alone.
 
-A hermetic task needs an image and a platform, its own or the default:
-without them its tools would be a machine's. A hermetic task may not use
-a task that is not hermetic, since its key would not decide what it
-read. The build refuses both.
+A hermetic task needs a platform and either an `image` or a `toolchain`
+digest, its own or the default: without them its tools would be a
+machine's. Setting `toolchain` on a task or family overrides any default
+`image` on `@tasks` (and setting `image` overrides any default
+`toolchain`). A hermetic task may not use a task that is not hermetic,
+since its key would not decide what it read. The build refuses both.
 
 Start a task you have not measured with `hermetic: false`, and let it
 earn `true` by a comparison of its results.
