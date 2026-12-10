@@ -1277,6 +1277,7 @@ jobs:
             runtime/http/rust
             runtime/schema/rust
             runtime/tasks/rust
+            runtime/tasks-runner/rust
             runtime/migrate/rust
             runtime/dataplane/rust
           key: ${{ matrix.part }}
@@ -1395,6 +1396,14 @@ jobs:
           cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings
           cargo test
           cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+
+      - name: tasks runner fmt / clippy / test
+        if: matrix.part == 'stores'
+        working-directory: runtime/tasks-runner/rust
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
 
       - name: dataplane JIT runtime fmt / clippy / test
         if: matrix.part == 'dataplane'

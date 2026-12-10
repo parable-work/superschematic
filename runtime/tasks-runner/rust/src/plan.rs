@@ -1,0 +1,227 @@
+use serde_json::Value;
+use superschematic_tasks::{File, Plan, PlanTask, TaskKeyState, OUTPUT_KEY_BY_KEY};
+
+use crate::config::RunnerConfig;
+use crate::error::Error;
+use crate::forge::{ClaimedCheck, ForgePlan, ForgePlanInputDigest, ForgePlanTask, ForgePlanUse};
+
+#[derive(Debug, Clone)]
+struct SectionMeta {
+    runs_on: Vec<String>,
+    labels: Vec<String>,
+    cores: u32,
+    memory_gb: u32,
+    timeout_seconds: u64,
+    tier: String,
+}
+
+impl SectionMeta {
+    fn defaults(cfg: &RunnerConfig) -> Self {
+        Self {
+            runs_on: vec![cfg.trust_class.clone()],
+            labels: Vec::new(),
+            cores: 1,
+            memory_gb: 1,
+            timeout_seconds: 1800,
+            tier: String::from("ci"),
+        }
+    }
+
+    fn apply_section(&mut self, val: &Value) {
+        let Some(obj) = val.as_object() else {
+            return;
+        };
+        if let Some(arr) = obj.get("runsOn").and_then(Value::as_array) {
+            let values: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect();
+            if !values.is_empty() {
+                self.runs_on = values;
+            }
+        } else if let Some(single) = obj.get("runsOn").and_then(Value::as_str) {
+            if !single.is_empty() {
+                self.runs_on = vec![single.to_string()];
+            }
+        }
+        if let Some(arr) = obj.get("labels").and_then(Value::as_array) {
+            self.labels = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect();
+        }
+        if let Some(n) = obj.get("cores").and_then(Value::as_u64) {
+            if n > 0 {
+                self.cores = n as u32;
+            }
+        }
+        if let Some(n) = obj.get("memoryGb").and_then(Value::as_u64) {
+            if n > 0 {
+                self.memory_gb = n as u32;
+            }
+        }
+        if let Some(n) = obj.get("timeoutSeconds").and_then(Value::as_u64) {
+            if n > 0 {
+                self.timeout_seconds = n;
+            }
+        }
+        if let Some(t) = obj.get("tier").and_then(Value::as_str) {
+            if !t.is_empty() {
+                self.tier = t.to_string();
+            }
+        }
+    }
+}
+
+/// Translates a decoded [`Plan`] and [`File`] into the forge's [`ForgePlan`]
+/// payload while preserving `plan.order`.
+pub fn translate_plan(
+    plan: &Plan,
+    file: &File,
+    cfg: &RunnerConfig,
+    claim: &ClaimedCheck,
+) -> Result<ForgePlan, Error> {
+    let mut base_meta = SectionMeta::defaults(cfg);
+    if let Some(sec) = file.sections.get(&cfg.section) {
+        base_meta.apply_section(sec);
+    }
+    if let Some(sec) = plan.sections.get(&cfg.section) {
+        base_meta.apply_section(sec);
+    }
+
+    let mut tasks_out = Vec::with_capacity(plan.order.len());
+    for name in &plan.order {
+        let plan_task = plan.tasks.get(name).ok_or_else(|| {
+            Error::Execution(format!(
+                "plan order references task {name:?} missing from plan.tasks"
+            ))
+        })?;
+
+        let mut meta = base_meta.clone();
+        if let Some(file_task) = file.tasks.get(name) {
+            if let Some(sec) = file_task.sections.get(&cfg.section) {
+                meta.apply_section(sec);
+            }
+        }
+        if let Some(sec) = plan_task.sections.get(&cfg.section) {
+            meta.apply_section(sec);
+        }
+
+        let work_hash = if !plan_task.work_hash.is_empty() {
+            plan_task.work_hash.clone()
+        } else {
+            file.work_hash(name)?
+        };
+
+        let (hermetic, input_key, pre_key) = match plan_task.key_state()? {
+            TaskKeyState::Ready(k) => (true, Some(k.to_string()), None),
+            TaskKeyState::Pending { pre_key, .. } => (true, None, Some(pre_key.to_string())),
+            TaskKeyState::NonHermetic => (false, None, None),
+        };
+
+        let input_digests = plan_task
+            .inputs
+            .iter()
+            .map(|inp| ForgePlanInputDigest {
+                kind: inp.kind.clone(),
+                digest: inp.digest.clone(),
+                files: inp.files,
+            })
+            .collect();
+
+        let platform = resolve_task_platform(plan_task, file, name);
+        let image_digest = resolve_task_image(plan_task, file, name, claim, cfg);
+
+        let uses = plan_task
+            .uses
+            .iter()
+            .map(|u| ForgePlanUse {
+                task: u.task.clone(),
+                output: u.output.clone(),
+                key_by: lookup_output_key_by(plan, file, &u.task, &u.output),
+            })
+            .collect();
+
+        tasks_out.push(ForgePlanTask {
+            name: name.clone(),
+            runs_on: meta.runs_on,
+            labels: meta.labels,
+            cores: meta.cores,
+            memory_gb: meta.memory_gb,
+            timeout_seconds: meta.timeout_seconds,
+            tier: meta.tier,
+            work_hash,
+            base_work_hash: None,
+            hermetic,
+            input_key,
+            pre_key,
+            input_digests,
+            image_digest,
+            platform,
+            uses,
+        });
+    }
+
+    Ok(ForgePlan {
+        version: plan.version,
+        commit: plan.commit.clone(),
+        base: if plan.base.is_empty() {
+            None
+        } else {
+            Some(plan.base.clone())
+        },
+        key_version: plan.key_version.clone(),
+        tasks: tasks_out,
+    })
+}
+
+fn resolve_task_platform(plan_task: &PlanTask, file: &File, name: &str) -> Option<String> {
+    if !plan_task.platform.is_empty() {
+        return Some(plan_task.platform.clone());
+    }
+    let plat = file.platform_of(name);
+    if !plat.is_empty() {
+        return Some(plat.to_string());
+    }
+    None
+}
+
+fn resolve_task_image(
+    plan_task: &PlanTask,
+    file: &File,
+    name: &str,
+    claim: &ClaimedCheck,
+    cfg: &RunnerConfig,
+) -> Option<String> {
+    if !plan_task.image.is_empty() {
+        return Some(plan_task.image.clone());
+    }
+    let img = file.image_of(name);
+    if !img.is_empty() {
+        return Some(img.to_string());
+    }
+    if let Some(ref digest) = claim.image_digest {
+        if !digest.is_empty() {
+            return Some(digest.clone());
+        }
+    }
+    cfg.plan_image_digest.clone()
+}
+
+fn lookup_output_key_by(plan: &Plan, file: &File, task_name: &str, output_name: &str) -> String {
+    if let Some(pt) = plan.tasks.get(task_name) {
+        if let Some(ref outs) = pt.outputs {
+            if let Some(found) = outs.iter().find(|o| o.name == output_name) {
+                return found.effective_key_by().to_string();
+            }
+        }
+    }
+    if let Some(t) = file.tasks.get(task_name) {
+        if let Some(found) = t.outputs.iter().find(|o| o.name == output_name) {
+            return found.effective_key_by().to_string();
+        }
+    }
+    OUTPUT_KEY_BY_KEY.to_string()
+}
