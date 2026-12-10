@@ -107,6 +107,32 @@ type BucketConnection struct {
 	// R2 is the credential with which a Worker presigns S3 URLs for the
 	// bucket's objects. It needs Binding.
 	R2 *R2Credential `json:"r2,omitempty"`
+
+	// Provider is the provider the bucket is on, as the runtimes' bucket
+	// open functions read it (#1088): `s3`, `azure` or `local`. Unset is
+	// GCS, which every connection the gcp target and the local target's
+	// emulator derive is.
+	Provider any `json:"provider,omitempty"`
+
+	// Root is the absolute path of a bucket's directory on `local`, which
+	// holds each object as a file (#1088). The local target's
+	// `local.directory` platform derives one under the environment's
+	// state directory; the embedded target's binary sets it under its data
+	// directory as it starts.
+	Root any `json:"root,omitempty"`
+
+	// Prefix, Region, PathStyle, Account and URL are the other members the
+	// runtimes read (#1088): the segments every object's name begins with,
+	// an S3 bucket's region and whether its URL names the bucket in its
+	// path (`true` or `false`), an Azure container's storage account, and
+	// the `gs://`, `s3://`, `az://` or `file:///` URL that stands in for
+	// Provider, Name, Prefix and Root. No connector derives them yet; an
+	// environment the targets do not set up sets their variables itself.
+	Prefix    any `json:"prefix,omitempty"`
+	Region    any `json:"region,omitempty"`
+	PathStyle any `json:"pathStyle,omitempty"`
+	Account   any `json:"account,omitempty"`
+	URL       any `json:"url,omitempty"`
 }
 
 // R2Credential is a per-edge account token scoped to one bucket's objects
@@ -344,10 +370,51 @@ func checkMemoryStoreConnection(v any) error {
 	return nil
 }
 
+// bucketProviders are the providers a bucket connection's provider names
+// (#1088).
+var bucketProviders = []string{"gcs", "s3", "azure", "local"}
+
+// bucketProviderMembers are the members a bucket connection's provider
+// reads beside name and endpoint (#1088), which a Worker's binding takes
+// none of.
+var bucketProviderMembers = []string{"provider", "root", "prefix", "region", "pathStyle", "account", "url"}
+
 func checkBucketConnection(v any) error {
-	m, err := members(v, "a bucket connection", "name", "endpoint", "binding", "r2")
+	m, err := members(v, "a bucket connection", append([]string{"name", "endpoint", "binding", "r2"}, bucketProviderMembers...)...)
 	if err != nil {
 		return err
+	}
+	for _, name := range bucketProviderMembers {
+		if member, ok := m[name]; ok {
+			if err := stringMember(name, member); err != nil {
+				return err
+			}
+			if _, bound := m["binding"]; bound {
+				return fmt.Errorf("a bucket connection with binding sets no %s: a Worker's binding reaches the bucket on R2", name)
+			}
+		}
+	}
+	if _, ok := m["url"]; ok {
+		// The URL stands in for the provider, the name, the prefix and the
+		// root.
+		for _, name := range []string{"name", "provider", "prefix", "root"} {
+			if _, set := m[name]; set {
+				return fmt.Errorf("a bucket connection with url sets no %s: the url stands in for it", name)
+			}
+		}
+		return nil
+	}
+	if provider, ok := m["provider"].(string); ok {
+		if !slices.Contains(bucketProviders, provider) {
+			return fmt.Errorf("provider is %q; want %s", provider, strings.Join(bucketProviders, ", "))
+		}
+		_, hasRoot := m["root"]
+		if provider == "local" && !hasRoot {
+			return errors.New("a bucket connection on local sets root, the directory that holds its objects")
+		}
+		if provider != "local" && hasRoot {
+			return fmt.Errorf("a bucket connection on %s sets no root: only a directory has one", provider)
+		}
 	}
 	if err := requiredString(m, "", "name"); err != nil {
 		return err
@@ -1000,7 +1067,7 @@ func DerivedMembers(kind EdgeKind) []string {
 	case EdgeSite:
 		return []string{"url", "upstream", "binding.name", "binding.worker"}
 	case EdgeBucket:
-		return []string{"name", "endpoint", "binding", "r2.account", "r2.accessKeyId", "r2.token", "r2.jurisdiction"}
+		return []string{"name", "endpoint", "binding", "r2.account", "r2.accessKeyId", "r2.token", "r2.jurisdiction", "provider", "root", "prefix", "region", "pathStyle", "account", "url"}
 	case EdgeMemoryStore:
 		return []string{"store", "url", "ca", "auth", "member"}
 	}

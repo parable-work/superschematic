@@ -3,6 +3,7 @@ package embedded_test
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -300,12 +301,6 @@ func TestResolutionRefusesWhatTheBinaryCannotHold(t *testing.T) {
 		_, errs := resolve(t, notes(), svcs)
 		mustFail(t, errs, stack.CodeUnrealizable, "database notes-db hosts notes-db (postgres), and platform embedded.sqlite runs only sqlite")
 	})
-	t.Run("a bucket", func(t *testing.T) {
-		svcs := append(services(), stack.Service{Name: "notes-files", Kind: ir.SchemaKindBucket})
-		service(svcs, notesAPI.Name).Buckets = []ir.ServiceRef{{Name: "notes-files", Kind: ir.SchemaKindBucket}}
-		_, errs := resolve(t, notes(), svcs)
-		mustFail(t, errs, stack.CodeUnrealizable, "bucket notes-files: target embedded places no bucket", "the binary keeps no bucket")
-	})
 	t.Run("a job", func(t *testing.T) {
 		svcs := services()
 		service(svcs, notesAPI.Name).Jobs = []ir.Job{{Name: "Tidy", Schedule: "0 * * * *"}}
@@ -445,5 +440,76 @@ func TestAMemoryStoreRunsInProcess(t *testing.T) {
 	}
 	if len(off.Disabled) != 1 || off.Disabled[0].Name != cacheRef.Name {
 		t.Errorf("Disabled = %+v, want [%s]", off.Disabled, cacheRef.Name)
+	}
+}
+
+// TestABucketIsADirectory: a Bucket service is a directory under the
+// binary's data directory (#1088). The bucket lands on embedded.directory,
+// lowers to a directory node at buckets/<bucket>, and the server's and the
+// worker's edges each derive a connection on the runtimes' local provider
+// whose root is that directory, relative to the data directory, which the
+// binary resolves as it starts.
+func TestABucketIsADirectory(t *testing.T) {
+	files := ir.ServiceRef{Name: "notes-files", Kind: ir.SchemaKindBucket}
+	svcs := append(services(), stack.Service{Name: files.Name, Kind: ir.SchemaKindBucket})
+	service(svcs, notesDB.Name).Queues = []string{"NoteSaved"}
+	service(svcs, notesAPI.Name).Buckets = []ir.ServiceRef{files}
+	service(svcs, notesAPI.Name).Workers = []ir.Worker{{Name: "IndexNotes", Queue: "NoteSaved"}}
+
+	env := mustResolve(t, notes(), svcs)
+	bucket := env.Deployable(files.Name)
+	if bucket == nil || bucket.Platform != embedded.Directory {
+		t.Fatalf("bucket deployable = %+v, want platform %s", bucket, embedded.Directory)
+	}
+	found := false
+	for _, res := range env.Resources.Resources {
+		if res.Type == embedded.TypeDirectory {
+			found = true
+			if res.Properties["dir"] != "buckets/notes-files" || res.Properties["service"] != files.Name {
+				t.Errorf("directory node = %v, want buckets/notes-files of %s", res.Properties, files.Name)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("resolved resources lack %s", embedded.TypeDirectory)
+	}
+	connected := 0
+	for _, e := range env.Edges {
+		if e.Kind != ir.EdgeBucket {
+			continue
+		}
+		connected++
+		want := embedded.DirectoryConnector
+		if env.Deployable(e.From).Kind == ir.DeployableWorker {
+			want = embedded.WorkerDirectoryConnector
+		}
+		if e.Connector != want {
+			t.Errorf("edge %s is connected by %s, want %s", e.ID, e.Connector, want)
+		}
+	}
+	if connected != 2 {
+		t.Errorf("%d bucket edges, want the server's and the worker's", connected)
+	}
+	for _, d := range env.Deployables {
+		if d.Kind != ir.DeployableServer && d.Kind != ir.DeployableWorker || d.Name == auditAPI.Name {
+			continue
+		}
+		var vars []ir.DerivedVariable
+		for _, b := range d.Bindings {
+			if b.Edge != "" && strings.HasPrefix(b.Edge, "bucket:") {
+				var err error
+				if vars, err = ir.DerivedVariables(b.Field, b.Value); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		got := map[string]any{}
+		for _, v := range vars {
+			got[v.Name] = v.Value
+		}
+		want := map[string]any{"NOTES_FILES_BUCKET_NAME": "notes-files", "NOTES_FILES_BUCKET_PROVIDER": "local", "NOTES_FILES_BUCKET_ROOT": "buckets/notes-files"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s %s's bucket variables = %v, want %v", d.Kind, d.Name, got, want)
+		}
 	}
 }

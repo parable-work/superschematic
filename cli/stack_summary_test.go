@@ -11,17 +11,20 @@ import (
 
 // TestPrintLocalSummaryNamesTheSQLiteFile: a sqlite-first database's line
 // in stack dev's summary is its file's sqlite: URL under the state
-// directory (D64), beside a Postgres database's connection string.
+// directory (D64), beside a Postgres database's connection string, and a
+// bucket in a directory's is the directory (#1088).
 func TestPrintLocalSummaryNamesTheSQLiteFile(t *testing.T) {
 	env := &ir.ResolvedEnvironment{Stack: "notes-stack", Environment: "Dev", Resources: &ir.ResourceGraph{Resources: []*ir.Resource{
 		{ID: "notes-db.database.notes-db", Type: local.TypeSQLiteDatabase, Properties: map[string]any{"name": "notes_db", "service": "notes-db", "file": "databases/notes_db.sqlite"}},
 		{ID: "shop-db.database.shop-db", Type: local.TypeDatabase, Properties: map[string]any{"service": "shop-db", "url": "postgres://postgres@127.0.0.1:30001/shop_db?sslmode=disable"}},
+		{ID: "notes-media.directory", Type: local.TypeDirectory, Properties: map[string]any{"name": "notes-media", "service": "notes-media", "dir": "buckets/notes-media"}},
 	}}}
 	var out bytes.Buffer
 	printLocalSummary(&out, env, "/state", true)
 	for _, want := range []string{
 		"  database notes-db                 sqlite:/state/databases/notes_db.sqlite\n",
 		"  database shop-db                  postgres://postgres@127.0.0.1:30001/shop_db?sslmode=disable\n",
+		"  bucket   notes-media              /state/buckets/notes-media\n",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the summary lacks %q:\n%s", want, out.String())

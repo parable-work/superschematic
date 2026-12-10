@@ -1280,6 +1280,98 @@
       "refusals": null
     },
     {
+      "name": "bucket: a directory the local target derives",
+      "reader": "bucket",
+      "field": "SHOP_MEDIA_BUCKET",
+      "value": {
+        "name": "shop-media",
+        "provider": "local",
+        "root": "/home/dev/shop/.superschematic/stack/dev/buckets/shop-media"
+      },
+      "variables": {
+        "SHOP_MEDIA_BUCKET_NAME": "shop-media",
+        "SHOP_MEDIA_BUCKET_PROVIDER": "local",
+        "SHOP_MEDIA_BUCKET_ROOT": "/home/dev/shop/.superschematic/stack/dev/buckets/shop-media"
+      },
+      "want": {
+        "name": "shop-media",
+        "provider": "local",
+        "root": "/home/dev/shop/.superschematic/stack/dev/buckets/shop-media"
+      },
+      "refusals": null
+    },
+    {
+      "name": "bucket: an s3 connection's every member",
+      "reader": "bucket",
+      "field": "SHOP_MEDIA_BUCKET",
+      "value": {
+        "endpoint": "https://acct.r2.cloudflarestorage.com",
+        "name": "media",
+        "pathStyle": "false",
+        "prefix": "tenant-a",
+        "provider": "s3",
+        "region": "auto"
+      },
+      "variables": {
+        "SHOP_MEDIA_BUCKET_ENDPOINT": "https://acct.r2.cloudflarestorage.com",
+        "SHOP_MEDIA_BUCKET_NAME": "media",
+        "SHOP_MEDIA_BUCKET_PATH_STYLE": "false",
+        "SHOP_MEDIA_BUCKET_PREFIX": "tenant-a",
+        "SHOP_MEDIA_BUCKET_PROVIDER": "s3",
+        "SHOP_MEDIA_BUCKET_REGION": "auto"
+      },
+      "want": {
+        "endpoint": "https://acct.r2.cloudflarestorage.com",
+        "name": "media",
+        "pathStyle": false,
+        "prefix": "tenant-a/",
+        "provider": "s3",
+        "region": "auto"
+      },
+      "refusals": null
+    },
+    {
+      "name": "bucket: an azure connection's every member",
+      "reader": "bucket",
+      "field": "SHOP_MEDIA_BUCKET",
+      "value": {
+        "account": "shopstore",
+        "name": "media",
+        "prefix": "a/b",
+        "provider": "azure"
+      },
+      "variables": {
+        "SHOP_MEDIA_BUCKET_ACCOUNT": "shopstore",
+        "SHOP_MEDIA_BUCKET_NAME": "media",
+        "SHOP_MEDIA_BUCKET_PREFIX": "a/b",
+        "SHOP_MEDIA_BUCKET_PROVIDER": "azure"
+      },
+      "want": {
+        "account": "shopstore",
+        "name": "media",
+        "prefix": "a/b/",
+        "provider": "azure"
+      },
+      "refusals": null
+    },
+    {
+      "name": "bucket: a URL connection",
+      "reader": "bucket",
+      "field": "SHOP_MEDIA_BUCKET",
+      "value": {
+        "url": "file:///srv/media"
+      },
+      "variables": {
+        "SHOP_MEDIA_BUCKET_URL": "file:///srv/media"
+      },
+      "want": {
+        "name": "/srv/media",
+        "provider": "local",
+        "root": "/srv/media"
+      },
+      "refusals": null
+    },
+    {
       "name": "bucket: local on a relative root, with an endpoint",
       "reader": "bucket",
       "field": "SHOP_MEDIA_BUCKET",

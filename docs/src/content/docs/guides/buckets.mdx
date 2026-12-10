@@ -20,7 +20,8 @@ and D54 in the [decision log](https://github.com/parable-work/superschematic/blo
 | --- | --- |
 | the `Bucket` kind, `buckets` in an API's config, and the `bucket` deployable and edge | |
 | `Deps` gains a bucket per listed bucket, in Go, TypeScript and Rust, implemented over GCS, over S3, Azure Blob Storage or a local directory, under a prefix the environment names ([On another provider](#on-another-provider)), and in TypeScript over an R2 binding on Workers | |
-| | a target that places a bucket on S3, Azure or a local directory: the runtimes read the variables, and the environment sets them |
+| a bucket in a local directory: under `stack dev` with `platform: "local.directory"`, and in the embedded binary, under its data directory ([In a directory](#in-a-directory)) | a target that places a bucket on S3 or Azure: the runtimes read the variables, and the environment sets them |
+| an API's `values-schema.json` lists every bucket variable, and a Rust image's Dockerfile takes the providers it builds as its `CARGO_FEATURES` build argument | |
 | signed URLs to upload or download an object directly | |
 | `stack dev` runs fake-gcs-server with a bucket per Bucket service | |
 | on gcp, a private Cloud Storage bucket per Bucket service, with its grants | |
@@ -315,6 +316,34 @@ job, which puts objects in its bucket on the emulator, its worker, which
 reads and deletes them, and its server, which lists the rest and signs a
 URL that downloads one.
 
+### In a directory
+
+A setting places a bucket on `local.directory` in place of the emulator,
+and `stack dev` keeps it in a directory under the environment's state
+directory, `buckets/<bucket>`, beside the SQLite files, with no container:
+
+```ts
+@environment({
+  target: "local",
+  settings: [{ of: ShopMedia, platform: "local.directory" }],
+})
+export abstract class Dev {}
+```
+
+Each edge to it derives `<field>_PROVIDER=local`, `<field>_NAME` and
+`<field>_ROOT`, the directory's absolute path, which `stack dev` creates
+before it starts a process. A Rust entrypoint that lists the bucket is
+built with `--features bucket-local`; Go and TypeScript need nothing. The
+directory keeps its objects between runs, and `stack dev --remove-data`
+removes it. A directory signs no URL, so a page cannot upload to it, and
+the workerd runtime, whose Workers open no directory, refuses one.
+
+An environment on the [embedded target](/superschematic/guides/stacks/#build-one-binary)
+keeps every bucket this way, as `embedded.directory`: the binary creates
+`buckets/<bucket>` under its data directory as it starts, sets the
+field's `_ROOT` to it, as it sets a database field to its file, and
+opens the bucket with the runtime's `bucket-local` provider.
+
 ## On another provider
 
 A server, job or worker opens each bucket with its HTTP runtime's open
@@ -323,9 +352,10 @@ function, which reads the provider from the bucket field's variables:
 `@superschematic/http-runtime/buckets` in TypeScript, and `bucket::open`
 in Rust. The three read the variables alike and refuse the same
 mistakes. Without `<field>_PROVIDER` the bucket is on GCS, as every
-connection the gcp and local targets derive is, so nothing changes there.
-An environment the targets do not set up, such as a Kubernetes cluster
-you run, sets the variables itself:
+connection the gcp target and the local target's emulator derive is, so
+nothing changes there. An environment the targets do not set up, such as
+a Kubernetes cluster you run, sets the variables itself, and the API's
+`values-schema.json` lists each of them:
 
 | Variable | Read on | Value |
 | --- | --- | --- |
@@ -367,8 +397,14 @@ the `object_store` crate, and `bucket-local`, or `bucket-all` for every
 one. The Cargo.toml superschematic writes for an entrypoint that opens a
 bucket forwards the four, so `cargo build --features bucket-all` in its
 directory builds a binary that runs on any of them. The image the
-Dockerfile builds takes GCS's alone. A provider the build leaves out
-fails at start, naming the feature.
+Dockerfile builds takes GCS's alone unless its `CARGO_FEATURES` build
+argument names others:
+
+```sh
+docker build -f <crate>/Dockerfile --build-arg CARGO_FEATURES=bucket-s3 .
+```
+
+A provider the build leaves out fails at start, naming the feature.
 
 What differs by provider:
 

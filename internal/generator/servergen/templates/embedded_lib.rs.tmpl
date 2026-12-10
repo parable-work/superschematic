@@ -53,6 +53,13 @@
 //! loads a configuration: call it before the process starts a thread that
 //! reads the environment. A secret is never carried: the process's
 //! environment holds it.
+{{- if .Directories }}
+//!
+//! Each bucket is a directory under the data directory, which `open`
+//! creates, sets the bucket field's root to and opens with the HTTP
+//! runtime's local provider (#1088): an object is a file. A directory
+//! signs no URL, since no HTTP endpoint serves it.
+{{- end }}
 {{- if .Calls }}
 //!
 //! A call from one API of the binary to another is its SDK's, over a
@@ -108,6 +115,12 @@ pub const DEFAULT_PORT: u16 = {{ .Port }};
 /// The directory, under the data directory, that holds each database's
 /// file, as `stack dev` lays them out.
 pub const DATABASES_DIR: &str = "databases";
+{{- if .Directories }}
+
+/// The directory, under the data directory, that holds each bucket's
+/// directory (#1088).
+pub const BUCKETS_DIR: &str = "buckets";
+{{- end }}
 {{- range .Stores }}
 
 /// The file of {{ .Service }}, under the data directory.
@@ -486,6 +499,11 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
 {{ . }}
 {{- end }}
 {{- end }}
+{{- range .Directories }}
+{{- range .BindCalls }}
+{{ . }}
+{{- end }}
+{{- end }}
 {{- if .Configured }}
 
     // Each API's configuration, from the environment.
@@ -522,6 +540,16 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
         {{ .SubscriptionsHub }}.clone(),
     );
 {{- end }}
+{{- end }}
+{{- end }}
+
+{{- if .Directories }}
+
+    // One bucket per Bucket service, shared by every API that lists it, in
+    // its directory under the data directory (#1088). Opening makes no
+    // request.
+{{- range .Directories }}
+{{ .OpenLet }}
 {{- end }}
 {{- end }}
 
@@ -707,6 +735,30 @@ fn migrate_file(data: &Path, service: &str, file: &str) -> Result<(), Failure> {
 fn bind_file(data: &Path, name: &str, file: &str) {
     std::env::set_var(name, format!("sqlite:{}", data.join(file).display()));
 }
+{{- if .Directories }}
+
+/// Creates the directory `dir` under `data`, a bucket's, and sets the
+/// bucket field's variable `name` to it, as a stack's bucket edge derives
+/// it (#1088).
+fn bind_directory(data: &Path, name: &str, dir: &str) -> Result<(), Failure> {
+    let path = data.join(dir);
+    std::fs::create_dir_all(&path)
+        .map_err(|err| format!("the bucket directory {}: {err}", path.display()))?;
+    std::env::set_var(name, path);
+    Ok(())
+}
+
+/// Opens the bucket of the bucket field named `field` in its directory,
+/// through the HTTP runtime's local provider (#1088). Opening makes no
+/// request; the first operation does.
+fn open_bucket(
+    service: &str,
+    field: &str,
+    connection: &{{ .Runtime }}::stackconfig::Bucket,
+) -> Result<Arc<dyn Bucket>, Failure> {
+    bucket::open(connection).map_err(|err| format!("bucket {service}, from {field}: {err}").into())
+}
+{{- end }}
 {{- if .Configured }}
 
 /// An API's configuration, or a failure naming the API and each variable

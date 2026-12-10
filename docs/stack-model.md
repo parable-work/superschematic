@@ -2182,7 +2182,7 @@ runs an environment on the `local` target (`internal/stack/local`):
 | Stack concept | local |
 | --- | --- |
 | database | one Postgres container per environment and checkout, `superschematic-<stack>-<environment>-<checkout>-postgres`, from `postgres:16-alpine` unless the `postgresImage` value names another, or from `pgvector/pgvector:0.8.7-pg16` when a DB service of the stack has a vector column (D84); it publishes its port on 127.0.0.1 only and trusts every connection. A database per hosted DB schema, named after it in snake case (`shop_db`). A database whose DB services list sqlite first is instead a SQLite file per hosted DB schema, `databases/<database>.sqlite` under the environment's state directory, on `local.sqlite`, with no container (section 18.13, D64) |
-| bucket | one fake-gcs-server container per environment and checkout beside Postgres's, `superschematic-<stack>-<environment>-<checkout>-storage`, from `fsouza/fake-gcs-server:1.56.1` unless the `storageImage` value names another, on plain HTTP and publishing its port on 127.0.0.1 only. It keeps its objects in the container's filesystem, and answers a browser's preflight from any origin, allowing the request headers of the `storageCorsHeaders` value beside its own (D148). A bucket per Bucket service, named after it (`shop-media`), which the provisioner creates through the emulator's JSON API (D54) |
+| bucket | one fake-gcs-server container per environment and checkout beside Postgres's, `superschematic-<stack>-<environment>-<checkout>-storage`, from `fsouza/fake-gcs-server:1.56.1` unless the `storageImage` value names another, on plain HTTP and publishing its port on 127.0.0.1 only. It keeps its objects in the container's filesystem, and answers a browser's preflight from any origin, allowing the request headers of the `storageCorsHeaders` value beside its own (D148). A bucket per Bucket service, named after it (`shop-media`), which the provisioner creates through the emulator's JSON API (D54). A bucket a setting places on `local.directory` is instead a directory, `buckets/<bucket>` under the environment's state directory, with no container, whose edges derive `provider: local` and its absolute `root`; a Rust entrypoint that lists one is built with `--features bucket-local` (#1088) |
 | memoryStore | one Valkey container per environment and checkout, `superschematic-<stack>-<environment>-<checkout>-memorystore`, on `local.valkey`, from `valkey/valkey:8.0.2-alpine`, the engine version `gcp.memorystore` pins, unless the `memoryStoreImage` value names another. It runs `valkey-server --save "" --appendonly no`, so it keeps nothing, with no TLS and no password, publishes its port on 127.0.0.1 only, and is ready once `valkey-cli ping` answers inside it. Every memoryStore deployable of the environment lowers to the same node, since each store's names start with its own name (D75) |
 | migration | each run plans with `sqlmigrate` from the model the database recorded (`superschematic-migrate status --model`) to the schema's model, and applies the plan with `superschematic-migrate`, expand and contract back to back, since no server of the previous version runs. The runner is on `PATH`, or where `SUPERSCHEMATIC_MIGRATE` says |
 | server | a Go process built with `go build` (with `-mod=mod`) from its entrypoint module at `<output-root>/server/<stack>/<server>` (section 8.1); a TypeScript one, `bun main.ts` in its entrypoint package at the same place, after one `bun install` at the output root, the root of the Bun workspace (section 8.6); or a Rust one, built with `cargo build --release --locked` in its crate at the same place and run from `target/release/<binary>`, the binary its `Cargo.toml` names (D57). Its environment is its bindings, a derived field as one variable per member (section 3.4), and `PORT`, with nothing of the shell's but `PATH`, `HOME` and a few like them, and its OpenTelemetry variables but `OTEL_SERVICE_NAME`, so trace export is off unless the shell names a collector (section 8.11). It is ready once it answers `/readyz`, and each of its lines is printed with its name in front |
@@ -3989,8 +3989,23 @@ export default defineConfig({ name: "shop-api", kind: SchemaKind.API, authDb: Sh
   `bucket::open`, which calls `gcs::open_bucket` behind the runtime's
   `gcs` feature, which its crate turns on only with a bucket.
 - **Other providers (#1088).** A connection whose `<field>_PROVIDER`
-  names s3, azure or local, which no target derives yet, opens on that
-  provider in all three languages, under the `<field>_PREFIX` it names:
+  names s3, azure or local opens on that provider in all three languages,
+  under the `<field>_PREFIX` it names. `ir.BucketConnection` holds each
+  member a provider reads (`provider`, `root`, `prefix`, `region`,
+  `pathStyle`, `account`, `url`), so `values-schema.json` lists every
+  variable and a connector may derive them; the lowering refuses a
+  provider it does not know, a root on any provider but local, local
+  without one, and `url` beside a member it stands in for. Two targets
+  derive local: the local target's `local.directory` platform, which a
+  setting chooses (`{ of: ShopMedia, platform: "local.directory" }`) and
+  which keeps the bucket in `buckets/<bucket>` under the environment's
+  state directory, created as `stack dev` applies, removed with
+  `--remove-data`, and refused on the workerd runtime; and the embedded
+  target's `embedded.directory`, its default (section 19.1). A Rust
+  entrypoint on a directory is built with `--features bucket-local`; a
+  Rust image's Dockerfile takes the providers as its `CARGO_FEATURES`
+  build argument. No target derives s3 or azure: the environment sets
+  their variables.
   Go's `bucket.Open` and TypeScript's `openBucket` call S3's and Azure's
   REST APIs with no SDK, signing S3's requests and URLs with SigV4 and
   Azure's with Shared Key or a SAS, and keep a local directory's objects
@@ -7199,12 +7214,14 @@ rolls nothing out.
 | `embedded.process` | a Rust server, inside the binary |
 | `embedded.worker` | a Rust worker, inside the binary; the registry holds a platform to one deployable kind, so a worker has a platform beside the server's |
 | `embedded.sqlite` | a database whose DB services list `sqlite`: a file per hosted DB schema, `databases/<database>.sqlite` under the data directory, as `stack dev` lays them out |
+| `embedded.memorystore` | a memory store, in process (`InProcessMemoryStore`, D75) |
+| `embedded.directory` | a bucket, a directory `buckets/<bucket>` under the data directory, which the binary creates as it starts and opens with the HTTP runtime's local provider, its crate built with `bucket-local` (#1088) |
 | `embedded.assets` | the site, whose origin serves each API of the binary under `/api/<service>` (D91) |
 
 Resolution refuses the rest by name: a Go or a TypeScript server, by the
 languages `embedded.process` runs; a database with no sqlite dialect, by
-the dialects `embedded.sqlite` runs; a job, a bucket, a memory store, a
-deriver and an app, each with the target's reason
+the dialects `embedded.sqlite` runs; a job, a deriver and an app, each
+with the target's reason
 (`TargetSpec.Unplaced`); and, by the target's policy rules, a domain, a
 parameterized environment, a deployable a settings platform places
 outside the binary, more than one instance of a worker, and a second

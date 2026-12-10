@@ -30,6 +30,13 @@
 # cc, which holds the glibc, libgcc and OpenSSL it links and nothing else,
 # as a non-root user.
 #
+# The HTTP runtime's bucket providers beside GCS are features of the
+# crate's, off by default (#1088). For an environment whose <field>_PROVIDER
+# names s3, azure or local, build with the build argument CARGO_FEATURES
+# naming them, bucket-s3, bucket-azure, bucket-local or bucket-all:
+#
+#   docker build -f schemas/dist/server/rs-stack/rs-stock/Dockerfile --build-arg CARGO_FEATURES=bucket-s3 .
+#
 # The stack adds Debian packages to the image (D144), and distroless has no
 # apt-get to install one with, so the image runs the binary on the slim
 # image of the Debian release the build stage links it against, with what
@@ -49,6 +56,7 @@
 ARG RUST_VERSION=1.99.0
 
 FROM rust:${RUST_VERSION}-trixie AS build
+ARG CARGO_FEATURES=
 WORKDIR /src
 COPY . .
 WORKDIR /src/schemas/dist/server/rs-stack/rs-stock
@@ -60,7 +68,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     if [ ! -f /src/schemas/dist/Cargo.lock ]; then \
       echo "schemas/dist/Cargo.lock is not in the context: build every service (superschematic build-all), which writes it, and commit it" >&2; exit 1; fi \
     && find /src -type f -exec touch {} + \
-    && cargo build --release --locked --target-dir /target \
+    && cargo build --release --locked --target-dir /target ${CARGO_FEATURES:+--features "$CARGO_FEATURES"} \
     && mkdir /out && cp /target/release/rs-stock /out/rs-stock
 
 FROM debian:trixie-slim

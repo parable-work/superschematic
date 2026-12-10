@@ -5,6 +5,9 @@
 // into the binary. It registers through the public registry package alone,
 // as any extension does (D10), in a Go module of its own (D1).
 //
+// A Bucket service is a directory under the same data directory, which the
+// binary opens with the HTTP runtime's local provider (#1088).
+//
 // The target has no provisioner, no state and no deploy: what it makes is
 // a file. Its process platforms declare ir.ArtifactBinary, by which the
 // core's stack build writes the environment's crate at
@@ -55,6 +58,11 @@ const (
 	// (InProcessMemoryStore, D75, D116).
 	MemoryStore = "embedded.memorystore"
 
+	// Directory keeps a Bucket service in a directory under the binary's
+	// data directory, which the HTTP runtime's local provider opens
+	// (#1088).
+	Directory = "embedded.directory"
+
 	// Assets serves a site's built files, which the binary carries as
 	// data, and each API of the binary under its path, on one origin (D91).
 	Assets = "embedded.assets"
@@ -70,9 +78,14 @@ const (
 	WorkerSQLConnector         = "embedded.worker-sqlite"
 	MemoryStoreConnector       = "embedded.process-memorystore"
 	WorkerMemoryStoreConnector = "embedded.worker-memorystore"
-	HTTPConnector              = "embedded.process-process"
-	WorkerHTTPConnector        = "embedded.worker-process"
-	SiteConnector              = "embedded.assets-process"
+
+	// DirectoryConnector and WorkerDirectoryConnector connect a server and
+	// a worker to a bucket's directory (#1088).
+	DirectoryConnector       = "embedded.process-directory"
+	WorkerDirectoryConnector = "embedded.worker-directory"
+	HTTPConnector            = "embedded.process-process"
+	WorkerHTTPConnector      = "embedded.worker-process"
+	SiteConnector            = "embedded.assets-process"
 
 	// PolicyNoDomain refuses an environment that sets a domain.
 	PolicyNoDomain = "embedded-no-domain"
@@ -106,6 +119,10 @@ const (
 	// TypeSite is the site whose files the binary carries.
 	TypeSite = "embedded:binary/site:Site"
 
+	// TypeDirectory is a bucket's directory under the binary's data
+	// directory (#1088).
+	TypeDirectory = "embedded:binary/directory:Directory"
+
 	// TypeLoopback is the key a server of the binary signs its calls to
 	// another server of the binary with, which the process generates as it
 	// starts and which never leaves it (docs/stack-model.md, section 9.9).
@@ -124,6 +141,15 @@ const (
 	// DatabasesDir is the directory, under the binary's data directory,
 	// that holds each database's file, as `stack dev` lays them out.
 	DatabasesDir = "databases"
+
+	// BucketsDir is the directory, under the binary's data directory, that
+	// holds each bucket's directory, as `stack dev` lays them out on
+	// local.directory (#1088).
+	BucketsDir = "buckets"
+
+	// LocalProvider is the provider a directory's connection names, the
+	// runtimes' `<field>_PROVIDER` for a bucket on a local directory.
+	LocalProvider = "local"
 
 	// LoopbackLifetimeSeconds is the longest a token signed with a
 	// server's loopback key lives, the HTTP runtime's
@@ -185,6 +211,14 @@ func (Extension) Register(r *registry.Registry) error {
 			Lower:     lowerMemoryStore,
 		},
 		{
+			Name:   Directory,
+			Kind:   ir.DeployableBucket,
+			NameOf: deployableName,
+			// A directory has no address: each edge derives its path.
+			AddressOf: none,
+			Lower:     lowerDirectory,
+		},
+		{
 			Name:            Assets,
 			Kind:            ir.DeployableSite,
 			NameOf:          deployableName,
@@ -204,6 +238,8 @@ func (Extension) Register(r *registry.Registry) error {
 		{Name: WorkerSQLConnector, Edge: ir.EdgeSQL, From: Worker, To: SQLite, Connect: connectSQL},
 		{Name: MemoryStoreConnector, Edge: ir.EdgeMemoryStore, From: Process, To: MemoryStore, Connect: connectMemoryStore},
 		{Name: WorkerMemoryStoreConnector, Edge: ir.EdgeMemoryStore, From: Worker, To: MemoryStore, Connect: connectMemoryStore},
+		{Name: DirectoryConnector, Edge: ir.EdgeBucket, From: Process, To: Directory, Connect: connectDirectory},
+		{Name: WorkerDirectoryConnector, Edge: ir.EdgeBucket, From: Worker, To: Directory, Connect: connectDirectory},
 		{Name: HTTPConnector, Edge: ir.EdgeHTTP, From: Process, To: Process, Connect: connectHTTP},
 		{Name: WorkerHTTPConnector, Edge: ir.EdgeHTTP, From: Worker, To: Process, Connect: connectHTTP},
 		{Name: SiteConnector, Edge: ir.EdgeSite, From: Assets, To: Process, Connect: connectSite},
@@ -225,11 +261,11 @@ func (Extension) Register(r *registry.Registry) error {
 			ir.DeployableWorker:      Worker,
 			ir.DeployableDatabase:    SQLite,
 			ir.DeployableMemoryStore: MemoryStore,
+			ir.DeployableBucket:      Directory,
 			ir.DeployableSite:        Assets,
 		},
 		Unplaced: map[ir.DeployableKind]string{
 			ir.DeployableJob:     "the binary is one process a person starts, and it runs no job on a schedule or on demand (D116); run the job from an environment on another target",
-			ir.DeployableBucket:  "the binary keeps no bucket: one on a local directory is not built (D116); keep the objects in an environment on another target",
 			ir.DeployableDeriver: "the binary runs no deriver: a deriver of tables on a SQLite file is not built (D116, D146); run the deriver from an environment on another target",
 			ir.DeployableApp:     "the binary serves each API through its handle, and an app is its API's own HTTP program (D78), which it does not link (D116)",
 		},
@@ -311,6 +347,16 @@ var resourceTypes = map[string]string{
 	  "properties": {
 	    "name": {"type": "string", "minLength": 1},
 	    "service": {"type": "string", "minLength": 1}
+	  },
+	  "additionalProperties": false
+	}`,
+	TypeDirectory: `{
+	  "type": "object",
+	  "required": ["name", "service", "dir"],
+	  "properties": {
+	    "name": {"type": "string", "minLength": 1},
+	    "service": {"type": "string", "minLength": 1},
+	    "dir": {"type": "string", "pattern": "^buckets/[a-z0-9][a-z0-9-]*$"}
 	  },
 	  "additionalProperties": false
 	}`,
@@ -410,6 +456,10 @@ func DatabaseFile(service string) string {
 	return path.Join(DatabasesDir, DatabaseName(service)+".sqlite")
 }
 
+// BucketDir returns the directory of the bucket named name, relative to
+// the binary's data directory: `buckets/<bucket>`.
+func BucketDir(name string) string { return path.Join(BucketsDir, name) }
+
 // databaseID is the ID of the node of a hosted DB schema's file.
 func databaseID(deployable, service string) string {
 	return deployable + ".database." + service
@@ -474,6 +524,27 @@ func lowerMemoryStore(ctx registry.PlatformContext) (registry.Lowered, error) {
 	}}}, nil
 }
 
+// lowerDirectory lowers a bucket to its directory under the binary's data
+// directory, which the binary creates as it starts (#1088).
+func lowerDirectory(ctx registry.PlatformContext) (registry.Lowered, error) {
+	d := ctx.Deployable
+	name, _ := d.ResourceName.(string)
+	service := d.Name
+	if len(d.Services) == 1 {
+		service = d.Services[0].Name
+	}
+	return registry.Lowered{Resources: []*ir.Resource{{
+		ID:   d.Name + ".directory",
+		Type: TypeDirectory,
+		Properties: map[string]any{
+			"name":    name,
+			"service": service,
+			"dir":     BucketDir(name),
+		},
+		Phase: ir.PhaseInfrastructure,
+	}}}, nil
+}
+
 // lowerSite lowers a site to its node: its package, the script that
 // builds it and the directory the build writes, which `stack build`
 // compiles into the binary.
@@ -510,6 +581,20 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 		Store: ctx.Edge.Service.Name,
 		URL:   "redis://in-process",
 		Auth:  ir.MemoryStoreAuthNone,
+	}}, nil
+}
+
+// connectDirectory derives a connection to the bucket's directory on the
+// runtimes' local provider: its name and its directory, relative to the
+// binary's data directory, which the binary resolves against the
+// directory it is started with, as it resolves a database's file (#1088).
+// The edge needs no resource: a directory checks no caller.
+func connectDirectory(ctx registry.ConnectorContext) (registry.Connected, error) {
+	name, _ := ctx.To.ResourceName.(string)
+	return registry.Connected{Value: ir.BucketConnection{
+		Name:     name,
+		Provider: LocalProvider,
+		Root:     BucketDir(name),
 	}}, nil
 }
 
@@ -571,7 +656,7 @@ func connectSite(ctx registry.ConnectorContext) (registry.Connected, error) {
 }
 
 // platforms are the platforms that place a deployable inside the binary.
-var platforms = []string{Process, Worker, SQLite, MemoryStore, Assets}
+var platforms = []string{Process, Worker, SQLite, MemoryStore, Directory, Assets}
 
 // checkNoDomain refuses a domain: the binary is reached on the machine it
 // is installed on.

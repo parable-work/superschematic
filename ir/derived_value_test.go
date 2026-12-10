@@ -128,6 +128,12 @@ func TestDerivedValuesThatBreakTheContract(t *testing.T) {
 		{"an r2 credential without its token", EdgeBucket, BucketConnection{Name: "m", Binding: "B", R2: &R2Credential{Account: "a", AccessKeyID: "i"}}, "r2.token is null"},
 		{"an empty r2 jurisdiction", EdgeBucket, BucketConnection{Name: "m", Binding: "B", R2: &R2Credential{Account: "a", Jurisdiction: "", AccessKeyID: "i", Token: "t"}}, `r2.jurisdiction is ""`},
 		{"an r2 binding on an emulator", EdgeBucket, BucketConnection{Name: "m", Binding: "B", Endpoint: "http://127.0.0.1:24443"}, "endpoint or binding, not both"},
+		{"a provider of no such name", EdgeBucket, BucketConnection{Name: "m", Provider: "S3"}, `provider is "S3"`},
+		{"a directory without its root", EdgeBucket, BucketConnection{Name: "m", Provider: "local"}, "on local sets root"},
+		{"a root on s3", EdgeBucket, BucketConnection{Name: "m", Provider: "s3", Root: "/srv"}, "on s3 sets no root"},
+		{"a url beside a name", EdgeBucket, BucketConnection{Name: "m", URL: "s3://m"}, "with url sets no name"},
+		{"a provider beside a binding", EdgeBucket, BucketConnection{Name: "m", Binding: "B", Provider: "s3"}, "with binding sets no provider"},
+		{"an empty prefix", EdgeBucket, BucketConnection{Name: "m", Prefix: ""}, `prefix is ""`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -432,6 +438,9 @@ func TestDerivedMembersNameTheVariables(t *testing.T) {
 			BucketConnection{Name: "n", Endpoint: "e"},
 			BucketConnection{Name: "n", Binding: "b", R2: &R2Credential{Account: "a", AccessKeyID: "i", Token: "t"}},
 			BucketConnection{Name: "n", Binding: "b", R2: &R2Credential{Account: "a", Jurisdiction: "eu", AccessKeyID: "i", Token: "t"}},
+			BucketConnection{Name: "n", Provider: "local", Root: "/srv/media"},
+			BucketConnection{Name: "n", Provider: "s3", Endpoint: "e", Prefix: "p/", Region: "auto", PathStyle: "true"},
+			BucketConnection{Name: "n", Provider: "azure", Account: "a"},
 		},
 	}
 	for kind, list := range values {

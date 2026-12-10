@@ -1624,12 +1624,20 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 		// runtime asks the metadata server for.
 		features["http-client"] = true
 	}
-	if len(s.Buckets) > 0 {
-		// Every connection the gcp and local targets derive is GCS's, the
-		// local emulator's too, so the build takes gcs, as Go's and
+	switch {
+	case len(s.Buckets) > 0 && in.Embedded:
+		// An embedded binary keeps each bucket in a directory under its
+		// data directory, and opens it on the local provider alone
+		// (#1088).
+		features["bucket-local"] = true
+	case len(s.Buckets) > 0:
+		// Every connection the gcp target and the local target's emulator
+		// derive is GCS's, so the build takes gcs, as Go's and
 		// TypeScript's do (D54). The other providers, which an environment
 		// names with <field>_PROVIDER, are features of the crate's own,
-		// off by default (#1088).
+		// off by default, which stack dev turns on for a bucket in a
+		// directory and a Dockerfile's CARGO_FEATURES build argument for
+		// an image (#1088).
 		features["gcs"] = true
 		runtimeCrate := s.Naming.HTTPRuntimeRustCrate
 		for _, f := range []string{"bucket-all", "bucket-azure", "bucket-local", "bucket-s3"} {

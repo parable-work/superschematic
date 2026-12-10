@@ -332,10 +332,12 @@ first fetches the static archives it ships for this machine into the
 user's cache, and the Go builds take CGO_LDFLAGS pointing at them, after
 any set; superschematic env prints the same for a go build by hand. Dev stays in the foreground until Ctrl-C, then
 stops the servers and the containers, which keep their data for the next
-run: the databases, and the buckets' objects, as the SQLite files stay.
+run: the databases, and the buckets' objects, as the SQLite files and the
+buckets' directories stay.
 A memory store's container keeps no data: its Valkey saves nothing to
 disk, so every run starts it empty. --remove-data removes the containers
-and their data, and the SQLite files, instead.
+and their data, and the SQLite files and the buckets' directories,
+instead.
 
 Dev serves the console over the environment on 127.0.0.1 (#700): its
 pages at /, and their API under /api/. Its port is shifted by the
@@ -402,7 +404,7 @@ Examples:
 	cmd.Flags().StringVarP(&flags.environment, "environment", "e", "", "the environment to run (default the stack's one environment on the local target)")
 	cmd.Flags().StringVar(&flags.out, "out", "", "output root for generated artifacts (default <schemas-root>/dist)")
 	addNamingFlag(cmd, &flags.namingPath, "(default <stack-service-dir>/../../superschematic.toml)")
-	cmd.Flags().BoolVar(&flags.removeData, "remove-data", false, "on exit, remove this checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way)")
+	cmd.Flags().BoolVar(&flags.removeData, "remove-data", false, "on exit, remove this checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files and the buckets' directories, instead of stopping them (a memory store keeps no data either way)")
 	cmd.Flags().BoolVar(&flags.buildSites, "build-sites", false, "build each site once and serve its files, a site with a dev server (site.dev) too, as a deploy does, in place of running its dev server")
 	cmd.Flags().IntVar(&flags.consolePort, "console-port", 0, "serve the console, its pages and their API, over the environment on 127.0.0.1 at this port; 0 serves none (default a port shifted by the checkout)")
 	cmd.Flags().StringVar(&flags.rustCodegen, "rust-codegen", "", "Rust codegen backend for local dev builds: llvm (default) or cranelift (opt-in nightly cg_clif dev profile; overrides SUPERSCHEMATIC_RUST_CODEGEN and [rust] dev_codegen_backend)")
@@ -792,6 +794,11 @@ func printLocalSummary(w io.Writer, env *ir.ResolvedEnvironment, stateDir string
 			}
 		case local.TypeBucket:
 			lines = append(lines, fmt.Sprintf("  bucket   %-24s %v/%v", res.Properties["service"], res.Properties["endpoint"], res.Properties["name"]))
+		case local.TypeDirectory:
+			// A bucket in a directory, under the state directory (#1088).
+			if dir, ok := res.Properties["dir"].(string); ok {
+				lines = append(lines, fmt.Sprintf("  bucket   %-24s %s", res.Properties["service"], filepath.Join(stateDir, filepath.FromSlash(dir))))
+			}
 		}
 	}
 	sort.Strings(lines)
