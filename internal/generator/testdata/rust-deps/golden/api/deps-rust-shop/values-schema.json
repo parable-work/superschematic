@@ -25,6 +25,10 @@
       "type": "string",
       "description": "Derived: a member of DEPS_CACHE_MEMORY_STORE, the memory store connection of deps-cache, which the platform sets."
     },
+    "DEPS_MEDIA_BUCKET_ACCOUNT": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
+    },
     "DEPS_MEDIA_BUCKET_BINDING": {
       "type": "string",
       "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
@@ -34,6 +38,18 @@
       "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
     },
     "DEPS_MEDIA_BUCKET_NAME": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
+    },
+    "DEPS_MEDIA_BUCKET_PATH_STYLE": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
+    },
+    "DEPS_MEDIA_BUCKET_PREFIX": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
+    },
+    "DEPS_MEDIA_BUCKET_PROVIDER": {
       "type": "string",
       "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
     },
@@ -50,6 +66,18 @@
       "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
     },
     "DEPS_MEDIA_BUCKET_R2_TOKEN": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
+    },
+    "DEPS_MEDIA_BUCKET_REGION": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
+    },
+    "DEPS_MEDIA_BUCKET_ROOT": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
+    },
+    "DEPS_MEDIA_BUCKET_URL": {
       "type": "string",
       "description": "Derived: a member of DEPS_MEDIA_BUCKET, the bucket connection of deps-media, which the platform sets."
     },
@@ -260,7 +288,14 @@
           "DEPS_MEDIA_BUCKET_R2_ACCOUNT",
           "DEPS_MEDIA_BUCKET_R2_ACCESS_KEY_ID",
           "DEPS_MEDIA_BUCKET_R2_TOKEN",
-          "DEPS_MEDIA_BUCKET_R2_JURISDICTION"
+          "DEPS_MEDIA_BUCKET_R2_JURISDICTION",
+          "DEPS_MEDIA_BUCKET_PROVIDER",
+          "DEPS_MEDIA_BUCKET_ROOT",
+          "DEPS_MEDIA_BUCKET_PREFIX",
+          "DEPS_MEDIA_BUCKET_REGION",
+          "DEPS_MEDIA_BUCKET_PATH_STYLE",
+          "DEPS_MEDIA_BUCKET_ACCOUNT",
+          "DEPS_MEDIA_BUCKET_URL"
         ]
       },
       {

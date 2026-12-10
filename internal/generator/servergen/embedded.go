@@ -196,6 +196,11 @@ type EmbeddedCrate struct {
 	// as InProcessMemoryStore unless Disabled is true (enabled: false).
 	MemoryStoreEntries []*EmbeddedMemoryStore
 
+	// Directories are the buckets' directories under the data directory,
+	// by service: each bucket of the binary is one, which it opens with the
+	// HTTP runtime's local provider (#1088).
+	Directories []*EmbeddedDirectory
+
 	// Workers are the environment's workers, by name.
 	Workers []*EmbeddedWorker
 
@@ -388,6 +393,9 @@ func (a *EmbeddedAPI) DepsLet(name string) string {
 	for _, held := range a.Holds {
 		lines = append(lines, indent+held.Field+": "+held.Client.Var+".clone(),")
 	}
+	for _, b := range a.Buckets {
+		lines = append(lines, b.Init(indent, true))
+	}
 	for _, store := range a.MemoryStores {
 		lines = append(lines, indent+store.Field+": Arc::clone(&"+store.Store.Var+"),")
 	}
@@ -488,6 +496,34 @@ type EmbeddedMemoryStore struct {
 	Disabled bool
 }
 
+// EmbeddedDirectory is a bucket's directory under the binary's data
+// directory (#1088): Dir, relative to it, and Variables, the variables of
+// the bucket's field that name it, which the binary sets to the directory
+// under the data directory it is started with, as it sets a database
+// field's to its file.
+type EmbeddedDirectory struct {
+	*RustBucket
+
+	Dir       string
+	Variables []string
+}
+
+// BindCalls are the statements that create the bucket's directory and set
+// each variable of its field that names it to the directory under the
+// data directory.
+func (d *EmbeddedDirectory) BindCalls() []string {
+	calls := make([]string, len(d.Variables))
+	for i, name := range d.Variables {
+		calls[i] = rustCallStatement("bind_directory", "?", "&data", rustString(name), rustString(d.Dir))
+	}
+	return calls
+}
+
+// OpenLet is the statement that opens the bucket in its directory.
+func (d *EmbeddedDirectory) OpenLet() string {
+	return rustLetCall(d.Var, "open_bucket", "?", rustString(d.Service), rustString(d.Field), "&"+d.From)
+}
+
 // OpenLet is the statement that instantiates the store in the binary, laid out
 // as rustfmt lays it out.
 func (m *EmbeddedMemoryStore) OpenLet() string {
@@ -505,7 +541,8 @@ func (m *EmbeddedMemoryStore) OpenLet() string {
 
 // PlanEmbedded plans the crate of an environment's one binary. It refuses
 // by name what the binary does not hold: a database that is no SQLite
-// file, a bucket, and two servers that bind one variable to two values.
+// file, a bucket that is no directory under its data directory, and two
+// servers that bind one variable to two values.
 func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 	where := fmt.Sprintf("stack %s: environment %s builds as one binary (D116)", in.Stack, in.Environment)
 	if in.Paths.MigrateRust == "" {
@@ -566,12 +603,13 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 		Servers:     servers,
 		Site:        in.Site,
 	}
-	switch {
-	case len(server.Databases) > 0:
+	if len(server.Databases) > 0 {
 		return nil, fmt.Errorf("%s, and %s is on %s, which is no SQLite file: its DB service lists another dialect first", where, server.APIs[0].Service, server.Databases[0].Service)
-	case len(server.Buckets) > 0:
-		return nil, fmt.Errorf("%s, and an API of it lists bucket %s, which the binary does not keep: a bucket on a local directory is not built", where, server.Buckets[0].Service)
 	}
+	for _, b := range server.Buckets {
+		c.Directories = append(c.Directories, &EmbeddedDirectory{RustBucket: b})
+	}
+	slices.SortFunc(c.Directories, func(a, b *EmbeddedDirectory) int { return strings.Compare(a.Service, b.Service) })
 	// The names the library declares beside the plan's.
 	taken := rustNames{}
 	for _, name := range append(slices.Clone(rustReserved), "apis", "data", "options", "request", "site", "workers", "definition", "handle") {
@@ -587,6 +625,9 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 		if d.Store != "" {
 			taken[d.Store] = true
 		}
+	}
+	for _, b := range server.Buckets {
+		taken[b.Var] = true
 	}
 	disabledStores := map[string]bool{}
 	for _, name := range in.DisabledMemoryStores {
@@ -781,6 +822,12 @@ func (c *EmbeddedCrate) planBound(in EmbeddedInput, where string) error {
 	for _, s := range c.Stores {
 		byFile["sqlite:"+s.File] = s
 	}
+	// A bucket's directory is its field's root, relative to the data
+	// directory (#1088).
+	byRoot := map[string]*EmbeddedDirectory{}
+	for _, d := range c.Directories {
+		byRoot[ir.DerivedVariableName(d.Field, "root")] = d
+	}
 	seen := map[string]EmbeddedVariable{}
 	for _, v := range in.Bound {
 		if prev, twice := seen[v.Name]; twice {
@@ -794,6 +841,14 @@ func (c *EmbeddedCrate) planBound(in EmbeddedInput, where string) error {
 			store.Variables = append(store.Variables, v.Name)
 			continue
 		}
+		if d := byRoot[v.Name]; d != nil {
+			if path.IsAbs(v.Value) || path.Clean(v.Value) != v.Value || strings.HasPrefix(v.Value, "../") || v.Value == ".." {
+				return fmt.Errorf("%s, and %s names bucket %s's directory %q, which is no directory under the data directory", where, v.Name, d.Service, v.Value)
+			}
+			d.Dir = v.Value
+			d.Variables = append(d.Variables, v.Name)
+			continue
+		}
 		c.Bound = append(c.Bound, v)
 	}
 	slices.SortFunc(c.Bound, func(a, b EmbeddedVariable) int { return strings.Compare(a.Name, b.Name) })
@@ -801,6 +856,11 @@ func (c *EmbeddedCrate) planBound(in EmbeddedInput, where string) error {
 		slices.Sort(s.Variables)
 		if s.Var != "" && len(s.Variables) == 0 {
 			return fmt.Errorf("%s, and it binds no field of %s to its file %s: the environment's sql edges derive it", where, s.Service, s.File)
+		}
+	}
+	for _, d := range c.Directories {
+		if len(d.Variables) == 0 {
+			return fmt.Errorf("%s, and it binds no directory of bucket %s to %s: the environment's bucket edges derive it", where, d.Service, ir.DerivedVariableName(d.Field, "root"))
 		}
 	}
 	return nil
@@ -908,7 +968,8 @@ func (c *EmbeddedCrate) OpensFiles() bool { return len(c.Files) > 0 }
 // order rustfmt sorts them.
 func (c *EmbeddedCrate) LibUses() []string {
 	runtime := c.Runtime()
-	var uses []string
+	// The bucket module, whose open opens each bucket's directory (#1088).
+	uses := c.bucketUses(runtime)
 	if c.AnyIdentity() {
 		// The identity store runs on a connection of its own to a
 		// database's file, which the API crate's identity module opens.

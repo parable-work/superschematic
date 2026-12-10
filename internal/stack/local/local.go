@@ -82,6 +82,12 @@ const (
 	// fake-gcs-server, which speaks GCS's API (D54).
 	BucketPlatform = "local.gcs"
 
+	// DirectoryPlatform keeps a bucket in a directory under the
+	// environment's state directory, with no container (#1088): a
+	// bucket's settings place it there (`platform: "local.directory"`),
+	// and its edges derive a connection on the runtimes' local provider.
+	DirectoryPlatform = "local.directory"
+
 	// MemoryStorePlatform keeps a memory store on the environment's Valkey
 	// container, which every store of the environment shares (D75).
 	MemoryStorePlatform = "local.valkey"
@@ -154,6 +160,17 @@ const (
 	AppHTTPConnector   = "local.app-process"
 	AppBucketConnector = "local.app-gcs"
 
+	// DirectoryConnector, JobDirectoryConnector, WorkerDirectoryConnector,
+	// DeriverDirectoryConnector and AppDirectoryConnector connect a
+	// process, a job, a worker, a deriver and an app to a bucket in a
+	// directory (#1088): the directory's absolute path, which only the
+	// provisioner knows.
+	DirectoryConnector        = "local.process-directory"
+	JobDirectoryConnector     = "local.job-directory"
+	WorkerDirectoryConnector  = "local.worker-directory"
+	DeriverDirectoryConnector = "local.deriver-directory"
+	AppDirectoryConnector     = "local.app-directory"
+
 	// ProvisionerName is the provisioner the target names.
 	ProvisionerName = "local"
 
@@ -220,6 +237,11 @@ const (
 	// TypeBucket is a bucket on the environment's storage emulator, which
 	// the provisioner creates through the emulator's JSON API (D54).
 	TypeBucket = "local:storage/bucket:Bucket"
+
+	// TypeDirectory is a bucket's directory under the environment's state
+	// directory, which the provisioner creates (#1088). Its root output is
+	// the directory's absolute path.
+	TypeDirectory = "local:storage/directory:Directory"
 )
 
 // The languages of a process, as its node's language property names them:
@@ -421,6 +443,14 @@ func Register(r *registry.Registry) error {
 			Lower:     lowerBucket,
 		},
 		{
+			Name:   DirectoryPlatform,
+			Kind:   ir.DeployableBucket,
+			NameOf: bucketDeployableName,
+			// A directory has no address: each edge derives its path.
+			AddressOf: func(registry.PlatformContext) any { return nil },
+			Lower:     lowerDirectory,
+		},
+		{
 			Name:      MemoryStorePlatform,
 			Kind:      ir.DeployableMemoryStore,
 			NameOf:    memoryStoreDeployableName,
@@ -455,6 +485,11 @@ func Register(r *registry.Registry) error {
 		{Name: AppSQLiteConnector, Edge: ir.EdgeSQL, From: AppPlatform, To: SQLitePlatform, Connect: connectSQLite},
 		{Name: AppHTTPConnector, Edge: ir.EdgeHTTP, From: AppPlatform, To: ServerPlatform, Connect: connectHTTP},
 		{Name: AppBucketConnector, Edge: ir.EdgeBucket, From: AppPlatform, To: BucketPlatform, Connect: connectBucket},
+		{Name: DirectoryConnector, Edge: ir.EdgeBucket, From: ServerPlatform, To: DirectoryPlatform, Connect: connectDirectory},
+		{Name: JobDirectoryConnector, Edge: ir.EdgeBucket, From: JobPlatform, To: DirectoryPlatform, Connect: connectDirectory},
+		{Name: WorkerDirectoryConnector, Edge: ir.EdgeBucket, From: WorkerPlatform, To: DirectoryPlatform, Connect: connectDirectory},
+		{Name: DeriverDirectoryConnector, Edge: ir.EdgeBucket, From: DeriverPlatform, To: DirectoryPlatform, Connect: connectDirectory},
+		{Name: AppDirectoryConnector, Edge: ir.EdgeBucket, From: AppPlatform, To: DirectoryPlatform, Connect: connectDirectory},
 		{Name: MemoryStoreConnector, Edge: ir.EdgeMemoryStore, From: ServerPlatform, To: MemoryStorePlatform, Connect: connectMemoryStore},
 		{Name: JobMemoryStoreConnector, Edge: ir.EdgeMemoryStore, From: JobPlatform, To: MemoryStorePlatform, Connect: connectMemoryStore},
 		{Name: WorkerMemoryStoreConnector, Edge: ir.EdgeMemoryStore, From: WorkerPlatform, To: MemoryStorePlatform, Connect: connectMemoryStore},
@@ -682,6 +717,16 @@ var resourceTypes = map[string]string{
 	    "service": {"type": "string", "minLength": 1},
 	    "container": {"type": "string", "minLength": 1},
 	    "endpoint": {"type": "string", "pattern": "^https?://"}
+	  },
+	  "additionalProperties": false
+	}`,
+	TypeDirectory: `{
+	  "type": "object",
+	  "required": ["name", "service", "dir"],
+	  "properties": {
+	    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$"},
+	    "service": {"type": "string", "minLength": 1},
+	    "dir": {"type": "string", "pattern": "^buckets/[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$"}
 	  },
 	  "additionalProperties": false
 	}`,

@@ -313,6 +313,9 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 	if err != nil {
 		return nil, err
 	}
+	if err := checkDirectoriesRuntime(req.Environment, rt, prog); err != nil {
+		return nil, err
+	}
 	var activeContainers []*Container
 	for _, c := range prog.Containers {
 		if !skipContainer(req.Environment, rt, c.ID) {
@@ -420,6 +423,17 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 			}
 		}
 	}
+	if len(prog.Directories) > 0 {
+		dir, err := stateDirOf(req.Backend)
+		if err != nil {
+			return nil, fmt.Errorf("local: environment %s has buckets in directories, but %w", req.Environment.Environment, err)
+		}
+		for _, b := range prog.Directories {
+			if info, err := os.Stat(b.path(dir)); err != nil || !info.IsDir() {
+				changes = append(changes, registry.PlannedChange{Resource: b.ID, Action: "create"})
+			}
+		}
+	}
 	if len(prog.KeyPairs) > 0 {
 		dir, err := stateDirOf(req.Backend)
 		if err != nil {
@@ -491,6 +505,7 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 	var databases []*Database
 	var sqliteDatabases []*SQLiteDatabase
 	var buckets []*Bucket
+	var directories []*Directory
 	var keyPairs []*KeyPair
 	var servers []*Server
 	var jobs []*Job
@@ -508,6 +523,8 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 			if !skipContainer(req.Environment, rt, b.Container) {
 				buckets = append(buckets, b)
 			}
+		} else if b := prog.directory(id); b != nil {
+			directories = append(directories, b)
 		} else if k := prog.keyPair(id); k != nil {
 			keyPairs = append(keyPairs, k)
 		} else if s := prog.server(id); s != nil {
@@ -538,6 +555,24 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 				if created {
 					p.printf("create database %s: %s, a SQLite file", db.Service, db.path(dir))
 				}
+			}
+		}
+	}
+	if len(directories) > 0 {
+		if err := checkDirectoriesRuntime(req.Environment, rt, prog); err != nil {
+			return err
+		}
+		dir, err := stateDirOf(req.Backend)
+		if err != nil {
+			return fmt.Errorf("local: environment %s has buckets in directories to keep, but %w", req.Environment.Environment, err)
+		}
+		for _, b := range directories {
+			created, err := ensureDirectory(b.path(dir))
+			if err != nil {
+				return fmt.Errorf("local: create bucket %s: %w", b.Service, err)
+			}
+			if created {
+				p.printf("create bucket %s: %s, a directory", b.Service, b.path(dir))
 			}
 		}
 	}
@@ -676,6 +711,23 @@ func (p *Provisioner) destroy(ctx context.Context, req registry.ProvisionRequest
 			}
 		}
 	}
+	if purge && len(prog.Directories) > 0 {
+		// A bucket's directory is the environment's data as a SQLite file
+		// is; Destroy keeps it, Purge removes it.
+		if dir, err := stateDirOf(req.Backend); err != nil {
+			errs = append(errs, fmt.Errorf("local: environment %s has buckets in directories to remove, but %w", req.Environment.Environment, err))
+		} else {
+			for _, b := range prog.Directories {
+				removed, err := removeDirectory(b.path(dir))
+				switch {
+				case err != nil:
+					errs = append(errs, fmt.Errorf("local: remove bucket %s: %w", b.Service, err))
+				case removed:
+					p.printf("removed bucket %s, the directory %s", b.Service, b.path(dir))
+				}
+			}
+		}
+	}
 	var activeContainers []*Container
 	for _, c := range prog.Containers {
 		if !skipContainer(req.Environment, rt, c.ID) {
@@ -725,6 +777,7 @@ func (p *Provisioner) Outputs(_ context.Context, req registry.ProvisionRequest) 
 	out := prog.outputs()
 	if dir, err := stateDirOf(req.Backend); err == nil {
 		prog.sqliteOutputs(dir, out)
+		prog.directoryOutputs(dir, out)
 		for _, k := range prog.KeyPairs {
 			if key, rotates, err := readSlot(dir, k.ID); err == nil {
 				public, err := json.Marshal(key.Public())
@@ -1346,11 +1399,41 @@ func (p *Provisioner) buildRust(ctx context.Context, req registry.ProvisionReque
 	if err != nil {
 		return "", err
 	}
-	p.printf("build %s: cargo build --release --locked in %s", c.deployable, c.module)
-	if _, err := p.runner().Run(ctx, Command{Path: cargo, Args: []string{"build", "--release", "--locked", "--quiet", "--target-dir", target}, Dir: module, Env: os.Environ()}); err != nil {
+	args := []string{"build", "--release", "--locked", "--quiet", "--target-dir", target}
+	features, err := rustFeaturesOf(req.Environment, c.deployable)
+	if err != nil {
+		return "", err
+	}
+	if features != "" {
+		args = append(args, "--features", features)
+		p.printf("build %s: cargo build --release --locked --features %s in %s", c.deployable, features, c.module)
+	} else {
+		p.printf("build %s: cargo build --release --locked in %s", c.deployable, c.module)
+	}
+	if _, err := p.runner().Run(ctx, Command{Path: cargo, Args: args, Dir: module, Env: os.Environ()}); err != nil {
 		return "", fmt.Errorf("local: build %s %s: %w", c.what, c.deployable, err)
 	}
 	return filepath.Join(target, "release", binary), nil
+}
+
+// rustFeaturesOf are the features, comma-separated, a Rust deployable's
+// crate is built with beyond its defaults (RustFeatures): bucket-local
+// for one with a bucket in a directory (#1088).
+func rustFeaturesOf(env *ir.ResolvedEnvironment, deployable string) (string, error) {
+	if env == nil {
+		return "", nil
+	}
+	for _, d := range env.Deployables {
+		if d == nil || d.Name != deployable {
+			continue
+		}
+		features, err := RustFeatures(*d)
+		if err != nil {
+			return "", fmt.Errorf("local: %s %s: %w", d.Kind, d.Name, err)
+		}
+		return strings.Join(features, ","), nil
+	}
+	return "", nil
 }
 
 func (p *Provisioner) buildRustCranelift(ctx context.Context, req registry.ProvisionRequest, c rustCrate, cargo, module, binary string) (string, error) {
@@ -1369,6 +1452,13 @@ func (p *Provisioner) buildRustCranelift(ctx context.Context, req registry.Provi
 		"--quiet",
 		"--target-dir", target,
 		"-Zcodegen-backend",
+	}
+	features, err := rustFeaturesOf(req.Environment, c.deployable)
+	if err != nil {
+		return "", err
+	}
+	if features != "" {
+		args = append(args, "--features", features)
 	}
 	for _, pkg := range rustCraneliftLLVMPins(req.OutputRoot, module) {
 		args = append(args, "--config", fmt.Sprintf("profile.dev.package.%s.codegen-backend=\"llvm\"", pkg))
@@ -1604,6 +1694,13 @@ func (p *Provisioner) runOutputs(req registry.ProvisionRequest, prog *Program) (
 			return nil, fmt.Errorf("local: environment %s has SQLite databases, but %w", req.Environment.Environment, err)
 		}
 		prog.sqliteOutputs(dir, outputs)
+	}
+	if len(prog.Directories) > 0 {
+		dir, err := stateDirOf(req.Backend)
+		if err != nil {
+			return nil, fmt.Errorf("local: environment %s has buckets in directories, but %w", req.Environment.Environment, err)
+		}
+		prog.directoryOutputs(dir, outputs)
 	}
 	keys, err := p.keysFor(req, prog)
 	if err != nil {

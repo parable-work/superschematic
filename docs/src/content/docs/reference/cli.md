@@ -1223,7 +1223,7 @@ superschematic stack dev ./schemas/services/shop-stack --environment Dev --remov
 | --- | --- | --- |
 | `--environment`, `-e` | the stack's one local environment | the environment to run; it must be on the `local` target |
 | `--out` | `<schemas-root>/dist` | output root for generated artifacts; the provisioner renders its program to `<out>/program/<stack>/<environment>` |
-| `--remove-data` | false | on exit, remove the checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way); `--remove-database` is its earlier name |
+| `--remove-data` | false | on exit, remove the checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files and the buckets' directories, instead of stopping them (a memory store keeps no data either way); `--remove-database` is its earlier name |
 | `--build-sites` | false | build each site once and serve its files, a site with a dev server too, as a deploy does, in place of running its dev server |
 | `--console-port` | a port shifted by the checkout | serve the console, its pages and their API, over the environment on `127.0.0.1` at this port; 0 serves none (below) |
 | `--rust-codegen` | `$SUPERSCHEMATIC_RUST_CODEGEN`, else the naming file's `[rust] dev_codegen_backend`, else `llvm` | the Rust codegen backend of the environment's local Rust builds: `llvm`, or `cranelift` for nightly's cg_clif dev profile, which compiles faster and runs slower |

@@ -75,6 +75,10 @@ type Program struct {
 	// by ID (D54).
 	Buckets []*Bucket `json:"buckets,omitempty"`
 
+	// Directories are the directories of the buckets on DirectoryPlatform,
+	// under the environment's state directory, sorted by ID (#1088).
+	Directories []*Directory `json:"directories,omitempty"`
+
 	// KeyPairs are the http edges' key pairs, sorted by ID.
 	KeyPairs []*KeyPair `json:"keyPairs,omitempty"`
 
@@ -322,6 +326,11 @@ func ProgramOf(env *ir.ResolvedEnvironment) (*Program, error) {
 			var b *Bucket
 			if b, err = bucketOf(res); err == nil {
 				prog.Buckets = append(prog.Buckets, b)
+			}
+		case TypeDirectory:
+			var b *Directory
+			if b, err = directoryOf(res); err == nil {
+				prog.Directories = append(prog.Directories, b)
 			}
 		case TypeKeyPair:
 			var k *KeyPair
