@@ -87,6 +87,22 @@ export abstract class Issue implements Reactions<Issue, {
   status: Workflow<{ states: ["todo", "doing"]; transitions: [{ from: "todo"; to: "doing" }] }>;
 }
 
+// { literal } gives a field any value, a time, a UUID or a JSON value among
+// them, and { key: true } the key of the row the rule heard (#818).
+export abstract class Ticket implements Reactions<Ticket, {
+  rules: [
+    { when: { enters: "done" }; then: { set: { closedAt: { literal: "2026-01-01T00:00:00Z" }; meta: { literal: { by: "rule" } }; parent: { key: true } } } }
+  ];
+}> {
+  id: string;
+  closedAt?: string;
+  meta?: unknown;
+  parent?: Relation<Ticket>;
+  status: Workflow<{ states: ["open", "done"]; transitions: [{ from: "open"; to: "done" }] }>;
+}
+// @ts-expect-error a key is { key: true }
+type KeyIsTrue = Reactions<Ticket, { rules: [{ when: { enters: "done" }; then: { set: { parent: { key: false } } } }] }>;
+
 // A config read with typeof from a constant declared as const, which names
 // the Workflow it reads by its field.
 const shipmentReactions = {

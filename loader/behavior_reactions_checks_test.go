@@ -334,6 +334,8 @@ func setFields(doc, project, task map[string]any) {
 		return field(name, table, map[string]any{"required": required, "relation": map[string]any{"type": table}})
 	}
 	doc["scalars"].(map[string]any)["Generic.Int64"] = map[string]any{"name": "Generic.Int64", "languagePrimitive": "number"}
+	doc["scalars"].(map[string]any)["Generic.JSON"] = map[string]any{"name": "Generic.JSON", "languagePrimitive": "object", "typeMappings": map[string]any{"json_schema": "any", "sql": "JSONB"}}
+	doc["scalars"].(map[string]any)["Temporal.LocalDateTime"] = map[string]any{"name": "Temporal.LocalDateTime", "languagePrimitive": "string"}
 	doc["enums"] = map[string]any{"Stage": map[string]any{"name": "Stage", "values": []any{
 		map[string]any{"name": "Planned", "serializedAs": "planned"}, map[string]any{"name": "Started", "serializedAs": "started"},
 	}}}
@@ -370,6 +372,10 @@ func setFields(doc, project, task map[string]any) {
 		relation("team", "Team", false),
 		relation("reviewer", "User", true),
 		field("createdAt", "Temporal.DateTime", map[string]any{"required": true}),
+		field("wakeAt", "Temporal.LocalDateTime", nil),
+		field("ref", "Identity.UUID", nil),
+		field("meta", "Generic.JSON", nil),
+		relation("parent", "Task", false),
 	)
 }
 
@@ -397,6 +403,8 @@ func TestReactionsSetChecks(t *testing.T) {
 	set := func(fields map[string]any) map[string]any { return map[string]any{"set": fields} }
 	through := func(fields map[string]any) map[string]any { return map[string]any{"link": "project", "set": fields} }
 	read := func(field string) map[string]any { return map[string]any{"field": field} }
+	lit := func(value any) map[string]any { return map[string]any{"literal": value} }
+	key := map[string]any{"key": true}
 	onTask := func(then map[string]any) func(doc, project, task map[string]any) {
 		return func(doc, project, task map[string]any) {
 			setFields(doc, project, task)
@@ -422,7 +430,7 @@ func TestReactionsSetChecks(t *testing.T) {
 		want string
 	}{
 		{"a field the table lacks", onTask(set(map[string]any{"colour": "red"})),
-			at + "then.set names colour, which is not a field of Task (title, priority, blob, project, note, points, count, flagged, dueAt, tags, secret, owner, team, reviewer)"},
+			at + "then.set names colour, which is not a field of Task (title, priority, blob, project, note, points, count, flagged, dueAt, tags, secret, owner, team, reviewer, wakeAt, ref, meta, parent)"},
 		{"the key", onTask(set(map[string]any{"id": "x"})),
 			at + "then.set names id, which is Task's key: a rule sets and reads the table's own fields"},
 		{"an audit field", onTask(set(map[string]any{"createdAt": nil})),
@@ -446,7 +454,7 @@ func TestReactionsSetChecks(t *testing.T) {
 		{"the linked table's status", onTask(through(map[string]any{"status": "done"})),
 			at + "then.set names status, which is behavior Workflow's field: only its operations change it"},
 		{"a link that is no relation", onTask(map[string]any{"link": "title", "set": map[string]any{"headline": "x"}}),
-			at + "then.link title is not a to-one relation of Task (project, owner, team, reviewer)"},
+			at + "then.link title is not a to-one relation of Task (project, owner, team, reviewer, parent)"},
 		{"a string for a number", onTask(set(map[string]any{"points": "five"})),
 			at + `then.set.points is "five", and points is a number field, which takes a number`},
 		{"a fraction for a whole number", onTask(set(map[string]any{"count": 1.5})),
@@ -457,10 +465,32 @@ func TestReactionsSetChecks(t *testing.T) {
 			at + "then.set.note is 5, and note is a string field, which takes a string"},
 		{"no member of an enum", onTask(through(map[string]any{"stage": "closed"})),
 			at + `then.set.stage is "closed", and stage is an enum, Stage, which has no such member`},
-		{"a literal for a time", onTask(set(map[string]any{"dueAt": "2026-01-01T00:00:00Z"})),
-			at + `then.set.dueAt is "2026-01-01T00:00:00Z", and dueAt is a Temporal.DateTime field: a set gives it null, or a { field } of the instance the rule heard`},
+		{"a bare literal for a time", onTask(set(map[string]any{"dueAt": "2026-01-01T00:00:00Z"})),
+			at + `then.set.dueAt is "2026-01-01T00:00:00Z", and dueAt is a Temporal.DateTime field: a set gives it { literal: ... }, the ISO 8601 text of an instant, with its offset (2026-01-01T09:00:00Z)`},
+		{"a literal time with no offset", onTask(set(map[string]any{"dueAt": lit("2026-01-01T00:00:00")})),
+			at + `then.set.dueAt is {"literal":"2026-01-01T00:00:00"}, and dueAt is a Temporal.DateTime field, which takes the ISO 8601 text of an instant, with its offset (2026-01-01T09:00:00Z)`},
+		{"a literal number for a time", onTask(set(map[string]any{"dueAt": lit(5)})),
+			at + `then.set.dueAt is {"literal":5}, and dueAt is a Temporal.DateTime field, which takes the ISO 8601 text of an instant`},
+		{"a literal wall time with an offset", onTask(set(map[string]any{"wakeAt": lit("2026-01-01T09:00:00Z")})),
+			at + `then.set.wakeAt is {"literal":"2026-01-01T09:00:00Z"}, and wakeAt is a Temporal.LocalDateTime field, which takes a wall date-time's text (2026-01-01T09:00:00)`},
+		{"a literal that is no UUID", onTask(set(map[string]any{"ref": lit("u1")})),
+			at + `then.set.ref is {"literal":"u1"}, and ref is a Identity.UUID field, which takes a UUID's hyphenated text`},
+		{"a bare literal for a JSON field", onTask(set(map[string]any{"meta": "x"})),
+			at + `then.set.meta is "x", and meta is a Generic.JSON field: a set gives it { literal: ... }, any JSON value`},
+		{"a literal of the wrong type", onTask(set(map[string]any{"points": lit("five")})),
+			at + `then.set.points is {"literal":"five"}, and points is a number field, which takes a number`},
+		{"a literal null for a required field", onTask(set(map[string]any{"title": lit(nil)})),
+			at + "then.set.title is null, and title is required: null clears an optional field"},
 		{"a literal for a relation", onTask(set(map[string]any{"owner": "u1"})),
-			at + `then.set.owner is "u1", and owner is a relation to User: a set gives it null, or a { field } of the instance the rule heard`},
+			at + `then.set.owner is "u1", and owner is a relation to User: a set gives it null, a { field } or the { key } of the instance the rule heard, or a { next }`},
+		{"a key for a relation to another table", onTask(set(map[string]any{"owner": key})),
+			at + "then.set.owner is { key }, the key of the Task the rule heard, and owner is a relation to User: { key } fits a relation to Task"},
+		{"a key for a field of another type", onTask(set(map[string]any{"note": key})),
+			at + "then.set.note is { key }, the key of the Task the rule heard, and note holds string, where the key is Identity.UUID: { key } fits a relation to Task or a Identity.UUID field"},
+		{"a terminal rule's key for a relation to the table itself", func(doc, project, task map[string]any) {
+			setFields(doc, project, task)
+			reactionsRules(project, []any{rule(map[string]any{"allTerminal": map[string]any{"schema": "Task", "link": "project"}}, set(map[string]any{"lead": key}))})
+		}, "type Project: behavior Reactions config: rule 1: then.set.lead is { key }, the key of the Task the rule heard, and lead is a relation to User: { key } fits a relation to Task"},
 		{"a literal for a list", onTask(set(map[string]any{"tags": "a"})),
 			at + `then.set.tags is "a", and tags is a list of string: a set gives it null, or a { field } of the instance the rule heard`},
 		{"null for a required field", onTask(set(map[string]any{"title": nil})),
@@ -572,6 +602,18 @@ func TestReactionsSetLoads(t *testing.T) {
 				"note": "finished", "points": 1.5, "count": 2, "flagged": true, "priority": nil, "dueAt": nil,
 				"tags": nil, "owner": read("reviewer"), "team": nil, "title": read("title"),
 			}}),
+			// { literal } gives a time, a wall time, a UUID and a JSON value,
+			// and { key } the heard row's key to a relation to its table or
+			// a field of its key's type (#818).
+			rule(map[string]any{"enters": "done"}, map[string]any{"set": map[string]any{
+				"dueAt":  map[string]any{"literal": "2026-01-01T09:00:00+01:00"},
+				"wakeAt": map[string]any{"literal": "2026-01-01 09:00"},
+				"ref":    map[string]any{"literal": "8a1b2c3d-0000-4000-8000-00000000003e"},
+				"meta":   map[string]any{"literal": map[string]any{"tags": []any{"a"}}},
+				"note":   map[string]any{"literal": "plain"},
+				"parent": map[string]any{"key": true},
+			}}),
+			rule(map[string]any{"enters": "todo"}, map[string]any{"set": map[string]any{"ref": map[string]any{"key": true}}}),
 			rule(map[string]any{"enters": "done"}, map[string]any{"link": "project", "set": map[string]any{
 				"headline": read("title"), "stage": "started", "lead": read("owner"), "budget": 0,
 			}}),
@@ -582,6 +624,9 @@ func TestReactionsSetLoads(t *testing.T) {
 		reactionsRules(project, []any{
 			rule(map[string]any{"allTerminal": map[string]any{"schema": "Task", "link": "project"}}, map[string]any{"set": map[string]any{
 				"headline": read("note"), "lead": read("reviewer"), "stage": nil,
+			}}),
+			rule(map[string]any{"anyTerminal": map[string]any{"schema": "Task", "link": "project", "outcomes": []any{"success"}}}, map[string]any{"set": map[string]any{
+				"headline": map[string]any{"literal": "closed"},
 			}}),
 			rule(map[string]any{"enters": "done"}, map[string]any{
 				"each": map[string]any{"schema": "Task", "link": "project", "unfinished": true},

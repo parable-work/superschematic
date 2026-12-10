@@ -57,8 +57,14 @@
 //!   or `{ "next": { by, within } }` on a to-one relation: the row of the
 //!   relation's type that follows the one it points at now by the field
 //!   `by`, among the rows whose field `within` holds what that one's holds,
-//!   null when none follows. The operand's form is the declarative
-//!   vocabulary's ([`crate::declarative`]), so an object is never a
+//!   null when none follows. `{ "literal": value }` is any value: a
+//!   date-time's ISO 8601 text, which a field of instants holds as its
+//!   epoch milliseconds, a wall date-time's text, which it holds in its
+//!   canonical form, a UUID's hyphenated text, which a UUID field holds in
+//!   base62, or a JSON value as it is. `{ "key": true }` is the key of the
+//!   row whose write the rule heard, which a to-one relation to its type
+//!   holds when it points at it. The operand's form is the declarative
+//!   vocabulary's ([`crate::declarative`]), so an object is never a bare
 //!   literal. A then holds a transition or a set, never both: two rules with
 //!   one `when` do both, in config order.
 //! - `then { each: { schema, link, unfinished? }, set }` (#818): set own
@@ -139,8 +145,8 @@
 //! moves go round, and the rules whose sets and moves set one another off
 //! in a circle (a set of a field sets off each changes rule on it whose
 //! `to` is absent or the value set, or any when the value is a `{ field
-//! }`; a move sets off the enters rule of its state and each such changes
-//! rule on the status). The core runs no JSON Schema, so the schema's
+//! }`, a `{ next }` or a `{ key }`; a move sets off the enters rule of its
+//! state and each such changes rule on the status). The core runs no JSON Schema, so the schema's
 //! checks are written here, held to the declaration file by this crate's
 //! tests. What reads another type (the linking type's relation, Workflow
 //! and fields, a then's target's Workflow and fields) is the build's to
@@ -179,6 +185,8 @@ const THEN_KEYS: [&str; 4] = ["each", "link", "set", "transition"];
 const EACH_KEYS: [&str; 3] = ["link", "schema", "unfinished"];
 const FIELD_VALUE_KEYS: [&str; 1] = ["field"];
 const NEXT_VALUE_KEYS: [&str; 1] = ["next"];
+const LITERAL_VALUE_KEYS: [&str; 1] = ["literal"];
+const KEY_VALUE_KEYS: [&str; 1] = ["key"];
 const NEXT_KEYS: [&str; 2] = ["by", "within"];
 const WHEN_KEYS: [&str; 6] = [
     "allTerminal",
@@ -200,7 +208,8 @@ const FIELD_MAX_LENGTH: usize = 512;
 const RULES_MAX_ITEMS: usize = 64;
 const SET_MAX_PROPERTIES: usize = 64;
 
-// The types of a set's literal, as the configSchema lists them.
+// The types of a set's bare literal, as the configSchema lists them; `{
+// literal }` takes any value.
 const SET_LITERAL_TYPES: &str = "string,number,boolean,null";
 
 /// The rows of `each` one command writes at most (#818): a rule that
@@ -260,15 +269,21 @@ impl ReactionsWhen {
 }
 
 /// What a set gives a field (#818): a literal, null among them, which
-/// clears it, the value an own field of the row the rule heard holds, or
-/// the row that follows the one a relation points at.
+/// clears it, the value an own field of the row the rule heard holds, that
+/// row's key, or the row that follows the one a relation points at.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReactionsValue {
-    /// A string, a number, a boolean or null.
+    /// A string, a number, a boolean or null, or any value `{ "literal":
+    /// value }` gives: a date-time's text, which a field of instants holds
+    /// as its epoch milliseconds, a UUID's hyphenated text, which a UUID
+    /// field holds in base62, or a JSON value ([`literal_of`]).
     Literal(Value),
     /// An own field of the heard row, as the rule names it: an own field or
     /// a to-one relation, whose key it gives.
     Field(String),
+    /// The key of the heard row, `{ "key": true }`: what a to-one relation
+    /// to its type holds when it points at it.
+    Key,
     /// The key of the row of the relation's type that follows the one the
     /// relation points at now, null when none follows.
     Next(ReactionsNext),
@@ -906,14 +921,19 @@ fn still_in(cx: &Cx<'_, ReactionsConfig>, from: Option<&str>) -> bool {
 // The row whose write a rule heard, as a set's `{ field }` reads it: its
 // type's spec and its own fields as the run has them; `None` for a linking
 // row that is gone.
-type HeardRow<'r> = Option<(&'r TypeSpec, Map<String, Value>)>;
+type HeardRow<'r> = Option<(&'r TypeSpec, String, Map<String, Value>)>;
 
-// heard_of reads the row whose write a rule heard.
+// heard_of reads the row whose write a rule heard: its spec, its key and
+// its own fields.
 fn heard_of<'r>(cx: &Cx<'r, ReactionsConfig>, listened: &Listened<'_>) -> Hook<HeardRow<'r>> {
     Ok(match listened {
-        Listened::Own => cx.read_spec(cx.type_name())?.map(|spec| (spec, cx.own())),
+        Listened::Own => cx
+            .read_spec(cx.type_name())?
+            .map(|spec| (spec, cx.key().unwrap_or_default().to_owned(), cx.own())),
         Listened::Linked { type_name, key } => match cx.row_of(type_name, key)? {
-            Some(row) => cx.read_spec(type_name)?.map(|spec| (spec, row.own)),
+            Some(row) => cx
+                .read_spec(type_name)?
+                .map(|spec| (spec, (*key).to_owned(), row.own)),
             None => None,
         },
     })
@@ -1083,9 +1103,23 @@ fn set_one(
             )));
         };
         let value = match &one.value {
-            ReactionsValue::Literal(value) => value.clone(),
+            ReactionsValue::Literal(value) => match literal_of(field, value) {
+                Some(value) => value,
+                None => {
+                    return Err(cx.defect(format!(
+                        "a rule sets {} of {type_name} {key} to {value}, which is no {} value",
+                        one.field, field.type_name
+                    )))
+                }
+            },
+            ReactionsValue::Key => {
+                let Some((_, heard_key, _)) = heard else {
+                    return Ok(());
+                };
+                Value::String(heard_key.clone())
+            }
             ReactionsValue::Field(name) => {
-                let Some((heard_spec, own)) = heard else {
+                let Some((heard_spec, _, own)) = heard else {
                     return Ok(());
                 };
                 let Some(read) = named_field(&heard_spec.fields, name) else {
@@ -1504,10 +1538,16 @@ fn rule_of(raw: &Value) -> Read {
 }
 
 // value_of_set reads a set's value the configSchema let through: `{ field
-// }`, `{ next }`, or a literal.
+// }`, `{ next }`, `{ literal }`, `{ key: true }`, or a literal.
 fn value_of_set(value: &Value) -> ReactionsValue {
     if let Some(name) = value.get("field").and_then(Value::as_str) {
         return ReactionsValue::Field(name.to_owned());
+    }
+    if let Some(literal) = value.get("literal") {
+        return ReactionsValue::Literal(literal.clone());
+    }
+    if value.get("key") == Some(&Value::Bool(true)) {
+        return ReactionsValue::Key;
     }
     match value.get("next") {
         Some(next) => ReactionsValue::Next(ReactionsNext {
@@ -1515,6 +1555,29 @@ fn value_of_set(value: &Value) -> ReactionsValue {
             within: text(next, "within"),
         }),
         None => ReactionsValue::Literal(value.clone()),
+    }
+}
+
+// literal_of is a literal as the core holds a value of the field it sets
+// (#818): a date-time's text, on a field of instants, as its epoch
+// milliseconds, as Timers reads one ([`crate::timers::parse_date_time`]);
+// a wall date-time's text as its canonical text; a UUID's hyphenated text,
+// on a UUID field, as its base62 wire form; any other value as it is.
+// `None` for a text a field of instants or a wall date-time reads no time
+// from, which the build refuses.
+fn literal_of(field: &FieldSpec, value: &Value) -> Option<Value> {
+    let Value::String(text) = value else {
+        return Some(value.clone());
+    };
+    if field.date_time {
+        return crate::timers::parse_date_time(text).map(Value::from);
+    }
+    match field.type_name.as_str() {
+        "Temporal.LocalDateTime" => superschematic_rules::civil::wall_text(text).map(Value::String),
+        "Identity.UUID" | "Identity.UserID" => {
+            Some(Value::String(crate::subjects::canonical_subject(text)))
+        }
+        _ => Some(value.clone()),
     }
 }
 
@@ -2070,8 +2133,9 @@ struct Own<'a> {
 // fires reports whether what one rule on the row itself does can set
 // another off: a move into the state the other hears, or any state when it
 // names none; a set of the field the other hears, to the value it names, to
-// any value when it names none, or to a `{ field }`, whose value no config
-// knows. A set of null moves a field to no value, which no `to` names.
+// any value when it names none, or to a `{ field }`, a `{ next }` or a `{
+// key }`, whose value no config knows. A set of null moves a field to no
+// value, which no `to` names.
 fn fires(from: &Own<'_>, to: &Own<'_>, fields: &[FieldSpec]) -> bool {
     match (from.effect, &to.hears) {
         (ReactionsEffect::Transition(state), Hears::Status(heard)) => {
@@ -2080,7 +2144,9 @@ fn fires(from: &Own<'_>, to: &Own<'_>, fields: &[FieldSpec]) -> bool {
         (ReactionsEffect::Set(sets), Hears::Field(field, wanted)) => sets.iter().any(|one| {
             named_field(fields, &one.field).is_some_and(|named| named.name == *field)
                 && match &one.value {
-                    ReactionsValue::Field(_) | ReactionsValue::Next(_) => true,
+                    ReactionsValue::Field(_) | ReactionsValue::Next(_) | ReactionsValue::Key => {
+                        true
+                    }
                     ReactionsValue::Literal(Value::Null) => wanted.is_none(),
                     ReactionsValue::Literal(value) => {
                         wanted.is_none_or(|wanted| json_equal(wanted, value))
@@ -2378,9 +2444,9 @@ fn each_issues(at: &str, each: &Value, issues: &mut Issues) {
 }
 
 // set_value_issues lists what a set's value breaks of its oneOf, as ajv
-// reports it: nothing for a string, a number, a boolean, null, `{ field }`
-// or `{ next: { by, within } }`; else each branch's issues and the oneOf's
-// own.
+// reports it: nothing for a string, a number, a boolean, null, `{ field }`,
+// `{ next: { by, within } }`, `{ literal }` or `{ key: true }`; else each
+// branch's issues and the oneOf's own.
 fn set_value_issues(at: &str, value: &Value, issues: &mut Issues) {
     let mut found = Issues::default();
     match value {
@@ -2397,15 +2463,34 @@ fn set_value_issues(at: &str, value: &Value, issues: &mut Issues) {
                 None => next.push(at, "required", "must have required property 'next'"),
                 Some(value) => next_issues(&schema::member(at, "next"), value, &mut next),
             }
-            if field.is_empty() || next.is_empty() {
+            let mut literal = Issues::default();
+            unknown_keys(at, members, &LITERAL_VALUE_KEYS, &mut literal);
+            if !members.contains_key("literal") {
+                literal.push(at, "required", "must have required property 'literal'");
+            }
+            let mut key = Issues::default();
+            unknown_keys(at, members, &KEY_VALUE_KEYS, &mut key);
+            match members.get("key") {
+                None => key.push(at, "required", "must have required property 'key'"),
+                Some(Value::Bool(true)) => {}
+                Some(_) => key.push(
+                    schema::member(at, "key"),
+                    "const",
+                    "must be equal to constant",
+                ),
+            }
+            if field.is_empty() || next.is_empty() || literal.is_empty() || key.is_empty() {
                 return;
             }
             found.extend(field);
             found.extend(next);
+            found.extend(literal);
+            found.extend(key);
         }
         Value::Array(_) => {
-            found.push(at, "type", "must be object");
-            found.push(at, "type", "must be object");
+            for _ in 0..4 {
+                found.push(at, "type", "must be object");
+            }
         }
         _ => return,
     }

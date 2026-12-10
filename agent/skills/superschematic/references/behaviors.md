@@ -17,7 +17,7 @@ Read this when declaring stateful behaviors on DB tables (`Workflow`, `Timers`, 
   - Set `repeat: "unchanged"` for retry-safe agent transitions, and pass `from` for compare-and-set moves.
   - Per-team named states (#817) bind via `named: { field, category, within, order }` + `Nullable<Relation<TeamState>>`; create accepts initial-category states only.
 - **`Timers`:** arms deadlines on `{ create: true }`, `{ enters }`, `{ field }`, or `{ write: true }` (#813, never `{ field: "updatedAt" }`). Requires `@behaviorWorker(Table)`.
-- **`Reactions`:** transitions or `set`s fields on `enters`, `changes`, `allTerminal`, or `anyTerminal` (`link`, `each`, `{ next: { by, within } }` #818). Declare `@behaviorWorker` on linking child tables too.
+- **`Reactions`:** transitions or `set`s fields on `enters`, `changes`, `allTerminal`, or `anyTerminal` (`link`, `each`, `{ next: { by, within } }`, `{ literal }` for a time, UUID or JSON value, `{ key: true }` for the heard row's key; #818). Declare `@behaviorWorker` on linking child tables too.
 - **`Constants`, `StateRules`, `Approvals`:** `Constants` freezes `fields` and bounds `oneWay` (`"up"`/`"down"`); `StateRules` enforces per-state `required` and `frozen` fields (name relations as `<rel>Id`); `Approvals` gates transitions with `count`, `permission`, `resetOn`, `pinned: true` (sends `_version`), `excludeCreator`, `floorFrom`, and `receipts`.
 - **`Lease`, `Retries`, `Presence`, `Budget`:**
   - `Lease`: pass `{ Lease: { token } }` in API body `preconditions` or repo options (`token_stale` means lease lost). `lease.expireHolder({ holder })` clears dead workers. Exempt cross-principal ops (`"Presence.miss"`, `"Reconcile.observe"`, `"Seats.*"`, `"Schedules.*"`, `"Pool.*"`).

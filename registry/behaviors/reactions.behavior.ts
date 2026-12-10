@@ -8,8 +8,9 @@ type Named = JsonSchema<string, { minLength: 1 }>;
 /**
  * What a then sets a field to: a string, a number or a boolean, null, which
  * clears it, { field }, the value an own field of the instance the rule
- * heard holds when the rule runs, or { next }, the instance that follows the
- * one a to-one relation points to.
+ * heard holds when the rule runs, { next }, the instance that follows the
+ * one a to-one relation points to, { literal }, any value, or { key: true },
+ * the key of the instance the rule heard.
  */
 type SetValue = JsonSchema<unknown, { type: ["string", "number", "boolean", "null"] }> | {
   /**
@@ -31,6 +32,21 @@ type SetValue = JsonSchema<unknown, { type: ["string", "number", "boolean", "nul
     /** The field of the relation's schema the instances share. */
     within: Named;
   };
+} | {
+  /**
+   * The value as it is: what a date-time, a UUID or a JSON field takes, as
+   * well as a string, a number, a boolean or null. A date-time is its ISO
+   * 8601 text with an offset, a UUID its hyphenated text.
+   */
+  literal: unknown;
+} | {
+  /**
+   * The key of the instance whose write the rule heard, which a to-one
+   * relation to its schema, or a field of its key's type, takes: the
+   * instance itself for an enters or a changes rule, the linking instance
+   * for an allTerminal or an anyTerminal rule.
+   */
+  key: true;
 };
 
 interface ReactionsConfig {
