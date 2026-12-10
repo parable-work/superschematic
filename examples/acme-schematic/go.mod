@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/microsoft/typescript-go/shim v0.0.0
-	github.com/parable-work/superscalar/go v0.0.0-20261127170532-5fe84bd97aa3
+	github.com/parable-work/superscalar/go v0.0.0-20261208153526-85b1fce5146e
 	github.com/parable-work/superschematic v0.0.0
 	github.com/parable-work/superschematic/ir v0.0.0
 	github.com/spf13/cobra v1.10.2

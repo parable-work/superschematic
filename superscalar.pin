@@ -3,4 +3,4 @@
 # under third_party/superscalar and builds the Go static archive from it;
 # go.mod pins the same commit as a pseudo-version, and a test keeps the two
 # in agreement.
-commit=5fe84bd97aa3d9363cb4d98257cb6ec1a4992ce3
+commit=85b1fce5146ea2ca0b7475acbea6ad08d2f59c0f
