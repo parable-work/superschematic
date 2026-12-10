@@ -47,6 +47,11 @@ pub struct Memory {
     /// The permissions each Agent's agent role grants now, which a
     /// permissions read's agents are answered from (#625).
     pub agent_permissions: BTreeMap<String, Vec<String>>,
+    /// The conditions of the sub-table reads it answered by a condition
+    /// (#588), each with its table, in order. It answers every row
+    /// whatever the condition, as a host may: the core keeps those that
+    /// meet it.
+    pub conditions: Vec<(String, Value)>,
 }
 
 impl Source for Memory {
@@ -71,8 +76,20 @@ impl Source for Memory {
             ReadRequest::Spec { type_name } => Ok(Answer::Spec(self.specs.get(type_name).cloned())),
             ReadRequest::HasRows { .. } => Ok(Answer::HasRows(!self.rows.is_empty())),
             ReadRequest::SubRows {
-                key, use_id, table, ..
-            } => Ok(Answer::SubRows(self.table(key, use_id, table))),
+                key,
+                use_id,
+                table,
+                condition,
+                ..
+            } => {
+                if let Some(condition) = condition {
+                    self.conditions.push((
+                        table.clone(),
+                        serde_json::to_value(condition).unwrap_or_default(),
+                    ));
+                }
+                Ok(Answer::SubRows(self.table(key, use_id, table)))
+            }
             // A read across another type's rows (Recurrence's holidays,
             // D152): those of `others` whose own fields hold `equal`'s
             // values, in key order.

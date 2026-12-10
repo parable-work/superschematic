@@ -83,8 +83,8 @@ use crate::core::{Core, Outcome, Registered, Step};
 use crate::erased::{AnyConfig, Scope};
 use crate::patch::merge_patch;
 use crate::reads::{
-    key_of, Answer, Answers, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow, SubRow,
-    TableRef,
+    key_of, Answer, Answers, Condition, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow,
+    SubRow, TableRef,
 };
 use crate::refusal::{
     Code, ConfigIssue, ConfigIssueKind, Refusal, SchemaChange, SchemaIssue, ValidationIssue, Veto,
@@ -624,6 +624,22 @@ impl<'a> Run<'a> {
     /// host's, with the run's writes of them so far applied in order, in
     /// key order. A row the run creates reads no host.
     pub fn sub_rows(&self, frame: Frame<'_>, index: usize, table: &str) -> Hook<Vec<SubRow>> {
+        self.sub_rows_where(frame, index, table, None)
+    }
+
+    /// [`Run::sub_rows`] that meet a condition, when one is given (#588):
+    /// the host is asked for those alone ([`ReadRequest::sub_rows_where`])
+    /// while the run has written none of the table's rows of the row, and
+    /// for every row once it has, since a write may make a row the host
+    /// would leave out meet it; the core keeps the rows that meet it either
+    /// way. A condition the table's fields do not fit is a defect.
+    pub fn sub_rows_where(
+        &self,
+        frame: Frame<'_>,
+        index: usize,
+        table: &str,
+        condition: Option<&Condition>,
+    ) -> Hook<Vec<SubRow>> {
         if self.on_table(frame) {
             return Err(self.defect_of(
                 frame,
@@ -652,16 +668,55 @@ impl<'a> Run<'a> {
                 format!("sub_rows: {table} is a shared table, read by key with shared_row"),
             ));
         }
+        let declared = declaration.find_table(table);
+        let key_field = declared.and_then(|table| table.key.as_deref());
+        let condition = condition.filter(|condition| !condition.is_empty());
+        let fields = declared
+            .filter(|table| table.is_checked())
+            .map(|table| table.fields.as_slice());
+        if let Some(problem) = condition.and_then(|condition| condition.problem(key_field, fields))
+        {
+            return Err(self.defect_of(
+                frame,
+                index,
+                format!("sub_rows_where({table}): {problem}"),
+            ));
+        }
         let use_id = frame.uses[index].spec.id();
         let created = self.rows.borrow()[frame.row].version.is_none();
         let mut rows: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
         if let (false, Some(key)) = (created, frame.key) {
-            let request = ReadRequest::sub_rows(&frame.spec.name, key, use_id, table);
+            let request = match condition {
+                Some(condition) if !self.has_pending(frame.row_ref(), use_id, table) => {
+                    ReadRequest::sub_rows_where(
+                        &frame.spec.name,
+                        key,
+                        use_id,
+                        table,
+                        condition.clone(),
+                    )
+                }
+                _ => ReadRequest::sub_rows(&frame.spec.name, key, use_id, table),
+            };
             for row in self.read_sub_rows(&request)? {
                 rows.insert(row.key.clone(), present(&row.values));
             }
         }
-        Ok(self.with_pending(frame.row_ref(), use_id, table, rows))
+        let mut out = self.with_pending(frame.row_ref(), use_id, table, rows);
+        if let Some(condition) = condition {
+            out.retain(|row| condition.holds(key_field, row));
+        }
+        Ok(out)
+    }
+
+    // has_pending reports whether the run has written a row of a use's
+    // sub-table of a row.
+    fn has_pending(&self, at: RowRef, use_id: &str, table: &str) -> bool {
+        self.pending
+            .borrow()
+            .sub_rows
+            .iter()
+            .any(|write| write.row == at && write.use_id == use_id && write.table == table)
     }
 
     /// The rows of one sub-table of a use of any row, as the run has them:

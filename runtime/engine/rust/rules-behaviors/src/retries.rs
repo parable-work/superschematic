@@ -79,6 +79,9 @@
 //! `attempts` sub-table keeps every attempt, as the engine's history did,
 //! its detail among it, keyed by its number in ten digits, which the
 //! window, the streak, the last kept predicates and a backoff's count read.
+//! The window reads the attempts recorded in it alone, by a condition on
+//! `at` (#588); recordAttempt reads them all, since the next attempt's
+//! number is one more than the last's.
 //! A field with no value reads as the engine's default (a total of 0, no
 //! class counted, neither exhausted nor stuck), so a row that predates its
 //! use starts with no attempts.
@@ -103,8 +106,8 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest,
-    Hook, Refusal, SchemaIssue, Stop, SubRow, Veto, View,
+    Behavior, Change, Code, Condition, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration,
+    GuardRequest, Hook, Refusal, SchemaIssue, Stop, SubRow, Veto, View,
 };
 
 use crate::declared;
@@ -857,12 +860,18 @@ fn waits(view: &View<'_, RetriesConfig>, state: &State) -> Hook<Option<Veto>> {
 
 // throttled is, while the window holds as many attempts as it allows, how
 // many it holds and when the oldest of those it counts leaves it; None
-// without a window or while it has room.
+// without a window or while it has room. It reads the attempts recorded in
+// the window alone, by a condition (#588).
 fn throttled(view: &View<'_, RetriesConfig>) -> Hook<Option<(i64, i64)>> {
     let Some(window) = &view.config().window else {
         return Ok(None);
     };
-    let times = History::of(view)?.in_window(view.now(), window.ms);
+    let since = Condition::new().test("at", "gt", Value::from(view.now() - window.ms));
+    let times = History {
+        rows: view.sub_rows_where(ATTEMPTS, &since)?,
+        key: None,
+    }
+    .in_window(view.now(), window.ms);
     let count = times.len() as i64;
     if count < window.attempts {
         return Ok(None);
