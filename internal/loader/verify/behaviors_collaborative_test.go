@@ -79,6 +79,20 @@ func TestCollaborativeConfigVerification(t *testing.T) {
 		}
 	}
 
+	// Text.Markdown's pattern, and the others of the built-in scalars, are
+	// ones the core runs (#1168).
+	t.Run("accepts a Text.Markdown field, whose pattern has \\s and \\S", func(t *testing.T) {
+		schema := collaborativeSchema(baseFields(), map[string]any{"fields": []string{"title"}}, func(schema *ir.Schema, td *ir.TypeDef) {
+			schema.Scalars["Text.Markdown"] = &ir.ScalarDef{Name: "Text.Markdown", LanguagePrimitive: ir.LanguageString, Pattern: `^[\s\S]*$`}
+			td.Fields[1].TypeRef.Name = "Text.Markdown"
+		})
+		r := &Result{}
+		checkCollaborativeConfig(schema, schema.Types["Note"], schema.Types["Note"].Behaviors[0], r)
+		if len(r.Errors) != 0 {
+			t.Fatalf("unexpected errors: %v", r.Errors)
+		}
+	})
+
 	t.Run("accepts text, jsonField, map, Generic.JSON, and list", func(t *testing.T) {
 		schema := collaborativeSchema(baseFields(), map[string]any{
 			"fields":     []string{"title", "meta", "tags", "attrs", "payload"},
@@ -160,6 +174,31 @@ func TestCollaborativeConfigVerification(t *testing.T) {
 				})
 			},
 			want: "kept by Constants",
+		},
+		{
+			name:   "refuses a pattern the core cannot run",
+			fields: []string{"title"},
+			extra: func(_ *ir.Schema, td *ir.TypeDef) {
+				td.Fields[1].ValueRules.ValidatePattern = `^\p{L}+$`
+			},
+			want: `fields: title (type string) has the pattern "^\\p{L}+$", which the behaviors' core cannot run`,
+		},
+		{
+			name:   "refuses a scalar's pattern the core cannot run",
+			fields: []string{"title"},
+			extra: func(schema *ir.Schema, td *ir.TypeDef) {
+				schema.Scalars["Acme.Word"] = &ir.ScalarDef{Name: "Acme.Word", LanguagePrimitive: ir.LanguageString, Pattern: `^[\q]+$`}
+				td.Fields[1].TypeRef.Name = "Acme.Word"
+			},
+			want: `the pattern "^[\\q]+$"`,
+		},
+		{
+			name:   "refuses a @jsonField's pattern the core cannot run",
+			fields: []string{"meta"},
+			extra: func(schema *ir.Schema, _ *ir.TypeDef) {
+				schema.Types["NoteMeta"].Fields[0].ValueRules.ValidatePattern = `^\bword$`
+			},
+			want: `the pattern "^\\bword$"`,
 		},
 	}
 
