@@ -110,6 +110,18 @@ type LiveRead struct {
 	PagesHook string
 }
 
+// DataType is the TypeScript type of the read's result, below the
+// namespace's class: what its subscribe method yields, or a list of it for
+// a delta list, whose subscribe method yields a row at a time (#927) that
+// the store gathers into the list.
+func (r LiveRead) DataType(className string) string {
+	streamed := fmt.Sprintf("Streamed<%s['%s']>", className, r.Subscribe)
+	if r.Delta == "rows" {
+		return streamed + "[]"
+	}
+	return streamed
+}
+
 // PagesName is a paged read's method of its pages: <name>Pages.
 func (r LiveRead) PagesName() string { return r.Name + "Pages" }
 

@@ -54,13 +54,10 @@ export class OrdersNamespace {
   public async *subscribeOrderFeed(
     params?: any,
     options?: AbortSignal | SubscribeOptions
-  ): AsyncIterable<OrderView[]> {
-    const decode = (result: any): OrderView[] => {
-      if (!Array.isArray(result)) {
-        // A delta subscription's item frame carries one row of the list (#927).
-        return parseOrderViewFromJSON(result) as unknown as OrderView[];
-      }
-      return Array.isArray(result) ? result.map(parseOrderViewFromJSON) : result;
+  ): AsyncIterable<OrderView> {
+    const decode = (result: any): OrderView => {
+      // A delta subscription's item frame carries one row of the list (#927).
+      return parseOrderViewFromJSON(result);
     };
     const subscribeOptions = toSubscribeOptions(options);
     if (subscribeOptions.multiplex) {
@@ -68,7 +65,7 @@ export class OrdersNamespace {
       // parameters, by their names on the route, in the SUB frame. A socket
       // that never opened sends the subscription over its own stream below.
       try {
-        yield* subscribeOptions.multiplex.stream<OrderView[]>(
+        yield* subscribeOptions.multiplex.stream<OrderView>(
           'orders.orderFeed',
           {
             ...toMultiplexParams(params),
@@ -83,7 +80,7 @@ export class OrdersNamespace {
         }
       }
     }
-    yield* this.client.subscribe<OrderView[]>(
+    yield* this.client.subscribe<OrderView>(
       `/api/order-feed`,
       { ...subscribeOptions, params },
       decode

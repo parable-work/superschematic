@@ -391,8 +391,8 @@ value. A `403` ends it.
 
 In snapshot mode the method yields each result. In delta mode it yields
 the data of each `item`: a single row for a read of one row, and one row
-at a time for a list or a page. The Go, Python and Rust SDKs type the
-method by the row; the TypeScript SDK types it by the operation's result.
+at a time for a list or a page. Every SDK types the method by what it
+yields: the row, for a list or a page in delta mode.
 `gone`, `eose`, `reset` and `closed` reach callbacks.
 
 | SDK | Method | Yields |

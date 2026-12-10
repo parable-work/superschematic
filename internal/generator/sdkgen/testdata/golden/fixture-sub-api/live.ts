@@ -65,7 +65,7 @@ export { newIdempotencyKey } from './client';
  * optimistic change is typed by it.
  */
 export interface FixtureSubApiReads {
-  'orders.orderFeed': { args: [params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]]; data: Streamed<OrdersNamespace['subscribeOrderFeed']> };
+  'orders.orderFeed': { args: [params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]]; data: Streamed<OrdersNamespace['subscribeOrderFeed']>[] };
   'orders.listOrders': { args: []; data: Streamed<OrdersNamespace['subscribeListOrders']> };
   'orders.pagedOrders': { args: [params?: MethodArgs<OrdersNamespace['subscribePagedOrders']>[0]]; data: Streamed<OrdersNamespace['subscribePagedOrders']> };
   'orders.getOrder': { args: [id: MethodArgs<OrdersNamespace['subscribeGetOrder']>[0]]; data: Streamed<OrdersNamespace['subscribeGetOrder']> };
@@ -216,7 +216,7 @@ export class OrdersLive {
    * orderFeed's result, kept current by the SDK's subscribeOrderFeed: its delta
    * frames applied to the list, by each row's id.
    */
-  public orderFeed(params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]): Query<Streamed<OrdersNamespace['subscribeOrderFeed']>> {
+  public orderFeed(params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]): Query<Streamed<OrdersNamespace['subscribeOrderFeed']>[]> {
     return this.live.store.query('orders.orderFeed', [params], {
       open: (options) =>
         this.live.sdk.orders.subscribeOrderFeed(params, this.live.streamOptions(options)),
