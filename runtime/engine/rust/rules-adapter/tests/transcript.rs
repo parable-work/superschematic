@@ -1003,6 +1003,7 @@ impl<'s> Scenario<'s> {
                 })
                 .unwrap_or_default(),
             audit: Vec::new(),
+            updated_at: None,
             uses,
             deadlines,
             changes: None,

@@ -80,12 +80,14 @@ export interface Issue {
  * done once every task is done with success, and failed once one fails. The
  * rules hear Task's writes through task.project, whoever makes them. Its
  * headline is the title of the task that last started, which that task's
- * rule sets (#818).
+ * rule sets (#818), and the set stamps its updatedAt, as a repository's
+ * update would.
  */
 export interface Project {
   id?: IdentityUUID | null;
   name: string;
   headline?: string | null;
+  updatedAt: TemporalDateTime;
   /** The state the instance is in. */
   status: string;
   /** When the status last changed, in epoch milliseconds: the create's time, then each transition's. Absent on an instance created before Workflow kept it, until its next transition. */

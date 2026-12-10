@@ -952,6 +952,7 @@ type ProjectFields struct {
 	Id              bool
 	Name            bool
 	Headline        bool
+	UpdatedAt       bool
 	Status          bool
 	StatusEnteredAt bool
 	Version         bool
@@ -969,6 +970,9 @@ func (f ProjectFields) ToStringSlice() []string {
 	}
 	if f.Headline {
 		fields = append(fields, "headline")
+	}
+	if f.UpdatedAt {
+		fields = append(fields, "updated_at")
 	}
 	if f.Status {
 		fields = append(fields, "status")
@@ -996,6 +1000,7 @@ func (ProjectFields) All() ProjectFields {
 		Id:              true,
 		Name:            true,
 		Headline:        true,
+		UpdatedAt:       true,
 		Status:          true,
 		StatusEnteredAt: true,
 		Version:         true,
@@ -1029,6 +1034,7 @@ const (
 	ProjectOrderById              ProjectOrderByField = "id"
 	ProjectOrderByName            ProjectOrderByField = "name"
 	ProjectOrderByHeadline        ProjectOrderByField = "headline"
+	ProjectOrderByUpdatedAt       ProjectOrderByField = "updated_at"
 	ProjectOrderByStatus          ProjectOrderByField = "status"
 	ProjectOrderByStatusEnteredAt ProjectOrderByField = "status_entered_at"
 	ProjectOrderByVersion         ProjectOrderByField = "_version"
@@ -1074,6 +1080,7 @@ const (
 	ProjectSortById              ProjectSortField = "id"
 	ProjectSortByName            ProjectSortField = "name"
 	ProjectSortByHeadline        ProjectSortField = "headline"
+	ProjectSortByUpdatedAt       ProjectSortField = "updatedAt"
 	ProjectSortByStatus          ProjectSortField = "status"
 	ProjectSortByStatusEnteredAt ProjectSortField = "statusEnteredAt"
 )
@@ -1099,13 +1106,13 @@ func ParseProjectSort(text string) (ProjectSort, error) {
 	terms := make([]ProjectSort, 0, len(parts))
 	for _, part := range parts {
 		if part == "" {
-			return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, headline, status and statusEnteredAt, not %q", text)
+			return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, headline, updatedAt, status and statusEnteredAt, not %q", text)
 		}
 		parsed := ProjectSort{Field: ProjectSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
 		switch parsed.Field {
-		case ProjectSortById, ProjectSortByName, ProjectSortByHeadline, ProjectSortByStatus, ProjectSortByStatusEnteredAt:
+		case ProjectSortById, ProjectSortByName, ProjectSortByHeadline, ProjectSortByUpdatedAt, ProjectSortByStatus, ProjectSortByStatusEnteredAt:
 		default:
-			return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, headline, status and statusEnteredAt, not %q", text)
+			return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, headline, updatedAt, status and statusEnteredAt, not %q", text)
 		}
 		if seen[parsed.Field] {
 			return ProjectSort{}, fmt.Errorf("orm: Project sort repeats field %q in %q", string(parsed.Field), text)
@@ -2025,6 +2032,7 @@ type ProjectFilter struct {
 	Id              *UUIDFilter
 	Name            *StringFilter
 	Headline        *StringFilter
+	UpdatedAt       *DateTimeFilter
 	Status          *StateFilter[ProjectStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
@@ -2170,6 +2178,20 @@ func (f *ProjectFilter) conditions(args *[]interface{}, paramOffset int) []strin
 			conditions = appendFilterArg(conditions, args, &paramNum, `project.headline ILIKE $%d`, "%"+*f.Headline.ILike+"%")
 		}
 		conditions = appendFilterNull(conditions, f.Headline.IsNull, `project.headline IS NULL`, `project.headline IS NOT NULL`)
+	}
+	if f.UpdatedAt != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `project.updated_at = $%d`, f.UpdatedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `project.updated_at IS DISTINCT FROM $%d`, f.UpdatedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `project.updated_at > $%d`, f.UpdatedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `project.updated_at >= $%d`, f.UpdatedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `project.updated_at < $%d`, f.UpdatedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `project.updated_at <= $%d`, f.UpdatedAt.Lte)
+		if f.UpdatedAt.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `project.updated_at >= $%d`, `project.updated_at <= $%d`, f.UpdatedAt.Between.Start, f.UpdatedAt.Between.End)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `project.updated_at IN (%s)`, f.UpdatedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(project.updated_at IN (%s)) IS NOT TRUE`, f.UpdatedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.UpdatedAt.IsNull, `project.updated_at IS NULL`, `project.updated_at IS NOT NULL`)
 	}
 	if f.Status != nil {
 		if f.Status.Eq != nil {

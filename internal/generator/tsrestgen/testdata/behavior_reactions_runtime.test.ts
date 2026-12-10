@@ -274,10 +274,15 @@ describe('Reactions on fixture-reactions-api', () => {
       const t = await task('Kickoff', p);
       await workUntil(drained);
       expect((await orm.project.getOne(p)).headline ?? null).toBeNull();
+      const updatedAt = async () => new Date((await orm.project.getOne(p)).updatedAt).getTime();
+      const before = await updatedAt();
       woken.length = 0;
       await sdk(SAM).task.status.transition(t, { to: 'doing' });
       await workUntil(async () => (await orm.project.getOne(p)).headline === 'Kickoff' && (await drained()));
       expect((await orm.project.getOne(p)).headline).toBe('Kickoff');
+      // The set, the project's one write, stamps its updatedAt with the
+      // database's clock, as a repository's update would.
+      expect(await updatedAt()).toBeGreaterThan(before);
       // A set moves no status.
       expect(await projectStatus(p)).toBe('active');
       // The set is an update of the project through the core, whose write

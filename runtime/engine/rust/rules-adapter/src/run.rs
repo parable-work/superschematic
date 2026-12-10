@@ -2600,6 +2600,16 @@ async fn statements_of<S: Store>(
                         sets.push(format!("{} = {}", quote(column), stamp_now(dialect)));
                         assigned_cols.insert(column.clone());
                     }
+                } else if let Some(column) = table
+                    .updated_at
+                    .as_ref()
+                    .filter(|column| !sets.is_empty() && !assigned_cols.contains(*column))
+                {
+                    // Another row a rule of the command writes (a Reactions
+                    // set or move through a link or on each row, #818)
+                    // takes the clock a repository's update stamps.
+                    sets.push(format!("{} = {}", quote(column), stamp_now(dialect)));
+                    assigned_cols.insert(column.clone());
                 }
                 // The version moves on with every write, the core's own:
                 // on Postgres @optimistic's trigger sets it to the same value.

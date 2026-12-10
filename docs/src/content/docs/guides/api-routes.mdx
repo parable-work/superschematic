@@ -3915,7 +3915,11 @@ field a StateRules state freezes, say), and a `{ field }` of a linking row
 that is gone; an update the target's validation refuses fails the change's
 message, as a forbidden move does.
 A rule that sets another table's row writes it in the change of the row it
-heard, as the worker of that row's table. The build refuses a set of a
+heard, as the worker of that row's table. A row a rule writes other than
+the command's own (through `link`, on `each` row, or on a linking row's
+write for `allTerminal` and `anyTerminal`, a move or a set) gets its
+`updatedAt` set to the database's clock, as a repository's update would;
+its `updatedBy` is left as it was. The build refuses a set of a
 field its target lacks, the key, an audit field (`createdAt`), a field a
 behavior owns (a Workflow's status, its named state, any column a behavior
 adds) and a field encrypted at rest, on the table and on the table `link`

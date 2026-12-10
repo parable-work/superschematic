@@ -1681,7 +1681,8 @@ func live(table *Table) string {
 // is held to change one row; a deleted row's events are written. The
 // command's own row binds its own columns from opts.OwnColumns when the
 // caller encoded them, and an update of it sets opts.NowColumns to the
-// database's clock. A create of a key the table holds is refused as
+// database's clock; an update of another row's columns sets its table's
+// UpdatedAt to that clock (#818). A create of a key the table holds is refused as
 // conflict; an event of a row whose table keeps no event queue, and a kind
 // of write the adapter does not know, refuse the command as internal.
 func statementsOf(ctx context.Context, host Host, typeName string, command Command, changes *ChangeSet, opts *ExecuteOptions, claim *Claim) ([]Statement, error) {
@@ -1776,6 +1777,12 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 					sets = append(sets, quote(column)+" = "+stampNow(dialect))
 					assignedCols[column] = true
 				}
+			} else if table.UpdatedAt != "" && len(write.Own)+len(write.Owned) > 0 && !assignedCols[table.UpdatedAt] {
+				// Another row a rule of the command writes (a Reactions
+				// set or move through a link or on each row, #818) takes
+				// the clock a repository's update stamps.
+				sets = append(sets, quote(table.UpdatedAt)+" = "+stampNow(dialect))
+				assignedCols[table.UpdatedAt] = true
 			}
 			// The version moves on with every write, the core's own: on
 			// Postgres @optimistic's trigger sets it to the same value. A
