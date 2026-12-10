@@ -26,6 +26,9 @@ export abstract class TasksRunnerEnvConfig {
   TASKS_RUNNER_PLAN_IMAGE_DIGEST: Nullable<string>;
   TASKS_RUNNER_OUTPUT_STORE: Nullable<string>;
   TASKS_RUNNER_OUTPUT_STORE_URL: Nullable<string>;
+  TASKS_RUNNER_OUTPUT_STORE_TOKEN: Nullable<Secret<string>>;
+  TASKS_RUNNER_GCS_METADATA_URL: Nullable<string>;
+  TASKS_RUNNER_LISTEN_ADDR: Nullable<string>;
   TASKS_RUNNER_INLINE_FILE_LIMIT_BYTES: Default<Validate<Generic.Int64, { min: 1 }>, 1048576>;
   TASKS_RUNNER_PODS_BASE_ID: Nullable<string>;
   TASKS_RUNNER_CACHE_MOUNTS: Nullable<string>;
@@ -48,6 +51,9 @@ export abstract class RunnerServiceStatus {
   sandboxProfileId: Nullable<string>;
   templateId: Nullable<string>;
   healthy: boolean;
+  draining: boolean;
+  inFlightChecks: Generic.Int64;
+  processedChecks: Generic.Int64;
 }
 
 export class Status {

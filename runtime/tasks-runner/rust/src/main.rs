@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use superschematic_tasks_runner::{parse_args, ParsedArgs, Runner};
+use superschematic_tasks_runner::{parse_args, shutdown_signal, ParsedArgs, Runner};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -26,7 +26,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match runner.run().await {
+    match runner.run_until_shutdown(shutdown_signal()).await {
         Ok(count) => {
             eprintln!("superschematic-tasks-runner: completed {count} check(s)");
             ExitCode::SUCCESS

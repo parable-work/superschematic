@@ -291,6 +291,13 @@ fn parse_args_defaults_and_validation() {
     .is_err());
 }
 
+fn assert_redacted_secrets(text: &str, marker: &str) {
+    assert!(!text.contains("super-secret-forge-tok"));
+    assert!(!text.contains("super-secret-pods-tok"));
+    assert!(!text.contains("super-secret-store-tok"));
+    assert!(text.contains(marker));
+}
+
 #[test]
 fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
     let env_cfg = TasksRunnerEnvConfig {
@@ -312,6 +319,9 @@ fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
         tasks_runner_plan_image_digest: String::new(),
         tasks_runner_output_store: "/tmp/env-store".into(),
         tasks_runner_output_store_url: "file:///tmp/env-store".into(),
+        tasks_runner_output_store_token: "super-secret-store-tok".into(),
+        tasks_runner_gcs_metadata_url: "http://127.0.0.1:9999/token".into(),
+        tasks_runner_listen_addr: "0.0.0.0:8080".into(),
         tasks_runner_inline_file_limit_bytes: 2048,
         tasks_runner_git_mode: "clone".into(),
         tasks_runner_pod_ready_timeout_secs: 180,
@@ -325,10 +335,7 @@ fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
     };
 
     // Schema-generated Debug impl redacts Secret<string> fields.
-    let debug_text = format!("{env_cfg:?}");
-    assert!(!debug_text.contains("super-secret-forge-tok"));
-    assert!(!debug_text.contains("super-secret-pods-tok"));
-    assert!(debug_text.contains("[secret]"));
+    assert_redacted_secrets(&format!("{env_cfg:?}"), "[secret]");
 
     let ParsedArgs::Run(cfg) =
         parse_args_with_env(["--name", "cli-override", "--git-mode", "bundle"], &env_cfg)
@@ -336,6 +343,19 @@ fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
     else {
         panic!("expected Run");
     };
+    assert_redacted_secrets(&format!("{cfg:?}"), "[REDACTED]");
+    assert_eq!(
+        (
+            cfg.output_store_token.as_deref(),
+            cfg.gcs_metadata_url.as_deref(),
+            cfg.listen_addr.as_deref(),
+        ),
+        (
+            Some("super-secret-store-tok"),
+            Some("http://127.0.0.1:9999/token"),
+            Some("0.0.0.0:8080"),
+        )
+    );
     assert_eq!(cfg.forge_url, "http://env-forge:4000");
     assert_eq!(cfg.forge_token.as_deref(), Some("super-secret-forge-tok"));
     assert_eq!(cfg.pods_url, "http://env-pods:5000");
@@ -745,6 +765,9 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
         plan_image_digest: Some(img.into()),
         output_store: store.path().to_path_buf(),
         output_store_url: None,
+        output_store_token: None,
+        gcs_metadata_url: None,
+        listen_addr: None,
         inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
@@ -946,6 +969,9 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
         plan_image_digest: None,
         output_store: store.path().to_path_buf(),
         output_store_url: None,
+        output_store_token: None,
+        gcs_metadata_url: None,
+        listen_addr: None,
         inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
@@ -1118,6 +1144,9 @@ async fn template_409_reuses_existing_and_sse_decodes_utf8_and_base64_payloads()
         plan_image_digest: Some(img.into()),
         output_store: store.path().to_path_buf(),
         output_store_url: None,
+        output_store_token: None,
+        gcs_metadata_url: None,
+        listen_addr: None,
         inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
@@ -1355,6 +1384,9 @@ async fn bundle_mode_fetches_on_host_and_stages_airgapped_bundle_into_pod() {
         plan_image_digest: Some(img.into()),
         output_store: store.path().to_path_buf(),
         output_store_url: None,
+        output_store_token: None,
+        gcs_metadata_url: None,
+        listen_addr: None,
         inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
@@ -1577,6 +1609,9 @@ async fn provision_pod_retries_without_context_on_400_unknown_fields() {
         plan_image_digest: None,
         output_store: store.path().to_path_buf(),
         output_store_url: None,
+        output_store_token: None,
+        gcs_metadata_url: None,
+        listen_addr: None,
         inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
@@ -1801,6 +1836,9 @@ async fn concurrent_pool_executes_checks_in_parallel_tracks_free_resources_and_d
         plan_image_digest: None,
         output_store: store.path().to_path_buf(),
         output_store_url: None,
+        output_store_token: None,
+        gcs_metadata_url: None,
+        listen_addr: None,
         inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
@@ -2012,6 +2050,9 @@ async fn image_map_and_workspace_dir_select_per_digest_template_and_cwd() {
         plan_image_digest: None,
         output_store: store.path().to_path_buf(),
         output_store_url: None,
+        output_store_token: None,
+        gcs_metadata_url: None,
+        listen_addr: None,
         inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/work/ci".into(),
         image_map,

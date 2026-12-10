@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,7 @@ use crate::store::{hex_encode, sha256_file};
 
 const DEFAULT_PODS_TIMEOUT_MS: u64 = 120_000;
 const STREAM_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
+const DEFAULT_TRANSIENT_RETRY_DELAYS_MS: [u64; 3] = [500, 1_500, 3_000];
 
 /// HTTP client for the schema-defined `tasks-sandbox-api` (`/api/v1/pods`) backend.
 #[derive(Clone)]
@@ -32,6 +34,7 @@ pub struct PodsClient {
     sdk: TasksSandboxApiSdk,
     http: reqwest::Client,
     poll_interval: Duration,
+    retry_delays: Vec<Duration>,
 }
 
 impl PodsClient {
@@ -55,12 +58,40 @@ impl PodsClient {
             sdk,
             http,
             poll_interval: Duration::from_millis(150),
+            retry_delays: DEFAULT_TRANSIENT_RETRY_DELAYS_MS
+                .iter()
+                .map(|&ms| Duration::from_millis(ms))
+                .collect(),
         })
     }
 
     pub fn with_poll_interval(mut self, interval: Duration) -> Self {
         self.poll_interval = interval;
         self
+    }
+
+    /// Overrides transient retry backoff delays for polling/cleanup calls (useful in tests).
+    pub fn with_retry_delays(mut self, delays: Vec<Duration>) -> Self {
+        self.retry_delays = delays;
+        self
+    }
+
+    async fn retry_transient<T, F, Fut>(&self, mut op: F) -> Result<T, SDKError>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, SDKError>>,
+    {
+        let mut attempt = 0usize;
+        loop {
+            match op().await {
+                Ok(val) => return Ok(val),
+                Err(err) if is_transient_sdk_error(&err) && attempt < self.retry_delays.len() => {
+                    tokio::time::sleep(self.retry_delays[attempt]).await;
+                    attempt += 1;
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     pub fn poll_interval(&self) -> Duration {
@@ -146,13 +177,16 @@ impl PodsClient {
         Ok(view.pod_id)
     }
 
-    /// Fetches a pod's current status (`GET /api/v1/pods/{pod_id}`).
+    /// Fetches a pod's current status (`GET /api/v1/pods/{pod_id}`), retrying
+    /// transient 5xx and transport failures with exponential backoff.
     pub async fn get_pod(&self, pod_id: &str) -> Result<PodView, Error> {
-        self.sdk
-            .pods
-            .get_pod(pod_id.to_string(), None)
-            .await
-            .map_err(|err| map_sdk_error("pods.get_pod", err))
+        let pod_id = pod_id.to_string();
+        self.retry_transient(|| {
+            let pod_id = pod_id.clone();
+            async move { self.sdk.pods.get_pod(pod_id, None).await }
+        })
+        .await
+        .map_err(|err| map_sdk_error("pods.get_pod", err))
     }
 
     /// Polls a pod until `state == "running"` and `readiness.commands_ready == true`.
@@ -201,13 +235,23 @@ impl PodsClient {
         Ok(view.id)
     }
 
-    /// Fetches execution status (`GET /api/v1/pods/{pod_id}/executions/{exec_id}`).
+    /// Fetches execution status (`GET /api/v1/pods/{pod_id}/executions/{exec_id}`),
+    /// retrying transient 5xx and transport failures with exponential backoff.
     pub async fn get_execution(&self, pod_id: &str, exec_id: &str) -> Result<ExecutionView, Error> {
-        self.sdk
-            .executions
-            .get_execution(pod_id.to_string(), exec_id.to_string(), None)
-            .await
-            .map_err(|err| map_sdk_error("executions.get_execution", err))
+        let pod_id = pod_id.to_string();
+        let exec_id = exec_id.to_string();
+        self.retry_transient(|| {
+            let pod_id = pod_id.clone();
+            let exec_id = exec_id.clone();
+            async move {
+                self.sdk
+                    .executions
+                    .get_execution(pod_id, exec_id, None)
+                    .await
+            }
+        })
+        .await
+        .map_err(|err| map_sdk_error("executions.get_execution", err))
     }
 
     /// Reads SSE execution log events (`GET /api/v1/pods/{pod_id}/executions/{exec_id}/events?cursor=0`).
@@ -572,9 +616,17 @@ impl PodsClient {
         )
     }
 
-    /// Terminates a pod (`DELETE /api/v1/pods/{pod_id}`).
+    /// Terminates a pod (`DELETE /api/v1/pods/{pod_id}`), retrying transient
+    /// 5xx and transport failures with exponential backoff.
     pub async fn delete_pod(&self, pod_id: &str) -> Result<(), Error> {
-        match self.sdk.pods.delete_pod(pod_id.to_string(), None).await {
+        let pod_id = pod_id.to_string();
+        match self
+            .retry_transient(|| {
+                let pod_id = pod_id.clone();
+                async move { self.sdk.pods.delete_pod(pod_id, None).await }
+            })
+            .await
+        {
             Ok(_) => Ok(()),
             Err(SDKError::Api {
                 status_code: 404, ..
@@ -614,6 +666,17 @@ pub fn execution_has_attestation(exec: &ExecutionView) -> bool {
             .is_some_and(|s| !s.is_empty())
     };
     has_str("jwt") || has_str("pqc_jwt") || has_str("pqcJwt")
+}
+
+fn is_transient_sdk_error(err: &SDKError) -> bool {
+    matches!(
+        err,
+        SDKError::Network(_)
+            | SDKError::Api {
+                status_code: 500 | 502 | 503 | 504,
+                ..
+            }
+    )
 }
 
 fn map_sdk_error(op: &str, err: SDKError) -> Error {
