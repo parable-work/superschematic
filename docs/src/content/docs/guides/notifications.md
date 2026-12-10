@@ -136,8 +136,9 @@ export abstract class Issue { ... }
 
 `on`, `fields` and `when` mean what they mean on `@enqueueOnChange`: the
 writes that raise it (`insert` and `update`), the fields whose change makes
-an update raise it (every update when left out), and the conditions the
-row as written must meet. The build writes a trigger on the table, on
+an update raise it (every update when left out, once each, though on
+SQLite an `@optimistic` or `@versioned` table's version bump is an update
+of its own), and the conditions the row as written must meet. The build writes a trigger on the table, on
 Postgres and SQLite, that puts a `raise` step (a new event id, the table,
 the row's key and the kind) on the dispatch queue in the writer's
 transaction, so a repository's write, a behavior's command and a script's

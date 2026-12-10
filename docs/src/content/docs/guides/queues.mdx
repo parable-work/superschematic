@@ -198,7 +198,7 @@ acme shop, an order put back to placed is fulfilled again:
 | Option | What it sets |
 | --- | --- |
 | `on` | the writes that enqueue: `insert`, `update` and `delete`. An insert and an update enqueue from the row as written, a delete from the row as it was |
-| `fields` | the fields whose change makes an update enqueue, compared with `IS DISTINCT FROM`; every update enqueues unless set. A relation is its key's column |
+| `fields` | the fields whose change makes an update enqueue, compared with `IS DISTINCT FROM`; every update enqueues unless set, once, on SQLite too, where an `@optimistic` or `@versioned` table's version bump is an update of its own. A relation is its key's column |
 | `when` | conditions the row must meet, all of them: `{ field, isNull: true }` or `{ field, notNull: true }`; `{ field, equals: literal }` or `notEquals`, the literal an enum's member, a text, a number or a boolean; `{ field, in: [...] }` or `notIn`; `{ field, gt: literal }`, `gte`, `lt` or `lte`, a number for a number column, whole for an integer one, and a string for a text, date or time one. `notEquals` and `notIn` keep a row whose field is null (#659) |
 | `delaySeconds` | whole seconds after the write that the message falls due, as an [enqueue for later](#enqueue-for-later); due at once unless set |
 | `message` | each field of the message the trigger sets, and the table's field whose value it takes |

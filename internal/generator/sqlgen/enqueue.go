@@ -44,6 +44,14 @@ type EnqueueTrigger struct {
 	// every update.
 	Fields []string
 
+	// VersionBump is set on an @optimistic or @versioned table, whose
+	// version SQLite bumps with an update of its own after an update that
+	// leaves it as it was (sqlmigrate's sqliteBumpTrigger). On SQLite, an
+	// update trigger with no Fields then fires only on the update that
+	// moves the version, the bump's or one that set it itself, so a write
+	// enqueues once, as on Postgres, and not again for the bump.
+	VersionBump bool
+
 	// When are the conditions on the row, each with the row's column.
 	When []EnqueueWhen
 
@@ -263,6 +271,7 @@ func buildRaiseTriggers(tableTypes []*ir.TypeDef, tables map[string]*Table, sche
 				Values:           []string{sqlutil.QuoteLiteral(ir.NotifierStepRaise), ""},
 				Literal:          []bool{true, false},
 				SourceKey:        source.PrimaryKey,
+				VersionBump:      td.Optimistic || td.Versioned,
 				Raise:            &EnqueueRaise{Table: td.Name, Kind: event.Kind, Key: source.PrimaryKey, At: 1},
 			}
 			if source.TenantScoped && queue.TenantScoped {
@@ -323,6 +332,7 @@ func enqueueTrigger(td *ir.TypeDef, def *ir.EnqueueOnChange, source *Table, queu
 		TriggerName:      "trg_" + source.Name + "_enqueue_" + base,
 		On:               append([]string(nil), def.On...),
 		DelaySeconds:     def.DelaySeconds,
+		VersionBump:      td.Optimistic || td.Versioned,
 	}
 	for _, name := range []string{t.FunctionName, t.TriggerName + "_" + ir.EnqueueOnInsert, t.TriggerName + "_" + ir.EnqueueOnUpdate, t.TriggerName + "_" + ir.EnqueueOnDelete} {
 		if len(name) > sqlutil.PostgresIdentifierLimit {
@@ -780,7 +790,8 @@ type SQLiteTrigger struct {
 // SQLiteTriggers renders the declaration's triggers on SQLite, one per
 // write, in ir.EnqueueEvents order: each holds its insert, and its WHEN the
 // conditions and, for an update, the comparison of the fields with IS NOT,
-// SQLite's null-safe inequality. quote quotes an identifier as the SQLite
+// SQLite's null-safe inequality, or with no fields on a table SQLite bumps
+// the version of, whether the update moved the version (VersionBump). quote quotes an identifier as the SQLite
 // dialect does.
 func (t EnqueueTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigger {
 	unquote := func(c string) string { return quote(sqlutil.Unquote(c)) }
@@ -793,6 +804,9 @@ func (t EnqueueTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigge
 		var when []string
 		if event == ir.EnqueueOnUpdate && len(t.Fields) > 0 {
 			when = append(when, "("+t.changedQuoted("IS NOT", unquote)+")")
+		} else if event == ir.EnqueueOnUpdate && t.VersionBump {
+			version := quote(sqlutil.VersionColumn)
+			when = append(when, "NEW."+version+" IS NOT OLD."+version)
 		}
 		for _, w := range t.When {
 			when = append(when, w.sql(row+"."+unquote(w.Column), "1", "0", "IS NOT"))
