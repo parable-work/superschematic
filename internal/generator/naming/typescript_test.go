@@ -16,7 +16,7 @@ func TestTheTypeScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	off := TypeScriptConfig{LimitConstants: TypeScriptOff, UnionValidatorModules: TypeScriptOff, EnumTextConstants: TypeScriptOff, SDKOperationPermissions: TypeScriptOff, SDKDecodeInPlace: TypeScriptOff, YAMLPackage: TypeScriptYAMLPackageJSYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}
+	off := TypeScriptConfig{LimitConstants: TypeScriptOff, UnionValidatorModules: TypeScriptOff, EnumTextConstants: TypeScriptOff, SDKOperationPermissions: TypeScriptOff, SDKDecodeInPlace: TypeScriptOff, YAMLPackage: TypeScriptYAMLPackageJSYAML, JSONListNullElements: TypeScriptJSONListNullRefuse, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}
 	for name, got := range map[string]Naming{"a parsed file": n, "a zero Naming": (Naming{}).OrDefault(), "Default()": Default()} {
 		if got.TypeScript != off {
 			t.Errorf("%s: [typescript] = %+v, want %+v", name, got.TypeScript, off)
@@ -38,11 +38,11 @@ func TestTheTypeScriptTable(t *testing.T) {
 		}
 	}
 
-	n, err = Parse([]byte("[typescript]\nlimit_constants = \"on\"\nunion_validator_modules = \"on\"\nenum_text_constants = \"on\"\nsdk_operation_permissions = \"on\"\nsdk_decode_in_place = \"on\"\nhono_version = \"4.13.22\"\nyaml_package = \"yaml\"\n"), "test")
+	n, err = Parse([]byte("[typescript]\nlimit_constants = \"on\"\nunion_validator_modules = \"on\"\nenum_text_constants = \"on\"\nsdk_operation_permissions = \"on\"\nsdk_decode_in_place = \"on\"\nhono_version = \"4.13.22\"\nyaml_package = \"yaml\"\njson_list_null_elements = \"keep\"\n"), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (TypeScriptConfig{LimitConstants: TypeScriptOn, UnionValidatorModules: TypeScriptOn, EnumTextConstants: TypeScriptOn, SDKOperationPermissions: TypeScriptOn, SDKDecodeInPlace: TypeScriptOn, HonoVersion: "4.13.22", YAMLPackage: TypeScriptYAMLPackageYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}); n.TypeScript != want {
+	if want := (TypeScriptConfig{LimitConstants: TypeScriptOn, UnionValidatorModules: TypeScriptOn, EnumTextConstants: TypeScriptOn, SDKOperationPermissions: TypeScriptOn, SDKDecodeInPlace: TypeScriptOn, HonoVersion: "4.13.22", YAMLPackage: TypeScriptYAMLPackageYAML, JSONListNullElements: TypeScriptJSONListNullKeep, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}); n.TypeScript != want {
 		t.Errorf("[typescript] = %+v, want %+v", n.TypeScript, want)
 	}
 	if ts := n.TypeScript; !ts.WritesLimitConstants() || !ts.WritesUnionValidatorModules() || !ts.WritesEnumTextConstants() || !ts.WritesSDKOperationPermissions() {
@@ -85,6 +85,7 @@ func TestTheTypeScriptTable(t *testing.T) {
 		{"[typescript]\nunion_modules = \"on\"\n", "union_modules"},
 		{"[typescript]\nyaml_package = \"on\"\n", `typescript.yaml_package is "on": use "js-yaml" or "yaml"`},
 		{"[typescript]\nyaml_package = \"yaml@2\"\n", `typescript.yaml_package is "yaml@2": use "js-yaml" or "yaml"`},
+		{"[typescript]\njson_list_null_elements = \"on\"\n", `typescript.json_list_null_elements is "on": use "refuse" or "keep"`},
 		// A range, a tag, a prerelease and a partial version are no release
 		// version.
 		{"[typescript]\nhono_version = \"^4.13.8\"\n", `typescript.hono_version is "^4.13.8": use a release version`},
@@ -108,7 +109,7 @@ func TestTheDefaultFileWritesTheTypeScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "\n[typescript]\nlimit_constants = \"off\"\nunion_validator_modules = \"off\"\nenum_text_constants = \"off\"\nsdk_operation_permissions = \"off\"\nsdk_decode_in_place = \"off\"\nhono_version = \"\"\nyaml_package = \"js-yaml\"\ntagged_union_decode = \"structural\"\nunknown_union_member = \"throw\"\n") {
+	if !strings.Contains(string(data), "\n[typescript]\nlimit_constants = \"off\"\nunion_validator_modules = \"off\"\nenum_text_constants = \"off\"\nsdk_operation_permissions = \"off\"\nsdk_decode_in_place = \"off\"\nhono_version = \"\"\nyaml_package = \"js-yaml\"\njson_list_null_elements = \"refuse\"\ntagged_union_decode = \"structural\"\nunknown_union_member = \"throw\"\n") {
 		t.Errorf("%s does not write the [typescript] table's keys at their defaults", FileName)
 	}
 	n, err := Parse(data, FileName)

@@ -61,6 +61,7 @@ func customTemplateFuncs() template.FuncMap {
 			return len(fieldRules(field)) > 0
 		},
 		"fieldRules":         fieldRules,
+		"isAnyJSONField":     isAnyJSONField,
 		"listValidations":    listValidations,
 		"digitRulesCheck":    digitRulesCheck,
 		"elementValidations": elementValidations,

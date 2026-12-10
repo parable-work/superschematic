@@ -383,6 +383,7 @@ sdk_operation_permissions = "off"
 sdk_decode_in_place = "off"
 hono_version = ""
 yaml_package = "js-yaml"
+json_list_null_elements = "refuse"
 tagged_union_decode = "structural"
 unknown_union_member = "throw"
 
