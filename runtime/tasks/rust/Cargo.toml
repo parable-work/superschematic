@@ -1,0 +1,22 @@
+[package]
+name = "superschematic-tasks"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.99.0"
+authors = ["Parable Work, Inc."]
+description = "Typed models, strict decoders, work hashing, pattern matching, and key/digest helpers for superschematic task files and plans"
+license = "Apache-2.0"
+repository = "https://github.com/parable-work/superschematic"
+
+# Standalone crate: downstream Rust runners and tools depend on it by path or
+# version without inheriting a workspace.
+[workspace]
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+sha2 = "0.11.1"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+cognitive_complexity = "warn"

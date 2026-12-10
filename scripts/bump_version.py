@@ -62,6 +62,8 @@ Version sites (relative to the repository root):
   runtime/migrate/rust/Cargo.lock     the superschematic-migrate package
   runtime/schema/rust/Cargo.toml      [package] version
   runtime/schema/rust/Cargo.lock      the superschematic-schema-runtime package
+  runtime/tasks/rust/Cargo.toml       [package] version
+  runtime/tasks/rust/Cargo.lock       the superschematic-tasks package
   runtime/versiongraph/rust/Cargo.toml
                                       [package] version
   runtime/versiongraph/rust/Cargo.lock
@@ -410,6 +412,20 @@ def sites():
         (
             ROOT / "runtime" / "schema" / "rust" / "Cargo.lock",
             [(r'(\[\[package\]\]\nname = "superschematic-schema-runtime"\nversion = ")' + V + r'(")', 1)],
+            "semver",
+        )
+    )
+    out.append(
+        (
+            ROOT / "runtime" / "tasks" / "rust" / "Cargo.toml",
+            [(r'(\[package\]\nname = "superschematic-tasks"\nversion = ")' + V + r'(")', 1)],
+            "semver",
+        )
+    )
+    out.append(
+        (
+            ROOT / "runtime" / "tasks" / "rust" / "Cargo.lock",
+            [(r'(\[\[package\]\]\nname = "superschematic-tasks"\nversion = ")' + V + r'(")', 1)],
             "semver",
         )
     )

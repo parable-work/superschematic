@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -1168,6 +1169,35 @@ func TestMultiPlatformProfilesAndPlanFields(t *testing.T) {
 	} {
 		if _, err := DecodePlan([]byte(bad)); err == nil {
 			t.Errorf("DecodePlan accepted invalid %s", bad)
+		}
+	}
+}
+
+// TestGoldenWorkHashVectors pins the canonical WorkHash of every task in
+// internal/tasks/testdata/tasks.golden.json; runtime/tasks/rust/tests/parity.rs
+// asserts the exact same four SHA-256 digests so Go and Rust stay byte-identical.
+func TestGoldenWorkHashVectors(t *testing.T) {
+	data, err := os.ReadFile("../internal/tasks/testdata/tasks.golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"lint":         "de01c0115184212e135b3746b2fc91f5180bc28b65af3228b72c42e0dfddd487",
+		"schema-build": "5acce099389c00d300d527d9cca80bb5642b4aaa01062c9055e94ebf7e855231",
+		"smoke":        "16163f1a724701f2a636d6bf473d25b9c0a461082eed11dd5e7ef6e2c3fd9c25",
+		"test":         "6929dfc7b616d8e9354c48661053df7c0c642f793dcb4b6bfe9fc0a795a44921",
+	}
+	for name, expected := range want {
+		got, err := f.WorkHash(name)
+		if err != nil {
+			t.Fatalf("WorkHash(%q): %v", name, err)
+		}
+		if got != expected {
+			t.Errorf("WorkHash(%q) = %s, want %s", name, got, expected)
 		}
 	}
 }
