@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import pg from 'pg';
 import type { Principal } from './auth.js';
 import { currentCaller } from './caller.js';
-import { mountOperation, type RouterRuntimeOptions } from './hono.js';
+import { mountOperation, requestTenantResolver, type RouterRuntimeOptions } from './hono.js';
 import { createLogger } from './logger.js';
 import { NoTenantError, currentTenant, tenantMiddleware } from './tenancy.js';
 import {
@@ -1025,6 +1025,94 @@ describe('Hono @subscribable SSE routes', () => {
     expect(alpha.frames[4]).toEqual({ type: 'closed', subId: 's1', code: 'forbidden', status: 403, message: 'Tenant context is required' });
     expect(alpha.closes).toEqual([4401]);
     expect(hub.openStreamCount('user-1')).toBe(0);
+    hub.close();
+  });
+
+  test("a socket upgraded outside the router resolves its tenant with requestTenantResolver before the upgrade, and an unknown tenant's upgrade is refused", async () => {
+    const hub = createSubscriptionHub();
+    const tenants: Record<string, string> = { 'alpha.example.test': 'tenant-alpha', 'beta.example.test': 'tenant-beta' };
+    const memberOf = new Set(['tenant-alpha']);
+    const checkedIn: (string | undefined)[] = [];
+    const spec = makeSpec({ watches: [{ table: 'Order', sqlTable: 'order' }], maxStreamsPerCaller: 8, minIntervalMs: 0, maxLifetimeSeconds: 60 });
+    const entry: MultiplexOperationEntry = {
+      spec,
+      subscribable: spec.subscribable!,
+      // As the identity service's membership check: it sees the tenant, and skips when there is none.
+      recheckAuth: async ctx => {
+        const tenant = currentTenant()?.tenantId;
+        checkedIn.push(tenant);
+        if (tenant !== undefined && !memberOf.has(tenant)) throw forbidden('Not a member of the tenant');
+        ctx.principal = { subject: 'user-1', permissions: ['orders.read'] };
+      },
+      run: async () => ({ tenant: currentTenant()?.tenantId ?? null }),
+    };
+    const lookups: string[] = [];
+    const resolveTenant = requestTenantResolver({
+      mode: 'host',
+      lookupHost: host => {
+        lookups.push(host);
+        if (host === 'broken.example.test') throw new Error('lookup failed');
+        return tenants[host] ?? null;
+      },
+    });
+    const mux = multiplexWebSockets([{ path: '/api/subscriptions', hub, operations: { 'orders.getOrder': entry }, resolveTenant }]);
+
+    // As a generated main.ts does: the upgrade is answered before any of
+    // the router's middleware, so the route resolves the tenant itself.
+    let upgraded: MultiplexSocketData | undefined;
+    const server = {
+      upgrade(_request: Request, options: { data: MultiplexSocketData }) {
+        upgraded = options.data;
+        return true;
+      },
+    };
+    const upgrade = (host: string) => {
+      upgraded = undefined;
+      return mux.upgrade(new Request(`http://${host}/api/subscriptions`, { headers: { upgrade: 'websocket' } }), server);
+    };
+    const open = async (host: string) => {
+      const answer = upgrade(host);
+      expect(answer).toBeInstanceOf(Promise);
+      expect(await answer).toBeUndefined();
+      const frames: { type: string; subId?: string; data?: unknown; code?: string; status?: number }[] = [];
+      const ws: MultiplexServerSocket = {
+        data: upgraded!,
+        send(data: string) {
+          frames.push(JSON.parse(data));
+          return true;
+        },
+        close() {},
+      };
+      mux.websocket.open(ws);
+      return { ws, frames };
+    };
+
+    // 1. A member's SUB: the caller is checked, and the read runs, in the socket's tenant.
+    const alpha = await open('alpha.example.test');
+    await alpha.ws.data.session.handleMessage(JSON.stringify(['SUB', 's1', 'orders.getOrder', { teamId: 't-1', id: 'o-1' }]));
+    expect(alpha.frames[0]).toMatchObject({ type: 'snapshot', data: { tenant: 'tenant-alpha' } });
+    expect(checkedIn).toEqual(['tenant-alpha']);
+
+    // 2. A non-member's SUB is refused by the membership check at open.
+    checkedIn.length = 0;
+    const beta = await open('beta.example.test');
+    await beta.ws.data.session.handleMessage(JSON.stringify(['SUB', 's1', 'orders.getOrder', { teamId: 't-1', id: 'o-1' }]));
+    expect(checkedIn).toEqual(['tenant-beta']);
+    expect(beta.frames[0]).toMatchObject({ type: 'closed', subId: 's1', code: 'forbidden', status: 403 });
+
+    // 3. An unknown tenant's upgrade is the uniform 404 a route answers, and a failed lookup the 500; no socket opens.
+    const unknown = await upgrade('gamma.example.test');
+    expect(unknown).toBeInstanceOf(Response);
+    expect((unknown as Response).status).toBe(404);
+    const failed = await upgrade('broken.example.test');
+    expect((failed as Response).status).toBe(500);
+    expect(upgraded).toBeUndefined();
+    expect(lookups).toEqual(['alpha.example.test', 'beta.example.test', 'gamma.example.test', 'broken.example.test']);
+
+    // 4. A request that is no upgrade, or for another path, is not the socket's, and resolves nothing.
+    expect(mux.upgrade(new Request('http://alpha.example.test/api/subscriptions'), server)).toBeNull();
+    expect(mux.upgrade(new Request('http://alpha.example.test/api/other', { headers: { upgrade: 'websocket' } }), server)).toBeNull();
+    expect(lookups).toHaveLength(4);
     hub.close();
   });
 

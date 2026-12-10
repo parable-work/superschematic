@@ -88,6 +88,31 @@ func TestTypeScriptServerMountsTheMultiplexedSocket(t *testing.T) {
 	if strings.Contains(mainTS, "handleClose()") {
 		t.Errorf("main.ts calls the session's handleClose, which it does not have:\n%s", mainTS)
 	}
+	if strings.Contains(mainTS, "multiplexTenantResolver") {
+		t.Errorf("main.ts resolves a tenant for an API without tenancy:\n%s", mainTS)
+	}
+}
+
+// An API with tenancy and a multiplexed socket: the socket is upgraded
+// before the router's tenant middleware runs, so its route resolves the
+// tenant with the router's tenant options (#923), and fetch may answer the
+// upgrade's promise.
+func TestTypeScriptServerResolvesTheMultiplexedSocketsTenant(t *testing.T) {
+	failClosed := true
+	srv, mainTS := planSubscribableTypeScriptServerWith(t, "", &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions"},
+		&ir.TenancyConfig{Resolve: ir.TenancyResolveHost, FailClosedOnUnknownHost: &failClosed})
+	if !srv.HasMultiplexWebSocket() {
+		t.Fatal("expected HasMultiplexWebSocket() == true")
+	}
+	for _, want := range []string{
+		"resolveTenant: shopApiApi.multiplexTenantResolver(",
+		"Promise<Response | undefined> | undefined;",
+		"const upgraded = multiplex.upgrade(request, srv);",
+	} {
+		if !strings.Contains(mainTS, want) {
+			t.Errorf("main.ts missing %q:\n%s", want, mainTS)
+		}
+	}
 }
 
 // planSubscribableTypeScriptServer plans and writes a Bun server of an API
@@ -95,7 +120,19 @@ func TestTypeScriptServerMountsTheMultiplexedSocket(t *testing.T) {
 // (Postgres when empty), and returns the plan and its main.ts.
 func planSubscribableTypeScriptServer(t *testing.T, dialect string, subscriptions ...*apigen.SubscriptionsConfig) (*servergen.TypeScriptServer, string) {
 	t.Helper()
+	var subs *apigen.SubscriptionsConfig
+	if len(subscriptions) > 0 {
+		subs = subscriptions[0]
+	}
+	return planSubscribableTypeScriptServerWith(t, dialect, subs, nil)
+}
+
+// planSubscribableTypeScriptServerWith is planSubscribableTypeScriptServer
+// with the API's tenancy block, nil for none.
+func planSubscribableTypeScriptServerWith(t *testing.T, dialect string, subs *apigen.SubscriptionsConfig, tenancy *ir.TenancyConfig) (*servergen.TypeScriptServer, string) {
+	t.Helper()
 	schema := ir.NewSchema("shop-api", ir.SchemaKindAPI)
+	schema.Tenancy = tenancy
 	schema.Dependencies = []ir.ServiceRef{{Name: "shop-db", Kind: ir.SchemaKindDB}}
 	schema.Types["OrderView"] = &ir.TypeDef{
 		Name: "OrderView",
@@ -125,10 +162,6 @@ func planSubscribableTypeScriptServer(t *testing.T, dialect string, subscription
 		},
 	}
 
-	var subs *apigen.SubscriptionsConfig
-	if len(subscriptions) > 0 {
-		subs = subscriptions[0]
-	}
 	routes, err := apigen.Generate(schema, apigen.Options{SchemaName: "shop-api", Provider: sessionauth.Provider{}, Subscriptions: subs})
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)

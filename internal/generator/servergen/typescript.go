@@ -794,7 +794,11 @@ type TypeScriptAPI struct {
 
 	// Row-level multi-tenancy (#923): populated when the API or its database
 	// enables tenancy and the entrypoint builds a router.
-	HasTenancy                bool
+	HasTenancy bool
+	// RouterResolvesTenant: the API's router runs the tenant middleware
+	// (its schema has a tenancy block), so it exports the multiplexed
+	// socket's multiplexTenantResolver.
+	RouterResolvesTenant      bool
 	TenancyMode               string
 	FailClosedOnUnknownHost   bool
 	TenancyIssuerClaim        string

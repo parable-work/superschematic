@@ -900,7 +900,22 @@ export interface MultiplexRoute {
   readonly maxSubsPerConnection?: number;
   /** Where a subscription's terminal internal_error is logged (#1124). */
   readonly logger?: Logger;
+  /**
+   * Resolves the socket's tenant from its upgrade request before the
+   * upgrade, as the API's tenant middleware resolves a route's: the session
+   * then checks each caller and runs each frame, recheck and re-run in it. A
+   * Response it returns (an unknown tenant's uniform 404) answers the
+   * upgrade instead. requestTenantResolver (http-runtime/hono) makes one
+   * from TenantMiddlewareOptions.
+   */
+  readonly resolveTenant?: MultiplexTenantResolver | undefined;
 }
+
+/**
+ * Resolves a multiplexed socket's tenant from its upgrade request: the
+ * tenant, undefined for none, or the Response that refuses the upgrade.
+ */
+export type MultiplexTenantResolver = (request: Request) => Promise<TenantContext | Response | undefined>;
 
 /** What a connection's server socket carries: its session, and the bind of the socket to it. */
 export interface MultiplexSocketData {
@@ -929,8 +944,13 @@ export interface MultiplexUpgradeServer {
  * registrations and their stream slots.
  */
 export function multiplexWebSockets(routes: readonly MultiplexRoute[]): {
-  /** Undefined when the socket was upgraded, a 400 when the upgrade failed, null when request is no socket's. */
-  upgrade(request: Request, server: MultiplexUpgradeServer): Response | undefined | null;
+  /**
+   * Undefined when the socket was upgraded, a Response when the upgrade was
+   * refused (a 400 when it failed, or the route's resolveTenant's answer),
+   * null when request is no socket's. A route with resolveTenant answers a
+   * Promise, as Bun's fetch may.
+   */
+  upgrade(request: Request, server: MultiplexUpgradeServer): Response | undefined | null | Promise<Response | undefined>;
   readonly websocket: {
     open(ws: MultiplexServerSocket): void;
     message(ws: MultiplexServerSocket, message: string | Uint8Array): void;
@@ -938,42 +958,58 @@ export function multiplexWebSockets(routes: readonly MultiplexRoute[]): {
   };
 } {
   const decoder = new TextDecoder();
+  const accept = (
+    route: MultiplexRoute,
+    request: Request,
+    server: MultiplexUpgradeServer,
+    tenant: TenantContext | undefined
+  ): Response | undefined => {
+    let bound: MultiplexSocket | undefined;
+    const socket: MultiplexSocket = {
+      send(data) {
+        return bound ? bound.send(data) : false;
+      },
+      get bufferedAmount() {
+        return bound?.bufferedAmount;
+      },
+      close(code, reason) {
+        bound?.close(code, reason);
+      },
+    };
+    // The socket's request carries its credentials; each subscription's
+    // caller is checked from them by its route's authenticator (#696), in
+    // the tenant the upgrade resolved.
+    const session = new MultiplexSubscriptionSession({
+      socket,
+      hub: route.hub,
+      operations: route.operations,
+      ...(route.maxSubsPerConnection !== undefined ? { maxSubsPerConnection: route.maxSubsPerConnection } : {}),
+      ...(route.logger !== undefined ? { logger: route.logger } : {}),
+      ...(tenant !== undefined ? { tenant } : {}),
+      baseContext: multiplexBaseContext(request, server.requestIP?.(request)?.address),
+    });
+    const data: MultiplexSocketData = {
+      session,
+      bind: ws => {
+        bound = ws;
+      },
+    };
+    if (server.upgrade(request, { data })) return undefined;
+    session.handleSocketClose();
+    return new Response('WebSocket upgrade failed', { status: 400 });
+  };
   return {
     upgrade(request, server) {
       if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return null;
       const route = routes.find(r => r.path === new URL(request.url).pathname);
       if (!route) return null;
-      let bound: MultiplexSocket | undefined;
-      const socket: MultiplexSocket = {
-        send(data) {
-          return bound ? bound.send(data) : false;
-        },
-        get bufferedAmount() {
-          return bound?.bufferedAmount;
-        },
-        close(code, reason) {
-          bound?.close(code, reason);
-        },
-      };
-      // The socket's request carries its credentials; each subscription's
-      // caller is checked from them by its route's authenticator (#696).
-      const session = new MultiplexSubscriptionSession({
-        socket,
-        hub: route.hub,
-        operations: route.operations,
-        ...(route.maxSubsPerConnection !== undefined ? { maxSubsPerConnection: route.maxSubsPerConnection } : {}),
-        ...(route.logger !== undefined ? { logger: route.logger } : {}),
-        baseContext: multiplexBaseContext(request, server.requestIP?.(request)?.address),
-      });
-      const data: MultiplexSocketData = {
-        session,
-        bind: ws => {
-          bound = ws;
-        },
-      };
-      if (server.upgrade(request, { data })) return undefined;
-      session.handleSocketClose();
-      return new Response('WebSocket upgrade failed', { status: 400 });
+      const resolveTenant = route.resolveTenant;
+      if (!resolveTenant) return accept(route, request, server, undefined);
+      // The tenant is resolved before the upgrade, so an unknown tenant is
+      // refused as a route of the API would refuse it.
+      return resolveTenant(request).then(resolved =>
+        resolved instanceof Response ? resolved : accept(route, request, server, resolved)
+      );
     },
     websocket: {
       open(ws) {

@@ -224,10 +224,21 @@ pub const MULTIPLEX_MAX_SUBS_PER_CONNECTION: usize = {{ .MultiplexMaxSubsPerConn
 /// operation's route on `app`, carrying the upgrade request's headers, so
 /// each run passes the route's authentication, permissions and rate limit
 /// as a request of its own would.
+{{- if .HasTenancy }}
+///
+/// The socket's upgrade passes `tenancy`'s tenant layer, as a route's
+/// request does (#923): an unknown tenant is refused with the same 404, and
+/// the upgrade's parts carry the `TenantContext`, so each caller check at a
+/// subscription's open and before each run checks the caller in that
+/// tenant, its membership among it. A path-prefix tenant is named by a
+/// route's own path, which the socket's configured path is not: that
+/// socket resolves none, and each run resolves the tenant its route's path
+/// names.
+{{- end }}
 #[cfg(feature = "server")]
-fn with_multiplex_websocket(app: Router, state: Arc<RouterState>) -> Router {
+fn with_multiplex_websocket(app: Router, state: Arc<RouterState>{{ if .HasTenancy }}, tenancy: TenantResolutionConfig{{ end }}) -> Router {
     let routes = app.clone();
-    app.route(
+    let socket: Router = Router::new().route(
         MULTIPLEX_WEBSOCKET_PATH,
         get(move |request: axum::extract::Request| {
             let routes = routes.clone();
@@ -238,7 +249,15 @@ fn with_multiplex_websocket(app: Router, state: Arc<RouterState>) -> Router {
                 })
             }
         }),
-    )
+    );
+{{- if .HasTenancy }}
+    let socket = if tenancy.mode == TenancyMode::PathPrefix {
+        socket
+    } else {
+        socket.layer(tenant_layer(tenancy))
+    };
+{{- end }}
+    app.merge(socket)
 }
 
 /// The session of one socket: each subscribable operation, by its name and
@@ -508,6 +527,9 @@ fn mount(
     });
 {{- if .HasMultiplexWebSocket }}
     let multiplex_state = Arc::clone(&state);
+{{- if .HasTenancy }}
+    let multiplex_tenancy = tenancy.clone();
+{{- end }}
 {{- end }}
     let {{ if or .Endpoints .IdentityEndpoints .ManualEndpoints }}mut {{ end }}router: Router<Arc<RouterState>> = Router::new();
 {{- range .Endpoints }}
@@ -617,7 +639,7 @@ fn mount(
 {{- if .HasMultiplexWebSocket }};
     // The multiplexed subscription socket answers at its configured path,
     // outside the routes' layers, and runs each subscription through them.
-    with_multiplex_websocket(app, multiplex_state)
+    with_multiplex_websocket(app, multiplex_state{{ if .HasTenancy }}, multiplex_tenancy{{ end }})
 {{- end }}
 }
 {{- if .WebhookProviders }}

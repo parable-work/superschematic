@@ -263,6 +263,7 @@ func (api *TypeScriptAPI) planTenancy(o *tsrestgen.APIOutput, r *apigen.APIOutpu
 		api.TenancyIssuerClaim = r.TenancyIssuerClaim
 	}
 	if o != nil && o.HasTenancy {
+		api.RouterResolvesTenant = true
 		if o.TenancyMode != "" {
 			api.TenancyMode = o.TenancyMode
 		}

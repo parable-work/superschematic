@@ -177,6 +177,9 @@ import {
 {{- if .RouterNeedsORM }}
   requestOrm,
 {{- end }}
+{{- if and .HasTenancy .HasMultiplexWebSocket }}
+  requestTenantResolver,
+{{- end }}
 {{- if .HasMultiplexWebSocket }}
   subscriptionCallerCheck,
 {{- end }}
@@ -195,7 +198,7 @@ import {
 } from '{{ .RuntimePackage }}/hono';
 import { {{ if .MCP }}DEFAULT_OPENAPI_VERSION, {{ end }}mountOpenAPI, type OpenAPIOptions } from '{{ .RuntimePackage }}/openapi';
 {{- if .HasMultiplexWebSocket }}
-import { HttpProblem, type MultiplexOperationEntry, type RequestContext } from '{{ .RuntimePackage }}';
+import { HttpProblem, type MultiplexOperationEntry, {{ if .HasTenancy }}type MultiplexTenantResolver, {{ end }}type RequestContext } from '{{ .RuntimePackage }}';
 {{- end }}
 {{- if .IdempotencyTable }}
 import type { IdempotencyTable } from '{{ .RuntimePackage }}';
@@ -915,6 +918,16 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     }
     return resolveTenant(c, next);
   });
+{{- if .HasMultiplexWebSocket }}
+  // The multiplexed socket is upgraded outside the router, so it resolves
+  // its tenant with these options itself before the upgrade
+  // (multiplexTenantResolver). A path-prefix tenant is named by a route's
+  // own path, which the socket's configured path is not: its socket
+  // resolves none, and each run resolves the tenant its route's path names.
+  if (tenantOptions.mode !== 'path-prefix') {
+    multiplexTenantResolvers.set(router, requestTenantResolver(tenantOptions, { logger: options.logger }));
+  }
+{{- end }}
 {{- end }}
 {{- if .Endpoints }}
   // The per-operation options, each read once: an optional chain on
@@ -1328,6 +1341,24 @@ export function buildRequestRouter<E extends Env = Env>(
 
 /** The runtime options each router buildRouter built runs its routes with. */
 const multiplexRuntimes = new WeakMap<object, RouterRuntimeOptions>();
+{{- if .HasTenancy }}
+
+/** The tenant resolver of each router buildRouter built, over its tenant options (#923). */
+const multiplexTenantResolvers = new WeakMap<object, MultiplexTenantResolver>();
+
+/**
+ * The resolver of the multiplexed socket's tenant over router's tenant
+ * options, which a server passes as its MultiplexRoute's resolveTenant: the
+ * socket's upgrade then resolves the tenant as the router resolves a
+ * route's, refusing an unknown one with the same 404, and the socket checks
+ * each caller, the tenant's membership among it, and runs each
+ * subscription in it. Undefined for a path-prefix tenant, which the
+ * socket's path does not name, and for a router buildRouter did not build.
+ */
+export function multiplexTenantResolver<E extends Env = Env>(router: Hono<E>): MultiplexTenantResolver | undefined {
+  return multiplexTenantResolvers.get(router);
+}
+{{- end }}
 
 /** Configured single-socket multiplexed WebSocket path (outputs.api.subscriptions.multiplexWebSocket, #927). */
 export const multiplexWebSocketPath = {{ tsString .MultiplexWebSocketPath }};
