@@ -749,3 +749,158 @@ fn serve_is_a_future_a_server_of_many_threads_may_await() {
         StatusCode::UNSUPPORTED_MEDIA_TYPE
     );
 }
+
+/// An internal error is logged once, at error level, with the request id,
+/// the method, the tool's name for tools/call and the error, as a route's
+/// 500 is, and nothing of it reaches the client (#1170).
+#[cfg(feature = "logging")]
+mod internal_errors {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use superschematic_http_runtime::mcp::{
+        EventDefinition, EventError, EventPollRequest, EventPollResult, EventSet,
+        EventStreamRequest, EventStreamResult, EventSubscribeRequest, EventSubscribeResult,
+        EventUnsubscribeResult,
+    };
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    /// A store of one event whose every write fails as the SQL stores
+    /// fail: the internal error, with what the database said.
+    struct Refusing;
+
+    const CAUSE: &str =
+        "insert or update on table \"mcp_event_subscription\" violates row-level security policy";
+
+    fn refused() -> EventError {
+        EventError {
+            code: -32603,
+            message: format!("mcp events: subscribe failed: {CAUSE}"),
+            data: None,
+        }
+    }
+
+    #[async_trait]
+    impl EventSet for Refusing {
+        fn delivery_modes(&self) -> Vec<String> {
+            vec!["poll".to_owned(), "webhook".to_owned()]
+        }
+
+        async fn list(&self, _: &str) -> Result<Vec<EventDefinition>, EventError> {
+            Ok(vec![EventDefinition {
+                name: "ItemChanged".to_owned(),
+                description: None,
+                input_schema: json!({"type": "object"}),
+                payload_schema: json!({"type": "object"}),
+                delivery_modes: self.delivery_modes(),
+                required_permissions: Vec::new(),
+                retention_seconds: None,
+            }])
+        }
+
+        async fn poll(&self, _: &str, _: EventPollRequest) -> Result<EventPollResult, EventError> {
+            Err(refused())
+        }
+
+        async fn stream(
+            &self,
+            _: &str,
+            _: EventStreamRequest,
+        ) -> Result<EventStreamResult, EventError> {
+            Err(refused())
+        }
+
+        async fn subscribe(
+            &self,
+            _: &str,
+            _: EventSubscribeRequest,
+        ) -> Result<EventSubscribeResult, EventError> {
+            Err(refused())
+        }
+
+        async fn unsubscribe(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<EventUnsubscribeResult, EventError> {
+            Err(refused())
+        }
+    }
+
+    /// The JSON lines `exchange` logs, and its replies.
+    fn logged(exchange: impl FnOnce() -> Vec<Value>) -> (Vec<Value>, Vec<Value>) {
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&lines);
+        let layer = superschematic_http_runtime::logging::json_lines("shop-stack", "shop-api")
+            .with_writer(move |line| sink.lock().unwrap().push(line.to_string()));
+        let replies =
+            tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), exchange);
+        let lines = lines
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .filter(|line: &Value| line["level"] == "error")
+            .collect();
+        (replies, lines)
+    }
+
+    fn options() -> Options {
+        server()
+            .with_request_id("req-1170")
+            .with_events(Arc::new(Refusing))
+    }
+
+    #[test]
+    fn a_tool_that_fails_is_logged_with_its_method_tool_and_request_id() {
+        let (replies, lines) = logged(|| {
+            messages(&send_to(
+                &options(),
+                Method::POST,
+                &JSONRPC,
+                rpc(1, "tools/call", json!({"name": "broken", "arguments": {}})).to_string(),
+            ))
+        });
+        assert_eq!(
+            replies[0]["error"],
+            json!({"code": -32603, "message": "Internal error"})
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["msg"], "internal error");
+        assert_eq!(lines[0]["requestId"], "req-1170");
+        assert_eq!(lines[0]["mcpMethod"], "tools/call");
+        assert_eq!(lines[0]["tool"], "broken");
+        assert_eq!(lines[0]["code"], "internal_error");
+        assert_eq!(lines[0]["error"], "the database is down");
+    }
+
+    #[test]
+    fn a_store_whose_subscribe_fails_is_logged_and_its_error_stays_off_the_wire() {
+        let subscribe = json!({
+            "name": "ItemChanged",
+            "callbackUrl": "https://hooks.example.com/items",
+            "secret": "whsec_c2VjcmV0",
+        });
+        let (replies, lines) = logged(|| {
+            messages(&send_to(
+                &options(),
+                Method::POST,
+                &JSONRPC,
+                rpc(2, "events/subscribe", subscribe).to_string(),
+            ))
+        });
+        assert_eq!(
+            replies[0]["error"],
+            json!({"code": -32603, "message": "Internal error"})
+        );
+        assert!(!replies[0].to_string().contains("row-level"), "{replies:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["msg"], "internal error");
+        assert_eq!(lines[0]["requestId"], "req-1170");
+        assert_eq!(lines[0]["mcpMethod"], "events/subscribe");
+        assert!(lines[0].get("tool").is_none(), "{lines:?}");
+        assert_eq!(
+            lines[0]["error"],
+            format!("mcp events: subscribe failed: {CAUSE}")
+        );
+    }
+}

@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/http/go/worker"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
@@ -1801,8 +1802,20 @@ func (n *Notifier) WorkerQueue() worker.Queue {
 			claims, err := queue.Claim(ctx, count, lease)
 			out := make([]worker.Message, 0, len(claims))
 			for _, claim := range claims {
-				work := claim.Work
-				out = append(out, worker.Message{ID: claim.ID, Token: claim.Token, Attempt: claim.Attempt, Handle: func(ctx context.Context) error { return n.Handle(ctx, work) }})
+				work, tenant := claim.Work, claim.TenantID
+				out = append(out, worker.Message{ID: claim.ID, Token: claim.Token, Attempt: claim.Attempt, Handle: func(ctx context.Context) error {
+					// A message a tenant's change enqueued is handled in
+					// that tenant, as a worker of a tenant's queue handles
+					// one (#1166): its route's transaction is the tenant's.
+					if tenant != "" {
+						tc, err := tenancy.RestoreForWorker(tenant)
+						if err != nil {
+							return err
+						}
+						ctx = tenancy.WithContext(ctx, tc)
+					}
+					return n.Handle(ctx, work)
+				}})
 			}
 			return out, err
 		},

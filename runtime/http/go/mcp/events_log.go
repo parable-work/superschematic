@@ -28,8 +28,10 @@ type eventLog struct {
 	maxRetained int
 }
 
-// logEntry is an occurrence to append.
+// logEntry is an occurrence to append: on a log tenancy scopes, in
+// tenant (#1166).
 type logEntry struct {
+	tenant                   string
 	name                     string
 	eventID                  string
 	subjectTable, subjectKey string
@@ -57,13 +59,18 @@ func value(ctx context.Context, r logRunner, query string, args ...any) (any, bo
 	return rows[0]["v"], true, nil
 }
 
-// lock takes the log's advisory lock for the transaction, on Postgres;
-// SQLite's transaction holds the database.
-func (l eventLog) lock(ctx context.Context, r logRunner) error {
+// lock takes the log's advisory lock for the transaction, on Postgres,
+// the tenant's on a log tenancy scopes, whose seq counts per tenant
+// (#1166); SQLite's transaction holds the database.
+func (l eventLog) lock(ctx context.Context, r logRunner, tenant string) error {
 	if r.dialectOf() != Postgres {
 		return nil
 	}
-	if _, err := r.exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", EventsNotifyChannel+":"+l.table.name); err != nil {
+	key := EventsNotifyChannel + ":" + l.table.name
+	if l.table.tenant != "" {
+		key += ":" + tenant
+	}
+	if _, err := r.exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", key); err != nil {
 		return fmt.Errorf("mcp: lock the event log: %w", err)
 	}
 	return nil
@@ -71,12 +78,15 @@ func (l eventLog) lock(ctx context.Context, r logRunner) error {
 
 // append writes e under the next seq, keeps the log to its retention and
 // notifies, under the lock the caller took: the seq, and whether it
-// appended, false when the log holds e's event id under its name.
+// appended, false when the log holds e's event id under its name. On a
+// log tenancy scopes every statement keeps to e's tenant, and seq counts
+// the tenant's occurrences, so a tenant's cursor starts at 1 (#1166).
 func (l eventLog) append(ctx context.Context, r logRunner, now time.Time, e logEntry) (int64, bool, error) {
 	d, t := r.dialectOf(), l.table
+	inTenant, tenantArgs := t.where(e.tenant)
 	eventID := EventRowID(e.eventID)
 	if e.eventID != "" {
-		seq, found, err := value(ctx, r, "SELECT "+t.c("seq")+" AS v FROM "+t.name+" WHERE "+t.c("eventId")+" = ? AND "+t.c("name")+" = ?", eventID, e.name)
+		seq, found, err := value(ctx, r, "SELECT "+t.c("seq")+" AS v FROM "+t.name+" WHERE "+t.c("eventId")+" = ? AND "+t.c("name")+" = ?"+inTenant, append([]any{eventID, e.name}, tenantArgs...)...)
 		if err != nil {
 			return 0, false, fmt.Errorf("mcp: read the event log: %w", err)
 		}
@@ -84,13 +94,23 @@ func (l eventLog) append(ctx context.Context, r logRunner, now time.Time, e logE
 			return int64Of(seq), false, nil
 		}
 	}
-	seq, _, err := value(ctx, r, "INSERT INTO "+t.name+" ("+t.c("id")+", "+t.c("seq")+", "+t.c("eventId")+", "+t.c("name")+", "+t.c("subjectTable")+", "+t.c("subjectKey")+", "+t.c("payloadJson")+", "+t.c("createdAt")+") SELECT "+castIn(d, "?", "UUID")+", COALESCE(MAX("+t.c("seq")+"), 0) + 1, "+castIn(d, "?", "UUID")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "JSONB")+", "+castIn(d, "?", "TIMESTAMPTZ")+" FROM "+t.name+" RETURNING "+t.c("seq")+" AS v",
-		newRowID(), eventID, e.name, e.subjectTable, e.subjectKey, jsonArg(e.data), atIn(d, e.at))
+	columns, values, args := "", "", []any{}
+	if t.tenant != "" {
+		columns, values, args = t.tenant+", ", castIn(d, "?", "UUID")+", ", []any{e.tenant}
+	}
+	args = append(args, newRowID(), eventID, e.name, e.subjectTable, e.subjectKey, jsonArg(e.data), atIn(d, e.at))
+	of := ""
+	if t.tenant != "" {
+		of = " WHERE " + t.tenant + " = ?"
+		args = append(args, e.tenant)
+	}
+	seq, _, err := value(ctx, r, "INSERT INTO "+t.name+" ("+columns+t.c("id")+", "+t.c("seq")+", "+t.c("eventId")+", "+t.c("name")+", "+t.c("subjectTable")+", "+t.c("subjectKey")+", "+t.c("payloadJson")+", "+t.c("createdAt")+") SELECT "+values+castIn(d, "?", "UUID")+", COALESCE(MAX("+t.c("seq")+"), 0) + 1, "+castIn(d, "?", "UUID")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "JSONB")+", "+castIn(d, "?", "TIMESTAMPTZ")+" FROM "+t.name+of+" RETURNING "+t.c("seq")+" AS v",
+		args...)
 	if err != nil {
 		return 0, false, fmt.Errorf("mcp: append to the event log: %w", err)
 	}
 	n := int64Of(seq)
-	if err := l.retain(ctx, r, now, n); err != nil {
+	if err := l.retain(ctx, r, now, e.tenant, n); err != nil {
 		return 0, false, err
 	}
 	if d == Postgres {
@@ -102,20 +122,22 @@ func (l eventLog) append(ctx context.Context, r logRunner, now time.Time, e logE
 }
 
 // retain deletes the occurrences past their event's retention and past
-// maxRetained, keeping last, the seq just appended, always.
-func (l eventLog) retain(ctx context.Context, r logRunner, now time.Time, last int64) error {
+// maxRetained, keeping last, the seq just appended, always: of tenant's
+// occurrences on a log tenancy scopes.
+func (l eventLog) retain(ctx context.Context, r logRunner, now time.Time, tenant string, last int64) error {
 	t, d := l.table, r.dialectOf()
+	inTenant, tenantArgs := t.where(tenant)
 	for _, name := range l.order {
 		keep := l.retention[name]
 		if keep <= 0 {
 			keep = DefaultEventRetention
 		}
-		if _, err := r.exec(ctx, "DELETE FROM "+t.name+" WHERE "+t.c("name")+" = ? AND "+t.c("createdAt")+" < ? AND "+t.c("seq")+" < ?", name, atIn(d, now.Add(-keep)), last); err != nil {
+		if _, err := r.exec(ctx, "DELETE FROM "+t.name+" WHERE "+t.c("name")+" = ? AND "+t.c("createdAt")+" < ? AND "+t.c("seq")+" < ?"+inTenant, append([]any{name, atIn(d, now.Add(-keep)), last}, tenantArgs...)...); err != nil {
 			return fmt.Errorf("mcp: retain the event log: %w", err)
 		}
 	}
 	if l.maxRetained > 0 {
-		if _, err := r.exec(ctx, "DELETE FROM "+t.name+" WHERE "+t.c("seq")+" <= ?", last-int64(l.maxRetained)); err != nil {
+		if _, err := r.exec(ctx, "DELETE FROM "+t.name+" WHERE "+t.c("seq")+" <= ?"+inTenant, append([]any{last - int64(l.maxRetained)}, tenantArgs...)...); err != nil {
 			return fmt.Errorf("mcp: retain the event log: %w", err)
 		}
 	}

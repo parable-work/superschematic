@@ -305,6 +305,16 @@ func run(logger *zap.Logger) error {
 						Attempt:     claim.Attempt,
 						Traceparent: claim.Traceparent,
 						Handle: func(ctx context.Context) error {
+{{- if .MCPEvents.DeliveryTenant }}
+							// A delivery is its tenant's: it is read and
+							// recorded in the tenant it was enqueued in
+							// (#1166).
+							tc, err := tenancy.RestoreForWorker(claim.TenantID)
+							if err != nil {
+								return err
+							}
+							ctx = tenancy.WithContext(ctx, tc)
+{{- end }}
 							return {{ .Var }}MCPDeliveries.Deliver(ctx, claim.ID)
 						},
 					}

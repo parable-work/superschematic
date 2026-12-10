@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/parable-work/superschematic/runtime/http/go/internal/sqldialect"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
@@ -43,10 +45,49 @@ const (
 const EventsNotifyChannel = "superschematic_mcp_events"
 
 // sqlTable is one of the expanded tables: its name and its columns by
-// field, each quoted.
+// field, each quoted, and its tenant column, quoted, when tenancy scopes
+// it (#1166), empty for a table of the deployment.
 type sqlTable struct {
 	name    string
 	columns map[string]string
+	tenant  string
+}
+
+// scopedBy is t with tenant, the column of the tenant a row belongs to,
+// unquoted; t as it is for none.
+func (t sqlTable) scopedBy(tenant string) sqlTable {
+	if tenant != "" {
+		t.tenant = sqldialect.QuoteIdent(tenant)
+	}
+	return t
+}
+
+// ErrNoTenant refuses a statement on an event table tenancy scopes when
+// its context carries no tenant (#1166), as a repository refuses one.
+var ErrNoTenant = errors.New("mcp: no tenant context: the event tables are a tenant's")
+
+// tenantOf is the tenant a statement on t names: the tenant of ctx, the
+// request's or the one a worker restored, for a table tenancy scopes;
+// "" for one it does not. ErrNoTenant when t is a tenant's and ctx carries
+// none.
+func (t sqlTable) tenantOf(ctx context.Context) (string, error) {
+	if t.tenant == "" {
+		return "", nil
+	}
+	tc, ok := tenancy.FromContext(ctx)
+	if !ok || tc.IsZero() {
+		return "", ErrNoTenant
+	}
+	return tc.TenantID(), nil
+}
+
+// where is the condition that keeps a statement on t to tenant, with its
+// argument, leading " AND "; none for a table tenancy does not scope.
+func (t sqlTable) where(tenant string) (string, []any) {
+	if t.tenant == "" {
+		return "", nil
+	}
+	return " AND " + t.tenant + " = ?", []any{tenant}
 }
 
 // newSQLTable is the table name with columns, by field; a field the map
@@ -124,6 +165,44 @@ func (s sqlStore) query(ctx context.Context, q querier, query string, args ...an
 
 func (s sqlStore) queryRow(ctx context.Context, q querier, query string, args ...any) *sql.Row {
 	return q.QueryRowContext(ctx, s.bind(query), args...)
+}
+
+// within runs fn against the database: on Postgres, when scoped (a
+// statement on a table tenancy scopes), in a transaction that sets
+// tenant for row-level security, or with an empty tenant the bypass of a
+// sweep across tenants, as the ORM sets them (#1166); otherwise on the
+// handle.
+func (s sqlStore) within(ctx context.Context, scoped bool, tenant string, fn func(q querier) error) error {
+	if !scoped || s.dialect != Postgres {
+		return fn(s.db)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollback(tx)
+	if err := setTenant(ctx, tx, tenant); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setTenant sets tenant, or with an empty one the bypass, for the rest of
+// the Postgres transaction tx.
+func setTenant(ctx context.Context, tx querier, tenant string) error {
+	var err error
+	if tenant != "" {
+		_, err = tx.ExecContext(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenant)
+	} else {
+		_, err = tx.ExecContext(ctx, "SELECT set_config('app.tenant_bypass', 'on', true)")
+	}
+	if err != nil {
+		return fmt.Errorf("mcp: set the tenant: %w", err)
+	}
+	return nil
 }
 
 // clock is the store's time now, in UTC, to the millisecond both dialects

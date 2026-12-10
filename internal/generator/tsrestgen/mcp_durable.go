@@ -60,9 +60,12 @@ type DepsMCPEvents struct {
 
 // MCPTable is an expanded table's names: its class, its SQL table, and
 // each column by the member the runtime's table interface names it.
+// Tenant is the tenant column of a tenant-scoped @mcpEvents table (#1166),
+// empty for one of the deployment.
 type MCPTable struct {
 	Type    string
 	Table   string
+	Tenant  string
 	Columns []MCPColumn
 }
 
@@ -84,7 +87,11 @@ func (t MCPTable) literal(withType bool) string {
 	if withType {
 		b.WriteString("type: " + tsString(t.Type) + ", ")
 	}
-	b.WriteString("table: " + tsString(t.Table) + ", columns: { " + strings.Join(cols, ", ") + " } }")
+	b.WriteString("table: " + tsString(t.Table) + ", ")
+	if t.Tenant != "" {
+		b.WriteString("tenant: " + tsString(t.Tenant) + ", ")
+	}
+	b.WriteString("columns: { " + strings.Join(cols, ", ") + " } }")
 	return b.String()
 }
 

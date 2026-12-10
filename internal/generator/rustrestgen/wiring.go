@@ -126,6 +126,13 @@ type DepsWiring struct {
 	McpEventSubscriptions string
 	McpEventSubscription  string
 
+	// McpEventLogTenant and McpEventSubscriptionsTenant are the tenant
+	// columns of the log and the subscriptions when they are @tenantScoped
+	// (#1166), empty for a table of the deployment: the event set names
+	// the tenant in each statement on them.
+	McpEventLogTenant           string
+	McpEventSubscriptionsTenant string
+
 	// McpDeliveries is the @queue() @mcpEvents("deliveries") class
 	// (#1106), empty without one or without the subscriptions, with
 	// McpDeliveriesConst its descriptor's constant: each message a
@@ -203,9 +210,10 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 		}
 	}
 	if t := db.MCPEventsPart(ir.MCPEventsPartLog); t != nil {
-		w.McpEventLog = sqlNameOf(t)
+		w.McpEventLog, w.McpEventLogTenant = sqlNameOf(t), mcpEventsTenant(t)
 		if s := db.MCPEventsPart(ir.MCPEventsPartSubscriptions); s != nil {
 			w.McpEventSubscriptions, w.McpEventSubscription = sqlNameOf(s), s.Name
+			w.McpEventSubscriptionsTenant = mcpEventsTenant(s)
 			if d := db.MCPEventsPart(ir.MCPEventsPartDeliveries); d != nil {
 				w.McpDeliveries, w.McpDeliveriesConst = d.Name, rustgen.QueueConst(d.Name)
 			}
@@ -555,20 +563,44 @@ func (w *DepsWiring) McpTaskTableExpr() string {
 	return "&McpTaskTable {\n            table: " + strconv.Quote(w.McpTasks) + ",\n            ..McpTaskTable::DEFAULT\n        }"
 }
 
+// mcpEventsTenant is the tenant column of an @mcpEvents table that is
+// @tenantScoped (#1166), as the SQL generator writes it; empty for one of
+// the deployment.
+func mcpEventsTenant(t *ir.TypeDef) string {
+	if t.TenantScoped && !t.TenantGlobal {
+		return "tenant_id"
+	}
+	return ""
+}
+
 // McpEventLogTableExpr is the McpEventLogTable of the database's
 // @mcpEvents("log") table.
 func (w *DepsWiring) McpEventLogTableExpr() string {
-	if w.McpEventLog == "mcp_event_log" {
+	if w.McpEventLog == "mcp_event_log" && w.McpEventLogTenant == "" {
 		return "&McpEventLogTable::DEFAULT"
 	}
-	return "&McpEventLogTable {\n            table: " + strconv.Quote(w.McpEventLog) + ",\n            ..McpEventLogTable::DEFAULT\n        }"
+	fields := ""
+	if w.McpEventLog != "mcp_event_log" {
+		fields += "            table: " + strconv.Quote(w.McpEventLog) + ",\n"
+	}
+	if w.McpEventLogTenant != "" {
+		fields += "            tenant: Some(" + strconv.Quote(w.McpEventLogTenant) + "),\n"
+	}
+	return "&McpEventLogTable {\n" + fields + "            ..McpEventLogTable::DEFAULT\n        }"
 }
 
 // McpEventSubscriptionTableExpr is the McpEventSubscriptionTable of the
 // database's @mcpEvents("subscriptions") table.
 func (w *DepsWiring) McpEventSubscriptionTableExpr() string {
-	if w.McpEventSubscriptions == "mcp_event_subscription" && w.McpEventSubscription == "McpEventSubscription" {
+	if w.McpEventSubscriptions == "mcp_event_subscription" && w.McpEventSubscription == "McpEventSubscription" && w.McpEventSubscriptionsTenant == "" {
 		return "&McpEventSubscriptionTable::DEFAULT"
 	}
-	return "&McpEventSubscriptionTable {\n                type_name: " + strconv.Quote(w.McpEventSubscription) + ",\n                table: " + strconv.Quote(w.McpEventSubscriptions) + ",\n                ..McpEventSubscriptionTable::DEFAULT\n            }"
+	fields := ""
+	if w.McpEventSubscriptions != "mcp_event_subscription" || w.McpEventSubscription != "McpEventSubscription" {
+		fields += "                type_name: " + strconv.Quote(w.McpEventSubscription) + ",\n                table: " + strconv.Quote(w.McpEventSubscriptions) + ",\n"
+	}
+	if w.McpEventSubscriptionsTenant != "" {
+		fields += "                tenant: Some(" + strconv.Quote(w.McpEventSubscriptionsTenant) + "),\n"
+	}
+	return "&McpEventSubscriptionTable {\n" + fields + "                ..McpEventSubscriptionTable::DEFAULT\n            }"
 }

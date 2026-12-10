@@ -7,7 +7,9 @@ failure is no HttpProblem answers 500 internal_error and sends nothing of
 the error; the error is written here, once, at error level, as the Go
 runtime's SanitizedInternalError writes it through zap. The line holds
 the request id, the operation, the error's message, the messages of its
-cause chain and, for a database error, its SQLSTATE.
+cause chain and, for a database error, its SQLSTATE. The MCP endpoint's
+-32603 "Internal error" is logged the same way, with the MCP method and,
+for tools/call, the tool (#1170).
 */
 
 /** How deep a cause chain is followed; a chain that loops stops sooner. */
@@ -62,12 +64,16 @@ export function internalErrorFields(error: unknown): LogFields {
   return fields;
 }
 
-/** Where a failure happened: the request, and the operation when a route's. */
+/** Where a failure happened: the request, and the operation when a route's, or the MCP method and tool when the MCP endpoint's (#1170). */
 export interface FailureSite {
   readonly requestId: string;
   readonly operation?: string;
   readonly method?: string;
   readonly path?: string;
+  /** The JSON-RPC method of an MCP request: tools/call, events/subscribe. */
+  readonly mcpMethod?: string;
+  /** The tool a tools/call named. */
+  readonly tool?: string;
 }
 
 /** The site of a route's request. */
@@ -85,6 +91,8 @@ export function logInternalError(logger: Logger | undefined, site: FailureSite, 
   if (site.operation !== undefined) where.operation = site.operation;
   if (site.method !== undefined) where.method = site.method;
   if (site.path !== undefined) where.path = site.path;
+  if (site.mcpMethod !== undefined) where.mcpMethod = site.mcpMethod;
+  if (site.tool !== undefined) where.tool = site.tool;
   try {
     (logger ?? fallbackLogger()).error(msg, { ...where, ...internalErrorFields(error) });
   } catch {

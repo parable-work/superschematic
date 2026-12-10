@@ -68,6 +68,13 @@ func (a *API) MCPGate() bool { return a.MCP && a.Wiring != nil && a.Wiring.Agent
 // source or a @searchable table, which the wiring reads.
 func (a *API) MCPTools() bool { return a.MCP && a.Wiring.CrossTables() }
 
+// RestoresMCPDeliveryTenant reports whether the deliveries worker runs a
+// delivery in the tenant its claim was enqueued in: tenancy scopes the
+// deliveries queue (#1166).
+func (a *API) RestoresMCPDeliveryTenant() bool {
+	return a.MCPEvents != nil && a.MCPEvents.Webhooks() && a.MCPEvents.DeliveryTenant != ""
+}
+
 // MCPOptions are the members of the API's Config.MCP the entrypoint sets.
 func (a *API) MCPOptions() []string {
 	var out []string

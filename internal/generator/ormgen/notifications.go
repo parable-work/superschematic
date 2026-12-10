@@ -29,8 +29,11 @@ type NotificationsModel struct {
 	Definitions string
 
 	// Dispatch is the @notifier("dispatch") queue's class, the message's
-	// type in the types package.
-	Dispatch string
+	// type in the types package. DispatchTenantScoped is true when
+	// tenancy scopes the queue, whose claims carry the tenant a message
+	// was raised in, which the notifier routes it in (#1166).
+	Dispatch             string
+	DispatchTenantScoped bool
 
 	// Tables are the repositories a record is read, found and updated
 	// through, by type, sorted.
@@ -148,7 +151,7 @@ func notificationsOf(schema *ir.Schema, tables []sqlutil.TableModel, repositorie
 		byType[tables[i].Type] = &tables[i]
 	}
 	defs := notifierDefinitions{Parts: map[string]notifierPartDef{}, Tables: map[string]notifierTableDef{}}
-	model := &NotificationsModel{Dispatch: dispatch.Name}
+	model := &NotificationsModel{Dispatch: dispatch.Name, DispatchTenantScoped: dispatch.TenantScoped && schema.HasTenancy()}
 	for _, repo := range repositories {
 		td := schema.Types[repo.TypeName]
 		t := byType[repo.TypeName]

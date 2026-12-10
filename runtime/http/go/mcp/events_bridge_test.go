@@ -159,6 +159,12 @@ func (h *bridgeHost) Record(ctx context.Context, typeName, key string) (map[stri
 	if p.Subject != "" && slices.Contains(h.readers[key], p.Subject) {
 		return row, true, nil
 	}
+	// A row whose audience names a team the principal is in (#1167).
+	for _, team := range p.Teams {
+		if slices.Contains(h.readers[key], team) {
+			return row, true, nil
+		}
+	}
 	return nil, false, nil
 }
 
@@ -635,6 +641,97 @@ func TestWebhookDeliveriesSignRetryAndDeadLetter(t *testing.T) {
 		}
 		if n := count(t, db, d, "mcp_event_delivery_queue", "subscription_id = ?", rejectingSub); n != 2 {
 			t.Errorf("the disabled subscription has %d deliveries, want the 2 before it was disabled", n)
+		}
+	})
+}
+
+// teamHost is a routing transaction's host over a database with teams,
+// which it reads a subscriber's in, as the generated ORM's host does.
+type teamHost struct {
+	*bridgeHost
+	*teamAuthority
+}
+
+// teamAuthority is a database's teams, by member, which a test changes.
+type teamAuthority struct {
+	mu      sync.Mutex
+	members map[string][]string
+	reads   int
+}
+
+func (a *teamAuthority) Teams(_ context.Context, ids []string) ([]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.reads++
+	var out []string
+	for _, id := range ids {
+		out = append(out, a.members[id]...)
+	}
+	return out, nil
+}
+
+// TestEventBridgeReadsASubscribersTeamsAtEachFanOut: a subscriber in a
+// team is delivered the event of a row whose audience names the team, as
+// a poll of theirs reads it; one outside the team is not, and a member
+// removed from the team after subscribing and before the event is not
+// (#1167).
+func TestEventBridgeReadsASubscribersTeamsAtEachFanOut(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, d sqlDatabase) {
+		ctx := context.Background()
+		db := d.open(t)
+		host := &bridgeHost{
+			db: db, sqlite: d.dialect == mcp.SQLite,
+			tasks:   map[string]map[string]any{"t1": {"id": "t1", "state": "open"}},
+			readers: map[string][]string{"t1": {"team-ops"}},
+			perms:   map[string][]string{"mem": {"tasks.read"}, "out": {"tasks.read"}, "gone": {"tasks.read"}},
+		}
+		teams := &teamAuthority{members: map[string][]string{"mem": {"team-ops"}, "gone": {"team-ops"}}}
+		store := eventStore(t, d, db, mcp.SQLEventStoreOptions{Definitions: bridgeDefs, WebhookPolicy: &mcp.WebhookPolicy{AllowCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, AllowHTTP: true}})
+		subscribed := map[string]string{}
+		for _, who := range []string{"mem", "out", "gone"} {
+			res, err := store.Subscribe(caller(who, access.KindUser, "tasks.read"), who, mcp.EventSubscribeRequest{Name: "task.changed", CallbackURL: "http://127.0.0.1:9/" + who, Secret: "0123456789abcdef0123"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			subscribed[rowID(res.SubscriptionID)] = who
+		}
+		// Gone leaves the team before the event.
+		teams.mu.Lock()
+		delete(teams.members, "gone")
+		teams.mu.Unlock()
+		bridge, err := mcp.NewEventBridge(mcp.EventBridgeOptions{
+			Tables:      bridgeTables,
+			Definitions: bridgeDefs,
+			Sources:     []mcp.EventSource{{Name: "task.changed", Table: "Task", Kind: "changed"}},
+			Access:      bridgeAccess,
+			UserRoles:   true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := host.Transaction(ctx, func(h notifications.Host) error {
+			return bridge.Bridge(ctx, teamHost{h.(*bridgeHost), teams}, mcp.BridgedEvent{ID: "e1", Table: "Task", Key: "t1", Kind: "changed"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := db.Query("SELECT CAST(subscription_id AS TEXT) FROM mcp_event_delivery_queue")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var to []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			to = append(to, subscribed[id])
+		}
+		_ = rows.Close()
+		if !slices.Equal(to, []string{"mem"}) {
+			t.Errorf("delivered to %v, want the team's member alone", to)
+		}
+		if teams.reads == 0 {
+			t.Error("the fan-out read no subscriber's teams")
 		}
 	})
 }

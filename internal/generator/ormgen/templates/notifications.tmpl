@@ -279,7 +279,7 @@ func (q notifierQueue) Claim(ctx context.Context, n int, lease time.Duration) ([
 	claims, err := q.queue.Claim(ctx, n, lease)
 	out := make([]notifications.Claim, 0, len(claims))
 	for _, claim := range claims {
-		out = append(out, notifications.Claim{ID: claim.ID, Token: claim.Token, Attempt: claim.Attempt, Work: notifierWork(claim.Message)})
+		out = append(out, notifications.Claim{ID: claim.ID, Token: claim.Token, Attempt: claim.Attempt, Work: notifierWork(claim.Message){{ if .Notifications.DispatchTenantScoped }}, TenantID: claim.TenantID{{ end }}})
 	}
 	return out, err
 }
@@ -616,3 +616,61 @@ func (h notifierHost) Seated(ctx context.Context, typeName, key, seat string) ([
 {{- end }}
 	return nil, false, nil
 }
+{{- if and .Access .Access.Teams }}
+
+// Teams are the teams ids are members of, directly or through another
+// team, read through the host, in its transaction when it runs in one
+// (#1167): what the MCP event bridge reads a webhook subscriber's teams
+// through at each fan-out, as the team authenticator reads a caller's
+// (Database.Teams), so a member removed from a team is refused its rows
+// from the next event on.
+func (h notifierHost) Teams(ctx context.Context, ids []string) ([]string, error) {
+	starts := teamStarts(ids)
+	if len(starts) == 0 {
+		return nil, nil
+	}
+	statement, param := "SELECT CAST(id AS TEXT) AS id FROM ("+teamsStatement+") AS t", any(nil)
+{{- if .SQLite }}
+	if h.lite != nil {
+		texts := make([]string, len(starts))
+		for i, id := range starts {
+			texts[i] = id.ToUUID().String()
+		}
+		raw, err := json.Marshal(texts)
+		if err != nil {
+			return nil, err
+		}
+		statement, param = "SELECT CAST(id AS TEXT) AS id FROM ("+sqliteTeamsStatement+") AS t", string(raw)
+	}
+{{- end }}
+	if param == nil {
+		uuids := make([][16]byte, len(starts))
+		for i, id := range starts {
+			uuids[i] = [16]byte(id.ToUUID())
+		}
+		param = uuids
+	}
+	rows, err := h.Query(ctx, statement, param)
+	if err != nil {
+		return nil, fmt.Errorf("orm: read a subscriber's teams: %w", err)
+	}
+	teams := make([]string, 0, len(rows))
+	for _, row := range rows {
+		var text string
+		switch v := row["id"].(type) {
+		case string:
+			text = v
+		case []byte:
+			text = string(v)
+		}
+		id, err := ParseUserID(text)
+		if err != nil {
+			return nil, fmt.Errorf("orm: read a subscriber's teams: %w", err)
+		}
+		teams = append(teams, id.ToUUID().String())
+	}
+	return teams, nil
+}
+
+var _ access.TeamAuthority = notifierHost{}
+{{- end }}

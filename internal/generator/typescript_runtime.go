@@ -205,9 +205,9 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 		deps.MCPTasks = &tsrestgen.DepsMCPTasks{Tasks: mcpTableOf(db, tasks, mcpTaskMembers), Work: work.Name}
 	}
 	if log := db.MCPEventsPart(ir.MCPEventsPartLog); log != nil {
-		deps.MCPEvents = &tsrestgen.DepsMCPEvents{Log: mcpTableOf(db, log, mcpEventLogMembers)}
+		deps.MCPEvents = &tsrestgen.DepsMCPEvents{Log: mcpEventTableOf(db, log, mcpEventLogMembers)}
 		if subs := db.MCPEventsPart(ir.MCPEventsPartSubscriptions); subs != nil {
-			table := mcpTableOf(db, subs, mcpEventSubscriptionMembers)
+			table := mcpEventTableOf(db, subs, mcpEventSubscriptionMembers)
 			deps.MCPEvents.Subscriptions = &table
 		}
 		if deliveries := db.MCPEventsPart(ir.MCPEventsPartDeliveries); deliveries != nil && deliveries.Queue != nil {
@@ -240,6 +240,17 @@ func mcpTableOf(db *ir.Schema, td *ir.TypeDef, members []string) tsrestgen.MCPTa
 			}
 		}
 		out.Columns = append(out.Columns, tsrestgen.MCPColumn{Member: member, Column: column})
+	}
+	return out
+}
+
+// mcpEventTableOf is an @mcpEvents table's names, as mcpTableOf's, and its
+// tenant column when tenancy scopes it (#1166): the event store names the
+// tenant in every statement on it, as the idempotency store does (#1122).
+func mcpEventTableOf(db *ir.Schema, td *ir.TypeDef, members []string) tsrestgen.MCPTable {
+	out := mcpTableOf(db, td, members)
+	if td.TenantScoped && !td.TenantGlobal {
+		out.Tenant = ir.TenantIDColumn
 	}
 	return out
 }

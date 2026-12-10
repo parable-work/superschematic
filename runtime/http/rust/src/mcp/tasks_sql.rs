@@ -250,11 +250,13 @@ fn chain(err: &(dyn std::error::Error + 'static)) -> String {
     text
 }
 
+// internal is the internal error of a store's failure, which carries
+// what failed: the endpoint logs it, once, and answers "Internal error"
+// (#1170); a worker logs it as its message's failure.
 fn internal(operation: &str, err: impl std::fmt::Display) -> TaskError {
-    tracing::error!(operation, error = %err, "mcp tasks store failed");
     TaskError {
         code: INTERNAL_ERROR,
-        message: format!("mcp tasks: {operation} failed"),
+        message: format!("mcp tasks: {operation} failed: {err}"),
         data: None,
     }
 }

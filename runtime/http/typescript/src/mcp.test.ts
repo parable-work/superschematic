@@ -508,3 +508,106 @@ describe('the transport', () => {
     expect(unknown).toMatchObject({ status: 404, body: { error: { code: -32601 } } });
   });
 });
+
+describe('an internal error (#1170)', () => {
+  /** A logger that keeps each line it is given. */
+  const recording = () => {
+    const lines: Array<{ level: string; msg: string; fields: Record<string, unknown> }> = [];
+    const at =
+      (level: string) =>
+      (msg: string, fields: Record<string, unknown> = {}) =>
+        lines.push({ level, msg, fields });
+    const logger = { debug: at('debug'), info: at('info'), warn: at('warn'), error: at('error'), child: () => logger };
+    return { logger, lines };
+  };
+  const internal = { jsonrpc: '2.0', id: 0, error: { code: -32603, message: 'Internal error' } };
+  const modern = { ...JSONRPC, 'mcp-protocol-version': '2026-07-28' };
+  const meta = {
+    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+    'io.modelcontextprotocol/clientInfo': { name: 't', version: '1' },
+    'io.modelcontextprotocol/clientCapabilities': {},
+  };
+
+  test("a tool whose handler throws answers -32603, and the endpoint's logger holds one error line with the method and the tool", async () => {
+    const { logger, lines } = recording();
+    const throwing: McpToolSet = {
+      list: () => [{ name: 'boom', inputSchema: { type: 'object' } }],
+      call: async () => {
+        throw new Error('the database refused the insert', { cause: Object.assign(new Error('null value in column "tenant_id"'), { code: '23502' }) });
+      },
+    };
+    const sent = rpc('tools/call', { name: 'boom', arguments: {} });
+    const response = await serveMcp(new Request('http://api.test/api/mcp', { method: 'POST', headers: JSONRPC, body: JSON.stringify(sent) }), throwing, {
+      serverInfo: { name: 'items-api', version: '1.0.0' },
+      requestId: 'req-1',
+      logger,
+    });
+    const [reply] = await messages(response);
+    // The reply keeps the error back.
+    expect(reply).toEqual({ ...internal, id: sent.id });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      level: 'error',
+      fields: { requestId: 'req-1', mcpMethod: 'tools/call', tool: 'boom', error: 'the database refused the insert', causes: ['null value in column "tenant_id"'], sqlstate: '23502' },
+    });
+  });
+
+  test("an event store whose subscribe throws answers -32603 and is logged once, with the method", async () => {
+    const { logger, lines } = recording();
+    const events = {
+      deliveryModes: () => ['webhook' as const],
+      list: () => [{ name: 'ticket.changed', inputSchema: { type: 'object' }, payloadSchema: { type: 'object' }, deliveryModes: ['webhook' as const] }],
+      poll: async () => ({ events: [], cursor: '0' }),
+      subscribe: async () => {
+        throw new Error('null value in column "tenant_id" of relation "event_subscription" violates not-null constraint');
+      },
+      unsubscribe: async () => ({ unsubscribed: false }),
+    };
+    const sent = rpc('events/subscribe', { _meta: meta, name: 'ticket.changed', callbackUrl: 'https://hooks.example.com/e', secret: 'a secret of sixteen or more' });
+    const response = await serveMcp(new Request('http://api.test/api/mcp', { method: 'POST', headers: modern, body: JSON.stringify(sent) }), { list: () => [], call: async () => ({ result: null }) }, {
+      serverInfo: { name: 'items-api', version: '1.0.0' },
+      requestId: 'req-2',
+      logger,
+      events,
+    });
+    expect(await response.json()).toEqual({ ...internal, id: sent.id });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ level: 'error', fields: { requestId: 'req-2', mcpMethod: 'events/subscribe', error: expect.stringContaining('tenant_id') } });
+    expect(lines[0]!.fields.tool).toBeUndefined();
+  });
+
+  test("a refusal the endpoint means to send is not logged", async () => {
+    const { logger, lines } = recording();
+    const response = await serveMcp(
+      new Request('http://api.test/api/mcp', { method: 'POST', headers: JSONRPC, body: JSON.stringify(rpc('tools/call', { arguments: {} })) }),
+      { list: () => [], call: async () => ({ result: null }) },
+      { serverInfo: { name: 'items-api', version: '1.0.0' }, logger }
+    );
+    const [reply] = await messages(response);
+    expect(reply.error.code).toBe(-32602);
+    expect(lines).toEqual([]);
+  });
+
+  test("the router's endpoint logs through the router's logger, under the request's id", async () => {
+    const { logger, lines } = recording();
+    const app = new Hono();
+    mountOperation(app, specs.ping, async () => 'pong', { authenticate, logger });
+    // A tool set's own failure, not the route's: an extra tool that throws.
+    mountMcp(app, specs, [tool('ping', 'ping')], { authenticate, logger }, { api: 'items-api', version: '1.0.0', requiresAuth: false }, {
+      tools: [
+        {
+          tool: { name: 'explode', inputSchema: { type: 'object' } },
+          call: async () => {
+            throw new Error('kaboom');
+          },
+        },
+      ],
+    });
+    const sent = rpc('tools/call', { name: 'explode', arguments: {} });
+    const [reply] = await messages(await post(app, sent, { 'x-request-id': 'req-3' }));
+    expect(reply).toEqual({ ...internal, id: sent.id });
+    expect(lines.filter(line => line.level === 'error')).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ level: 'error', fields: { mcpMethod: 'tools/call', tool: 'explode', error: 'kaboom' } });
+    expect(typeof lines[0]!.fields.requestId).toBe('string');
+  });
+});

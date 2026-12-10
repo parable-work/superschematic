@@ -35,12 +35,16 @@ import {
   type McpSql,
   type McpSqlStep,
   type McpSqlTx,
+  type McpTenantScope,
 } from './mcp-sql.js';
 import type { McpWebhookPolicy } from './mcp-webhook-policy.js';
+import { ormTenantScope } from './orm.js';
 import { partyPrincipal } from './parties.js';
 import type { QueueDefinition } from './queue-core.js';
 import type { QueueQueryable } from './queue-orm.js';
 import { SUBSCRIPTION_NOTIFY_CHANNEL, type SubscriptionHub } from './subscribe.js';
+import { hasTeamMembers, teamsOf } from './teams.js';
+import { NoTenantError, currentTenant, withTenant, type TenantContext } from './tenancy.js';
 
 /*
 The durable MCP event set (SEP-3415, #1106): McpEventSet over the tables a
@@ -81,10 +85,27 @@ With deliveries, the @mcpEvents("deliveries") queue, a publish of an event
 with webhook delivery fans out: one delivery, in the same transaction, per
 unexpired subscription of the event whose filter the data matches and
 whose subscriber may see the event and its subject. The subscriber's
-principal, as it subscribed or from subscriberPrincipal, is checked
-against the event and reads the subject. A delivery's payloadJson is the
+principal, as it subscribed or from subscriberPrincipal, with the teams
+it is in now (#1167), is checked against the event and reads the subject. A delivery's payloadJson is the
 body its POST sends: the occurrence, as events/poll returns it, and the
 subscriptionId it goes to.
+
+On a tenant-scoped database (tenancy.defaultScoped, #1166) the log and
+the subscriptions are tenant-scoped as any other table, and each names
+its tenant column (McpEventLogTable.tenant). Every statement on such a
+table names a tenant, and on Postgres runs with app.tenant_id set, so
+row-level security admits it: an occurrence is written under the tenant
+of the publish, the request's or that of the transaction publishIn is
+given (the notifier routes an event in its row's tenant); a subscription
+under its subscriber's, the request's; events/poll and events/stream read
+the caller's tenant's occurrences alone; a fan-out reaches the
+subscriptions of the occurrence's tenant alone; and retention,
+events/unsubscribe and the deliverer keep to the tenant too. Each
+tenant's log has its own seqs, from 1, so a cursor is one tenant's and
+never says how many events another has. With no tenant, a publish, a
+read or a subscription of a tenant-scoped table is refused with
+NoTenantError, as a repository refuses one. prune sweeps every tenant's
+log under the bypass.
 
 An occurrence's subject, a row of a table as subjectTable and subjectKey,
 is checked against each reader with authorizeSubject, or, with subjects,
@@ -98,6 +119,8 @@ sub_ and its row key's.
 /** The SQL names of the @mcpEvents("log") table and its columns, unquoted. */
 export interface McpEventLogTable {
   readonly table: string;
+  /** The tenant column of a tenant-scoped log (tenancy.defaultScoped, #1166); absent for a log of the deployment. */
+  readonly tenant?: string;
   readonly columns: {
     readonly id: string;
     readonly seq: string;
@@ -115,6 +138,8 @@ export interface McpEventSubscriptionTable {
   /** The class, which the secret's envelope is bound to, as the repositories bind it. */
   readonly type: string;
   readonly table: string;
+  /** The tenant column of tenant-scoped subscriptions (tenancy.defaultScoped, #1166); absent for those of the deployment. */
+  readonly tenant?: string;
   readonly columns: {
     readonly id: string;
     readonly callerSubject: string;
@@ -267,6 +292,8 @@ export interface SqlMcpEventStoreOptions {
    * with before a fan-out checks the event and the row against it: a
    * user's permissions to those it holds now. Null keeps what it
    * subscribed with; a throw, for a user since disabled, delivers it none.
+   * An answer that names no teams gets those the subscriber is in now,
+   * when subjects has a @teamMembers table (#1167).
    */
   readonly subscriberPrincipal?: McpEventSubscriberLookup;
   /** The database's ORM: without authorizeSubject, an occurrence's subject is read through its table's repository as each reader. */
@@ -311,6 +338,9 @@ export class SqlMcpEventStore implements McpEventSet {
   private readonly subs: McpEventSubscriptionTable | null;
   private readonly s: Record<keyof McpEventSubscriptionTable['columns'], string>;
   private readonly st: string;
+  /** The quoted tenant columns of a tenant-scoped log and subscriptions (#1166). */
+  private readonly lTenant?: string;
+  private readonly sTenant?: string;
   private readonly keys?: FieldKeyringLike;
   private readonly options: SqlMcpEventStoreOptions;
   private readonly now: () => number;
@@ -330,6 +360,8 @@ export class SqlMcpEventStore implements McpEventSet {
     this.subs = options.subscriptionTable === undefined ? DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE : options.subscriptionTable;
     this.st = quote(this.subs?.table ?? '');
     this.s = quoted(this.subs?.columns ?? DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE.columns);
+    if (this.log.tenant !== undefined) this.lTenant = quote(this.log.tenant);
+    if (this.subs?.tenant !== undefined) this.sTenant = quote(this.subs.tenant);
     this.keys = options.fieldKeys !== undefined ? parseWebFieldKeys(options.fieldKeys) : undefined;
     this.now = options.now ?? (() => Date.now());
     this.authorizeEvent = options.authorizeEvent ?? (() => true);
@@ -367,10 +399,14 @@ export class SqlMcpEventStore implements McpEventSet {
    * streams. An eventId the log holds already answers that occurrence.
    */
   async publish(name: string, data: unknown, options: McpEventPublishOptions = {}): Promise<McpEventOccurrence> {
+    // The request's tenant (#1166), refused up front when the log is a tenant's.
+    const tenant = currentTenant();
+    const tenantId = this.tenantOf(this.lTenant, this.log.table, tenant);
     // The fan-out reads subjects through the repositories, which take the
     // database's turn on SQLite: outside the write's transaction.
-    const targets = await this.fanOutTargets(name, data, options, undefined);
-    const written = await this.sql.transaction(tx => this.write(tx, name, data, options, targets));
+    const targets = await this.fanOutTargets(name, data, options, undefined, tenant);
+    const scope = tenant !== undefined && (tenantId !== undefined || this.sTenant !== undefined || this.options.deliveries?.tenantScoped) ? { tenantId: tenant.tenantId } : undefined;
+    const written = await this.sql.transaction(tx => this.write(tx, name, data, options, targets, tenant), scope);
     this.wake();
     return written;
   }
@@ -381,11 +417,29 @@ export class SqlMcpEventStore implements McpEventSet {
    * not at all.
    */
   async publishIn(tx: QueueQueryable, name: string, data: unknown, options: McpEventPublishOptions = {}): Promise<McpEventOccurrence> {
-    const targets = await this.fanOutTargets(name, data, options, tx);
-    return this.write(mcpTxOf(tx), name, data, options, targets);
+    // The transaction's tenant, as its repositories have it (#1166): the
+    // notifier routes an event in the tenant of its row.
+    const tenant = ormTenantScope(tx).tenant;
+    this.tenantOf(this.lTenant, this.log.table, tenant);
+    const targets = await this.fanOutTargets(name, data, options, tx, tenant);
+    return this.write(mcpTxOf(tx), name, data, options, targets, tenant);
   }
 
-  private async write(tx: McpSqlTx, name: string, data: unknown, options: McpEventPublishOptions, targets: readonly string[]): Promise<McpEventOccurrence> {
+  /**
+   * The tenant a statement on a table of the store names (#1166): tenant's
+   * id when column, the table's tenant column, is set, and undefined for a
+   * table of the deployment. A tenant-scoped table with no tenant is
+   * refused, as a repository refuses it.
+   */
+  private tenantOf(column: string | undefined, table: string, tenant: TenantContext | undefined): string | undefined {
+    if (column === undefined) return undefined;
+    if (tenant === undefined) throw new NoTenantError(`mcp: ${table} is tenant-scoped and requires an active TenantContext`);
+    return tenant.tenantId;
+  }
+
+  private async write(tx: McpSqlTx, name: string, data: unknown, options: McpEventPublishOptions, targets: readonly string[], tenant: TenantContext | undefined): Promise<McpEventOccurrence> {
+    const tenantId = this.tenantOf(this.lTenant, this.log.table, tenant);
+    const own = ownTenant(this.lTenant, tenantId);
     const nowMs = this.now();
     const eventKey = await mcpEventRowId(options.eventId ?? '');
     const createdAtMs = options.timestamp !== undefined ? millisOf(options.timestamp) : nowMs;
@@ -393,24 +447,26 @@ export class SqlMcpEventStore implements McpEventSet {
     const l = this.l;
     const pg = tx.dialect === 'postgres';
     const cast = (type: string) => (pg ? `?::${type}` : '?');
-    if (pg) await tx.query('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [`superschematic_mcp_events\u001f${this.log.table}`]);
+    // Each tenant's seqs are its own: its publishes take its lock.
+    if (pg) await tx.query('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [`superschematic_mcp_events\u001f${this.log.table}${tenantId !== undefined ? `\u001f${tenantId}` : ''}`]);
     // A retried write of one occurrence finds it, and writes nothing.
     const found = await tx.query(
-      `SELECT ${l.seq}, ${l.createdAt}, CAST(${l.payloadJson} AS TEXT) AS ${l.payloadJson} FROM ${this.lt} WHERE ${l.eventId} = ${cast('uuid')} AND ${l.name} = ? LIMIT 1`,
-      [eventKey, name]
+      `SELECT ${l.seq}, ${l.createdAt}, CAST(${l.payloadJson} AS TEXT) AS ${l.payloadJson} FROM ${this.lt} WHERE ${l.eventId} = ${cast('uuid')} AND ${l.name} = ?${own.and} LIMIT 1`,
+      [eventKey, name, ...own.values]
     );
     const n = this.log.columns;
     if (found.rows.length > 0) {
       const row = found.rows[0]!;
       return { eventId: wireId(EVENT_PREFIX, eventKey), name, timestamp: timestampOf(millisOf(row[n.createdAt])), data: jsonOf(row[n.payloadJson]) ?? null, cursor: String(numberOf(row[n.seq])) };
     }
+    // The next seq of the tenant's log, and the tenant's column.
     const inserted = await tx.query(
-      `INSERT INTO ${this.lt} (${l.id}, ${l.seq}, ${l.eventId}, ${l.name}, ${l.subjectTable}, ${l.subjectKey}, ${l.payloadJson}, ${l.createdAt}) ` +
-        `SELECT ${cast('uuid')}, COALESCE(MAX(${l.seq}), 0) + 1, ${cast('uuid')}, ${cast('text')}, ${cast('text')}, ${cast('text')}, ${cast('jsonb')}, ${cast('timestamptz')} FROM ${this.lt} RETURNING ${l.seq}`,
-      [id, eventKey, name, options.subjectTable ?? '', options.subjectKey ?? '', jsonText(data ?? null), timestampOf(createdAtMs)]
+      `INSERT INTO ${this.lt} (${l.id}, ${l.seq}, ${l.eventId}, ${l.name}, ${l.subjectTable}, ${l.subjectKey}, ${l.payloadJson}, ${l.createdAt}${own.column}) ` +
+        `SELECT ${cast('uuid')}, COALESCE(MAX(${l.seq}), 0) + 1, ${cast('uuid')}, ${cast('text')}, ${cast('text')}, ${cast('text')}, ${cast('jsonb')}, ${cast('timestamptz')}${own.column ? `, ${cast('uuid')}` : ''} FROM ${this.lt}${own.where} RETURNING ${l.seq}`,
+      [id, eventKey, name, options.subjectTable ?? '', options.subjectKey ?? '', jsonText(data ?? null), timestampOf(createdAtMs), ...own.values, ...own.values]
     );
     const seq = numberOf(inserted.rows[0]?.[n.seq]);
-    for (const step of this.retentionSteps(name, nowMs, tx.dialect)) {
+    for (const step of this.retentionSteps(name, nowMs, tx.dialect, tenantId)) {
       if ('sql' in step) await tx.query(step.sql, step.values);
     }
     if (pg) {
@@ -433,16 +489,19 @@ export class SqlMcpEventStore implements McpEventSet {
    * event and the occurrence's subject. None without deliveries or for an
    * event without webhook delivery. db, an ORM transaction, is read in.
    */
-  private async fanOutTargets(name: string, data: unknown, options: McpEventPublishOptions, db: QueueQueryable | undefined): Promise<string[]> {
+  private async fanOutTargets(name: string, data: unknown, options: McpEventPublishOptions, db: QueueQueryable | undefined, tenant: TenantContext | undefined): Promise<string[]> {
     const def = this.defs.get(name);
     if (!this.options.deliveries || !this.subs || !def || !def.deliveryModes.includes('webhook')) return [];
+    // The subscriptions of the occurrence's tenant alone (#1166).
+    const tenantId = this.tenantOf(this.sTenant, this.subs.table, tenant);
+    const own = ownTenant(this.sTenant, tenantId);
     const s = this.s;
     const n = this.subs.columns;
-    const query = db ? mcpTxOf(db).query : (sql: string, values: readonly SqlValue[]) => this.sql.query(sql, values);
+    const query = db ? mcpTxOf(db).query : (sql: string, values: readonly SqlValue[]) => this.sql.query(sql, values, scopeOf(tenantId));
     const pg = (db ? mcpTxOf(db).dialect : this.sql.dialect) === 'postgres';
     const found = await query(
-      `SELECT ${s.id}, ${s.callerSubject}, CAST(${s.filterJson} AS TEXT) AS ${s.filterJson} FROM ${this.st} WHERE ${s.eventName} = ? AND ${s.expiresAt} > ${pg ? '?::timestamptz' : '?'}`,
-      [name, timestampOf(this.now())]
+      `SELECT ${s.id}, ${s.callerSubject}, CAST(${s.filterJson} AS TEXT) AS ${s.filterJson} FROM ${this.st} WHERE ${s.eventName} = ? AND ${s.expiresAt} > ${pg ? '?::timestamptz' : '?'}${own.and}`,
+      [name, timestampOf(this.now()), ...own.values]
     );
     const subject: McpEventSubject = { name, subjectTable: options.subjectTable ?? '', subjectKey: options.subjectKey ?? '' };
     const out: string[] = [];
@@ -470,15 +529,24 @@ export class SqlMcpEventStore implements McpEventSet {
    * (a user's permissions to those both hold, the grants it holds now); a
    * party's or an agent run's grants, when the lookup names none, those it
    * holds now in subjects (db, a transaction, when given), none without
-   * the @accessGrants table. Throws when the lookup refuses it.
+   * the @accessGrants table. Its teams, when the lookup names none, are
+   * those it is in now (#1167), read as teamAuthenticator reads a caller's
+   * (teamsOf) through the @teamMembers table of subjects, or of db, the
+   * fan-out's transaction, so the fan-out reads the row as a poll would.
+   * Throws when the lookup refuses it.
    */
   private async subscriberNow(subscriber: McpEventSubscriber, db?: object): Promise<Principal | null> {
     const recorded = subscriberPrincipal(subscriber);
     if (!recorded) return null;
     const current = this.options.subscriberPrincipal ? await this.options.subscriberPrincipal(subscriber) : null;
-    const principal = narrowSubscriber(recorded, current);
-    if ((principal.kind === 'party' || principal.kind === 'agent') && principal.grants === undefined && (db ?? this.options.subjects)) {
-      return { ...principal, grants: await heldGrants(db ?? this.options.subjects!, principal.subject) };
+    let principal = narrowSubscriber(recorded, current);
+    const orm = db ?? this.options.subjects;
+    if ((principal.kind === 'party' || principal.kind === 'agent') && principal.grants === undefined && orm) {
+      principal = { ...principal, grants: await heldGrants(orm, principal.subject) };
+    }
+    if (principal.teams === undefined && orm && hasTeamMembers(orm)) {
+      const teams = await teamsOf(orm, [principal.subject]);
+      if (teams.length > 0) principal = { ...principal, teams };
     }
     return principal;
   }
@@ -490,13 +558,15 @@ export class SqlMcpEventStore implements McpEventSet {
     return readsSubjectAs(db ?? this.options.subjects, who?.principal ?? null, subject);
   }
 
-  /** Deletes every event's occurrences past their retention, never the newest; how many it deleted. */
+  /** Deletes every event's occurrences past their retention, never a tenant's newest, of every tenant; how many it deleted. */
   async prune(): Promise<number> {
     const nowMs = this.now();
+    // A tenant-scoped log is swept for every tenant under the bypass.
+    const scope: McpTenantScope | undefined = this.lTenant !== undefined ? { bypass: true } : undefined;
     let pruned = 0;
     for (const name of this.defs.keys()) {
       for (const step of this.retentionSteps(name, nowMs)) {
-        if ('sql' in step) pruned += (await this.sql.query(step.sql, step.values)).changes;
+        if ('sql' in step) pruned += (await this.sql.query(step.sql, step.values, scope)).changes;
       }
     }
     return pruned;
@@ -504,8 +574,10 @@ export class SqlMcpEventStore implements McpEventSet {
 
   async poll(caller: string, req: McpEventPollRequest, who?: McpEventCaller): Promise<McpEventPollResult> {
     this.requireEvent(caller, req.name, 'poll', who);
+    // The caller's tenant's log alone (#1166).
+    const tenantId = this.tenantOf(this.lTenant, this.log.table, currentTenant());
     const args = req.arguments ?? {};
-    const { max, min } = await this.bounds();
+    const { max, min } = await this.bounds(tenantId);
     if (req.cursor === null || req.cursor === undefined) {
       return { events: [], cursor: String(max) };
     }
@@ -515,7 +587,7 @@ export class SqlMcpEventStore implements McpEventSet {
     const matched: McpEventOccurrence[] = [];
     let from = afterSeq;
     scan: while (matched.length < limit) {
-      const rows = await this.after(req.name, from);
+      const rows = await this.after(req.name, from, tenantId);
       if (rows.length === 0) break;
       for (const row of rows) {
         from = row.seq;
@@ -534,8 +606,13 @@ export class SqlMcpEventStore implements McpEventSet {
 
   async *stream(caller: string, req: McpEventStreamRequest, signal?: AbortSignal, who?: McpEventCaller): AsyncIterable<McpEventOccurrence> {
     this.requireEvent(caller, req.name, 'push', who);
+    // The tenant of the stream's request, which every read after keeps to
+    // (#1166), as a @subscribable stream keeps it (#1121).
+    const tenant = currentTenant();
+    const tenantId = this.tenantOf(this.lTenant, this.log.table, tenant);
+    const inTenant = <T>(fn: () => T): T => (tenant !== undefined ? withTenant(tenant, fn) : fn());
     const args = req.arguments ?? {};
-    let lastSeq = req.cursor !== null && req.cursor !== undefined ? parseCursor(req.cursor) : (await this.bounds()).max;
+    let lastSeq = req.cursor !== null && req.cursor !== undefined ? parseCursor(req.cursor) : (await this.bounds(tenantId)).max;
     const wakeIntervalMs = Math.max(10, this.options.wakeIntervalMs ?? DEFAULT_MCP_EVENT_WAKE_INTERVAL_MS);
     let woken = false;
     let resolve: (() => void) | undefined;
@@ -549,11 +626,11 @@ export class SqlMcpEventStore implements McpEventSet {
     try {
       while (!signal?.aborted) {
         woken = false;
-        const rows = await this.after(req.name, lastSeq);
+        const rows = await this.after(req.name, lastSeq, tenantId);
         for (const row of rows) {
           if (signal?.aborted) return;
           lastSeq = row.seq;
-          if (!(await this.visible(caller, row, args, who))) continue;
+          if (!(await inTenant(() => this.visible(caller, row, args, who)))) continue;
           yield occurrenceOf(row);
         }
         if (rows.length >= this.pageSize || woken) continue;
@@ -589,19 +666,26 @@ export class SqlMcpEventStore implements McpEventSet {
     if (!this.keys) {
       throw new McpEventError(INTERNAL_ERROR, 'Webhook delivery needs the database encryption keys (outputs.sql.encryption) to keep the signing secret');
     }
+    // The subscriber's tenant, the request's (#1166): its subscription,
+    // and the cursor of its tenant's log.
+    const tenant = currentTenant();
+    const tenantId = this.tenantOf(this.sTenant, this.subs.table, tenant);
+    const logTenantId = this.tenantOf(this.lTenant, this.log.table, tenant);
+    const own = ownTenant(this.sTenant, tenantId);
     const effectiveTtl = Math.min(requestedTtl, maxTtl);
     const nowMs = this.now();
     const expiresAtMs = nowMs + effectiveTtl * 1000;
     const id = newUuid();
     const secret = await this.keys.seal({ table: this.subs.type, field: 'secret', row: id }, req.secret);
-    const { max } = await this.bounds();
+    const { max } = await this.bounds(logTenantId);
     const s = this.s;
     const pg = this.sql.dialect === 'postgres';
     const cast = (type: string) => (pg ? `?::${type}` : '?');
     await this.sql.query(
-      `INSERT INTO ${this.st} (${s.id}, ${s.callerSubject}, ${s.eventName}, ${s.filterJson}, ${s.callbackUrl}, ${s.secret}, ${s.expiresAt}, ${s.lastSeq}, ${s.createdAt}, ${s.updatedAt}) ` +
-        `VALUES (${cast('uuid')}, ?, ?, ${cast('jsonb')}, ?, ?, ${cast('timestamptz')}, ${cast('bigint')}, ${cast('timestamptz')}, ${cast('timestamptz')})`,
-      [id, JSON.stringify(mcpEventSubscriberOf(caller, who?.principal ?? null)), req.name, jsonText(req.arguments ?? {}), req.callbackUrl, secret, timestampOf(expiresAtMs), max, timestampOf(nowMs), timestampOf(nowMs)]
+      `INSERT INTO ${this.st} (${s.id}, ${s.callerSubject}, ${s.eventName}, ${s.filterJson}, ${s.callbackUrl}, ${s.secret}, ${s.expiresAt}, ${s.lastSeq}, ${s.createdAt}, ${s.updatedAt}${own.column}) ` +
+        `VALUES (${cast('uuid')}, ?, ?, ${cast('jsonb')}, ?, ?, ${cast('timestamptz')}, ${cast('bigint')}, ${cast('timestamptz')}, ${cast('timestamptz')}${own.column ? `, ${cast('uuid')}` : ''})`,
+      [id, JSON.stringify(mcpEventSubscriberOf(caller, who?.principal ?? null)), req.name, jsonText(req.arguments ?? {}), req.callbackUrl, secret, timestampOf(expiresAtMs), max, timestampOf(nowMs), timestampOf(nowMs), ...own.values],
+      scopeOf(tenantId)
     );
     return { subscriptionId: wireId(SUBSCRIPTION_PREFIX, id), expiresAt: timestampOf(expiresAtMs), cursor: String(max) };
   }
@@ -609,13 +693,16 @@ export class SqlMcpEventStore implements McpEventSet {
   async unsubscribe(caller: string, subscriptionId: string): Promise<McpEventUnsubscribeResult> {
     const key = uuidOfWireId(SUBSCRIPTION_PREFIX, subscriptionId);
     if (key === undefined || !this.subs) return { unsubscribed: false };
+    // A subscription of the caller's tenant alone (#1166).
+    const tenantId = this.tenantOf(this.sTenant, this.subs.table, currentTenant());
+    const own = ownTenant(this.sTenant, tenantId);
     const s = this.s;
     const pg = this.sql.dialect === 'postgres';
-    const found = await this.sql.query(`SELECT ${s.callerSubject} FROM ${this.st} WHERE ${s.id} = ${pg ? '?::uuid' : '?'}`, [key]);
+    const found = await this.sql.query(`SELECT ${s.callerSubject} FROM ${this.st} WHERE ${s.id} = ${pg ? '?::uuid' : '?'}${own.and}`, [key, ...own.values], scopeOf(tenantId));
     const row = found.rows[0];
     // The caller who subscribed, as the endpoint names it, removes it.
     if (!row || subscriberOf(String(row[this.subs.columns.callerSubject])).caller !== caller) return { unsubscribed: false };
-    const deleted = await this.sql.query(`DELETE FROM ${this.st} WHERE ${s.id} = ${pg ? '?::uuid' : '?'}`, [key]);
+    const deleted = await this.sql.query(`DELETE FROM ${this.st} WHERE ${s.id} = ${pg ? '?::uuid' : '?'}${own.and}`, [key, ...own.values], scopeOf(tenantId));
     return { unsubscribed: deleted.changes > 0 };
   }
 
@@ -639,22 +726,25 @@ export class SqlMcpEventStore implements McpEventSet {
     return this.subjectVisible(caller, { name: row.name, subjectTable: row.subjectTable, subjectKey: row.subjectKey }, who);
   }
 
-  /** The newest seq the log holds, 0 for none, and the oldest, undefined for none. */
-  private async bounds(): Promise<{ readonly max: number; readonly min?: number }> {
+  /** The newest seq the log (the tenant's, of a tenant-scoped log) holds, 0 for none, and the oldest, undefined for none. */
+  private async bounds(tenantId: string | undefined): Promise<{ readonly max: number; readonly min?: number }> {
     const l = this.l;
-    const found = await this.sql.query(`SELECT MAX(${l.seq}) AS max_seq, MIN(${l.seq}) AS min_seq FROM ${this.lt}`, []);
+    const own = ownTenant(this.lTenant, tenantId);
+    const found = await this.sql.query(`SELECT MAX(${l.seq}) AS max_seq, MIN(${l.seq}) AS min_seq FROM ${this.lt}${own.where}`, own.values, scopeOf(tenantId));
     const row = found.rows[0];
     const max = row?.max_seq;
     if (max === null || max === undefined) return { max: 0 };
     return { max: numberOf(max), min: numberOf(row!.min_seq) };
   }
 
-  /** A page of the event's occurrences past seq, in order. */
-  private async after(name: string, seq: number): Promise<LogRow[]> {
+  /** A page of the event's occurrences past seq (the tenant's, of a tenant-scoped log), in order. */
+  private async after(name: string, seq: number, tenantId: string | undefined): Promise<LogRow[]> {
     const l = this.l;
+    const own = ownTenant(this.lTenant, tenantId);
     const found = await this.sql.query(
-      `SELECT ${l.seq}, ${l.eventId}, ${l.name}, ${l.subjectTable}, ${l.subjectKey}, CAST(${l.payloadJson} AS TEXT) AS ${l.payloadJson}, ${l.createdAt} FROM ${this.lt} WHERE ${l.name} = ? AND ${l.seq} > ? ORDER BY ${l.seq} LIMIT ?`,
-      [name, seq, this.pageSize]
+      `SELECT ${l.seq}, ${l.eventId}, ${l.name}, ${l.subjectTable}, ${l.subjectKey}, CAST(${l.payloadJson} AS TEXT) AS ${l.payloadJson}, ${l.createdAt} FROM ${this.lt} WHERE ${l.name} = ? AND ${l.seq} > ?${own.and} ORDER BY ${l.seq} LIMIT ?`,
+      [name, seq, ...own.values, this.pageSize],
+      scopeOf(tenantId)
     );
     const n = this.log.columns;
     return found.rows.map(row => ({
@@ -668,25 +758,55 @@ export class SqlMcpEventStore implements McpEventSet {
     }));
   }
 
-  /** The deletes of a publish of name: its occurrences past retention, and every one past maxRetainedEvents; never the newest. */
-  private retentionSteps(name: string, nowMs: number, dialect: 'postgres' | 'sqlite' = this.sql.dialect): McpSqlStep[] {
+  /**
+   * The deletes of a publish of name: its occurrences past retention, and
+   * every one past maxRetainedEvents; never the newest. Of a tenant-scoped
+   * log, those of tenantId's log, or, with none (prune, under the bypass),
+   * of each tenant's, never its newest.
+   */
+  private retentionSteps(name: string, nowMs: number, dialect: 'postgres' | 'sqlite' = this.sql.dialect, tenantId?: string): McpSqlStep[] {
     const l = this.l;
     const pg = dialect === 'postgres';
     const cast = (type: string) => (pg ? `?::${type}` : '?');
-    const newest = `(SELECT MAX(${l.seq}) FROM ${this.lt})`;
+    const t = this.lTenant;
+    const own = ownTenant(t, tenantId);
+    // The newest seq of the log, of the tenant's log, or of each row's tenant's.
+    const newest =
+      t === undefined
+        ? `(SELECT MAX(${l.seq}) FROM ${this.lt})`
+        : tenantId !== undefined
+          ? `(SELECT MAX(${l.seq}) FROM ${this.lt} WHERE ${t} = ?)`
+          : `(SELECT MAX(latest.${l.seq}) FROM ${this.lt} latest WHERE latest.${t} = ${this.lt}.${t})`;
     const retention = perEvent(this.options.retentionSeconds, name, DEFAULT_MCP_EVENT_RETENTION_SECONDS);
     const steps: McpSqlStep[] = [
       {
-        sql: `DELETE FROM ${this.lt} WHERE ${l.name} = ? AND ${l.createdAt} < ${cast('timestamptz')} AND ${l.seq} < ${newest}`,
-        values: [name, timestampOf(nowMs - retention * 1000)],
+        sql: `DELETE FROM ${this.lt} WHERE ${l.name} = ? AND ${l.createdAt} < ${cast('timestamptz')}${own.and} AND ${l.seq} < ${newest}`,
+        values: [name, timestampOf(nowMs - retention * 1000), ...own.values, ...own.values],
       },
     ];
     const max = this.options.maxRetainedEvents;
     if (max !== undefined && max > 0) {
-      steps.push({ sql: `DELETE FROM ${this.lt} WHERE ${l.seq} <= ${newest} - ?`, values: [max] as SqlValue[] });
+      steps.push({ sql: `DELETE FROM ${this.lt} WHERE ${l.seq} <= ${newest} - ?${own.and}`, values: [...own.values, max, ...own.values] as SqlValue[] });
     }
     return steps;
   }
+}
+
+/**
+ * The parts of a statement that keep it to a tenant (#1166): with column,
+ * a table's quoted tenant column, and tenantId, its condition (and), as a
+ * WHERE (where), the column an INSERT names beside the others (column),
+ * and the value each part takes, in order; nothing for a table of the
+ * deployment, or a sweep of every tenant.
+ */
+function ownTenant(column: string | undefined, tenantId: string | undefined): { readonly and: string; readonly where: string; readonly column: string; readonly values: SqlValue[] } {
+  if (column === undefined || tenantId === undefined) return { and: '', where: '', column: '', values: [] };
+  return { and: ` AND ${column} = ?`, where: ` WHERE ${column} = ?`, column: `, ${column}`, values: [tenantId] };
+}
+
+/** The scope a statement of tenantId's runs in on Postgres; none for no tenant. */
+function scopeOf(tenantId: string | undefined): McpTenantScope | undefined {
+  return tenantId === undefined ? undefined : { tenantId };
 }
 
 function quoted<T extends Readonly<Record<string, string>>>(columns: T): Record<keyof T, string> {

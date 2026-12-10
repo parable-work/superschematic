@@ -40,9 +40,11 @@ use superschematic_http_runtime::mcp::{
     TaskErrorPayload, TaskSet, TaskStatus, TaskToolConfig, Tool, ToolError, ToolSet,
     MCP_TASKS_EXTENSION,
 };
+use superschematic_http_runtime::mcp::{EventPollRequest, EventSubscribeRequest};
 use superschematic_http_runtime::orm::sqlite::Database;
 use superschematic_http_runtime::orm::FieldKeyring;
 use superschematic_http_runtime::queue::QueueDefinition;
+use superschematic_http_runtime::tenancy::{scope_tenant, TenantContext};
 
 fn shared_testdata(file: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -72,6 +74,21 @@ fn keys() -> Arc<FieldKeyring> {
 // 2026-07-28T00:00:00.000Z
 const EPOCH_MS: u64 = 1_785_196_800_000;
 
+/// The log as a `@tenantScoped` table's (#1166).
+const TENANT_LOG: McpEventLogTable = McpEventLogTable {
+    tenant: Some("tenant_id"),
+    ..McpEventLogTable::DEFAULT
+};
+
+/// The subscriptions as a `@tenantScoped` table's (#1166).
+const TENANT_SUBSCRIPTIONS: McpEventSubscriptionTable = McpEventSubscriptionTable {
+    tenant: Some("tenant_id"),
+    ..McpEventSubscriptionTable::DEFAULT
+};
+
+const TENANT_A: &str = "0a7c3d4e-1b2f-4c5d-8e9f-0a1b2c3d4e5f";
+const TENANT_B: &str = "1b8d4e5f-2c3a-4d6e-9f0a-1b2c3d4e5f60";
+
 /// The database of one test.
 enum Db {
     Sqlite {
@@ -84,6 +101,21 @@ enum Db {
 
 impl Db {
     fn sqlite(name: &str) -> Db {
+        Db::sqlite_with(name, "")
+    }
+
+    /// A SQLite file whose event log and subscriptions are a tenant's
+    /// (#1166): each has a `tenant_id`, as the SQL generator writes a
+    /// `@tenantScoped` table's.
+    fn sqlite_tenants(name: &str) -> Db {
+        Db::sqlite_with(
+            name,
+            "ALTER TABLE mcp_event_log ADD COLUMN tenant_id TEXT;\n\
+             ALTER TABLE mcp_event_subscription ADD COLUMN tenant_id TEXT;",
+        )
+    }
+
+    fn sqlite_with(name: &str, more: &str) -> Db {
         let dir = std::env::temp_dir().join(format!(
             "mcp-sql-{name}-{}-{}",
             std::process::id(),
@@ -95,6 +127,7 @@ impl Db {
         connection
             .execute_batch(&testdata("sql_create_sqlite.sql"))
             .unwrap();
+        connection.execute_batch(more).unwrap();
         drop(connection);
         Db::Sqlite {
             db: Arc::new(Database::open(&path).unwrap()),
@@ -130,6 +163,52 @@ impl Db {
             #[cfg(feature = "postgres")]
             Db::Postgres(pg) => {
                 SqlEventSet::postgres(pg.pool.clone(), &McpEventLogTable::DEFAULT, defs)
+            }
+        }
+    }
+
+    /// The event set of `defs` over a tenant's log and subscriptions.
+    fn tenant_events(&self, defs: Vec<EventDefinition>) -> SqlEventSet {
+        let set = match self {
+            Db::Sqlite { db, .. } => SqlEventSet::sqlite(Arc::clone(db), &TENANT_LOG, defs),
+            #[cfg(feature = "postgres")]
+            Db::Postgres(pg) => SqlEventSet::postgres(pg.pool.clone(), &TENANT_LOG, defs),
+        };
+        set.with_subscriptions(&TENANT_SUBSCRIPTIONS, keys())
+            .with_stream_wait(Duration::ZERO, Duration::from_secs(1))
+    }
+
+    /// Each row's `tenant_id` of `table`, as the database's owner reads
+    /// them, by tenant: none of them null.
+    async fn tenants_of(&self, table: &str) -> Vec<String> {
+        match self {
+            Db::Sqlite { path, .. } => {
+                let connection = rusqlite::Connection::open(path).unwrap();
+                let mut statement = connection
+                    .prepare(&format!("SELECT tenant_id FROM {table} ORDER BY tenant_id"))
+                    .unwrap();
+                statement
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+            }
+            #[cfg(feature = "postgres")]
+            Db::Postgres(pg) => {
+                let client = pg.admin.get().await.unwrap();
+                client
+                    .query(
+                        &format!(
+                            "SELECT tenant_id::text FROM {}.{table} ORDER BY tenant_id",
+                            pg.schema
+                        ),
+                        &[],
+                    )
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.get(0))
+                    .collect()
             }
         }
     }
@@ -191,6 +270,8 @@ mod pg {
         pub schema: String,
         pub scoped: String,
         pub owner: bool,
+        /// The role the pool connects as, when it is one of the test's.
+        pub role: Option<String>,
     }
 
     impl PgDb {
@@ -223,7 +304,54 @@ mod pg {
                 schema,
                 scoped,
                 owner: true,
+                role: None,
             })
+        }
+
+        /// The schema whose event log and subscriptions are a tenant's
+        /// (#1166), as the SQL generator writes a `@tenantScoped` table:
+        /// a `tenant_id` uuid and row-level security, enabled, forced and
+        /// with its policy. The pool connects as a role of the test's,
+        /// which is no superuser and owns no table, so the policy holds
+        /// it.
+        pub async fn open_tenants() -> Option<PgDb> {
+            let mut db = PgDb::open().await?;
+            let url = std::env::var(URL_ENV).unwrap();
+            let role = format!("mcp_tenant_{}", uuid::Uuid::new_v4().simple());
+            let password = uuid::Uuid::new_v4().simple().to_string();
+            let schema = &db.schema;
+            let policy = "current_setting('app.tenant_bypass', true) = 'on' OR \"tenant_id\" = NULLIF(current_setting('app.tenant_id', true), '')::uuid";
+            let mut ddl = format!(
+                "CREATE ROLE {role} LOGIN PASSWORD '{password}';\n\
+                 GRANT USAGE ON SCHEMA {schema} TO {role};\n"
+            );
+            for table in ["mcp_event_log", "mcp_event_subscription"] {
+                ddl.push_str(&format!(
+                    "ALTER TABLE {schema}.{table} ADD COLUMN tenant_id UUID NOT NULL;\n\
+                     ALTER TABLE {schema}.{table} ENABLE ROW LEVEL SECURITY;\n\
+                     ALTER TABLE {schema}.{table} FORCE ROW LEVEL SECURITY;\n\
+                     CREATE POLICY {table}_tenant_isolation ON {schema}.{table} USING ({policy}) WITH CHECK ({policy});\n"
+                ));
+            }
+            ddl.push_str(&format!(
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role};\n"
+            ));
+            db.admin
+                .get()
+                .await
+                .unwrap()
+                .batch_execute(&ddl)
+                .await
+                .unwrap();
+            let (scheme, rest) = url.split_once("://").unwrap();
+            let at = rest.rfind('@').map_or(0, |at| at + 1);
+            let as_role = format!("{scheme}://{role}:{password}@{}", &rest[at..]);
+            let separator = if as_role.contains('?') { '&' } else { '?' };
+            db.pool.close();
+            db.scoped = format!("{as_role}{separator}options=-csearch_path%3D{schema}%2Cpublic");
+            db.pool = connect(&Database::Url(db.scoped.clone())).unwrap();
+            db.role = Some(role);
+            Some(db)
         }
 
         /// A second pool over the same schema, as another replica holds.
@@ -234,6 +362,7 @@ mod pg {
                 schema: self.schema.clone(),
                 scoped: self.scoped.clone(),
                 owner: false,
+                role: None,
             }
         }
 
@@ -249,6 +378,12 @@ mod pg {
                     .batch_execute(&format!("DROP SCHEMA {} CASCADE", self.schema))
                     .await
                     .unwrap();
+                if let Some(role) = &self.role {
+                    client
+                        .batch_execute(&format!("DROP ROLE {role}"))
+                        .await
+                        .unwrap();
+                }
             }
         }
     }
@@ -1336,9 +1471,177 @@ async fn sqlite_stream_wakes_on_commit() {
     db.close().await;
 }
 
+// ---------------------------------------------------------------------------
+// A tenant's event log and subscriptions (#1166).
+
+/// What `fut` gives, run as `tenant`, or as none.
+async fn as_tenant<F: std::future::Future>(tenant: Option<&str>, fut: F) -> F::Output {
+    match tenant {
+        Some(tenant) => scope_tenant(TenantContext::for_test(tenant, None), fut).await,
+        None => fut.await,
+    }
+}
+
+/// The titles of `events` and their cursors.
+fn titled(events: &[superschematic_http_runtime::mcp::EventOccurrence]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .map(|e| {
+            (
+                e.data["title"].as_str().unwrap().to_owned(),
+                e.cursor.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Two tenants' occurrences of one event stay apart: each tenant's poll and
+/// stream read its own, its cursor counts from 1, a subscription is made in
+/// its tenant and is unsubscribed only there, and a call that runs as no
+/// tenant is refused and writes nothing.
+async fn tenant_events(db: &Db) {
+    let defs: Vec<EventDefinition> = serde_json::from_value(json!([
+        {"name": "item.changed", "inputSchema": {}, "payloadSchema": {},
+         "deliveryModes": ["poll", "push", "webhook"]}
+    ]))
+    .unwrap();
+    let set = db.tenant_events(defs);
+    for (tenant, title) in [(TENANT_A, "a1"), (TENANT_B, "b1"), (TENANT_A, "a2")] {
+        let occurrence = as_tenant(
+            Some(tenant),
+            set.publish(EventPublish::new("item.changed", json!({"title": title}))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(occurrence.cursor, if title == "a2" { "2" } else { "1" });
+    }
+    let poll = |tenant: Option<&'static str>, cursor: Option<&str>| {
+        let req = EventPollRequest {
+            name: "item.changed".to_owned(),
+            arguments: Map::new(),
+            cursor: cursor.map(str::to_owned),
+            limit: None,
+        };
+        as_tenant(tenant, set.poll("user:dana", req))
+    };
+    let a = poll(Some(TENANT_A), Some("0")).await.unwrap();
+    assert_eq!(
+        titled(&a.events),
+        [
+            ("a1".to_owned(), "1".to_owned()),
+            ("a2".to_owned(), "2".to_owned())
+        ]
+    );
+    assert!(!a.truncated);
+    let b = poll(Some(TENANT_B), Some("0")).await.unwrap();
+    assert_eq!(titled(&b.events), [("b1".to_owned(), "1".to_owned())]);
+    assert_eq!(b.cursor, "1");
+    assert_eq!(poll(Some(TENANT_A), None).await.unwrap().cursor, "2");
+    assert_eq!(poll(Some(TENANT_B), None).await.unwrap().cursor, "1");
+    let stream = |tenant: &'static str| {
+        let req = EventStreamRequest {
+            name: "item.changed".to_owned(),
+            arguments: Map::new(),
+            cursor: Some("0".to_owned()),
+        };
+        as_tenant(Some(tenant), set.stream("user:dana", req))
+    };
+    assert_eq!(
+        titled(&stream(TENANT_B).await.unwrap().events),
+        [("b1".to_owned(), "1".to_owned())]
+    );
+    assert_eq!(stream(TENANT_A).await.unwrap().events.len(), 2);
+
+    let subscribe = |tenant: Option<&'static str>| {
+        let req = EventSubscribeRequest {
+            name: "item.changed".to_owned(),
+            arguments: Map::new(),
+            callback_url: "https://hooks.example.com/items".to_owned(),
+            secret: "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw".to_owned(),
+            ttl_seconds: None,
+        };
+        as_tenant(tenant, set.subscribe("user:dana", req))
+    };
+    let at_a = subscribe(Some(TENANT_A)).await.unwrap();
+    let at_b = subscribe(Some(TENANT_B)).await.unwrap();
+    assert_eq!((at_a.cursor.as_str(), at_b.cursor.as_str()), ("2", "1"));
+    assert_eq!(
+        db.tenants_of("mcp_event_subscription").await,
+        [TENANT_A, TENANT_B]
+    );
+    let set = &set;
+    let unsubscribe = |tenant: &'static str, id: String| {
+        as_tenant(Some(tenant), async move {
+            set.unsubscribe("user:dana", &id).await
+        })
+    };
+    assert!(
+        !unsubscribe(TENANT_B, at_a.subscription_id.clone())
+            .await
+            .unwrap()
+            .unsubscribed,
+        "another tenant's subscription is not there"
+    );
+    assert!(
+        unsubscribe(TENANT_A, at_a.subscription_id.clone())
+            .await
+            .unwrap()
+            .unsubscribed
+    );
+    assert_eq!(db.tenants_of("mcp_event_subscription").await, [TENANT_B]);
+
+    // A call that runs as no tenant is refused, and writes nothing.
+    let refused = set
+        .publish(EventPublish::new("item.changed", json!({"title": "none"})))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, -32603);
+    assert!(
+        refused.message.contains("no tenant context"),
+        "{}",
+        refused.message
+    );
+    assert!(poll(None, Some("0")).await.is_err());
+    assert!(subscribe(None).await.is_err());
+    assert_eq!(
+        db.tenants_of("mcp_event_log").await,
+        [TENANT_A, TENANT_A, TENANT_B]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_tenant_events() {
+    let db = Db::sqlite_tenants("tenant-events");
+    tenant_events(&db).await;
+    db.close().await;
+}
+
 #[cfg(feature = "postgres")]
 mod postgres {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn postgres_tenant_events() {
+        let Some(pg) = pg::PgDb::open_tenants().await else {
+            return;
+        };
+        let db = Db::Postgres(pg);
+        // The role reads no tenant's rows unless its transaction names one.
+        if let Db::Postgres(pg) = &db {
+            pg.pool
+                .get()
+                .await
+                .unwrap()
+                .batch_execute(&format!(
+                    "INSERT INTO mcp_event_log (id, seq, event_id, name, subject_table, subject_key, created_at, tenant_id) \
+                     VALUES (gen_random_uuid(), 1, gen_random_uuid(), 'n', '', '', now(), '{TENANT_A}')"
+                ))
+                .await
+                .expect_err("row-level security refuses a row of no tenant");
+        }
+        tenant_events(&db).await;
+        db.close().await;
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn postgres_tasks_parity() {

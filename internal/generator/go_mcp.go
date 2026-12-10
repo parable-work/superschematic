@@ -121,13 +121,18 @@ func (r run) goMCPStores(mcp *apigen.GoMCP, built *mcptools.Endpoint, output *ap
 		}
 	}
 	if log := schema.MCPEventsPart(ir.MCPEventsPartLog); len(built.Events) > 0 && log != nil {
-		events := &apigen.GoMCPEvents{Database: database, Log: sqlutil.TableName(log), LogColumns: renamedColumns(log)}
+		events := &apigen.GoMCPEvents{Database: database, Log: sqlutil.TableName(log), LogColumns: renamedColumns(log), LogTenant: tenantColumn(log)}
 		if sub := schema.MCPEventsPart(ir.MCPEventsPartSubscriptions); sub != nil {
 			events.Subscriptions, events.SubscriptionType, events.SubscriptionColumns = sqlutil.TableName(sub), sub.Name, renamedColumns(sub)
+			events.SubscriptionTenant = tenantColumn(sub)
 			events.FieldKeys = output.Deps.FieldKeys
 		}
 		if deliveries := schema.MCPEventsPart(ir.MCPEventsPartDeliveries); deliveries != nil && deliveries.Queue != nil {
 			events.Deliveries, events.DeliveryQueue, events.DeliveryColumns = sqlutil.QueueTableName(deliveries), deliveries.Name, renamedColumns(deliveries)
+			if schema.HasTenancy() {
+				// As ormgen's queue, whose claims then carry the tenant.
+				events.DeliveryTenant = tenantColumn(deliveries)
+			}
 		}
 		// The notifier's routes bridge the database's @event into the log
 		// (#1106): its dispatch queue is the outbox a write raises an
@@ -150,6 +155,16 @@ func (r run) goMCPStores(mcp *apigen.GoMCP, built *mcptools.Endpoint, output *ap
 		mcp.Events = events
 	}
 	return nil
+}
+
+// tenantColumn is the tenant column of td when tenancy scopes it, as
+// sqlgen gives it one (#1166), the rule of the idempotency keys
+// (sqlutil.IdempotencyTableOf); empty for a table of the deployment.
+func tenantColumn(td *ir.TypeDef) string {
+	if td.TenantScoped && !td.TenantGlobal {
+		return ir.TenantIDColumn
+	}
+	return ""
 }
 
 // renamedColumns are the columns of td's fields a field's snake_case does
