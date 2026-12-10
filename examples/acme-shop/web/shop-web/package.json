@@ -13,7 +13,8 @@
     "@acme/shop-api-sdk": "workspace:*",
     "@acme/shop-api-types": "workspace:*",
     "@acme/shop-stock-sdk": "workspace:*",
-    "@acme/shop-stock-types": "workspace:*"
+    "@acme/shop-stock-types": "workspace:*",
+    "@acme/shop-stock-ui": "workspace:*"
   },
   "devDependencies": {
     "typescript": "7.0.2"

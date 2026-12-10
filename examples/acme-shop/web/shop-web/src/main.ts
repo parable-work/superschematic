@@ -18,15 +18,18 @@
 // it back if shop-api refuses it. shop-stock's listStock is @subscribable
 // and @paginated: the stock is read a page at a time, each page a query
 // kept current by the stream shop-stock's Rust server sends on each change
-// to a product's inventory, and "More stock" reads the next. The SDK checks
-// each product's fields
-// through superscalar, whose browser build the bundle carries (D55,
+// to a product's inventory, and "More stock" reads the next. Each level
+// shows through StockViewRecord, the record model of the form and record
+// models beside shop-stock's SDK (#699), with no UI library: each field by
+// its label, a boolean as Yes or No, and the product by its name. The SDK
+// checks each product's fields through superscalar, whose browser build the bundle carries (D55,
 // amended), so the page's Content-Security-Policy, where one is set, must
 // allow 'wasm-unsafe-eval'.
 import { parseCreateProductInputJson, parseProductViewFromJSON, type ProductView } from '@acme/shop-api-types';
 import { ShopApiLive, type QueryState } from '@acme/shop-api-sdk/live';
 import { ShopStockLive, type PagedState } from '@acme/shop-stock-sdk/live';
 import type { StockView } from '@acme/shop-stock-types';
+import { StockViewRecord, recordField, showValue } from '@acme/shop-stock-ui';
 import { loadApis, type Apis } from '../config.generated';
 
 const signIn = document.getElementById('sign-in') as HTMLFormElement | null;
@@ -95,7 +98,14 @@ function showStock(state: PagedState<StockView>): void {
   stockList?.replaceChildren(
     ...state.data.map(level => {
       const item = document.createElement('li');
-      item.textContent = `${names.get(level.productId) ?? level.productId}: ${level.available} available${level.low ? ' (low)' : ''}`;
+      const row: { readonly [name: string]: unknown } = { ...level };
+      item.textContent = StockViewRecord.summary
+        .map(name => {
+          const field = recordField(StockViewRecord, name);
+          return field ? `${field.label}: ${showValue(field.shape, row[name], row, names)}` : '';
+        })
+        .filter(text => text !== '')
+        .join(', ');
       return item;
     })
   );

@@ -305,7 +305,9 @@ COMMENT ON TABLE inventory IS 'The units the warehouse holds of a product: one r
 key is the product''s id. shop-stock''s staff routes receive and count
 them, and a checkout holds them at the price they sell for, in pounds.
 Its available units at or below reorderAt make it low, which
-shop-stock''s job OrderRestocks finds.';
+shop-stock''s job OrderRestocks finds. Each change to a row notifies the
+servers that serve a subscription watching it (@notifyChanges, #696):
+shop-stock''s listStock, which the site shop-web reads live.';
 
 CREATE TABLE inventory_stock_holds (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
@@ -1488,6 +1490,28 @@ CREATE TRIGGER trg_order_enqueue_order_placed
 
 -- Create the functions and triggers that emit pg_notify change notices for
 -- @notifyChanges tables (#696)
+
+CREATE OR REPLACE FUNCTION inventory_notify() RETURNS trigger AS $$
+BEGIN
+  -- Notifies subscribers of changes to inventory (#696).
+  -- Payload carries only table, key, and declared by columns (never the row body).
+  IF TG_OP = 'INSERT' THEN
+    PERFORM pg_notify('superschematic_changes', json_build_object('table', 'inventory', 'key', NEW.id::text)::text);
+  ELSIF TG_OP = 'UPDATE' THEN
+    PERFORM pg_notify('superschematic_changes', json_build_object('table', 'inventory', 'key', NEW.id::text)::text);
+    IF OLD.id IS DISTINCT FROM NEW.id THEN
+      PERFORM pg_notify('superschematic_changes', json_build_object('table', 'inventory', 'key', OLD.id::text)::text);
+    END IF;
+  ELSE
+    PERFORM pg_notify('superschematic_changes', json_build_object('table', 'inventory', 'key', OLD.id::text)::text);
+  END IF;
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_inventory_notify
+  AFTER INSERT OR UPDATE OR DELETE ON inventory
+  FOR EACH ROW EXECUTE FUNCTION inventory_notify();
 
 CREATE OR REPLACE FUNCTION product_notify() RETURNS trigger AS $$
 BEGIN

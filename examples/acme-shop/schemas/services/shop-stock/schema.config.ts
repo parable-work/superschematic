@@ -26,11 +26,12 @@ export default defineConfig({
     },
     api: { enabled: true, language: "RUST" },
     // The site shop-web reads listStock live through the TypeScript SDK's
-    // live client (#698).
+    // live client (#698), and shows each level through the record model of
+    // the form and record models beside it (ui, #699).
     sdk: {
       [TargetLanguage.Go]: { enabled: true },
       [TargetLanguage.Rust]: { enabled: true },
-      [TargetLanguage.TypeScript]: { enabled: true }
+      [TargetLanguage.TypeScript]: { enabled: true, ui: true }
     }
   }
 });

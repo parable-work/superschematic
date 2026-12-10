@@ -282,7 +282,9 @@ and gives each error at its path, as the server's 400 does. The package's
 `RecordView`, `RecordTable`, `useForm`, `useOperation`, `UIProvider`),
 with a class name on each element for the site's CSS and no style of
 its own. React is the package's optional peer: a site that renders the
-models some other way never loads it. The models import the types
+models some other way never loads it: `examples/acme-shop`'s `shop-web`
+shows `shop-stock`'s stock levels through `StockViewRecord`, each field
+by its label, with no UI library. The models import the types
 package's validators from its root, so a site that imports them loads
 superscalar with them, `lazyValidation` or not.
 
