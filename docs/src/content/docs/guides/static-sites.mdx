@@ -166,6 +166,45 @@ Without `'wasm-unsafe-eval'` the import of the SDK throws, naming the
 policy. superschematic serves no Content-Security-Policy of its own, in
 `stack dev` or on a target; set one where you set your other headers.
 
+### Add a dependency or a shadcn component
+
+`bun add` in the site's package fails (#1050):
+
+```
+error: @acme/shop-api-sdk@workspace:* failed to resolve
+```
+
+The workspace's root is the output root's `package.json`,
+`schemas/dist/package.json`, which sits beside `web/<site>` rather than
+above it (D51). Bun looks for a workspace root only in the directories
+above the package it runs in, so it takes the site for a project of its
+own, and no SDK that the site depends on with `workspace:*` resolves.
+Add a dependency by listing it in the site's `package.json` and
+installing from the output root, which links it into the site and
+records it in the root's `bun.lock`:
+
+```sh
+cd schemas/dist && bun install
+```
+
+The shadcn CLI runs `bun add` (or `npm install`) in the site for the
+component's dependencies, so it fails the same way. It skips that step
+when the site's `package.json` already lists each dependency, so add a
+component in three steps:
+
+1. Run `bunx shadcn@latest add button --dry-run` in the site. It lists the
+   component's files and dependencies and writes nothing. Add each
+   dependency to the site's `package.json`.
+2. Run `bun install` in `schemas/dist`.
+3. Run `bunx shadcn@latest add button` in the site. The dependencies are
+   already listed, so it installs nothing and writes the component's
+   files.
+
+The shadcn CLI reads the site's `components.json` and the `@/` alias in its
+`tsconfig.json`, as in any other project; `bunx shadcn@latest init`
+installs dependencies too, so write `components.json` by hand, or list
+init's dependencies first in the same way.
+
 ### Load superscalar on the first call
 
 An API whose config sets `lazyValidation` on its TypeScript SDK keeps
