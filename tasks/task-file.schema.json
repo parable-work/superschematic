@@ -16,9 +16,19 @@
       "description": "The digest of the image a task runs from unless it names its own. The plan command ships in it.",
       "$ref": "#/$defs/image"
     },
+    "toolchain": {
+      "description": "The digest of the pinned non-container toolchain environment a task runs with unless it names its own. Mutually exclusive with image.",
+      "$ref": "#/$defs/image"
+    },
     "platform": {
       "description": "The platform a task runs on unless it names its own.",
       "$ref": "#/$defs/platform"
+    },
+    "platforms": {
+      "description": "Per-platform defaults (image or toolchain digest, and default task sections), keyed by platform.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/platform" },
+      "additionalProperties": { "$ref": "#/$defs/platformProfile" }
     },
     "tasks": {
       "description": "The tasks by name.",
@@ -51,6 +61,27 @@
     "platform": {
       "type": "string",
       "pattern": "^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$"
+    },
+    "platformProfile": {
+      "description": "Per-platform defaults declared on @tasks: a container image or non-container toolchain digest (mutually exclusive) and default task sections.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "description": "The digest of the image a task on this platform runs from.",
+          "$ref": "#/$defs/image"
+        },
+        "toolchain": {
+          "description": "The digest of the pinned non-container toolchain environment a task on this platform runs with.",
+          "$ref": "#/$defs/image"
+        },
+        "sections": {
+          "description": "By section name, default task section values shallow-merged beneath task and family sections for this platform. Open.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": true
+        }
+      }
     },
     "task": {
       "description": "One unit of work. Every field but after and sections is a work field, which the input key reads.",
@@ -99,9 +130,20 @@
           "description": "The digest of the image this task runs from, in place of the file's.",
           "$ref": "#/$defs/image"
         },
+        "toolchain": {
+          "description": "The digest of the pinned non-container toolchain environment this task runs with, in place of the file's. Mutually exclusive with image.",
+          "$ref": "#/$defs/image"
+        },
         "platform": {
           "description": "The platform this task runs on, in place of the file's.",
           "$ref": "#/$defs/platform"
+        },
+        "platforms": {
+          "description": "The platforms this task expands over when tasks plan runs. Mutually exclusive with platform.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/platform" }
         },
         "hermetic": {
           "description": "False for a task whose result its inputs do not decide. It has no key and is never reused.",
@@ -166,9 +208,20 @@
           "description": "The digest of the image this family runs from, in place of the file's.",
           "$ref": "#/$defs/image"
         },
+        "toolchain": {
+          "description": "The digest of the pinned non-container toolchain environment this family runs with, in place of the file's. Mutually exclusive with image.",
+          "$ref": "#/$defs/image"
+        },
         "platform": {
           "description": "The platform this family runs on, in place of the file's.",
           "$ref": "#/$defs/platform"
+        },
+        "platforms": {
+          "description": "The platforms each unit of this family expands over when tasks plan runs. Mutually exclusive with platform.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/platform" }
         },
         "hermetic": {
           "description": "False for a family whose expanded tasks' results their inputs do not decide.",
@@ -270,7 +323,8 @@
         "task": { "$ref": "#/$defs/name" },
         "family": { "$ref": "#/$defs/name" },
         "by": { "enum": ["unit"] },
-        "optional": { "type": "boolean" }
+        "optional": { "type": "boolean" },
+        "platform": { "$ref": "#/$defs/platform" }
       },
       "oneOf": [
         {
@@ -317,7 +371,8 @@
         "family": { "$ref": "#/$defs/name" },
         "output": { "$ref": "#/$defs/name" },
         "by": { "enum": ["unit", "covering"] },
-        "optional": { "type": "boolean" }
+        "optional": { "type": "boolean" },
+        "platform": { "$ref": "#/$defs/platform" }
       },
       "oneOf": [
         {

@@ -26,8 +26,14 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 		if t.Image != "" {
 			parts = append(parts, "image: "+quote(t.Image))
 		}
+		if t.Toolchain != "" {
+			parts = append(parts, "toolchain: "+quote(t.Toolchain))
+		}
 		if t.Platform != "" {
 			parts = append(parts, "platform: "+quote(t.Platform))
+		}
+		if platforms := e.platformProfilesLiteral(t.Platforms); platforms != "" {
+			parts = append(parts, "platforms: "+platforms)
 		}
 		if sections := e.sectionsLiteral(t.Sections); sections != "" {
 			parts = append(parts, "sections: "+sections)
@@ -66,8 +72,14 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 		if t.Image != "" {
 			parts = append(parts, "image: "+quote(t.Image))
 		}
+		if t.Toolchain != "" {
+			parts = append(parts, "toolchain: "+quote(t.Toolchain))
+		}
 		if t.Platform != "" {
 			parts = append(parts, "platform: "+quote(t.Platform))
+		}
+		if len(t.Platforms) > 0 {
+			parts = append(parts, "platforms: "+stringListLiteral(t.Platforms))
 		}
 		if t.Hermetic != nil {
 			parts = append(parts, "hermetic: "+strconv.FormatBool(*t.Hermetic))
@@ -109,8 +121,14 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 		if f.Image != "" {
 			parts = append(parts, "image: "+quote(f.Image))
 		}
+		if f.Toolchain != "" {
+			parts = append(parts, "toolchain: "+quote(f.Toolchain))
+		}
 		if f.Platform != "" {
 			parts = append(parts, "platform: "+quote(f.Platform))
+		}
+		if len(f.Platforms) > 0 {
+			parts = append(parts, "platforms: "+stringListLiteral(f.Platforms))
 		}
 		if f.Hermetic != nil {
 			parts = append(parts, "hermetic: "+strconv.FormatBool(*f.Hermetic))
@@ -161,11 +179,14 @@ func (e *emitter) taskUseLiteral(use ir.TaskUse) string {
 	if use.Optional {
 		members = append(members, "optional: true")
 	}
+	if use.Platform != "" {
+		members = append(members, "platform: "+quote(use.Platform))
+	}
 	return objectLiteral(members)
 }
 
 func (e *emitter) taskFamilyAfterLiteral(after ir.TaskFamilyAfter) string {
-	if after.Family == "" && after.By == "" && !after.Optional {
+	if after.Family == "" && after.By == "" && !after.Optional && after.Platform == "" {
 		e.recordHeritageImports(after.Task)
 		return e.ident(after.Task, "task")
 	}
@@ -183,6 +204,9 @@ func (e *emitter) taskFamilyAfterLiteral(after ir.TaskFamilyAfter) string {
 	}
 	if after.Optional {
 		members = append(members, "optional: true")
+	}
+	if after.Platform != "" {
+		members = append(members, "platform: "+quote(after.Platform))
 	}
 	return objectLiteral(members)
 }
@@ -277,6 +301,34 @@ func (e *emitter) sectionsLiteral(sections map[string]map[string]any) string {
 		value[name] = part
 	}
 	return valueLiteral(value)
+}
+
+// platformProfilesLiteral renders `@tasks` per-platform profiles, "" for none.
+func (e *emitter) platformProfilesLiteral(profiles map[string]ir.TaskPlatformProfile) string {
+	if len(profiles) == 0 {
+		return ""
+	}
+	plats := make([]string, 0, len(profiles))
+	for p := range profiles {
+		plats = append(plats, p)
+	}
+	sort.Strings(plats)
+	entries := make([]string, len(plats))
+	for i, p := range plats {
+		prof := profiles[p]
+		var fields []string
+		if prof.Image != "" {
+			fields = append(fields, "image: "+quote(prof.Image))
+		}
+		if prof.Toolchain != "" {
+			fields = append(fields, "toolchain: "+quote(prof.Toolchain))
+		}
+		if sections := e.sectionsLiteral(prof.Sections); sections != "" {
+			fields = append(fields, "sections: "+sections)
+		}
+		entries[i] = propertyName(p) + ": " + objectLiteral(fields)
+	}
+	return objectLiteral(entries)
 }
 
 // unitSectionsLiteral renders a family's unitSections, "" for none.

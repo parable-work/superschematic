@@ -8903,6 +8903,13 @@
           "default": "",
           "type": "string"
         },
+        "platforms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "run": {
           "items": {
             "type": "string"
@@ -8922,6 +8929,10 @@
             "$ref": "#/$defs/TaskService"
           },
           "type": "array"
+        },
+        "toolchain": {
+          "default": "",
+          "type": "string"
         },
         "uses": {
           "default": [],
@@ -8950,6 +8961,10 @@
         "optional": {
           "default": false,
           "type": "boolean"
+        },
+        "platform": {
+          "default": "",
+          "type": "string"
         },
         "task": {
           "default": "",
@@ -9007,6 +9022,13 @@
           "default": "",
           "type": "string"
         },
+        "platforms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "run": {
           "items": {
             "type": "string"
@@ -9026,6 +9048,10 @@
             "$ref": "#/$defs/TaskService"
           },
           "type": "array"
+        },
+        "toolchain": {
+          "default": "",
+          "type": "string"
         },
         "unitOverrides": {
           "additionalProperties": {
@@ -9194,6 +9220,27 @@
       ],
       "type": "object"
     },
+    "TaskPlatformProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "default": "",
+          "type": "string"
+        },
+        "sections": {
+          "additionalProperties": {
+            "type": "object"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "toolchain": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "TaskService": {
       "additionalProperties": false,
       "properties": {
@@ -9228,6 +9275,10 @@
         "output": {
           "type": "string"
         },
+        "platform": {
+          "default": "",
+          "type": "string"
+        },
         "task": {
           "default": "",
           "type": "string"
@@ -9249,12 +9300,23 @@
           "default": "",
           "type": "string"
         },
+        "platforms": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TaskPlatformProfile"
+          },
+          "default": {},
+          "type": "object"
+        },
         "sections": {
           "additionalProperties": {
             "type": "object"
           },
           "default": {},
           "type": "object"
+        },
+        "toolchain": {
+          "default": "",
+          "type": "string"
         }
       },
       "type": "object"

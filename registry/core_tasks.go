@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -68,7 +69,7 @@ const taskUnitSectionsSchema = `{"type":"object","additionalProperties":` + task
 const taskFamilyUsesSchema = `{"type": "array", "items": {"oneOf": [
 	{
 		"type": "object", "required": ["task", "output"], "additionalProperties": false,
-		"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}}
+		"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "platform": {"type": "string", "minLength": 1}}
 	},
 	{
 		"type": "object", "required": ["family", "output"], "additionalProperties": false,
@@ -76,7 +77,8 @@ const taskFamilyUsesSchema = `{"type": "array", "items": {"oneOf": [
 			"family": ` + taskClassSchema + `,
 			"output": {"type": "string", "minLength": 1},
 			"by": {"enum": ["unit", "covering"]},
-			"optional": {"type": "boolean"}
+			"optional": {"type": "boolean"},
+			"platform": {"type": "string", "minLength": 1}
 		}
 	}
 ]}}`
@@ -84,14 +86,32 @@ const taskFamilyUsesSchema = `{"type": "array", "items": {"oneOf": [
 const taskFamilyAfterSchema = `{"type": "array", "items": {"oneOf": [
 	` + taskClassSchema + `,
 	{
+		"type": "object", "required": ["task"], "additionalProperties": false,
+		"properties": {
+			"task": ` + taskClassSchema + `,
+			"platform": {"type": "string", "minLength": 1}
+		}
+	},
+	{
 		"type": "object", "required": ["family"], "additionalProperties": false,
 		"properties": {
 			"family": ` + taskClassSchema + `,
 			"by": {"enum": ["unit"]},
-			"optional": {"type": "boolean"}
+			"optional": {"type": "boolean"},
+			"platform": {"type": "string", "minLength": 1}
 		}
 	}
 ]}}`
+
+const taskPlatformProfilesSchema = `{"type": "object", "additionalProperties": {
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {
+		"image": {"type": "string", "minLength": 1},
+		"toolchain": {"type": "string", "minLength": 1},
+		"sections": ` + taskSectionsSchema + `
+	}
+}}`
 
 const taskUnitOverridesSchema = `{"type": "object", "additionalProperties": {
 	"type": "object",
@@ -132,7 +152,9 @@ var (
 		"additionalProperties": false,
 		"properties": {
 			"image": {"type": "string", "minLength": 1},
+			"toolchain": {"type": "string", "minLength": 1},
 			"platform": {"type": "string", "minLength": 1},
+			"platforms": ` + taskPlatformProfilesSchema + `,
 			"sections": ` + taskSectionsSchema + `
 		}
 	}`)
@@ -147,11 +169,11 @@ var (
 			"uses": {"type": "array", "items": {"oneOf": [
 				{
 					"type": "object", "required": ["task", "output"], "additionalProperties": false,
-					"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}}
+					"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "platform": {"type": "string", "minLength": 1}}
 				},
 				{
 					"type": "object", "required": ["family", "output"], "additionalProperties": false,
-					"properties": {"family": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "by": {"enum": ["covering"]}}
+					"properties": {"family": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "by": {"enum": ["covering"]}, "platform": {"type": "string", "minLength": 1}}
 				}
 			]}},
 			"after": {"type": "array", "items": ` + taskClassSchema + `},
@@ -159,7 +181,9 @@ var (
 			"services": ` + taskServicesSchema + `,
 			"env": {"type": "object", "additionalProperties": {"type": "string"}},
 			"image": {"type": "string", "minLength": 1},
+			"toolchain": {"type": "string", "minLength": 1},
 			"platform": {"type": "string", "minLength": 1},
+			"platforms": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
 			"hermetic": {"type": "boolean"},
 			"sections": ` + taskSectionsSchema + `
 		}
@@ -195,7 +219,9 @@ var (
 			"services": ` + taskServicesSchema + `,
 			"env": {"type": "object", "additionalProperties": {"type": "string"}},
 			"image": {"type": "string", "minLength": 1},
+			"toolchain": {"type": "string", "minLength": 1},
 			"platform": {"type": "string", "minLength": 1},
+			"platforms": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
 			"hermetic": {"type": "boolean"},
 			"sections": ` + taskSectionsSchema + `,
 			"unitSections": ` + taskUnitSectionsSchema + `,
@@ -233,14 +259,16 @@ func tasksDecorators() []DecoratorSpec {
 	return []DecoratorSpec{
 		spec("tasks", tasksArgs, func(td *ir.TypeDef, arg any) error {
 			var args struct {
-				Image    string                    `json:"image"`
-				Platform string                    `json:"platform"`
-				Sections map[string]map[string]any `json:"sections"`
+				Image     string                            `json:"image"`
+				Toolchain string                            `json:"toolchain"`
+				Platform  string                            `json:"platform"`
+				Platforms map[string]ir.TaskPlatformProfile `json:"platforms"`
+				Sections  map[string]map[string]any         `json:"sections"`
 			}
 			if err := DecodeArgs([]any{arg}, &args); err != nil {
 				return err
 			}
-			td.Tasks = &ir.TasksDecl{Image: args.Image, Platform: args.Platform, Sections: args.Sections}
+			td.Tasks = &ir.TasksDecl{Image: args.Image, Toolchain: args.Toolchain, Platform: args.Platform, Platforms: args.Platforms, Sections: args.Sections}
 			return nil
 		}),
 		spec("task", taskArgs, applyTask),
@@ -254,6 +282,7 @@ type taskUseArg struct {
 	Output   string `json:"output"`
 	By       string `json:"by"`
 	Optional bool   `json:"optional"`
+	Platform string `json:"platform"`
 }
 
 func decodeTaskInputs(raw []any, decorator string) ([]ir.TaskInput, error) {
@@ -298,13 +327,13 @@ func decodeTaskUses(raw []taskUseArg, decorator string) ([]ir.TaskUse, error) {
 			if err != nil {
 				return nil, ArgErrorf(0, "%s uses[%d] task is the class of the task whose output this one reads: %v", decorator, i, err)
 			}
-			out = append(out, ir.TaskUse{Task: class, Output: use.Output, By: use.By, Optional: use.Optional})
+			out = append(out, ir.TaskUse{Task: class, Output: use.Output, By: use.By, Optional: use.Optional, Platform: use.Platform})
 		case use.Family != nil:
 			class, err := DecodeClassRef(use.Family)
 			if err != nil {
 				return nil, ArgErrorf(0, "%s uses[%d] family is the class of the task family whose output this one reads: %v", decorator, i, err)
 			}
-			out = append(out, ir.TaskUse{Family: class, Output: use.Output, By: use.By, Optional: use.Optional})
+			out = append(out, ir.TaskUse{Family: class, Output: use.Output, By: use.By, Optional: use.Optional, Platform: use.Platform})
 		default:
 			return nil, ArgErrorf(0, "%s uses[%d] must name task or family", decorator, i)
 		}
@@ -317,18 +346,20 @@ func decodeTaskUses(raw []taskUseArg, decorator string) ([]ir.TaskUse, error) {
 // task or task family named as a value is its class.
 func applyTask(td *ir.TypeDef, arg any) error {
 	var args struct {
-		Name     string                    `json:"name"`
-		Run      []string                  `json:"run"`
-		Inputs   []any                     `json:"inputs"`
-		Uses     []taskUseArg              `json:"uses"`
-		After    []any                     `json:"after"`
-		Outputs  []ir.TaskOutput           `json:"outputs"`
-		Services []ir.TaskService          `json:"services"`
-		Env      map[string]string         `json:"env"`
-		Image    string                    `json:"image"`
-		Platform string                    `json:"platform"`
-		Hermetic *bool                     `json:"hermetic"`
-		Sections map[string]map[string]any `json:"sections"`
+		Name      string                    `json:"name"`
+		Run       []string                  `json:"run"`
+		Inputs    []any                     `json:"inputs"`
+		Uses      []taskUseArg              `json:"uses"`
+		After     []any                     `json:"after"`
+		Outputs   []ir.TaskOutput           `json:"outputs"`
+		Services  []ir.TaskService          `json:"services"`
+		Env       map[string]string         `json:"env"`
+		Image     string                    `json:"image"`
+		Toolchain string                    `json:"toolchain"`
+		Platform  string                    `json:"platform"`
+		Platforms []string                  `json:"platforms"`
+		Hermetic  *bool                     `json:"hermetic"`
+		Sections  map[string]map[string]any `json:"sections"`
 	}
 	if err := DecodeArgs([]any{arg}, &args); err != nil {
 		return err
@@ -343,7 +374,7 @@ func applyTask(td *ir.TypeDef, arg any) error {
 	}
 	decl := &ir.TaskDecl{
 		Name: args.Name, Run: args.Run, Inputs: inputs, Uses: uses, Outputs: args.Outputs, Services: args.Services,
-		Env: args.Env, Image: args.Image, Platform: args.Platform, Hermetic: args.Hermetic,
+		Env: args.Env, Image: args.Image, Toolchain: args.Toolchain, Platform: args.Platform, Platforms: args.Platforms, Hermetic: args.Hermetic,
 		Sections: args.Sections,
 	}
 	for i, v := range args.After {
@@ -374,8 +405,20 @@ func decodeFamilyAfter(raw []any, label string) ([]ir.TaskFamilyAfter, error) {
 			continue
 		}
 		obj, ok := v.(map[string]any)
-		if !ok || obj["family"] == nil {
-			return nil, ArgErrorf(0, "%s after[%d] is a task/family class or { family, by?, optional? }", label, i)
+		if !ok || (obj["family"] == nil && obj["task"] == nil) {
+			return nil, ArgErrorf(0, "%s after[%d] is a task/family class or { task?, family?, by?, optional?, platform? }", label, i)
+		}
+		if obj["task"] != nil && obj["family"] != nil {
+			return nil, ArgErrorf(0, "%s after[%d] sets both task and family; name one", label, i)
+		}
+		platform, _ := obj["platform"].(string)
+		if obj["task"] != nil {
+			class, err := DecodeClassRef(obj["task"])
+			if err != nil {
+				return nil, ArgErrorf(0, "%s after[%d] task is the class of a task this one follows: %v", label, i, err)
+			}
+			after = append(after, ir.TaskFamilyAfter{Task: class, Platform: platform})
+			continue
 		}
 		class, err := DecodeClassRef(obj["family"])
 		if err != nil {
@@ -383,7 +426,7 @@ func decodeFamilyAfter(raw []any, label string) ([]ir.TaskFamilyAfter, error) {
 		}
 		by, _ := obj["by"].(string)
 		optional, _ := obj["optional"].(bool)
-		after = append(after, ir.TaskFamilyAfter{Family: class, By: by, Optional: optional})
+		after = append(after, ir.TaskFamilyAfter{Family: class, By: by, Optional: optional, Platform: platform})
 	}
 	return after, nil
 }
@@ -413,7 +456,9 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 		Services      []ir.TaskService                     `json:"services"`
 		Env           map[string]string                    `json:"env"`
 		Image         string                               `json:"image"`
+		Toolchain     string                               `json:"toolchain"`
 		Platform      string                               `json:"platform"`
+		Platforms     []string                             `json:"platforms"`
 		Hermetic      *bool                                `json:"hermetic"`
 		Sections      map[string]map[string]any            `json:"sections"`
 		UnitSections  map[string]map[string]map[string]any `json:"unitSections"`
@@ -500,7 +545,9 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 		Services:      args.Services,
 		Env:           args.Env,
 		Image:         args.Image,
+		Toolchain:     args.Toolchain,
 		Platform:      args.Platform,
+		Platforms:     args.Platforms,
 		Hermetic:      args.Hermetic,
 		Sections:      args.Sections,
 		UnitSections:  args.UnitSections,
@@ -515,23 +562,40 @@ var (
 	taskPlatformPattern       = regexp.MustCompile(tasks.PlatformPattern)
 	taskEnvPattern            = regexp.MustCompile(tasks.EnvPattern)
 	familyPlaceholderPattern  = regexp.MustCompile(`\{[^{}]*\}`)
-	familyPlaceholderReplacer = strings.NewReplacer("{unit}", "unit", "{unit.dir}", "unit", "{unit.file}", "unit")
+	familyPlaceholderReplacer = strings.NewReplacer(
+		"{unit}", "unit",
+		"{unit.dir}", "unit",
+		"{unit.file}", "unit",
+		"{platform}", "linux/amd64",
+		"{platform.os}", "linux",
+		"{platform.arch}", "amd64",
+	)
 )
 
-// checkFamilyPlaceholders verifies that every {...} placeholder in s is one
-// of {unit}, {unit.dir}, or {unit.file}. When allowShellVars is true, shell
-// parameter expansions (${...}) are permitted.
-func checkFamilyPlaceholders(s string, allowShellVars bool) error {
+// checkTaskPlaceholders verifies that every {...} placeholder in s is allowed
+// for the declaration's context (unit placeholders on task families, platform
+// placeholders on multi-platform tasks/families). When allowShellVars is true,
+// shell parameter expansions (${...}) are permitted.
+func checkTaskPlaceholders(s string, allowUnit, allowPlatform, allowShellVars bool) error {
 	for _, loc := range familyPlaceholderPattern.FindAllStringIndex(s, -1) {
 		tok := s[loc[0]:loc[1]]
-		switch tok {
-		case "{unit}", "{unit.dir}", "{unit.file}":
+		if allowUnit && (tok == "{unit}" || tok == "{unit.dir}" || tok == "{unit.file}") {
+			continue
+		}
+		if allowPlatform && (tok == "{platform}" || tok == "{platform.os}" || tok == "{platform.arch}") {
 			continue
 		}
 		if allowShellVars && loc[0] > 0 && s[loc[0]-1] == '$' {
 			continue
 		}
-		return fmt.Errorf("unknown placeholder %q; only {unit}, {unit.dir} and {unit.file} are permitted", tok)
+		switch {
+		case allowUnit && allowPlatform:
+			return fmt.Errorf("unknown placeholder %q; only {unit}, {unit.dir}, {unit.file}, {platform}, {platform.os} and {platform.arch} are permitted", tok)
+		case allowUnit:
+			return fmt.Errorf("unknown placeholder %q; only {unit}, {unit.dir} and {unit.file} are permitted", tok)
+		default:
+			return fmt.Errorf("unknown placeholder %q; only {platform}, {platform.os} and {platform.arch} are permitted", tok)
+		}
 	}
 	return nil
 }
@@ -628,11 +692,42 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 	if decl == nil {
 		return
 	}
+	if decl.Image != "" && decl.Toolchain != "" {
+		r.Errorf("", "@tasks sets both image and toolchain; name one")
+	}
 	if decl.Image != "" && !taskImagePattern.MatchString(decl.Image) {
 		r.Errorf("", "@tasks image is %q; an image is named by its digest, sha256:<64 hex>, since a tag names no bytes", decl.Image)
 	}
+	if decl.Toolchain != "" && !taskImagePattern.MatchString(decl.Toolchain) {
+		r.Errorf("", "@tasks toolchain is %q; a toolchain is named by its digest, sha256:<64 hex>, since a tag names no bytes", decl.Toolchain)
+	}
 	if decl.Platform != "" && !taskPlatformPattern.MatchString(decl.Platform) {
 		r.Errorf("", "@tasks platform is %q; a platform is an operating system and an architecture, as linux/amd64", decl.Platform)
+	}
+	for _, plat := range keysOf(decl.Platforms) {
+		if !taskPlatformPattern.MatchString(plat) {
+			r.Errorf("", "@tasks platforms names %q; a platform is an operating system and an architecture, as linux/amd64", plat)
+			continue
+		}
+		prof := decl.Platforms[plat]
+		if prof.Image != "" && prof.Toolchain != "" {
+			r.Errorf("", "@tasks platforms[%q] sets both image and toolchain; name one", plat)
+		}
+		if prof.Image != "" && !taskImagePattern.MatchString(prof.Image) {
+			r.Errorf("", "@tasks platforms[%q] image is %q; an image is named by its digest, sha256:<64 hex>, since a tag names no bytes", plat, prof.Image)
+		}
+		if prof.Toolchain != "" && !taskImagePattern.MatchString(prof.Toolchain) {
+			r.Errorf("", "@tasks platforms[%q] toolchain is %q; a toolchain is named by its digest, sha256:<64 hex>, since a tag names no bytes", plat, prof.Toolchain)
+		}
+		for _, secName := range keysOf(prof.Sections) {
+			part, err := rawSectionObject(prof.Sections[secName])
+			if err == nil {
+				err = reg.CheckTaskSectionTask(secName, part)
+			}
+			if err != nil {
+				r.Errorf("", "@tasks platforms[%q]: %v", plat, err)
+			}
+		}
 	}
 
 	byName := map[string]*ir.Task{}
@@ -676,17 +771,20 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 		errorf := func(format string, args ...any) {
 			r.Errorf(task.File, "%s: %s", where, fmt.Sprintf(format, args...))
 		}
-		verifyWorkFields(reg, taskWorkFields{
-			run:         task.Run,
-			inputs:      task.Inputs,
-			outputs:     task.Outputs,
-			services:    task.Services,
-			env:         task.Env,
-			image:       task.Image,
-			platform:    task.Platform,
-			hermetic:    task.Hermetic,
-			ownImage:    task.OwnImage,
-			ownPlatform: task.OwnPlatform,
+		verifyWorkFields(reg, decl, taskWorkFields{
+			run:          task.Run,
+			inputs:       task.Inputs,
+			outputs:      task.Outputs,
+			services:     task.Services,
+			env:          task.Env,
+			image:        task.Image,
+			toolchain:    task.Toolchain,
+			platform:     task.Platform,
+			platforms:    task.Platforms,
+			hermetic:     task.Hermetic,
+			ownImage:     task.OwnImage,
+			ownToolchain: task.OwnToolchain,
+			ownPlatform:  task.OwnPlatform,
 		}, errorf)
 		verifyTaskEdges(task, byName, familiesByName, errorf)
 		for _, name := range keysOf(task.Sections) {
@@ -709,18 +807,21 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 			r.Errorf(family.File, "%s: %s", where, fmt.Sprintf(format, args...))
 		}
 		verifyFamilyOver(reg, family.Over, errorf)
-		verifyWorkFields(reg, taskWorkFields{
-			run:         family.Run,
-			inputs:      family.Inputs,
-			outputs:     family.Outputs,
-			services:    family.Services,
-			env:         family.Env,
-			image:       family.Image,
-			platform:    family.Platform,
-			hermetic:    family.Hermetic,
-			ownImage:    family.OwnImage,
-			ownPlatform: family.OwnPlatform,
-			isFamily:    true,
+		verifyWorkFields(reg, decl, taskWorkFields{
+			run:          family.Run,
+			inputs:       family.Inputs,
+			outputs:      family.Outputs,
+			services:     family.Services,
+			env:          family.Env,
+			image:        family.Image,
+			toolchain:    family.Toolchain,
+			platform:     family.Platform,
+			platforms:    family.Platforms,
+			hermetic:     family.Hermetic,
+			ownImage:     family.OwnImage,
+			ownToolchain: family.OwnToolchain,
+			ownPlatform:  family.OwnPlatform,
+			isFamily:     true,
 		}, errorf)
 		verifyFamilyEdges(family, byName, familiesByName, errorf)
 		for _, name := range keysOf(family.Sections) {
@@ -762,7 +863,7 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 					ovErrorf("run is empty; omit run to keep the family's command, or give a non-empty argument list")
 				}
 				for i, arg := range ov.Run {
-					if err := checkFamilyPlaceholders(arg, true); err != nil {
+					if err := checkTaskPlaceholders(arg, true, len(family.Platforms) > 0, true); err != nil {
 						ovErrorf("run[%d]: %v", i, err)
 					}
 				}
@@ -777,16 +878,16 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 				}
 			}
 			if len(ov.Uses) > 0 {
-				verifyUsesEdges(family.Name, family.Hermetic, true, ov.Uses, byName, familiesByName, ovErrorf)
+				verifyUsesEdges(family.Name, family.Hermetic, true, family.Platforms, ov.Uses, byName, familiesByName, ovErrorf)
 			}
 			if len(ov.After) > 0 {
-				verifyFamilyAfterEdges(family.Name, ov.After, byName, familiesByName, ovErrorf)
+				verifyFamilyAfterEdges(family.Name, family.Platforms, ov.After, byName, familiesByName, ovErrorf)
 			}
 			for _, envName := range keysOf(ov.Env) {
 				if !taskEnvPattern.MatchString(envName) {
 					ovErrorf("env names the variable %q; a name is letters, digits and underscores, and starts with no digit", envName)
 				}
-				if err := checkFamilyPlaceholders(ov.Env[envName], false); err != nil {
+				if err := checkTaskPlaceholders(ov.Env[envName], true, len(family.Platforms) > 0, false); err != nil {
 					ovErrorf("env[%q]: %v", envName, err)
 				}
 			}
@@ -954,27 +1055,32 @@ func verifyFamilyOver(reg *Registry, over ir.TaskFamilyOver, errorf func(string,
 }
 
 type taskWorkFields struct {
-	run         []string
-	inputs      []ir.TaskInput
-	outputs     []ir.TaskOutput
-	services    []ir.TaskService
-	env         map[string]string
-	image       string
-	platform    string
-	hermetic    bool
-	ownImage    bool
-	ownPlatform bool
-	isFamily    bool
+	run          []string
+	inputs       []ir.TaskInput
+	outputs      []ir.TaskOutput
+	services     []ir.TaskService
+	env          map[string]string
+	image        string
+	toolchain    string
+	platform     string
+	platforms    []string
+	hermetic     bool
+	ownImage     bool
+	ownToolchain bool
+	ownPlatform  bool
+	isFamily     bool
 }
 
 // verifyWorkFields checks one task's or task family's work fields.
-func verifyWorkFields(reg *Registry, work taskWorkFields, errorf func(string, ...any)) {
+func verifyWorkFields(reg *Registry, decl *ir.Tasks, work taskWorkFields, errorf func(string, ...any)) {
+	allowUnit := work.isFamily
+	allowPlatform := len(work.platforms) > 0
 	if len(work.run) == 0 || work.run[0] == "" {
 		errorf("run is empty; it is the command as an argument list, as [\"go\", \"test\", \"./...\"]")
 	}
-	if work.isFamily {
+	if allowUnit || allowPlatform {
 		for i, arg := range work.run {
-			if err := checkFamilyPlaceholders(arg, true); err != nil {
+			if err := checkTaskPlaceholders(arg, allowUnit, allowPlatform, true); err != nil {
 				errorf("run[%d]: %v", i, err)
 			}
 		}
@@ -1005,8 +1111,8 @@ func verifyWorkFields(reg *Registry, work taskWorkFields, errorf func(string, ..
 				errorf("output %s names no paths; an output of kind paths is the files the task writes there", out.Name)
 			}
 			for _, p := range out.Paths {
-				if work.isFamily {
-					if err := checkFamilyPlaceholders(p, false); err != nil {
+				if allowUnit || allowPlatform {
+					if err := checkTaskPlaceholders(p, allowUnit, allowPlatform, false); err != nil {
 						errorf("output %s: path %q: %v", out.Name, p, err)
 						continue
 					}
@@ -1058,21 +1164,56 @@ func verifyWorkFields(reg *Registry, work taskWorkFields, errorf func(string, ..
 		if !taskEnvPattern.MatchString(name) {
 			errorf("env names the variable %q; a name is letters, digits and underscores, and starts with no digit", name)
 		}
-		if work.isFamily {
-			if err := checkFamilyPlaceholders(work.env[name], false); err != nil {
+		if allowUnit || allowPlatform {
+			if err := checkTaskPlaceholders(work.env[name], allowUnit, allowPlatform, false); err != nil {
 				errorf("env[%q]: %v", name, err)
 			}
 		}
 	}
+	if work.ownImage && work.ownToolchain {
+		errorf("sets both image and toolchain; name one")
+	}
 	if work.image != "" && work.ownImage && !taskImagePattern.MatchString(work.image) {
 		errorf("image is %q; an image is named by its digest, sha256:<64 hex>, since a tag names no bytes", work.image)
+	}
+	if work.toolchain != "" && work.ownToolchain && !taskImagePattern.MatchString(work.toolchain) {
+		errorf("toolchain is %q; a toolchain is named by its digest, sha256:<64 hex>, since a tag names no bytes", work.toolchain)
+	}
+	if work.ownPlatform && len(work.platforms) > 0 {
+		errorf("sets both platform and platforms; name one")
 	}
 	if work.platform != "" && work.ownPlatform && !taskPlatformPattern.MatchString(work.platform) {
 		errorf("platform is %q; a platform is an operating system and an architecture, as linux/amd64", work.platform)
 	}
-	if work.hermetic {
-		if work.image == "" {
-			errorf("is hermetic and has no image; its tools would be a machine's, so its inputs would not decide its result. Give @tasks an image, give the task one, or say hermetic: false")
+	if len(work.platforms) > 0 {
+		seenPlat := map[string]bool{}
+		for i, p := range work.platforms {
+			if !taskPlatformPattern.MatchString(p) {
+				errorf("platforms[%d] is %q; a platform is an operating system and an architecture, as linux/amd64", i, p)
+				continue
+			}
+			if seenPlat[p] {
+				errorf("platforms names %q twice", p)
+				continue
+			}
+			seenPlat[p] = true
+			if work.hermetic {
+				effImg, effTc := work.image, work.toolchain
+				if !work.ownImage && !work.ownToolchain {
+					if prof, ok := decl.Platforms[p]; ok && (prof.Image != "" || prof.Toolchain != "") {
+						effImg, effTc = prof.Image, prof.Toolchain
+					} else {
+						effImg, effTc = decl.Image, decl.Toolchain
+					}
+				}
+				if effImg == "" && effTc == "" {
+					errorf("is hermetic on platform %s and has no image or toolchain; configure @tasks platforms[%q], give @tasks an image or toolchain, give the task one, or say hermetic: false", p, p)
+				}
+			}
+		}
+	} else if work.hermetic {
+		if work.image == "" && work.toolchain == "" {
+			errorf("is hermetic and has no image or toolchain; its tools would be a machine's, so its inputs would not decide its result. Give @tasks an image or toolchain, give the task one, or say hermetic: false")
 		}
 		if work.platform == "" {
 			errorf("is hermetic and has no platform; its key would not say where it ran. Give @tasks a platform, give the task one, or say hermetic: false")
@@ -1080,9 +1221,33 @@ func verifyWorkFields(reg *Registry, work taskWorkFields, errorf func(string, ..
 	}
 }
 
+func verifyCrossPlatformRef(kindLabel, targetName string, consumerPlatforms, targetPlatforms []string, explicitPlatform string, errorf func(string, ...any)) {
+	if explicitPlatform != "" {
+		if !taskPlatformPattern.MatchString(explicitPlatform) {
+			errorf("%s %s has invalid platform %q; a platform is an operating system and an architecture, as linux/amd64", kindLabel, targetName, explicitPlatform)
+			return
+		}
+		if len(targetPlatforms) == 0 {
+			errorf("%s %s specifies platform %q, but %s does not declare platforms", kindLabel, targetName, explicitPlatform, targetName)
+			return
+		}
+		if !slices.Contains(targetPlatforms, explicitPlatform) {
+			errorf("%s %s specifies platform %q, which %s does not declare", kindLabel, targetName, explicitPlatform, targetName)
+		}
+		return
+	}
+	if len(consumerPlatforms) > 0 && len(targetPlatforms) > 0 {
+		for _, p := range consumerPlatforms {
+			if !slices.Contains(targetPlatforms, p) {
+				errorf("%s %s on platform %s, which %s does not declare", kindLabel, targetName, p, targetName)
+			}
+		}
+	}
+}
+
 // verifyTaskEdges checks one task's uses and after.
 func verifyTaskEdges(task *ir.Task, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
-	verifyUsesEdges(task.Name, task.Hermetic, false, task.Uses, byName, familiesByName, errorf)
+	verifyUsesEdges(task.Name, task.Hermetic, false, task.Platforms, task.Uses, byName, familiesByName, errorf)
 	followed := map[string]bool{}
 	for _, after := range task.After {
 		switch {
@@ -1092,6 +1257,12 @@ func verifyTaskEdges(task *ir.Task, byName map[string]*ir.Task, familiesByName m
 			errorf("comes after %s, which is no task of this schema", after)
 		case followed[after]:
 			errorf("names task %s twice in after", after)
+		default:
+			if other := byName[after]; other != nil {
+				verifyCrossPlatformRef("comes after task", after, task.Platforms, other.Platforms, "", errorf)
+			} else if otherFam := familiesByName[after]; otherFam != nil {
+				verifyCrossPlatformRef("comes after task family", after, task.Platforms, otherFam.Platforms, "", errorf)
+			}
 		}
 		followed[after] = true
 	}
@@ -1099,11 +1270,11 @@ func verifyTaskEdges(task *ir.Task, byName map[string]*ir.Task, familiesByName m
 
 // verifyFamilyEdges checks one task family's uses and after.
 func verifyFamilyEdges(family *ir.TaskFamily, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
-	verifyUsesEdges(family.Name, family.Hermetic, true, family.Uses, byName, familiesByName, errorf)
-	verifyFamilyAfterEdges(family.Name, family.After, byName, familiesByName, errorf)
+	verifyUsesEdges(family.Name, family.Hermetic, true, family.Platforms, family.Uses, byName, familiesByName, errorf)
+	verifyFamilyAfterEdges(family.Name, family.Platforms, family.After, byName, familiesByName, errorf)
 }
 
-func verifyFamilyAfterEdges(self string, afterList []ir.TaskFamilyAfter, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
+func verifyFamilyAfterEdges(self string, selfPlatforms []string, afterList []ir.TaskFamilyAfter, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
 	followed := map[string]bool{}
 	for _, after := range afterList {
 		switch {
@@ -1126,17 +1297,21 @@ func verifyFamilyAfterEdges(self string, afterList []ir.TaskFamilyAfter, byName 
 			errorf("after sets optional: true; optional requires by: \"unit\"")
 		}
 		if after.Task != "" {
+			key := after.Task + "@" + after.Platform
 			switch {
 			case after.Task == self:
 				errorf("comes after itself")
 			case byName[after.Task] == nil:
 				errorf("comes after %s, which is no task or task family of this schema", after.Task)
-			case followed[after.Task]:
+			case followed[key]:
 				errorf("names %s twice in after", after.Task)
+			default:
+				verifyCrossPlatformRef("comes after task", after.Task, selfPlatforms, byName[after.Task].Platforms, after.Platform, errorf)
 			}
-			followed[after.Task] = true
+			followed[key] = true
 			continue
 		}
+		key := after.Family + "@" + after.Platform
 		switch {
 		case after.Family == self:
 			errorf("comes after itself")
@@ -1146,15 +1321,17 @@ func verifyFamilyAfterEdges(self string, afterList []ir.TaskFamilyAfter, byName 
 			} else {
 				errorf("comes after %s, which is no task family of this schema", after.Family)
 			}
-		case followed[after.Family]:
+		case followed[key]:
 			errorf("names %s twice in after", after.Family)
+		default:
+			verifyCrossPlatformRef("comes after task family", after.Family, selfPlatforms, familiesByName[after.Family].Platforms, after.Platform, errorf)
 		}
-		followed[after.Family] = true
+		followed[key] = true
 	}
 }
 
 // verifyUsesEdges checks the uses list of a task or task family.
-func verifyUsesEdges(self string, hermetic, isFamily bool, uses []ir.TaskUse, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
+func verifyUsesEdges(self string, hermetic, isFamily bool, selfPlatforms []string, uses []ir.TaskUse, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
 	used := map[string]bool{}
 	for _, use := range uses {
 		switch {
@@ -1173,7 +1350,7 @@ func verifyUsesEdges(self string, hermetic, isFamily bool, uses []ir.TaskUse, by
 				errorf("uses task %s output %s with optional: true; optional is only valid on a family's by: \"unit\" use", use.Task, use.Output)
 			}
 			other := byName[use.Task]
-			edge := use.Task + "." + use.Output
+			edge := use.Task + "." + use.Output + "@" + use.Platform
 			switch {
 			case use.Task == self:
 				errorf("uses its own output %s", use.Output)
@@ -1196,6 +1373,7 @@ func verifyUsesEdges(self string, hermetic, isFamily bool, uses []ir.TaskUse, by
 			if hermetic && !other.Hermetic {
 				errorf("is hermetic and uses output %s of task %s, which is not; the key of %s would not decide what it read. Say hermetic: false here too, or make %s hermetic", use.Output, use.Task, self, use.Task)
 			}
+			verifyCrossPlatformRef("uses task", use.Task, selfPlatforms, other.Platforms, use.Platform, errorf)
 			continue
 		}
 
@@ -1218,7 +1396,7 @@ func verifyUsesEdges(self string, hermetic, isFamily bool, uses []ir.TaskUse, by
 			}
 		}
 		fam := familiesByName[use.Family]
-		edge := use.Family + "." + use.Output
+		edge := use.Family + "." + use.Output + "@" + use.Platform
 		switch {
 		case use.Family == self:
 			errorf("uses its own output %s", use.Output)
@@ -1244,6 +1422,7 @@ func verifyUsesEdges(self string, hermetic, isFamily bool, uses []ir.TaskUse, by
 		if hermetic && !fam.Hermetic {
 			errorf("is hermetic and uses output %s of task family %s, which is not; the key of %s would not decide what it read. Say hermetic: false here too, or make %s hermetic", use.Output, use.Family, self, use.Family)
 		}
+		verifyCrossPlatformRef("uses task family", use.Family, selfPlatforms, fam.Platforms, use.Platform, errorf)
 	}
 }
 

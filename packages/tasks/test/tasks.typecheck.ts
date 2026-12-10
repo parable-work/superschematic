@@ -115,6 +115,17 @@ export abstract class NamedByString {}
 @task({ run: ["true"], image: "ubuntu:24.04" })
 export abstract class Tagged {}
 
+@task({
+  run: ["swift", "test"],
+  platform: "darwin/arm64",
+  toolchain: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+})
+export abstract class DarwinNativeTask {}
+
+// @ts-expect-error a toolchain is a digest, not a version string
+@task({ run: ["true"], toolchain: "xcode-16" })
+export abstract class TaggedToolchain {}
+
 // @ts-expect-error a service container's image holds its digest
 @task({ run: ["true"], services: [{ name: "postgres", image: "postgres:16" }] })
 export abstract class TaggedService {}
@@ -279,3 +290,51 @@ export abstract class FamilyBadUnitOverrideRun {}
 // @ts-expect-error unitOverrides.sections checks registered section types
 @taskFamily({ over: { kind: "go-module" }, run: ["true"], unitOverrides: { "shop-api": { sections: { forge: { tier: "weekly" } } } } })
 export abstract class FamilyBadUnitOverrideSection {}
+
+// --- Multi-platform tasks and platform profiles ---
+
+@tasks({
+  image: "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918",
+  platform: "linux/amd64",
+  platforms: {
+    "linux/amd64": {
+      image: "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918",
+      sections: { forge: { tier: "pr" } }
+    },
+    "darwin/arm64": {
+      toolchain: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      sections: { github: { runsOn: "macos-15" } }
+    }
+  }
+})
+export abstract class MultiPlatformRepoTasks {}
+
+@task({
+  run: ["build", "--target", "{platform}"],
+  platforms: ["linux/amd64", "darwin/arm64"],
+  outputs: [{ name: "bin", paths: ["dist/{platform.os}-{platform.arch}/app"] }]
+})
+export abstract class MultiPlatformBuild {}
+
+@task({
+  run: ["codesign"],
+  platform: "darwin/arm64",
+  uses: [{ task: MultiPlatformBuild, output: "bin", platform: "darwin/arm64" }]
+})
+export abstract class MacSign {}
+
+@taskFamily({
+  over: { kind: "rust-crate" },
+  run: ["cargo", "test", "--manifest-path", "{unit.file}", "--target", "{platform}"],
+  platforms: ["linux/amd64", "darwin/arm64"],
+  after: [{ task: MultiPlatformBuild, platform: "darwin/arm64" }]
+})
+export abstract class MultiPlatformRustFamily {}
+
+// @ts-expect-error platforms must be non-empty
+@task({ run: ["true"], platforms: [] })
+export abstract class TaskEmptyPlatforms {}
+
+// @ts-expect-error platform profile sections checks registered section types
+@tasks({ platforms: { "darwin/arm64": { sections: { forge: { tier: "weekly" } } } } })
+export abstract class BadPlatformProfileSection {}

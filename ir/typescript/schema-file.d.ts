@@ -1268,9 +1268,11 @@ export interface TaskDecl {
   name?: string;
   outputs?: TaskOutput[];
   platform?: string;
+  platforms?: string[];
   run: string[];
   sections?: { [key: string]: { [key: string]: unknown } };
   services?: TaskService[];
+  toolchain?: string;
   uses?: TaskUse[];
 }
 
@@ -1278,6 +1280,7 @@ export interface TaskFamilyAfter {
   by?: string;
   family?: string;
   optional?: boolean;
+  platform?: string;
   task?: string;
 }
 
@@ -1291,9 +1294,11 @@ export interface TaskFamilyDecl {
   outputs?: TaskOutput[];
   over: TaskFamilyOver;
   platform?: string;
+  platforms?: string[];
   run: string[];
   sections?: { [key: string]: { [key: string]: unknown } };
   services?: TaskService[];
+  toolchain?: string;
   unitOverrides?: { [key: string]: TaskFamilyUnitOverride };
   unitSections?: { [key: string]: { [key: string]: { [key: string]: unknown } } };
   uses?: TaskUse[];
@@ -1330,6 +1335,12 @@ export interface TaskOutput {
   paths?: string[];
 }
 
+export interface TaskPlatformProfile {
+  image?: string;
+  sections?: { [key: string]: { [key: string]: unknown } };
+  toolchain?: string;
+}
+
 export interface TaskService {
   image: string;
   name: string;
@@ -1340,13 +1351,16 @@ export interface TaskUse {
   family?: string;
   optional?: boolean;
   output: string;
+  platform?: string;
   task?: string;
 }
 
 export interface TasksDecl {
   image?: string;
   platform?: string;
+  platforms?: { [key: string]: TaskPlatformProfile };
   sections?: { [key: string]: { [key: string]: unknown } };
+  toolchain?: string;
 }
 
 export interface TeamDef {

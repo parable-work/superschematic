@@ -190,13 +190,26 @@ func Plan(in PlanInput) (*tasks.Plan, error) {
 		}
 		planned := tasks.PlanTask{WorkHash: work, Uses: task.Uses, After: task.After, Sections: task.Sections}
 		if meta, ok := expanded.members[name]; ok {
-			planned.Family = meta.Family
-			planned.Unit = meta.Unit
-			planned.UnitDir = showDir(meta.Dir)
-			planned.UnitFile = meta.File
-			planned.Run = task.Run
-			planned.Env = task.Env
-			planned.Outputs = task.Outputs
+			if meta.Family != "" {
+				planned.Family = meta.Family
+				planned.Unit = meta.Unit
+				planned.UnitDir = showDir(meta.Dir)
+				planned.UnitFile = meta.File
+				planned.Run = task.Run
+				planned.Env = task.Env
+				planned.Outputs = task.Outputs
+			}
+			if meta.SourceTask != "" {
+				planned.SourceTask = meta.SourceTask
+				planned.Run = task.Run
+				planned.Env = task.Env
+				planned.Outputs = task.Outputs
+			}
+			if meta.Platform != "" {
+				planned.Platform = meta.Platform
+				planned.Image = meta.Image
+				planned.Toolchain = meta.Toolchain
+			}
 		}
 
 		lines := []string{"version " + plan.KeyVersion, "work " + work}

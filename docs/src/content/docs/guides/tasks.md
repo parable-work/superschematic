@@ -97,8 +97,10 @@ the forms.
 | `outputs` | The named results the task declares. | yes |
 | `services` | The service containers the task runs beside, each by its image's digest. | yes |
 | `env` | The environment the command starts with. | yes |
-| `image` | The digest of the image the task runs from, in place of the default. | yes |
-| `platform` | The platform the task runs on, as `linux/amd64`, in place of the default. | yes |
+| `image` | The digest of the image the task runs from, in place of the default. Mutually exclusive with `toolchain`. | yes |
+| `toolchain` | The digest of a pinned non-container toolchain environment the task runs with, in place of the default (for native runners without a container image). Mutually exclusive with `image`. | yes |
+| `platform` | The platform the task runs on, as `linux/amd64`, in place of the default. Mutually exclusive with `platforms`. | yes |
+| `platforms` | Multiple platforms (`["linux/amd64", "darwin/arm64"]`) to expand the task across as `<name>-<os>-<arch>`. Mutually exclusive with `platform`. | yes (per expanded platform) |
 | `hermetic` | `false` for a task whose result its inputs do not decide. | yes |
 | `after` | The tasks that must pass before this one starts. | no |
 | `sections` | The task's part of each section. | no |
@@ -109,6 +111,69 @@ belongs to a forge, so a change to either changes no key.
 
 An image is named by its digest, never by a tag: a tag names no bytes.
 The build refuses a tag for `image` and for a service container.
+
+### Multi-platform tasks and platform profiles
+
+When a repository builds or tests across multiple targets (such as Linux
+containers and native macOS runners), declare per-platform defaults on
+`@tasks.platforms` and list `platforms` on `@task` or `@taskFamily`:
+
+```ts
+@tasks({
+  image: "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918",
+  platform: "linux/amd64",
+  platforms: {
+    "linux/amd64": { image: "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918" },
+    "darwin/arm64": {
+      toolchain: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      sections: { github: { runsOn: "macos-15" } }
+    }
+  }
+})
+export abstract class Repo {}
+
+@task({
+  run: ["build", "--target", "{platform}"],
+  platforms: ["linux/amd64", "darwin/arm64"],
+  outputs: [{ name: "bin", paths: ["dist/{platform.os}-{platform.arch}/app"] }]
+})
+export abstract class Build {}
+
+@task({
+  run: ["test", "{platform}"],
+  platforms: ["linux/amd64", "darwin/arm64"],
+  uses: [{ task: Build, output: "bin" }]
+})
+export abstract class Test {}
+
+@task({
+  run: ["codesign"],
+  platform: "darwin/arm64",
+  uses: [{ task: Build, output: "bin", platform: "darwin/arm64" }]
+})
+export abstract class MacSign {}
+```
+
+- **Expansion**: a multi-platform `@task` expands to `<name>-<os>-<arch>`
+  (for example `build-darwin-arm64` and `build-linux-amd64`), and a
+  multi-platform `@taskFamily` expands to `<family>-<unit>-<os>-<arch>`.
+- **Environment precedence**: for each platform `p`, `image` and
+  `toolchain` resolve in order: the task's or family's own `image` or
+  `toolchain`, then `@tasks.platforms[p]`, then `@tasks` top-level
+  defaults. Platform profile `sections` merge beneath task, family, and
+  unit sections.
+- **Placeholders**: `{platform}`, `{platform.os}`, and `{platform.arch}`
+  expand in `run`, `env`, and `outputs[].paths` on multi-platform tasks
+  and families.
+- **Cross-platform wiring**: when both consumer and producer declare
+  `platforms`, `uses` and `after` wire each platform to the matching
+  platform by default. A single-platform consumer wires to all platforms
+  of a multi-platform producer unless `platform` targets a single one
+  (as `MacSign` does above).
+- **Plan metadata**: expanded multi-platform tasks in `tasks plan` carry
+  `sourceTask` (for expanded `@task` entries), `platform`, `image` or
+  `toolchain`, `run`, `env`, and `outputs`. Single-platform plain tasks
+  omit those fields.
 
 ## Two kinds of edge
 
@@ -776,12 +841,16 @@ same bytes.
 ### Read the file
 
 The shape is defined once, as Go types in the public package
-`github.com/parable-work/superschematic/tasks`. A Go reader decodes task
-files and plans with `tasks.Decode` and `tasks.DecodePlan`, and computes
-content digests and completed keys with `tasks.DigestPaths`,
-`tasks.DigestImage`, `tasks.DigestValue` and `tasks.CompleteKey`. A
-reader in another language generates its types from the JSON Schema, so
-nobody writes a mirror by hand:
+`github.com/parable-work/superschematic/tasks` and mirrored in the
+official Rust crate `superschematic-tasks` (`runtime/tasks/rust`). A Go
+reader decodes task files and plans with `tasks.Decode` and
+`tasks.DecodePlan`, and computes content digests and completed keys with
+`tasks.DigestPaths`, `tasks.DigestImage`, `tasks.DigestValue` and
+`tasks.CompleteKey`; a Rust reader uses `decode_file`, `decode_plan`,
+`File::work_hash`, `digest_paths`, `digest_image`, `digest_value`,
+`complete_key`, and `covers` / `match_exact` / `may_write_under` from
+`superschematic-tasks`. A reader in another language generates its types
+from the JSON Schema, so nobody writes a mirror by hand:
 
 ```sh
 superschematic json-schema --task-file > task-file.schema.json
@@ -957,10 +1026,12 @@ network or the clock says `hermetic: false`. It has no key, and its key
 in the plan is `null`. A forge never reuses it, and its outputs are that
 run's alone.
 
-A hermetic task needs an image and a platform, its own or the default:
-without them its tools would be a machine's. A hermetic task may not use
-a task that is not hermetic, since its key would not decide what it
-read. The build refuses both.
+A hermetic task needs a platform and either an `image` or a `toolchain`
+digest, its own or the default: without them its tools would be a
+machine's. Setting `toolchain` on a task or family overrides any default
+`image` on `@tasks` (and setting `image` overrides any default
+`toolchain`). A hermetic task may not use a task that is not hermetic,
+since its key would not decide what it read. The build refuses both.
 
 Start a task you have not measured with `hermetic: false`, and let it
 earn `true` by a comparison of its results.

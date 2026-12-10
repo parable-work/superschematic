@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -297,6 +298,7 @@ func TestTheSchemasHoldTheTypes(t *testing.T) {
 		typ    reflect.Type
 	}{
 		{fileSchema, nil, reflect.TypeOf(File{})},
+		{fileSchema, []string{"$defs", "platformProfile"}, reflect.TypeOf(PlatformProfile{})},
 		{fileSchema, []string{"$defs", "task"}, reflect.TypeOf(Task{})},
 		{fileSchema, []string{"$defs", "family"}, reflect.TypeOf(Family{})},
 		{fileSchema, []string{"$defs", "familyUnitOverride"}, reflect.TypeOf(FamilyUnitOverride{})},
@@ -997,6 +999,205 @@ func TestPlanExpandedFamilyMembers(t *testing.T) {
 		}
 		if tc.version == 1 && err != nil && !strings.Contains(err.Error(), `"t"`) {
 			t.Errorf("%s: v1 error %q does not name task", tc.name, err.Error())
+		}
+	}
+}
+
+func TestToolchainDigestAndWorkHashCompatibility(t *testing.T) {
+	imgA := "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918"
+	tcA := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	tcB := "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+	// A task with toolchain overrides the file's default image without inheriting it.
+	f := &File{
+		Version:  FileVersion,
+		Image:    imgA,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"linux-test":  {Run: []string{"go", "test"}, Hermetic: true},
+			"darwin-test": {Run: []string{"go", "test"}, Platform: "darwin/arm64", Toolchain: tcA, Hermetic: true},
+		},
+	}
+	encoded, err := f.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	decoded, err := Decode(encoded)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if decoded.ImageOf("darwin-test") != "" || decoded.ToolchainOf("darwin-test") != tcA {
+		t.Fatalf("darwin-test env = (image=%q, toolchain=%q)", decoded.ImageOf("darwin-test"), decoded.ToolchainOf("darwin-test"))
+	}
+	if decoded.ImageOf("linux-test") != imgA || decoded.ToolchainOf("linux-test") != "" {
+		t.Fatalf("linux-test env = (image=%q, toolchain=%q)", decoded.ImageOf("linux-test"), decoded.ToolchainOf("linux-test"))
+	}
+
+	// Changing toolchain changes WorkHash.
+	h1, err := decoded.WorkHash("darwin-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded.Tasks["darwin-test"] = Task{Run: []string{"go", "test"}, Platform: "darwin/arm64", Toolchain: tcB, Hermetic: true}
+	h2, err := decoded.WorkHash("darwin-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h1 == h2 {
+		t.Fatalf("changing toolchain left WorkHash unchanged: %s", h1)
+	}
+
+	// Mutual exclusivity and v1 refusal in Decode.
+	for _, bad := range []string{
+		`{"version":2,"image":"` + imgA + `","toolchain":"` + tcA + `","tasks":{}}`,
+		`{"version":2,"tasks":{"a":{"run":["true"],"hermetic":true,"image":"` + imgA + `","toolchain":"` + tcA + `"}}}`,
+		`{"version":1,"toolchain":"` + tcA + `","tasks":{}}`,
+	} {
+		if _, err := Decode([]byte(bad)); err == nil {
+			t.Errorf("Decode accepted invalid %s", bad)
+		}
+	}
+}
+
+func TestMultiPlatformProfilesAndPlanFields(t *testing.T) {
+	imgLinux := "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918"
+	imgArm := "sha256:7b2f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2919"
+	tcDarwin := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+	if got := PlatformSlug("darwin/arm64"); got != "darwin-arm64" {
+		t.Fatalf("PlatformSlug = %q", got)
+	}
+	osName, arch := SplitPlatform("linux/amd64")
+	if osName != "linux" || arch != "amd64" {
+		t.Fatalf("SplitPlatform = (%q, %q)", osName, arch)
+	}
+
+	f := &File{
+		Version:  FileVersion,
+		Image:    imgLinux,
+		Platform: "linux/amd64",
+		Platforms: map[string]PlatformProfile{
+			"linux/arm64":  {Image: imgArm},
+			"darwin/arm64": {Toolchain: tcDarwin, Sections: map[string]json.RawMessage{"github": json.RawMessage(`{"runsOn":"macos-15"}`)}},
+		},
+		Tasks: map[string]Task{
+			"build": {
+				Run:       []string{"build", "--target", "{platform}"},
+				Platforms: []string{"darwin/arm64", "linux/amd64", "linux/arm64"},
+				Outputs:   []Output{{Name: "bin", Kind: OutputPaths, Paths: []string{"dist/{platform.os}-{platform.arch}/app"}}},
+				Hermetic:  true,
+			},
+			"package": {
+				Run:      []string{"package"},
+				Uses:     []Use{{Task: "build", Output: "bin", Platform: "darwin/arm64"}},
+				Hermetic: true,
+			},
+			"single-darwin": {
+				Run:      []string{"swift", "test"},
+				Platform: "darwin/arm64",
+				Hermetic: true,
+			},
+		},
+	}
+	encoded, err := f.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	decoded, err := Decode(encoded)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if decoded.ImageOf("single-darwin") != "" || decoded.ToolchainOf("single-darwin") != tcDarwin {
+		t.Fatalf("single-darwin env = (%q, %q), want (\"\", %q)", decoded.ImageOf("single-darwin"), decoded.ToolchainOf("single-darwin"), tcDarwin)
+	}
+	if img, tc := decoded.ResolveEnv("linux/arm64", "", ""); img != imgArm || tc != "" {
+		t.Fatalf("ResolveEnv(linux/arm64) = (%q, %q)", img, tc)
+	}
+	if img, tc := decoded.ResolveEnv("linux/amd64", "", ""); img != imgLinux || tc != "" {
+		t.Fatalf("ResolveEnv(linux/amd64) = (%q, %q)", img, tc)
+	}
+	if got := decoded.Tasks["package"].Uses[0].Platform; got != "darwin/arm64" {
+		t.Fatalf("package use platform = %q", got)
+	}
+
+	// Mutual exclusivity and v1 refusals in Decode.
+	for _, bad := range []string{
+		`{"version":2,"platforms":{"darwin/arm64":{"image":"` + imgLinux + `","toolchain":"` + tcDarwin + `"}},"tasks":{}}`,
+		`{"version":2,"tasks":{"a":{"run":["true"],"hermetic":true,"platform":"linux/amd64","platforms":["linux/amd64"]}}}`,
+		`{"version":1,"platforms":{"darwin/arm64":{"toolchain":"` + tcDarwin + `"}},"tasks":{}}`,
+		`{"version":1,"tasks":{"a":{"run":["true"],"hermetic":true,"platforms":["linux/amd64"]}}}`,
+	} {
+		if _, err := Decode([]byte(bad)); err == nil {
+			t.Errorf("Decode accepted invalid %s", bad)
+		}
+	}
+
+	// Plan encode/decode with multi-platform metadata fields.
+	key := strings.Repeat("ab", 32)
+	plan := &Plan{
+		Version:    PlanVersion,
+		KeyVersion: "3:sha1",
+		Commit:     strings.Repeat("1", 40),
+		Order:      []string{"build-darwin-arm64"},
+		Tasks: map[string]PlanTask{
+			"build-darwin-arm64": {
+				WorkHash:   key,
+				Key:        &key,
+				SourceTask: "build",
+				Platform:   "darwin/arm64",
+				Toolchain:  tcDarwin,
+				Run:        []string{"build", "--target", "darwin/arm64"},
+			},
+		},
+	}
+	pBytes, err := plan.Encode()
+	if err != nil {
+		t.Fatalf("plan.Encode: %v", err)
+	}
+	pDecoded, err := DecodePlan(pBytes)
+	if err != nil {
+		t.Fatalf("DecodePlan: %v", err)
+	}
+	pt := pDecoded.Tasks["build-darwin-arm64"]
+	if pt.SourceTask != "build" || pt.Platform != "darwin/arm64" || pt.Toolchain != tcDarwin {
+		t.Fatalf("decoded PlanTask = %+v", pt)
+	}
+	// Plan refuses both image and toolchain, and refuses v1 sourceTask/platform.
+	for _, bad := range []string{
+		`{"version":2,"keyVersion":"3:sha1","commit":"` + strings.Repeat("1", 40) + `","order":["a"],"tasks":{"a":{"workHash":"` + key + `","key":"` + key + `","image":"` + imgLinux + `","toolchain":"` + tcDarwin + `"}}}`,
+		`{"version":1,"keyVersion":"3:sha1","commit":"` + strings.Repeat("1", 40) + `","order":["a"],"tasks":{"a":{"workHash":"` + key + `","key":"` + key + `","sourceTask":"build"}}}`,
+	} {
+		if _, err := DecodePlan([]byte(bad)); err == nil {
+			t.Errorf("DecodePlan accepted invalid %s", bad)
+		}
+	}
+}
+
+// TestGoldenWorkHashVectors pins the canonical WorkHash of every task in
+// internal/tasks/testdata/tasks.golden.json; runtime/tasks/rust/tests/parity.rs
+// asserts the exact same four SHA-256 digests so Go and Rust stay byte-identical.
+func TestGoldenWorkHashVectors(t *testing.T) {
+	data, err := os.ReadFile("../internal/tasks/testdata/tasks.golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"lint":         "de01c0115184212e135b3746b2fc91f5180bc28b65af3228b72c42e0dfddd487",
+		"schema-build": "5acce099389c00d300d527d9cca80bb5642b4aaa01062c9055e94ebf7e855231",
+		"smoke":        "16163f1a724701f2a636d6bf473d25b9c0a461082eed11dd5e7ef6e2c3fd9c25",
+		"test":         "6929dfc7b616d8e9354c48661053df7c0c642f793dcb4b6bfe9fc0a795a44921",
+	}
+	for name, expected := range want {
+		got, err := f.WorkHash(name)
+		if err != nil {
+			t.Fatalf("WorkHash(%q): %v", name, err)
+		}
+		if got != expected {
+			t.Errorf("WorkHash(%q) = %s, want %s", name, got, expected)
 		}
 	}
 }

@@ -203,20 +203,21 @@ export type TaskClass = abstract new (...args: never[]) => unknown;
 
 /** One output of another task or task family that a task reads. */
 export type Use =
-  | { readonly task: TaskClass; readonly output: string }
-  | { readonly family: TaskClass; readonly output: string; readonly by?: "covering" };
+  | { readonly task: TaskClass; readonly output: string; readonly platform?: `${string}/${string}` }
+  | { readonly family: TaskClass; readonly output: string; readonly by?: "covering"; readonly platform?: `${string}/${string}` };
 
 /** One output of another task or task family that each unit of a family reads. */
 export type FamilyUse =
-  | { readonly task: TaskClass; readonly output: string; readonly by?: never; readonly optional?: never }
-  | { readonly family: TaskClass; readonly output: string; readonly by?: "covering"; readonly optional?: never }
-  | { readonly family: TaskClass; readonly output: string; readonly by: "unit"; readonly optional?: boolean };
+  | { readonly task: TaskClass; readonly output: string; readonly by?: never; readonly optional?: never; readonly platform?: `${string}/${string}` }
+  | { readonly family: TaskClass; readonly output: string; readonly by?: "covering"; readonly optional?: never; readonly platform?: `${string}/${string}` }
+  | { readonly family: TaskClass; readonly output: string; readonly by: "unit"; readonly optional?: boolean; readonly platform?: `${string}/${string}` };
 
 /** A task or task family that must pass before each unit of a family starts. */
 export type FamilyAfter =
   | TaskClass
-  | { readonly family: TaskClass; readonly by?: never; readonly optional?: never }
-  | { readonly family: TaskClass; readonly by: "unit"; readonly optional?: boolean };
+  | { readonly task: TaskClass; readonly family?: never; readonly by?: never; readonly optional?: never; readonly platform?: `${string}/${string}` }
+  | { readonly family: TaskClass; readonly task?: never; readonly by?: never; readonly optional?: never; readonly platform?: `${string}/${string}` }
+  | { readonly family: TaskClass; readonly task?: never; readonly by: "unit"; readonly optional?: boolean; readonly platform?: `${string}/${string}` };
 
 /**
  * One named result of a task. An output of kind `paths`, which is what an
@@ -252,12 +253,26 @@ export type Service = { readonly name: string; readonly image: `${string}@sha256
 /** Each registered section's part, with any other section as an object. */
 type Sections<S> = S & { readonly [section: string]: object | undefined };
 
+/** Per-platform defaults declared on `@tasks`: a container image or non-container toolchain digest, plus default task sections. */
+export type PlatformProfile = {
+  /** The digest of the container image tasks on this platform run from. Mutually exclusive with `toolchain`. */
+  readonly image?: `sha256:${string}`;
+  /** The digest of a pinned non-container toolchain environment tasks on this platform run with. Mutually exclusive with `image`. */
+  readonly toolchain?: `sha256:${string}`;
+  /** Default task sections shallow-merged beneath task and family sections for this platform. */
+  readonly sections?: Sections<TaskSections>;
+};
+
 /** The defaults of a schema's tasks, and each section's part of the file. */
 export type TasksOptions = {
-  /** The digest of the image a task runs from unless it names its own. The plan command ships in it. */
+  /** The digest of the image a task runs from unless it names its own. The plan command ships in it. Mutually exclusive with `toolchain`. */
   readonly image?: `sha256:${string}`;
+  /** The digest of a pinned non-container toolchain environment a task runs with unless it names its own. Mutually exclusive with `image`. */
+  readonly toolchain?: `sha256:${string}`;
   /** The platform a task runs on unless it names its own, as `linux/amd64`. */
   readonly platform?: `${string}/${string}`;
+  /** Per-platform default profiles keyed by platform string (such as `"linux/amd64"` or `"darwin/arm64"`). */
+  readonly platforms?: { readonly [platform: `${string}/${string}`]: PlatformProfile };
   /** Each section's part that belongs to the file. */
   readonly sections?: Sections<FileSections>;
 };
@@ -280,10 +295,14 @@ export type TaskOptions = {
   readonly services?: readonly Service[];
   /** The environment the command starts with. */
   readonly env?: { readonly [name: string]: string };
-  /** The digest of the image this task runs from, in place of the file's. */
+  /** The digest of the image this task runs from, in place of the file's. Mutually exclusive with `toolchain`. */
   readonly image?: `sha256:${string}`;
-  /** The platform this task runs on, in place of the file's. */
+  /** The digest of a pinned non-container toolchain environment this task runs with, in place of the file's. Mutually exclusive with `image`. */
+  readonly toolchain?: `sha256:${string}`;
+  /** The platform this task runs on, in place of the file's. Mutually exclusive with `platforms`. */
   readonly platform?: `${string}/${string}`;
+  /** The platforms this task expands over, producing `<task>-<os>-<arch>` tasks. Mutually exclusive with `platform`. */
+  readonly platforms?: readonly [`${string}/${string}`, ...`${string}/${string}`[]];
   /** False for a task whose result its inputs do not decide: it has no key and is never reused. */
   readonly hermetic?: boolean;
   /** Each section's part that belongs to this task. */
@@ -326,10 +345,14 @@ export type TaskFamilyOptions = {
   readonly services?: readonly Service[];
   /** The environment each unit's command starts with. Values may use `{unit}`, `{unit.dir}`, and `{unit.file}`. */
   readonly env?: { readonly [name: string]: string };
-  /** The digest of the image each unit runs from, in place of the file's. */
+  /** The digest of the image each unit runs from, in place of the file's. Mutually exclusive with `toolchain`. */
   readonly image?: `sha256:${string}`;
-  /** The platform each unit runs on, in place of the file's. */
+  /** The digest of a pinned non-container toolchain environment each unit runs with, in place of the file's. Mutually exclusive with `image`. */
+  readonly toolchain?: `sha256:${string}`;
+  /** The platform each unit runs on, in place of the file's. Mutually exclusive with `platforms`. */
   readonly platform?: `${string}/${string}`;
+  /** The platforms each unit expands over, producing `<family>-<unit>-<os>-<arch>` tasks. Mutually exclusive with `platform`. */
+  readonly platforms?: readonly [`${string}/${string}`, ...`${string}/${string}`[]];
   /** False for a family whose units' results their inputs do not decide. */
   readonly hermetic?: boolean;
   /** Each section's base part for every unit of the family. */
