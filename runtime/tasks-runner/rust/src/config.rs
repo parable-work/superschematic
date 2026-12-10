@@ -3,14 +3,55 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use superschematic_tasks_runner_api::config::{load_config, TasksRunnerEnvConfig};
-pub use superschematic_tasks_runner_types::{GitTransferMode, RunnerServiceStatus};
+pub use superschematic_tasks_runner_types::{ExecutorMode, GitTransferMode, RunnerServiceStatus};
 pub use superschematic_tasks_sandbox_api_types::CacheMountSpec;
+
+use superschematic_tasks::digest_image;
 
 use crate::error::Error;
 
 /// Default maximum payload size (1 MiB) sent via inline base64 `/files` before
 /// switching automatically to streaming `/transfers`.
 pub const DEFAULT_INLINE_FILE_LIMIT_BYTES: u64 = 1_048_576;
+
+/// Parses an executor mode string (`"sandbox"` or `"host"`).
+pub fn parse_executor_mode(raw: &str) -> Result<ExecutorMode, Error> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "sandbox" | "" => Ok(ExecutorMode::Sandbox),
+        "host" => Ok(ExecutorMode::Host),
+        other => Err(Error::Config(format!(
+            "invalid executor mode {other:?}; expected \"sandbox\" or \"host\""
+        ))),
+    }
+}
+
+/// Parses a comma-separated list of host environment variable names allowed
+/// into child processes under `--executor host`.
+pub fn parse_host_env_allow_list(raw: &str) -> Result<Vec<String>, Error> {
+    let mut vars = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        validate_env_var_name(trimmed)?;
+        vars.push(trimmed.to_string());
+    }
+    Ok(vars)
+}
+
+fn validate_env_var_name(name: &str) -> Result<(), Error> {
+    if name.is_empty()
+        || name.contains('=')
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || name.as_bytes()[0].is_ascii_digit()
+    {
+        return Err(Error::Config(format!(
+            "invalid --host-env-allow variable name {name:?}"
+        )));
+    }
+    Ok(())
+}
 
 /// Strategy used to get repository sources into an execution pod.
 pub type GitMode = GitTransferMode;
@@ -120,6 +161,7 @@ pub fn parse_cache_mount_list(raw: &str) -> Result<Vec<CacheMountSpec>, Error> {
 /// Runtime configuration for `superschematic-tasks-runner`.
 #[derive(Clone, PartialEq)]
 pub struct RunnerConfig {
+    pub executor: ExecutorMode,
     pub forge_url: String,
     pub forge_token: Option<String>,
     pub pods_url: String,
@@ -129,6 +171,9 @@ pub struct RunnerConfig {
     pub pods_image_ref: String,
     pub pods_trust_class: String,
     pub cache_mounts: Vec<CacheMountSpec>,
+    pub toolchain_digest: Option<String>,
+    pub host_workdir: Option<PathBuf>,
+    pub host_env_allow: Vec<String>,
     pub name: String,
     pub trust_class: String,
     pub platform: String,
@@ -158,6 +203,7 @@ impl fmt::Debug for RunnerConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let redact = |opt: &Option<String>| opt.as_ref().map(|_| "[REDACTED]");
         f.debug_struct("RunnerConfig")
+            .field("executor", &self.executor)
             .field("forge_url", &self.forge_url)
             .field("forge_token", &redact(&self.forge_token))
             .field("pods_url", &self.pods_url)
@@ -167,6 +213,9 @@ impl fmt::Debug for RunnerConfig {
             .field("pods_image_ref", &self.pods_image_ref)
             .field("pods_trust_class", &self.pods_trust_class)
             .field("cache_mounts", &self.cache_mounts)
+            .field("toolchain_digest", &self.toolchain_digest)
+            .field("host_workdir", &self.host_workdir)
+            .field("host_env_allow", &self.host_env_allow)
             .field("name", &self.name)
             .field("trust_class", &self.trust_class)
             .field("platform", &self.platform)
@@ -219,16 +268,18 @@ pub fn default_host_platform() -> String {
 /// Returns the usage help text for `superschematic-tasks-runner`.
 pub fn usage() -> String {
     [
-        "Usage: superschematic-tasks-runner --forge-url <URL> --pods-url <URL> [OPTIONS]",
+        "Usage: superschematic-tasks-runner --forge-url <URL> [--pods-url <URL> | --executor host] [OPTIONS]",
         "",
         "Optional CI runner service that claims checks from a forge, executes",
-        "superschematic tasks in isolated pods, and reports plans and results.",
+        "superschematic tasks in isolated pods or native host directories, and",
+        "reports plans and results.",
         "",
         "Required (or set TASKS_RUNNER_FORGE_URL / TASKS_RUNNER_PODS_URL):",
         "  --forge-url <URL>             Base URL of the forge HTTP API",
-        "  --pods-url <URL>              Base URL of the pods compute backend API",
+        "  --pods-url <URL>              Base URL of the pods compute backend API (required for --executor sandbox)",
         "",
         "Options (CLI flags override TASKS_RUNNER_* environment variables):",
+        "  --executor <sandbox|host>     Execution backend (env: TASKS_RUNNER_EXECUTOR) [default: sandbox]",
         "  --forge-token <TOKEN>         Optional Bearer token for the forge API",
         "  --pods-token <TOKEN>          Optional Bearer token for the pods API",
         "  --pods-template-id <ID>       Existing pod template ID (auto-creates one if omitted)",
@@ -236,6 +287,9 @@ pub fn usage() -> String {
         "  --pods-image-ref <REF>        Image reference when creating a pod template [default: local:shell]",
         "  --pods-trust-class <CLASS>    Pod backend trustClass [default: untrusted]",
         "  --cache-mount <SPEC>          Cache mount <name>=<source>:<mountPath>[:ro|rw] (repeatable; env: TASKS_RUNNER_CACHE_MOUNTS)",
+        "  --toolchain-digest <DIGEST>   Pinned host toolchain digest (sha256:...) for --executor host (env: TASKS_RUNNER_TOOLCHAIN_DIGEST)",
+        "  --host-workdir <DIR>          Root directory for isolated host check workspaces (env: TASKS_RUNNER_HOST_WORKDIR)",
+        "  --host-env-allow <VAR>        Additional host env var name allowed into host tasks (repeatable; env: TASKS_RUNNER_HOST_ENV_ALLOW)",
         "  --name <NAME>                 Runner name [default: tasks-runner-1]",
         "  --trust-class <CLASS>         Forge runner trustClass [default: untrusted-ci]",
         "  --platform <OS/ARCH>          Runner platform [default: host os/arch]",
@@ -289,6 +343,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    let mut executor = parse_executor_mode(&env_cfg.tasks_runner_executor)?;
     let mut forge_url = non_empty(&env_cfg.tasks_runner_forge_url);
     let mut forge_token = non_empty(&env_cfg.tasks_runner_forge_token);
     let mut pods_url = non_empty(&env_cfg.tasks_runner_pods_url);
@@ -298,6 +353,9 @@ where
     let mut pods_image_ref = env_cfg.tasks_runner_pods_image_ref.clone();
     let mut pods_trust_class = env_cfg.tasks_runner_pods_trust_class.clone();
     let mut cache_mounts = parse_cache_mount_list(&env_cfg.tasks_runner_cache_mounts)?;
+    let mut toolchain_digest = non_empty(&env_cfg.tasks_runner_toolchain_digest);
+    let mut host_workdir = non_empty(&env_cfg.tasks_runner_host_workdir).map(PathBuf::from);
+    let mut host_env_allow = parse_host_env_allow_list(&env_cfg.tasks_runner_host_env_allow)?;
     let mut name = env_cfg.tasks_runner_name.clone();
     let mut trust_class = env_cfg.tasks_runner_trust_class.clone();
     let mut platform =
@@ -360,6 +418,10 @@ where
                 .ok_or_else(|| Error::Config(format!("missing value for {flag}")))
         };
         match flag {
+            "--executor" => {
+                let raw = next_val(&mut i, inline_val)?;
+                executor = parse_executor_mode(&raw)?;
+            }
             "--forge-url" => forge_url = Some(next_val(&mut i, inline_val)?),
             "--forge-token" => forge_token = Some(next_val(&mut i, inline_val)?),
             "--pods-url" => pods_url = Some(next_val(&mut i, inline_val)?),
@@ -371,6 +433,12 @@ where
             "--cache-mount" => {
                 let raw = next_val(&mut i, inline_val)?;
                 cache_mounts.push(parse_cache_mount_entry(&raw)?);
+            }
+            "--toolchain-digest" => toolchain_digest = Some(next_val(&mut i, inline_val)?),
+            "--host-workdir" => host_workdir = Some(PathBuf::from(next_val(&mut i, inline_val)?)),
+            "--host-env-allow" => {
+                let raw = next_val(&mut i, inline_val)?;
+                host_env_allow.extend(parse_host_env_allow_list(&raw)?);
             }
             "--name" => name = next_val(&mut i, inline_val)?,
             "--trust-class" => trust_class = next_val(&mut i, inline_val)?,
@@ -441,10 +509,29 @@ where
     let forge_url = forge_url
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Error::Config("--forge-url is required".into()))?;
-    let pods_url = pods_url
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Config("--pods-url is required".into()))?;
-    if workspace_dir.trim().is_empty() {
+    let pods_url = match executor {
+        ExecutorMode::Sandbox => pods_url
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::Config("--pods-url is required".into()))?,
+        ExecutorMode::Host => pods_url.unwrap_or_default(),
+    };
+    let toolchain_digest = match toolchain_digest.filter(|s| !s.trim().is_empty()) {
+        Some(raw) => {
+            let canonical = digest_image(&raw).map_err(|_| {
+                Error::Config(format!(
+                    "invalid --toolchain-digest {raw:?}; expected sha256:<64 lowercase hex>"
+                ))
+            })?;
+            Some(canonical)
+        }
+        None => None,
+    };
+    if let Some(ref dir) = host_workdir {
+        if dir.as_os_str().is_empty() {
+            return Err(Error::Config("--host-workdir must not be empty".into()));
+        }
+    }
+    if executor == ExecutorMode::Sandbox && workspace_dir.trim().is_empty() {
         return Err(Error::Config("--workspace-dir must not be empty".into()));
     }
     if cores == 0 {
@@ -468,6 +555,7 @@ where
     }
 
     Ok(ParsedArgs::Run(Box::new(RunnerConfig {
+        executor,
         forge_url,
         forge_token,
         pods_url,
@@ -477,6 +565,9 @@ where
         pods_image_ref,
         pods_trust_class,
         cache_mounts,
+        toolchain_digest,
+        host_workdir,
+        host_env_allow,
         name,
         trust_class,
         platform,

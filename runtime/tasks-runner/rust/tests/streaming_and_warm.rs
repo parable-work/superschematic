@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use superschematic_tasks_runner::{
     build_pack_paths_script, build_task_run_script, canonical_paths_digest_from_archive,
     open_output_store, parse_args, parse_cache_mount_entry, sha256_file, CacheMountSpec,
-    ForgeClient, GitMode, HttpObjectStore, LocalFileStore, OutputStore, ParsedArgs, PodsClient,
-    Runner, RunnerConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
+    ExecutorMode, ForgeClient, GitMode, HttpObjectStore, LocalFileStore, OutputStore, ParsedArgs,
+    PodsClient, Runner, RunnerConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -577,6 +577,7 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
 
     let store_dir = TempDir::new("stream-store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -586,6 +587,9 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "stream-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -912,6 +916,7 @@ async fn warm_base_passes_base_id_cache_mounts_services_and_preserves_repo() {
 
     let store_dir = TempDir::new("warm-store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -926,6 +931,9 @@ async fn warm_base_passes_base_id_cache_mounts_services_and_preserves_repo() {
             mount_path: "/root/.cargo".into(),
             read_only: true,
         }],
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "warm-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -1310,6 +1318,7 @@ async fn plan_json_streams_via_content_path_and_upload_idempotency_includes_path
 
     let store_dir = TempDir::new("cp-store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -1319,6 +1328,9 @@ async fn plan_json_streams_via_content_path_and_upload_idempotency_includes_path
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "cp-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -1676,6 +1688,7 @@ async fn check_lease_heartbeats_during_slow_pod_ready_and_stops_before_report() 
 
     let store_dir = TempDir::new("lease-store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -1685,6 +1698,9 @@ async fn check_lease_heartbeats_during_slow_pod_ready_and_stops_before_report() 
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "lease-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -1918,6 +1934,7 @@ async fn provision_pod_forwards_resources_for_heavy_checks_and_falls_back_on_400
 
     let store_dir = TempDir::new("res-store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -1927,6 +1944,9 @@ async fn provision_pod_forwards_resources_for_heavy_checks_and_falls_back_on_400
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "res-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),

@@ -35,7 +35,10 @@ superschematic-tasks-runner-api = { path = "../schemas/dist/api/tasks-runner", d
 superschematic-tasks-runner-types = { path = "../schemas/dist/types/rust/tasks-runner" }
 superschematic-tasks-sandbox-api-sdk = { path = "../schemas/dist/sdk/rust/tasks-sandbox-api" }
 superschematic-tasks-sandbox-api-types = { path = "../schemas/dist/types/rust/tasks-sandbox-api" }
-tokio = { version = "1.52.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.52.2", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
