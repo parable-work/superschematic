@@ -316,7 +316,8 @@ shop-unix = { path = "../unix" }
 
 // TestRustCrate: a crate is its own files without the crates nested in
 // it, each crate its dependency tables name by a path, its workspace's
-// manifest, lockfile and patches, and the cargo configuration above it.
+// manifest, lockfile, patches, and sibling member manifests (without sibling
+// source files), and the cargo configuration above it.
 func TestRustCrate(t *testing.T) {
 	res := mustResolve(t, cargoFiles(), resolvers.RustCrate, `{"dir":"crates/api"}`)
 	wantPaths(t, res,
@@ -328,10 +329,16 @@ func TestRustCrate(t *testing.T) {
 		"crates/build/Cargo.toml", "crates/build/src/lib.rs",
 		"crates/testkit/Cargo.toml", "crates/testkit/src/lib.rs",
 		"crates/unix/Cargo.toml", "crates/unix/src/lib.rs",
+		// Sibling workspace members' manifests are read by Cargo when
+		// loading the workspace, without their source trees.
+		"crates/unrelated/Cargo.toml",
 		// The workspace patches tokio for every member.
 		"vendor/tokio/Cargo.toml", "vendor/tokio/src/lib.rs",
 	)
-	wantGenerated(t, res, registry.TaskGeneratedPath{Path: "schemas/dist/rust/shop-types", From: "crates/api/Cargo.toml"})
+	wantGenerated(t, res,
+		registry.TaskGeneratedPath{Path: "schemas/dist/rust/shop-types", From: "crates/api/Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "tools/gen", From: "Cargo.toml"},
+	)
 
 	// The workspace itself is every member, without what it excludes,
 	// and the directory of a member pattern that names no tracked crate.
@@ -954,7 +961,8 @@ func TestAResolverReadsManifestsAndNothingElse(t *testing.T) {
 			manifest := base == "go.mod" || base == "go.work" || base == "Cargo.toml" || base == "package.json" ||
 				base == "pnpm-workspace.yaml" || strings.HasPrefix(base, "tsconfig") || strings.HasSuffix(base, "Dockerfile") ||
 				base == "bun.lock" || base == "package-lock.json" || base == "pnpm-lock.yaml" || base == "yarn.lock" || strings.HasSuffix(base, ".dockerignore")
-			if !manifest {
+			goEmbedSource := kind == resolvers.GoModule && strings.HasSuffix(base, ".go")
+			if !manifest && !goEmbedSource {
 				t.Errorf("%s read %s, which is no manifest", kind, name)
 			}
 		}
@@ -1337,4 +1345,163 @@ func TestUnitsReadsManifestsAndIsDeterministic(t *testing.T) {
 			t.Errorf("%s Units returned two answers for one commit: %v", kind, err)
 		}
 	}
+}
+
+func TestGoModuleReadsGoEmbed(t *testing.T) {
+	files := map[string]string{
+		"go/api/go.mod": "module example.com/shop/api\n\ngo 1.27\n\nrequire example.com/shop/lib v0.0.0\n\nreplace example.com/shop/lib => ../lib\n",
+		"go/api/assets.go": `package api
+
+import _ "embed"
+
+//go:embed dist/app.wasm
+var appWasm []byte
+
+//go:embed "dist/with space.wasm" ` + "`gen/data.bin`" + `
+var more []byte
+
+//go:embed all:build/*.wasm
+var globWasm []byte
+
+//go:embed static/index.html static
+var tracked []byte
+
+var notDirective = "//go:embed fake/in_string.wasm"
+/*
+//go:embed fake/in_block_comment.wasm
+*/
+`,
+		"go/api/build/.gitkeep":       "",
+		"go/api/static/index.html":    "<html/>\n",
+		"go/api/doc.go":               "package api\n//go:embed fake/no_embed_import.wasm\n",
+		"go/api/testdata/fixture.go":  "package fixture\nimport _ \"embed\"\n//go:embed fake/in_testdata.wasm\n",
+		"go/api/_draft/draft.go":      "package draft\nimport _ \"embed\"\n//go:embed fake/in_underscore.wasm\n",
+		"go/api/nested/go.mod":        "module example.com/shop/api/nested\n",
+		"go/api/nested/embed.go":      "package nested\nimport _ \"embed\"\n//go:embed fake/in_nested.wasm\n",
+		"go/lib/go.mod":               "module example.com/shop/lib\n",
+		"go/lib/embed.go":             "package lib\nimport _ \"embed\"\n//go:embed generated/lib.wasm\nvar libWasm []byte\n",
+		"go/lib/embed_test.go":        "package lib\nimport _ \"embed\"\n//go:embed fixtures/test.wasm\nvar testWasm []byte\n",
+		"go/lib/fixtures/tracked.txt": "ok\n",
+	}
+	res := mustResolve(t, files, resolvers.GoModule, `{"dir":"go/api"}`)
+	wantGenerated(t, res,
+		registry.TaskGeneratedPath{Path: "go/api/build", From: "go/api/assets.go"},
+		registry.TaskGeneratedPath{Path: "go/api/dist/app.wasm", From: "go/api/assets.go"},
+		registry.TaskGeneratedPath{Path: "go/api/dist/with space.wasm", From: "go/api/assets.go"},
+		registry.TaskGeneratedPath{Path: "go/api/gen/data.bin", From: "go/api/assets.go"},
+		registry.TaskGeneratedPath{Path: "go/lib/fixtures/test.wasm", From: "go/lib/embed_test.go"},
+		registry.TaskGeneratedPath{Path: "go/lib/generated/lib.wasm", From: "go/lib/embed.go"},
+	)
+}
+
+func TestRustCrateWorkspaceMemberPathDeps(t *testing.T) {
+	files := map[string]string{
+		"Cargo.toml": `[workspace]
+members = ["crates/*", "schemas/dist/rust/*"]
+
+[workspace.dependencies]
+shared-gen = { path = "schemas/dist/rust/shared-gen" }
+unused-gen = { path = "schemas/dist/rust/unused-gen" }
+`,
+		"Cargo.lock":            "lock\n",
+		"crates/api/Cargo.toml": "[package]\nname = \"api\"\n",
+		"crates/api/src/lib.rs": "\n",
+		"crates/other/Cargo.toml": `[package]
+name = "other"
+
+[dependencies]
+other-gen = { path = "../../schemas/dist/rust/other-gen" }
+shared-gen = { workspace = true }
+helper = { path = "../helper" }
+`,
+		"crates/other/src/lib.rs": "\n",
+		"crates/helper/Cargo.toml": `[package]
+name = "helper"
+
+[dependencies]
+deep-gen = { path = "../../schemas/dist/rust/deep-gen" }
+`,
+		"crates/helper/src/lib.rs": "\n",
+	}
+	res := mustResolve(t, files, resolvers.RustCrate, `{"dir":"crates/api"}`)
+	wantPaths(t, res,
+		"Cargo.lock",
+		"Cargo.toml",
+		"crates/api/Cargo.toml",
+		"crates/api/src/lib.rs",
+		"crates/helper/Cargo.toml",
+		"crates/other/Cargo.toml",
+	)
+	wantGenerated(t, res,
+		registry.TaskGeneratedPath{Path: "schemas/dist/rust/deep-gen", From: "crates/helper/Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "schemas/dist/rust/other-gen", From: "crates/other/Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "schemas/dist/rust/shared-gen", From: "Cargo.toml"},
+	)
+}
+
+func TestJSPackageFollowsTSConfigPaths(t *testing.T) {
+	files := map[string]string{
+		"package.json": `{"name": "root", "private": true, "workspaces": ["apps/*", "packages/*"]}`,
+		"bun.lock":     "{}\n",
+		"configs/tsconfig.base.json": `{
+  "compilerOptions": {
+    "paths": {
+      "@base-gen/*": ["../schemas/dist/base/*"],
+      "@local/*": ["${configDir}/src/*"]
+    }
+  }
+}`,
+		"apps/web/package.json": `{"name": "@acme/web"}`,
+		"apps/web/tsconfig.json": `{
+  "extends": "../../configs/tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@gen-db/*": ["../../schemas/dist/types/db/*"],
+      "@gen-ir": ["../../schemas/dist/schema-ir/index.ts"],
+      "@shared-util": ["../../shared/util"],
+      "@shared-dir/*": ["../../shared/helpers/*"],
+      "@ui/*": ["../../packages/ui/*"],
+      "*": ["*", "node_modules/*"]
+    }
+  }
+}`,
+		"apps/web/src/main.ts":         "\n",
+		"shared/util.ts":               "\n",
+		"shared/helpers/format.ts":     "\n",
+		"packages/ui/package.json":     `{"name": "@acme/ui", "dependencies": {"@acme/tokens": "workspace:*"}}`,
+		"packages/ui/index.ts":         "\n",
+		"packages/tokens/package.json": `{"name": "@acme/tokens"}`,
+		"packages/tokens/index.ts":     "\n",
+		// A second app that inherits compilerOptions.paths from base.
+		"apps/admin/package.json":  `{"name": "@acme/admin"}`,
+		"apps/admin/tsconfig.json": `{"extends": "../../configs/tsconfig.base.json"}`,
+		"apps/admin/src/index.ts":  "\n",
+	}
+
+	// apps/web declares its own paths, overriding base paths.
+	res := mustResolve(t, files, resolvers.JSPackage, `{"dir":"apps/web"}`)
+	for _, want := range []string{
+		"configs/tsconfig.base.json",
+		"shared/util.ts",
+		"shared/helpers/format.ts",
+		"packages/ui/package.json",
+		"packages/ui/index.ts",
+		"packages/tokens/package.json",
+		"packages/tokens/index.ts",
+	} {
+		if !contains(res.Paths, want) {
+			t.Errorf("apps/web missing %s: %v", want, res.Paths)
+		}
+	}
+	wantGenerated(t, res,
+		registry.TaskGeneratedPath{Path: "schemas/dist/schema-ir/index.ts", From: "apps/web/tsconfig.json"},
+		registry.TaskGeneratedPath{Path: "schemas/dist/types/db", From: "apps/web/tsconfig.json"},
+	)
+
+	// apps/admin inherits base paths (including ${configDir}/src/*).
+	res = mustResolve(t, files, resolvers.JSPackage, `{"dir":"apps/admin"}`)
+	wantGenerated(t, res,
+		registry.TaskGeneratedPath{Path: "schemas/dist/base", From: "configs/tsconfig.base.json"},
+	)
 }

@@ -7,6 +7,7 @@ import (
 	"path"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 
@@ -24,17 +25,20 @@ import (
 //     `[workspace.dependencies]`;
 //   - each crate a `[patch]` or `[replace]` of it or of its workspace
 //     points at by a path;
-//   - the workspace root's Cargo.toml and Cargo.lock;
+//   - the workspace root's Cargo.toml and Cargo.lock, plus the Cargo.toml
+//     manifest (and transitive path-dependency manifests) of each sibling
+//     workspace member without pulling sibling source trees, because Cargo
+//     loads the entire workspace manifest graph before building any member;
 //   - the `.cargo/config.toml` and `rust-toolchain.toml` of its directory
 //     and of each directory above it.
 //
 // A directory that is itself a workspace, a root package's or a virtual
 // manifest's, resolves to each of its members too.
 //
-// A path dependency or a member the commit does not hold is reported as
-// generated. The parse is of Cargo.toml alone: `cargo metadata` fails
-// when a path dependency is missing, which a crate a build writes is
-// until that build ran.
+// A path dependency or a literal workspace member the commit does not hold
+// is reported as generated. The parse is of Cargo.toml alone: `cargo
+// metadata` fails when a path dependency is missing, which a crate a build
+// writes is until that build ran.
 func resolveRustCrate(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
 	var spec unitSpec
 	if err := json.Unmarshal(req.Spec, &spec); err != nil {
@@ -192,6 +196,11 @@ func (c *cargoResolution) crate(dir, from string) error {
 		c.add(file(wsDir, "Cargo.lock"))
 		if err := c.patches(wsDir, ws); err != nil {
 			return err
+		}
+		if dir != wsDir {
+			if err := c.workspaceManifests(wsDir, ws); err != nil {
+				return err
+			}
 		}
 	}
 	if err := c.patches(dir, m); err != nil {
@@ -360,6 +369,128 @@ func (c *cargoResolution) members(dir string, workspace map[string]any) error {
 	for _, pattern := range unmatched {
 		if prefix := literalPrefix(pattern); prefix != "" && prefix != dir {
 			c.generate(prefix, from)
+		}
+	}
+	return nil
+}
+
+// workspaceManifests walks the workspace's member manifests and their
+// transitive path-dependency manifests without pulling sibling source trees.
+// Cargo parses every member's Cargo.toml and requires every literal member
+// and every member's path dependencies to exist before building any single
+// crate in the workspace.
+func (c *cargoResolution) workspaceManifests(wsDir string, ws map[string]any) error {
+	if !c.visit("ws-manifests:" + wsDir) {
+		return nil
+	}
+	workspace := table(ws, "workspace")
+	if workspace == nil {
+		return nil
+	}
+	wsFrom := file(wsDir, "Cargo.toml")
+	included, unmatched, err := cargoWorkspaceMembers(c.tree, wsDir, workspace)
+	if err != nil {
+		return err
+	}
+	for _, member := range included {
+		if err := c.manifestOnly(member, wsFrom); err != nil {
+			return err
+		}
+	}
+	for _, pattern := range unmatched {
+		if !strings.ContainsAny(pattern, "*?[") && pattern != wsDir {
+			c.generate(show(pattern), wsFrom)
+		}
+	}
+	return nil
+}
+
+// manifestOnly adds dir's Cargo.toml (without its source files) and follows
+// its path dependencies and patches at the manifest level, reporting any
+// untracked path dependency as generated.
+func (c *cargoResolution) manifestOnly(dir, from string) error {
+	name := file(dir, "Cargo.toml")
+	if !has(c.tree, name) {
+		c.generate(show(dir), from)
+		return nil
+	}
+	if !c.visit("manifest:" + name) {
+		return nil
+	}
+	c.add(name)
+	m, err := c.manifest(dir)
+	if err != nil {
+		return err
+	}
+	wsDir, ws, err := c.workspaceOf(dir, m)
+	if err != nil {
+		return err
+	}
+	// Follow [patch] and [replace] path entries at the manifest level.
+	patchSources := []map[string]any{table(m, "replace")}
+	patch := table(m, "patch")
+	for _, registryName := range slices.Sorted(maps.Keys(patch)) {
+		if t, ok := patch[registryName].(map[string]any); ok {
+			patchSources = append(patchSources, t)
+		}
+	}
+	for _, source := range patchSources {
+		for _, dep := range slices.Sorted(maps.Keys(source)) {
+			spec, ok := source[dep].(map[string]any)
+			if !ok {
+				continue
+			}
+			if rel, ok := spec["path"].(string); ok {
+				target, err := joinDir(dir, rel, name)
+				if err != nil {
+					return err
+				}
+				if err := c.manifestOnly(target, name); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	// Follow dependency tables at the manifest level.
+	tables := []map[string]any{m}
+	targets := table(m, "target")
+	for _, key := range slices.Sorted(maps.Keys(targets)) {
+		if t, ok := targets[key].(map[string]any); ok {
+			tables = append(tables, t)
+		}
+	}
+	for _, t := range tables {
+		for _, kind := range []string{"dependencies", "dev-dependencies", "build-dependencies"} {
+			deps := table(t, kind)
+			for _, dep := range slices.Sorted(maps.Keys(deps)) {
+				spec, ok := deps[dep].(map[string]any)
+				if !ok {
+					continue
+				}
+				if rel, ok := spec["path"].(string); ok {
+					target, err := joinDir(dir, rel, name)
+					if err != nil {
+						return err
+					}
+					if err := c.manifestOnly(target, name); err != nil {
+						return err
+					}
+					continue
+				}
+				if inherited, _ := spec["workspace"].(bool); inherited && ws != nil {
+					shared, _ := table(ws, "workspace", "dependencies")[dep].(map[string]any)
+					if rel, ok := shared["path"].(string); ok {
+						wsFrom := file(wsDir, "Cargo.toml")
+						target, err := joinDir(wsDir, rel, wsFrom)
+						if err != nil {
+							return err
+						}
+						if err := c.manifestOnly(target, wsFrom); err != nil {
+							return err
+						}
+					}
+				}
+			}
 		}
 	}
 	return nil
