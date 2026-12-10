@@ -338,6 +338,13 @@ bound: a stream holds at most 256 frames or 1 MiB its caller has not read.
 address; the Rust server takes it from the `ClientIp` extension or the
 connection's peer, never from `X-Forwarded-For`.
 
+The TypeScript server sends a stream a comment line, `: keepalive`, every
+5 seconds, since Bun closes a connection that sends nothing for 10
+seconds. A stream with no change to report, such as a quiet draft, stays
+open until its longest life. An `EventSource` and the generated SDKs read
+no event from a comment. The Go and Rust servers have no idle timeout and
+send no comment.
+
 On `SIGTERM` the server sends `closed("server_draining")` to each stream,
 spread over `drainJitterMs`, so the callers do not all reconnect at once.
 

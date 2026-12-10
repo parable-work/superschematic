@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,9 +94,17 @@ const (
 const tsCollaborativeUpdate = "bG9ybwAAAAAAAAAAAAAAAFKCnnkABEQABwAHARABBwAAAAAAAAABAQAAAAAABQEAAAEABgEEAQIAAAYFdGl0bGUADgEEAgEAAgEAAgEFAgEHAAgHU2hhcmVkIA=="
 
 // sseEvent is one event of a text/event-stream: its name and its data.
+// A comment line is one too, named sseComment.
 type sseEvent struct {
 	name, data string
 }
+
+// sseComment names the sseEvent readEvents sends for a comment line.
+const sseComment = ":"
+
+// tsQuietStreamHold is how long the test holds a stream open with nothing
+// to report: longer than a generated TypeScript server's idle timeout.
+const tsQuietStreamHold = 12 * time.Second
 
 // TestTypeScriptCollaborativeServerPublishesSignals (#1169): a TypeScript
 // server whose database has a subscription hub, for the Collaborative
@@ -104,8 +113,9 @@ type sseEvent struct {
 // so the signals a committed transaction emitted reach the streams open on
 // the row. main.ts is held to a golden. Outside -short mode, with
 // SUPERSCHEMATIC_IDENTITY_TEST_DATABASE_URL (or the ORM's) set, the server
-// runs under Bun over Postgres: a note's draft held open as a stream is
-// sent event: signal with presence after another editor's send-presence,
+// runs under Bun over Postgres: a note's draft held open as a stream stays
+// open while nothing happens for longer than Bun's idle timeout, sent
+// keepalive comments, and is sent event: signal with presence after another editor's send-presence,
 // which writes no row, and with draftCommitted after an apply-update that
 // commits. Regenerate with:
 //
@@ -231,6 +241,24 @@ func TestTypeScriptCollaborativeServerPublishesSignals(t *testing.T) {
 	}
 	next("draft", func(e sseEvent) bool { return e.name == "data" })
 
+	// Nothing happens for longer than the server's idle timeout (Bun's,
+	// 10 seconds): the stream, sent keepalive comments, stays open.
+	quiet := time.After(tsQuietStreamHold)
+	for held := false; !held; {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				t.Fatalf("the quiet draft's stream ended within %s, after %+v\n%s", tsQuietStreamHold, seen, s.out.String())
+			}
+			seen = append(seen, event)
+		case <-quiet:
+			held = true
+		}
+	}
+	if !slices.ContainsFunc(seen, func(e sseEvent) bool { return e.name == sseComment }) {
+		t.Errorf("the quiet draft's stream sent no keepalive comment in %s, only %+v", tsQuietStreamHold, seen)
+	}
+
 	// Bob's cursor reaches Ada, though presence writes no row.
 	var presence struct {
 		Data struct {
@@ -289,6 +317,8 @@ func readEvents(body io.Reader, events chan<- sseEvent) {
 				events <- event
 			}
 			event = sseEvent{}
+		case strings.HasPrefix(line, ":"):
+			events <- sseEvent{name: sseComment, data: strings.TrimSpace(strings.TrimPrefix(line, ":"))}
 		case strings.HasPrefix(line, "event:"):
 			event.name = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 		case strings.HasPrefix(line, "data:"):
