@@ -201,7 +201,10 @@ impl World {
 
     /// Hands every event the tickets' Comments emitted to the notifier,
     /// each in the transaction that spends it, then runs the dispatch
-    /// queue until it is empty; returns the kinds handed.
+    /// queue until it is empty; returns the kinds handed, in the order the
+    /// command wrote them: on Postgres each message's created_at is its
+    /// statement's clock, and on SQLite, whose CURRENT_TIMESTAMP two
+    /// messages of one command share, its rowid.
     async fn deliver(&self) -> Vec<String> {
         let mut kinds = Vec::new();
         match &self.backend {
@@ -211,7 +214,7 @@ impl World {
                         let events: Vec<(String, String, String, Option<String>)> = {
                             let mut stmt = conn
                                 .prepare(
-                                    "SELECT id, row_key, kind, payload FROM ticket_event_queue WHERE state = 'ready' ORDER BY created_at, id",
+                                    "SELECT id, row_key, kind, payload FROM ticket_event_queue WHERE state = 'ready' ORDER BY created_at, rowid",
                                 )
                                 .map_err(|err| runtime::orm::sqlite::failure("select events", &err))?;
                             let rows = stmt

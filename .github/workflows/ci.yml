@@ -939,6 +939,7 @@ jobs:
             examples/acme-shop/rust
             examples/acme-shop/rust-server
             examples/acme-shop/topcoat
+            runtime/tasks-runner/rust
 
       # The docs site's start-here, first-project and guide pages quote
       # examples/acme-shop. This builds it with the installed binary, since
@@ -966,6 +967,14 @@ jobs:
           (cd runtime/http/typescript && bun install --frozen-lockfile && bun run build)
           (cd runtime/rules/typescript && bun install --frozen-lockfile && bun run build)
           examples/deploy-smoke/scripts/smoke.sh Dev
+
+      - name: tasks runner schemas build and Rust fmt / clippy / test
+        run: |
+          ./bin/superschematic build-all runtime/tasks-runner/schemas/services
+          cd runtime/tasks-runner/rust
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
 
   typescript:
     # The authoring packages, the schema, rules, rules-handler and http
@@ -1277,7 +1286,6 @@ jobs:
             runtime/http/rust
             runtime/schema/rust
             runtime/tasks/rust
-            runtime/tasks-runner/rust
             runtime/migrate/rust
             runtime/dataplane/rust
           key: ${{ matrix.part }}
@@ -1396,14 +1404,6 @@ jobs:
           cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings
           cargo test
           cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
-
-      - name: tasks runner fmt / clippy / test
-        if: matrix.part == 'stores'
-        working-directory: runtime/tasks-runner/rust
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
 
       - name: dataplane JIT runtime fmt / clippy / test
         if: matrix.part == 'dataplane'

@@ -592,8 +592,10 @@ func TestTypeScriptEntrypointCompilesAndServes(t *testing.T) {
 	shop.expect(t, http.MethodGet, "/api/carts/tea", http.StatusOK, `"cents":300`, `"region":"eu"`)
 	shop.expect(t, http.MethodGet, "/api/carts/media", http.StatusOK, `"region":"127.0.0.1:9"`)
 	// The implementation's problem is the router's, though the two import
-	// the runtime from packages with different peers.
-	shop.expect(t, http.MethodGet, "/api/carts/unpriced", http.StatusNotImplemented, "carts.getCart for an unpriced cart")
+	// the runtime from packages with different peers: its status and code,
+	// not a 500's. A 5xx answers the generic detail, not the
+	// implementation's.
+	shop.expect(t, http.MethodGet, "/api/carts/unpriced", http.StatusNotImplemented, `"code":"not_implemented"`, `"detail":"An unexpected error occurred"`)
 	shop.expect(t, http.MethodGet, "/api/me/cart", http.StatusUnauthorized)
 	exportCart(t, shop.base+"/api/carts/tea/export")
 	shop.expect(t, http.MethodGet, "/api/nowhere", http.StatusNotFound, "not_found")

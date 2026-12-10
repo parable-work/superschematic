@@ -367,12 +367,20 @@ func TestReactions(t *testing.T) {
 		moveProject(t, p, types.ProjectStatusState_Active)
 		first, _ := task(t, "Strip", p)
 		second, _ := task(t, "Coat", p)
+		// The tasks' enters doing rule moves the project by its link,
+		// whatever state the task is in by then, so a message of it run
+		// after the project closed would take the project up again. Each
+		// step drains the queues before the next, and the workers stop only
+		// once nothing waits.
 		for _, k := range []string{first, second} {
 			moveTask(t, k, types.TaskStatusState_Doing)
+		}
+		drive(t, drained)
+		for _, k := range []string{first, second} {
 			moveTask(t, k, types.TaskStatusState_Done)
 		}
 		is := func(want string) func() bool {
-			return func() bool { return status(t, "project", pColumn) == want }
+			return func() bool { return drained() && status(t, "project", pColumn) == want }
 		}
 		drive(t, is("done"))
 		if got := status(t, "project", pColumn); got != "done" {

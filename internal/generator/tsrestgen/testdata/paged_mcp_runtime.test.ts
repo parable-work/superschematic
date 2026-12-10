@@ -62,7 +62,7 @@ describe('the list_parts tool', () => {
     const filter = listed.inputSchema.properties.filter;
     expect(filter.type).toBe('object');
     expect(Object.keys(filter.properties).sort()).toEqual(
-      ['discontinued', 'id', 'kind', 'madeAt', 'name', 'price', 'quantity', 'retiredOn', 'supplierId', 'weight']
+      ['discontinued', 'id', 'kind', 'madeAt', 'name', 'or', 'price', 'quantity', 'retiredOn', 'supplierId', 'weight']
     );
   });
 
@@ -75,7 +75,7 @@ describe('the list_parts tool', () => {
   test('a member that holds a value is equality, read as its field’s type', async () => {
     expect(await kept({ filter: { kind: 'nut', discontinued: false }, limit: 5 })).toEqual({
       names: ['Cap nut', 'Wing nut'],
-      args: { filter: { kind: { eq: 'nut' }, discontinued: { eq: false } }, page: { limit: 5, sort: { field: 'name', desc: false } } },
+      args: { filter: { kind: { eq: 'nut' }, discontinued: { eq: false } }, page: { limit: 5, sort: { field: 'name', desc: false, terms: [{ field: 'name', desc: false }] } } },
     });
     expect((await kept({ filter: { quantity: 40 } })).args.filter).toEqual({ quantity: { eq: 40 } });
     expect((await kept({ filter: { id: '00000000-0000-4000-8000-000000000103' } })).args.filter).toEqual({ id: { eq: parts[2].id } });

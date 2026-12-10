@@ -3,10 +3,12 @@ package servergen_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -357,7 +359,7 @@ func TestTypeScriptHyperdriveUnderWorkerd(t *testing.T) {
 	}
 	for _, want := range []string{
 		"the ledger under workerd: Postgres through Hyperdrive, nearest, an enqueue that commits with its transaction, and both workers drained at a firing",
-		`"msg":"worker started","stack":"ts-ledger-stack","worker":"ts-ledger-sync-items","api":"ts-ledger","class":"SyncItems","queue":"SyncRequested","concurrency":2,"drainSeconds":6,"cron":"* * * * *"`,
+		`"msg":"worker started","stack":"ts-ledger-stack","worker":"ts-ledger-sync-items","api":"ts-ledger","class":"SyncItems","queue":"SyncRequested","concurrency":2,"drainSeconds":6,"tickSeconds":60,"cron":"* * * * *"`,
 		`"msg":"message failed and will be retried"`,
 		`"msg":"message failed and is dead: its retries are spent"`,
 		`"msg":"embedded","stack":"ts-ledger-stack","worker":"ts-ledger-embed-line-items","api":"ts-ledger","lineItem":"pen","category":"travel"`,
@@ -384,7 +386,11 @@ func ledgerCapnpText(s string) string {
 // TestTypeScriptDirectPostgresUnderWorkerd (#1084) runs ts-ledger's bundled
 // fetch.ts and drain.ts directly against a real Postgres database via
 // TS_LEDGER_DB_DATABASE_URL (direct TCP over workerd's sockets, with NO
-// Hyperdrive binding) configured via a native wrangler.jsonc file.
+// Hyperdrive binding). Each runs from a Cap'n Proto config whose internet
+// network allows local addresses, as stack dev's workerd runtime writes
+// one (internal/stack/local): a wrangler.jsonc config's network is the
+// public internet alone, and workerd refuses a socket to the test's
+// Postgres on the loopback address.
 func TestTypeScriptDirectPostgresUnderWorkerd(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
@@ -510,7 +516,7 @@ export default {
 
     // Verify identity sign-in over direct Postgres TCP.
     const reg = await app.fetch(
-      new Request('https://ts-ledger/auth/register', {
+      new Request('https://ts-ledger/api/auth/register', {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin: 'https://ts-ledger' },
         body: JSON.stringify({ login: 'ada@example.com', name: 'Ada', password: 'direct-tcp-password' }),
@@ -525,21 +531,10 @@ export default {
 	if err := os.WriteFile(filepath.Join(serverDir, "tester.js"), []byte(serverTester), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	serverCfg := workerdconfig.Config{
-		Name:               "ts-ledger-direct-pg",
-		Main:               "tester.js",
-		CompatibilityDate:  workerdconfig.DefaultCompatibilityDate,
-		CompatibilityFlags: []string{"nodejs_als", "nodejs_compat"},
-		NoBundle:           true,
-		Vars: map[string]string{
-			"TS_LEDGER_DB_DATABASE_URL": ledgerURL.String(),
-		},
-	}
-	serverCfgPath := filepath.Join(serverDir, workerdconfig.DefaultFilename)
-	if err := serverCfg.WriteFile(serverCfgPath); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(workerd, "test", "--experimental", "--data-dir", filepath.Join(serverDir, ".state"), serverCfgPath)
+	serverCfgPath := writeDirectPostgresCapnp(t, serverDir, "ts-ledger-direct-pg", map[string]string{
+		"TS_LEDGER_DB_DATABASE_URL": ledgerURL.String(),
+	})
+	cmd := exec.Command(workerd, "test", serverCfgPath)
 	cmd.Dir = serverDir
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("workerd test (direct Postgres server): %v\n%s", err, output)
@@ -558,23 +553,12 @@ export default {
 	if err := os.WriteFile(filepath.Join(drainerDir, "tester.js"), []byte(drainerTester), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	drainerCfg := workerdconfig.Config{
-		Name:               "ts-ledger-embed-direct-pg",
-		Main:               "tester.js",
-		CompatibilityDate:  workerdconfig.DefaultCompatibilityDate,
-		CompatibilityFlags: []string{"nodejs_als", "nodejs_compat"},
-		NoBundle:           true,
-		Vars: map[string]string{
-			"TS_LEDGER_DB_DATABASE_URL": ledgerURL.String(),
-			"WORKER_CONCURRENCY":        "2",
-			"WORKER_DRAIN_SECONDS":      "3",
-		},
-	}
-	drainerCfgPath := filepath.Join(drainerDir, workerdconfig.DefaultFilename)
-	if err := drainerCfg.WriteFile(drainerCfgPath); err != nil {
-		t.Fatal(err)
-	}
-	cmd = exec.Command(workerd, "test", "--experimental", "--data-dir", filepath.Join(drainerDir, ".state"), drainerCfgPath)
+	drainerCfgPath := writeDirectPostgresCapnp(t, drainerDir, "ts-ledger-embed-direct-pg", map[string]string{
+		"TS_LEDGER_DB_DATABASE_URL": ledgerURL.String(),
+		"WORKER_CONCURRENCY":        "2",
+		"WORKER_DRAIN_SECONDS":      "3",
+	})
+	cmd = exec.Command(workerd, "test", drainerCfgPath)
 	cmd.Dir = drainerDir
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -583,4 +567,45 @@ export default {
 	if !strings.Contains(string(output), `"msg":"embedded","stack":"ts-ledger-stack","worker":"ts-ledger-embed-line-items","api":"ts-ledger","lineItem":"apples","category":"groceries"`) {
 		t.Errorf("direct Postgres drainer did not log embedded line item:\n%s", output)
 	}
+}
+
+// writeDirectPostgresCapnp writes dir/config.capnp and returns its path.
+// The config runs dir's tester.js as the Worker name, with the bundle's
+// main.js and WebAssembly modules beside it and vars as its text bindings.
+// Its internet network allows public, private and local addresses, as
+// stack dev's workerd runtime allows them (internal/stack/local), so the
+// Worker's sockets reach a Postgres on the loopback address. Node's
+// modules, which node-postgres imports, come with the compatibility date
+// (nodejs_compat is the default from 2026-08-04).
+func writeDirectPostgresCapnp(t *testing.T, dir, name string, vars map[string]string) string {
+	t.Helper()
+	wasm, err := filepath.Glob(filepath.Join(dir, "*.wasm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	b.WriteString("using Workerd = import \"/workerd/workerd.capnp\";\n\n")
+	b.WriteString("const config :Workerd.Config = (\n  services = [\n")
+	fmt.Fprintf(&b, "    (name = \"%s\", worker = .worker),\n", ledgerCapnpText(name))
+	b.WriteString("    (name = \"internet\", network = (allow = [\"public\", \"private\", \"local\"])),\n")
+	b.WriteString("  ],\n);\n\n")
+	b.WriteString("const worker :Workerd.Worker = (\n  modules = [\n")
+	b.WriteString("    (name = \"tester.js\", esModule = embed \"tester.js\"),\n")
+	b.WriteString("    (name = \"main.js\", esModule = embed \"main.js\"),\n")
+	for _, path := range wasm {
+		base := ledgerCapnpText(filepath.Base(path))
+		fmt.Fprintf(&b, "    (name = \"%s\", wasm = embed \"%s\"),\n", base, base)
+	}
+	b.WriteString("  ],\n  bindings = [\n")
+	for _, key := range slices.Sorted(maps.Keys(vars)) {
+		fmt.Fprintf(&b, "    (name = \"%s\", text = \"%s\"),\n", ledgerCapnpText(key), ledgerCapnpText(vars[key]))
+	}
+	b.WriteString("  ],\n")
+	fmt.Fprintf(&b, "  compatibilityDate = \"%s\",\n", workerdconfig.DefaultCompatibilityDate)
+	b.WriteString("  compatibilityFlags = [\"nodejs_als\"],\n);\n")
+	path := filepath.Join(dir, "config.capnp")
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

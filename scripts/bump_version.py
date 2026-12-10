@@ -68,9 +68,10 @@ Version sites (relative to the repository root):
                                       [package] version and the
                                       superschematic-tasks requirement
   runtime/tasks-runner/rust/Cargo.lock
-                                      the superschematic-tasks-runner package
-                                      and the superschematic-tasks crate it
-                                      builds on
+                                      the superschematic-tasks-runner,
+                                      superschematic-tasks,
+                                      superschematic-http-runtime and
+                                      superschematic-schema-runtime packages
   runtime/versiongraph/rust/Cargo.toml
                                       [package] version
   runtime/versiongraph/rust/Cargo.lock
@@ -452,6 +453,8 @@ def sites():
             [
                 (r'(\[\[package\]\]\nname = "superschematic-tasks-runner"\nversion = ")' + V + r'(")', 1),
                 (r'(\[\[package\]\]\nname = "superschematic-tasks"\nversion = ")' + V + r'(")', 1),
+                (r'(\[\[package\]\]\nname = "superschematic-http-runtime"\nversion = ")' + V + r'(")', 1),
+                (r'(\[\[package\]\]\nname = "superschematic-schema-runtime"\nversion = ")' + V + r'(")', 1),
             ],
             "semver",
         )

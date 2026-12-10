@@ -225,7 +225,7 @@ describe.skipIf(!available)('parties', () => {
     expect(outcome!.grant).toBe(w.grant);
     // The run request, as the agent dispatcher (D158) takes it.
     const [request] = await pendingRuns(w);
-    expect(request).toEqual({ trigger: 'inbound', party: { table: 'Contact', key: w.dee }, message: outcome!.message!, grant: w.grant });
+    expect(request).toEqual({ trigger: 'inbound', party: { table: 'Contact', key: w.dee }, message: outcome!.message!, grant: w.grant, channel: 'sms' });
     const message = (await w.inbound.message(outcome!.message!))!;
     expect(message).toMatchObject({ direction: 'inbound', via: 'sms', fromAddress: PHONE.dee, disposition: 'run', partyTable: 'Contact', trust: 'verified' });
     expect(message.triage ?? null).toBeNull();

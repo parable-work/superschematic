@@ -53,7 +53,8 @@ const vectors = JSON.parse(readFileSync(parityPath, 'utf8')) as {
   refused: { name: string; cursor: string; problem: Problem }[];
 };
 
-const byName: PageSort = { field: 'name', desc: false };
+// A sort carries its terms beside its primary one (D60, amended).
+const byName: PageSort = parseSort('name')!;
 
 /** The cursor the route answers for an item under a sort: its key's, bound to the sort. */
 function nextOf(row: unknown, sort: PageSort = byName): string {

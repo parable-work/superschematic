@@ -3,7 +3,7 @@ module github.com/parable-work/superschematic/runtime/engine/testdata/linkcheck
 go 1.27.3
 
 require (
-	github.com/parable-work/superscalar/go v0.0.0-20261127170532-5fe84bd97aa3
+	github.com/parable-work/superscalar/go v0.0.0-20261208153526-85b1fce5146e
 	github.com/parable-work/superschematic/runtime/rules/go v0.0.0
 	github.com/parable-work/superschematic/runtime/versiongraph/go v0.0.0
 )

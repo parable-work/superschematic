@@ -193,18 +193,29 @@ func (c *cargoResolution) crate(dir, from string) error {
 	}
 	if ws != nil {
 		c.add(file(wsDir, "Cargo.toml"))
-		c.add(file(wsDir, "Cargo.lock"))
-		if err := c.patches(wsDir, ws); err != nil {
-			return err
-		}
-		if dir != wsDir {
-			if err := c.workspaceManifests(wsDir, ws); err != nil {
+		// Only the target crate's own workspace loads its Cargo.lock,
+		// workspace-level [patch]/[replace] tables, and sibling member
+		// manifests. A path dependency reached from another crate (for
+		// example from a standalone [workspace] crate) only reads its
+		// enclosing workspace's Cargo.toml for inherited package/dependency
+		// metadata; Cargo never loads unrelated sibling members of an
+		// external workspace.
+		if from == "" {
+			c.add(file(wsDir, "Cargo.lock"))
+			if err := c.patches(wsDir, ws); err != nil {
 				return err
+			}
+			if dir != wsDir {
+				if err := c.workspaceManifests(wsDir, ws); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	if err := c.patches(dir, m); err != nil {
-		return err
+	if from == "" {
+		if err := c.patches(dir, m); err != nil {
+			return err
+		}
 	}
 
 	// The dependency tables, the crate's and each target's.
@@ -241,9 +252,11 @@ func (c *cargoResolution) crate(dir, from string) error {
 		}
 	}
 
-	// A workspace's members, when dir is one.
-	if workspace := table(m, "workspace"); workspace != nil {
-		return c.members(dir, workspace)
+	// A workspace's members, when dir is the target workspace itself.
+	if from == "" {
+		if workspace := table(m, "workspace"); workspace != nil {
+			return c.members(dir, workspace)
+		}
 	}
 	return nil
 }

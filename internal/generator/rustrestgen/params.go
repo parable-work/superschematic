@@ -276,6 +276,9 @@ func (b *builder) params(ep apigen.EndpointInfo, info *EndpointInfo) error {
 	if err != nil {
 		return fmt.Errorf("rustrestgen: operation %s.%s: %w", ep.Namespace, ep.Name, err)
 	}
+	if ep.OutputNullable {
+		output = "Option<" + output + ">"
+	}
 	info.OutputRustType = output
 	return nil
 }

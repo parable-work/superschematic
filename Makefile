@@ -318,6 +318,8 @@ rust:
 	cd runtime/tasks/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
 		&& cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings \
 		&& cargo test && cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+	$(MAKE) cli
+	./$(BIN) build-all runtime/tasks-runner/schemas/services
 	cd runtime/tasks-runner/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
 		&& cargo test
 	cd runtime/dataplane/rust && cargo fmt --check \

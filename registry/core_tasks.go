@@ -69,7 +69,7 @@ const taskUnitSectionsSchema = `{"type":"object","additionalProperties":` + task
 const taskFamilyUsesSchema = `{"type": "array", "items": {"oneOf": [
 	{
 		"type": "object", "required": ["task", "output"], "additionalProperties": false,
-		"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "platform": {"type": "string", "minLength": 1}}
+		"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "by": {"enum": ["covering"]}, "platform": {"type": "string", "minLength": 1}}
 	},
 	{
 		"type": "object", "required": ["family", "output"], "additionalProperties": false,
@@ -169,7 +169,7 @@ var (
 			"uses": {"type": "array", "items": {"oneOf": [
 				{
 					"type": "object", "required": ["task", "output"], "additionalProperties": false,
-					"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "platform": {"type": "string", "minLength": 1}}
+					"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "by": {"enum": ["covering"]}, "platform": {"type": "string", "minLength": 1}}
 				},
 				{
 					"type": "object", "required": ["family", "output"], "additionalProperties": false,
@@ -1343,8 +1343,8 @@ func verifyUsesEdges(self string, hermetic, isFamily bool, selfPlatforms []strin
 			continue
 		}
 		if use.Task != "" {
-			if use.By != "" {
-				errorf("uses task %s output %s with by %q; by is only valid when using a task family", use.Task, use.Output, use.By)
+			if use.By != "" && use.By != "covering" {
+				errorf("uses task %s output %s with by %q; a task use may only set by: \"covering\"", use.Task, use.Output, use.By)
 			}
 			if use.Optional {
 				errorf("uses task %s output %s with optional: true; optional is only valid on a family's by: \"unit\" use", use.Task, use.Output)
@@ -1367,8 +1367,11 @@ func verifyUsesEdges(self string, hermetic, isFamily bool, selfPlatforms []strin
 				continue
 			}
 			used[edge] = true
-			if _, ok := other.Output(use.Output); !ok {
+			out, ok := other.Output(use.Output)
+			if !ok {
 				errorf("uses output %s of task %s, which declares no such output (declared: %s)", use.Output, use.Task, outputNames(other.Outputs))
+			} else if use.By == "covering" && out.OutputKind() != ir.TaskOutputPaths {
+				errorf("uses output %s of task %s with by: \"covering\", which requires an output of kind paths (output %s is %s)", use.Output, use.Task, out.Name, out.OutputKind())
 			}
 			if hermetic && !other.Hermetic {
 				errorf("is hermetic and uses output %s of task %s, which is not; the key of %s would not decide what it read. Say hermetic: false here too, or make %s hermetic", use.Output, use.Task, self, use.Task)

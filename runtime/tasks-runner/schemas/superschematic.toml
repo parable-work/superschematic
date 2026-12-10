@@ -1,0 +1,19 @@
+# Naming file for runtime/tasks-runner schemas.
+# Generated outputs under dist/ are gitignored and rebuilt via
+# `superschematic build-all runtime/tasks-runner/schemas/services`.
+
+go_module_root = "github.com/parable-work/superschematic/runtime/tasks-runner/schemas/dist"
+npm_scope = "@superschematic"
+rust_crate_prefix = "superschematic-"
+package_author = "superschematic"
+
+[paths]
+scalar_go = "../../third_party/superscalar/go"
+scalar_typescript = "../../third_party/superscalar/bindings/typescript"
+scalar_rust = "../../third_party/superscalar/crates/core"
+schema_ir = "../../ir"
+schema_runtime_go = "../../runtime/schema/go"
+schema_runtime_rust = "../../runtime/schema/rust"
+http_runtime_go = "../../runtime/http/go"
+http_runtime_rust = "../../runtime/http/rust"
+http_runtime_typescript = "../../runtime/http/typescript"

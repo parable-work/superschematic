@@ -66,6 +66,34 @@ var tableOperationCases = []string{
 // search and filters of every kind, a row rule and its override
 // permission (D108), and the one operation the project writes. The test skips without the database and in -short mode.
 func TestTableOperationsGoServerServesItsTables(t *testing.T) {
+	serveTrackerTables(t, nil)
+}
+
+// TestTableOperationsGoServerServesInputBodies runs the same scenario with
+// every body of fixture-tracker-api's table operations an APIInput, as a
+// JSON-declared schema may declare one, not a view: typegen declares each
+// optional member of an input InputField[T], whose Value the handlers read,
+// so an update sets a member present, leaves one absent, and clears a
+// nullable column at an explicit null, as it does from a view.
+func TestTableOperationsGoServerServesInputBodies(t *testing.T) {
+	serveTrackerTables(t, trackerBodiesAsInputs)
+}
+
+// trackerBodiesAsInputs makes every body fixture-tracker-api's table
+// operations take, each a @source class named ...Input, an APIInput.
+func trackerBodiesAsInputs(api *ir.Schema) {
+	for name, def := range api.Types {
+		if def.Source != nil && strings.HasSuffix(name, "Input") {
+			def.Role = ir.RoleAPIInput
+		}
+	}
+}
+
+// serveTrackerTables is TestTableOperationsGoServerServesItsTables, with
+// api, when not nil, changing fixture-tracker-api's schema before the
+// build.
+func serveTrackerTables(t *testing.T, api func(*ir.Schema)) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping the generated Go server's table operations in -short mode")
 	}
@@ -82,6 +110,9 @@ func TestTableOperationsGoServerServesItsTables(t *testing.T) {
 		schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, service))
 		if err != nil {
 			t.Fatalf("load %s: %v", service, err)
+		}
+		if service == "fixture-tracker-api" && api != nil {
+			api(schema)
 		}
 		if _, err := Run(schema, cfg, Options{
 			OutputRoot:     outputRoot,
@@ -1768,6 +1799,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1777,6 +1809,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/http/go/paging"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"go.uber.org/zap"
 
@@ -1789,6 +1822,16 @@ type encTeamsImpl struct{}
 
 func (encTeamsImpl) SummarizeTeam(context.Context, types.IdentityUUID) (*types.TeamSummary, error) {
 	return &types.TeamSummary{}, nil
+}
+
+// encIssuesImpl writes listIssues, which the Go server leaves to the
+// project here: its filter's commentBody reads comments.body, which is
+// sealed, and the Go repository keeps no filter on a sealed column. The
+// test lists no issues.
+type encIssuesImpl struct{}
+
+func (encIssuesImpl) ListIssues(context.Context, types.IdentityUUID, *string, api.IssuesListIssuesFilter, paging.Request) (paging.Page[types.IssueView], error) {
+	return paging.Page[types.IssueView]{}, errors.New("listIssues is not served in this test")
 }
 
 func TestEncryptedTableOperations(t *testing.T) {
@@ -1815,7 +1858,9 @@ func TestEncryptedTableOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	// public, after the test's schema, holds the extensions create.sql
+	// names (Team.key is an Identity.Slug, a CITEXT column).
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -1845,7 +1890,7 @@ func TestEncryptedTableOperations(t *testing.T) {
 	if err := api.RegisterRoutes(r, api.Config{
 		Logger:          zap.NewNop(),
 		DB:              db,
-		Implementations: api.Implementations{Teams: encTeamsImpl{}},
+		Implementations: api.Implementations{Teams: encTeamsImpl{}, Issues: encIssuesImpl{}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1988,7 +2033,17 @@ import (
 
 	api "example.com/schemas/api/fixture-workflow-view-api"
 	orm "example.com/schemas/orm/fixture-workflow-db"
+	types "example.com/schemas/types/go/fixture-workflow-view-api"
 )
+
+// orderViews implements OrderViews' one operation the generated code does
+// not serve, getOrderView, which is no @tableOperation; this test calls only
+// placeOrder.
+type orderViews struct{}
+
+func (orderViews) GetOrderView(context.Context, types.IdentityUUID) (*types.OrderView, error) {
+	return nil, fmt.Errorf("getOrderView is not called here")
+}
 
 func TestBehaviorTableOperations(t *testing.T) {
 	dsn := os.Getenv("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL")
@@ -2034,19 +2089,22 @@ func TestBehaviorTableOperations(t *testing.T) {
 			ctx := session.ContextWithPrincipalID(req.Context(), "00000000-0000-4000-8000-0000000000a1")
 			ctx = session.ContextWithRoles(ctx, []session.Role{{
 				Name:        "operator",
-				Permissions: []string{"orders.create", "orders.submit", "orders.read"},
+				Permissions: []string{"orders.create", "orders.read"},
 			}})
 			next.ServeHTTP(w, req.WithContext(ctx))
 		})
 	})
 	if err := api.RegisterRoutes(r, api.Config{
-		Logger: zap.NewNop(),
-		DB:     db,
+		Logger:          zap.NewNop(),
+		DB:              db,
+		Implementations: api.Implementations{OrderViews: orderViews{}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	body := bytes.NewBufferString(` + "`" + `{"reference":"ORD-1","status":"submitted"}` + "`" + `)
+	// paid is a state draft, the Workflow's initial one, moves to by a
+	// transition that names no permission.
+	body := bytes.NewBufferString(` + "`" + `{"title":"ORD-1","status":"paid"}` + "`" + `)
 	req := httptest.NewRequest("POST", "/api/orders", body)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -2060,8 +2118,8 @@ func TestBehaviorTableOperations(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.Data["status"] != "submitted" {
-		t.Fatalf("placed order status = %v, want submitted", resp.Data["status"])
+	if resp.Data["status"] != "paid" || resp.Data["title"] != "ORD-1" {
+		t.Fatalf("placed order = %v, want ORD-1 in paid", resp.Data)
 	}
 }
 `

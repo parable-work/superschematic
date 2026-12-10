@@ -29,6 +29,8 @@
       ],
       "language": "GO",
       "rules": true,
+      "subscribable": true,
+      "maxSubscriptionLifetimeSeconds": 300,
       "artifact": "image",
       "exposed": true,
       "origins": [
