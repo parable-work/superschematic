@@ -743,3 +743,54 @@ func runBridgedEventsAndWebhooks(t *testing.T, h bridgeHarness) {
 		t.Errorf("the allowed receiver got %d POSTs, want 1", n)
 	}
 }
+
+// TestGoServerNamesTheTenantOfItsMCPEventTables (#1166): on a database
+// whose @mcpEvents tables tenancy scopes, the generated API hands the
+// event set each table's tenant column, so the runtime's statements name
+// the tenant; the deliveries worker runs a delivery, and the notifier a
+// route, in the tenant its claim was enqueued in. The server builds, on
+// Postgres and SQLite. It skips in -short mode.
+func TestGoServerNamesTheTenantOfItsMCPEventTables(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the build of a Go server with tenant-scoped MCP event tables in -short mode")
+	}
+	repoRoot := testpaths.TempDir(t)
+	outputRoot := buildMCPWiringStackWith(t, repoRoot, func(schemas map[string]*ir.Schema, configs map[string]*schemaconfig.SchemaConfig) {
+		withDurableMCP(schemas, configs)
+		db := schemas[wiringDB]
+		db.Tenancy = &ir.TenancyConfig{}
+		for _, part := range []string{ir.MCPEventsPartLog, ir.MCPEventsPartSubscriptions, ir.MCPEventsPartDeliveries} {
+			db.MCPEventsPart(part).TenantScoped = true
+		}
+		// The notifier's dispatch queue is a tenant's too: its route runs
+		// in the tenant its claim carries.
+		db.NotifierTable(ir.NotifierDispatch).TenantScoped = true
+	}, "postgres", "sqlite")
+	mcpGo, err := os.ReadFile(filepath.Join(APIDir(outputRoot, wiringAPI), "mcp.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `LogTenant: "tenant_id", SubscriptionTenant: "tenant_id", DeliveryTenant: "tenant_id"`; !strings.Contains(string(mcpGo), want) {
+		t.Errorf("mcp.go lacks %s:\n%s", want, mcpGo)
+	}
+	serverDir := servergen.ServerDir(outputRoot, wiringStack, wiringServer)
+	main, err := os.ReadFile(filepath.Join(serverDir, servergen.MainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := strings.Join(strings.Fields(string(main)), " ")
+	if want := "tc, err := tenancy.RestoreForWorker(claim.TenantID) if err != nil { return err } ctx = tenancy.WithContext(ctx, tc) return fixtureAgentRunsGoApiMCPDeliveries.Deliver(ctx, claim.ID)"; !strings.Contains(words, want) {
+		t.Errorf("main.go lacks %s:\n%s", want, main)
+	}
+	notifier, err := os.ReadFile(filepath.Join(ORMDir(outputRoot, wiringDB), "notifications.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "TenantID: claim.TenantID"; !strings.Contains(string(notifier), want) {
+		t.Errorf("the ORM's notifications.go lacks %s", want)
+	}
+	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t)}
+	goIn(t, serverDir, env, "mod", "tidy")
+	goIn(t, serverDir, env, "vet", ".")
+}
+

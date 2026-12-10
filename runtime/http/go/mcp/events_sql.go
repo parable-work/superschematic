@@ -52,6 +52,28 @@ type EventTables struct {
 	// when the database declares none.
 	Deliveries      string
 	DeliveryColumns map[string]string
+	// LogTenant, SubscriptionTenant and DeliveryTenant are the tenant
+	// column of each table tenancy scopes, empty for a table of the
+	// deployment (#1166). Every statement on a tenant's table names the
+	// tenant: a write writes it and a read, an update or a delete keeps
+	// to it.
+	LogTenant          string
+	SubscriptionTenant string
+	DeliveryTenant     string
+}
+
+// logTable, subscriptionTable and deliveryTable are the tables as the
+// stores and the bridge write their statements over.
+func (t EventTables) logTable() sqlTable {
+	return newSQLTable(t.Log, t.LogColumns, "id", "seq", "eventId", "name", "subjectTable", "subjectKey", "payloadJson", "createdAt").scopedBy(t.LogTenant)
+}
+
+func (t EventTables) subscriptionTable() sqlTable {
+	return newSQLTable(t.Subscriptions, t.SubscriptionColumns, subscriptionFields...).scopedBy(t.SubscriptionTenant)
+}
+
+func (t EventTables) deliveryTable() sqlTable {
+	return newSQLTable(t.Deliveries, t.DeliveryColumns, deliveryFields...).scopedBy(t.DeliveryTenant)
 }
 
 // SQLEventStoreOptions configure a SQLEventStore.
@@ -230,7 +252,7 @@ func NewSQLEventStore(db *sql.DB, opts SQLEventStoreOptions) (*SQLEventStore, er
 	}
 	s := &SQLEventStore{
 		sqlStore:         sqlStore{db: db, dialect: opts.Dialect, now: now},
-		log:              newSQLTable(opts.Tables.Log, opts.Tables.LogColumns, "id", "seq", "eventId", "name", "subjectTable", "subjectKey", "payloadJson", "createdAt"),
+		log:              opts.Tables.logTable(),
 		subscriptionType: opts.Tables.SubscriptionType,
 		defs:             map[string]EventDefinition{},
 		retention:        opts.Retention,
@@ -245,7 +267,7 @@ func NewSQLEventStore(db *sql.DB, opts SQLEventStoreOptions) (*SQLEventStore, er
 		listeners:        map[int]chan struct{}{},
 	}
 	if opts.Tables.Subscriptions != "" {
-		t := newSQLTable(opts.Tables.Subscriptions, opts.Tables.SubscriptionColumns, "id", "callerSubject", "eventName", "filterJson", "callbackUrl", "secret", "expiresAt", "lastSeq", "createdAt", "updatedAt")
+		t := opts.Tables.subscriptionTable()
 		s.subscriptions = &t
 	}
 	if s.authorizeEvent == nil {
@@ -339,7 +361,8 @@ type PublishRequest struct {
 }
 
 // Publish appends an occurrence to the log under the next seq and wakes
-// every stream, on every replica. An occurrence whose event id the log
+// every stream, on every replica: on a log tenancy scopes, in the tenant
+// of ctx, and refused with none (ErrNoTenant). An occurrence whose event id the log
 // already holds under its name is not appended again: Publish returns the
 // one there, its cursor the seq it was appended under.
 func (s *SQLEventStore) Publish(ctx context.Context, req PublishRequest) (EventOccurrence, error) {
@@ -350,20 +373,29 @@ func (s *SQLEventStore) Publish(ctx context.Context, req PublishRequest) (EventO
 			at = parsed.Truncate(time.Millisecond)
 		}
 	}
+	tenant, err := s.log.tenantOf(ctx)
+	if err != nil {
+		return EventOccurrence{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return EventOccurrence{}, err
 	}
 	defer rollback(tx)
+	if s.log.tenant != "" && s.dialect == Postgres {
+		if err := setTenant(ctx, tx, tenant); err != nil {
+			return EventOccurrence{}, err
+		}
+	}
 	eventID := req.EventID
 	if eventID == "" {
 		eventID = newRowID()
 	}
 	r := txRunner{s: s.sqlStore, tx: tx}
-	if err := s.appender.lock(ctx, r); err != nil {
+	if err := s.appender.lock(ctx, r, tenant); err != nil {
 		return EventOccurrence{}, err
 	}
-	n, appended, err := s.appender.append(ctx, r, now, logEntry{name: req.Name, eventID: eventID, subjectTable: req.SubjectTable, subjectKey: req.SubjectKey, data: req.Data, at: at})
+	n, appended, err := s.appender.append(ctx, r, now, logEntry{tenant: tenant, name: req.Name, eventID: eventID, subjectTable: req.SubjectTable, subjectKey: req.SubjectKey, data: req.Data, at: at})
 	if err != nil {
 		return EventOccurrence{}, err
 	}
@@ -382,11 +414,19 @@ func (s *SQLEventStore) Publish(ctx context.Context, req PublishRequest) (EventO
 	}, nil
 }
 
-// bounds are the log's lowest and highest seq; 0, 0 for an empty log.
-func (s *SQLEventStore) bounds(ctx context.Context) (low, high int64, err error) {
+// bounds are the log's lowest and highest seq, of tenant's occurrences
+// on a log tenancy scopes; 0, 0 for an empty log.
+func (s *SQLEventStore) bounds(ctx context.Context, tenant string) (low, high int64, err error) {
 	t := s.log
 	var lo, hi any
-	if err := s.queryRow(ctx, s.db, "SELECT MIN("+t.c("seq")+"), MAX("+t.c("seq")+") FROM "+t.name).Scan(&lo, &hi); err != nil {
+	where, args := "", []any(nil)
+	if t.tenant != "" {
+		where, args = " WHERE "+t.tenant+" = ?", []any{tenant}
+	}
+	err = s.within(ctx, t.tenant != "", tenant, func(q querier) error {
+		return s.queryRow(ctx, q, "SELECT MIN("+t.c("seq")+"), MAX("+t.c("seq")+") FROM "+t.name+where, args...).Scan(&lo, &hi)
+	})
+	if err != nil {
 		return 0, 0, err
 	}
 	return int64Of(lo), int64Of(hi), nil
@@ -401,28 +441,34 @@ type storedOccurrence struct {
 	createdAt                time.Time
 }
 
-// page reads up to eventPage occurrences of name past after, to through.
-func (s *SQLEventStore) page(ctx context.Context, name string, after, through int64) ([]storedOccurrence, error) {
+// page reads up to eventPage occurrences of name past after, to through,
+// of tenant's on a log tenancy scopes.
+func (s *SQLEventStore) page(ctx context.Context, tenant, name string, after, through int64) ([]storedOccurrence, error) {
 	t := s.log
-	rows, err := s.query(ctx, s.db, "SELECT "+t.c("seq")+", "+t.c("eventId")+", "+t.c("name")+", "+t.c("subjectTable")+", "+t.c("subjectKey")+", "+t.c("payloadJson")+", "+t.c("createdAt")+" FROM "+t.name+" WHERE "+t.c("name")+" = ? AND "+t.c("seq")+" > ? AND "+t.c("seq")+" <= ? ORDER BY "+t.c("seq")+" LIMIT "+strconv.Itoa(eventPage),
-		name, after, through)
-	if err != nil {
-		return nil, fmt.Errorf("mcp: read the event log: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
+	inTenant, tenantArgs := t.where(tenant)
 	var out []storedOccurrence
-	for rows.Next() {
-		var seq, eventID, evName, table, key, payload, created any
-		if err := rows.Scan(&seq, &eventID, &evName, &table, &key, &payload, &created); err != nil {
-			return nil, err
-		}
-		data, err := jsonOf(payload)
+	err := s.within(ctx, t.tenant != "", tenant, func(q querier) error {
+		out = nil
+		rows, err := s.query(ctx, q, "SELECT "+t.c("seq")+", "+t.c("eventId")+", "+t.c("name")+", "+t.c("subjectTable")+", "+t.c("subjectKey")+", "+t.c("payloadJson")+", "+t.c("createdAt")+" FROM "+t.name+" WHERE "+t.c("name")+" = ? AND "+t.c("seq")+" > ? AND "+t.c("seq")+" <= ?"+inTenant+" ORDER BY "+t.c("seq")+" LIMIT "+strconv.Itoa(eventPage),
+			append([]any{name, after, through}, tenantArgs...)...)
 		if err != nil {
-			return nil, err
+			return fmt.Errorf("mcp: read the event log: %w", err)
 		}
-		out = append(out, storedOccurrence{seq: int64Of(seq), eventID: textOf(eventID), name: textOf(evName), subjectTable: textOf(table), subjectKey: textOf(key), data: data, createdAt: timeOf(created)})
-	}
-	return out, rows.Err()
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var seq, eventID, evName, table, key, payload, created any
+			if err := rows.Scan(&seq, &eventID, &evName, &table, &key, &payload, &created); err != nil {
+				return err
+			}
+			data, err := jsonOf(payload)
+			if err != nil {
+				return err
+			}
+			out = append(out, storedOccurrence{seq: int64Of(seq), eventID: textOf(eventID), name: textOf(evName), subjectTable: textOf(table), subjectKey: textOf(key), data: data, createdAt: timeOf(created)})
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 // visible reports whether caller may read o with args.
@@ -453,7 +499,11 @@ func (s *SQLEventStore) Poll(ctx context.Context, caller string, req EventPollRe
 	if _, err := s.require(ctx, caller, req.Name, EventDeliveryPoll); err != nil {
 		return EventPollResult{}, err
 	}
-	low, high, err := s.bounds(ctx)
+	tenant, err := s.log.tenantOf(ctx)
+	if err != nil {
+		return EventPollResult{}, err
+	}
+	low, high, err := s.bounds(ctx, tenant)
 	if err != nil {
 		return EventPollResult{}, err
 	}
@@ -471,7 +521,7 @@ func (s *SQLEventStore) Poll(ctx context.Context, caller string, req EventPollRe
 	}
 	matched := []EventOccurrence{}
 	for from := after; len(matched) < limit; {
-		page, err := s.page(ctx, req.Name, from, high)
+		page, err := s.page(ctx, tenant, req.Name, from, high)
 		if err != nil {
 			return EventPollResult{}, err
 		}
@@ -504,9 +554,14 @@ func (s *SQLEventStore) Stream(ctx context.Context, caller string, req EventStre
 	if _, err := s.require(ctx, caller, req.Name, EventDeliveryPush); err != nil {
 		return "", err
 	}
+	// A stream keeps to the tenant its request resolved (#1166).
+	tenant, err := s.log.tenantOf(ctx)
+	if err != nil {
+		return "", err
+	}
 	woken, stop := s.listen()
 	defer stop()
-	_, high, err := s.bounds(ctx)
+	_, high, err := s.bounds(ctx, tenant)
 	if err != nil {
 		return "", err
 	}
@@ -519,7 +574,7 @@ func (s *SQLEventStore) Stream(ctx context.Context, caller string, req EventStre
 	timer := time.NewTimer(s.streamPoll)
 	defer timer.Stop()
 	for {
-		_, high, err := s.bounds(ctx)
+		_, high, err := s.bounds(ctx, tenant)
 		if err != nil {
 			if ctx.Err() != nil {
 				return strconv.FormatInt(last, 10), nil
@@ -527,7 +582,7 @@ func (s *SQLEventStore) Stream(ctx context.Context, caller string, req EventStre
 			return strconv.FormatInt(last, 10), err
 		}
 		for last < high {
-			page, err := s.page(ctx, req.Name, last, high)
+			page, err := s.page(ctx, tenant, req.Name, last, high)
 			if err != nil {
 				if ctx.Err() != nil {
 					return strconv.FormatInt(last, 10), nil
@@ -634,11 +689,17 @@ func (s *SQLEventStore) Subscribe(ctx context.Context, caller string, req EventS
 	if err != nil {
 		return EventSubscribeResult{}, fmt.Errorf("mcp: seal the webhook secret: %w", err)
 	}
+	// A subscription is the subscriber's tenant's, the request's (#1166).
 	t := *s.subscriptions
-	if _, err := s.exec(ctx, s.db, "DELETE FROM "+t.name+" WHERE "+t.c("expiresAt")+" <= ?", s.at(now)); err != nil {
+	tenant, err := t.tenantOf(ctx)
+	if err != nil {
 		return EventSubscribeResult{}, err
 	}
-	_, high, err := s.bounds(ctx)
+	logTenant, err := s.log.tenantOf(ctx)
+	if err != nil {
+		return EventSubscribeResult{}, err
+	}
+	_, high, err := s.bounds(ctx, logTenant)
 	if err != nil {
 		return EventSubscribeResult{}, err
 	}
@@ -646,9 +707,23 @@ func (s *SQLEventStore) Subscribe(ctx context.Context, caller string, req EventS
 	if len(req.Arguments) > 0 {
 		filter = jsonArg(req.Arguments)
 	}
-	if _, err := s.exec(ctx, s.db, "INSERT INTO "+t.name+" ("+t.c("id")+", "+t.c("callerSubject")+", "+t.c("eventName")+", "+t.c("filterJson")+", "+t.c("callbackUrl")+", "+t.c("secret")+", "+t.c("expiresAt")+", "+t.c("lastSeq")+", "+t.c("createdAt")+", "+t.c("updatedAt")+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		id, string(marshal(s.subscriber(ctx, caller))), req.Name, filter, req.CallbackURL, sealed, s.at(expires), high, s.at(now), s.at(now)); err != nil {
-		return EventSubscribeResult{}, fmt.Errorf("mcp: write the webhook subscription: %w", err)
+	inTenant, tenantArgs := t.where(tenant)
+	columns, values, args := "", "", []any{}
+	if t.tenant != "" {
+		columns, values, args = t.tenant+", ", "?, ", []any{tenant}
+	}
+	args = append(args, id, string(marshal(s.subscriber(ctx, caller))), req.Name, filter, req.CallbackURL, sealed, s.at(expires), high, s.at(now), s.at(now))
+	err = s.within(ctx, t.tenant != "", tenant, func(q querier) error {
+		if _, err := s.exec(ctx, q, "DELETE FROM "+t.name+" WHERE "+t.c("expiresAt")+" <= ?"+inTenant, append([]any{s.at(now)}, tenantArgs...)...); err != nil {
+			return err
+		}
+		if _, err := s.exec(ctx, q, "INSERT INTO "+t.name+" ("+columns+t.c("id")+", "+t.c("callerSubject")+", "+t.c("eventName")+", "+t.c("filterJson")+", "+t.c("callbackUrl")+", "+t.c("secret")+", "+t.c("expiresAt")+", "+t.c("lastSeq")+", "+t.c("createdAt")+", "+t.c("updatedAt")+") VALUES ("+values+"?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", args...); err != nil {
+			return fmt.Errorf("mcp: write the webhook subscription: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return EventSubscribeResult{}, err
 	}
 	return EventSubscribeResult{
 		SubscriptionID: wireIDOf(id),
@@ -657,25 +732,35 @@ func (s *SQLEventStore) Subscribe(ctx context.Context, caller string, req EventS
 	}, nil
 }
 
-// Unsubscribe implements EventSet: the caller's own subscription only.
+// Unsubscribe implements EventSet: the caller's own subscription only, of
+// the request's tenant on a table tenancy scopes.
 func (s *SQLEventStore) Unsubscribe(ctx context.Context, caller, subscriptionID string) (EventUnsubscribeResult, error) {
 	id := rowIDOf(subscriptionID)
 	if s.subscriptions == nil || id == "" {
 		return EventUnsubscribeResult{Unsubscribed: false}, nil
 	}
 	t := *s.subscriptions
-	var recorded any
-	err := s.queryRow(ctx, s.db, "SELECT "+t.c("callerSubject")+" FROM "+t.name+" WHERE "+t.c("id")+" = ?", id).Scan(&recorded)
-	if errors.Is(err, sql.ErrNoRows) {
-		return EventUnsubscribeResult{Unsubscribed: false}, nil
-	}
+	tenant, err := t.tenantOf(ctx)
 	if err != nil {
 		return EventUnsubscribeResult{}, err
 	}
-	if subscriberOf(textOf(recorded)).Caller != caller {
-		return EventUnsubscribeResult{Unsubscribed: false}, nil
-	}
-	n, err := s.exec(ctx, s.db, "DELETE FROM "+t.name+" WHERE "+t.c("id")+" = ?", id)
+	inTenant, tenantArgs := t.where(tenant)
+	var n int64
+	err = s.within(ctx, t.tenant != "", tenant, func(q querier) error {
+		var recorded any
+		err := s.queryRow(ctx, q, "SELECT "+t.c("callerSubject")+" FROM "+t.name+" WHERE "+t.c("id")+" = ?"+inTenant, append([]any{id}, tenantArgs...)...).Scan(&recorded)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if subscriberOf(textOf(recorded)).Caller != caller {
+			return nil
+		}
+		n, err = s.exec(ctx, q, "DELETE FROM "+t.name+" WHERE "+t.c("id")+" = ?"+inTenant, append([]any{id}, tenantArgs...)...)
+		return err
+	})
 	if err != nil {
 		return EventUnsubscribeResult{}, err
 	}

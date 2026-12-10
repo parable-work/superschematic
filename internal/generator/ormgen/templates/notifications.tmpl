@@ -279,7 +279,7 @@ func (q notifierQueue) Claim(ctx context.Context, n int, lease time.Duration) ([
 	claims, err := q.queue.Claim(ctx, n, lease)
 	out := make([]notifications.Claim, 0, len(claims))
 	for _, claim := range claims {
-		out = append(out, notifications.Claim{ID: claim.ID, Token: claim.Token, Attempt: claim.Attempt, Work: notifierWork(claim.Message)})
+		out = append(out, notifications.Claim{ID: claim.ID, Token: claim.Token, Attempt: claim.Attempt, Work: notifierWork(claim.Message){{ if .Notifications.DispatchTenantScoped }}, TenantID: claim.TenantID{{ end }}})
 	}
 	return out, err
 }

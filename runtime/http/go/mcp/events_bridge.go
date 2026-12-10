@@ -122,14 +122,13 @@ func NewEventBridge(opts EventBridgeOptions) (*EventBridge, error) {
 		b.sources[key] = append(b.sources[key], src)
 	}
 	b.log = eventLog{
-		table:       newSQLTable(opts.Tables.Log, opts.Tables.LogColumns, "id", "seq", "eventId", "name", "subjectTable", "subjectKey", "payloadJson", "createdAt"),
+		table:       opts.Tables.logTable(),
 		order:       order,
 		retention:   opts.Retention,
 		maxRetained: opts.MaxRetainedEvents,
 	}
 	if opts.Tables.Subscriptions != "" && opts.Tables.Deliveries != "" {
-		subs := newSQLTable(opts.Tables.Subscriptions, opts.Tables.SubscriptionColumns, subscriptionFields...)
-		deliveries := newSQLTable(opts.Tables.Deliveries, opts.Tables.DeliveryColumns, deliveryFields...)
+		subs, deliveries := opts.Tables.subscriptionTable(), opts.Tables.deliveryTable()
 		b.subs, b.deliveries = &subs, &deliveries
 	}
 	if b.matchFilter == nil {
@@ -157,7 +156,10 @@ func (b *EventBridge) Bridges(table, kind string) bool {
 // Bridge appends event to the log as each MCP event of its table and kind,
 // through h, in h's transaction, and fans each out to its webhook
 // subscriptions. An event of no MCP event's, or whose row is gone, is
-// none.
+// none. On tables tenancy scopes the occurrence, the subscriptions it
+// reaches and its deliveries are the tenant's of ctx, the routing
+// transaction's, which the notifier restores from the message it routes
+// (#1166); with none the event is refused (ErrNoTenant).
 func (b *EventBridge) Bridge(ctx context.Context, h notifications.Host, event BridgedEvent) error {
 	sources := b.sources[[2]string{event.Table, event.Kind}]
 	if len(sources) == 0 || event.Key == "" {
@@ -175,8 +177,16 @@ func (b *EventBridge) Bridge(ctx context.Context, h notifications.Host, event Br
 	if at.IsZero() {
 		at = now
 	}
+	tenant, err := b.tenantOf(ctx)
+	if err != nil {
+		return err
+	}
 	r := hostRunner{h: h}
-	if err := b.log.lock(ctx, r); err != nil {
+	restore, err := b.scope(ctx, r, tenant)
+	if err != nil {
+		return err
+	}
+	if err := b.log.lock(ctx, r, tenant); err != nil {
 		return err
 	}
 	for _, src := range sources {
@@ -189,7 +199,7 @@ func (b *EventBridge) Bridge(ctx context.Context, h notifications.Host, event Br
 		// One occurrence of each MCP event per database event, whose id
 		// names both.
 		eventID := EventRowID(event.ID + "/" + src.Name)
-		seq, appended, err := b.log.append(ctx, r, now, logEntry{name: src.Name, eventID: eventID, subjectTable: event.Table, subjectKey: event.Key, data: data, at: at})
+		seq, appended, err := b.log.append(ctx, r, now, logEntry{tenant: tenant, name: src.Name, eventID: eventID, subjectTable: event.Table, subjectKey: event.Key, data: data, at: at})
 		if err != nil {
 			return err
 		}
@@ -207,11 +217,54 @@ func (b *EventBridge) Bridge(ctx context.Context, h notifications.Host, event Br
 			Data:      data,
 			Cursor:    strconv.FormatInt(seq, 10),
 		}
-		if err := b.fanOut(ctx, h, r, def, event, occurrence, eventID, now); err != nil {
+		if err := b.fanOut(ctx, h, r, tenant, def, event, occurrence, eventID, now); err != nil {
 			return err
 		}
 	}
-	return nil
+	return restore()
+}
+
+// tenantOf is the tenant the bridge's statements name: the tenant of ctx
+// when any of its tables is a tenant's, ErrNoTenant with none; "" when
+// none is.
+func (b *EventBridge) tenantOf(ctx context.Context) (string, error) {
+	tables := []sqlTable{b.log.table}
+	if b.subs != nil {
+		tables = append(tables, *b.subs, *b.deliveries)
+	}
+	for _, t := range tables {
+		if t.tenant != "" {
+			return t.tenantOf(ctx)
+		}
+	}
+	return "", nil
+}
+
+// scope sets tenant for the rest of the routing transaction on Postgres,
+// for row-level security, and is the function that sets back what it was;
+// nothing on SQLite or with no tenant.
+func (b *EventBridge) scope(ctx context.Context, r logRunner, tenant string) (restore func() error, err error) {
+	none := func() error { return nil }
+	if tenant == "" || r.dialectOf() != Postgres {
+		return none, nil
+	}
+	was, _, err := value(ctx, r, "SELECT COALESCE(current_setting('app.tenant_id', true), '') AS v")
+	if err != nil {
+		return nil, fmt.Errorf("mcp: read the routing transaction's tenant: %w", err)
+	}
+	if textOf(was) == tenant {
+		return none, nil
+	}
+	set := func(id string) error {
+		if _, err := r.exec(ctx, "SELECT set_config('app.tenant_id', ?, true)", id); err != nil {
+			return fmt.Errorf("mcp: set the tenant: %w", err)
+		}
+		return nil
+	}
+	if err := set(tenant); err != nil {
+		return nil, err
+	}
+	return func() error { return set(textOf(was)) }, nil
 }
 
 // WebhookBody is what a delivery POSTs: the occurrence, as events/poll
@@ -224,10 +277,12 @@ type WebhookBody struct {
 // fanOut enqueues a delivery of occurrence to each subscription to def's
 // event that has not expired, whose subscriber may see it and reads its
 // row, and whose filter its data matches.
-func (b *EventBridge) fanOut(ctx context.Context, h notifications.Host, r logRunner, def EventDefinition, event BridgedEvent, occurrence EventOccurrence, eventID string, now time.Time) error {
+func (b *EventBridge) fanOut(ctx context.Context, h notifications.Host, r logRunner, tenant string, def EventDefinition, event BridgedEvent, occurrence EventOccurrence, eventID string, now time.Time) error {
 	t, d, q := *b.subs, r.dialectOf(), *b.deliveries
-	rows, err := r.rows(ctx, "SELECT CAST("+t.c("id")+" AS TEXT) AS id, "+t.c("callerSubject")+" AS caller, "+t.c("filterJson")+" AS filter FROM "+t.name+" WHERE "+t.c("eventName")+" = ? AND "+t.c("expiresAt")+" > ? ORDER BY "+t.c("createdAt"),
-		def.Name, atIn(d, now))
+	// Only the subscriptions of the occurrence's tenant (#1166).
+	inTenant, tenantArgs := t.where(tenant)
+	rows, err := r.rows(ctx, "SELECT CAST("+t.c("id")+" AS TEXT) AS id, "+t.c("callerSubject")+" AS caller, "+t.c("filterJson")+" AS filter FROM "+t.name+" WHERE "+t.c("eventName")+" = ? AND "+t.c("expiresAt")+" > ?"+inTenant+" ORDER BY "+t.c("createdAt"),
+		append([]any{def.Name, atIn(d, now)}, tenantArgs...)...)
 	if err != nil {
 		return fmt.Errorf("mcp: read the webhook subscriptions: %w", err)
 	}
@@ -250,8 +305,13 @@ func (b *EventBridge) fanOut(ctx context.Context, h notifications.Host, r logRun
 		}
 		subscription := textOf(row["id"])
 		body := WebhookBody{SubscriptionID: wireIDOf(subscription), EventOccurrence: occurrence}
-		if _, err := r.exec(ctx, "INSERT INTO "+q.name+" ("+q.c("id")+", "+q.c("subscriptionId")+", "+q.c("eventId")+", "+q.c("eventName")+", "+q.c("payloadJson")+", "+q.c("cursor")+") VALUES ("+castIn(d, "?", "UUID")+", "+castIn(d, "?", "UUID")+", "+castIn(d, "?", "UUID")+", ?, "+castIn(d, "?", "JSONB")+", ?)",
-			newRowID(), subscription, eventID, def.Name, jsonArg(body), occurrence.Cursor); err != nil {
+		columns, values, row := "", "", []any{}
+		if q.tenant != "" {
+			columns, values, row = q.tenant+", ", castIn(d, "?", "UUID")+", ", []any{tenant}
+		}
+		row = append(row, newRowID(), subscription, eventID, def.Name, jsonArg(body), occurrence.Cursor)
+		if _, err := r.exec(ctx, "INSERT INTO "+q.name+" ("+columns+q.c("id")+", "+q.c("subscriptionId")+", "+q.c("eventId")+", "+q.c("eventName")+", "+q.c("payloadJson")+", "+q.c("cursor")+") VALUES ("+values+castIn(d, "?", "UUID")+", "+castIn(d, "?", "UUID")+", "+castIn(d, "?", "UUID")+", ?, "+castIn(d, "?", "JSONB")+", ?)",
+			row...); err != nil {
 			return fmt.Errorf("mcp: enqueue a webhook delivery: %w", err)
 		}
 	}

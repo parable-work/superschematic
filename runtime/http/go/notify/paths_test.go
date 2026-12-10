@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
 )
@@ -26,7 +27,33 @@ type stubRouteHost struct {
 	// seats are the subjects seated in each seat of a table's Seats, by
 	// table and seat (#825).
 	seats map[string]map[string][]string
+	// dispatch is the dispatch queue a worker claims, nil for none.
+	dispatch *stubDispatch
 }
+
+// stubDispatch is a dispatch queue that hands out its claims once.
+type stubDispatch struct {
+	claims []notifications.Claim
+}
+
+func (q *stubDispatch) Name() string         { return "NoticeWork" }
+func (q *stubDispatch) Lease() time.Duration { return time.Minute }
+func (q *stubDispatch) Claim(context.Context, int, time.Duration) ([]notifications.Claim, error) {
+	claims := q.claims
+	q.claims = nil
+	return claims, nil
+}
+func (q *stubDispatch) Complete(context.Context, string, string) error { return nil }
+func (q *stubDispatch) Fail(context.Context, string, string, string) (bool, error) {
+	return false, nil
+}
+func (q *stubDispatch) Extend(context.Context, string, string, time.Duration) error { return nil }
+func (q *stubDispatch) Release(context.Context, string, string) error               { return nil }
+func (q *stubDispatch) Prune(context.Context, int) (int, error)                     { return 0, nil }
+func (q *stubDispatch) Slot(context.Context, int) (func(), bool, error) {
+	return func() {}, true, nil
+}
+func (q *stubDispatch) NextDue(context.Context) (time.Duration, bool, error) { return 0, false, nil }
 
 func (h *stubRouteHost) Query(_ context.Context, sql string, _ ...any) ([]notifications.Row, error) {
 	switch {
@@ -84,7 +111,12 @@ func (h *stubRouteHost) ActiveGrants(_ context.Context, _ string, _ time.Time) (
 func (h *stubRouteHost) Enqueue(_ context.Context, _ notifications.Work, _ time.Duration) error {
 	return nil
 }
-func (h *stubRouteHost) Dispatch() notifications.Queue { return nil }
+func (h *stubRouteHost) Dispatch() notifications.Queue {
+	if h.dispatch != nil {
+		return h.dispatch
+	}
+	return nil
+}
 
 func routeTestDefs() *notifications.Definitions {
 	return &notifications.Definitions{
@@ -340,5 +372,43 @@ func TestRouteHandsTheEventToEvents(t *testing.T) {
 	fail = true
 	if err := n.Handle(context.Background(), notifications.Work{Step: "route", Event: eventJSON}); err == nil {
 		t.Fatal("the route succeeded though Events failed")
+	}
+}
+
+// TestWorkerRoutesAMessageInItsTenant (#1166): a message of the dispatch
+// queue a tenant's change enqueued is routed in that tenant, as a worker
+// of a tenant's queue handles one, so the route's transaction and the
+// MCP event bridge it hands the event to are the tenant's; a message of
+// no tenant is routed in none.
+func TestWorkerRoutesAMessageInItsTenant(t *testing.T) {
+	eventJSON, err := json.Marshal(raisedEvent{ID: "ev-1", Table: "Ticket", Key: "t-1", Kind: "ticket.assigned"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tenant = "00000000-0000-4000-8000-0000000000a1"
+	host := &stubRouteHost{defs: routeTestDefs(), records: map[string]map[string]map[string]any{"Ticket": {"t-1": {"id": "t-1"}}}, dispatch: &stubDispatch{claims: []notifications.Claim{
+		{ID: "m-1", Token: "k-1", Attempt: 1, Work: notifications.Work{Step: "route", Event: eventJSON}, TenantID: tenant},
+		{ID: "m-2", Token: "k-2", Attempt: 1, Work: notifications.Work{Step: "route", Event: eventJSON}},
+	}}}
+	var routedIn []string
+	n, err := New(host, Options{Events: func(ctx context.Context, _ notifications.Host, _ RoutedEvent) error {
+		tc, _ := tenancy.FromContext(ctx)
+		routedIn = append(routedIn, tc.TenantID())
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := n.WorkerQueue().Claim(context.Background(), 2, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range messages {
+		if err := m.Handle(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{tenant, ""}; !slices.Equal(routedIn, want) {
+		t.Fatalf("routed in tenants %q, want %q", routedIn, want)
 	}
 }
