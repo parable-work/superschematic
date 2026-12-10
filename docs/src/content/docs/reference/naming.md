@@ -2651,6 +2651,33 @@ With [`typescript.tagged_union_decode`](#typescripttagged_union_decode)
 `= "tag"`, a payload whose discriminator names no member passes through
 too. Any other value fails the load.
 
+### `typescript.json_list_null_elements`
+
+Default: `refuse`
+
+What generated TypeScript validators do with an explicit `null` element in
+a list of `Generic.JSON` values (`GenericJSON[]` or `GenericJSON[][]`), or
+of any scalar whose `json_schema` mapping is `any`.
+
+`refuse` is the core's rule: a list element is never null, so validation
+reports a `"required"` error at the element's index (`items[1]`).
+
+`keep` accepts explicit `null` elements and preserves their positions in
+both optional and required `Generic.JSON` lists:
+
+```toml
+[typescript]
+json_list_null_elements = "keep"
+```
+
+A required list field itself still cannot be `null`, an `undefined`
+element is still refused as `"required"`, a `null` inner list in a list of
+lists is still refused, non-JSON values (such as `NaN`) are still
+rejected, and lists of any other scalar or type still refuse `null`
+elements. Use the same setting as
+[`go.json_list_null_elements`](#gojson_list_null_elements) when Go and
+TypeScript read the same contract. Any other value fails the load.
+
 ## `[python]`
 
 Shapes of the generated Python types package. The defaults are the core's
