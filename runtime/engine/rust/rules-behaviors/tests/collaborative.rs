@@ -751,3 +751,66 @@ fn ordinary_update_syncs_snapshot_and_disabled_history_refuses() {
     assert_eq!(draft["values"]["body"], "Replaced");
     assert_eq!(draft["pending"], false);
 }
+
+// A field of Text.Markdown carries its scalar's pattern, `^[\s\S]*$`, in
+// its schema, as the layout gives it (#1168): a merged draft of any text
+// holds to it and commits.
+#[test]
+fn a_markdown_field_whose_pattern_has_white_space_commits() {
+    let mut title = FieldSpec::new("title", "string");
+    title.schema = Some(json!({
+        "type": "string",
+        "x-collaborative-kind": "text"
+    }));
+    let mut content = FieldSpec::new("content", "Text.Markdown");
+    content.schema = Some(json!({
+        "type": ["string", "null"],
+        "pattern": "^[\\s\\S]*$",
+        "x-collaborative-kind": "text"
+    }));
+    let spec = TypeSpec::new("Note")
+        .with_field(title)
+        .with_field(content)
+        .with(UseSpec::on_type(
+            "Collaborative",
+            json!({ "fields": ["title", "content"], "history": { "enabled": true } }),
+        ));
+    let mut host = Host::new(core(), spec);
+    changed(host.create(
+        &alice(),
+        "n1",
+        json!({ "title": "Launch brief", "content": "The plan." }),
+    ));
+
+    let draft = op(&mut host, &alice(), 1_010, "n1", "readDraft", json!({}));
+    let doc = decode_doc(draft["snapshot"].as_str().unwrap(), 101);
+    let vv = doc.oplog_vv();
+    doc.get_text("content").insert(0, "Ada was here. ").unwrap();
+    doc.get_text("content")
+        .insert(23, "\n\n- one\n- two")
+        .unwrap();
+    doc.commit();
+    let update = BASE64.encode(doc.export(ExportMode::updates(&vv)).unwrap());
+
+    let out = op(
+        &mut host,
+        &alice(),
+        1_020,
+        "n1",
+        "applyUpdate",
+        json!({ "update": update, "clientId": "tab-a" }),
+    );
+    assert_eq!(out["pendingReasons"], json!([]), "{out}");
+    assert_eq!(out["committed"], json!(true), "{out}");
+    assert_eq!(
+        out["values"]["content"],
+        json!("Ada was here. The plan.\n\n- one\n- two")
+    );
+    let row = host.memory.rows.get("n1").unwrap();
+    assert_eq!(
+        row.own.get("content"),
+        Some(&json!("Ada was here. The plan.\n\n- one\n- two"))
+    );
+    let hist = op(&mut host, &alice(), 1_030, "n1", "listHistory", json!({}));
+    assert_eq!(hist["items"].as_array().unwrap().len(), 1);
+}

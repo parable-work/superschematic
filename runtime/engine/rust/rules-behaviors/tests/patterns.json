@@ -1,0 +1,33 @@
+{
+  "description": "Patterns of the subset of ECMAScript patterns the behaviors' core runs (ajv.rs matches, #1168), each with whether the core runs it and texts it matches and misses as RegExp.test does. The core's tests hold matches to every case; the Go check that refuses a Collaborative field whose pattern the core cannot run (internal/loader/verify) holds its copy of the subset to runs.",
+  "cases": [
+    { "pattern": "^[\\s\\S]*$", "runs": true, "matches": ["Hello, world.", "sSs", "", "line one\nline two"], "misses": [] },
+    { "pattern": "^\\s*$", "runs": true, "matches": [" ", "", "\t\r\n\u000b\f", "        　﻿"], "misses": ["s", " x", "​"] },
+    { "pattern": "^a\\sb$", "runs": true, "matches": ["a b", "a\tb", "a\nb"], "misses": ["ab", "asb", "a  b"] },
+    { "pattern": "^!?/[^\\x00\\r\\n]+$", "runs": true, "matches": ["/src/main", "!/skills/**", "/x0rn"], "misses": ["/", "src/main", "/a\nb", "/a\rb", "/a\u0000b"] },
+    { "pattern": "^\\S+$", "runs": true, "matches": ["word", "a-b_c"], "misses": ["a b", "", "a b"] },
+    { "pattern": "^[^\\s]+$", "runs": true, "matches": ["postgres://u@h/db"], "misses": ["a b", "a\tb"] },
+    { "pattern": "^\\D\\W$", "runs": true, "matches": ["a-", "_ "], "misses": ["1-", "a_", "ab"] },
+    { "pattern": "^[\\D]+$", "runs": true, "matches": ["abc"], "misses": ["a1c"] },
+    { "pattern": "^\\t\\n\\v\\f\\r\\0$", "runs": true, "matches": ["\t\n\u000b\f\r\u0000"], "misses": ["tnvfr0"] },
+    { "pattern": "^\\x41\\u00e9[\\u0041-\\u0043]$", "runs": true, "matches": ["AéB"], "misses": ["x41u00e9B", "AéD"] },
+    { "pattern": "^.$", "runs": true, "matches": ["a", "\t"], "misses": ["\n", "\r", " ", " "] },
+    { "pattern": "^[A-Z]{3}$", "runs": true, "matches": ["GBP"], "misses": ["GB", "GBPX"] },
+    { "pattern": "^[\\w\\-\\{\\}]+$", "runs": true, "matches": ["a-{b}_1"], "misses": ["a b"] },
+    { "pattern": "^[\\q]$", "runs": false },
+    { "pattern": "^[\\b]$", "runs": false },
+    { "pattern": "^\\b$", "runs": false },
+    { "pattern": "^\\p{L}$", "runs": false },
+    { "pattern": "^(a)\\1$", "runs": false },
+    { "pattern": "^\\x4$", "runs": false },
+    { "pattern": "^\\x4g$", "runs": false },
+    { "pattern": "^\\u12$", "runs": false },
+    { "pattern": "^[\\d-z]$", "runs": false },
+    { "pattern": "^[a-\\s]$", "runs": false },
+    { "pattern": "^[z-a]$", "runs": false },
+    { "pattern": "^(?=a)a$", "runs": false },
+    { "pattern": "^(?a)$", "runs": false },
+    { "pattern": "^[A-Z", "runs": false },
+    { "pattern": "^a{2$", "runs": false }
+  ]
+}

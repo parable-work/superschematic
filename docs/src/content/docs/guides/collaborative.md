@@ -69,6 +69,16 @@ Each named field maps deterministically to a Loro container inside the row's `Lo
 
 The schema verifier refuses fields that cannot be collaboratively merged: `@key` columns, relations and relation FK columns, `@stateMachine` columns, `@fenced` counters, behavior-owned columns, `Constants` fields, `Secret<T>`, and `Encrypted<T>`.
 
+It also refuses a field whose pattern the rules core cannot run, and names the pattern. The pattern may be the field's scalar's, its `Validate` one, or one in a `@jsonField`'s fields. The core checks a merged draft with its own matcher, which runs a subset of ECMAScript patterns:
+
+- `^` and `$`, `.`, and literal characters.
+- Classes with ranges, such as `[A-Za-z0-9_-]` and `[^\x00\r\n]`.
+- Groups with alternatives, such as `(a|b)` and `(?:a|b)`.
+- The quantifiers `?`, `*`, `+`, `{n}`, `{n,}` and `{m,n}`.
+- The escapes `\d`, `\w`, `\s`, `\D`, `\W` and `\S` (`\s` is ECMAScript's white space), `\t`, `\n`, `\v`, `\f`, `\r`, `\0`, `\xHH` and `\uHHHH`, and an escaped mark such as `\.`, inside a class and outside one.
+
+Lookarounds, backreferences, word boundaries (`\b`), Unicode properties (`\p{L}`), lazy quantifiers, and any other escaped letter are outside the subset. Every built-in scalar's pattern is inside it, `Text.Markdown`'s `^[\s\S]*$` among them.
+
 ## Expose HTTP routes and live streams
 
 Expose the table's behavior operations in your API schema with `@behaviorOperations`:

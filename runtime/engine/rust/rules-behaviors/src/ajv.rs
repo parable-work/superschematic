@@ -426,12 +426,19 @@ fn object_keywords(
 }
 
 /// Whether a text matches a pattern of the subset of ECMAScript patterns
-/// the declarations write: `^` and `$`, literal characters and escapes
-/// (`\d`, `\w`, `\.`), classes with ranges (`[A-Za-z0-9_-]`), groups with
-/// alternatives (`(a|b)`, `(?:a|b)`), and the quantifiers `?`, `*`, `+`, `{n}` and
-/// `{m,n}`. Without `^` or `$` a pattern matches anywhere, as `RegExp.test`
-/// does. A pattern outside the subset matches nothing, which a test of each
-/// declaration holds against.
+/// the core runs: `^` and `$`, `.`, literal characters and escapes, classes
+/// with ranges (`[A-Za-z0-9_-]`, `[^\x00\r\n]`), groups with alternatives
+/// (`(a|b)`, `(?:a|b)`), and the quantifiers `?`, `*`, `+`, `{n}`, `{n,}` and
+/// `{m,n}`. The escapes, inside a class and outside one, are the sets `\d`,
+/// `\w` and `\s` and their complements `\D`, `\W` and `\S` (`\s` is
+/// ECMAScript's white space and line terminators), the characters `\t`, `\n`,
+/// `\v`, `\f`, `\r`, `\0`, `\xHH` and `\uHHHH`, and an escaped mark (`\.`,
+/// `\-`). Without `^` or `$` a pattern matches anywhere, as `RegExp.test`
+/// does. A pattern outside the subset, an escaped letter the list does not
+/// name among them, matches nothing; a test of each declaration and of each
+/// built-in scalar holds against it, and `check` refuses a `Collaborative`
+/// field whose schema has one (tests/patterns.json holds its copy of the
+/// subset to this one).
 pub(crate) fn matches(pattern: &str, text: &str) -> bool {
     let Some(node) = Parser::new(pattern).parse() else {
         return false;
@@ -442,6 +449,82 @@ pub(crate) fn matches(pattern: &str, text: &str) -> bool {
         node.ends(&chars, start, &mut ends);
         !ends.is_empty()
     })
+}
+
+/// Whether a pattern is in the subset [`matches`] runs.
+#[cfg(test)]
+fn runs(pattern: &str) -> bool {
+    Parser::new(pattern).parse().is_some()
+}
+
+/// `\d`.
+const DIGIT: &[(char, char)] = &[('0', '9')];
+/// `\w`.
+const WORD: &[(char, char)] = &[('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z')];
+/// `\s`: ECMAScript's WhiteSpace and LineTerminator, tab, line feed, line
+/// tabulation, form feed and carriage return among them, and the space
+/// separators of Unicode's category Zs.
+const SPACE: &[(char, char)] = &[
+    ('\t', '\r'),
+    (' ', ' '),
+    ('\u{a0}', '\u{a0}'),
+    ('\u{1680}', '\u{1680}'),
+    ('\u{2000}', '\u{200a}'),
+    ('\u{2028}', '\u{2029}'),
+    ('\u{202f}', '\u{202f}'),
+    ('\u{205f}', '\u{205f}'),
+    ('\u{3000}', '\u{3000}'),
+    ('\u{feff}', '\u{feff}'),
+];
+/// What `.` does not match: ECMAScript's line terminators.
+const LINE_TERMINATORS: &[(char, char)] = &[('\n', '\n'), ('\r', '\r'), ('\u{2028}', '\u{2029}')];
+
+/// An escape's meaning: a set (`\d`, `\S`) or one character (`\n`, `\.`).
+enum Escaped {
+    /// A set's ranges, and whether the escape is its complement.
+    Set(&'static [(char, char)], bool),
+    Char(char),
+}
+
+/// The ranges of every character outside `ranges`.
+fn complement(ranges: &[(char, char)]) -> Vec<(char, char)> {
+    let mut sorted = ranges.to_vec();
+    sorted.sort_unstable();
+    let mut out = Vec::new();
+    let mut next = Some('\0');
+    for (lo, hi) in sorted {
+        let Some(from) = next else {
+            break;
+        };
+        if from < lo {
+            out.push((from, before(lo)));
+        }
+        if hi >= from {
+            next = after(hi);
+        }
+    }
+    if let Some(from) = next {
+        out.push((from, char::MAX));
+    }
+    out
+}
+
+// before is the character before c, which is not '\0'; the surrogates are no
+// characters.
+fn before(c: char) -> char {
+    match c {
+        '\u{e000}' => '\u{d7ff}',
+        c => char::from_u32(c as u32 - 1).unwrap_or(c),
+    }
+}
+
+// after is the character after c, None after the last.
+fn after(c: char) -> Option<char> {
+    match c {
+        '\u{d7ff}' => Some('\u{e000}'),
+        char::MAX => None,
+        c => char::from_u32(c as u32 + 1),
+    }
 }
 
 /// A pattern's parsed form.
@@ -599,21 +682,55 @@ impl Parser {
             }
             '[' => self.class()?,
             '\\' => self.escape()?,
-            '.' => Node::Class(vec![('\n', '\n'), ('\r', '\r')], true),
+            '.' => Node::Class(LINE_TERMINATORS.to_vec(), true),
             '?' | '*' | '+' | '{' | ')' => return None,
             c => Node::Class(vec![(c, c)], false),
         })
     }
 
     fn escape(&mut self) -> Option<Node> {
+        Some(match self.escaped()? {
+            Escaped::Set(ranges, negated) => Node::Class(ranges.to_vec(), negated),
+            Escaped::Char(c) => Node::Class(vec![(c, c)], false),
+        })
+    }
+
+    // escaped reads an escape after its backslash, inside a class or outside
+    // one: None for an escaped letter or digit the subset does not name,
+    // which ECMAScript reads as something else (`\b`, `\1`, `\p{L}`).
+    fn escaped(&mut self) -> Option<Escaped> {
         let c = *self.chars.get(self.at)?;
         self.at += 1;
         Some(match c {
-            'd' => Node::Class(vec![('0', '9')], false),
-            'w' => Node::Class(vec![('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_')], false),
+            'd' => Escaped::Set(DIGIT, false),
+            'D' => Escaped::Set(DIGIT, true),
+            'w' => Escaped::Set(WORD, false),
+            'W' => Escaped::Set(WORD, true),
+            's' => Escaped::Set(SPACE, false),
+            'S' => Escaped::Set(SPACE, true),
+            't' => Escaped::Char('\t'),
+            'n' => Escaped::Char('\n'),
+            'v' => Escaped::Char('\u{b}'),
+            'f' => Escaped::Char('\u{c}'),
+            'r' => Escaped::Char('\r'),
+            '0' if !self.chars.get(self.at).is_some_and(char::is_ascii_digit) => {
+                Escaped::Char('\0')
+            }
+            'x' => Escaped::Char(self.hex(2)?),
+            'u' => Escaped::Char(self.hex(4)?),
             c if c.is_ascii_alphanumeric() => return None,
-            c => Node::Class(vec![(c, c)], false),
+            c => Escaped::Char(c),
         })
+    }
+
+    // hex reads a character of exactly `digits` hex digits.
+    fn hex(&mut self, digits: usize) -> Option<char> {
+        let text: String = self.chars.get(self.at..self.at + digits)?.iter().collect();
+        if !text.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        self.at += digits;
+        char::from_u32(u32::from_str_radix(&text, 16).ok()?)
     }
 
     fn class(&mut self) -> Option<Node> {
@@ -628,34 +745,39 @@ impl Parser {
             if c == ']' {
                 break;
             }
-            let lo = if c == '\\' {
-                let escaped = *self.chars.get(self.at)?;
-                self.at += 1;
-                match escaped {
-                    'd' => {
-                        ranges.push(('0', '9'));
-                        continue;
-                    }
-                    'w' => {
-                        ranges.extend([('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_')]);
-                        continue;
-                    }
-                    other => other,
-                }
-            } else {
-                c
-            };
+            let lo = self.class_atom(c)?;
             if self.chars.get(self.at) == Some(&'-')
                 && self.chars.get(self.at + 1).is_some_and(|next| *next != ']')
             {
-                let hi = *self.chars.get(self.at + 1)?;
+                let next = *self.chars.get(self.at + 1)?;
                 self.at += 2;
+                // A range of a set (`[\d-z]`) is no range ECMAScript's
+                // unicode mode takes, nor one whose ends are out of order.
+                let (Escaped::Char(lo), Escaped::Char(hi)) = (lo, self.class_atom(next)?) else {
+                    return None;
+                };
+                if lo > hi {
+                    return None;
+                }
                 ranges.push((lo, hi));
             } else {
-                ranges.push((lo, lo));
+                match lo {
+                    Escaped::Set(set, false) => ranges.extend_from_slice(set),
+                    Escaped::Set(set, true) => ranges.extend(complement(set)),
+                    Escaped::Char(c) => ranges.push((c, c)),
+                }
             }
         }
         Some(Node::Class(ranges, negated))
+    }
+
+    // class_atom reads a class's member that begins with c, read already.
+    fn class_atom(&mut self, c: char) -> Option<Escaped> {
+        if c == '\\' {
+            self.escaped()
+        } else {
+            Some(Escaped::Char(c))
+        }
     }
 
     fn quantified(&mut self, atom: Node) -> Option<Node> {
@@ -775,5 +897,79 @@ mod tests {
             ]
         );
         assert!(valid(&schema, &json!({"quantity": 2.0, "reason": "ok"})));
+    }
+
+    // The five rows of #1168: Text.Markdown's pattern, `\s` alone and
+    // between letters, and Git.PathPattern's class of escapes.
+    #[test]
+    fn a_pattern_with_white_space_matches_as_a_regexp_does() {
+        assert!(matches("^[\\s\\S]*$", "Hello, world."));
+        assert!(matches("^[\\s\\S]*$", "sSs"));
+        assert!(matches("^\\s*$", " "));
+        assert!(matches("^a\\sb$", "a b"));
+        assert!(matches("^!?/[^\\x00\\r\\n]+$", "/src/main"));
+        assert!(!matches("^!?/[^\\x00\\r\\n]+$", "/src\nmain"));
+        // An escaped letter the subset does not name, inside a class as
+        // outside one, makes a pattern one the core does not run.
+        assert!(!runs("^[\\q]$"));
+        assert!(!matches("^[\\q]$", "q"));
+        assert!(!runs("^\\q$"));
+    }
+
+    // Each case of tests/patterns.json, which the Go check's copy of the
+    // subset is held to as well.
+    #[test]
+    fn the_shared_pattern_cases_match_as_a_regexp_does() {
+        let file: Value =
+            serde_json::from_str(include_str!("../tests/patterns.json")).expect("patterns.json");
+        let cases = file["cases"].as_array().expect("cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let pattern = case["pattern"].as_str().expect("pattern");
+            assert_eq!(runs(pattern), case["runs"] == json!(true), "{pattern}");
+            for text in case["matches"].as_array().into_iter().flatten() {
+                let text = text.as_str().expect("text");
+                assert!(matches(pattern, text), "{pattern} matches {text:?}");
+            }
+            for text in case["misses"].as_array().into_iter().flatten() {
+                let text = text.as_str().expect("text");
+                assert!(!matches(pattern, text), "{pattern} misses {text:?}");
+            }
+        }
+    }
+
+    // A field's schema carries its scalar's pattern (Collaborative's
+    // FieldSpec.schema), so every built-in scalar's pattern is one the core
+    // runs and takes the scalar's examples, as superscalar's catalog lists
+    // them.
+    #[test]
+    fn every_built_in_scalars_pattern_runs_and_takes_its_examples() {
+        let mut patterns = 0;
+        for def in superscalar::Registry::builtin().defs() {
+            let Some(pattern) = def.pattern else {
+                continue;
+            };
+            patterns += 1;
+            assert!(runs(pattern), "{}: {pattern}", def.canonical);
+            for example in def.examples {
+                assert!(
+                    matches(pattern, example),
+                    "{}: {pattern} takes {example:?}",
+                    def.canonical
+                );
+            }
+        }
+        assert!(patterns >= 30, "{patterns} built-in patterns");
+    }
+
+    #[test]
+    fn a_complement_covers_every_other_character() {
+        assert_eq!(complement(DIGIT), [('\0', '/'), (':', char::MAX)]);
+        assert_eq!(complement(&[('\0', char::MAX)]), []);
+        assert_eq!(complement(&[]), [('\0', char::MAX)]);
+        assert_eq!(
+            complement(&[('\u{e000}', '\u{e000}')]),
+            [('\0', '\u{d7ff}'), ('\u{e001}', char::MAX)]
+        );
     }
 }
