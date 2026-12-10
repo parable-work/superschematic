@@ -234,3 +234,92 @@ async fn cases(pool: Pool, client: tokio_postgres::Client) {
     assert_eq!(stamps().await, (Some(true), None));
 }
 `
+
+// stampedTimersFixture is fixture-timers-api over fixture-timers-db with a
+// Ticket that keeps updatedAt, which its behavior worker's runs of a
+// deadline and of a change stamp (D103).
+var stampedTimersFixture = behaviorFixture{api: timersFixture.api, db: timersFixture.db, adjust: withTicketUpdatedAt}
+
+// withTicketUpdatedAt gives db's Ticket an optional updatedAt, a time as
+// its visitAt is.
+func withTicketUpdatedAt(db *ir.Schema) {
+	ticket := db.Types["Ticket"]
+	at := *sqlutil.FieldNamed(ticket, "visitAt")
+	at.Name, at.Required = sqlutil.AuditUpdatedAt, false
+	ticket.Fields = append(ticket.Fields, &at)
+}
+
+// TestRustBehaviorWorkersStampTheRow: the behavior worker of a table that
+// keeps updatedAt hands the adapter's run of a deadline and of a change
+// the column, which the row's write stamps from the database's clock, as
+// the Go and TypeScript workers' NowColumns do (D103), on Postgres and on
+// a SQLite file; a table that keeps none runs them as before.
+func TestRustBehaviorWorkersStampTheRow(t *testing.T) {
+	_, plainDB, _ := timersFixture.load(t)
+	plain := timersFixture.generate(t, plainDB)
+	if plain.HasWorkerStamps() || plain.WorkerNowColumn(plain.BehaviorWorkers[0]) != "" {
+		t.Error("fixture-timers-db's Ticket keeps no updatedAt, and its worker stamps it")
+	}
+	_, db, reg := stampedTimersFixture.load(t)
+	for _, sqlite := range []bool{false, true} {
+		output := stampedTimersFixture.generate(t, db)
+		if got := output.WorkerNowColumn(output.BehaviorWorkers[0]); got != "updated_at" {
+			t.Fatalf("TicketTimers' now column = %q, want updated_at", got)
+		}
+		deps := behaviorDeps(behaviorLayout(t, db, reg))
+		deps.Database = timersFixture.db
+		deps.DatabaseTypesCrate = naming.Default().RustTypesCrate(timersFixture.db)
+		deps.DatabaseTypesPath = "../../types/rust/" + timersFixture.db
+		deps.SQLite = sqlite
+		if err := output.SetDeps(deps); err != nil {
+			t.Fatalf("set deps (sqlite=%v): %v", sqlite, err)
+		}
+		paths := naming.LocalPaths{HTTPRuntimeRust: "/repo/runtime/http/rust", ScalarRust: "/repo/third_party/superscalar/crates/core"}
+		if err := SetReplacePaths(output, paths, "/repo/schemas/dist/api/"+timersFixture.api); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := WriteAPI(output, dir); err != nil {
+			t.Fatalf("write api (sqlite=%v): %v", sqlite, err)
+		}
+		source := filepath.Join(dir, "src", "behaviors.rs")
+		got, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dialect := "postgres"
+		if sqlite {
+			dialect = "sqlite"
+		}
+		for _, text := range []string{
+			"fn now_stamped(column: &str) -> ExecuteOptions {",
+			dialect + "::run_deadline_with(",
+			dialect + "::run_change_with(",
+			`&now_stamped("updated_at"),`,
+		} {
+			if !strings.Contains(string(got), text) {
+				t.Errorf("src/behaviors.rs (sqlite=%v) does not contain %q", sqlite, text)
+			}
+		}
+		if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
+			if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
+				t.Errorf("rustfmt lays out src/behaviors.rs (sqlite=%v) otherwise: %v\n%s", sqlite, err, diff)
+			}
+		}
+	}
+}
+
+// TestRustBehaviorWorkersStampTheRowCratesBuild lints the crates of
+// stampedTimersFixture on Postgres and on SQLite with clippy, warnings
+// denied. It skips without cargo and in -short mode.
+func TestRustBehaviorWorkersStampTheRowCratesBuild(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the stamped worker crates' build in -short mode")
+	}
+	cargo, err := exec.LookPath("cargo")
+	if err != nil {
+		t.Skip("cargo not available; skipping the stamped worker crates' build")
+	}
+	cargoInBehaviorCrate(t, cargo, stampedTimersFixture.build(t, false), "clippy", "--quiet", "--all-targets", "--", "-D", "warnings")
+	cargoInBehaviorCrate(t, cargo, stampedTimersFixture.buildOnSQLite(t), "clippy", "--quiet", "--all-targets", "--", "-D", "warnings")
+}

@@ -731,6 +731,19 @@ fn stamped(ctx: &RequestContext, type_name: &str, options: ExecuteOptions) -> Ex
     }
 }
 {{- end }}
+{{- if .HasWorkerStamps }}
+
+/// The options of a behavior worker's run of a deadline or a change of a
+/// row of a table that keeps updatedAt in `column`: the row's write
+/// stamped from the database's clock, as an operation's is and as the Go
+/// and TypeScript workers stamp it (D103).
+fn now_stamped(column: &str) -> ExecuteOptions {
+    ExecuteOptions {
+        now_columns: vec![column.to_owned()],
+        ..ExecuteOptions::default()
+    }
+}
+{{- end }}
 
 /// What an operation came to, as its route answers it: its result, read as
 /// the route's type, the problem of a refusal, a busy file's 503, or the
@@ -1047,7 +1060,7 @@ fn {{ $w.CallerFunc }}() -> Caller {
     {{- else }}
     let host = host_at(now);
     {{- end }}
-{{ $w.SQLiteRunChangeCall }}
+{{ $w.SQLiteRunChangeCall ($.WorkerNowColumn $w) }}
     if !run.ran() {
         tracing::info!(
             message = claimed.id.as_str(),
@@ -1081,7 +1094,7 @@ fn {{ $w.CallerFunc }}() -> Caller {
     {{- else }}
     let host = host_at(now);
     {{- end }}
-{{ $w.SQLiteRunDeadlineCall }}
+{{ $w.SQLiteRunDeadlineCall ($.WorkerNowColumn $w) }}
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(
             message = claimed.id.as_str(),

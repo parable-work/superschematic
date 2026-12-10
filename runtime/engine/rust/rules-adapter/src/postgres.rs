@@ -293,6 +293,53 @@ pub async fn run_change<C: GenericClient + Sync>(
     run::run_change(host, &PgStore { client }, type_name, change, caller, claim).await
 }
 
+/// [`run_change`] with `options`' own and now columns stamped on the write
+/// of the changed row, as an operation's are: a behavior worker hands the
+/// table's `updatedAt` (D103), as the Go and TypeScript workers do.
+pub async fn run_change_with<C: GenericClient + Sync>(
+    host: &Host<'_>,
+    client: &C,
+    type_name: &str,
+    change: &TableChange,
+    caller: Caller,
+    claim: Option<&Claim>,
+    options: &ExecuteOptions,
+) -> Result<ChangeRun, Error> {
+    run::run_change_with(
+        host,
+        &PgStore { client },
+        type_name,
+        change,
+        caller,
+        claim,
+        options,
+    )
+    .await
+}
+
+/// [`run_deadline`] with `options`' own and now columns stamped on the
+/// row's write, as an operation's are (D103).
+pub async fn run_deadline_with<C: GenericClient + Sync>(
+    host: &Host<'_>,
+    client: &C,
+    type_name: &str,
+    deadline: &Deadline,
+    caller: Caller,
+    claim: Option<&Claim>,
+    options: &ExecuteOptions,
+) -> Result<DeadlineRun, Error> {
+    run::run_deadline_with(
+        host,
+        &PgStore { client },
+        type_name,
+        deadline,
+        caller,
+        claim,
+        options,
+    )
+    .await
+}
+
 /// Spends a worker's claim of a message of a type's event queue in
 /// `client`'s transaction (D104): the claimed message deleted by its id and
 /// its claim's token, in the transaction the project's handler of the event

@@ -3238,7 +3238,9 @@ permissions in the same way. A calling
 service with no end user holds no permission there. An operation's write
 of its row stamps the row's `updatedAt` from the database's clock, and its
 `updatedBy` when the caller is a user, as an update does, in Go,
-TypeScript and Rust alike. The permission catalog
+TypeScript and Rust alike. A behavior worker's run of a deadline or of a
+change that writes the row stamps its `updatedAt` too; a worker is no
+user, so it leaves `updatedBy` as it was. The permission catalog
 lists `orders.ship` under the operation, and `@seedRoles`' coverage counts
 it.
 

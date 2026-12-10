@@ -2751,6 +2751,55 @@ fn heard_of(store: &MemoryStore) -> Value {
 }
 
 #[test]
+fn a_change_and_a_deadline_stamp_the_rows_now_columns_a_worker_hands_them() {
+    // A change of Probe whose hook writes the row stamps its updated_at
+    // from the database's clock, as an operation's write does (D103).
+    let store = MemoryStore::new(Dialect::Postgres, Some(probe_row()));
+    let change = probe_change("update", json!({"title": "Desk"}), json!({"title": "Lamp"}));
+    let core = toy();
+    let layout = Layout::new([toy_table(), probe_table()]);
+    let host = Host::new(&core, &layout).with_clock(|| 6000);
+    let options = ExecuteOptions {
+        now_columns: vec!["updated_at".to_owned()],
+        ..ExecuteOptions::default()
+    };
+    block(run::run_change_with(
+        &host,
+        &store,
+        "Probe",
+        &change,
+        Caller::new("api/ProbeWorker", Vec::<String>::new()),
+        None,
+        &options,
+    ))
+    .expect("ran");
+    assert_eq!(
+        store.applied()[0][0].text,
+        r#"UPDATE "probe" SET "toy_seen" = $1, "updated_at" = statement_timestamp(), "_version" = "_version" + 1 WHERE "id" = $2 AND "_version" = $3 AND "deleted_at" IS NULL"#
+    );
+
+    // A deadline's fire does too.
+    let core = toy();
+    let layout = Layout::new([toy_table()]);
+    let host = Host::new(&core, &layout).with_clock(|| 2500);
+    let store = MemoryStore::new(Dialect::Postgres, Some(draft_row_of_toy()));
+    block(run::run_deadline_with(
+        &host,
+        &store,
+        "Order",
+        &expire(json!({"again": true})),
+        Caller::new("api/Expiry", Vec::<String>::new()),
+        Some(&claim()),
+        &options,
+    ))
+    .expect("ran");
+    assert_eq!(
+        store.applied()[0][0].text,
+        r#"UPDATE "order" SET "toy_seen" = $1, "updated_at" = statement_timestamp(), "_version" = "_version" + 1 WHERE "id" = $2 AND "_version" = $3"#
+    );
+}
+
+#[test]
 fn a_change_maps_its_images_by_the_layout_converting_each_column_as_its_dialect_reads_it() {
     // Postgres: each value as jsonb_build_object wrote it, a timestamp with
     // the session's offset and a UUID hyphenated; a null, and a column the

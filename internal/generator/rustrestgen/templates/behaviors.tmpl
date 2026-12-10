@@ -585,6 +585,19 @@ fn stamped(ctx: &RequestContext, type_name: &str, options: ExecuteOptions) -> Ex
     }
 }
 {{- end }}
+{{- if .HasWorkerStamps }}
+
+/// The options of a behavior worker's run of a deadline or a change of a
+/// row of a table that keeps updatedAt in `column`: the row's write
+/// stamped from the database's clock, as an operation's is and as the Go
+/// and TypeScript workers stamp it (D103).
+fn now_stamped(column: &str) -> ExecuteOptions {
+    ExecuteOptions {
+        now_columns: vec![column.to_owned()],
+        ..ExecuteOptions::default()
+    }
+}
+{{- end }}
 
 {{- if .BehaviorsHeld }}
 
@@ -935,7 +948,7 @@ async fn {{ $w.EventDispatchFunc }}(
     {{- else }}
     let host = host();
     {{- end }}
-{{ $w.RunChangeCall }}
+{{ $w.RunChangeCall ($.WorkerNowColumn $w) }}
     tx.commit().await?;
     if !run.ran() {
         tracing::info!(
@@ -984,7 +997,7 @@ async fn {{ $w.EventDispatchFunc }}(
     {{- else }}
     let host = host();
     {{- end }}
-{{ $w.RunDeadlineCall }}
+{{ $w.RunDeadlineCall ($.WorkerNowColumn $w) }}
     tx.commit().await?;
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(

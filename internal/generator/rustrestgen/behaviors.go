@@ -414,7 +414,7 @@ func (o *APIOutput) BehaviorUses() []string {
 		// The caller holds what the authenticator's own rule grants (D103).
 		runtime = append(runtime, "matched_permissions", "Authenticator")
 	}
-	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || len(o.BehaviorStamps()) > 0 {
+	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || len(o.BehaviorStamps()) > 0 || o.HasWorkerStamps() {
 		adapter = append(adapter, "ExecuteOptions")
 	}
 	if len(o.BehaviorWorkers) > 0 {
@@ -538,16 +538,30 @@ func (w WorkerInfo) BehaviorWorkerCaller() string {
 
 // RunDeadlineCall is the handler's call of the adapter's run_deadline for
 // the worker's table, as rustfmt lays it out.
-func (w WorkerInfo) RunDeadlineCall() string {
-	args := []string{"&host", "&*tx", rustString(w.Behavior.Table), "&deadline", w.CallerFunc() + "()", "Some(&claim)"}
-	return rustCall("    ", "let run = postgres::run_deadline", args, ".await?;")
+// With now, the table's updatedAt column (APIOutput.WorkerNowColumn), it
+// calls run_deadline_with, the row's write stamped from the database's
+// clock.
+func (w WorkerInfo) RunDeadlineCall(now string) string {
+	fn, args := stampedRun("postgres::run_deadline", []string{"&host", "&*tx", rustString(w.Behavior.Table), "&deadline", w.CallerFunc() + "()", "Some(&claim)"}, now)
+	return rustCall("    ", "let run = "+fn, args, ".await?;")
+}
+
+// stampedRun is the adapter's run fn with args, or, with now, a column
+// the run stamps from the database's clock, its _with twin handed
+// `now_stamped(now)`.
+func stampedRun(fn string, args []string, now string) (string, []string) {
+	if now == "" {
+		return fn, args
+	}
+	return fn + "_with", append(args, "&now_stamped("+rustString(now)+")")
 }
 
 // RunChangeCall is the handler's call of the adapter's run_change for the
 // worker's table, as rustfmt lays it out.
-func (w WorkerInfo) RunChangeCall() string {
-	args := []string{"&host", "&*tx", rustString(w.Behavior.Table), "&change", w.CallerFunc() + "()", "Some(&claim)"}
-	return rustCall("    ", "let run = postgres::run_change", args, ".await?;")
+// With now it calls run_change_with, as RunDeadlineCall says.
+func (w WorkerInfo) RunChangeCall(now string) string {
+	fn, args := stampedRun("postgres::run_change", []string{"&host", "&*tx", rustString(w.Behavior.Table), "&change", w.CallerFunc() + "()", "Some(&claim)"}, now)
+	return rustCall("    ", "let run = "+fn, args, ".await?;")
 }
 
 // ModuleDoc is the paragraph of src/behaviors.rs's module doc that says
@@ -833,7 +847,7 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 		// The caller holds what the authenticator's own rule grants (D103).
 		root = append(root, "matched_permissions", "Authenticator")
 	}
-	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || len(o.BehaviorStamps()) > 0 {
+	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || len(o.BehaviorStamps()) > 0 || o.HasWorkerStamps() {
 		adapter = append(adapter, "ExecuteOptions")
 	}
 	if len(o.BehaviorWorkers) > 0 {
@@ -1028,14 +1042,18 @@ func sqliteUnitCall(name, fn string, args []string) string {
 
 // SQLiteRunDeadlineCall is the handler's call of the adapter's
 // sqlite::run_deadline for the worker's table, as rustfmt lays it out.
-func (w WorkerInfo) SQLiteRunDeadlineCall() string {
-	return sqliteUnitCall("run", "sqlite::run_deadline", []string{"&host", "connection", rustString(w.Behavior.Table), "&deadline", w.CallerFunc() + "()", "Some(&claim)"})
+// With now it calls run_deadline_with, as RunDeadlineCall says.
+func (w WorkerInfo) SQLiteRunDeadlineCall(now string) string {
+	fn, args := stampedRun("sqlite::run_deadline", []string{"&host", "connection", rustString(w.Behavior.Table), "&deadline", w.CallerFunc() + "()", "Some(&claim)"}, now)
+	return sqliteUnitCall("run", fn, args)
 }
 
 // SQLiteRunChangeCall is the handler's call of the adapter's
 // sqlite::run_change for the worker's table, as rustfmt lays it out.
-func (w WorkerInfo) SQLiteRunChangeCall() string {
-	return sqliteUnitCall("run", "sqlite::run_change", []string{"&host", "connection", rustString(w.Behavior.Table), "&change", w.CallerFunc() + "()", "Some(&claim)"})
+// With now it calls run_change_with, as RunDeadlineCall says.
+func (w WorkerInfo) SQLiteRunChangeCall(now string) string {
+	fn, args := stampedRun("sqlite::run_change", []string{"&host", "connection", rustString(w.Behavior.Table), "&change", w.CallerFunc() + "()", "Some(&claim)"}, now)
+	return sqliteUnitCall("run", fn, args)
 }
 
 // SQLiteSpendEventCall is the event handler's call of the adapter's

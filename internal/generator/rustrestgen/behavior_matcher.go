@@ -96,21 +96,53 @@ func (o *APIOutput) BehaviorStamps() []BehaviorStamp {
 	tables, _ := sqlutil.TablesModelled(db, o.databases)
 	var out []BehaviorStamp
 	for _, name := range o.BehaviorTypes() {
-		for i := range tables {
-			if tables[i].Type != name {
-				continue
-			}
-			stamp := BehaviorStamp{Type: name}
-			if c := tables[i].AuditColumn(sqlutil.AuditUpdatedAt); c != nil {
-				stamp.UpdatedAt = c.Name
-			}
-			if c := tables[i].AuditColumn(sqlutil.AuditUpdatedBy); c != nil {
-				stamp.UpdatedBy = c.Name
-			}
-			if stamp.UpdatedAt != "" || stamp.UpdatedBy != "" {
-				out = append(out, stamp)
-			}
+		if stamp := stampOf(tables, name); stamp.UpdatedAt != "" || stamp.UpdatedBy != "" {
+			out = append(out, stamp)
 		}
 	}
 	return out
+}
+
+// stampOf is the stamp of the table of type name among tables, empty for
+// one it lacks.
+func stampOf(tables []sqlutil.TableModel, name string) BehaviorStamp {
+	stamp := BehaviorStamp{Type: name}
+	for i := range tables {
+		if tables[i].Type != name {
+			continue
+		}
+		if c := tables[i].AuditColumn(sqlutil.AuditUpdatedAt); c != nil {
+			stamp.UpdatedAt = c.Name
+		}
+		if c := tables[i].AuditColumn(sqlutil.AuditUpdatedBy); c != nil {
+			stamp.UpdatedBy = c.Name
+		}
+	}
+	return stamp
+}
+
+// WorkerNowColumn is the updatedAt column of the table whose behavior
+// queues the behavior worker w runs, empty for a table that keeps none:
+// src/behaviors.rs hands it to the adapter's run of a deadline and of a
+// change (`now_stamped`), which stamp the row's write from the database's
+// clock, as the Go and TypeScript workers' NowColumns do. A worker's
+// caller is no user, so it stamps no updatedBy.
+func (o *APIOutput) WorkerNowColumn(w WorkerInfo) string {
+	db := o.databases[o.BehaviorDatabase()]
+	if db == nil || w.Behavior == nil {
+		return ""
+	}
+	tables, _ := sqlutil.TablesModelled(db, o.databases)
+	return stampOf(tables, w.Behavior.Table).UpdatedAt
+}
+
+// HasWorkerStamps says whether a behavior worker's table keeps updatedAt
+// (WorkerNowColumn), so src/behaviors.rs holds `now_stamped`.
+func (o *APIOutput) HasWorkerStamps() bool {
+	for _, w := range o.BehaviorWorkers {
+		if o.WorkerNowColumn(w) != "" {
+			return true
+		}
+	}
+	return false
 }
