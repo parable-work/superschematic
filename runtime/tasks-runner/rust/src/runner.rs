@@ -4,21 +4,23 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use superschematic_tasks::{
     decode_file, decode_plan, digest_image, digest_value, has_wildcard, File, Output, Plan,
     OUTPUT_IMAGE, OUTPUT_PATHS, OUTPUT_VALUE,
 };
 
-use crate::config::{GitMode, RunnerConfig};
+use crate::config::{GitMode, RunnerConfig, RunnerServiceStatus};
 use crate::error::Error;
 use crate::forge::{
-    CheckEvidence, ClaimRequest, ClaimedCheck, ForgeClient, RegisterRunnerRequest,
-    ReportCheckRequest, ReportPlanRequest, ReportedOutput,
+    AttestationEvidence, CheckClaim, CheckResult, ClaimCheckInput, ForgeClient, OutputKind,
+    RegisterRunnerInput, ReportCheckInput, ReportCheckOutputInput, ReportPlanInput,
 };
 use crate::plan::translate_plan;
 use crate::pods::{
-    CreateExecutionRequest, CreatePodRequest, CreateTemplateRequest, ExecutionStatus, PodsClient,
+    execution_has_attestation, execution_is_terminal, CreatePodInput, CreateTemplateInput,
+    ExecutionView, PodsClient, StartExecutionInput,
 };
 
 const WORKSPACE_DIR: &str = "/workspace";
@@ -43,17 +45,17 @@ struct ResolvedTaskSpec {
 
 impl Runner {
     /// Creates a runner from `config`.
-    pub fn new(config: RunnerConfig) -> Self {
-        let forge = ForgeClient::new(config.forge_url.clone(), config.forge_token.clone());
-        let pods = PodsClient::new(config.pods_url.clone(), config.pods_token.clone());
-        Self {
+    pub fn new(config: RunnerConfig) -> Result<Self, Error> {
+        let forge = ForgeClient::new(config.forge_url.clone(), config.forge_token.clone())?;
+        let pods = PodsClient::new(config.pods_url.clone(), config.pods_token.clone())?;
+        Ok(Self {
             config,
             forge,
             pods,
             runner_id: None,
             template_id: None,
             sandbox_profile: String::from("default"),
-        }
+        })
     }
 
     /// Creates a runner with custom clients (useful in tests).
@@ -65,6 +67,20 @@ impl Runner {
             runner_id: None,
             template_id: None,
             sandbox_profile: String::from("default"),
+        }
+    }
+
+    /// Returns a snapshot of this runner's service status.
+    pub fn status(&self) -> RunnerServiceStatus {
+        RunnerServiceStatus {
+            runner_id: self.runner_id.clone(),
+            name: self.config.name.clone(),
+            trust_class: self.config.trust_class.clone(),
+            platform: self.config.platform.clone(),
+            git_mode: self.config.git_mode,
+            sandbox_profile_id: Some(self.sandbox_profile.clone()),
+            template_id: self.template_id.clone(),
+            healthy: self.runner_id.is_some() && self.template_id.is_some(),
         }
     }
 
@@ -93,11 +109,11 @@ impl Runner {
                     )
                 });
                 self.pods
-                    .ensure_template(&CreateTemplateRequest {
+                    .ensure_template(CreateTemplateInput {
                         name: format!("tasks-runner-{}", self.config.name),
                         digest,
                         image_ref: self.config.pods_image_ref.clone(),
-                        default_workdir: WORKSPACE_DIR.to_string(),
+                        default_workdir: Some(WORKSPACE_DIR.to_string()),
                     })
                     .await?
             }
@@ -106,13 +122,13 @@ impl Runner {
 
         let runner_id = self
             .forge
-            .register(&RegisterRunnerRequest {
+            .register(RegisterRunnerInput {
                 name: self.config.name.clone(),
                 trust_class: self.config.trust_class.clone(),
                 labels: self.config.labels.clone(),
                 platforms: vec![self.config.platform.clone()],
-                cores: self.config.cores,
-                memory_gb: self.config.memory_gb,
+                cores: i64::from(self.config.cores),
+                memory_gb: i64::from(self.config.memory_gb),
             })
             .await?;
         self.runner_id = Some(runner_id.clone());
@@ -137,11 +153,11 @@ impl Runner {
 
             let claimed = self
                 .forge
-                .claim(&ClaimRequest {
+                .claim(ClaimCheckInput {
                     runner_id: runner_id.clone(),
                     labels: self.config.labels.clone(),
-                    free_cores: self.config.cores,
-                    free_memory_gb: self.config.memory_gb,
+                    free_cores: i64::from(self.config.cores),
+                    free_memory_gb: i64::from(self.config.memory_gb),
                 })
                 .await?;
 
@@ -161,7 +177,7 @@ impl Runner {
     }
 
     /// Executes one claimed check (either `plan` or a concrete task).
-    pub async fn execute_claimed_check(&self, claim: &ClaimedCheck) -> Result<(), Error> {
+    pub async fn execute_claimed_check(&self, claim: &CheckClaim) -> Result<(), Error> {
         let start = Instant::now();
         let pod_id = self.provision_pod(claim).await?;
         let outcome = if claim.check.name == "plan" {
@@ -179,22 +195,23 @@ impl Runner {
                 .forge
                 .report_check(
                     &claim.check.id,
-                    &ReportCheckRequest {
+                    ReportCheckInput {
                         lease_token: claim.lease_token.clone(),
-                        result: String::from("errored"),
+                        result: CheckResult::Errored,
                         summary: format!("runner error: {err}"),
                         runner_seconds: elapsed_seconds(start),
                         image_digest: claim
                             .image_digest
                             .clone()
                             .or_else(|| self.config.plan_image_digest.clone()),
+                        toolchain: claim.toolchain.clone(),
                         platform: Some(
                             claim
                                 .platform
                                 .clone()
                                 .unwrap_or_else(|| self.config.platform.clone()),
                         ),
-                        evidence: CheckEvidence {
+                        evidence: AttestationEvidence {
                             fetched_sha: claim.sha.clone(),
                             snapshot: pod_id.clone(),
                             sandbox: self.sandbox_profile.clone(),
@@ -207,44 +224,43 @@ impl Runner {
         outcome
     }
 
-    async fn provision_pod(&self, claim: &ClaimedCheck) -> Result<String, Error> {
+    async fn provision_pod(&self, claim: &CheckClaim) -> Result<String, Error> {
         let template_id = self
             .template_id
             .clone()
             .ok_or_else(|| Error::Pods("runner not bootstrapped: missing template_id".into()))?;
-        let mut context = BTreeMap::new();
-        context.insert("repository".into(), claim.repository.clone());
-        context.insert("check_id".into(), claim.check.id.clone());
-        context.insert(
-            "pipeline_run_id".into(),
-            claim.check.pipeline_run_id.clone(),
-        );
-        context.insert("sha".into(), claim.sha.clone());
-        context.insert("task".into(), claim.check.name.clone());
+        let pipeline_run_id = claim.check.pipeline_run_id.clone().unwrap_or_default();
+        let context = json!({
+            "repository": claim.repository,
+            "check_id": claim.check.id,
+            "pipeline_run_id": pipeline_run_id,
+            "sha": claim.sha,
+            "task": claim.check.name,
+        });
+        let labels = json!({
+            "runner": self.config.name,
+            "check": claim.check.name,
+            "repository": claim.repository,
+            "task": claim.check.name,
+        });
 
-        let mut labels = BTreeMap::new();
-        labels.insert("runner".into(), self.config.name.clone());
-        labels.insert("check".into(), claim.check.name.clone());
-        labels.insert("repository".into(), claim.repository.clone());
-        labels.insert("task".into(), claim.check.name.clone());
-
-        let mut req = CreatePodRequest {
+        let mut req = CreatePodInput {
             template_id,
-            trust_class: self.config.pods_trust_class.clone(),
-            context,
-            labels,
+            trust_class: Some(self.config.pods_trust_class.clone()),
+            context: Some(context),
+            labels: Some(labels),
         };
         let idempotency_key = format!("check-{}", claim.check.id);
-        match self.pods.create_pod(&idempotency_key, &req).await {
+        match self.pods.create_pod(&idempotency_key, req.clone()).await {
             Ok(pod_id) => Ok(pod_id),
             Err(Error::Http {
                 status: 400,
                 ref message,
                 ..
             }) if is_unknown_context_error(message) => {
-                req.context.clear();
+                req.context = None;
                 let fallback_key = format!("check-{}-nocontext", claim.check.id);
-                self.pods.create_pod(&fallback_key, &req).await
+                self.pods.create_pod(&fallback_key, req).await
             }
             Err(err) => Err(err),
         }
@@ -253,12 +269,12 @@ impl Runner {
     async fn run_plan_in_pod(
         &self,
         pod_id: &str,
-        claim: &ClaimedCheck,
+        claim: &CheckClaim,
         start: Instant,
     ) -> Result<(), Error> {
         let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
         let runtime_epoch = self.pods.wait_pod_ready(pod_id, ready_timeout).await?;
-        let timeout_secs = claim.timeout_seconds.max(60);
+        let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
         let checkout_cmd = self.stage_repo_in_pod(pod_id, claim).await?;
         let plan_cmd = format!(
@@ -302,15 +318,17 @@ impl Runner {
 
         let forge_plan = translate_plan(&plan, &file, &self.config, claim)?;
 
-        self.forge
+        let _ = self
+            .forge
             .report_plan(
                 &claim.check.id,
-                &ReportPlanRequest {
+                ReportPlanInput {
                     lease_token: claim.lease_token.clone(),
                     image_digest: claim
                         .image_digest
                         .clone()
                         .or_else(|| self.config.plan_image_digest.clone()),
+                    toolchain: claim.toolchain.clone(),
                     platform: Some(
                         claim
                             .platform
@@ -318,7 +336,7 @@ impl Runner {
                             .unwrap_or_else(|| self.config.platform.clone()),
                     ),
                     runner_seconds: elapsed_seconds(start),
-                    evidence: CheckEvidence {
+                    evidence: AttestationEvidence {
                         fetched_sha: claim.sha.clone(),
                         snapshot: pod_id.to_string(),
                         sandbox: self.sandbox_profile.clone(),
@@ -326,18 +344,19 @@ impl Runner {
                     plan: forge_plan,
                 },
             )
-            .await
+            .await?;
+        Ok(())
     }
 
     async fn run_task_in_pod(
         &self,
         pod_id: &str,
-        claim: &ClaimedCheck,
+        claim: &CheckClaim,
         start: Instant,
     ) -> Result<(), Error> {
         let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
         let runtime_epoch = self.pods.wait_pod_ready(pod_id, ready_timeout).await?;
-        let timeout_secs = claim.timeout_seconds.max(60);
+        let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
         let checkout_cmd = self.stage_repo_in_pod(pod_id, claim).await?;
         let (clone_status, clone_logs) = self
@@ -383,13 +402,13 @@ impl Runner {
             .await?;
 
         let result = match (exec_status.state.as_str(), exec_status.exit_code) {
-            ("exited", Some(0)) => "passed",
-            ("exited", _) => "failed",
-            _ => "errored",
+            ("exited", Some(0)) => CheckResult::Passed,
+            ("exited", _) => CheckResult::Failed,
+            _ => CheckResult::Errored,
         };
 
         let mut outputs = Vec::new();
-        if result == "passed" {
+        if result == CheckResult::Passed {
             outputs = self
                 .collect_outputs(pod_id, claim, &spec.outputs, timeout_secs, runtime_epoch)
                 .await?;
@@ -397,22 +416,24 @@ impl Runner {
 
         let summary = format_summary(&exec_status, &logs);
 
-        self.forge
+        let _ = self
+            .forge
             .report_check(
                 &claim.check.id,
-                &ReportCheckRequest {
+                ReportCheckInput {
                     lease_token: claim.lease_token.clone(),
-                    result: result.to_string(),
+                    result,
                     summary,
                     runner_seconds: elapsed_seconds(start),
                     image_digest: claim.image_digest.clone(),
+                    toolchain: claim.toolchain.clone(),
                     platform: Some(
                         claim
                             .platform
                             .clone()
                             .unwrap_or_else(|| self.config.platform.clone()),
                     ),
-                    evidence: CheckEvidence {
+                    evidence: AttestationEvidence {
                         fetched_sha: claim.sha.clone(),
                         snapshot: pod_id.to_string(),
                         sandbox: self.sandbox_profile.clone(),
@@ -420,18 +441,20 @@ impl Runner {
                     outputs,
                 },
             )
-            .await
+            .await?;
+        Ok(())
     }
 
     async fn restore_uses(
         &self,
         pod_id: &str,
-        claim: &ClaimedCheck,
-        timeout_secs: u64,
-        runtime_epoch: Option<u64>,
+        claim: &CheckClaim,
+        timeout_secs: i64,
+        runtime_epoch: Option<i64>,
     ) -> Result<(), Error> {
         let mut restore_cmds = Vec::new();
-        for (idx, u) in claim.uses.iter().enumerate() {
+        let uses = claim.uses.as_deref().unwrap_or(&[]);
+        for (idx, u) in uses.iter().enumerate() {
             let Some(val) = u.value.as_deref() else {
                 continue;
             };
@@ -489,11 +512,11 @@ impl Runner {
     async fn collect_outputs(
         &self,
         pod_id: &str,
-        claim: &ClaimedCheck,
+        claim: &CheckClaim,
         declared: &[Output],
-        timeout_secs: u64,
-        runtime_epoch: Option<u64>,
-    ) -> Result<Vec<ReportedOutput>, Error> {
+        timeout_secs: i64,
+        runtime_epoch: Option<i64>,
+    ) -> Result<Vec<ReportCheckOutputInput>, Error> {
         let mut out = Vec::with_capacity(declared.len());
         for decl in declared {
             match decl.kind.as_str() {
@@ -523,9 +546,9 @@ impl Runner {
                     let digest = sha256_hex(&archive);
                     let dest = self.blobs_dir().join(format!("{digest}.tar.gz"));
                     fs::write(&dest, &archive)?;
-                    out.push(ReportedOutput {
+                    out.push(ReportCheckOutputInput {
                         name: decl.name.clone(),
-                        kind: OUTPUT_PATHS.to_string(),
+                        kind: OutputKind::Paths,
                         value: format!("blob:{digest}"),
                         content_digest: Some(digest),
                     });
@@ -537,9 +560,9 @@ impl Runner {
                         .trim_end_matches(['\r', '\n'])
                         .to_string();
                     let digest = digest_value(&value);
-                    out.push(ReportedOutput {
+                    out.push(ReportCheckOutputInput {
                         name: decl.name.clone(),
-                        kind: OUTPUT_VALUE.to_string(),
+                        kind: OutputKind::Value,
                         value,
                         content_digest: Some(digest),
                     });
@@ -549,9 +572,9 @@ impl Runner {
                     let bytes = self.pods.get_file(pod_id, &remote_rel).await?;
                     let raw = String::from_utf8_lossy(&bytes);
                     let canonical = digest_image(&raw)?;
-                    out.push(ReportedOutput {
+                    out.push(ReportCheckOutputInput {
                         name: decl.name.clone(),
-                        kind: OUTPUT_IMAGE.to_string(),
+                        kind: OutputKind::Image,
                         value: canonical.clone(),
                         content_digest: Some(canonical),
                     });
@@ -570,20 +593,22 @@ impl Runner {
     async fn exec_and_wait(
         &self,
         pod_id: &str,
-        claim: &ClaimedCheck,
+        claim: &CheckClaim,
         shell: &str,
         cwd: &str,
-        timeout_seconds: u64,
-        expected_runtime_epoch: Option<u64>,
-    ) -> Result<(ExecutionStatus, String), Error> {
+        timeout_seconds: i64,
+        expected_runtime_epoch: Option<i64>,
+    ) -> Result<(ExecutionView, String), Error> {
         let exec_id = self
             .pods
             .start_execution(
                 pod_id,
-                &CreateExecutionRequest {
-                    shell: shell.to_string(),
-                    cwd: cwd.to_string(),
-                    timeout_seconds,
+                StartExecutionInput {
+                    argv: None,
+                    shell: Some(shell.to_string()),
+                    cwd: Some(cwd.to_string()),
+                    environment: None,
+                    timeout_seconds: Some(timeout_seconds),
                     expected_runtime_epoch,
                 },
             )
@@ -592,7 +617,7 @@ impl Runner {
         let mut last_lease_renew = Instant::now();
         let status = loop {
             let st = self.pods.get_execution(pod_id, &exec_id).await?;
-            if st.is_terminal() {
+            if execution_is_terminal(&st) {
                 break st;
             }
             if last_lease_renew.elapsed() >= LEASE_RENEW_INTERVAL {
@@ -613,7 +638,7 @@ impl Runner {
         Ok((status, logs))
     }
 
-    async fn stage_repo_in_pod(&self, pod_id: &str, claim: &ClaimedCheck) -> Result<String, Error> {
+    async fn stage_repo_in_pod(&self, pod_id: &str, claim: &CheckClaim) -> Result<String, Error> {
         match self.config.git_mode {
             GitMode::Clone => Ok(build_clone_checkout_script(
                 &claim.git_clone_url,
@@ -629,7 +654,7 @@ impl Runner {
         }
     }
 
-    async fn prepare_repo_bundle(&self, claim: &ClaimedCheck) -> Result<(String, Vec<u8>), Error> {
+    async fn prepare_repo_bundle(&self, claim: &CheckClaim) -> Result<(String, Vec<u8>), Error> {
         let git_dir = self.git_dir();
         let repo_slug = sanitize_component(&claim.repository);
         let check_slug = sanitize_component(&claim.check.id);
@@ -926,10 +951,11 @@ fn build_pack_paths_script(remote_rel: &str, paths: &[String]) -> String {
     }
 }
 
-fn format_summary(status: &ExecutionStatus, logs: &str) -> String {
-    let att_note = match &status.attestation {
-        Some(att) if att.jwt.is_some() || att.pqc_jwt.is_some() => "attestation=present",
-        _ => "attestation=none",
+fn format_summary(status: &ExecutionView, logs: &str) -> String {
+    let att_note = if execution_has_attestation(status) {
+        "attestation=present"
+    } else {
+        "attestation=none"
     };
     let head = format!(
         "state={} exit_code={} {}",
@@ -954,8 +980,8 @@ fn tail_lines(text: &str, max_lines: usize) -> String {
     lines[start..].join("\n")
 }
 
-fn elapsed_seconds(start: Instant) -> u64 {
-    start.elapsed().as_secs().max(1)
+fn elapsed_seconds(start: Instant) -> i64 {
+    i64::try_from(start.elapsed().as_secs().max(1)).unwrap_or(i64::MAX)
 }
 
 /// POSIX single-quote shell escaping.

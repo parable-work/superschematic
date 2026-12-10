@@ -65,7 +65,6 @@ jobs:
           (cd runtime/http/rust && cargo metadata --locked --format-version 1 >/dev/null)
           (cd runtime/schema/rust && cargo metadata --locked --format-version 1 >/dev/null)
           (cd runtime/tasks/rust && cargo metadata --locked --format-version 1 >/dev/null)
-          (cd runtime/tasks-runner/rust && cargo metadata --locked --format-version 1 >/dev/null)
           (cd runtime/migrate/rust && cargo metadata --locked --format-version 1 >/dev/null)
           (cd runtime/versiongraph/rust && cargo metadata --locked --format-version 1 >/dev/null)
           # The sibling requires now name the release version; the replace

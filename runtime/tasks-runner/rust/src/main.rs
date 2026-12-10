@@ -19,7 +19,13 @@ async fn main() -> ExitCode {
         }
     };
 
-    let mut runner = Runner::new(cfg);
+    let mut runner = match Runner::new(cfg) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("superschematic-tasks-runner: configuration error: {err}");
+            return ExitCode::from(2);
+        }
+    };
     match runner.run().await {
         Ok(count) => {
             eprintln!("superschematic-tasks-runner: completed {count} check(s)");

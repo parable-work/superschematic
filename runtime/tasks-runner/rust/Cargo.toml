@@ -20,13 +20,18 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22.1"
-reqwest = { version = "0.13.2", default-features = false, features = ["json", "native-tls"] }
-serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 sha2 = "0.11.1"
 # The version is the release's, which scripts/bump_version.py sets with the
 # crate's own.
 superschematic-tasks = { version = "0.0.0", path = "../../tasks/rust" }
+# Generated at build time by `superschematic build-all runtime/tasks-runner/schemas/services`.
+superschematic-tasks-forge-api-sdk = { path = "../schemas/dist/sdk/rust/tasks-forge-api" }
+superschematic-tasks-forge-api-types = { path = "../schemas/dist/types/rust/tasks-forge-api" }
+superschematic-tasks-runner-api = { path = "../schemas/dist/api/tasks-runner", default-features = false }
+superschematic-tasks-runner-types = { path = "../schemas/dist/types/rust/tasks-runner" }
+superschematic-tasks-sandbox-api-sdk = { path = "../schemas/dist/sdk/rust/tasks-sandbox-api" }
+superschematic-tasks-sandbox-api-types = { path = "../schemas/dist/types/rust/tasks-sandbox-api" }
 tokio = { version = "1.52.2", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 
 [lints.clippy]
