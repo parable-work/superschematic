@@ -54,11 +54,13 @@ const SUMMARY_ARGUMENTS: usize = 2000;
 
 // A JSON-RPC error: its code, message and data, and for the internal
 // error the cause behind it, which the log hears and the wire does not.
+// The cause is boxed so a Result<_, RpcError> stays under clippy's
+// large-error bound when serde_json's preserve_order makes Value larger.
 struct RpcError {
     code: i64,
     message: String,
     data: Option<Value>,
-    cause: Option<String>,
+    cause: Option<Box<str>>,
 }
 
 impl RpcError {
@@ -75,7 +77,7 @@ impl RpcError {
     // the wire.
     fn internal(cause: String) -> Self {
         RpcError {
-            cause: Some(cause),
+            cause: Some(cause.into_boxed_str()),
             ..RpcError::new(INTERNAL_ERROR, "Internal error")
         }
     }
