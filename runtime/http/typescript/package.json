@@ -66,6 +66,10 @@
       "types": "./dist/oidc.d.ts",
       "import": "./dist/oidc.js"
     },
+    "./lake": {
+      "types": "./dist/lake.d.ts",
+      "import": "./dist/lake.js"
+    },
     "./gcs": {
       "types": "./dist/gcs.d.ts",
       "import": "./dist/gcs.js"

@@ -71,6 +71,9 @@ mod jwt;
 /// Request-bound keypair HTTP signing (KeySig v1), immutable agent owner
 /// pinning, and stateless federated identity vouchers (#929).
 pub mod keysig;
+/// Live Data Lake HTTP protocol (`/.well-known/superschematic-lake` and
+/// `/_lake/query`) for exposing read-only application tables.
+pub mod lake;
 /// Standard OIDC / OAuth 2.1 ES256 JWT verifier, encrypted HTTP-only
 /// session cookie cipher, `Authenticator`, and optional Axum BFF routes.
 pub mod oidc;
