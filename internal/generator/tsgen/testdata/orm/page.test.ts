@@ -202,19 +202,32 @@ describe('the page statements of a column that may be null, on SQLite', () => {
   ] as const) {
     sqlite.run('INSERT INTO tenant VALUES (?1, ?2, ?3)', [id, name, updated]);
   }
-  /** The names after the row whose id is key, or of every row, in the order of updated_at. */
+  /**
+   * The names after the row whose id is key, or of every row, in the order
+   * of updated_at. A first page is page's statement; a page after a key is
+   * pageAfterNulls' whole statement, its three branches' rows past the key's
+   * merged in the order (#684), as orm.ts fills it.
+   */
   const page = (desc: boolean, key?: string): string => {
     const [comparison, direction] = desc ? ['<', 'DESC'] : ['>', 'ASC'];
     const column = 'tenant.updated_at';
     const pageKey = 'page_key.updated_at';
-    let where = '';
+    const columns = 'tenant.name';
+    const order = fill(s.pageOrderNulls!, column, direction) + fill(s.pageTiebreak, direction);
+    const limit = 10;
+    let sql = fill(s.page, columns, '', order, limit);
     if (key !== undefined) {
       const afterKey = fill(s.pageAfterKey, comparison, '?1');
-      const after = fill(s.pageAfter, column, comparison, pageKey, '?1', '?1');
-      where = ` WHERE ${fill(s.pageAfterNulls!, pageKey, '?1', column, afterKey, column, after)}`;
+      sql = fill(
+        s.pageAfterNulls!,
+        pageKey, '?1', '',
+        columns,
+        columns, column, column, column, comparison, '?1', '', order, limit,
+        columns, column, column, '', order, limit,
+        columns, column, column, afterKey, '', order, limit,
+        direction, direction, limit,
+      );
     }
-    const order = fill(s.pageOrderNulls!, column, direction) + fill(s.pageTiebreak, direction);
-    const sql = fill(s.page, 'tenant.name', where, order, 10);
     const rows = (key === undefined ? sqlite.query(sql).all() : sqlite.query(sql).all(key)) as { name: string }[];
     return rows.map(row => row.name).join(' ');
   };
