@@ -956,7 +956,12 @@ func TestPlanRegularTaskCoveringFamilyAndEmptyFamily(t *testing.T) {
 	}
 
 	plan := planOf(t, FormatSHA1, files, file, nil)
-	require.Equal(t, []tasks.Use{{Task: "schema-build-shop-api", Output: "generated"}}, plan.Tasks["go-test"].Uses)
+	// shop-api imports shop-db, so covering over the schema family wires both
+	// shop-api and its transitive schema dependency shop-db (excluding unrelated shop).
+	require.Equal(t, []tasks.Use{
+		{Task: "schema-build-shop-api", Output: "generated"},
+		{Task: "schema-build-shop-db", Output: "generated"},
+	}, plan.Tasks["go-test"].Uses)
 	require.Empty(t, plan.Tasks["go-test"].After)
 	require.NotNil(t, plan.Tasks["go-test"].Key)
 

@@ -562,16 +562,25 @@ func skipped(rootDir, p string) bool {
 	return false
 }
 
-// SchemaInputSet computes the static input set of the root's service
-// name. keysOf says which keys of the naming file a build of a service
-// of a kind reads; nil holds the whole file in every set.
-func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf NamingKeysFunc) (SchemaSet, error) {
-	if i := sort.SearchStrings(root.Services, name); i == len(root.Services) || root.Services[i] != name {
-		return SchemaSet{}, fmt.Errorf("the commit holds no schema service %s under %s", name, path.Join(root.Dir, "services"))
-	}
+type preparedSchemaRoot struct {
+	root            SchemaRoot
+	idents          map[string][]string
+	byService       map[string][]registry.TaskTreeEntry
+	rootShared      []registry.TaskTreeEntry
+	rootSharedSeen  map[string]bool
+	otherNonService []registry.TaskTreeEntry
+	otherIdx        *nonServiceIndex
+	pathRules       []tsconfigPathRule
+	allOther        bool
+	namingFile      string
+	namingData      []byte
+	names           namingRead
+}
+
+func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchemaRoot, error) {
 	idents, err := serviceIdentifiers(tree, root)
 	if err != nil {
-		return SchemaSet{}, err
+		return nil, err
 	}
 	rootFiles := under(tree.Entries(), root.Dir)
 	byService := map[string][]registry.TaskTreeEntry{}
@@ -591,13 +600,12 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 	if _, ok := tree.Entry(namingFile); ok {
 		var err error
 		if data, err = tree.Read(namingFile); err != nil {
-			return SchemaSet{}, err
+			return nil, err
 		}
 	}
-	keys, kinds := namingKeysOf(tree, root, name, keysOf)
-	names, said, err := readNaming(data, namingFile, keys)
+	names, _, err := readNaming(data, namingFile, nil)
 	if err != nil {
-		return SchemaSet{}, err
+		return nil, err
 	}
 	depsCopy := ""
 	if names.Deps.Copy != "" {
@@ -621,7 +629,7 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 
 	otherIdx, err := buildNonServiceIndex(tree, root.Dir, otherNonService)
 	if err != nil {
-		return SchemaSet{}, err
+		return nil, err
 	}
 
 	// Parse root-level tsconfig*.json files for shared `extends` targets and
@@ -673,7 +681,7 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 		}
 		extends, rules, oversized, err := parseTSConfig(tree, entry)
 		if err != nil {
-			return SchemaSet{}, err
+			return nil, err
 		}
 		if oversized {
 			allOther = true
@@ -689,16 +697,35 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 		}
 	}
 
+	return &preparedSchemaRoot{
+		root:            root,
+		idents:          idents,
+		byService:       byService,
+		rootShared:      rootShared,
+		rootSharedSeen:  rootSharedSeen,
+		otherNonService: otherNonService,
+		otherIdx:        otherIdx,
+		pathRules:       pathRules,
+		allOther:        allOther,
+		namingFile:      namingFile,
+		namingData:      data,
+		names:           names,
+	}, nil
+}
+
+func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[string]bool, map[string]registry.TaskTreeEntry, error) {
 	// Unified fixpoint over services and referenced non-service files under
 	// root.Dir: each reached service may name other services and/or reference
 	// shared non-service files; each referenced non-service file may in turn
 	// reference additional non-service files or services.
+	pathRules := append([]tsconfigPathRule(nil), p.pathRules...)
+	allOther := p.allOther
 	reached := map[string]bool{name: true}
 	svcQueue := []string{name}
 	reachedOther := map[string]registry.TaskTreeEntry{}
 	var otherQueue []registry.TaskTreeEntry
 	addOther := func(entry registry.TaskTreeEntry) {
-		if rootSharedSeen[entry.Path] {
+		if p.rootSharedSeen[entry.Path] {
 			return
 		}
 		if _, ok := reachedOther[entry.Path]; !ok {
@@ -707,7 +734,7 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 		}
 	}
 	if allOther {
-		for _, entry := range otherNonService {
+		for _, entry := range p.otherNonService {
 			addOther(entry)
 		}
 	}
@@ -716,12 +743,12 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 		for len(svcQueue) > 0 {
 			service := svcQueue[0]
 			svcQueue = svcQueue[1:]
-			files := byService[service]
+			files := p.byService[service]
 			for _, f := range files {
 				if isTSConfig(f.Path) {
 					_, rules, oversized, err := parseTSConfig(tree, f)
 					if err != nil {
-						return SchemaSet{}, err
+						return nil, nil, err
 					}
 					if oversized {
 						allOther = true
@@ -729,9 +756,9 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 					pathRules = append(pathRules, rules...)
 				}
 			}
-			named, err := namedServices(tree, files, service, idents)
+			named, err := namedServices(tree, files, service, p.idents)
 			if err != nil {
-				return SchemaSet{}, err
+				return nil, nil, err
 			}
 			for _, other := range named {
 				if !reached[other] {
@@ -739,9 +766,9 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 					svcQueue = append(svcQueue, other)
 				}
 			}
-			refs, oversized, err := collectNonServiceRefs(tree, files, otherIdx, pathRules)
+			refs, oversized, err := collectNonServiceRefs(tree, files, p.otherIdx, pathRules)
 			if err != nil {
-				return SchemaSet{}, err
+				return nil, nil, err
 			}
 			if oversized {
 				allOther = true
@@ -756,16 +783,16 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 			if isTSConfig(entry.Path) {
 				_, rules, oversized, err := parseTSConfig(tree, entry)
 				if err != nil {
-					return SchemaSet{}, err
+					return nil, nil, err
 				}
 				if oversized {
 					allOther = true
 				}
 				pathRules = append(pathRules, rules...)
 			}
-			named, err := namedServices(tree, []registry.TaskTreeEntry{entry}, "", idents)
+			named, err := namedServices(tree, []registry.TaskTreeEntry{entry}, "", p.idents)
 			if err != nil {
-				return SchemaSet{}, err
+				return nil, nil, err
 			}
 			for _, other := range named {
 				if !reached[other] {
@@ -773,9 +800,9 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 					svcQueue = append(svcQueue, other)
 				}
 			}
-			refs, oversized, err := collectNonServiceRefs(tree, []registry.TaskTreeEntry{entry}, otherIdx, pathRules)
+			refs, oversized, err := collectNonServiceRefs(tree, []registry.TaskTreeEntry{entry}, p.otherIdx, pathRules)
 			if err != nil {
-				return SchemaSet{}, err
+				return nil, nil, err
 			}
 			if oversized {
 				allOther = true
@@ -785,10 +812,33 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 			}
 		}
 		if allOther {
-			for _, entry := range otherNonService {
+			for _, entry := range p.otherNonService {
 				addOther(entry)
 			}
 		}
+	}
+	return reached, reachedOther, nil
+}
+
+// SchemaInputSet computes the static input set of the root's service
+// name. keysOf says which keys of the naming file a build of a service
+// of a kind reads; nil holds the whole file in every set.
+func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf NamingKeysFunc) (SchemaSet, error) {
+	if i := sort.SearchStrings(root.Services, name); i == len(root.Services) || root.Services[i] != name {
+		return SchemaSet{}, fmt.Errorf("the commit holds no schema service %s under %s", name, path.Join(root.Dir, "services"))
+	}
+	prep, err := prepareSchemaRoot(tree, root)
+	if err != nil {
+		return SchemaSet{}, err
+	}
+	keys, kinds := namingKeysOf(tree, root, name, keysOf)
+	_, said, err := readNaming(prep.namingData, prep.namingFile, keys)
+	if err != nil {
+		return SchemaSet{}, err
+	}
+	reached, reachedOther, err := prep.reach(tree, name)
+	if err != nil {
+		return SchemaSet{}, err
 	}
 
 	set := SchemaSet{NamingKeys: keys, Kinds: kinds}
@@ -801,12 +851,12 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 	}
 	for service := range reached {
 		set.Services = append(set.Services, service)
-		for _, entry := range byService[service] {
+		for _, entry := range prep.byService[service] {
 			addPath(entry.Path)
 		}
 	}
 	sort.Strings(set.Services)
-	for _, entry := range rootShared {
+	for _, entry := range prep.rootShared {
 		addPath(entry.Path)
 		set.Shared = append(set.Shared, entry.Path)
 	}
@@ -820,18 +870,18 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 	// task writes.
 	// An entry is relative to the parent of the schemas root, as the
 	// build cache reads it.
-	for _, rel := range names.Cache.Inputs {
+	for _, rel := range prep.names.Cache.Inputs {
 		file := path.Join(path.Dir(root.Dir), rel)
 		if root.Dir == "" || file == ".." || strings.HasPrefix(file, "../") {
-			return SchemaSet{}, fmt.Errorf("%s: [cache] inputs names %q, which is outside the repository, so no commit holds it", namingFile, rel)
+			return SchemaSet{}, fmt.Errorf("%s: [cache] inputs names %q, which is outside the repository, so no commit holds it", prep.namingFile, rel)
 		}
 		if _, ok := tree.Entry(file); ok {
 			addPath(file)
 			continue
 		}
-		set.Generated = append(set.Generated, registry.TaskGeneratedPath{Path: file, From: namingFile})
+		set.Generated = append(set.Generated, registry.TaskGeneratedPath{Path: file, From: prep.namingFile})
 	}
-	set.Values = []registry.TaskValue{{Name: NamingValue(namingFile), Data: said}}
+	set.Values = []registry.TaskValue{{Name: NamingValue(prep.namingFile), Data: said}}
 	sort.Strings(set.Paths)
 	return set, nil
 }

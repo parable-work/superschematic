@@ -715,13 +715,13 @@ func TestFamilyCoveringUsesAndContentKeyedPreKey(t *testing.T) {
 	f := func(s string) MemoryFile { return MemoryFile{Data: []byte(s)} }
 	files := testFiles()
 	// Three packages:
-	//   - svc-one depends on generated shop-api
-	//   - svc-both depends on both generated shop-api and shop-db
+	//   - svc-one depends on generated shop-db (no transitive schema deps)
+	//   - svc-both depends on generated shop-api (which imports shop-db)
 	//   - svc-none has no generated dependencies at all
 	files["pkgs/svc-one/pkg.json"] = f(`{"name":"svc-one"}`)
-	files["pkgs/svc-one/deps.txt"] = f("schemas/dist/types/go/shop-api\n")
+	files["pkgs/svc-one/deps.txt"] = f("schemas/dist/types/go/shop-db\n")
 	files["pkgs/svc-both/pkg.json"] = f(`{"name":"svc-both"}`)
-	files["pkgs/svc-both/deps.txt"] = f("schemas/dist/types/go/shop-api\nschemas/dist/types/go/shop-db\n")
+	files["pkgs/svc-both/deps.txt"] = f("schemas/dist/types/go/shop-api\n")
 	files["pkgs/svc-none/pkg.json"] = f(`{"name":"svc-none"}`)
 
 	reg := familyTestRegistry(t, nil)
@@ -757,14 +757,14 @@ func TestFamilyCoveringUsesAndContentKeyedPreKey(t *testing.T) {
 	plan, err := Plan(PlanInput{Registry: reg, File: file, Tree: tree, Format: FormatSHA1, Commit: commitA, Timings: timings})
 	require.NoError(t, err)
 
-	// svc-one awaits only schema-build-shop-api (by content).
+	// svc-one awaits only schema-build-shop-db (by content).
 	one := plan.Tasks["pkg-test-svc-one"]
 	require.Nil(t, one.Key)
 	require.NotNil(t, one.PreKey)
-	require.Equal(t, []tasks.Use{{Task: "schema-build-shop-api", Output: "generated"}}, one.Uses)
-	require.Equal(t, []tasks.Await{{Task: "schema-build-shop-api", Output: "generated", By: tasks.AwaitByContent}}, one.Awaits)
+	require.Equal(t, []tasks.Use{{Task: "schema-build-shop-db", Output: "generated"}}, one.Uses)
+	require.Equal(t, []tasks.Await{{Task: "schema-build-shop-db", Output: "generated", By: tasks.AwaitByContent}}, one.Awaits)
 
-	// svc-both awaits both schema-build-shop-api and schema-build-shop-db.
+	// svc-both awaits both schema-build-shop-api and its transitive schema dep shop-db (excluding unrelated shop).
 	both := plan.Tasks["pkg-test-svc-both"]
 	require.Nil(t, both.Key)
 	require.NotNil(t, both.PreKey)
@@ -1354,4 +1354,188 @@ func TestMultiPlatformExpansionAndCrossPlatformWiring(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, handPlan.Tasks["build-darwin-arm64"].WorkHash, buildMac.WorkHash)
 	require.Equal(t, *handPlan.Tasks["build-darwin-arm64"].Key, *buildMac.Key)
+}
+
+func TestCoveringOverSchemaFamilyIncludesTransitiveSchemaDeps(t *testing.T) {
+	reg := testRegistry(t)
+	require.NoError(t, reg.RegisterTaskResolver(registry.TaskResolverSpec{
+		Kind: "fake-consumer",
+		Spec: json.RawMessage(`{"type":"object","required":["path"],"additionalProperties":false,"properties":{"path":{"type":"string","minLength":1},"gen":{"type":"string"}}}`),
+		Resolve: func(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+			var spec struct {
+				Path string `json:"path"`
+				Gen  string `json:"gen"`
+			}
+			if err := json.Unmarshal(req.Spec, &spec); err != nil {
+				return registry.TaskResolution{}, err
+			}
+			res := registry.TaskResolution{Paths: []string{spec.Path}}
+			if spec.Gen != "" {
+				res.Generated = []registry.TaskGeneratedPath{
+					{Path: spec.Gen, From: spec.Path},
+				}
+			}
+			return res, nil
+		},
+	}))
+
+	files := map[string]MemoryFile{
+		"schemas/superschematic.toml": {Data: []byte("npm_scope = \"@acme\"\n")},
+		"schemas/tsconfig.base.json":  {Data: []byte(`{"compilerOptions":{"strict":true}}`)},
+		"schemas/services/leaf/schema.config.ts": {
+			Data: []byte(`export default { name: "leaf" };`),
+		},
+		"schemas/services/leaf/src/leaf.schema.ts": {
+			Data: []byte(`export class Leaf { id: string; }`),
+		},
+		"schemas/services/base/schema.config.ts": {
+			Data: []byte(`export default { name: "base", deps: ["leaf"] };`),
+		},
+		"schemas/services/base/src/base.schema.ts": {
+			Data: []byte(`import { Leaf } from "@acme/leaf"; export class Base { leaf: Leaf; }`),
+		},
+		"schemas/services/mid/schema.config.ts": {
+			Data: []byte(`export default { name: "mid", deps: ["base"] };`),
+		},
+		"schemas/services/mid/src/mid.schema.ts": {
+			Data: []byte(`import { Base } from "@acme/base"; export class Mid { base: Base; }`),
+		},
+		"schemas/services/unrelated/schema.config.ts": {
+			Data: []byte(`export default { name: "unrelated" };`),
+		},
+		"schemas/services/unrelated/src/unrelated.schema.ts": {
+			Data: []byte(`export class Unrelated { ok: boolean; }`),
+		},
+		"crates/app/Cargo.toml":   {Data: []byte("[package]\nname = \"app\"\n")},
+		"crates/plain/Cargo.toml": {Data: []byte("[package]\nname = \"plain\"\n")},
+	}
+	tree := MemoryTree(FormatSHA1, files)
+
+	t.Run("single-platform schema family closes transitive schema deps", func(t *testing.T) {
+		file := &tasks.File{
+			Version:  tasks.FileVersion,
+			Image:    testImage,
+			Platform: "linux/amd64",
+			Families: map[string]tasks.Family{
+				"schema-build": {
+					Over: tasks.FamilyOver{
+						Kind: tasks.InputSchema,
+						Spec: json.RawMessage(`{"root":"schemas"}`),
+					},
+					Run: []string{"superschematic", "build", "{unit.dir}"},
+					Outputs: []tasks.Output{
+						{
+							Name:  "generated",
+							Kind:  tasks.OutputPaths,
+							Paths: []string{"schemas/dist/types/rust/{unit}"},
+							KeyBy: tasks.OutputKeyByContent,
+						},
+					},
+					Hermetic: true,
+				},
+			},
+			Tasks: map[string]tasks.Task{
+				"app-check": {
+					Run: []string{"cargo", "check"},
+					Inputs: []tasks.Input{{
+						Kind: "fake-consumer",
+						Spec: json.RawMessage(`{"path":"crates/app/Cargo.toml","gen":"schemas/dist/types/rust/mid"}`),
+					}},
+					Uses:     []tasks.Use{{Family: "schema-build", Output: "generated", By: tasks.EdgeByCovering}},
+					Hermetic: true,
+				},
+				"plain-check": {
+					Run: []string{"cargo", "check"},
+					Inputs: []tasks.Input{{
+						Kind: "fake-consumer",
+						Spec: json.RawMessage(`{"path":"crates/plain/Cargo.toml"}`),
+					}},
+					Uses:     []tasks.Use{{Family: "schema-build", Output: "generated", By: tasks.EdgeByCovering}},
+					Hermetic: true,
+				},
+			},
+		}
+
+		plan, err := Plan(PlanInput{Registry: reg, File: file, Tree: tree, Format: FormatSHA1, Commit: commitA})
+		require.NoError(t, err)
+
+		require.Equal(t, []tasks.Use{
+			{Task: "schema-build-base", Output: "generated"},
+			{Task: "schema-build-leaf", Output: "generated"},
+			{Task: "schema-build-mid", Output: "generated"},
+		}, plan.Tasks["app-check"].Uses)
+		require.Empty(t, plan.Tasks["plain-check"].Uses)
+	})
+
+	t.Run("multi-platform schema family closes transitive deps on matching platform only", func(t *testing.T) {
+		tcDarwin := "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		file := &tasks.File{
+			Version: tasks.FileVersion,
+			Platforms: map[string]tasks.PlatformProfile{
+				"linux/amd64":  {Image: testImage},
+				"darwin/arm64": {Toolchain: tcDarwin},
+			},
+			Families: map[string]tasks.Family{
+				"schema-build": {
+					Over: tasks.FamilyOver{
+						Kind: tasks.InputSchema,
+						Spec: json.RawMessage(`{"root":"schemas"}`),
+					},
+					Platforms: []string{"darwin/arm64", "linux/amd64"},
+					Run:       []string{"superschematic", "build", "{unit.dir}"},
+					Outputs: []tasks.Output{
+						{
+							Name:  "generated",
+							Kind:  tasks.OutputPaths,
+							Paths: []string{"schemas/dist/types/rust/{unit}"},
+							KeyBy: tasks.OutputKeyByContent,
+						},
+					},
+					Hermetic: true,
+				},
+			},
+			Tasks: map[string]tasks.Task{
+				"app-check": {
+					Run:       []string{"cargo", "check"},
+					Platforms: []string{"darwin/arm64", "linux/amd64"},
+					Inputs: []tasks.Input{{
+						Kind: "fake-consumer",
+						Spec: json.RawMessage(`{"path":"crates/app/Cargo.toml","gen":"schemas/dist/types/rust/mid"}`),
+					}},
+					Uses:     []tasks.Use{{Family: "schema-build", Output: "generated", By: tasks.EdgeByCovering}},
+					Hermetic: true,
+				},
+				"linux-only": {
+					Run:      []string{"cargo", "check"},
+					Platform: "linux/amd64",
+					Image:    testImage,
+					Inputs: []tasks.Input{{
+						Kind: "fake-consumer",
+						Spec: json.RawMessage(`{"path":"crates/app/Cargo.toml","gen":"schemas/dist/types/rust/mid"}`),
+					}},
+					Uses:     []tasks.Use{{Family: "schema-build", Output: "generated", By: tasks.EdgeByCovering, Platform: "linux/amd64"}},
+					Hermetic: true,
+				},
+			},
+		}
+
+		plan, err := Plan(PlanInput{Registry: reg, File: file, Tree: tree, Format: FormatSHA1, Commit: commitA})
+		require.NoError(t, err)
+
+		require.Equal(t, []tasks.Use{
+			{Task: "schema-build-base-linux-amd64", Output: "generated"},
+			{Task: "schema-build-leaf-linux-amd64", Output: "generated"},
+			{Task: "schema-build-mid-linux-amd64", Output: "generated"},
+		}, plan.Tasks["app-check-linux-amd64"].Uses)
+		require.Equal(t, []tasks.Use{
+			{Task: "schema-build-base-darwin-arm64", Output: "generated"},
+			{Task: "schema-build-leaf-darwin-arm64", Output: "generated"},
+			{Task: "schema-build-mid-darwin-arm64", Output: "generated"},
+		}, plan.Tasks["app-check-darwin-arm64"].Uses)
+		require.Equal(t, []tasks.Use{
+			{Task: "schema-build-base-linux-amd64", Output: "generated"},
+			{Task: "schema-build-leaf-linux-amd64", Output: "generated"},
+			{Task: "schema-build-mid-linux-amd64", Output: "generated"},
+		}, plan.Tasks["linux-only"].Uses)
+	})
 }
