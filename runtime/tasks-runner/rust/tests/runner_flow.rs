@@ -1430,7 +1430,7 @@ async fn bundle_mode_fetches_on_host_and_stages_airgapped_bundle_into_pod() {
         );
     }
     assert!(shells[0].contains("$WS/.repo.bundle"));
-    assert!(shells[0].contains("refs/tmp/chk-bundle-plan"));
+    assert!(shells[0].contains("refs/tasks/head"));
 
     // Prove the uploaded bundle bytes actually restore the exact commit SHA offline.
     let verify_dir = TempDir::new("bundle-verify");
@@ -1448,7 +1448,7 @@ async fn bundle_mode_fetches_on_host_and_stages_airgapped_bundle_into_pod() {
         .arg(&dest_repo)
         .args(["fetch", "-q", "--no-tags"])
         .arg(&bundle_file)
-        .arg("refs/tmp/chk-bundle-plan")
+        .arg("refs/tasks/head")
         .status()
         .unwrap()
         .success());

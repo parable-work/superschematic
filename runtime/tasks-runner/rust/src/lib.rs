@@ -26,7 +26,8 @@ pub use forge::{ForgeClient, ServiceSpec};
 pub use health::{health_router, shutdown_signal, HealthServer, RunnerStateHandle};
 pub use plan::translate_plan;
 pub use pods::{
-    PodResourcesInput, PodsClient, ServiceContainerSpec, TransferDirection, TransferView,
+    CredentialBindingSpec, PodResourcesInput, PodsClient, ServiceContainerSpec, TransferDirection,
+    TransferView,
 };
 pub use runner::{
     build_pack_paths_script, build_task_run_script, canonical_paths_digest_from_archive, Runner,

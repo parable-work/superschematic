@@ -85,12 +85,15 @@ export abstract class CheckClaim {
   repository: string;
   gitCloneUrl: string;
   sha: string;
+  baseRef: Nullable<string>;
+  baseSha: Nullable<string>;
   tier: Nullable<string>;
   imageDigest: Nullable<string>;
   toolchain: Nullable<string>;
   platform: Nullable<string>;
   uses: Nullable<ClaimedUsedOutput[]>;
   services: Nullable<ServiceSpec[]>;
+  credentialBindings: Nullable<string[]>;
   cores: Nullable<Generic.Int64>;
   memoryGb: Nullable<Generic.Int64>;
   timeoutSeconds: Nullable<Generic.Int64>;
