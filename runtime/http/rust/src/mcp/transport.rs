@@ -82,14 +82,15 @@ impl RpcError {
 
     // logged writes the cause of an internal error once, at error level,
     // as the router's internal_error line does (#1124, #1170), with the
-    // request id, the method and, for tools/call, the tool's name.
+    // request id, the method (mcpMethod, as the TypeScript endpoint names
+    // it) and, for tools/call, the tool's name.
     fn logged(self, method: &str, tool: Option<&str>, request_id: Option<&str>) -> Self {
         if let Some(cause) = &self.cause {
             let request_id = request_id.unwrap_or_default();
             match tool {
                 Some(tool) => tracing::error!(
                     requestId = request_id,
-                    method,
+                    mcpMethod = method,
                     tool,
                     code = "internal_error",
                     error = %cause,
@@ -97,7 +98,7 @@ impl RpcError {
                 ),
                 None => tracing::error!(
                     requestId = request_id,
-                    method,
+                    mcpMethod = method,
                     code = "internal_error",
                     error = %cause,
                     "internal error"

@@ -867,7 +867,7 @@ mod internal_errors {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["msg"], "internal error");
         assert_eq!(lines[0]["requestId"], "req-1170");
-        assert_eq!(lines[0]["method"], "tools/call");
+        assert_eq!(lines[0]["mcpMethod"], "tools/call");
         assert_eq!(lines[0]["tool"], "broken");
         assert_eq!(lines[0]["code"], "internal_error");
         assert_eq!(lines[0]["error"], "the database is down");
@@ -896,7 +896,7 @@ mod internal_errors {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["msg"], "internal error");
         assert_eq!(lines[0]["requestId"], "req-1170");
-        assert_eq!(lines[0]["method"], "events/subscribe");
+        assert_eq!(lines[0]["mcpMethod"], "events/subscribe");
         assert!(lines[0].get("tool").is_none(), "{lines:?}");
         assert_eq!(
             lines[0]["error"],

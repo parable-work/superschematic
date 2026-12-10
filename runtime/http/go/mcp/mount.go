@@ -95,8 +95,9 @@ type EndpointOptions struct {
 	// Tools are the tools served beside the routes' (ServedTool). A name a
 	// route's tool takes is refused at mount.
 	Tools []ServedTool
-	// Log hears a tool's failure, which the wire answers as the internal
-	// error.
+	// Log hears a tool's or a store's failure, which the wire answers as
+	// the internal error, as an *InternalError (#1170); unless it is set,
+	// the request's logger writes it at error level (LogInternalError).
 	Log func(err error)
 	// Tasks is the optional MCP Tasks backend (io.modelcontextprotocol/tasks, SEP-2663).
 	Tasks TaskSet
@@ -222,11 +223,22 @@ func (m Mount) Handler(opts EndpointOptions) (http.Handler, error) {
 			Confirmations: confirmations,
 			Caller:        CallerOf(ctx),
 			RequestID:     requestID,
-			Log:           opts.Log,
+			Log:           logOf(opts.Log, ctx),
 			Tasks:         tasksOf(opts.Tasks, tools),
 			Events:        opts.Events,
 		})
 	}), nil
+}
+
+// logOf is what hears a request's internal error: log, or unless it is
+// set the request's logger, which writes it as the runtime writes the
+// error behind a 500 (LogInternalError, #1170).
+func logOf(log func(error), ctx context.Context) func(error) {
+	if log != nil {
+		return log
+	}
+	logger := requestctx.LoggerFromContext(ctx)
+	return func(err error) { LogInternalError(logger, err) }
 }
 
 // tasksOf is the task set a request is served with: a TaskRunner runs

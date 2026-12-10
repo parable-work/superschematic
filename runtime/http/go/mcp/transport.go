@@ -166,7 +166,7 @@ func (s *server) legacy(w http.ResponseWriter, r *http.Request, body any, versio
 		var reply []byte
 		result, err := s.dispatch(r.Context(), m, false)
 		if err != nil {
-			reply = errorMessage(s.rpcErrorOf(err), m["id"])
+			reply = errorMessage(s.rpcErrorOf(err, m), m["id"])
 		} else {
 			reply = resultMessage(result, m["id"])
 		}
@@ -215,7 +215,7 @@ func (s *server) modern(w http.ResponseWriter, ctx context.Context, body any, re
 	}
 	result, err := s.dispatch(ctx, message, true)
 	if err != nil {
-		jsonResponse(w, http.StatusOK, errorMessage(s.rpcErrorOf(err), id))
+		jsonResponse(w, http.StatusOK, errorMessage(s.rpcErrorOf(err, message), id))
 		return
 	}
 	out, isObject := result.(map[string]any)
@@ -495,8 +495,10 @@ func (s *server) toolFailure(err error) error {
 	return err
 }
 
-// rpcErrorOf is err as a JSON-RPC error: its own, or the internal error.
-func (s *server) rpcErrorOf(err error) *rpcError {
+// rpcErrorOf is err, the failure of message, as a JSON-RPC error: its
+// own, or the internal error, which Options.Log hears first as an
+// *InternalError that names the request, the method and the tool (#1170).
+func (s *server) rpcErrorOf(err error, message map[string]any) *rpcError {
 	if rpc, ok := err.(*rpcError); ok {
 		return rpc
 	}
@@ -507,7 +509,12 @@ func (s *server) rpcErrorOf(err error) *rpcError {
 		return newRPCError(ee.Code, ee.Message, ee.Data)
 	}
 	if s.opts.Log != nil {
-		s.opts.Log(err)
+		failure := &InternalError{RequestID: s.opts.RequestID, Err: err}
+		failure.Method, _ = message["method"].(string)
+		if failure.Method == "tools/call" {
+			failure.Tool, _ = objectOf(message["params"])["name"].(string)
+		}
+		s.opts.Log(failure)
 	}
 	return newRPCError(internalError, "Internal error", nil)
 }
@@ -672,7 +679,7 @@ func (s *server) streamEvents(w http.ResponseWriter, ctx context.Context, params
 	// Validate caller access and delivery mode before committing SSE headers.
 	allowed, err := s.opts.Events.List(ctx, s.opts.Caller)
 	if err != nil {
-		jsonResponse(w, http.StatusOK, errorMessage(s.rpcErrorOf(err), id))
+		jsonResponse(w, http.StatusOK, errorMessage(s.rpcErrorOf(err, map[string]any{"method": "events/stream"}), id))
 		return
 	}
 	var found *EventDefinition
@@ -720,7 +727,7 @@ func (s *server) streamEvents(w http.ResponseWriter, ctx context.Context, params
 	})
 	if err != nil {
 		_, _ = w.Write([]byte("event: message\ndata: "))
-		_, _ = w.Write(errorMessage(s.rpcErrorOf(err), id))
+		_, _ = w.Write(errorMessage(s.rpcErrorOf(err, map[string]any{"method": "events/stream"}), id))
 		_, _ = w.Write([]byte("\n\n"))
 	} else {
 		done := map[string]any{

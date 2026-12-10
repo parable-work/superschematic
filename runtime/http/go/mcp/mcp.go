@@ -87,7 +87,9 @@ type Options struct {
 	// fresh one unless given.
 	RequestID string
 	// Log hears a tool set's failure, which the wire answers as the
-	// internal error with no message of its own; nil drops it.
+	// internal error with no message of its own, as an *InternalError
+	// that names the request, the method and the tool (#1170); nil drops
+	// it.
 	Log func(err error)
 	// Tasks is the optional MCP Tasks backend (io.modelcontextprotocol/tasks, SEP-2663).
 	Tasks TaskSet
