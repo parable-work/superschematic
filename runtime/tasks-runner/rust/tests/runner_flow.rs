@@ -189,10 +189,18 @@ fn parse_args_supports_all_flags_and_validation() {
         "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918",
         "--output-store",
         "/tmp/out-store",
+        "--workspace-dir",
+        "/work/custom",
+        "--image-map",
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=registry.example/ci:a",
+        "--image-map",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=registry.example/ci:b",
         "--cores",
         "8",
         "--memory-gb",
         "16",
+        "--max-concurrency",
+        "6",
         "--label",
         "gpu",
         "--label",
@@ -223,15 +231,26 @@ fn parse_args_supports_all_flags_and_validation() {
     assert_eq!(cfg.section, "forge");
     assert_eq!(cfg.task_file, "ops/tasks.json");
     assert_eq!(cfg.plan_bin, "/usr/local/bin/superschematic");
+    assert_eq!(cfg.workspace_dir, "/work/custom");
+    assert_eq!(cfg.image_map.len(), 2);
+    assert_eq!(
+        cfg.image_map
+            .get("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .map(String::as_str),
+        Some("registry.example/ci:a")
+    );
     assert_eq!(cfg.cores, 8);
     assert_eq!(cfg.memory_gb, 16);
+    assert_eq!(cfg.max_concurrency, 6);
     assert_eq!(cfg.labels, vec!["gpu", "arm64"]);
     assert_eq!(cfg.poll_interval_ms, 100);
     assert_eq!(cfg.git_mode, GitMode::Clone);
     assert_eq!(cfg.pod_ready_timeout_secs, 300);
     assert!(cfg.once);
+}
 
-    // Defaults use bundle mode and 240s readiness timeout.
+#[test]
+fn parse_args_defaults_and_validation() {
     let ParsedArgs::Run(defaults) =
         parse_args(["--forge-url", "http://x", "--pods-url", "http://y"]).unwrap()
     else {
@@ -239,6 +258,37 @@ fn parse_args_supports_all_flags_and_validation() {
     };
     assert_eq!(defaults.git_mode, GitMode::Bundle);
     assert_eq!(defaults.pod_ready_timeout_secs, 240);
+    assert_eq!(defaults.max_concurrency, 4);
+    assert_eq!(defaults.workspace_dir, "/workspace");
+    assert!(defaults.image_map.is_empty());
+
+    assert!(parse_args([
+        "--forge-url",
+        "http://x",
+        "--pods-url",
+        "http://y",
+        "--max-concurrency",
+        "0",
+    ])
+    .is_err());
+    assert!(parse_args([
+        "--forge-url",
+        "http://x",
+        "--pods-url",
+        "http://y",
+        "--workspace-dir",
+        "",
+    ])
+    .is_err());
+    assert!(parse_args([
+        "--forge-url",
+        "http://x",
+        "--pods-url",
+        "http://y",
+        "--image-map",
+        "missing-equals",
+    ])
+    .is_err());
 }
 
 #[test]
@@ -263,6 +313,10 @@ fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
         tasks_runner_pod_ready_timeout_secs: 180,
         tasks_runner_cores: 6,
         tasks_runner_memory_gb: 12,
+        tasks_runner_max_concurrency: 3,
+        tasks_runner_workspace_dir: "/env/work".into(),
+        tasks_runner_image_map:
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111=img:one".into(),
         tasks_runner_poll_interval_ms: 250,
     };
 
@@ -287,6 +341,14 @@ fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
     assert_eq!(cfg.git_mode, GitMode::Bundle);
     assert_eq!(cfg.cores, 6);
     assert_eq!(cfg.memory_gb, 12);
+    assert_eq!(cfg.max_concurrency, 3);
+    assert_eq!(cfg.workspace_dir, "/env/work");
+    assert_eq!(
+        cfg.image_map
+            .get("sha256:1111111111111111111111111111111111111111111111111111111111111111")
+            .map(String::as_str),
+        Some("img:one")
+    );
     assert_eq!(cfg.pod_ready_timeout_secs, 180);
 }
 
@@ -321,6 +383,30 @@ fn parse_args_help_and_invalid_flags() {
             "http://y",
             "--pod-ready-timeout-secs",
             "0",
+        ],
+        vec![
+            "--forge-url",
+            "http://x",
+            "--pods-url",
+            "http://y",
+            "--max-concurrency",
+            "0",
+        ],
+        vec![
+            "--forge-url",
+            "http://x",
+            "--pods-url",
+            "http://y",
+            "--workspace-dir",
+            "",
+        ],
+        vec![
+            "--forge-url",
+            "http://x",
+            "--pods-url",
+            "http://y",
+            "--image-map",
+            "missing-equals",
         ],
         vec![
             "--forge-url",
@@ -627,8 +713,11 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
         plan_bin: "superschematic".into(),
         plan_image_digest: Some(img.into()),
         output_store: store.path().to_path_buf(),
+        workspace_dir: "/workspace".into(),
+        image_map: BTreeMap::new(),
         cores: 4,
         memory_gb: 8,
+        max_concurrency: 1,
         labels: vec!["fast".into()],
         poll_interval_ms: 10,
         git_mode: GitMode::Clone,
@@ -817,8 +906,11 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
         plan_bin: "superschematic".into(),
         plan_image_digest: None,
         output_store: store.path().to_path_buf(),
+        workspace_dir: "/workspace".into(),
+        image_map: BTreeMap::new(),
         cores: 2,
         memory_gb: 4,
+        max_concurrency: 1,
         labels: vec![],
         poll_interval_ms: 10,
         git_mode: GitMode::Clone,
@@ -982,8 +1074,11 @@ async fn template_409_reuses_existing_and_sse_decodes_utf8_and_base64_payloads()
         plan_bin: "superschematic".into(),
         plan_image_digest: Some(img.into()),
         output_store: store.path().to_path_buf(),
+        workspace_dir: "/workspace".into(),
+        image_map: BTreeMap::new(),
         cores: 2,
         memory_gb: 4,
+        max_concurrency: 1,
         labels: vec![],
         poll_interval_ms: 10,
         git_mode: GitMode::Clone,
@@ -1212,8 +1307,11 @@ async fn bundle_mode_fetches_on_host_and_stages_airgapped_bundle_into_pod() {
         plan_bin: "superschematic".into(),
         plan_image_digest: Some(img.into()),
         output_store: store.path().to_path_buf(),
+        workspace_dir: "/workspace".into(),
+        image_map: BTreeMap::new(),
         cores: 2,
         memory_gb: 4,
+        max_concurrency: 1,
         labels: vec![],
         poll_interval_ms: 10,
         git_mode: GitMode::Bundle,
@@ -1427,8 +1525,11 @@ async fn provision_pod_retries_without_context_on_400_unknown_fields() {
         plan_bin: "superschematic".into(),
         plan_image_digest: None,
         output_store: store.path().to_path_buf(),
+        workspace_dir: "/workspace".into(),
+        image_map: BTreeMap::new(),
         cores: 1,
         memory_gb: 2,
+        max_concurrency: 1,
         labels: vec![],
         poll_interval_ms: 10,
         git_mode: GitMode::Clone,
@@ -1461,4 +1562,429 @@ async fn provision_pod_retries_without_context_on_400_unknown_fields() {
     );
     assert_eq!(tries[1].1["labels"]["repository"], "demo/compat");
     assert_eq!(tries[1].1["labels"]["task"], "hello");
+}
+
+#[tokio::test]
+async fn concurrent_pool_executes_checks_in_parallel_tracks_free_resources_and_drains_once() {
+    let sha = "e".repeat(40);
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let task_file_json = json!({
+        "version": 2,
+        "image": img,
+        "platform": "linux/amd64",
+        "tasks": {
+            "alpha": { "run": ["echo", "alpha"], "hermetic": true },
+            "beta":  { "run": ["echo", "beta"],  "hermetic": true },
+            "gamma": { "run": ["echo", "gamma"], "hermetic": true }
+        }
+    })
+    .to_string();
+
+    #[derive(Default)]
+    struct ForgeState {
+        queue: VecDeque<Value>,
+        claim_requests: Vec<Value>,
+        reported: Vec<String>,
+        enqueued_gamma: bool,
+    }
+    let forge_state = Arc::new(Mutex::new(ForgeState::default()));
+    {
+        let mut st = forge_state.lock().unwrap();
+        for (id, name) in [("chk-alpha", "alpha"), ("chk-beta", "beta")] {
+            st.queue.push_back(json!({
+                "check": { "id": id, "name": name, "pipelineRunId": "run-par", "sha": sha },
+                "repository": "demo/parallel",
+                "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/parallel.git",
+                "sha": sha,
+                "tier": "pr",
+                "imageDigest": img,
+                "platform": "linux/amd64",
+                "uses": [],
+                "cores": 2,
+                "memoryGb": 3,
+                "timeoutSeconds": 120,
+                "leaseToken": format!("lease-{name}")
+            }));
+        }
+    }
+
+    let fs_ref = Arc::clone(&forge_state);
+    let sha_c = sha.clone();
+    let img_c = img.to_string();
+    let forge_url = start_mock_server(move |req| {
+        let mut st = fs_ref.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/runners/register") => ok_json(json!({"id": "runner-par-1"})),
+            ("POST", "/api/runners/claim") => {
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                st.claim_requests.push(body);
+                if let Some(next) = st.queue.pop_front() {
+                    ok_json(next)
+                } else {
+                    ok_json(Value::Null)
+                }
+            }
+            ("POST", p) if p.ends_with("/report") => {
+                st.reported.push(p.to_string());
+                // Once both parallel checks finish, unlock downstream `gamma` to prove
+                // `--once` drains newly unblocked checks before exiting.
+                if st.reported.len() == 2 && !st.enqueued_gamma {
+                    st.enqueued_gamma = true;
+                    st.queue.push_back(json!({
+                        "check": { "id": "chk-gamma", "name": "gamma", "pipelineRunId": "run-par", "sha": sha_c },
+                        "repository": "demo/parallel",
+                        "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/parallel.git",
+                        "sha": sha_c,
+                        "tier": "pr",
+                        "imageDigest": img_c,
+                        "platform": "linux/amd64",
+                        "uses": [],
+                        "cores": 1,
+                        "memoryGb": 1,
+                        "timeoutSeconds": 120,
+                        "leaseToken": "lease-gamma"
+                    }));
+                }
+                ok_json(json!({"id": "chk-done"}))
+            }
+            ("POST", p) if p.ends_with("/heartbeat") => ok_json(json!({"ok": true})),
+            _ => (
+                404,
+                "application/json".into(),
+                json!({"error": "not found"}).to_string(),
+            ),
+        }
+    })
+    .await;
+
+    // Barrier: pod-1 and pod-2 executions stay in `running` state until BOTH
+    // pods have simultaneously started an execution, proving genuine concurrency.
+    #[derive(Default)]
+    struct PodsState {
+        next_pod: u32,
+        next_exec: u32,
+        active_pods: std::collections::BTreeSet<String>,
+        saw_two_concurrent: bool,
+        deleted_pods: Vec<String>,
+    }
+    let pods_state = Arc::new(Mutex::new(PodsState::default()));
+    let ps_ref = Arc::clone(&pods_state);
+    let file_b64 = BASE64.encode(task_file_json.as_bytes());
+    let pods_url = start_mock_server(move |req| {
+        let mut st = ps_ref.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/capabilities") => {
+                ok_json(json!({"profiles": [{"profileId": "par-v1"}]}))
+            }
+            ("POST", "/api/v1/pods") => {
+                st.next_pod += 1;
+                let id = format!("pod-p-{}", st.next_pod);
+                st.active_pods.insert(id.clone());
+                if st.active_pods.len() >= 2 {
+                    st.saw_two_concurrent = true;
+                }
+                created_json(json!({"podId": id}))
+            }
+            ("GET", p)
+                if p.starts_with("/api/v1/pods/")
+                    && !p.contains("/executions")
+                    && !p.contains("/files") =>
+            {
+                ok_json(
+                    json!({"state": "running", "runtimeEpoch": 1, "readiness": {"commands_ready": true}}),
+                )
+            }
+            ("POST", p) if p.ends_with("/executions") => {
+                st.next_exec += 1;
+                let id = format!("exec-p-{}", st.next_exec);
+                created_json(json!({"id": id, "state": "running"}))
+            }
+            ("GET", p) if p.contains("/executions/") && !p.ends_with("/events?cursor=0") => {
+                let id = p.rsplit('/').next().unwrap_or("exec-p-1");
+                if st.saw_two_concurrent {
+                    ok_json(json!({"id": id, "state": "exited", "exitCode": 0}))
+                } else {
+                    ok_json(json!({"id": id, "state": "running"}))
+                }
+            }
+            ("GET", p) if p.ends_with("/events?cursor=0") => (
+                200,
+                "text/event-stream".into(),
+                "data: {\"payload\":\"ok\\n\",\"encoding\":\"utf8\"}\n\n".into(),
+            ),
+            ("GET", p) if p.contains("tasks.json") => ok_json(json!({"contentBase64": file_b64})),
+            ("DELETE", p) if p.starts_with("/api/v1/pods/") => {
+                let pod_id = p.trim_start_matches("/api/v1/pods/").to_string();
+                st.active_pods.remove(&pod_id);
+                st.deleted_pods.push(pod_id.clone());
+                ok_json(json!({"podId": pod_id}))
+            }
+            _ => (
+                404,
+                "application/json".into(),
+                json!({"error": "not found"}).to_string(),
+            ),
+        }
+    })
+    .await;
+
+    let store = TempDir::new("parallel-store");
+    let cfg = RunnerConfig {
+        forge_url: forge_url.clone(),
+        forge_token: None,
+        pods_url: pods_url.clone(),
+        pods_token: None,
+        pods_template_id: Some("tpl-par".into()),
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        name: "par-runner".into(),
+        trust_class: "untrusted-ci".into(),
+        platform: "linux/amd64".into(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: None,
+        output_store: store.path().to_path_buf(),
+        workspace_dir: "/workspace".into(),
+        image_map: BTreeMap::new(),
+        cores: 4,
+        memory_gb: 8,
+        max_concurrency: 2,
+        labels: vec![],
+        poll_interval_ms: 5,
+        git_mode: GitMode::Clone,
+        pod_ready_timeout_secs: 30,
+        once: true,
+    };
+
+    let mut runner = Runner::with_clients(
+        cfg,
+        ForgeClient::new(&forge_url, None).unwrap(),
+        PodsClient::new(&pods_url, None)
+            .unwrap()
+            .with_poll_interval(Duration::from_millis(5)),
+    );
+    let count = tokio::time::timeout(Duration::from_secs(15), runner.run())
+        .await
+        .expect("concurrent pool did not deadlock")
+        .expect("concurrent run succeeded");
+    assert_eq!(count, 3, "expected alpha + beta + downstream gamma");
+
+    let p_st = pods_state.lock().unwrap();
+    assert!(
+        p_st.saw_two_concurrent,
+        "expected two pods to execute concurrently"
+    );
+    assert_eq!(p_st.deleted_pods.len(), 3);
+
+    let f_st = forge_state.lock().unwrap();
+    assert_eq!(f_st.reported.len(), 3);
+    // First claim advertised full capacity (4 cores, 8 GB); second claim
+    // advertised remaining free capacity (2 cores, 5 GB) while alpha was in flight.
+    assert_eq!(f_st.claim_requests[0]["freeCores"], 4);
+    assert_eq!(f_st.claim_requests[0]["freeMemoryGb"], 8);
+    assert_eq!(f_st.claim_requests[1]["freeCores"], 2);
+    assert_eq!(f_st.claim_requests[1]["freeMemoryGb"], 5);
+}
+
+#[tokio::test]
+async fn image_map_and_workspace_dir_select_per_digest_template_and_cwd() {
+    let sha = "f".repeat(40);
+    let img_a = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+    let img_b = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    let task_file_json = json!({
+        "version": 2,
+        "image": img_a,
+        "platform": "linux/amd64",
+        "tasks": {
+            "t1": { "run": ["true"], "hermetic": true },
+            "t2": { "run": ["true"], "hermetic": true },
+            "t3": { "run": ["true"], "hermetic": true }
+        }
+    })
+    .to_string();
+
+    let queue = Arc::new(Mutex::new(VecDeque::from([
+        json!({
+            "check": { "id": "chk-1", "name": "t1", "pipelineRunId": "run-img", "sha": sha },
+            "repository": "demo/img",
+            "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/img.git",
+            "sha": sha,
+            "imageDigest": img_a,
+            "platform": "linux/amd64",
+            "uses": [],
+            "cores": 1,
+            "memoryGb": 1,
+            "timeoutSeconds": 60,
+            "leaseToken": "l1"
+        }),
+        json!({
+            "check": { "id": "chk-2", "name": "t2", "pipelineRunId": "run-img", "sha": sha },
+            "repository": "demo/img",
+            "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/img.git",
+            "sha": sha,
+            "imageDigest": img_a,
+            "platform": "linux/amd64",
+            "uses": [],
+            "cores": 1,
+            "memoryGb": 1,
+            "timeoutSeconds": 60,
+            "leaseToken": "l2"
+        }),
+        json!({
+            "check": { "id": "chk-3", "name": "t3", "pipelineRunId": "run-img", "sha": sha },
+            "repository": "demo/img",
+            "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/img.git",
+            "sha": sha,
+            "imageDigest": img_b,
+            "platform": "linux/amd64",
+            "uses": [],
+            "cores": 1,
+            "memoryGb": 1,
+            "timeoutSeconds": 60,
+            "leaseToken": "l3"
+        }),
+    ])));
+
+    let q_ref = Arc::clone(&queue);
+    let forge_url = start_mock_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/runners/register") => ok_json(json!({"id": "runner-img-1"})),
+        ("POST", "/api/runners/claim") => {
+            if let Some(next) = q_ref.lock().unwrap().pop_front() {
+                ok_json(next)
+            } else {
+                ok_json(Value::Null)
+            }
+        }
+        ("POST", p) if p.ends_with("/report") => ok_json(json!({"id": "chk"})),
+        _ => (
+            404,
+            "application/json".into(),
+            json!({"error": "not found"}).to_string(),
+        ),
+    })
+    .await;
+
+    #[derive(Default)]
+    struct PodsState {
+        next_tpl: u32,
+        next_pod: u32,
+        templates: Vec<Value>,
+        pod_templates: Vec<String>,
+        exec_cwds: Vec<String>,
+    }
+    let pods_state = Arc::new(Mutex::new(PodsState::default()));
+    let ps_ref = Arc::clone(&pods_state);
+    let file_b64 = BASE64.encode(task_file_json.as_bytes());
+    let pods_url = start_mock_server(move |req| {
+        let mut st = ps_ref.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/capabilities") => {
+                ok_json(json!({"profiles": [{"profileId": "img-v1"}]}))
+            }
+            ("POST", "/api/v1/templates") => {
+                st.next_tpl += 1;
+                let id = format!("tpl-{}", st.next_tpl);
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                let name = body["name"].as_str().unwrap_or_default().to_string();
+                let digest = body["digest"].as_str().unwrap_or_default().to_string();
+                st.templates.push(body);
+                created_json(json!({"id": id, "name": name, "digest": digest}))
+            }
+            ("POST", "/api/v1/pods") => {
+                st.next_pod += 1;
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                st.pod_templates
+                    .push(body["templateId"].as_str().unwrap().to_string());
+                created_json(json!({"podId": format!("pod-i-{}", st.next_pod)}))
+            }
+            ("GET", p)
+                if p.starts_with("/api/v1/pods/")
+                    && !p.contains("/executions")
+                    && !p.contains("/files") =>
+            {
+                ok_json(
+                    json!({"state": "running", "runtimeEpoch": 1, "readiness": {"commands_ready": true}}),
+                )
+            }
+            ("POST", p) if p.ends_with("/executions") => {
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                st.exec_cwds
+                    .push(body["cwd"].as_str().unwrap().to_string());
+                created_json(json!({"id": "exec-i", "state": "running"}))
+            }
+            ("GET", p) if p.contains("/executions/") && !p.ends_with("/events?cursor=0") => {
+                ok_json(json!({"id": "exec-i", "state": "exited", "exitCode": 0}))
+            }
+            ("GET", p) if p.ends_with("/events?cursor=0") => (
+                200,
+                "text/event-stream".into(),
+                "data: {\"payload\":\"ok\\n\",\"encoding\":\"utf8\"}\n\n".into(),
+            ),
+            ("GET", p) if p.contains("tasks.json") => ok_json(json!({"contentBase64": file_b64})),
+            ("DELETE", p) if p.starts_with("/api/v1/pods/") => ok_json(json!({})),
+            _ => (
+                404,
+                "application/json".into(),
+                json!({"error": "not found"}).to_string(),
+            ),
+        }
+    })
+    .await;
+
+    let store = TempDir::new("img-store");
+    let mut image_map = BTreeMap::new();
+    image_map.insert(img_a.to_string(), "registry.example/ci:a".to_string());
+    image_map.insert(img_b.to_string(), "registry.example/ci:b".to_string());
+    let cfg = RunnerConfig {
+        forge_url: forge_url.clone(),
+        forge_token: None,
+        pods_url: pods_url.clone(),
+        pods_token: None,
+        pods_template_id: None,
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        name: "img-runner".into(),
+        trust_class: "untrusted-ci".into(),
+        platform: "linux/amd64".into(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: None,
+        output_store: store.path().to_path_buf(),
+        workspace_dir: "/work/ci".into(),
+        image_map,
+        cores: 2,
+        memory_gb: 4,
+        max_concurrency: 1,
+        labels: vec![],
+        poll_interval_ms: 5,
+        git_mode: GitMode::Clone,
+        pod_ready_timeout_secs: 30,
+        once: true,
+    };
+
+    let mut runner = Runner::with_clients(
+        cfg,
+        ForgeClient::new(&forge_url, None).unwrap(),
+        PodsClient::new(&pods_url, None)
+            .unwrap()
+            .with_poll_interval(Duration::from_millis(5)),
+    );
+    let count = runner.run().await.expect("image map run");
+    assert_eq!(count, 3);
+
+    let p_st = pods_state.lock().unwrap();
+    // 1 default template + 1 for img_a (cached across t1 & t2) + 1 for img_b = 3 total.
+    assert_eq!(p_st.templates.len(), 3);
+    assert_eq!(p_st.templates[0]["imageRef"], "local:shell");
+    assert_eq!(p_st.templates[0]["defaultWorkdir"], "/work/ci");
+    assert_eq!(p_st.templates[1]["imageRef"], "registry.example/ci:a");
+    assert_eq!(p_st.templates[1]["defaultWorkdir"], "/work/ci");
+    assert_eq!(p_st.templates[2]["imageRef"], "registry.example/ci:b");
+    assert_eq!(p_st.templates[2]["defaultWorkdir"], "/work/ci");
+    // t1 and t2 reused tpl-2; t3 used tpl-3.
+    assert_eq!(p_st.pod_templates, vec!["tpl-2", "tpl-2", "tpl-3"]);
+    assert!(!p_st.exec_cwds.is_empty());
+    assert!(p_st.exec_cwds.iter().all(|c| c == "/work/ci"));
 }

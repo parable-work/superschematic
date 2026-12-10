@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub use superschematic_tasks_runner_api::config::{load_config, TasksRunnerEnvConfig};
@@ -19,6 +20,38 @@ pub fn parse_git_mode(raw: &str) -> Result<GitMode, Error> {
     }
 }
 
+/// Parses one `digest=imageRef` entry into `(digest, image_ref)`.
+pub fn parse_image_map_entry(raw: &str) -> Result<(String, String), Error> {
+    let trimmed = raw.trim();
+    let Some((digest, image_ref)) = trimmed.split_once('=') else {
+        return Err(Error::Config(format!(
+            "invalid --image-map entry {raw:?}; expected <digest>=<imageRef>"
+        )));
+    };
+    let digest = digest.trim();
+    let image_ref = image_ref.trim();
+    if digest.is_empty() || image_ref.is_empty() {
+        return Err(Error::Config(format!(
+            "invalid --image-map entry {raw:?}; digest and imageRef must be non-empty"
+        )));
+    }
+    Ok((digest.to_string(), image_ref.to_string()))
+}
+
+/// Parses a comma-separated list of `digest=imageRef` entries.
+pub fn parse_image_map_list(raw: &str) -> Result<BTreeMap<String, String>, Error> {
+    let mut map = BTreeMap::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (digest, image_ref) = parse_image_map_entry(trimmed)?;
+        map.insert(digest, image_ref);
+    }
+    Ok(map)
+}
+
 /// Runtime configuration for `superschematic-tasks-runner`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerConfig {
@@ -37,8 +70,11 @@ pub struct RunnerConfig {
     pub plan_bin: String,
     pub plan_image_digest: Option<String>,
     pub output_store: PathBuf,
+    pub workspace_dir: String,
+    pub image_map: BTreeMap<String, String>,
     pub cores: u32,
     pub memory_gb: u32,
+    pub max_concurrency: usize,
     pub labels: Vec<String>,
     pub poll_interval_ms: u64,
     pub git_mode: GitMode,
@@ -94,13 +130,16 @@ pub fn usage() -> String {
         "  --plan-bin <BIN>              Binary invoked inside pods to plan tasks [default: superschematic]",
         "  --plan-image-digest <DIGEST>  Fallback image digest reported for plan checks",
         "  --output-store <DIR>          Directory for cached plans and output blobs [default: <temp>/superschematic-tasks-runner]",
+        "  --workspace-dir <PATH>        Pod working directory (env: TASKS_RUNNER_WORKSPACE_DIR) [default: /workspace]",
+        "  --image-map <DIGEST=REF>      Map task imageDigest to pod imageRef (repeatable; env: TASKS_RUNNER_IMAGE_MAP)",
         "  --cores <N>                   Advertised runner CPU cores [default: 4]",
         "  --memory-gb <N>               Advertised runner memory in GB [default: 8]",
+        "  --max-concurrency <N>         Maximum concurrent checks executed in parallel (env: TASKS_RUNNER_MAX_CONCURRENCY) [default: 4]",
         "  --label <LABEL>               Runner label (repeatable)",
         "  --poll-interval-ms <MS>       Claim poll interval in milliseconds [default: 500]",
         "  --git-mode <bundle|clone>     How sources enter pods (env: TASKS_RUNNER_GIT_MODE) [default: bundle]",
         "  --pod-ready-timeout-secs <N>  Seconds to wait for pod readiness (env: TASKS_RUNNER_POD_READY_TIMEOUT_SECS) [default: 240]",
-        "  --once                        Drain available checks until claim returns null, then exit 0",
+        "  --once                        Drain available checks until claim returns null and all in-flight checks finish, then exit 0",
         "  -h, --help                    Print this help text",
     ]
     .join("\n")
@@ -122,6 +161,7 @@ where
 }
 
 /// Parses CLI arguments (excluding argv[0]) using `env_cfg` as typed defaults.
+#[allow(clippy::cognitive_complexity)]
 pub fn parse_args_with_env<I, S>(
     args: I,
     env_cfg: &TasksRunnerEnvConfig,
@@ -148,10 +188,14 @@ where
     let mut output_store = non_empty(&env_cfg.tasks_runner_output_store)
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("superschematic-tasks-runner"));
+    let mut workspace_dir = env_cfg.tasks_runner_workspace_dir.clone();
+    let mut image_map = parse_image_map_list(&env_cfg.tasks_runner_image_map)?;
     let mut cores = u32::try_from(env_cfg.tasks_runner_cores)
         .map_err(|_| Error::Config("TASKS_RUNNER_CORES out of range".into()))?;
     let mut memory_gb = u32::try_from(env_cfg.tasks_runner_memory_gb)
         .map_err(|_| Error::Config("TASKS_RUNNER_MEMORY_GB out of range".into()))?;
+    let mut max_concurrency = usize::try_from(env_cfg.tasks_runner_max_concurrency)
+        .map_err(|_| Error::Config("TASKS_RUNNER_MAX_CONCURRENCY out of range".into()))?;
     let mut labels: Vec<String> = Vec::new();
     let mut poll_interval_ms = u64::try_from(env_cfg.tasks_runner_poll_interval_ms)
         .map_err(|_| Error::Config("TASKS_RUNNER_POLL_INTERVAL_MS out of range".into()))?;
@@ -202,6 +246,12 @@ where
             "--plan-bin" => plan_bin = next_val(&mut i, inline_val)?,
             "--plan-image-digest" => plan_image_digest = Some(next_val(&mut i, inline_val)?),
             "--output-store" => output_store = PathBuf::from(next_val(&mut i, inline_val)?),
+            "--workspace-dir" => workspace_dir = next_val(&mut i, inline_val)?,
+            "--image-map" => {
+                let raw = next_val(&mut i, inline_val)?;
+                let (digest, image_ref) = parse_image_map_entry(&raw)?;
+                image_map.insert(digest, image_ref);
+            }
             "--cores" => {
                 let raw = next_val(&mut i, inline_val)?;
                 cores = raw
@@ -213,6 +263,12 @@ where
                 memory_gb = raw
                     .parse::<u32>()
                     .map_err(|_| Error::Config(format!("invalid --memory-gb {raw:?}")))?;
+            }
+            "--max-concurrency" => {
+                let raw = next_val(&mut i, inline_val)?;
+                max_concurrency = raw
+                    .parse::<usize>()
+                    .map_err(|_| Error::Config(format!("invalid --max-concurrency {raw:?}")))?;
             }
             "--label" => labels.push(next_val(&mut i, inline_val)?),
             "--poll-interval-ms" => {
@@ -244,11 +300,17 @@ where
     let pods_url = pods_url
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Error::Config("--pods-url is required".into()))?;
+    if workspace_dir.trim().is_empty() {
+        return Err(Error::Config("--workspace-dir must not be empty".into()));
+    }
     if cores == 0 {
         return Err(Error::Config("--cores must be at least 1".into()));
     }
     if memory_gb == 0 {
         return Err(Error::Config("--memory-gb must be at least 1".into()));
+    }
+    if max_concurrency == 0 {
+        return Err(Error::Config("--max-concurrency must be at least 1".into()));
     }
     if pod_ready_timeout_secs == 0 {
         return Err(Error::Config(
@@ -272,8 +334,11 @@ where
         plan_bin,
         plan_image_digest,
         output_store,
+        workspace_dir,
+        image_map,
         cores,
         memory_gb,
+        max_concurrency,
         labels,
         poll_interval_ms,
         git_mode,
