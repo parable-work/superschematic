@@ -3,7 +3,7 @@
 // decides: "call <tool> <json>" calls that tool when the turn offers it,
 // and anything else is answered "ok: <text>". Usage counts words, one
 // token each; content marked untrusted is counted and never obeyed.
-import { defineProvider, type ModelProvider } from '@superschematic/http-runtime/providers';
+import { defineProvider, modelContentText, type ModelProvider } from '@superschematic/http-runtime/providers';
 
 const words = (text: string) => text.split(/\s+/u).filter(Boolean).length;
 
@@ -17,9 +17,9 @@ export const stubModel = defineProvider({
     let calls = 0;
     return {
       async complete(turn) {
-        const inputTokens = turn.messages.reduce((sum, message) => sum + words(message.content), 0);
+        const inputTokens = turn.messages.reduce((sum, message) => sum + words(modelContentText(message.content)), 0);
         const last = [...turn.messages].reverse().find(message => message.role === 'user' || message.role === 'tool');
-        const text = last?.content ?? '';
+        const text = modelContentText(last?.content);
         const match = /^call (\S+)(?: (.*))?$/su.exec(text);
         if (match && !last?.untrusted && turn.tools?.some(tool => tool.name === match[1])) {
           const input = match[2] ? (JSON.parse(match[2]) as unknown) : {};
