@@ -718,7 +718,11 @@ Tasks and families can depend on a task family in three ways:
 `replace` pointing at `schemas/dist/shop-db` while `go/worker/go.mod`
 uses no generated schema, `go-test-api` is wired only to
 `schema-build-shop-db.generated` (pending on its content digest) and
-`go-test-worker` gets no edge and a ready key.
+`go-test-worker` gets no edge and a ready key. When `by: "covering"`
+targets a `schema` family, it also includes transitive schema service
+dependencies of each matched unit (on the matching platform) so
+generated packages that import other untracked generated schema packages
+receive their full dependency closure.
 
 ### Per-unit overrides
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
 )
@@ -656,6 +657,7 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 	// tasks, and family members). For tasks using a family by "covering", resolve
 	// their inputs first (memoized in in.resolved) so res.generated is available
 	// before WorkHash and Order run.
+	schemaDeps := newSchemaDepsCache(in.Tree, file, familyUnits)
 	allNames := outFile.Names()
 	for _, name := range allNames {
 		task := outFile.Tasks[name]
@@ -686,9 +688,9 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 
 		expandedUses, err := expandTaskUses(
 			file, outFile, name, isFamilyMember, meta, rawUses,
-			taskPlatformMembers, taskPlatformOrder,
+			members, taskPlatformMembers, taskPlatformOrder,
 			familyAllConcrete, familyConcreteByPlat, familyUnitByPlat,
-			failedFamilies, generated, strict,
+			failedFamilies, generated, schemaDeps, strict,
 		)
 		if err != nil {
 			return nil, err
@@ -1153,6 +1155,7 @@ func expandTaskUses(
 	isMember bool,
 	meta memberMeta,
 	rawUses []tasks.Use,
+	members map[string]memberMeta,
 	taskPlatformMembers map[string]map[string]string,
 	taskPlatformOrder map[string][]string,
 	familyAllConcrete map[string][]string,
@@ -1160,6 +1163,7 @@ func expandTaskUses(
 	familyUnitByPlat map[string]map[string]map[string]string,
 	failedFamilies map[string]bool,
 	generated []registry.TaskGeneratedPath,
+	schemaDeps *schemaDepsCache,
 	strict bool,
 ) ([]tasks.Use, error) {
 	if len(rawUses) == 0 {
@@ -1269,6 +1273,19 @@ func expandTaskUses(
 				}
 				return nil, err
 			}
+			if len(covering) > 0 && targetFam.Over.Kind == ir.TaskSchemaInput && schemaDeps != nil {
+				closed, err := expandCoveringSchemaDeps(
+					schemaDeps, taskName, use.Family, use.Output,
+					covering, candidateMembers, members, familyUnitByPlat[use.Family],
+				)
+				if err != nil {
+					if !strict {
+						continue
+					}
+					return nil, err
+				}
+				covering = closed
+			}
 			out = append(out, covering...)
 		default:
 			return nil, fmt.Errorf("task %s uses family %s with unknown by %q", taskName, use.Family, use.By)
@@ -1304,6 +1321,141 @@ func expandCoveringUses(
 		default:
 			sort.Strings(matched)
 			return nil, fmt.Errorf("task %s: %s names %s, which is covered by output %s of multiple members of %s (%s)", consumer, gen.From, gen.Path, outputName, targetLabel, strings.Join(matched, ", "))
+		}
+	}
+	return out, nil
+}
+
+type schemaUnitInfo struct {
+	rootDir string
+	service string
+}
+
+type schemaDepsCache struct {
+	tree          registry.TaskTree
+	rootsLoaded   bool
+	rootsByDir    map[string]SchemaRoot
+	preparedByDir map[string]*preparedSchemaRoot
+	reachedByKey  map[string][]string
+	unitInfo      map[string]map[string]schemaUnitInfo // family -> unit -> info
+	serviceToUnit map[string]map[string]string         // family -> service -> unit
+}
+
+func newSchemaDepsCache(tree registry.TaskTree, file *tasks.File, familyUnits map[string][]ExpandedUnit) *schemaDepsCache {
+	c := &schemaDepsCache{
+		tree:          tree,
+		preparedByDir: map[string]*preparedSchemaRoot{},
+		reachedByKey:  map[string][]string{},
+		unitInfo:      map[string]map[string]schemaUnitInfo{},
+		serviceToUnit: map[string]map[string]string{},
+	}
+	for _, famName := range file.FamilyNames() {
+		if file.Families[famName].Over.Kind != ir.TaskSchemaInput {
+			continue
+		}
+		infoByUnit := map[string]schemaUnitInfo{}
+		unitBySvc := map[string]string{}
+		for _, u := range familyUnits[famName] {
+			var spec SchemaSpec
+			if len(u.Spec) == 0 || json.Unmarshal(u.Spec, &spec) != nil || spec.Service == "" {
+				continue
+			}
+			infoByUnit[u.Unit] = schemaUnitInfo{
+				rootDir: strings.TrimSuffix(spec.Root, "/"),
+				service: spec.Service,
+			}
+			unitBySvc[spec.Service] = u.Unit
+		}
+		c.unitInfo[famName] = infoByUnit
+		c.serviceToUnit[famName] = unitBySvc
+	}
+	return c
+}
+
+func (c *schemaDepsCache) reachedServices(rootDir, service string) ([]string, error) {
+	key := rootDir + "\x00" + service
+	if cached, ok := c.reachedByKey[key]; ok {
+		return cached, nil
+	}
+	if !c.rootsLoaded {
+		c.rootsLoaded = true
+		c.rootsByDir = map[string]SchemaRoot{}
+		for _, r := range SchemaRoots(c.tree) {
+			c.rootsByDir[strings.TrimSuffix(r.Dir, "/")] = r
+		}
+	}
+	root, ok := c.rootsByDir[rootDir]
+	if !ok {
+		return []string{service}, nil
+	}
+	prep, ok := c.preparedByDir[rootDir]
+	if !ok {
+		var err error
+		prep, err = prepareSchemaRoot(c.tree, root)
+		if err != nil {
+			return nil, err
+		}
+		c.preparedByDir[rootDir] = prep
+	}
+	reached, _, err := prep.reach(c.tree, service)
+	if err != nil {
+		return nil, err
+	}
+	services := make([]string, 0, len(reached))
+	for svc := range reached {
+		services = append(services, svc)
+	}
+	sort.Strings(services)
+	c.reachedByKey[key] = services
+	return services, nil
+}
+
+// expandCoveringSchemaDeps closes directly matched members of a schema family
+// under the schema service dependency graph so generated packages that import
+// other generated schema packages (whose manifests are untracked) receive the
+// outputs of their transitive schema dependencies on the matching platform.
+func expandCoveringSchemaDeps(
+	cache *schemaDepsCache,
+	consumerName, famName, outputName string,
+	direct []tasks.Use,
+	candidateMembers []string,
+	members map[string]memberMeta,
+	unitByPlat map[string]map[string]string,
+) ([]tasks.Use, error) {
+	infoByUnit := cache.unitInfo[famName]
+	unitBySvc := cache.serviceToUnit[famName]
+	if len(infoByUnit) == 0 || len(unitBySvc) == 0 {
+		return direct, nil
+	}
+	candidateSet := make(map[string]bool, len(candidateMembers))
+	for _, m := range candidateMembers {
+		candidateSet[m] = true
+	}
+	out := make([]tasks.Use, 0, len(direct))
+	out = append(out, direct...)
+	for _, u := range direct {
+		meta, ok := members[u.Task]
+		if !ok {
+			continue
+		}
+		info, ok := infoByUnit[meta.Unit]
+		if !ok {
+			continue
+		}
+		services, err := cache.reachedServices(info.rootDir, info.service)
+		if err != nil {
+			return nil, err
+		}
+		for _, depSvc := range services {
+			depUnit, ok := unitBySvc[depSvc]
+			if !ok {
+				continue
+			}
+			depMember, ok := unitByPlat[depUnit][meta.Platform]
+			if !ok || depMember == consumerName || !candidateSet[depMember] {
+				continue
+			}
+			out = append(out, tasks.Use{Task: depMember, Output: outputName})
 		}
 	}
 	return out, nil
