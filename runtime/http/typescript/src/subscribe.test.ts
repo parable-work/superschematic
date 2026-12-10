@@ -25,6 +25,7 @@ import {
   SUBSCRIPTION_NOTIFY_CHANNEL,
   acceptsEventStream,
   attachSqliteSubscriptions,
+  behaviorSignalHook,
   canonicalJson,
   createSubscriptionHub,
   extractDeltaItems,
@@ -34,6 +35,7 @@ import {
   publishBehaviorSignals,
   subscriptionWatchParams,
   type OperationSubscribable,
+  type SubscriptionNotice,
 } from './subscribe.js';
 import { base62UUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
 
@@ -261,6 +263,32 @@ describe('a watch on a UUID (#1078)', () => {
     expect(matchesWatch(notice, watch, params, null)).toBe(true);
     expect(matchesWatch({ ...notice, key: customer.db }, watch, params, null)).toBe(false);
     expect(matchesWatch({ ...notice, by: { team_id: customer.db } }, watch, params, null)).toBe(false);
+  });
+
+  test("behaviorSignalHook hands a row's streams its signal with the key the ORM reports, hyphenated (#1169)", async () => {
+    const hub = createSubscriptionHub();
+    const heard: SubscriptionNotice[] = [];
+    hub.register(['order'], notice => {
+      if (notice !== undefined) heard.push(notice);
+    });
+    const watch = { table: 'Order', sqlTable: 'order', key: 'id' };
+    const params = subscriptionWatchParams([{ name: 'id', kind: 'uuid', required: true }], { id: order.wire });
+    await behaviorSignalHook(hub)([
+      { table: 'order', key: order.db, useId: 'Collaborative', name: 'presence', data: { clientId: 'b-1' }, ephemeral: true },
+      { table: 'order', key: order.db, useId: 'Collaborative', name: 'draftCommitted', data: { seq: 1 } },
+      // A signal about no row reaches no stream.
+      { table: 'order', key: null, useId: 'Collaborative', name: 'draftUpdate', data: {} },
+    ]);
+    expect(heard.map(notice => notice.signal)).toEqual([
+      { useId: 'Collaborative', name: 'presence', data: { clientId: 'b-1' }, ephemeral: true },
+      { useId: 'Collaborative', name: 'draftCommitted', data: { seq: 1 } },
+    ]);
+    for (const notice of heard) {
+      expect(notice.origin).toBe(hub.replicaId);
+      expect(matchesWatch(notice, watch, params, null)).toBe(true);
+    }
+    // The key in its wire form would wake no stream.
+    expect(matchesWatch({ ...heard[0]!, key: order.wire }, watch, params, null)).toBe(false);
   });
 
   test("a caller filter on a UUID column matches the caller's base62 subject", () => {

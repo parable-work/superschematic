@@ -733,6 +733,10 @@ type TypeScriptAPI struct {
 	// or is a background entrypoint.
 	Subscriptions string
 
+	// onWorkers is true for the copy of the API fetch.ts builds Deps of
+	// (OnWorkers): a Worker holds no subscription hub.
+	onWorkers bool
+
 	// Calls are Deps' clients.
 	Calls []TypeScriptCall
 
@@ -888,6 +892,12 @@ type TypeScriptDatabase struct {
 	// hub has no listener: its commits reach the hub in the process (#891).
 	SubscriptionsHub      string
 	SubscriptionsListener string
+
+	// Signals is true when a table of the database composes a behavior
+	// that declares signals (D77's primitive 2): with SubscriptionsHub set,
+	// a server opens the repositories of every API on the database with
+	// onBehaviorSignals publishing them to the hub (#1169).
+	Signals bool
 
 	// Store is the variable of the identity store over the pool when an
 	// API on the database authenticates with the identity runtime (D50),
@@ -1424,6 +1434,10 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			}
 			if o.DepsORM() {
 				api.ORM = true
+				// The signals its behaviors send reach the streams open on
+				// their rows through the database's hub, when it has one
+				// (#1169).
+				d.Signals = d.Signals || o.BehaviorSignals
 				// orm.ts of a database whose fields are behaviors imports
 				// the behaviors' core (D103).
 				s.Rules = s.Rules || o.TableBehaviors
@@ -1914,6 +1928,28 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 	return out
 }
 
+// SignalHub is the hub its repositories publish the signals of the
+// database's behaviors to (#1169), which ts-deps opens Deps.orm with as
+// onBehaviorSignals: behaviorSignalHook(hub), so the signals a committed
+// transaction sent reach the streams open on their rows, the draft of a
+// Collaborative row's among them. Empty for an API whose database has no
+// subscription hub, which only a server that mounts @subscribable routes
+// makes, or no table whose behavior declares signals, and in fetch.ts.
+func (a *TypeScriptAPI) SignalHub() string {
+	if a.onWorkers || !a.ORM || a.Database == nil || !a.Database.Signals {
+		return ""
+	}
+	return a.Database.SubscriptionsHub
+}
+
+// OnWorkers is the API as fetch.ts builds its Deps: a Worker opens no
+// subscription hub, so its repositories publish no signals.
+func (a *TypeScriptAPI) OnWorkers() *TypeScriptAPI {
+	c := *a
+	c.onWorkers = true
+	return &c
+}
+
 // IdentityStoreImports are the identity stores main.ts imports from the
 // runtime's ./identity entry: postgresIdentityStore over a pool, and
 // sqlDatabaseIdentityStore over a sqlite-first database's file (D116).
@@ -2045,6 +2081,9 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 	}
 	if len(s.SQLiteSubscriptionDatabases()) > 0 {
 		out = append(out, "attachSqliteSubscriptions")
+	}
+	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.SignalHub() != "" }) {
+		out = append(out, "behaviorSignalHook")
 	}
 	if s.HasMultiplexWebSocket() {
 		out = append(out, "multiplexWebSockets", "type MultiplexServerSocket", "type MultiplexSocketData")

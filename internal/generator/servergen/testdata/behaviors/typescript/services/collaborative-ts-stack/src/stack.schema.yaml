@@ -1,0 +1,18 @@
+# fixture-collaborative-api in TypeScript on the local target (#697): its
+# default server serves the Collaborative operations of
+# fixture-collaborative-db's Note, the draft's stream among them.
+kind: Stack
+types:
+  Notes:
+    name: Notes
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: fixture-collaborative-api, kind: API }
+      expose:
+        - service: { name: fixture-collaborative-api, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local

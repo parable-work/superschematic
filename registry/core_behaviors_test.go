@@ -1153,3 +1153,28 @@ func TestBehaviorListens(t *testing.T) {
 		}
 	}
 }
+
+// TestEmitsSignals (#1169): the core's behaviors whose declarations list
+// signals are Collaborative and Comments, and no other; a name the core
+// does not declare emits none.
+func TestEmitsSignals(t *testing.T) {
+	reg := New(naming.Default())
+	finalizeWithCoreGenerators(t, reg)
+	var got []string
+	for _, name := range coreBehaviorNames {
+		b, _ := reg.Behavior(name)
+		if EmitsSignals(b.Name) {
+			got = append(got, b.Name)
+		}
+		if want := len(b.Signals) > 0; EmitsSignals(b.Name) != want {
+			t.Errorf("EmitsSignals(%s) = %v, want %v", b.Name, !want, want)
+		}
+	}
+	slices.Sort(got)
+	if want := []string{"Collaborative", "Comments"}; !slices.Equal(got, want) {
+		t.Errorf("the core's behaviors that emit signals = %v, want %v", got, want)
+	}
+	if EmitsSignals("NoSuchBehavior") {
+		t.Error("a behavior the core does not declare emits signals")
+	}
+}
