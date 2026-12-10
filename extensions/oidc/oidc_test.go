@@ -133,6 +133,7 @@ role_permission_prefix = "role:"
 		"oidcConfigFromEnv",
 		"createConfiguredOidcAuthenticator",
 		"createConfiguredOidcAuthRoutes",
+		"createOidcPerceptionsClient",
 		"extractOidcAccessToken",
 		"catalog:read",
 		`"role:"`,
@@ -165,6 +166,7 @@ role_permission_prefix = "role:"
 		"oidc_authenticator",
 		"oidc_bff",
 		"configured_oidc_router",
+		"oidc_perceptions_client",
 		"catalog:read",
 	} {
 		if !strings.Contains(rsCode, needle) {
