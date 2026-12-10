@@ -24,12 +24,14 @@ declare const after: PartReleasedPageKey | null;
 
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Reads = 'getOne' | 'getManyByIds' | 'findOne' | 'findMany' | 'findPage';
-type Writes = 'createOne' | 'createMany' | 'updateOne' | 'updateMany' | 'upsertOne' | 'upsertOneResult' | 'upsertMany' | 'deleteOne' | 'deleteMany';
+type Writes = 'createOne' | 'createMany' | 'updateOne' | 'updateOneIfVersion' | 'updateMany' | 'upsertOne' | 'upsertOneResult' | 'upsertMany' | 'deleteOne' | 'deleteOneIfVersion' | 'deleteMany';
+type History = 'getVersion' | 'getVersions' | 'listVersions' | 'getAsOf' | 'listAsOfBy' | 'pruneHistory';
 
 // The repository's members are a table's reads, and no other.
 export const members: Same<keyof PartReleasedRepository, Reads> = true;
-// Part's are its reads and its writes.
-export const partMembers: Same<keyof PartRepository, Reads | Writes> = true;
+// Part's are its reads, its writes and, as a versioned table's, the
+// members of its history (#655).
+export const partMembers: Same<keyof PartRepository, Reads | Writes | History> = true;
 
 export async function reads(): Promise<PartReleasedRow[]> {
   const filter: PartReleasedFilter = {
