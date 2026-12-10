@@ -174,6 +174,13 @@ type TableStatements struct {
 	// The distance is a vector column's NearestMetrics clause, whose
 	// parameter, the vector, follows the WHERE's. Empty for a table
 	// without a vector column.
+	//
+	// On SQLite, which has no vector type, no index and no distance (#662),
+	// it is the scan the repository orders itself: the columns %s, the
+	// vector column %s as _vector (NearestVector), the vector's JSON text,
+	// and the WHERE %s, with no parameter of its own. The repository
+	// computes each row's distance by the metric (VectorDistance), as
+	// pgvector does, and keeps the k nearest, nearest first.
 	Nearest string
 
 	// Tenancy helper clauses (#923), non-empty only on a @tenantScoped table:
@@ -194,8 +201,12 @@ type TableStatements struct {
 	RefreshConcurrently string
 }
 
-// NearestDistance is the alias Nearest selects a row's distance as.
-const NearestDistance = "_distance"
+// NearestDistance is the alias Nearest selects a row's distance as, and
+// NearestVector the alias SQLite's Nearest selects a row's vector as.
+const (
+	NearestDistance = "_distance"
+	NearestVector   = "_vector"
+)
 
 // The metrics nearest orders by (D84): pgvector's cosine distance,
 // Euclidean (L2) distance and negative inner product, each the operator
@@ -526,6 +537,10 @@ func TableStatementsOf(table *TableModel) TableStatements {
 // InsertMany is as Postgres's and takes rows that set the same columns: a
 // VALUES list on SQLite has no DEFAULT (SQLiteClauses).
 //
+// Nearest is a scan of the rows' vectors, which the repository orders by
+// their distances (#662): SQLite holds a vector as its JSON text, and has
+// no distance of two and no index that serves one.
+//
 // Upsert writes many rows a statement on SQLite as on Postgres (D89), with
 // what Postgres's VALUES and returned rows give for free done by the
 // repository that fills it:
@@ -639,8 +654,12 @@ func tableStatements(table *TableModel, d tableDialect) TableStatements {
 		s.Upsert += ", (xmax = 0) AS " + UpsertInserted
 	}
 	s.Stale, s.Reseal = resealStatements(table, t, key, d)
-	if len(table.VectorColumns()) > 0 && !d.sqlite {
-		s.Nearest = "SELECT %s, %s AS " + NearestDistance + " FROM " + t + "%s ORDER BY %s LIMIT %d"
+	if len(table.VectorColumns()) > 0 {
+		if d.sqlite {
+			s.Nearest = "SELECT %s, %s AS " + NearestVector + " FROM " + t + "%s"
+		} else {
+			s.Nearest = "SELECT %s, %s AS " + NearestDistance + " FROM " + t + "%s ORDER BY %s LIMIT %d"
+		}
 	}
 	if table.HistoryActor != "" && !d.sqlite {
 		s.Delete = "DELETE FROM " + t + " USING history_actor WHERE " + key + " = $2"
@@ -909,7 +928,7 @@ func SQLiteDurationNanoseconds(expr string) string {
 
 // SQLiteTableRefusal says why table has no repository on SQLite (D116), or
 // is "" when it has one. The SQLite DDL refuses, for the whole service, a
-// projection, a vector and a column SQLite has no storage for (sqlmigrate),
+// projection and a column SQLite has no storage for (sqlmigrate),
 // so a table that reaches here is one its DDL holds; what is left is a name
 // SQLite reserves and the statements leave bare, or a type SQLite has no
 // storage for.

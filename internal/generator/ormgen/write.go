@@ -44,6 +44,10 @@ type RepositoryOutput struct {
 	DefaultLimit          int
 	SearchQueues          map[string]string
 
+	// DefaultNearestK is the rows a SQLite repository's Nearest reads unless
+	// told otherwise (ORMOutput.DefaultNearestK, #662).
+	DefaultNearestK int
+
 	// SchemaHasBlindIndexFields reports whether any repository in the schema
 	// has a @blindIndex Encrypted<T> field (#661), so filter calls bind the
 	// database keyring before evaluating predicates.
@@ -350,6 +354,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 			SchemaRuntimeGoModule: output.Naming.SchemaRuntimeGoModule,
 			DefaultLimit:          output.DefaultLimit,
 			SearchQueues:          searchQueues,
+			DefaultNearestK:       output.DefaultNearestK,
 		}
 		repoOutput.SchemaHasBlindIndexFields = output.HasBlindIndexFields
 		repositoryTasks = append(repositoryTasks, func() error {

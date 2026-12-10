@@ -755,12 +755,16 @@ fn claim_of<M: DeserializeOwned>(
     let mut members = Map::new();
     for (i, field) in definition.fields.iter().enumerate() {
         let column = row.get_ref(3 + i).map_err(ClaimRead::Sql)?;
-        let value = member_value_with(column, field, definition.field_is_numeric(&field.name))
-            .map_err(|err| ClaimRead::Unreadable {
-                id: id.clone(),
-                token: token.clone(),
-                reason: format!("message {id} of {table}: field {}: {err}", field.name),
-            })?;
+        let value = if definition.field_is_vector(&field.name) {
+            vector_member(column)
+        } else {
+            member_value_with(column, field, definition.field_is_numeric(&field.name))
+        }
+        .map_err(|err| ClaimRead::Unreadable {
+            id: id.clone(),
+            token: token.clone(),
+            reason: format!("message {id} of {table}: field {}: {err}", field.name),
+        })?;
         if let Some(value) = value {
             members.insert(field.name.clone(), value);
         }
@@ -815,7 +819,7 @@ fn column_value_with(
         return Err("SQLite has no storage for a location".to_string());
     }
     if vector {
-        return Err("SQLite has no storage for a vector".to_string());
+        return vector_text(value, field.list).map(SqlValue::Text);
     }
     if field.list {
         let Value::Array(elements) = value else {
@@ -841,6 +845,47 @@ fn column_value_with(
         Value::String(text) => SqlValue::Text(text),
         other => SqlValue::Text(other.to_string()),
     })
+}
+
+/// A vector's JSON text, `[0.5,-1]`, or a list of vectors', `[[0.5,-1]]`,
+/// which SQLite holds a vector as (#662): each a list of finite numbers.
+fn vector_text(value: &Value, list: bool) -> Result<String, String> {
+    fn numbers(value: &Value) -> Result<(), String> {
+        let Value::Array(elements) = value else {
+            return Err(format!("{value} is no vector, a list of numbers"));
+        };
+        if elements
+            .iter()
+            .all(|n| n.as_f64().is_some_and(f64::is_finite))
+        {
+            Ok(())
+        } else {
+            Err(format!("{value} is no vector, a list of finite numbers"))
+        }
+    }
+    if list {
+        let Value::Array(vectors) = value else {
+            return Err(format!("{value} is no list"));
+        };
+        for (i, vector) in vectors.iter().enumerate() {
+            numbers(vector).map_err(|err| format!("element {i}: {err}"))?;
+        }
+    } else {
+        numbers(value)?;
+    }
+    Ok(value.to_string())
+}
+
+/// A vector column's JSON text, or a list of vectors', as the message's
+/// member (#662); `None` for NULL.
+fn vector_member(column: ValueRef<'_>) -> Result<Option<Value>, String> {
+    match column {
+        ValueRef::Null => Ok(None),
+        ValueRef::Text(bytes) => serde_json::from_slice(bytes)
+            .map(Some)
+            .map_err(|err| format!("the column holds no vector: {err}")),
+        _ => Err("the column holds no vector's JSON text".to_string()),
+    }
 }
 
 /// A value, or an element of a list, as SQLite holds it: a UUID's lowercase
@@ -1166,8 +1211,8 @@ mod tests {
     }
 
     #[test]
-    fn numeric_canonicalizes_and_vectors_are_refused_on_sqlite() {
-        // Generic.Decimal canonicalizes on SQLite, and vectors are refused (#662).
+    fn numeric_canonicalizes_and_vectors_are_json_text_on_sqlite() {
+        // Generic.Decimal canonicalizes on SQLite, and a vector is its JSON text (#662).
         assert_eq!(
             column_value_with(&Value::from("007.50"), &field(""), true, false).unwrap(),
             SqlValue::Text("7.5".into())
@@ -1183,7 +1228,35 @@ mod tests {
             SqlValue::Text(r#"["1.2","0"]"#.into())
         );
         assert!(column_value_with(&Value::from("NaN"), &field(""), true, false).is_err());
-        assert!(column_value_with(&serde_json::json!([1, 2, 3]), &field(""), false, true).is_err());
+        assert_eq!(
+            column_value_with(&serde_json::json!([0.5, -1, 1e-7]), &field(""), false, true)
+                .unwrap(),
+            SqlValue::Text("[0.5,-1,1e-7]".into())
+        );
+        assert_eq!(
+            column_value_with(
+                &serde_json::json!([[0.5, -1, 2], [0.25, 0, -0.125]]),
+                &field("list"),
+                false,
+                true
+            )
+            .unwrap(),
+            SqlValue::Text("[[0.5,-1,2],[0.25,0,-0.125]]".into())
+        );
+        assert!(column_value_with(&serde_json::json!("[1,2]"), &field(""), false, true).is_err());
+        assert!(column_value_with(
+            &serde_json::json!([[1, 2], "x"]),
+            &field("list"),
+            false,
+            true
+        )
+        .is_err());
+        assert_eq!(
+            vector_member(ValueRef::Text(b"[[0.5,-1,2],[0.25,0,-0.125]]")).unwrap(),
+            Some(serde_json::json!([[0.5, -1, 2], [0.25, 0, -0.125]]))
+        );
+        assert_eq!(vector_member(ValueRef::Null).unwrap(), None);
+        assert!(vector_member(ValueRef::Integer(1)).is_err());
         assert_eq!(
             member_value_with(ValueRef::Real(12.5), &field(""), true).unwrap(),
             Some(Value::from("12.5"))

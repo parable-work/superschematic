@@ -84,9 +84,9 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 	}
 	out.Statements = nil
 	for _, st := range table.Statements {
-		if st.Name == "nearest" {
-			continue
-		}
+		// nearest on SQLite scans the rows, each with its vector's JSON
+		// text, which the repository orders by the distance it computes
+		// (#662).
 		if slices.Contains(tenantStatements, st.Name) && statements[st.Name] == "" {
 			continue
 		}
@@ -102,6 +102,13 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 		// SQLite holds every JSON value as its text (D116).
 		if c.JSON {
 			c.JSON, c.JSONText = false, true
+		}
+		// A vector is the JSON text of its numbers on SQLite (#662), which
+		// is pgvector's text form too, so a vector's codec reads and writes
+		// it as it does on Postgres; a list of vectors is a JSON array of
+		// them, JSON text, not a list of vector texts.
+		if c.Vector && c.List {
+			c.Vector, c.List, c.JSONText = false, false, true
 		}
 		out.Columns[i] = c
 	}

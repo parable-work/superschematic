@@ -34,9 +34,17 @@ func andThen(change, next func(*ir.Schema)) func(*ir.Schema) {
 }
 
 // forSQLite is pc planned for SQLite, on the shop without what SQLite
-// refuses. The golden is <name>.sqlite.json.
+// refuses. The golden is <name>.sqlite.json. A vector case, which the
+// convergence Postgres cannot apply for want of pgvector, converges on
+// SQLite, where a vector is JSON text (#662).
 func forSQLite(pc planCase) planCase {
 	pc.dialect = SQLite
+	if pc.noConverge == noPgvector {
+		pc.noConverge = ""
+	}
+	if pc.sqliteNoSeed != "" {
+		pc.noSeed = pc.sqliteNoSeed
+	}
 	pc.before = andThen(pc.before, sqliteShop)
 	pc.after = andThen(pc.after, sqliteShop)
 	return pc
@@ -376,7 +384,7 @@ func sqliteTypesSchema() *ir.Schema {
 func sqliteModelFixtures(t *testing.T) map[string]*ir.Schema {
 	t.Helper()
 	fixtures := map[string]*ir.Schema{"types-db": sqliteTypesSchema()}
-	for _, name := range []string{"fixture-list-defaults-db", "fixture-nested-arrays-db", "fixture-user-model-db", "fixture-queue-db", "fixture-ddl-db", "fixture-state-machine-db", "fixture-fenced-db", "fixture-access-db", "fixture-references-db", "fixture-search-db", "fixture-notifications-db", "fixture-parties-db", "fixture-agent-runs-db", "fixture-variant-field-db"} {
+	for _, name := range []string{"fixture-list-defaults-db", "fixture-nested-arrays-db", "fixture-user-model-db", "fixture-queue-db", "fixture-ddl-db", "fixture-state-machine-db", "fixture-fenced-db", "fixture-access-db", "fixture-references-db", "fixture-search-db", "fixture-notifications-db", "fixture-parties-db", "fixture-agent-runs-db", "fixture-variant-field-db", "fixture-vectors-db"} {
 		fixtures[name] = planCase{base: sqlgenFixtures + "/" + name}.load(t, nil)
 	}
 	fixtures["shop-db"] = planCase{}.load(t, sqliteShop)

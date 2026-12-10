@@ -113,6 +113,10 @@ type planCase struct {
 	// (sqlitePlanCases), with the reason.
 	dialect  Dialect
 	noSQLite string
+	// sqliteNoSeed is noSeed for the case on SQLite alone, and
+	// sqliteNoExpanded leaves its expanded check out of
+	// TestConvergenceOnSQLite, each with the reason (forSQLite).
+	sqliteNoSeed, sqliteNoExpanded string
 	// lists are rows of product a SQLite case seeds with lists in its
 	// items column, each with the JSON text it holds after the plan.
 	lists listRows
@@ -627,23 +631,27 @@ var planCases = []planCase{
 
 	// Vectors and decimals (D84). The convergence Postgres has no pgvector,
 	// so the vector cases are not applied to it; TestVectorPlansOnPostgres
-	// applies them to the one pgtest.VectorDatabaseURL names.
-	{name: "add-vector-column", noSQLite: "sqlite has no vector type", noConverge: noPgvector,
+	// applies them to the one pgtest.VectorDatabaseURL names. On SQLite a
+	// vector is TEXT that holds its JSON array (#662), held to its
+	// dimensions by a CHECK, so a change of dimensions rebuilds the table
+	// with the new CHECK, and halfvec, pgvector's storage, changes nothing;
+	// those cases converge on SQLite (forSQLite).
+	{name: "add-vector-column", noConverge: noPgvector,
 		after: func(s *ir.Schema) { addProductEmbedding(s, 3) }},
-	{name: "change-vector-dimensions", noSQLite: "sqlite has no vector type", noConverge: noPgvector,
+	{name: "change-vector-dimensions", noConverge: noPgvector, sqliteNoSeed: "a seeded row holds a vector of the new dimensions, which the old CHECK refuses; one of the old dimensions fails the new CHECK, as vector(4) refuses a vector of 3 on Postgres",
 		before: func(s *ir.Schema) { addProductEmbedding(s, 3) }, after: func(s *ir.Schema) { addProductEmbedding(s, 4) }},
 	// @halfvec (#662): a vector stored at half precision is retyped in
 	// place, its HNSW index dropped first and built again with the
 	// halfvec operator class; back to vector(n) loses nothing.
-	{name: "vector-to-halfvec", noSQLite: "sqlite has no vector type", noConverge: noPgvector,
+	{name: "vector-to-halfvec", noConverge: noPgvector,
 		before: func(s *ir.Schema) { addProductEmbedding(s, 3) }, after: func(s *ir.Schema) { addProductHalfvecEmbedding(s, 3) }},
-	{name: "halfvec-to-vector", noSQLite: "sqlite has no vector type", noConverge: noPgvector,
+	{name: "halfvec-to-vector", noConverge: noPgvector,
 		before: func(s *ir.Schema) { addProductHalfvecEmbedding(s, 3) }, after: func(s *ir.Schema) { addProductEmbedding(s, 3) }},
 	// A changed @table and @column on a table's vector rename the table and
 	// the column, with the index named after them, and keep every vector: a
 	// rename, never the dimension change a vector(3) of another name would
 	// look like (D84, D85).
-	{name: "rename-vector-column-by-override", noSQLite: "sqlite has no vector type", noConverge: noPgvector,
+	{name: "rename-vector-column-by-override", noConverge: noPgvector, sqliteNoExpanded: "the expanded model keeps product's FTS5 triggers until contract, which from an empty database name a table the expand renamed; on the database SQLite's RENAME moved them with it",
 		before: func(s *ir.Schema) { addProductEmbedding(s, 3) },
 		after: func(s *ir.Schema) {
 			addProductEmbedding(s, 3)

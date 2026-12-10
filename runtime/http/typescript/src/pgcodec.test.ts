@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import pg from 'pg';
 import { connectPostgres } from './postgres';
 import { parseGenericDecimalStrict } from 'superscalar/scalars';
-import { PG_TYPES, canonicalDecimal, decodeRow, encodeParam, parseInt8, postgresTypeParsers, withTypeParsers, type RowField } from './pgcodec';
+import { PG_TYPES, canonicalDecimal, decodeRow, decodeVector, encodeParam, parseInt8, postgresTypeParsers, vectorDistance, vectorText, withTypeParsers, type RowField } from './pgcodec';
 import { uuidFromDb, uuidToDb } from './uuid';
 import { jsonMemberValue } from './queue-core';
 import { localDateTimeOfDate, wallDateTimeText } from './pgtext';
@@ -322,5 +322,35 @@ describe('a pool connectPostgres opens', () => {
       await pool.end();
       await plain.end();
     }
+  });
+});
+
+describe('vectorDistance', () => {
+  // pgvector's distances, which nearest orders a SQLite table's rows by
+  // (#662), as sqlutil.VectorDistance and the Go ORM compute them.
+  test('computes each metric as pgvector does', () => {
+    const a = [1, 0.1, 0];
+    expect(vectorDistance('cosine', a, [10, 0.5, 0])).toBeCloseTo(1 - 10.05 / (Math.sqrt(1.01) * Math.sqrt(100.25)), 12);
+    expect(vectorDistance('l2', a, [1, 0, 0])).toBeCloseTo(0.1, 12);
+    expect(vectorDistance('ip', a, [10, 0.5, 0])).toBeCloseTo(-10.05, 12);
+    // Opposite vectors are 2 apart by cosine; the similarity is held to [-1, 1].
+    expect(vectorDistance('cosine', [1, 0], [-1, 0])).toBe(2);
+    expect(vectorDistance('cosine', [3, 4], [3, 4])).toBe(0);
+  });
+
+  test('is NaN by cosine from a vector of zeros', () => {
+    expect(Number.isNaN(vectorDistance('cosine', [0, 0, 0], [1, 0, 0]))).toBe(true);
+    expect(vectorDistance('l2', [0, 0, 0], [3, 4, 0])).toBe(5);
+  });
+
+  test('refuses vectors of other dimensions and unknown metrics', () => {
+    expect(() => vectorDistance('l2', [1, 2], [1, 2, 3])).toThrow('2 dimensions');
+    expect(() => vectorDistance('manhattan' as 'l2', [1], [1])).toThrow('cosine, l2 or ip');
+  });
+
+  test('reads back the JSON text SQLite holds a vector as', () => {
+    const text = vectorText([0.5, -1, 1e-7]);
+    expect(JSON.parse(text)).toEqual([0.5, -1, 1e-7]);
+    expect(decodeVector(text)).toEqual([0.5, -1, 1e-7]);
   });
 });

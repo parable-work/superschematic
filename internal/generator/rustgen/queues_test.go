@@ -220,8 +220,8 @@ func TestQueueDefaultNowDescriptorAndEnqueueStruct(t *testing.T) {
 }
 
 // TestQueuesDecimalsAndVectorsMatchTypeScript checks that queues.rs marks
-// numeric, vector and dimensions identically to queues.ts and refuses vectors
-// on SQLite while keeping decimals on SQLite.
+// numeric, vector and dimensions identically to queues.ts and keeps both
+// decimals and vectors, as their JSON text (#662), on SQLite.
 func TestQueuesDecimalsAndVectorsMatchTypeScript(t *testing.T) {
 	dims := 3
 	schema := ir.NewSchema("vec-queue-db", ir.SchemaKindDB)
@@ -261,8 +261,8 @@ func TestQueuesDecimalsAndVectorsMatchTypeScript(t *testing.T) {
 		if q.Name == "PriceQuoted" && q.Descriptor.SQLiteStatements == nil {
 			t.Errorf("PriceQuoted should carry SQLite statements")
 		}
-		if q.Name == "EmbedJob" && (q.Descriptor.SQLiteStatements != nil || !strings.Contains(q.SQLiteUnsupported, "VECTOR")) {
-			t.Errorf("EmbedJob SQLite = (%v, %q), want VECTOR refusal", q.Descriptor.SQLiteStatements, q.SQLiteUnsupported)
+		if q.Name == "EmbedJob" && (q.Descriptor.SQLiteStatements == nil || q.SQLiteUnsupported != "") {
+			t.Errorf("EmbedJob SQLite = (%v, %q), want supported", q.Descriptor.SQLiteStatements, q.SQLiteUnsupported)
 		}
 	}
 }

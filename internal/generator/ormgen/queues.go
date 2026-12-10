@@ -155,8 +155,8 @@ func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, en
 			q.SQLiteFields = append(q.SQLiteFields, SQLiteQueueField{
 				Name:       f.Name,
 				Column:     field.QuotedDBName,
-				JSON:       field.IsJSONField,
-				List:       field.NativeList(),
+				JSON:       field.IsJSONField || field.IsVector || field.IsVectorList, // a vector is its JSON text on SQLite (#662)
+				List:       field.NativeList() && !field.IsVectorList,
 				Default:    field.EnumDefault,
 				DefaultNow: field.DefaultsToNow,
 				UUID:       kind == sqlutil.QueueKindUUID,

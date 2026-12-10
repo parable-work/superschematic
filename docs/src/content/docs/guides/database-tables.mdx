@@ -486,9 +486,26 @@ library. A migration plan creates the extension in its first step, builds
 a vector index concurrently unless `concurrently: false` says otherwise,
 and names changing a vector's dimensions as `destructive` and
 `data-dependent`: a stored vector of another length fails the cast, so the
-column is cleared or embedded again first. SQLite has no vector type, and
-a SQLite build of a service with one fails, naming the fix:
-`outputs.sql.dialects: ["postgres"]`.
+column is cleared or embedded again first.
+
+SQLite has no vector type and loads no vector extension on D1 or in bun,
+so a vector there is a `TEXT` column that holds its JSON array,
+`[0.5,-1,2]`, which is pgvector's text form too (#662). A `CHECK` holds it
+to its dimensions with `json_array_length`, and a change of dimensions
+rebuilds the table with the new `CHECK`, which a stored vector of another
+length fails, as on Postgres. `@halfvec` changes nothing there: the JSON
+keeps every number at full precision. A list of vectors is a JSON array of
+them, with no `CHECK`. An `hnsw` or `ivfflat` index is Postgres's alone, and
+SQLite's DDL leaves it out. `nearest` on SQLite (`Nearest` in Go) scans the
+rows the filter keeps, each with its vector, and orders them by the
+distance it computes of each, pgvector's for each metric, nearest first; a
+row whose cosine distance is NaN, a vector of zeros, comes last, as
+Postgres orders NaN. It finds the exact neighbours in a time that grows
+with the rows the filter keeps, so a filter that narrows the scan matters
+more than on Postgres, and the index's options (`efSearch`, `probes` and
+the rest) set nothing. The Go, TypeScript and Rust repositories and queue
+clients write and read a vector there as its numbers; the Rust
+repositories have no `nearest` on either dialect.
 
 A list of vectors, `Validate<Embedding.Vector, { dimensions: 3 }>[]`, is
 a `vector(3)[]` column (#662), which the Go, TypeScript and Rust
@@ -3093,10 +3110,11 @@ worker, the app's `@worker`, a table's behavior worker and the runtime's
 own, claims its queue on the SQLite file.
 
 A table SQLite does not hold has a repository that refuses every call with
-`ErrSQLiteUnsupported`, naming why: a vector, a `POINT`, a `@versioned`
+`ErrSQLiteUnsupported`, naming why: a `POINT`, a `@versioned`
 table whose history is kept for some days, and a version graph's
-released rows. The
-SQLite DDL refuses a vector for the whole service, and a `@versioned`
+released rows. A vector is the JSON text of its numbers there, which
+`Nearest` scans ([vectors](#vectors)). The
+SQLite DDL refuses a `@versioned`
 history kept for some days, pinned or partitioned. A timestamp is held to the millisecond, so two rows written in one
 millisecond tie in an order by it, and their keys break the tie.
 

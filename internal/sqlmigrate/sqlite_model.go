@@ -56,6 +56,11 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 			// scans the table.
 			out.Tables[i].Indexes = slices.DeleteFunc(out.Tables[i].Indexes, func(idx sqlgen.Index) bool { return idx.Type == "GIN" })
 		}
+		// A vector index is pgvector's; on SQLite a vector is the JSON text
+		// of its numbers, which nearest scans (#662).
+		out.Tables[i].Indexes = slices.DeleteFunc(out.Tables[i].Indexes, func(idx sqlgen.Index) bool {
+			return idx.Type == "HNSW" || idx.Type == "IVFFLAT"
+		})
 		if td := schema.Types[out.Tables[i].OriginalName]; td != nil && td.Audience != nil {
 			// An @audience table's effective audience has a GIN index on
 			// Postgres; on SQLite it is a JSON array a read takes apart
@@ -351,6 +356,13 @@ func sqliteBumpTrigger(o sqlgen.OptimisticTable) string {
 // sqliteTable stores a table the Postgres model built in SQLite's types and
 // default forms, and records what a column that holds JSON holds, with a
 // list's element. It refuses a column whose type SQLite has no storage for.
+//
+// SQLite has no vector type (#662): a vector(n) or halfvec(n) column is
+// TEXT that holds the JSON array of its numbers, [0.5,-1,2], the vector's
+// JSON form and pgvector's text form alike, and a CHECK holds it to its n
+// numbers, as vector(n) holds a Postgres column; a list of vectors is the
+// JSON array of them. halfvec's half precision is pgvector's storage
+// choice, so on SQLite it is a vector as any other.
 func sqliteTable(t *Table) error {
 	t.Comment = ""
 	// SQLite has no native Row-Level Security.
@@ -360,10 +372,19 @@ func sqliteTable(t *Table) error {
 	var errs []error
 	for _, col := range t.Columns {
 		pg := col.Type
-		if sqlutil.IsVectorType(pg) {
-			// SQLite has no vector type or index, and no nearest (D84).
-			errs = append(errs, fmt.Errorf("sqlmigrate: column %s.%s%s is %s, an Embedding.Vector, which the sqlite dialect has no storage for: build the service for postgres alone (outputs.sql.dialects: [\"postgres\"]), or keep the vector as JSON (JsonField<Embedding.Vector>); vectors on SQLite follow",
-				t.Name, col.Name, originNote(col), pg))
+		if sqlutil.IsVectorType(pg) || sqlutil.IsVectorArrayType(pg) {
+			def, err := sqliteDefault(col.Default, pg)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("sqlmigrate: column %s.%s%s: %w", t.Name, col.Name, originNote(col), err))
+				continue
+			}
+			col.Type, col.Default, col.Holds, col.Element = sqliteText, def, holdsList, sqliteReal
+			if sqlutil.IsVectorArrayType(pg) {
+				col.Element = elementJSON
+				continue
+			}
+			n := sqlutil.VectorDimensions(pg)
+			t.Checks = append(t.Checks, &Check{Name: sqlutil.CheckName(t.Name, col.Name), Column: col.Name, ListMin: &n, ListMax: &n})
 			continue
 		}
 		sqlite, err := sqliteType(pg)

@@ -100,11 +100,84 @@ func refusedSchemas(t *testing.T) []struct {
 		{"POINT", typed("POINT"), "column label.place (Label.place) is POINT, which the sqlite dialect has no storage for"},
 		{"GEOGRAPHY", typed("GEOGRAPHY"), "column label.place (Label.place) is GEOGRAPHY, which the sqlite dialect has no storage for"},
 		{"GEOMETRY", typed("GEOMETRY"), "column label.place (Label.place) is GEOMETRY, which the sqlite dialect has no storage for"},
-		{"vector", shop(func(s *ir.Schema) {
-			s.Scalars[ir.VectorScalarName] = &ir.ScalarDef{Name: ir.VectorScalarName, LanguagePrimitive: ir.LanguageString}
-			dimensions := 3
-			addField(s, "Label", &ir.FieldDef{Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, ValueRules: ir.ValueRules{ValidateDimensions: &dimensions}})
-		}), `column label.embedding (Label.embedding) is vector(3), an Embedding.Vector, which the sqlite dialect has no storage for: build the service for postgres alone (outputs.sql.dialects: ["postgres"])`},
+	}
+}
+
+// TestSQLiteHoldsVectorsAsJSONText: SQLite has no vector type (#662), so a
+// vector(n) column, a @halfvec's halfvec(n) and a list of vectors build
+// as TEXT that holds JSON: a vector the JSON array of its numbers, which a
+// CHECK holds to its dimensions, and a list the JSON array of vectors. The
+// vector's hnsw index is pgvector's, which SQLite leaves out, and the
+// model enables no extension.
+func TestSQLiteHoldsVectorsAsJSONText(t *testing.T) {
+	s := planCase{}.load(t, andThen(sqliteShop, func(s *ir.Schema) {
+		s.Scalars[ir.VectorScalarName] = &ir.ScalarDef{Name: ir.VectorScalarName, LanguagePrimitive: ir.LanguageString}
+		dimensions := 3
+		rules := ir.ValueRules{ValidateDimensions: &dimensions}
+		addField(s, "Label", &ir.FieldDef{Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, Required: true, ValueRules: rules})
+		addField(s, "Label", &ir.FieldDef{Name: "half", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, Halfvec: true, ValueRules: rules})
+		addField(s, "Label", &ir.FieldDef{Name: "sections", TypeRef: ir.TypeRef{Name: ir.VectorScalarName, IsArray: true}, ValueRules: rules})
+		typeNamed(s, "Label").Indexes = append(typeNamed(s, "Label").Indexes, ir.IndexDef{Keys: []string{"embedding"}, Method: "hnsw", Ops: "vector_cosine_ops"})
+	}))
+	model, err := BuildModel(s, sqlgen.Options{SchemaName: "shop-db"}, SQLite)
+	if err != nil {
+		t.Fatalf("BuildModel(sqlite) of vectors: %v", err)
+	}
+	var label *Table
+	for _, table := range model.Tables {
+		if table.Name == "label" {
+			label = table
+		}
+	}
+	if label == nil {
+		t.Fatal("the model has no label table")
+	}
+	for name, want := range map[string]Column{
+		"embedding": {Type: "TEXT", Holds: holdsList, Element: "REAL"},
+		"half":      {Type: "TEXT", Holds: holdsList, Element: "REAL"},
+		"sections":  {Type: "TEXT", Holds: holdsList, Element: elementJSON},
+	} {
+		var got *Column
+		for _, c := range label.Columns {
+			if c.Name == name {
+				got = c
+			}
+		}
+		if got == nil || got.Type != want.Type || got.Holds != want.Holds || got.Element != want.Element {
+			t.Errorf("label.%s = %+v, want %s holding a %s of %s", name, got, want.Type, want.Holds, want.Element)
+		}
+	}
+	checks := map[string]string{}
+	for _, ck := range label.Checks {
+		checks[ck.Name] = ck.spec().SQLiteExpression(qs)
+	}
+	for name, want := range map[string]string{
+		"ck_label_embedding": `json_array_length("embedding") >= 3 AND json_array_length("embedding") <= 3`,
+		"ck_label_half":      `json_array_length("half") >= 3 AND json_array_length("half") <= 3`,
+	} {
+		if checks[name] != want {
+			t.Errorf("check %s = %q, want %q", name, checks[name], want)
+		}
+	}
+	if _, ok := checks["ck_label_sections"]; ok {
+		t.Errorf("a list of vectors has no check of its dimensions on SQLite, which takes no subquery in one: %v", checks)
+	}
+	for _, idx := range label.Indexes {
+		if slices.Equal(idx.Columns, []string{"embedding"}) {
+			t.Errorf("SQLite keeps the vector index %s, which is pgvector's", idx.Name)
+		}
+	}
+	if len(model.Extensions) > 0 {
+		t.Errorf("the SQLite model enables %v", model.Extensions)
+	}
+	create, err := CreateSQL(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"embedding" TEXT NOT NULL CHECK (json_array_length("embedding") >= 3 AND json_array_length("embedding") <= 3),`, `"sections" TEXT,`} {
+		if !strings.Contains(create, want) {
+			t.Errorf("create.sql holds no %s:\n%s", want, create)
+		}
 	}
 }
 

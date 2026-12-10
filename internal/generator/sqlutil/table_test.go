@@ -2,6 +2,7 @@ package sqlutil_test
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -406,6 +407,49 @@ func TestTablesOfModelsVectorsDecimalsAndSealedNames(t *testing.T) {
 	if s.Nearest != `SELECT %s, %s AS _distance FROM "NoteChunk"%s ORDER BY %s LIMIT %d` || s.LiveCondition != `"NoteChunk"."removedAt" IS NULL` {
 		t.Errorf("Chunk's nearest = %q, live condition %q", s.Nearest, s.LiveCondition)
 	}
+	// On SQLite nearest is the scan the repository orders (#662): the
+	// columns, the vector's JSON text as _vector and the WHERE.
+	if s := SQLiteTableStatementsOf(chunk); s.Nearest != `SELECT %s, %s AS _vector FROM "NoteChunk"%s` || s.LiveCondition != `"NoteChunk"."removedAt" IS NULL` {
+		t.Errorf("Chunk's nearest on SQLite = %q, live condition %q", s.Nearest, s.LiveCondition)
+	}
+	if reason := SQLiteTableRefusal(chunk); reason != "" {
+		t.Errorf("SQLiteTableRefusal(Chunk) = %q, want none: SQLite holds a vector as its JSON text", reason)
+	}
+}
+
+// TestVectorDistance holds VectorDistance, which the repositories compute
+// on SQLite (#662), to pgvector's distances: cosine's 1 less the
+// similarity, NaN for a vector of zeros, L2's Euclidean distance and IP's
+// negative inner product.
+func TestVectorDistance(t *testing.T) {
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-12 }
+	for _, tc := range []struct {
+		metric string
+		a, b   []float64
+		want   float64
+	}{
+		{MetricCosine, []float64{1, 0}, []float64{1, 0}, 0},
+		{MetricCosine, []float64{1, 0}, []float64{0, 2}, 1},
+		{MetricCosine, []float64{1, 0}, []float64{-3, 0}, 2},
+		{MetricCosine, []float64{1, 1}, []float64{1, 0}, 1 - 1/math.Sqrt2},
+		{MetricL2, []float64{1, 2, 3}, []float64{4, 6, 3}, 5},
+		{MetricL2, []float64{0.5, -1}, []float64{0.5, -1}, 0},
+		{MetricIP, []float64{1, 2, 3}, []float64{4, -5, 6}, -12},
+	} {
+		got, ok := VectorDistance(tc.metric, tc.a, tc.b)
+		if !ok || !near(got, tc.want) {
+			t.Errorf("VectorDistance(%s, %v, %v) = %v, %t; want %v", tc.metric, tc.a, tc.b, got, ok, tc.want)
+		}
+	}
+	if got, ok := VectorDistance(MetricCosine, []float64{0, 0}, []float64{1, 0}); !ok || !math.IsNaN(got) {
+		t.Errorf("the cosine distance from a vector of zeros = %v, %t; want NaN", got, ok)
+	}
+	if _, ok := VectorDistance("hamming", []float64{1}, []float64{1}); ok {
+		t.Error("VectorDistance takes no metric but cosine, l2 and ip")
+	}
+	if _, ok := VectorDistance(MetricL2, []float64{1}, []float64{1, 2}); ok {
+		t.Error("VectorDistance takes no vectors of two lengths")
+	}
 }
 
 func TestVectorArrayColumnDistinction(t *testing.T) {
@@ -418,8 +462,11 @@ func TestVectorArrayColumnDistinction(t *testing.T) {
 	if VectorDimensions("vector(3)") != 3 || VectorDimensions("vector(3)[]") != 3 {
 		t.Error("VectorDimensions must return 3 for both vector(3) and vector(3)[]")
 	}
-	if SQLiteQueueRefusal("vector(3)") == "" || SQLiteQueueRefusal("vector(3)[]") == "" {
-		t.Error("SQLiteQueueRefusal must refuse both vector(3) and vector(3)[]")
+	// SQLite holds a vector, and a list of them, as JSON text (#662).
+	for _, sqlType := range []string{"vector(3)", "vector(3)[]", "halfvec(3)", "halfvec(3)[]"} {
+		if reason := SQLiteQueueRefusal(sqlType); reason != "" {
+			t.Errorf("SQLiteQueueRefusal(%s) = %q, want none", sqlType, reason)
+		}
 	}
 	// halfvec(n), @halfvec's column (#662), is a vector as vector(n) is,
 	// whose index takes the halfvec operator classes.
@@ -436,9 +483,6 @@ func TestVectorArrayColumnDistinction(t *testing.T) {
 		if got := VectorOpclassPrefix(column); got != want {
 			t.Errorf("VectorOpclassPrefix(%q) = %q, want %q", column, got, want)
 		}
-	}
-	if SQLiteQueueRefusal("halfvec(3)") == "" || SQLiteQueueRefusal("halfvec(3)[]") == "" {
-		t.Error("SQLiteQueueRefusal must refuse both halfvec(3) and halfvec(3)[]")
 	}
 
 	dims := 3

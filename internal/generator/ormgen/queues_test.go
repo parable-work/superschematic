@@ -271,8 +271,16 @@ func TestQueuesHoldDecimalsAndVectors(t *testing.T) {
 		}
 	}
 	embed := byName["EmbedJob"]
-	if embed.SQLiteStatements != nil || !strings.Contains(embed.SQLiteUnsupported, "VECTOR") {
-		t.Fatalf("EmbedJob on SQLite: statements=%v unsupported=%q; want VECTOR refusal", embed.SQLiteStatements, embed.SQLiteUnsupported)
+	// A vector, or a list of them, is the JSON text of its numbers on
+	// SQLite (#662): the queue holds it, as JSON.
+	if embed.SQLiteStatements == nil || embed.SQLiteUnsupported != "" {
+		t.Fatalf("EmbedJob on SQLite: statements=%v unsupported=%q; want supported", embed.SQLiteStatements, embed.SQLiteUnsupported)
+	}
+	for _, sf := range embed.SQLiteFields {
+		vector := sf.Name == "embedding" || sf.Name == "alt" || sf.Name == "chunks"
+		if vector && (!sf.JSON || sf.List) {
+			t.Errorf("EmbedJob SQLite field %s = %+v; want JSON=true, List=false", sf.Name, sf)
+		}
 	}
 
 	dir := t.TempDir()

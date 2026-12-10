@@ -1,0 +1,95 @@
+{
+  "dialect": "sqlite",
+  "expanded": "c08e7a8ba6d5a376b5e719ae21b176974a38dce3ff7c37b874b793e0fe907ccf",
+  "from": "da2244f62eb417ad5384c05a5872fa73f89da316a1ccb60d8432113eb2776f43",
+  "hash": "c04c48cc1c59246df66d4a9edfb9ff7b9a37cfbf7ff0a620928bf9fe1f7fda42",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/catalogItem",
+          "reason": "Table product is renamed to catalogItem, following Product's @table: servers built from the previous version still use the old name.",
+          "subject": "table/catalogItem"
+        }
+      ],
+      "index": 1,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"product\" RENAME TO \"catalogItem\""
+      ],
+      "subject": "table/catalogItem",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/catalogItem/column/embeddingVector",
+          "reason": "product.embedding is renamed to catalogItem.embeddingVector, following Product.embedding's @column: servers built from the previous version still use the old name.",
+          "subject": "table/catalogItem/column/embeddingVector"
+        }
+      ],
+      "index": 2,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"catalogItem\" RENAME COLUMN \"embedding\" TO \"embeddingVector\""
+      ],
+      "subject": "table/catalogItem/column/embeddingVector",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "raw-sql",
+          "id": "raw-sql:rawSql/catalogItem_search_fts",
+          "reason": "The raw SQL catalogItem_search_fts (Product) runs for the first time; the planner cannot judge what it does.",
+          "subject": "rawSql/catalogItem_search_fts"
+        }
+      ],
+      "index": 3,
+      "op": "runRawSQL",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"catalogItem_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"catalogItem_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"catalogItem_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"catalogItem_search_fts\"",
+        "CREATE VIRTUAL TABLE \"catalogItem_search_fts\" USING fts5(search_text, content='catalogItem', content_rowid='rowid', tokenize='trigram')",
+        "CREATE TRIGGER \"catalogItem_search_fts_insert\" AFTER INSERT ON \"catalogItem\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"catalogItem_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"catalogItem_search_fts_update\" AFTER UPDATE ON \"catalogItem\" FOR EACH ROW\nWHEN OLD.\"search_text\" IS NOT NEW.\"search_text\" OR OLD.rowid IS NOT NEW.rowid\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"catalogItem_search_fts\" (\"catalogItem_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\n  INSERT INTO \"catalogItem_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"catalogItem_search_fts_delete\" AFTER DELETE ON \"catalogItem\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"catalogItem_search_fts\" (\"catalogItem_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\nEND",
+        "INSERT INTO \"catalogItem_search_fts\" (\"catalogItem_search_fts\") VALUES ('rebuild')"
+      ],
+      "subject": "rawSql/catalogItem_search_fts",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "raw-sql",
+          "id": "raw-sql:rawSql/product_search_fts",
+          "reason": "The raw SQL product_search_fts is no longer declared: the step runs its down; the planner cannot judge what it does.",
+          "subject": "rawSql/product_search_fts"
+        }
+      ],
+      "index": 4,
+      "op": "undoRawSQL",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"product_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"product_search_fts\""
+      ],
+      "subject": "rawSql/product_search_fts",
+      "transactional": true
+    }
+  ],
+  "to": "ec157d5998d1b639f7b5b6772cfd0c13444e26a4f25515472cf1a26b471729ae",
+  "toModel": null,
+  "version": 1
+}

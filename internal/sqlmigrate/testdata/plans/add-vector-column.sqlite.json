@@ -1,0 +1,21 @@
+{
+  "dialect": "sqlite",
+  "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "hash": "908fd81a5088971c92168f23ce258b3e824bfaafc6688830df38d6a9c1e0c168",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"product\" ADD COLUMN \"embedding\" TEXT CHECK (json_array_length(\"embedding\") \u003e= 3 AND json_array_length(\"embedding\") \u003c= 3)"
+      ],
+      "subject": "table/product/column/embedding",
+      "transactional": true
+    }
+  ],
+  "to": "da2244f62eb417ad5384c05a5872fa73f89da316a1ccb60d8432113eb2776f43",
+  "toModel": null,
+  "version": 1
+}

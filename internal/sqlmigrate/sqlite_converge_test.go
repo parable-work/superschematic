@@ -45,7 +45,9 @@ func TestConvergenceOnSQLite(t *testing.T) {
 		}
 		writeListRows(t, filepath.Join(cases, pc.golden()), pc.lists)
 		writeExtraRows(t, filepath.Join(cases, pc.golden()), pc.rows)
-		if plan := pc.plan(t); plan.Expanded != "" {
+		if plan := pc.plan(t); plan.Expanded != "" && pc.sqliteNoExpanded != "" {
+			t.Logf("%s: expanded model not checked: %s", pc.golden(), pc.sqliteNoExpanded)
+		} else if plan.Expanded != "" {
 			from, _ := pc.models(t)
 			dir := filepath.Join(cases, "expanded-"+pc.golden())
 			writeExpandedCase(t, dir, pc, plan, sqliteCreateSQL(t, from), sqliteSeeds)
