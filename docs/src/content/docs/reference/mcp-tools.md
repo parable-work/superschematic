@@ -754,6 +754,13 @@ timeout apply to the call as to a request:
   or holds a comma or a space at either end, and a `contains` of no text.
   A field or an operator the operation does not take goes to the route as
   it is, whose 400 at `filter[field]` is the tool error.
+- an unexpected error, one that is no refusal the endpoint means to send
+  (a store's failed `INSERT`, say), is the JSON-RPC error `-32603`,
+  `Internal error`, for any method. Nothing of the error reaches the
+  client. The endpoint logs it once, at error level, before it answers,
+  through the router's logger, as a route logs the error behind a 500:
+  the line holds the request id, `mcpMethod`, `tool` for `tools/call`,
+  and the error, its cause chain and a database error's SQLSTATE (#1170).
 
 A tool whose `@mcp` says `invocationPolicy: "ask"` reads
 `"invocationPolicy": "ask"` in its `_meta`, and the endpoint runs it

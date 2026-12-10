@@ -4,6 +4,8 @@ import { authorize } from './auth.js';
 import { withBridgedPrincipal } from './caller.js';
 import { checkRoute, mountManualOperation, type RouterRuntimeOptions } from './hono.js';
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAY_HEADER, IdempotencyCode, isIdempotencyKey } from './idempotency.js';
+import { logInternalError } from './internal-error.js';
+import type { Logger } from './logger.js';
 import {
   MCP_EVENTS_EXTENSION,
   McpEventError,
@@ -302,6 +304,15 @@ export interface McpServerOptions {
   readonly tasks?: McpTaskSet;
   /** Optional MCP Events extension backend (`io.modelcontextprotocol/events`, SEP-3415). */
   readonly events?: McpEventSet;
+  /**
+   * Where an unexpected error is logged (#1170): one line at error level
+   * with the request id, the MCP method, the tool's name for tools/call,
+   * and the error as logInternalError writes it, before the endpoint
+   * answers -32603 "Internal error". Nothing of the error reaches the
+   * client. mountMcp passes the router's logger; absent, createLogger()'s
+   * JSON lines on stdout.
+   */
+  readonly logger?: Logger;
 }
 
 /** A tool as tools/list answers it. */
@@ -495,7 +506,7 @@ class Server {
       try {
         reply = resultMessage(await this.dispatch(message, false), id);
       } catch (error) {
-        reply = errorMessage(rpcErrorOf(error), id);
+        reply = errorMessage(this.rpcErrorOf(error, message), id);
       }
       frames += `event: message\ndata: ${JSON.stringify(reply)}\n\n`;
     }
@@ -553,7 +564,7 @@ class Server {
         reply = resultMessage(result, id);
       }
     } catch (error) {
-      reply = errorMessage(rpcErrorOf(error), id);
+      reply = errorMessage(this.rpcErrorOf(error, message), id);
     }
     return jsonResponse(200, reply);
   }
@@ -630,7 +641,7 @@ class Server {
       const listed = await this.tools.list();
       return { tools: listed.filter(tool => !isHiddenLifecycleHookName(tool.name)) };
     } catch (error) {
-      throw failure(error);
+      throw this.failure(error, 'tools/list');
     }
   }
 
@@ -704,7 +715,7 @@ class Server {
     } catch (error) {
       if (error instanceof McpUnknownToolError) throw rpcError(INVALID_PARAMS, error.message);
       if (error instanceof McpTaskError) throw rpcError(error.code, error.message, error.data);
-      throw failure(error);
+      throw this.failure(error, 'tools/call', name);
     }
     return outcomeResult(outcome);
   }
@@ -943,9 +954,10 @@ class Server {
         return jsonResponse(200, errorMessage(rpcError(INVALID_PARAMS, `Event ${JSON.stringify(params.name)} does not support delivery mode "push"`), id));
       }
     } catch (error) {
-      return jsonResponse(200, errorMessage(rpcErrorOf(error), id));
+      return jsonResponse(200, errorMessage(this.rpcErrorOf(error, { method: 'events/stream' }), id));
     }
     const serverInfo = this.serverInfo();
+    const failed = (error: unknown) => this.rpcErrorOf(error, { method: 'events/stream' });
     const encoder = new TextEncoder();
     let keepalive: ReturnType<typeof setInterval> | undefined;
     const stream = new ReadableStream<Uint8Array>({
@@ -976,7 +988,7 @@ class Server {
           );
           controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(doneMsg)}\n\n`));
         } catch (error) {
-          const errMsg = errorMessage(rpcErrorOf(error), id);
+          const errMsg = errorMessage(failed(error), id);
           controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(errMsg)}\n\n`));
         } finally {
           clearInterval(keepalive);
@@ -996,6 +1008,25 @@ class Server {
 
   requestId(): string {
     return this.options.requestId ?? crypto.randomUUID();
+  }
+
+  // rpcErrorOf is the JSON-RPC error a reply to message carries for error:
+  // its own, or, for an unexpected one, the internal error, logged first.
+  rpcErrorOf(error: unknown, message: Readonly<Record<string, unknown>>): RpcError {
+    if (error instanceof McpTaskError || error instanceof McpEventError || isRpcError(error)) return rpcErrorOf(error);
+    const method = typeof message.method === 'string' ? message.method : '';
+    const name = method === 'tools/call' && isObject(message.params) && typeof message.params.name === 'string' ? message.params.name : undefined;
+    return this.failure(error, method, name);
+  }
+
+  // failure is a handler's error that is no tool error: the SDK's internal
+  // error, whose message stays off the wire. The error is logged once, at
+  // error level, with the request id, the method and, for tools/call, the
+  // tool (#1170), as a route's 500 is (#1124).
+  failure(error: unknown, method: string, tool?: string): RpcError {
+    if (isRpcError(error)) return error;
+    logInternalError(this.options.logger, { requestId: this.requestId(), mcpMethod: method, ...(tool !== undefined ? { tool } : {}) }, error, 'mcp internal error');
+    return rpcError(INTERNAL_ERROR, 'Internal error');
   }
 }
 
@@ -1084,16 +1115,12 @@ function isRpcError(value: unknown): value is RpcError {
   return isObject(value) && typeof value.code === 'number' && typeof value.message === 'string' && !(value instanceof Error);
 }
 
-function rpcErrorOf(error: unknown): RpcError {
+// rpcErrorOf is a known error as its JSON-RPC error; Server.rpcErrorOf
+// answers, and logs, any other.
+function rpcErrorOf(error: McpTaskError | McpEventError | RpcError): RpcError {
   if (error instanceof McpTaskError) return rpcError(error.code, error.message, error.data);
   if (error instanceof McpEventError) return rpcError(error.code, error.message, error.data);
-  return isRpcError(error) ? error : failure(error);
-}
-
-// failure is a handler's error that is no tool error: the SDK's internal
-// error, whose message stays off the wire.
-function failure(error: unknown): RpcError {
-  return isRpcError(error) ? error : rpcError(INTERNAL_ERROR, 'Internal error');
+  return error;
 }
 
 // classify routes a parsed body as the SDK's entry does.
@@ -1529,6 +1556,8 @@ export function mountMcp<E extends Env>(
     ...(confirmations ? { confirmations } : {}),
     ...(options.tasks ? { tasks: options.tasks } : {}),
     ...(options.events ? { events: options.events } : {}),
+    // The error behind an internal error is logged where the routes log theirs (#1170).
+    ...(runtime.logger ? { logger: runtime.logger } : {}),
   };
   // Each request is served as its caller, whom a confirmation is bound to.
   const serve = (c: Context<E>, ctx: RequestContext) =>
