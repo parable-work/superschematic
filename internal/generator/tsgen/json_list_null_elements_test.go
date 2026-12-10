@@ -13,22 +13,25 @@ func TestGeneratedJSONListNullElements(t *testing.T) {
 		{"name": "labels", "typeRef": map[string]any{"name": "string", "isArray": true}, "required": true},
 	})
 	const script = `
-import { strict as assert } from 'node:assert';
 import { parseJSONListFixtureJson, validateJSONListFixture } from './validators/types/jsonlistfixture';
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
 
 const values = [null, { name: 'x' }, null];
 const input = { requiredList: values, optionalList: values, labels: ['ok'] };
-assert.deepEqual(parseJSONListFixtureJson(input), input);
+assert(JSON.stringify(parseJSONListFixtureJson(input)) === JSON.stringify(input), 'null bindings changed');
 
 function errors(input: unknown) {
   const result = validateJSONListFixture(input as never);
-  assert.notEqual(result, true);
-  return result as Exclude<typeof result, true>;
+  assert(result !== true, 'invalid list was accepted');
+  return result;
 }
 
-assert.equal(errors({ ...input, requiredList: null }).requiredList?.[0]?.validator, 'required');
-assert.equal(errors({ ...input, requiredList: [undefined] })['requiredList[0]']?.[0]?.validator, 'required');
-assert.equal(errors({ ...input, labels: [null] })['labels[0]']?.[0]?.validator, 'required');
+assert(errors({ ...input, requiredList: null }).requiredList?.[0]?.validator === 'required', 'missing required list');
+assert(errors({ ...input, requiredList: [undefined] })['requiredList[0]']?.[0]?.validator === 'required', 'undefined element accepted');
+assert(errors({ ...input, labels: [null] })['labels[0]']?.[0]?.validator === 'required', 'null string accepted');
 `
 	config, err := naming.Parse([]byte("[typescript]\njson_list_null_elements = \"keep\"\n"), "test")
 	if err != nil {
