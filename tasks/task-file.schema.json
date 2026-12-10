@@ -189,6 +189,52 @@
             "propertyNames": { "$ref": "#/$defs/name" },
             "additionalProperties": true
           }
+        },
+        "unitOverrides": {
+          "description": "By unit name, per-unit overrides for run, inputs, uses, after, env, and sections.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": { "$ref": "#/$defs/familyUnitOverride" }
+        }
+      }
+    },
+    "familyUnitOverride": {
+      "description": "Per-unit overrides for one expanded member of a task family.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "description": "Replacement command for this unit, an argument list.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "inputs": {
+          "description": "Additional inputs appended for this unit.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/input" }
+        },
+        "uses": {
+          "description": "Additional uses edges appended for this unit.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/use" }
+        },
+        "after": {
+          "description": "Additional after edges appended for this unit.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/familyAfter" }
+        },
+        "env": {
+          "description": "Environment variables shallow-merged onto the family's env for this unit.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "additionalProperties": { "type": "string" }
+        },
+        "sections": {
+          "description": "By section name, the part of each section shallow-merged onto the family's sections for this unit. Open.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": true
         }
       }
     },

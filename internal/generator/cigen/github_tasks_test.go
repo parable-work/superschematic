@@ -2792,3 +2792,53 @@ func TestGitHubTaskFamilyScriptExecution(t *testing.T) {
 		}
 	})
 }
+
+func TestGitHubTasksFamilyUnitOverrides(t *testing.T) {
+	// unitOverrides with inputs and sections (runsOn/timeoutMinutes) renders cleanly.
+	file := &tasks.File{
+		Version:  tasks.FileVersion,
+		Image:    "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918",
+		Platform: "linux/amd64",
+		Sections: map[string]json.RawMessage{
+			"github": json.RawMessage(`{"on":{"push":{}},"imageRepository":"ghcr.io/acme/ci"}`),
+		},
+		Tasks: map[string]tasks.Task{},
+		Families: map[string]tasks.Family{
+			"go-test": {
+				Over:     tasks.FamilyOver{Kind: "go-module", Spec: json.RawMessage(`{"dir":"go"}`)},
+				Run:      []string{"go", "test", "./..."},
+				Hermetic: true,
+				UnitOverrides: map[string]tasks.FamilyUnitOverride{
+					"api": {
+						Inputs:   []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["testdata"]}`)}},
+						Sections: map[string]json.RawMessage{"github": json.RawMessage(`{"runsOn":"ubuntu-24.04-8core","timeoutMinutes":45}`)},
+					},
+				},
+			},
+		},
+	}
+	wfBytes, err := renderReuse(t, file, "ci/tasks.json")
+	if err != nil {
+		t.Fatalf("renderReuse: %v", err)
+	}
+	wf := string(wfBytes)
+	if !strings.Contains(wf, "matrix.sections.github.runsOn") || !strings.Contains(wf, "matrix.sections.github.timeoutMinutes") {
+		t.Errorf("expected dynamic runs-on and timeout-minutes from unitOverrides.sections:\n%s", wf)
+	}
+
+	// unitOverrides varying run under sections.github is refused.
+	badRun := *file
+	badRun.Families = map[string]tasks.Family{
+		"go-test": {
+			Over:     tasks.FamilyOver{Kind: "go-module", Spec: json.RawMessage(`{"dir":"go"}`)},
+			Run:      []string{"go", "test", "./..."},
+			Hermetic: true,
+			UnitOverrides: map[string]tasks.FamilyUnitOverride{
+				"api": {Run: []string{"go", "test", "-race", "./..."}},
+			},
+		},
+	}
+	if _, err := renderReuse(t, &badRun, "ci/tasks.json"); err == nil || !strings.Contains(err.Error(), "unitOverrides[api (run)]") {
+		t.Errorf("expected error for per-unit run override on GitHub, got %v", err)
+	}
+}

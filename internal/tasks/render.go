@@ -116,6 +116,27 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 					fam.UnitSections = nil
 				}
 			}
+			if len(f.UnitOverrides) > 0 {
+				fam.UnitOverrides = make(map[string]tasks.FamilyUnitOverride, len(f.UnitOverrides))
+				for _, unit := range slices.Sorted(maps.Keys(f.UnitOverrides)) {
+					ov := f.UnitOverrides[unit]
+					rendered := tasks.FamilyUnitOverride{
+						Uses:  renderUses(ov.Uses),
+						After: renderFamilyAfter(ov.After),
+						Env:   ov.Env,
+					}
+					if len(ov.Run) > 0 {
+						rendered.Run = append([]string{}, ov.Run...)
+					}
+					if rendered.Inputs, err = renderInputs(ov.Inputs, fmt.Sprintf("task family %s unitOverrides[%q]", f.Name, unit)); err != nil {
+						return nil, err
+					}
+					if rendered.Sections, err = canonicalSections(ov.Sections); err != nil {
+						return nil, fmt.Errorf("task family %s unitOverrides[%q] sections: %w", f.Name, unit, err)
+					}
+					fam.UnitOverrides[unit] = rendered
+				}
+			}
 			file.Families[f.Name] = fam
 		}
 	}

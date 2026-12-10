@@ -9180,6 +9180,13 @@
           },
           "type": "array"
         },
+        "unitOverrides": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TaskFamilyUnitOverride"
+          },
+          "default": {},
+          "type": "object"
+        },
         "unitSections": {
           "additionalProperties": {
             "additionalProperties": {
@@ -9247,6 +9254,54 @@
       "required": [
         "kind"
       ],
+      "type": "object"
+    },
+    "TaskFamilyUnitOverride": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskFamilyAfter"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "inputs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskInput"
+          },
+          "type": "array"
+        },
+        "run": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sections": {
+          "additionalProperties": {
+            "type": "object"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "uses": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskUse"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "TaskInput": {

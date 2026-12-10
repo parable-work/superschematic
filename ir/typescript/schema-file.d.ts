@@ -1294,6 +1294,7 @@ export interface TaskFamilyDecl {
   run: string[];
   sections?: { [key: string]: { [key: string]: unknown } };
   services?: TaskService[];
+  unitOverrides?: { [key: string]: TaskFamilyUnitOverride };
   unitSections?: { [key: string]: { [key: string]: { [key: string]: unknown } } };
   uses?: TaskUse[];
 }
@@ -1306,6 +1307,15 @@ export interface TaskFamilyOver {
   kind: string;
   name?: string;
   spec?: { [key: string]: unknown };
+}
+
+export interface TaskFamilyUnitOverride {
+  after?: TaskFamilyAfter[];
+  env?: { [key: string]: string };
+  inputs?: TaskInput[];
+  run?: string[];
+  sections?: { [key: string]: { [key: string]: unknown } };
+  uses?: TaskUse[];
 }
 
 export interface TaskInput {

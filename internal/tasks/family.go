@@ -69,11 +69,17 @@ func ExpandFamilyUnits(
 		return nil, fmt.Errorf("family %s: over.name is %q; name is %q or %q", familyName, over.Name, tasks.FamilyNameDir, tasks.FamilyNameManifest)
 	}
 	for i, p := range over.Include {
+		if p == "." {
+			continue
+		}
 		if err := CheckPattern(p); err != nil {
 			return nil, fmt.Errorf("family %s: over.include[%d]: %w", familyName, i, err)
 		}
 	}
 	for i, p := range over.Exclude {
+		if p == "." {
+			continue
+		}
 		if err := CheckPattern(p); err != nil {
 			return nil, fmt.Errorf("family %s: over.exclude[%d]: %w", familyName, i, err)
 		}
@@ -308,6 +314,9 @@ func matchesAnyTarget(patterns []string, target string) bool {
 }
 
 func matchesTarget(pattern, target string) bool {
+	if pattern == "." {
+		return target == ""
+	}
 	if target == "" {
 		for _, seg := range strings.Split(pattern, "/") {
 			if seg != "**" {
@@ -316,7 +325,7 @@ func matchesTarget(pattern, target string) bool {
 		}
 		return true
 	}
-	return Covers(pattern, target)
+	return tasks.MatchExact(pattern, target)
 }
 
 // unitHolds reports whether any of the unit's own tracked files (under u.Dir,
@@ -490,6 +499,18 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 				}
 			}
 		}
+		if strict && len(fam.UnitOverrides) > 0 {
+			overrideUnits := make([]string, 0, len(fam.UnitOverrides))
+			for unitName := range fam.UnitOverrides {
+				overrideUnits = append(overrideUnits, unitName)
+			}
+			sort.Strings(overrideUnits)
+			for _, unitName := range overrideUnits {
+				if _, ok := idx[unitName]; !ok {
+					return nil, fmt.Errorf("family %s: unitOverrides names unit %q, which is not among the expanded units (%s)", famName, unitName, unitNamesSummary(units))
+				}
+			}
+		}
 
 		for _, u := range units {
 			if _, exists := file.Tasks[u.Member]; exists {
@@ -535,7 +556,11 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 
 		var rawUses []tasks.Use
 		if isMember {
-			rawUses = file.Families[meta.Family].Uses
+			fam := file.Families[meta.Family]
+			rawUses = fam.Uses
+			if ov, ok := fam.UnitOverrides[meta.Unit]; ok && len(ov.Uses) > 0 {
+				rawUses = append(append([]tasks.Use(nil), fam.Uses...), ov.Uses...)
+			}
 		} else {
 			rawUses = task.Uses
 		}
@@ -557,7 +582,12 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 
 		var expandedAfter []string
 		if isMember {
-			expandedAfter, err = expandFamilyMemberAfter(meta, name, file.Families[meta.Family].After, familyUnits, familyUnitIndex, failedFamilies, strict)
+			fam := file.Families[meta.Family]
+			rawAfter := fam.After
+			if ov, ok := fam.UnitOverrides[meta.Unit]; ok && len(ov.After) > 0 {
+				rawAfter = append(append([]tasks.FamilyAfter(nil), fam.After...), ov.After...)
+			}
+			expandedAfter, err = expandFamilyMemberAfter(meta, name, rawAfter, familyUnits, familyUnitIndex, failedFamilies, strict)
 		} else {
 			expandedAfter = expandRegularTaskAfter(task.After, familyUnits, failedFamilies)
 		}
@@ -576,8 +606,13 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 }
 
 func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Task, error) {
-	run := make([]string, len(fam.Run))
-	for i, arg := range fam.Run {
+	ov := fam.UnitOverrides[u.Unit]
+	runTmpl := fam.Run
+	if len(ov.Run) > 0 {
+		runTmpl = ov.Run
+	}
+	run := make([]string, len(runTmpl))
+	for i, arg := range runTmpl {
 		s, err := substitutePlaceholders(arg, u)
 		if err != nil {
 			return tasks.Task{}, fmt.Errorf("family %s: member %s: run[%d]: %w", famName, u.Member, i, err)
@@ -586,15 +621,22 @@ func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Ta
 	}
 
 	var env map[string]string
-	if len(fam.Env) > 0 {
-		env = make(map[string]string, len(fam.Env))
-		keys := make([]string, 0, len(fam.Env))
-		for k := range fam.Env {
+	if len(fam.Env) > 0 || len(ov.Env) > 0 {
+		env = make(map[string]string, len(fam.Env)+len(ov.Env))
+		mergedEnv := make(map[string]string, len(fam.Env)+len(ov.Env))
+		for k, v := range fam.Env {
+			mergedEnv[k] = v
+		}
+		for k, v := range ov.Env {
+			mergedEnv[k] = v
+		}
+		keys := make([]string, 0, len(mergedEnv))
+		for k := range mergedEnv {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			v, err := substitutePlaceholders(fam.Env[k], u)
+			v, err := substitutePlaceholders(mergedEnv[k], u)
 			if err != nil {
 				return tasks.Task{}, fmt.Errorf("family %s: member %s: env[%q]: %w", famName, u.Member, k, err)
 			}
@@ -635,12 +677,19 @@ func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Ta
 		sort.Slice(outputs, func(i, j int) bool { return outputs[i].Name < outputs[j].Name })
 	}
 
-	inputs := make([]tasks.Input, 0, 1+len(fam.Inputs))
+	inputs := make([]tasks.Input, 0, 1+len(fam.Inputs)+len(ov.Inputs))
 	inputs = append(inputs, tasks.Input{Kind: fam.Over.Kind, Spec: u.Spec})
 	for i, input := range fam.Inputs {
 		spec, err := canonicalSpec(input.Spec)
 		if err != nil {
 			return tasks.Task{}, fmt.Errorf("family %s: inputs[%d]: %w", famName, i, err)
+		}
+		inputs = append(inputs, tasks.Input{Kind: input.Kind, Spec: spec})
+	}
+	for i, input := range ov.Inputs {
+		spec, err := canonicalSpec(input.Spec)
+		if err != nil {
+			return tasks.Task{}, fmt.Errorf("family %s: unitOverrides[%q].inputs[%d]: %w", famName, u.Unit, i, err)
 		}
 		inputs = append(inputs, tasks.Input{Kind: input.Kind, Spec: spec})
 	}
@@ -658,7 +707,14 @@ func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Ta
 		sort.Slice(services, func(i, j int) bool { return services[i].Name < services[j].Name })
 	}
 
-	sections, err := mergeMemberSections(famName, u.Unit, fam.Sections, fam.UnitSections[u.Unit])
+	unitSec := fam.UnitSections[u.Unit]
+	if len(ov.Sections) > 0 {
+		if len(unitSec) > 0 {
+			return tasks.Task{}, fmt.Errorf("family %s: unit %q sets sections in both unitSections and unitOverrides; use one", famName, u.Unit)
+		}
+		unitSec = ov.Sections
+	}
+	sections, err := mergeMemberSections(famName, u.Unit, fam.Sections, unitSec)
 	if err != nil {
 		return tasks.Task{}, err
 	}

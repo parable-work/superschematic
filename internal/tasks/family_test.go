@@ -979,3 +979,149 @@ func TestFamilyUnitsMemoizationAndTimings(t *testing.T) {
 	require.Equal(t, 1, timings.Units["fake-pkg"].Resolved)
 	require.Equal(t, 2, timings.Units["fake-pkg"].Units)
 }
+
+func TestFamilyExcludeExactAndRoot(t *testing.T) {
+	f := func(s string) MemoryFile { return MemoryFile{Data: []byte(s)} }
+	files := map[string]MemoryFile{
+		"pkg.json":                 f(`{"name":"root"}`),
+		"pkgs/parent/pkg.json":     f(`{"name":"parent"}`),
+		"pkgs/parent/sub/pkg.json": f(`{"name":"parent-sub"}`),
+		"pkgs/other/pkg.json":      f(`{"name":"other"}`),
+	}
+	reg := familyTestRegistry(t, nil)
+	tree := MemoryTree(FormatSHA1, files)
+
+	// Exact exclude drops pkgs/parent without dropping nested pkgs/parent/sub.
+	units, err := ExpandFamilyUnits(reg, tree, "test", tasks.FamilyOver{
+		Kind:    "fake-pkg",
+		Exclude: []string{"pkgs/parent", "."},
+	}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, units, 2)
+	require.Equal(t, "other", units[0].Unit)
+	require.Equal(t, "parent-sub", units[1].Unit)
+
+	// Recursive exclude with /** drops both pkgs/parent and pkgs/parent/sub.
+	units, err = ExpandFamilyUnits(reg, tree, "test", tasks.FamilyOver{
+		Kind:    "fake-pkg",
+		Exclude: []string{"pkgs/parent/**", "."},
+	}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, units, 1)
+	require.Equal(t, "other", units[0].Unit)
+
+	// Exact include "." selects only the root unit.
+	units, err = ExpandFamilyUnits(reg, tree, "test", tasks.FamilyOver{
+		Kind:    "fake-pkg",
+		Include: []string{"."},
+	}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, units, 1)
+	require.Equal(t, "root", units[0].Unit)
+}
+
+func TestFamilyUnitOverridesAndKeyEquivalence(t *testing.T) {
+	f := func(s string) MemoryFile { return MemoryFile{Data: []byte(s)} }
+	tree := MemoryTree(FormatSHA1, map[string]MemoryFile{
+		"pkgs/alpha/pkg.json": f(`{"name":"alpha"}`),
+		"pkgs/beta/pkg.json":  f(`{"name":"beta"}`),
+		"extra/fixture.txt":   f("fixture\n"),
+		"shared.txt":          f("shared\n"),
+	})
+	reg := familyTestRegistry(t, nil)
+
+	familyFile := &tasks.File{
+		Version:  tasks.FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]tasks.Task{
+			"prep": {
+				Run:      []string{"prep"},
+				Inputs:   []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["shared.txt"]}`)}},
+				Outputs:  []tasks.Output{{Name: "out", Kind: tasks.OutputPaths, Paths: []string{"dist/prep"}}},
+				Hermetic: true,
+			},
+			"lint": {
+				Run:      []string{"lint"},
+				Inputs:   []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["shared.txt"]}`)}},
+				Hermetic: true,
+			},
+		},
+		Families: map[string]tasks.Family{
+			"check": {
+				Over:     tasks.FamilyOver{Kind: "fake-pkg", Spec: json.RawMessage(`{"root":"pkgs"}`)},
+				Run:      []string{"check", "{unit.dir}"},
+				Env:      map[string]string{"BASE": "1", "MODE": "default"},
+				Hermetic: true,
+				Sections: map[string]json.RawMessage{"ci": json.RawMessage(`{"tier":"pr","timeout":60}`)},
+				UnitOverrides: map[string]tasks.FamilyUnitOverride{
+					"alpha": {
+						Run:      []string{"custom-check", "{unit}", "{unit.dir}"},
+						Inputs:   []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["extra/fixture.txt"]}`)}},
+						Uses:     []tasks.Use{{Task: "prep", Output: "out"}},
+						After:    []tasks.FamilyAfter{{Task: "lint"}},
+						Env:      map[string]string{"MODE": "special-{unit}", "EXTRA": "yes"},
+						Sections: map[string]json.RawMessage{"ci": json.RawMessage(`{"timeout":180}`)},
+					},
+				},
+			},
+		},
+	}
+
+	famPlan, err := Plan(PlanInput{Registry: reg, File: familyFile, Tree: tree, Format: FormatSHA1, Commit: commitA})
+	require.NoError(t, err)
+
+	alpha := famPlan.Tasks["check-alpha"]
+	require.Equal(t, []string{"custom-check", "alpha", "pkgs/alpha"}, alpha.Run)
+	require.Equal(t, map[string]string{"BASE": "1", "EXTRA": "yes", "MODE": "special-alpha"}, alpha.Env)
+	require.Equal(t, []tasks.Use{{Task: "prep", Output: "out"}}, alpha.Uses)
+	require.Equal(t, []string{"lint"}, alpha.After)
+	require.JSONEq(t, `{"tier":"pr","timeout":180}`, string(alpha.Sections["ci"]))
+
+	beta := famPlan.Tasks["check-beta"]
+	require.Equal(t, []string{"check", "pkgs/beta"}, beta.Run)
+	require.Equal(t, map[string]string{"BASE": "1", "MODE": "default"}, beta.Env)
+	require.Empty(t, beta.Uses)
+	require.Empty(t, beta.After)
+
+	// Key equivalence: check-alpha matches a hand-written @task with identical expanded fields.
+	handFile := &tasks.File{
+		Version:  tasks.FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]tasks.Task{
+			"prep": familyFile.Tasks["prep"],
+			"lint": familyFile.Tasks["lint"],
+			"check-alpha": {
+				Run: []string{"custom-check", "alpha", "pkgs/alpha"},
+				Inputs: []tasks.Input{
+					{Kind: "fake-pkg", Spec: json.RawMessage(`{"dir":"pkgs/alpha"}`)},
+					{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["extra/fixture.txt"]}`)},
+				},
+				Uses:     []tasks.Use{{Task: "prep", Output: "out"}},
+				After:    []string{"lint"},
+				Env:      map[string]string{"BASE": "1", "EXTRA": "yes", "MODE": "special-alpha"},
+				Hermetic: true,
+			},
+		},
+	}
+	handPlan, err := Plan(PlanInput{Registry: reg, File: handFile, Tree: tree, Format: FormatSHA1, Commit: commitA})
+	require.NoError(t, err)
+	require.Equal(t, handPlan.Tasks["check-alpha"].WorkHash, alpha.WorkHash)
+	require.Equal(t, *handPlan.Tasks["check-alpha"].Key, *alpha.Key)
+
+	// Stale unitOverrides key fails strict plan.
+	staleFile := *familyFile
+	staleFile.Families = map[string]tasks.Family{
+		"check": {
+			Over:     tasks.FamilyOver{Kind: "fake-pkg", Spec: json.RawMessage(`{"root":"pkgs"}`)},
+			Run:      []string{"check", "{unit.dir}"},
+			Hermetic: true,
+			UnitOverrides: map[string]tasks.FamilyUnitOverride{
+				"ghost": {Run: []string{"custom"}},
+			},
+		},
+	}
+	_, err = Plan(PlanInput{Registry: reg, File: &staleFile, Tree: tree, Format: FormatSHA1, Commit: commitA})
+	require.ErrorContains(t, err, `unitOverrides names unit "ghost"`)
+}

@@ -175,21 +175,35 @@ type FamilyOver struct {
 	AllowEmpty bool            `json:"allowEmpty,omitempty"`
 }
 
+// FamilyUnitOverride holds per-unit overrides for one discovered unit of a
+// task family (#1138). Run replaces the family's run; Inputs, Uses, and After
+// append to the family's lists; Env shallow-merges onto the family's env; and
+// Sections shallow-merges per section onto the family's sections.
+type FamilyUnitOverride struct {
+	Run      []string                   `json:"run,omitempty"`
+	Inputs   []Input                    `json:"inputs,omitempty"`
+	Uses     []Use                      `json:"uses,omitempty"`
+	After    []FamilyAfter              `json:"after,omitempty"`
+	Env      map[string]string          `json:"env,omitempty"`
+	Sections map[string]json.RawMessage `json:"sections,omitempty"`
+}
+
 // Family declares a task template expanded per unit when `tasks plan` runs (#936).
 type Family struct {
-	Over         FamilyOver                            `json:"over"`
-	Run          []string                              `json:"run"`
-	Inputs       []Input                               `json:"inputs,omitempty"`
-	Uses         []Use                                 `json:"uses,omitempty"`
-	After        []FamilyAfter                         `json:"after,omitempty"`
-	Outputs      []Output                              `json:"outputs,omitempty"`
-	Services     []Service                             `json:"services,omitempty"`
-	Env          map[string]string                     `json:"env,omitempty"`
-	Image        string                                `json:"image,omitempty"`
-	Platform     string                                `json:"platform,omitempty"`
-	Hermetic     bool                                  `json:"hermetic"`
-	Sections     map[string]json.RawMessage            `json:"sections,omitempty"`
-	UnitSections map[string]map[string]json.RawMessage `json:"unitSections,omitempty"`
+	Over          FamilyOver                            `json:"over"`
+	Run           []string                              `json:"run"`
+	Inputs        []Input                               `json:"inputs,omitempty"`
+	Uses          []Use                                 `json:"uses,omitempty"`
+	After         []FamilyAfter                         `json:"after,omitempty"`
+	Outputs       []Output                              `json:"outputs,omitempty"`
+	Services      []Service                             `json:"services,omitempty"`
+	Env           map[string]string                     `json:"env,omitempty"`
+	Image         string                                `json:"image,omitempty"`
+	Platform      string                                `json:"platform,omitempty"`
+	Hermetic      bool                                  `json:"hermetic"`
+	Sections      map[string]json.RawMessage            `json:"sections,omitempty"`
+	UnitSections  map[string]map[string]json.RawMessage `json:"unitSections,omitempty"`
+	UnitOverrides map[string]FamilyUnitOverride         `json:"unitOverrides,omitempty"`
 }
 
 // Output is one named result: the files at Paths, an image's digest, or a

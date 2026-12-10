@@ -283,11 +283,12 @@ func renderGitHubTasks(req registry.CITasksRequest) ([]registry.CIFile, error) {
 // GitHub Actions matrix limitations identically during schema verification
 // (over *ir.Tasks) and workflow rendering (over *tasks.File).
 type ghValidationNode struct {
-	file        string
-	hermetic    bool
-	uses        []tasks.Use
-	outputs     []tasks.Output
-	unitIfUnits []string
+	file                string
+	hermetic            bool
+	uses                []tasks.Use
+	outputs             []tasks.Output
+	unitIfUnits         []string
+	unitOverrideRefused []string
 }
 
 type ghValidationProblem struct {
@@ -356,6 +357,7 @@ func validationNodesFromIR(decl *ir.Tasks) (map[string]ghValidationNode, map[str
 			})
 		}
 		var unitIfUnits []string
+		var unitOverrideRefused []string
 		for _, unitName := range slices.Sorted(maps.Keys(f.UnitSections)) {
 			if ghSec, ok := f.UnitSections[unitName][GitHubRenderer]; ok {
 				if cond, ok := ghSec["if"].(string); ok && cond != "" {
@@ -363,7 +365,31 @@ func validationNodesFromIR(decl *ir.Tasks) (map[string]ghValidationNode, map[str
 				}
 			}
 		}
-		familyNodes[f.Name] = ghValidationNode{file: f.File, hermetic: f.Hermetic, uses: uses, outputs: outs, unitIfUnits: unitIfUnits}
+		for _, unitName := range slices.Sorted(maps.Keys(f.UnitOverrides)) {
+			ov := f.UnitOverrides[unitName]
+			if ghSec, ok := ov.Sections[GitHubRenderer]; ok {
+				if cond, ok := ghSec["if"].(string); ok && cond != "" {
+					unitIfUnits = append(unitIfUnits, unitName)
+				}
+			}
+			var fields []string
+			if len(ov.Run) > 0 {
+				fields = append(fields, "run")
+			}
+			if len(ov.Uses) > 0 {
+				fields = append(fields, "uses")
+			}
+			if len(ov.After) > 0 {
+				fields = append(fields, "after")
+			}
+			if len(ov.Env) > 0 {
+				fields = append(fields, "env")
+			}
+			if len(fields) > 0 {
+				unitOverrideRefused = append(unitOverrideRefused, fmt.Sprintf("%s (%s)", unitName, strings.Join(fields, ", ")))
+			}
+		}
+		familyNodes[f.Name] = ghValidationNode{file: f.File, hermetic: f.Hermetic, uses: uses, outputs: outs, unitIfUnits: unitIfUnits, unitOverrideRefused: unitOverrideRefused}
 	}
 	return taskNodes, familyNodes
 }
@@ -392,6 +418,7 @@ func validationNodesFromFile(file *tasks.File) (map[string]ghValidationNode, map
 	familyNodes := make(map[string]ghValidationNode, len(file.Families))
 	for name, f := range file.Families {
 		var unitIfUnits []string
+		var unitOverrideRefused []string
 		for _, unitName := range slices.Sorted(maps.Keys(f.UnitSections)) {
 			raw, ok := f.UnitSections[unitName][GitHubRenderer]
 			if !ok {
@@ -402,7 +429,32 @@ func validationNodesFromFile(file *tasks.File) (map[string]ghValidationNode, map
 				unitIfUnits = append(unitIfUnits, unitName)
 			}
 		}
-		familyNodes[name] = ghValidationNode{hermetic: f.Hermetic, uses: f.Uses, outputs: normalizeOutputs(f.Outputs), unitIfUnits: unitIfUnits}
+		for _, unitName := range slices.Sorted(maps.Keys(f.UnitOverrides)) {
+			ov := f.UnitOverrides[unitName]
+			if raw, ok := ov.Sections[GitHubRenderer]; ok {
+				var unitSec githubTaskSection
+				if err := json.Unmarshal(raw, &unitSec); err == nil && unitSec.If != "" {
+					unitIfUnits = append(unitIfUnits, unitName)
+				}
+			}
+			var fields []string
+			if len(ov.Run) > 0 {
+				fields = append(fields, "run")
+			}
+			if len(ov.Uses) > 0 {
+				fields = append(fields, "uses")
+			}
+			if len(ov.After) > 0 {
+				fields = append(fields, "after")
+			}
+			if len(ov.Env) > 0 {
+				fields = append(fields, "env")
+			}
+			if len(fields) > 0 {
+				unitOverrideRefused = append(unitOverrideRefused, fmt.Sprintf("%s (%s)", unitName, strings.Join(fields, ", ")))
+			}
+		}
+		familyNodes[name] = ghValidationNode{hermetic: f.Hermetic, uses: f.Uses, outputs: normalizeOutputs(f.Outputs), unitIfUnits: unitIfUnits, unitOverrideRefused: unitOverrideRefused}
 	}
 	return taskNodes, familyNodes
 }
@@ -501,7 +553,8 @@ func validateGitHubFamilyGraph(taskNodes, familyNodes map[string]ghValidationNod
 		}
 	}
 
-	// 1b. Family sets per-unit sections.github.if inside unitSections.
+	// 1b. Family sets per-unit sections.github.if inside unitSections or unitOverrides,
+	// or per-unit run/uses/after/env overrides that a single GitHub matrix job cannot vary per leg.
 	for _, famName := range familyNames {
 		fam := familyNodes[famName]
 		for _, unitName := range fam.unitIfUnits {
@@ -510,6 +563,15 @@ func validateGitHubFamilyGraph(taskNodes, familyNodes map[string]ghValidationNod
 				msg: fmt.Sprintf(
 					"task family %s: unitSections[%q].%s sets \"if\"; GitHub Actions evaluates job-level \"if\" before matrix expansion so matrix values cannot be referenced there (set \"if\" on the family's sections.%s or use a separate task or non-GitHub forge)",
 					famName, unitName, GitHubRenderer, GitHubRenderer,
+				),
+			})
+		}
+		for _, entry := range fam.unitOverrideRefused {
+			problems = append(problems, ghValidationProblem{
+				file: fam.file,
+				msg: fmt.Sprintf(
+					"task family %s: unitOverrides[%s] varies fields that a GitHub Actions matrix job cannot specialize per leg (use a non-GitHub forge or a separate task for per-unit run/uses/after/env on GitHub)",
+					famName, entry,
 				),
 			})
 		}
@@ -1316,20 +1378,35 @@ func writeFamilyJob(w *yamlWriter, service string, file *tasks.File, section git
 	}
 	hasUnitRunsOn := false
 	hasUnitTimeout := false
-	for _, unitName := range slices.Sorted(maps.Keys(family.UnitSections)) {
-		raw, ok := family.UnitSections[unitName][GitHubRenderer]
-		if !ok {
-			continue
-		}
+	checkUnitSection := func(label string, raw json.RawMessage) error {
 		var unitSec githubTaskSection
 		if err := strictJSON(raw, &unitSec); err != nil {
-			return fmt.Errorf("unitSections[%q].sections.%s: %w", unitName, GitHubRenderer, err)
+			return fmt.Errorf("%s: %w", label, err)
 		}
 		if unitSec.RunsOn != "" && unitSec.RunsOn != own.RunsOn {
 			hasUnitRunsOn = true
 		}
 		if unitSec.TimeoutMinutes > 0 && unitSec.TimeoutMinutes != own.TimeoutMinutes {
 			hasUnitTimeout = true
+		}
+		return nil
+	}
+	for _, unitName := range slices.Sorted(maps.Keys(family.UnitSections)) {
+		raw, ok := family.UnitSections[unitName][GitHubRenderer]
+		if !ok {
+			continue
+		}
+		if err := checkUnitSection(fmt.Sprintf("unitSections[%q].sections.%s", unitName, GitHubRenderer), raw); err != nil {
+			return err
+		}
+	}
+	for _, unitName := range slices.Sorted(maps.Keys(family.UnitOverrides)) {
+		raw, ok := family.UnitOverrides[unitName].Sections[GitHubRenderer]
+		if !ok {
+			continue
+		}
+		if err := checkUnitSection(fmt.Sprintf("unitOverrides[%q].sections.%s", unitName, GitHubRenderer), raw); err != nil {
+			return err
 		}
 	}
 

@@ -132,24 +132,37 @@ type TaskFamilyAfter struct {
 	Optional bool   `json:"optional,omitempty" yaml:"optional,omitempty"`
 }
 
+// TaskFamilyUnitOverride holds per-unit overrides for one expanded member of a
+// task family (#1138). Uses and After hold class names in a declaration and
+// resolved task/family names in a [TaskFamily].
+type TaskFamilyUnitOverride struct {
+	Run      []string                  `json:"run,omitempty" yaml:"run,omitempty"`
+	Inputs   []TaskInput               `json:"inputs,omitempty" yaml:"inputs,omitempty"`
+	Uses     []TaskUse                 `json:"uses,omitempty" yaml:"uses,omitempty"`
+	After    []TaskFamilyAfter         `json:"after,omitempty" yaml:"after,omitempty"`
+	Env      map[string]string         `json:"env,omitempty" yaml:"env,omitempty"`
+	Sections map[string]map[string]any `json:"sections,omitempty" yaml:"sections,omitempty"`
+}
+
 // TaskFamilyDecl is the `@taskFamily` declaration of a Tasks schema's class:
 // one template expanded over discovered units. Run, Env values, and Output
 // paths may carry `{unit}`, `{unit.dir}`, and `{unit.file}` placeholders.
 type TaskFamilyDecl struct {
-	Name         string                               `json:"name,omitempty" yaml:"name,omitempty"`
-	Over         TaskFamilyOver                       `json:"over" yaml:"over"`
-	Run          []string                             `json:"run" yaml:"run"`
-	Inputs       []TaskInput                          `json:"inputs,omitempty" yaml:"inputs,omitempty"`
-	Uses         []TaskUse                            `json:"uses,omitempty" yaml:"uses,omitempty"`
-	After        []TaskFamilyAfter                    `json:"after,omitempty" yaml:"after,omitempty"`
-	Outputs      []TaskOutput                         `json:"outputs,omitempty" yaml:"outputs,omitempty"`
-	Services     []TaskService                        `json:"services,omitempty" yaml:"services,omitempty"`
-	Env          map[string]string                    `json:"env,omitempty" yaml:"env,omitempty"`
-	Image        string                               `json:"image,omitempty" yaml:"image,omitempty"`
-	Platform     string                               `json:"platform,omitempty" yaml:"platform,omitempty"`
-	Hermetic     *bool                                `json:"hermetic,omitempty" yaml:"hermetic,omitempty"`
-	Sections     map[string]map[string]any            `json:"sections,omitempty" yaml:"sections,omitempty"`
-	UnitSections map[string]map[string]map[string]any `json:"unitSections,omitempty" yaml:"unitSections,omitempty"`
+	Name          string                               `json:"name,omitempty" yaml:"name,omitempty"`
+	Over          TaskFamilyOver                       `json:"over" yaml:"over"`
+	Run           []string                             `json:"run" yaml:"run"`
+	Inputs        []TaskInput                          `json:"inputs,omitempty" yaml:"inputs,omitempty"`
+	Uses          []TaskUse                            `json:"uses,omitempty" yaml:"uses,omitempty"`
+	After         []TaskFamilyAfter                    `json:"after,omitempty" yaml:"after,omitempty"`
+	Outputs       []TaskOutput                         `json:"outputs,omitempty" yaml:"outputs,omitempty"`
+	Services      []TaskService                        `json:"services,omitempty" yaml:"services,omitempty"`
+	Env           map[string]string                    `json:"env,omitempty" yaml:"env,omitempty"`
+	Image         string                               `json:"image,omitempty" yaml:"image,omitempty"`
+	Platform      string                               `json:"platform,omitempty" yaml:"platform,omitempty"`
+	Hermetic      *bool                                `json:"hermetic,omitempty" yaml:"hermetic,omitempty"`
+	Sections      map[string]map[string]any            `json:"sections,omitempty" yaml:"sections,omitempty"`
+	UnitSections  map[string]map[string]map[string]any `json:"unitSections,omitempty" yaml:"unitSections,omitempty"`
+	UnitOverrides map[string]TaskFamilyUnitOverride    `json:"unitOverrides,omitempty" yaml:"unitOverrides,omitempty"`
 }
 
 // TaskInput is one input of a task: a resolver's kind and the spec the
@@ -265,19 +278,20 @@ type TaskFamily struct {
 	Class string
 	File  string
 
-	Over         TaskFamilyOver
-	Run          []string
-	Inputs       []TaskInput
-	Uses         []TaskUse
-	After        []TaskFamilyAfter
-	Outputs      []TaskOutput
-	Services     []TaskService
-	Env          map[string]string
-	Image        string
-	Platform     string
-	Hermetic     bool
-	Sections     map[string]map[string]any
-	UnitSections map[string]map[string]map[string]any
+	Over          TaskFamilyOver
+	Run           []string
+	Inputs        []TaskInput
+	Uses          []TaskUse
+	After         []TaskFamilyAfter
+	Outputs       []TaskOutput
+	Services      []TaskService
+	Env           map[string]string
+	Image         string
+	Platform      string
+	Hermetic      bool
+	Sections      map[string]map[string]any
+	UnitSections  map[string]map[string]map[string]any
+	UnitOverrides map[string]TaskFamilyUnitOverride
 
 	// OwnImage and OwnPlatform report that the family names its own image
 	// or platform, not the file's default.
@@ -516,6 +530,24 @@ func TasksOf(schema *Schema) *Tasks {
 			}
 			for _, after := range decl.After {
 				family.After = append(family.After, resolveFamilyAfter(after))
+			}
+			if len(decl.UnitOverrides) > 0 {
+				family.UnitOverrides = make(map[string]TaskFamilyUnitOverride, len(decl.UnitOverrides))
+				for unit, ov := range decl.UnitOverrides {
+					resolved := TaskFamilyUnitOverride{
+						Run:      ov.Run,
+						Inputs:   ov.Inputs,
+						Env:      ov.Env,
+						Sections: ov.Sections,
+					}
+					for _, use := range ov.Uses {
+						resolved.Uses = append(resolved.Uses, resolveUse(use))
+					}
+					for _, after := range ov.After {
+						resolved.After = append(resolved.After, resolveFamilyAfter(after))
+					}
+					family.UnitOverrides[unit] = resolved
+				}
 			}
 			out.Families = append(out.Families, family)
 		}
