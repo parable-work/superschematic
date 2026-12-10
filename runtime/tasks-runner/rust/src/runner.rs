@@ -516,7 +516,30 @@ impl WorkerContext {
             )));
         }
 
-        let plan_bytes = self.pods.get_file(pod_id, "plan.json").await?;
+        let tmp_plan = self
+            .tmp_dir()
+            .join(format!("plan-{}.json", sanitize_component(&claim.check.id)));
+        let plan_dl = self
+            .pods
+            .download_file_to_path(
+                pod_id,
+                "plan.json",
+                &tmp_plan,
+                None,
+                self.config.inline_file_limit_bytes,
+            )
+            .await;
+        let plan_bytes = match plan_dl {
+            Ok(_) => {
+                let bytes = fs::read(&tmp_plan);
+                let _ = fs::remove_file(&tmp_plan);
+                bytes?
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp_plan);
+                return Err(err);
+            }
+        };
         let task_file_path = format!("repo/{}", self.config.task_file);
         let file_bytes = self.pods.get_file(pod_id, &task_file_path).await?;
 

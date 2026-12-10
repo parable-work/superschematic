@@ -137,6 +137,7 @@ export abstract class TransferView {
   expectedSha256: Nullable<string>;
   sizeBytes: Nullable<Generic.Int64>;
   stagingUri: Nullable<string>;
+  contentPath: Nullable<string>;
   state: Nullable<string>;
   expiresAt: Nullable<string>;
 }

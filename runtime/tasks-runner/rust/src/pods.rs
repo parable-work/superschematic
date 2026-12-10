@@ -330,7 +330,12 @@ impl PodsClient {
             return Ok(sha256);
         }
 
-        let idem = format!("upload-{pod_id}-{}", &sha256[..16]);
+        let mut idem_hasher = Sha256::new();
+        idem_hasher.update(workspace_path.as_bytes());
+        idem_hasher.update(b"\0");
+        idem_hasher.update(sha256.as_bytes());
+        let idem_hash = hex_encode(&idem_hasher.finalize());
+        let idem = format!("upload-{pod_id}-{}", &idem_hash[..16]);
         let transfer = match self
             .create_transfer(
                 pod_id,
@@ -360,6 +365,7 @@ impl PodsClient {
         let target_url = self.resolve_transfer_content_url(
             pod_id,
             &transfer.id,
+            transfer.content_path.as_deref(),
             transfer.staging_uri.as_deref(),
         );
         let file = tokio::fs::File::open(local_path).await?;
@@ -440,20 +446,20 @@ impl PodsClient {
             Err(err) => return Err(err),
         };
 
-        let mut response = if let Some(external_url) = transfer
-            .staging_uri
-            .as_deref()
-            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-        {
-            let mut req = self.http.get(external_url);
-            if same_origin(&self.base_url, external_url) {
+        let custom_download_url = self.resolve_custom_download_url(
+            transfer.content_path.as_deref(),
+            transfer.staging_uri.as_deref(),
+        );
+        let mut response = if let Some(download_url) = custom_download_url {
+            let mut req = self.http.get(&download_url);
+            if same_origin(&self.base_url, &download_url) {
                 if let Some(ref tok) = self.token {
                     req = req.bearer_auth(tok);
                 }
             }
             let resp = req.send().await.map_err(|err| {
                 Error::Pods(format!(
-                    "downloading transfer content from {external_url}: {err}"
+                    "downloading transfer content from {download_url}: {err}"
                 ))
             })?;
             if !resp.status().is_success() {
@@ -461,7 +467,7 @@ impl PodsClient {
                 let body = resp.text().await.unwrap_or_default();
                 return Err(Error::Http {
                     status,
-                    url: external_url.to_string(),
+                    url: download_url,
                     message: body,
                 });
             }
@@ -532,19 +538,32 @@ impl PodsClient {
         Ok((sha256, size))
     }
 
+    fn resolve_custom_download_url(
+        &self,
+        content_path: Option<&str>,
+        staging_uri: Option<&str>,
+    ) -> Option<String> {
+        for candidate in [content_path, staging_uri].into_iter().flatten() {
+            let trimmed = candidate.trim();
+            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                return Some(trimmed.to_string());
+            }
+            if trimmed.starts_with('/') {
+                return Some(format!("{}{trimmed}", self.base_url));
+            }
+        }
+        None
+    }
+
     fn resolve_transfer_content_url(
         &self,
         pod_id: &str,
         transfer_id: &str,
+        content_path: Option<&str>,
         staging_uri: Option<&str>,
     ) -> String {
-        if let Some(uri) = staging_uri.map(str::trim).filter(|u| !u.is_empty()) {
-            if uri.starts_with("http://") || uri.starts_with("https://") {
-                return uri.to_string();
-            }
-            if uri.starts_with('/') {
-                return format!("{}{uri}", self.base_url);
-            }
+        if let Some(custom) = self.resolve_custom_download_url(content_path, staging_uri) {
+            return custom;
         }
         format!(
             "{}/api/v1/pods/{pod_id}/transfers/{transfer_id}/content",

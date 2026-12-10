@@ -48,6 +48,7 @@ impl Drop for TempDir {
 struct HttpRequest {
     method: String,
     path: String,
+    headers: BTreeMap<String, String>,
     body: Vec<u8>,
 }
 
@@ -145,6 +146,7 @@ async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpReq
     let path = parts.next()?.to_string();
     let mut content_length: usize = 0;
     let mut chunked = false;
+    let mut headers = BTreeMap::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
@@ -154,6 +156,7 @@ async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpReq
             } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
                 chunked = true;
             }
+            headers.insert(key, val.to_string());
         }
     }
     let body_start = header_end + 4;
@@ -183,6 +186,7 @@ async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpReq
     Some(HttpRequest {
         method,
         path,
+        headers,
         body: raw_body,
     })
 }
@@ -1094,4 +1098,259 @@ async fn output_store_local_and_http_streaming_and_digest_verification() {
     assert!(open_output_store(Some("gs://my-bucket/ci-prefix"), dir.path()).is_ok());
     assert!(open_output_store(Some("gs://"), dir.path()).is_err());
     assert!(open_output_store(Some("ftp://example.com/bucket"), dir.path()).is_err());
+}
+
+#[tokio::test]
+async fn plan_json_streams_via_content_path_and_upload_idempotency_includes_path() {
+    let git_repo = TempDir::new("plan-stream-git");
+    let sha = init_sample_git_repo(git_repo.path());
+    let repo_url = format!("file://{}", git_repo.path().display());
+
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let task_file_bytes = serde_json::to_vec(&json!({
+        "version": 2,
+        "image": img,
+        "platform": "linux/amd64",
+        "tasks": {
+            "lint": {
+                "hermetic": true,
+                "inputs": [{ "kind": "files", "spec": { "paths": ["README.md"] } }],
+                "run": ["sh", "-c", "echo lint"]
+            }
+        }
+    }))
+    .unwrap();
+    let plan_bytes = serde_json::to_vec(&json!({
+        "version": 2,
+        "commit": sha,
+        "keyVersion": "3:sha1",
+        "order": ["lint"],
+        "tasks": {
+            "lint": {
+                "workHash": "a".repeat(64),
+                "key": "b".repeat(64),
+                "image": img,
+                "platform": "linux/amd64",
+                "inputs": [{ "kind": "files", "digest": "c".repeat(64), "files": 1 }]
+            }
+        }
+    }))
+    .unwrap();
+    let plan_sha = hex_sha256(&plan_bytes);
+
+    #[derive(Default)]
+    struct State {
+        transfer_seq: usize,
+        upload_idem_keys: Vec<(String, String)>,
+        custom_content_gets: Vec<String>,
+        custom_content_puts: Vec<String>,
+        inline_plan_reads: usize,
+    }
+    let state = Arc::new(Mutex::new(State::default()));
+    let st_ref = Arc::clone(&state);
+    let tf_bytes = task_file_bytes.clone();
+    let pl_bytes = plan_bytes.clone();
+    let pl_sha = plan_sha.clone();
+
+    let pods_url = start_server(move |req| {
+        let mut st = st_ref.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/capabilities") => HttpResponse::json(
+                200,
+                json!({ "data": { "profiles": [{ "profileId": "cp-v1" }] } }),
+            ),
+            ("POST", "/api/v1/pods") => {
+                HttpResponse::json(201, json!({ "data": { "podId": "pod-plan-stream" } }))
+            }
+            ("GET", "/api/v1/pods/pod-plan-stream") => HttpResponse::json(
+                200,
+                json!({
+                    "data": {
+                        "state": "running",
+                        "runtimeEpoch": 1,
+                        "readiness": { "commands_ready": true }
+                    }
+                }),
+            ),
+            ("DELETE", "/api/v1/pods/pod-plan-stream") => {
+                HttpResponse::json(200, json!({ "data": { "ok": true } }))
+            }
+            ("POST", p) if p.ends_with("/transfers") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                let dir = body["direction"].as_str().unwrap().to_string();
+                let wp = body["workspacePath"].as_str().unwrap().to_string();
+                st.transfer_seq += 1;
+                let tid = format!("tr-cp-{}", st.transfer_seq);
+                if dir == "upload" {
+                    let idem = req
+                        .headers
+                        .get("idempotency-key")
+                        .cloned()
+                        .unwrap_or_default();
+                    st.upload_idem_keys.push((wp.clone(), idem));
+                }
+                let content_path = format!("/custom-transfers/{tid}/bytes");
+                let expected = if dir == "download" {
+                    Value::String(pl_sha.clone())
+                } else {
+                    body["expectedSha256"].clone()
+                };
+                HttpResponse::json(
+                    201,
+                    json!({
+                        "data": {
+                            "id": tid,
+                            "direction": dir,
+                            "workspacePath": wp,
+                            "expectedSha256": expected,
+                            "contentPath": content_path,
+                            "stagingUri": "staging://ignored-when-content-path-present",
+                            "state": "pending"
+                        }
+                    }),
+                )
+            }
+            ("PUT", p) if p.starts_with("/custom-transfers/") && p.ends_with("/bytes") => {
+                st.custom_content_puts.push(p.to_string());
+                HttpResponse::bytes(200, "application/octet-stream", Vec::new())
+            }
+            ("GET", p) if p.starts_with("/custom-transfers/") && p.ends_with("/bytes") => {
+                st.custom_content_gets.push(p.to_string());
+                HttpResponse::bytes(200, "application/octet-stream", pl_bytes.clone())
+            }
+            ("POST", p) if p.ends_with("/complete") => HttpResponse::json(
+                200,
+                json!({ "data": { "id": "tr-cp", "state": "completed" } }),
+            ),
+            ("GET", p) if p.contains("/files?") => {
+                if p.contains("plan.json") {
+                    st.inline_plan_reads += 1;
+                }
+                HttpResponse::json(
+                    200,
+                    json!({ "data": { "contentBase64": BASE64.encode(&tf_bytes) } }),
+                )
+            }
+            ("POST", p) if p.ends_with("/executions") => HttpResponse::json(
+                201,
+                json!({ "data": { "id": "exec-cp", "state": "running" } }),
+            ),
+            ("GET", p) if p.contains("/executions/") && p.contains("/events") => {
+                HttpResponse::bytes(200, "text/event-stream", b"data: ok\n\n".to_vec())
+            }
+            ("GET", p) if p.contains("/executions/") => HttpResponse::json(
+                200,
+                json!({ "data": { "id": "exec-cp", "state": "exited", "exitCode": 0 } }),
+            ),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+        }
+    })
+    .await;
+
+    let queue = Arc::new(Mutex::new(VecDeque::from([json!({
+        "check": { "id": "chk-plan-cp", "name": "plan", "pipelineRunId": "run-cp", "sha": sha },
+        "repository": "acme/cp",
+        "gitCloneUrl": repo_url,
+        "sha": sha,
+        "imageDigest": img,
+        "platform": "linux/amd64",
+        "uses": [],
+        "cores": 1,
+        "memoryGb": 1,
+        "timeoutSeconds": 60,
+        "leaseToken": "lease-cp"
+    })])));
+    let q_clone = Arc::clone(&queue);
+    let forge_url = start_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/runners/register") => {
+            HttpResponse::json(201, json!({ "data": { "id": "r-cp" } }))
+        }
+        ("POST", "/api/runners/claim") => {
+            let next = q_clone.lock().unwrap().pop_front().unwrap_or(Value::Null);
+            HttpResponse::json(200, json!({ "data": next }))
+        }
+        ("POST", "/api/checks/chk-plan-cp/plan") => {
+            HttpResponse::json(200, json!({ "data": { "queuedCount": 1 } }))
+        }
+        _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+    })
+    .await;
+
+    let store_dir = TempDir::new("cp-store");
+    let cfg = RunnerConfig {
+        forge_url: forge_url.clone(),
+        forge_token: None,
+        pods_url: pods_url.clone(),
+        pods_token: None,
+        pods_template_id: Some("tpl-cp".into()),
+        pods_base_id: None,
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        cache_mounts: Vec::new(),
+        name: "cp-runner".into(),
+        trust_class: "untrusted-ci".into(),
+        platform: "linux/amd64".into(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: Some(img.into()),
+        output_store: store_dir.path().to_path_buf(),
+        output_store_url: None,
+        inline_file_limit_bytes: 64,
+        workspace_dir: "/workspace".into(),
+        image_map: BTreeMap::new(),
+        cores: 2,
+        memory_gb: 4,
+        max_concurrency: 1,
+        labels: vec![],
+        poll_interval_ms: 5,
+        git_mode: GitMode::Bundle,
+        pod_ready_timeout_secs: 30,
+        once: true,
+    };
+
+    let forge = ForgeClient::new(&forge_url, None).unwrap();
+    let pods = PodsClient::new(&pods_url, None)
+        .unwrap()
+        .with_poll_interval(Duration::from_millis(5));
+    let mut runner = Runner::with_clients(cfg, forge, pods.clone());
+    assert_eq!(
+        runner.run().await.expect("plan streaming via contentPath"),
+        1
+    );
+
+    // Also verify two uploads of identical bytes to different workspace paths
+    // in the same pod generate distinct Idempotency-Key headers.
+    let dup_file = store_dir.path().join("same-bytes.bin");
+    fs::write(&dup_file, vec![0x42u8; 256]).unwrap();
+    pods.upload_file_from_path("pod-plan-stream", "a.bin", &dup_file, None, 64)
+        .await
+        .expect("upload a.bin");
+    pods.upload_file_from_path("pod-plan-stream", "b.bin", &dup_file, None, 64)
+        .await
+        .expect("upload b.bin");
+
+    let st = state.lock().unwrap();
+    // plan.json was downloaded via contentPath, never inline /files!
+    assert_eq!(st.inline_plan_reads, 0);
+    assert_eq!(st.custom_content_gets.len(), 1);
+    assert!(st.custom_content_gets[0].starts_with("/custom-transfers/"));
+    // Git bundle + a.bin + b.bin all uploaded via contentPath!
+    assert_eq!(st.custom_content_puts.len(), 3);
+    let key_a = st
+        .upload_idem_keys
+        .iter()
+        .find(|(p, _)| p == "a.bin")
+        .map(|(_, k)| k.as_str())
+        .expect("a.bin idem key");
+    let key_b = st
+        .upload_idem_keys
+        .iter()
+        .find(|(p, _)| p == "b.bin")
+        .map(|(_, k)| k.as_str())
+        .expect("b.bin idem key");
+    assert_ne!(
+        key_a, key_b,
+        "uploads of identical bytes to distinct workspace paths must have distinct idempotency keys"
+    );
 }
