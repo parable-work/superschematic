@@ -148,8 +148,8 @@ apart from the first.
 
 The MCP event tables are plain tables too: `defaultScoped: true` scopes
 `@mcpEvents("log")` and `@mcpEvents("subscriptions")` as any other table, and
-`@queue() @mcpEvents("deliveries")` as any other queue. The TypeScript event
-store names the tenant in every statement on them. An event is logged in the
+`@queue() @mcpEvents("deliveries")` as any other queue. The TypeScript, Go
+and Rust event stores name the tenant in every statement on them. An event is logged in the
 tenant of the row it is about, a subscription is kept in its subscriber's
 tenant, a reader polls and streams its own tenant's events, and a webhook goes
 to the subscriptions of the event's tenant alone. Each tenant's log numbers

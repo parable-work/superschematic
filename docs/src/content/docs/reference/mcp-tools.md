@@ -758,9 +758,10 @@ timeout apply to the call as to a request:
   (a store's failed `INSERT`, say), is the JSON-RPC error `-32603`,
   `Internal error`, for any method. Nothing of the error reaches the
   client. The endpoint logs it once, at error level, before it answers,
-  through the router's logger, as a route logs the error behind a 500:
-  the line holds the request id, `mcpMethod`, `tool` for `tools/call`,
-  and the error, its cause chain and a database error's SQLSTATE (#1170).
+  in TypeScript, Go and Rust, through the server's logger, as a route logs
+  the error behind a 500: the line holds the request id, `mcpMethod`,
+  `tool` for `tools/call`, and the error, with its cause chain and a
+  database error's SQLSTATE where the runtime reads them (#1170).
 
 A tool whose `@mcp` says `invocationPolicy: "ask"` reads
 `"invocationPolicy": "ask"` in its `_meta`, and the endpoint runs it
@@ -1455,8 +1456,9 @@ exports `mcpEventSubscriberPrincipal(deps)` answers who a subscriber is now
 instead. Without either, the recorded permissions stand.
 
 On a database with `@teamMembers`, the subscriber reads the row with the
-teams it is in when the event fans out. They are read as `teamAuthenticator`
-reads a caller's teams, in the fan-out's transaction, so a webhook and a poll
+teams it is in when the event fans out, in TypeScript, Go and Rust. They are
+read as each runtime reads a caller's teams (TypeScript's
+`teamAuthenticator`), in the fan-out's transaction, so a webhook and a poll
 read a row as the same principal. A row whose audience names a team goes to
 the team's members, and a member removed before the event gets none. An
 implementation's `mcpEventSubscriberPrincipal` gets the teams too, unless it
@@ -1464,9 +1466,9 @@ answers `teams` itself (#1167).
 
 On a tenant-scoped database (`tenancy: { defaultScoped: true }`), the
 log, the subscriptions and the deliveries queue are tenant-scoped like any
-other table, and the TypeScript store names the tenant in every statement on
-them. On Postgres it sets `app.tenant_id` for each one, so row-level security
-admits it.
+other table, and the TypeScript, Go and Rust stores name the tenant in every
+statement on them. On Postgres each sets `app.tenant_id` for each one, so
+row-level security admits it.
 
 - An occurrence is written in the tenant of its publish: the request's, or
   the tenant the notifier routes the event in, which is its row's.
@@ -1480,7 +1482,8 @@ admits it.
   one tenant and says nothing of another's events. Retention, and
   `maxRetainedEvents`, keep each tenant's newest occurrence.
 - A publish, a read or a subscription with no tenant is refused
-  (`NoTenantError`), as a repository refuses a write.
+  (`NoTenantError` in TypeScript, `ErrNoTenant` in Go), as a repository
+  refuses a write.
 
 Marking the three tables `@tenantGlobal()` instead makes them the
 deployment's. Every reader still sees only the events of rows it reads, but
