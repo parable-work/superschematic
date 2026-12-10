@@ -1,170 +1,40 @@
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use superschematic_tasks_sandbox_api_sdk::namespaces::executions::StreamExecutionEventsQueryParams;
+use superschematic_tasks_sandbox_api_sdk::namespaces::files::ReadFileQueryParams;
+use superschematic_tasks_sandbox_api_sdk::runtime::RequestOptions;
+use superschematic_tasks_sandbox_api_sdk::{ClientConfig, SDKError, TasksSandboxApiSdk};
+pub use superschematic_tasks_sandbox_api_types::{
+    CapabilitiesView, CreatePodInput, CreateTemplateInput, ExecutionStreamSummary, ExecutionView,
+    FileContentView, PodAcceptedView, PodTerminationView, PodView, ProfileCapabilityView,
+    StartExecutionInput, TemplateView, WriteFileInput,
+};
 
-use crate::error::Error;
+use crate::error::{format_api_error, Error};
 
-/// HTTP client for the generic `/api/v1/pods` compute backend.
-#[derive(Debug, Clone)]
+const DEFAULT_PODS_TIMEOUT_MS: u64 = 120_000;
+
+/// HTTP client for the schema-defined `tasks-sandbox-api` (`/api/v1/pods`) backend.
+#[derive(Clone)]
 pub struct PodsClient {
-    http: reqwest::Client,
-    base_url: String,
-    token: Option<String>,
+    sdk: TasksSandboxApiSdk,
     poll_interval: Duration,
-}
-
-#[derive(Debug, Deserialize)]
-struct Envelope<T> {
-    data: Option<T>,
-    error: Option<Value>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CapabilityProfile {
-    #[serde(default, alias = "profile_id")]
-    pub profile_id: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Capabilities {
-    #[serde(default)]
-    pub profiles: Vec<CapabilityProfile>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TemplateSummary {
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub digest: String,
-    #[serde(default, alias = "image_ref")]
-    pub image_ref: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateTemplateRequest {
-    pub name: String,
-    pub digest: String,
-    pub image_ref: String,
-    pub default_workdir: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct CreateTemplateResponse {
-    id: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreatePodRequest {
-    pub template_id: String,
-    pub trust_class: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub context: BTreeMap<String, String>,
-    pub labels: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CreatePodResponse {
-    #[serde(alias = "pod_id", alias = "id")]
-    pod_id: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct PodReadiness {
-    #[serde(default, alias = "commandsReady")]
-    pub commands_ready: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PodStatus {
-    pub state: String,
-    #[serde(default, alias = "runtime_epoch")]
-    pub runtime_epoch: Option<u64>,
-    #[serde(default)]
-    pub readiness: PodReadiness,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateExecutionRequest {
-    pub shell: String,
-    pub cwd: String,
-    pub timeout_seconds: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_runtime_epoch: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CreateExecutionResponse {
-    id: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ExecutionAttestation {
-    #[serde(default)]
-    pub jwt: Option<String>,
-    #[serde(default, alias = "pqcJwt")]
-    pub pqc_jwt: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutionStatus {
-    pub state: String,
-    #[serde(default, alias = "exit_code")]
-    pub exit_code: Option<i32>,
-    #[serde(default)]
-    pub attestation: Option<ExecutionAttestation>,
-}
-
-impl ExecutionStatus {
-    /// Reports whether the execution has reached a terminal state.
-    pub fn is_terminal(&self) -> bool {
-        matches!(
-            self.state.as_str(),
-            "exited" | "cancelled" | "timed_out" | "lost" | "failed"
-        )
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PutFileRequest<'a> {
-    path: &'a str,
-    content_base64: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mode: Option<&'a str>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GetFileResponse {
-    content_base64: String,
 }
 
 impl PodsClient {
     /// Creates a new pods client pointed at `base_url` with an optional Bearer token.
-    pub fn new(base_url: impl Into<String>, token: Option<String>) -> Self {
-        Self {
-            http: reqwest::Client::new(),
-            base_url: base_url.into().trim_end_matches('/').to_string(),
-            token,
+    pub fn new(base_url: impl Into<String>, token: Option<String>) -> Result<Self, Error> {
+        let base_url = base_url.into().trim_end_matches('/').to_string();
+        let token = token.filter(|t| !t.trim().is_empty());
+        let config = ClientConfig::with_base_url(base_url, token, Some(DEFAULT_PODS_TIMEOUT_MS));
+        let sdk = TasksSandboxApiSdk::new(config).map_err(|err| map_sdk_error("pods.init", err))?;
+        Ok(Self {
+            sdk,
             poll_interval: Duration::from_millis(150),
-        }
+        })
     }
 
     pub fn with_poll_interval(mut self, interval: Duration) -> Self {
@@ -176,78 +46,63 @@ impl PodsClient {
         self.poll_interval
     }
 
-    fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match &self.token {
-            Some(tok) if !tok.is_empty() => req.header(AUTHORIZATION, format!("Bearer {tok}")),
-            _ => req,
-        }
+    pub fn sdk(&self) -> &TasksSandboxApiSdk {
+        &self.sdk
     }
 
     /// Reads backend capabilities (`GET /api/v1/capabilities`).
-    pub async fn capabilities(&self) -> Result<Capabilities, Error> {
-        let url = format!("{}/api/v1/capabilities", self.base_url);
-        let resp = self.apply_auth(self.http.get(&url)).send().await?;
-        let data: Option<Capabilities> = decode_envelope(&url, resp).await?;
-        Ok(data.unwrap_or_default())
+    pub async fn capabilities(&self) -> Result<CapabilitiesView, Error> {
+        self.sdk
+            .discovery
+            .get_capabilities(None)
+            .await
+            .map_err(|err| map_sdk_error("discovery.get_capabilities", err))
     }
 
-    /// Lists existing pod templates (`GET /api/v1/templates`), supporting both
-    /// `{ data: { items: [...] } }` and `{ data: [...] }` envelopes.
-    pub async fn list_templates(&self) -> Result<Vec<TemplateSummary>, Error> {
-        let url = format!("{}/api/v1/templates", self.base_url);
-        let resp = self.apply_auth(self.http.get(&url)).send().await?;
-        let data: Option<Value> = decode_envelope(&url, resp).await?;
-        let Some(val) = data else {
-            return Ok(Vec::new());
-        };
-        let items_val = if let Some(items) = val.get("items") {
-            items.clone()
-        } else {
-            val
-        };
-        let list: Vec<TemplateSummary> = serde_json::from_value(items_val)?;
-        Ok(list)
+    /// Lists existing pod templates (`GET /api/v1/templates`) across all pages.
+    pub async fn list_templates(&self) -> Result<Vec<TemplateView>, Error> {
+        let mut pager = self.sdk.templates.list_templates_all(None, None);
+        let mut items = Vec::new();
+        while let Some(item) = pager.next().await {
+            let tpl = item.map_err(|err| map_sdk_error("templates.list_templates", err))?;
+            items.push(tpl);
+        }
+        Ok(items)
     }
 
     /// Registers a pod template (`POST /api/v1/templates`) and returns its ID.
-    pub async fn create_template(&self, req: &CreateTemplateRequest) -> Result<String, Error> {
-        let url = format!("{}/api/v1/templates", self.base_url);
+    pub async fn create_template(&self, req: CreateTemplateInput) -> Result<String, Error> {
         let idempotency_key = format!("template-{}-{}", req.name, req.digest);
-        let resp = self
-            .apply_auth(
-                self.http
-                    .post(&url)
-                    .header(CONTENT_TYPE, "application/json")
-                    .header("Idempotency-Key", idempotency_key),
-            )
-            .json(req)
-            .send()
-            .await?;
-        let data: CreateTemplateResponse = decode_envelope(&url, resp)
-            .await?
-            .ok_or_else(|| Error::Pods("create_template returned empty data".into()))?;
-        Ok(data.id)
+        let opts = RequestOptions::with_header("Idempotency-Key", idempotency_key, None, None);
+        let view = self
+            .sdk
+            .templates
+            .create_template(req, Some(&opts))
+            .await
+            .map_err(|err| map_sdk_error("templates.create_template", err))?;
+        Ok(view.id)
     }
 
     /// Creates a pod template or reuses an existing template matching
     /// `(name, digest)` when the backend responds with `409 Conflict`.
-    pub async fn ensure_template(&self, req: &CreateTemplateRequest) -> Result<String, Error> {
+    pub async fn ensure_template(&self, req: CreateTemplateInput) -> Result<String, Error> {
+        let name = req.name.clone();
+        let digest = req.digest.clone();
         match self.create_template(req).await {
             Ok(id) => Ok(id),
             Err(Error::Http { status: 409, .. }) => {
                 let existing = self.list_templates().await?;
                 if let Some(found) = existing
                     .iter()
-                    .find(|t| t.name == req.name && t.digest == req.digest)
+                    .find(|t| t.name == name && t.digest == digest)
                 {
                     return Ok(found.id.clone());
                 }
-                if let Some(found) = existing.iter().find(|t| t.name == req.name) {
+                if let Some(found) = existing.iter().find(|t| t.name == name) {
                     return Ok(found.id.clone());
                 }
                 Err(Error::Pods(format!(
-                    "template {:?} ({}) returned 409 Conflict but was not returned by list_templates",
-                    req.name, req.digest
+                    "template {name:?} ({digest}) returned 409 Conflict but was not returned by list_templates"
                 )))
             }
             Err(err) => Err(err),
@@ -258,32 +113,25 @@ impl PodsClient {
     pub async fn create_pod(
         &self,
         idempotency_key: &str,
-        req: &CreatePodRequest,
+        req: CreatePodInput,
     ) -> Result<String, Error> {
-        let url = format!("{}/api/v1/pods", self.base_url);
-        let resp = self
-            .apply_auth(
-                self.http
-                    .post(&url)
-                    .header(CONTENT_TYPE, "application/json")
-                    .header("Idempotency-Key", idempotency_key),
-            )
-            .json(req)
-            .send()
-            .await?;
-        let data: CreatePodResponse = decode_envelope(&url, resp)
-            .await?
-            .ok_or_else(|| Error::Pods("create_pod returned empty data".into()))?;
-        Ok(data.pod_id)
+        let opts = RequestOptions::with_header("Idempotency-Key", idempotency_key, None, None);
+        let view = self
+            .sdk
+            .pods
+            .create_pod(req, Some(&opts))
+            .await
+            .map_err(|err| map_sdk_error("pods.create_pod", err))?;
+        Ok(view.pod_id)
     }
 
     /// Fetches a pod's current status (`GET /api/v1/pods/{pod_id}`).
-    pub async fn get_pod(&self, pod_id: &str) -> Result<PodStatus, Error> {
-        let url = format!("{}/api/v1/pods/{pod_id}", self.base_url);
-        let resp = self.apply_auth(self.http.get(&url)).send().await?;
-        decode_envelope(&url, resp)
-            .await?
-            .ok_or_else(|| Error::Pods(format!("get_pod({pod_id}) returned empty data")))
+    pub async fn get_pod(&self, pod_id: &str) -> Result<PodView, Error> {
+        self.sdk
+            .pods
+            .get_pod(pod_id.to_string(), None)
+            .await
+            .map_err(|err| map_sdk_error("pods.get_pod", err))
     }
 
     /// Polls a pod until `state == "running"` and `readiness.commands_ready == true`.
@@ -291,11 +139,11 @@ impl PodsClient {
         &self,
         pod_id: &str,
         timeout: Duration,
-    ) -> Result<Option<u64>, Error> {
+    ) -> Result<Option<i64>, Error> {
         let deadline = Instant::now() + timeout;
         loop {
             let status = self.get_pod(pod_id).await?;
-            if status.state == "running" && status.readiness.commands_ready {
+            if status.state == "running" && pod_commands_ready(&status) {
                 return Ok(status.runtime_epoch);
             }
             if matches!(
@@ -321,38 +169,24 @@ impl PodsClient {
     pub async fn start_execution(
         &self,
         pod_id: &str,
-        req: &CreateExecutionRequest,
+        req: StartExecutionInput,
     ) -> Result<String, Error> {
-        let url = format!("{}/api/v1/pods/{pod_id}/executions", self.base_url);
-        let resp = self
-            .apply_auth(
-                self.http
-                    .post(&url)
-                    .header(CONTENT_TYPE, "application/json"),
-            )
-            .json(req)
-            .send()
-            .await?;
-        let data: CreateExecutionResponse = decode_envelope(&url, resp)
-            .await?
-            .ok_or_else(|| Error::Pods("start_execution returned empty data".into()))?;
-        Ok(data.id)
+        let view = self
+            .sdk
+            .executions
+            .start_execution(pod_id.to_string(), req, None)
+            .await
+            .map_err(|err| map_sdk_error("executions.start_execution", err))?;
+        Ok(view.id)
     }
 
     /// Fetches execution status (`GET /api/v1/pods/{pod_id}/executions/{exec_id}`).
-    pub async fn get_execution(
-        &self,
-        pod_id: &str,
-        exec_id: &str,
-    ) -> Result<ExecutionStatus, Error> {
-        let url = format!(
-            "{}/api/v1/pods/{pod_id}/executions/{exec_id}",
-            self.base_url
-        );
-        let resp = self.apply_auth(self.http.get(&url)).send().await?;
-        decode_envelope(&url, resp)
-            .await?
-            .ok_or_else(|| Error::Pods(format!("get_execution({exec_id}) returned empty data")))
+    pub async fn get_execution(&self, pod_id: &str, exec_id: &str) -> Result<ExecutionView, Error> {
+        self.sdk
+            .executions
+            .get_execution(pod_id.to_string(), exec_id.to_string(), None)
+            .await
+            .map_err(|err| map_sdk_error("executions.get_execution", err))
     }
 
     /// Reads SSE execution log events (`GET /api/v1/pods/{pod_id}/executions/{exec_id}/events?cursor=0`).
@@ -361,20 +195,21 @@ impl PodsClient {
         pod_id: &str,
         exec_id: &str,
     ) -> Result<String, Error> {
-        let url = format!(
-            "{}/api/v1/pods/{pod_id}/executions/{exec_id}/events?cursor=0",
-            self.base_url
-        );
-        let resp = self.apply_auth(self.http.get(&url)).send().await?;
-        let status = resp.status();
-        let body = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Http {
-                status: status.as_u16(),
-                url,
-                message: body.trim().to_string(),
-            });
-        }
+        let query = StreamExecutionEventsQueryParams {
+            cursor: Some(0),
+            follow: None,
+        };
+        let stream = self
+            .sdk
+            .executions
+            .stream_execution_events(pod_id.to_string(), exec_id.to_string(), Some(&query), None)
+            .await
+            .map_err(|err| map_sdk_error("executions.stream_execution_events", err))?;
+        let body = stream
+            .response
+            .text()
+            .await
+            .map_err(|err| Error::Pods(format!("reading execution events stream: {err}")))?;
         Ok(parse_sse_output(&body))
     }
 
@@ -386,102 +221,104 @@ impl PodsClient {
         bytes: &[u8],
         mode: Option<&str>,
     ) -> Result<(), Error> {
-        let url = format!("{}/api/v1/pods/{pod_id}/files", self.base_url);
-        let req = PutFileRequest {
-            path,
+        let input = WriteFileInput {
+            path: path.to_string(),
             content_base64: BASE64.encode(bytes),
-            mode,
+            mode: mode.map(str::to_string),
+            expected_sha256: None,
         };
-        let resp = self
-            .apply_auth(self.http.put(&url).header(CONTENT_TYPE, "application/json"))
-            .json(&req)
-            .send()
-            .await?;
-        let _: Option<Value> = decode_envelope(&url, resp).await?;
+        let _ = self
+            .sdk
+            .files
+            .write_file(pod_id.to_string(), input, None)
+            .await
+            .map_err(|err| map_sdk_error("files.write_file", err))?;
         Ok(())
     }
 
     /// Downloads file bytes from the pod workspace (`GET /api/v1/pods/{pod_id}/files?path=...`).
     pub async fn get_file(&self, pod_id: &str, path: &str) -> Result<Vec<u8>, Error> {
-        let encoded = encode_query_component(path);
-        let url = format!(
-            "{}/api/v1/pods/{pod_id}/files?path={encoded}",
-            self.base_url
-        );
-        let resp = self.apply_auth(self.http.get(&url)).send().await?;
-        let data: GetFileResponse = decode_envelope(&url, resp)
-            .await?
-            .ok_or_else(|| Error::Pods(format!("get_file({path:?}) returned empty data")))?;
-        let decoded = BASE64.decode(data.content_base64.trim())?;
+        let query = ReadFileQueryParams {
+            path: path.to_string(),
+        };
+        let view = self
+            .sdk
+            .files
+            .read_file(pod_id.to_string(), Some(&query), None)
+            .await
+            .map_err(|err| map_sdk_error("files.read_file", err))?;
+        let content_base64 = view
+            .content_base64
+            .ok_or_else(|| Error::Pods(format!("get_file({path:?}) returned no contentBase64")))?;
+        let decoded = BASE64.decode(content_base64.trim())?;
         Ok(decoded)
     }
 
     /// Terminates a pod (`DELETE /api/v1/pods/{pod_id}`).
     pub async fn delete_pod(&self, pod_id: &str) -> Result<(), Error> {
-        let url = format!("{}/api/v1/pods/{pod_id}", self.base_url);
-        let resp = self.apply_auth(self.http.delete(&url)).send().await?;
-        let status = resp.status();
-        if status.is_success() || status.as_u16() == 404 {
-            return Ok(());
+        match self.sdk.pods.delete_pod(pod_id.to_string(), None).await {
+            Ok(_) => Ok(()),
+            Err(SDKError::Api {
+                status_code: 404, ..
+            }) => Ok(()),
+            Err(err) => Err(map_sdk_error("pods.delete_pod", err)),
         }
-        let body = resp.text().await?;
-        Err(Error::Http {
-            status: status.as_u16(),
-            url,
-            message: body.trim().to_string(),
-        })
     }
 }
 
-async fn decode_envelope<T: DeserializeOwned>(
-    url: &str,
-    resp: reqwest::Response,
-) -> Result<Option<T>, Error> {
-    let status = resp.status();
-    let body = resp.text().await?;
-    if !status.is_success() {
-        let message = serde_json::from_str::<Envelope<Value>>(&body)
-            .ok()
-            .and_then(|e| e.error)
-            .map(format_error_value)
-            .unwrap_or_else(|| body.trim().to_string());
-        return Err(Error::Http {
-            status: status.as_u16(),
-            url: url.to_string(),
+/// Reports whether an execution view has reached a terminal state.
+pub fn execution_is_terminal(exec: &ExecutionView) -> bool {
+    matches!(
+        exec.state.as_str(),
+        "exited" | "cancelled" | "timed_out" | "lost" | "failed"
+    )
+}
+
+/// Reports whether a pod's readiness JSON signals `commands_ready: true`.
+pub fn pod_commands_ready(pod: &PodView) -> bool {
+    let Some(obj) = pod.readiness.as_ref().and_then(Value::as_object) else {
+        return false;
+    };
+    obj.get("commands_ready")
+        .or_else(|| obj.get("commandsReady"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Reports whether an execution view carries a signed JWT or PQC JWT attestation.
+pub fn execution_has_attestation(exec: &ExecutionView) -> bool {
+    let Some(obj) = exec.attestation.as_ref().and_then(Value::as_object) else {
+        return false;
+    };
+    let has_str = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    };
+    has_str("jwt") || has_str("pqc_jwt") || has_str("pqcJwt")
+}
+
+fn map_sdk_error(op: &str, err: SDKError) -> Error {
+    match err {
+        SDKError::Api {
+            status_code,
             message,
-        });
+            code,
+            body,
+            problem,
+        } => Error::Http {
+            status: status_code,
+            url: op.to_string(),
+            message: format_api_error(
+                &message,
+                code.as_deref(),
+                &body,
+                problem.details.as_ref(),
+                problem.validation_errors.as_ref(),
+            ),
+        },
+        other => Error::Pods(format!("{op}: {other}")),
     }
-    if body.trim().is_empty() {
-        return Ok(None);
-    }
-    let env: Envelope<T> = serde_json::from_str(&body)
-        .map_err(|err| Error::Pods(format!("invalid JSON from {url}: {err}; body={body:?}")))?;
-    if let Some(err_val) = env.error {
-        return Err(Error::Pods(format_error_value(err_val)));
-    }
-    Ok(env.data)
-}
-
-fn format_error_value(v: Value) -> String {
-    match v {
-        Value::String(s) => s,
-        other => other.to_string(),
-    }
-}
-
-fn encode_query_component(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for &b in input.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0f) as usize] as char);
-        }
-    }
-    out
 }
 
 /// Extracts log text from an SSE stream (`data:` frames) or plain-text payload.

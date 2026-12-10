@@ -13,7 +13,6 @@ pub enum Error {
     Pods(String),
     Execution(String),
     Tasks(superschematic_tasks::Error),
-    Transport(reqwest::Error),
     Json(serde_json::Error),
     Io(std::io::Error),
     Base64(base64::DecodeError),
@@ -32,7 +31,6 @@ impl fmt::Display for Error {
             Self::Pods(msg) => write!(f, "pods: {msg}"),
             Self::Execution(msg) => write!(f, "execution: {msg}"),
             Self::Tasks(err) => write!(f, "tasks: {err}"),
-            Self::Transport(err) => write!(f, "transport: {err}"),
             Self::Json(err) => write!(f, "json: {err}"),
             Self::Io(err) => write!(f, "io: {err}"),
             Self::Base64(err) => write!(f, "base64: {err}"),
@@ -44,7 +42,6 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Tasks(err) => Some(err),
-            Self::Transport(err) => Some(err),
             Self::Json(err) => Some(err),
             Self::Io(err) => Some(err),
             Self::Base64(err) => Some(err),
@@ -56,12 +53,6 @@ impl std::error::Error for Error {
 impl From<superschematic_tasks::Error> for Error {
     fn from(err: superschematic_tasks::Error) -> Self {
         Self::Tasks(err)
-    }
-}
-
-impl From<reqwest::Error> for Error {
-    fn from(err: reqwest::Error) -> Self {
-        Self::Transport(err)
     }
 }
 
@@ -81,4 +72,35 @@ impl From<base64::DecodeError> for Error {
     fn from(err: base64::DecodeError) -> Self {
         Self::Base64(err)
     }
+}
+
+/// Formats diagnostic fields from an RFC 9457 / SDK API error response into a
+/// single message string so callers and logs see validation details and field
+/// errors alongside the top-level detail message.
+pub(crate) fn format_api_error(
+    message: &str,
+    code: Option<&str>,
+    body: &str,
+    details: Option<&serde_json::Value>,
+    validation_errors: Option<&serde_json::Value>,
+) -> String {
+    let mut parts = vec![message.to_string()];
+    if let Some(code) = code {
+        if !code.is_empty() && !message.contains(code) {
+            parts.push(format!("code={code}"));
+        }
+    }
+    if let Some(details) = details {
+        parts.push(format!("details={details}"));
+    }
+    if let Some(errors) = validation_errors {
+        parts.push(format!("errors={errors}"));
+    }
+    if details.is_none() && validation_errors.is_none() {
+        let trimmed = body.trim();
+        if !trimmed.is_empty() && !message.contains(trimmed) {
+            parts.push(format!("body={trimmed}"));
+        }
+    }
+    parts.join("; ")
 }

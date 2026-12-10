@@ -1,17 +1,21 @@
 use serde_json::Value;
-use superschematic_tasks::{File, Plan, PlanTask, TaskKeyState, OUTPUT_KEY_BY_KEY};
+use superschematic_tasks::{
+    File, Plan, PlanTask, TaskKeyState, OUTPUT_KEY_BY_CONTENT, OUTPUT_KEY_BY_KEY,
+};
 
 use crate::config::RunnerConfig;
 use crate::error::Error;
-use crate::forge::{ClaimedCheck, ForgePlan, ForgePlanInputDigest, ForgePlanTask, ForgePlanUse};
+use crate::forge::{
+    CheckClaim, InputDigest, OutputKeyBy, PlannedTask, PlannedTaskUse, SubmittedPlan,
+};
 
 #[derive(Debug, Clone)]
 struct SectionMeta {
     runs_on: Vec<String>,
     labels: Vec<String>,
-    cores: u32,
-    memory_gb: u32,
-    timeout_seconds: u64,
+    cores: i64,
+    memory_gb: i64,
+    timeout_seconds: i64,
     tier: String,
 }
 
@@ -52,17 +56,17 @@ impl SectionMeta {
                 .map(ToString::to_string)
                 .collect();
         }
-        if let Some(n) = obj.get("cores").and_then(Value::as_u64) {
+        if let Some(n) = obj.get("cores").and_then(Value::as_i64) {
             if n > 0 {
-                self.cores = n as u32;
+                self.cores = n;
             }
         }
-        if let Some(n) = obj.get("memoryGb").and_then(Value::as_u64) {
+        if let Some(n) = obj.get("memoryGb").and_then(Value::as_i64) {
             if n > 0 {
-                self.memory_gb = n as u32;
+                self.memory_gb = n;
             }
         }
-        if let Some(n) = obj.get("timeoutSeconds").and_then(Value::as_u64) {
+        if let Some(n) = obj.get("timeoutSeconds").and_then(Value::as_i64) {
             if n > 0 {
                 self.timeout_seconds = n;
             }
@@ -75,14 +79,14 @@ impl SectionMeta {
     }
 }
 
-/// Translates a decoded [`Plan`] and [`File`] into the forge's [`ForgePlan`]
+/// Translates a decoded [`Plan`] and [`File`] into the forge's [`SubmittedPlan`]
 /// payload while preserving `plan.order`.
 pub fn translate_plan(
     plan: &Plan,
     file: &File,
     cfg: &RunnerConfig,
-    claim: &ClaimedCheck,
-) -> Result<ForgePlan, Error> {
+    claim: &CheckClaim,
+) -> Result<SubmittedPlan, Error> {
     let mut base_meta = SectionMeta::defaults(cfg);
     if let Some(sec) = file.sections.get(&cfg.section) {
         base_meta.apply_section(sec);
@@ -124,27 +128,32 @@ pub fn translate_plan(
         let input_digests = plan_task
             .inputs
             .iter()
-            .map(|inp| ForgePlanInputDigest {
+            .map(|inp| InputDigest {
                 kind: inp.kind.clone(),
                 digest: inp.digest.clone(),
-                files: inp.files,
+                files: i64::try_from(inp.files).unwrap_or(i64::MAX),
             })
             .collect();
 
         let platform = resolve_task_platform(plan_task, file, name);
-        let image_digest = resolve_task_image(plan_task, file, name, claim, cfg);
+        let toolchain = resolve_task_toolchain(plan_task, file, name, claim);
+        let image_digest = if toolchain.is_some() {
+            None
+        } else {
+            resolve_task_image(plan_task, file, name, claim, cfg)
+        };
 
         let uses = plan_task
             .uses
             .iter()
-            .map(|u| ForgePlanUse {
+            .map(|u| PlannedTaskUse {
                 task: u.task.clone(),
                 output: u.output.clone(),
                 key_by: lookup_output_key_by(plan, file, &u.task, &u.output),
             })
             .collect();
 
-        tasks_out.push(ForgePlanTask {
+        tasks_out.push(PlannedTask {
             name: name.clone(),
             runs_on: meta.runs_on,
             labels: meta.labels,
@@ -159,13 +168,14 @@ pub fn translate_plan(
             pre_key,
             input_digests,
             image_digest,
+            toolchain,
             platform,
             uses,
         });
     }
 
-    Ok(ForgePlan {
-        version: plan.version,
+    Ok(SubmittedPlan {
+        version: i64::from(plan.version),
         commit: plan.commit.clone(),
         base: if plan.base.is_empty() {
             None
@@ -188,11 +198,32 @@ fn resolve_task_platform(plan_task: &PlanTask, file: &File, name: &str) -> Optio
     None
 }
 
+fn resolve_task_toolchain(
+    plan_task: &PlanTask,
+    file: &File,
+    name: &str,
+    claim: &CheckClaim,
+) -> Option<String> {
+    if !plan_task.toolchain.is_empty() {
+        return Some(plan_task.toolchain.clone());
+    }
+    let tc = file.toolchain_of(name);
+    if !tc.is_empty() {
+        return Some(tc.to_string());
+    }
+    if let Some(ref tc) = claim.toolchain {
+        if !tc.is_empty() {
+            return Some(tc.clone());
+        }
+    }
+    None
+}
+
 fn resolve_task_image(
     plan_task: &PlanTask,
     file: &File,
     name: &str,
-    claim: &ClaimedCheck,
+    claim: &CheckClaim,
     cfg: &RunnerConfig,
 ) -> Option<String> {
     if !plan_task.image.is_empty() {
@@ -210,18 +241,30 @@ fn resolve_task_image(
     cfg.plan_image_digest.clone()
 }
 
-fn lookup_output_key_by(plan: &Plan, file: &File, task_name: &str, output_name: &str) -> String {
-    if let Some(pt) = plan.tasks.get(task_name) {
-        if let Some(ref outs) = pt.outputs {
-            if let Some(found) = outs.iter().find(|o| o.name == output_name) {
-                return found.effective_key_by().to_string();
-            }
-        }
+fn lookup_output_key_by(
+    plan: &Plan,
+    file: &File,
+    task_name: &str,
+    output_name: &str,
+) -> OutputKeyBy {
+    let raw = if let Some(pt) = plan.tasks.get(task_name) {
+        pt.outputs
+            .as_ref()
+            .and_then(|outs| outs.iter().find(|o| o.name == output_name))
+            .map(|o| o.effective_key_by())
+    } else {
+        None
     }
-    if let Some(t) = file.tasks.get(task_name) {
-        if let Some(found) = t.outputs.iter().find(|o| o.name == output_name) {
-            return found.effective_key_by().to_string();
-        }
+    .or_else(|| {
+        file.tasks
+            .get(task_name)
+            .and_then(|t| t.outputs.iter().find(|o| o.name == output_name))
+            .map(|o| o.effective_key_by())
+    })
+    .unwrap_or(OUTPUT_KEY_BY_KEY);
+
+    match raw {
+        OUTPUT_KEY_BY_CONTENT => OutputKeyBy::Content,
+        _ => OutputKeyBy::Key,
     }
-    OUTPUT_KEY_BY_KEY.to_string()
 }
