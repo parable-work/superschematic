@@ -1,0 +1,282 @@
+{
+  "dialect": "sqlite",
+  "service": "fixture-vectors-db",
+  "tables": [
+    {
+      "checks": [
+        {
+          "column": "chunkVector",
+          "listMax": 3,
+          "listMin": 3,
+          "name": "ck_NoteChunk_chunkVector"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Chunk.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "chunkText",
+          "origin": "Chunk.text",
+          "type": "TEXT"
+        },
+        {
+          "element": "REAL",
+          "holds": "list",
+          "name": "chunkVector",
+          "origin": "Chunk.embedding",
+          "type": "TEXT"
+        },
+        {
+          "name": "note",
+          "nullable": true,
+          "origin": "Chunk.note",
+          "type": "TEXT"
+        },
+        {
+          "name": "removedAt",
+          "nullable": true,
+          "origin": "Chunk.deletedAt",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "NoteChunk",
+      "origin": "Chunk",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "NoteChunk_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "amount",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ledger_line_amount"
+        },
+        {
+          "column": "currency",
+          "maxLength": 3,
+          "minLength": 3,
+          "name": "ck_ledger_line_currency"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "LedgerLine.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "amount",
+          "origin": "LedgerLine.amount",
+          "type": "INTEGER"
+        },
+        {
+          "name": "currency",
+          "origin": "LedgerLine.currency",
+          "type": "TEXT"
+        },
+        {
+          "name": "rate",
+          "origin": "LedgerLine.rate",
+          "type": "NUMERIC"
+        },
+        {
+          "name": "confidence",
+          "nullable": true,
+          "origin": "LedgerLine.confidence",
+          "type": "NUMERIC"
+        },
+        {
+          "name": "quantity",
+          "nullable": true,
+          "origin": "LedgerLine.quantity",
+          "type": "NUMERIC"
+        },
+        {
+          "name": "booked_at",
+          "origin": "LedgerLine.bookedAt",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "ledger_line",
+      "origin": "LedgerLine",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "ledger_line_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "embedding",
+          "listMax": 3,
+          "listMin": 3,
+          "name": "ck_passage_embedding"
+        },
+        {
+          "column": "title_embedding",
+          "listMax": 3,
+          "listMin": 3,
+          "name": "ck_passage_title_embedding"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Passage.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "title",
+          "origin": "Passage.title",
+          "type": "TEXT"
+        },
+        {
+          "name": "topic",
+          "nullable": true,
+          "origin": "Passage.topic",
+          "type": "TEXT"
+        },
+        {
+          "element": "REAL",
+          "holds": "list",
+          "name": "embedding",
+          "origin": "Passage.embedding",
+          "type": "TEXT"
+        },
+        {
+          "element": "REAL",
+          "holds": "list",
+          "name": "title_embedding",
+          "nullable": true,
+          "origin": "Passage.titleEmbedding",
+          "type": "TEXT"
+        },
+        {
+          "element": "NUMERIC",
+          "holds": "list",
+          "name": "rates",
+          "nullable": true,
+          "origin": "Passage.rates",
+          "type": "TEXT"
+        },
+        {
+          "name": "deleted_at",
+          "nullable": true,
+          "origin": "Passage.deletedAt",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "passage",
+      "origin": "Passage",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "passage_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "embedding",
+          "listMax": 3,
+          "listMin": 3,
+          "name": "ck_summary_embedding"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Summary.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "text",
+          "origin": "Summary.text",
+          "type": "TEXT"
+        },
+        {
+          "element": "REAL",
+          "holds": "list",
+          "name": "embedding",
+          "origin": "Summary.embedding",
+          "type": "TEXT"
+        },
+        {
+          "element": "JSON",
+          "holds": "list",
+          "name": "chunks",
+          "nullable": true,
+          "origin": "Summary.chunks",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "summary",
+      "origin": "Summary",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "summary_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "embedding",
+          "listMax": 1024,
+          "listMin": 1024,
+          "name": "ck_text_embedding_embedding"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "TextEmbedding.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "text",
+          "origin": "TextEmbedding.text",
+          "type": "TEXT"
+        },
+        {
+          "element": "REAL",
+          "holds": "list",
+          "name": "embedding",
+          "origin": "TextEmbedding.embedding",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "text_embedding",
+      "origin": "TextEmbedding",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "text_embedding_pkey"
+      }
+    }
+  ],
+  "version": 1
+}

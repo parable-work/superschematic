@@ -342,6 +342,41 @@ export function decodeVector(value: unknown): number[] {
   });
 }
 
+/**
+ * The distance of the vector a from b by the metric, as pgvector computes it
+ * (sqlutil.VectorDistance), which nearest orders a SQLite table's rows by
+ * (#662): the cosine distance is 1 less the cosine similarity, held to
+ * [-1, 1], and NaN when either vector is all zeros; l2 the Euclidean
+ * distance; ip the negative inner product.
+ */
+export function vectorDistance(metric: 'cosine' | 'l2' | 'ip', a: readonly number[], b: readonly number[]): number {
+  if (a.length !== b.length) throw new Error(`a vector of ${a.length} dimensions has no distance from one of ${b.length}`);
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  let squares = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    dot += x * y;
+    normA += x * x;
+    normB += y * y;
+    squares += (x - y) * (x - y);
+  }
+  switch (metric) {
+    case 'cosine': {
+      const similarity = dot / Math.sqrt(normA * normB);
+      if (Number.isNaN(similarity)) return NaN;
+      return 1 - Math.max(-1, Math.min(1, similarity));
+    }
+    case 'l2':
+      return Math.sqrt(squares);
+    case 'ip':
+      return -dot;
+  }
+  throw new Error(`nearest orders by cosine, l2 or ip, not ${JSON.stringify(metric)}`);
+}
+
 /** A list of numbers in pgvector's text form, [0.5,-1], which pg sends for a vector(n) column. */
 export function vectorText(value: unknown): string {
   if (!Array.isArray(value)) throw new Error(`${JSON.stringify(value)} is no vector, a list of numbers`);

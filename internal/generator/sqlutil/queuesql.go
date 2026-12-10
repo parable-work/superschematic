@@ -814,12 +814,14 @@ func QueueKindOf(sqlType string) string {
 
 // SQLiteQueueRefusal says why a queue's SQLite clients cannot hold a field
 // whose column, or each element of whose list, is of SQL type sqlType, or
-// is "" when they can: SQLite has no storage for a POINT, VECTOR or the
-// PostGIS types, and bytes, a BLOB, have no one form the three clients'
-// messages share.
+// is "" when they can: SQLite has no storage for a POINT or the PostGIS
+// types, and bytes, a BLOB, have no one form the three clients' messages
+// share. A vector, or a list of them, is the JSON text of its numbers on
+// SQLite (#662), which the clients hold as JSON (IsVectorType and
+// IsVectorArrayType).
 func SQLiteQueueRefusal(sqlType string) string {
 	switch base := queueBaseType(sqlType); base {
-	case "POINT", "GEOGRAPHY", "GEOMETRY", "LTREE", "VECTOR", "HALFVEC":
+	case "POINT", "GEOGRAPHY", "GEOMETRY", "LTREE":
 		return fmt.Sprintf("is a %s column, which SQLite has no storage for", base)
 	case "BYTEA":
 		return "is a BYTEA column, a BLOB on SQLite, which the SQLite queue clients do not hold yet"

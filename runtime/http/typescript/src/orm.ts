@@ -23,7 +23,7 @@ import { covers, type GrantReach } from './auth.js';
 import { sha256Hex } from './sha256.js';
 import { FieldEncryptionError } from './fieldcrypt-error.js';
 import { canonicalJson as fieldCanonicalJson, isFieldKeyring, parseWebFieldKeys, type FieldCell, type FieldKeyringLike, type FieldKeys } from './fieldcrypt-web.js';
-import { columnKey, decodeRow, decodeValue, encodeParam, type RowField } from './pgcodec.js';
+import { columnKey, decodeRow, decodeValue, decodeVector, encodeParam, vectorDistance, type RowField } from './pgcodec.js';
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
 import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
@@ -4053,6 +4053,38 @@ class TableRepository implements PlainRepository<Values> {
     }
     if (this.def.softDelete && !options.includeDeleted) conditions.push(s.liveCondition);
     if (!column.required) conditions.push(fill(this.clauses.isNotNull, column.qualified));
+    if (this.orm.dialect === 'sqlite') {
+      // SQLite holds a vector as the JSON text of its numbers and has no
+      // vector index (#662): nearest scans the rows the filter keeps, each
+      // with its vector, and orders them by the distance it computes of
+      // each, pgvector's, as the Go ORM's Nearest on SQLite does. It finds
+      // the exact neighbours; the index's settings set nothing.
+      const target = vector.map(Number);
+      const columns = selection ? this.selectText(selection) : s.qualifiedColumns;
+      const text = fill(s.nearest, columns, column.qualified, this.whereOf(conditions));
+      return this.withTenantTransaction(async (repo: TableRepository): Promise<Neighbour<Values>[]> => {
+        const { rows } = await run(repo.runner, text, args);
+        const scored: { row: Record<string, unknown>; distance: number; at: number }[] = [];
+        rows.forEach((row, at) => {
+          const held = (row as Record<string, unknown>)._vector;
+          if (held === null || held === undefined) return;
+          scored.push({ row: row as Record<string, unknown>, distance: vectorDistance(metric, decodeVector(held), target), at });
+        });
+        // Nearest first; two rows of one distance in the order the scan
+        // read them; a NaN distance, the cosine distance from a vector of
+        // zeros, last, as Postgres orders NaN.
+        scored.sort((a, b) => {
+          const aNaN = Number.isNaN(a.distance);
+          const bNaN = Number.isNaN(b.distance);
+          if (aNaN !== bNaN) return aNaN ? 1 : -1;
+          if (!aNaN && a.distance !== b.distance) return a.distance - b.distance;
+          return a.at - b.at;
+        });
+        const kept = scored.slice(0, k);
+        const loaded = await repo.loaded(kept.map(n => n.row) as typeof rows, options, selection);
+        return loaded.map((row, i) => ({ row, distance: kept[i]!.distance }));
+      });
+    }
     args.push(this.encode(vector, column, 'nearest'));
     const by = fill(distance, column.qualified, args.length);
     const columns = selection ? this.selectText(selection) : s.qualifiedColumns;

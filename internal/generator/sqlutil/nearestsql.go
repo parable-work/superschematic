@@ -1,5 +1,7 @@
 package sqlutil
 
+import "math"
+
 // The settings of a vector index's scan that nearest takes as options
 // (D89): pgvector's, each set for the transaction the read runs in, which
 // nearest opens itself when none is open. NearestSettings runs them in one
@@ -56,4 +58,37 @@ func NearestSettingsOf() []NearestSetting {
 		setting("iterativeScan", "ivfflat.iterative_scan", ivfflatScans, 0, 0),
 		setting("maxProbes", "ivfflat.max_probes", nil, 1, 32768),
 	}
+}
+
+// VectorDistance is the distance of the vector a from b by the metric, as
+// pgvector computes it and as the repositories compute it on SQLite, which
+// has no distance of its own (#662): MetricCosine's is 1 less the cosine
+// similarity, held to [-1, 1], and NaN when either vector is all zeros;
+// MetricL2's the Euclidean distance; MetricIP's the negative inner product.
+// ok is false for another metric or vectors of two lengths.
+func VectorDistance(metric string, a, b []float64) (distance float64, ok bool) {
+	if len(a) != len(b) {
+		return 0, false
+	}
+	var dot, normA, normB, squares float64
+	for i := range a {
+		dot += a[i] * b[i]
+		normA += a[i] * a[i]
+		normB += b[i] * b[i]
+		d := a[i] - b[i]
+		squares += d * d
+	}
+	switch metric {
+	case MetricCosine:
+		similarity := dot / math.Sqrt(normA*normB)
+		if math.IsNaN(similarity) {
+			return math.NaN(), true
+		}
+		return 1 - math.Max(-1, math.Min(1, similarity)), true
+	case MetricL2:
+		return math.Sqrt(squares), true
+	case MetricIP:
+		return -dot, true
+	}
+	return 0, false
 }

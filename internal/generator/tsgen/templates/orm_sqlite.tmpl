@@ -371,6 +371,19 @@ export const {{.Const}}: OrmDefinition = {
   },
   defaultLimit: {{.DefaultLimit}},
   manyLimit: {{.ManyLimit}},
+{{- if .NearestMetrics}}
+  // nearest scans the rows and orders them by the distance it computes of
+  // each (vectorDistance, #662): no metric has SQL, and no index has
+  // settings.
+  nearest: {
+    metrics: {
+{{- range .NearestMetrics}}
+      {{.Name}}: '',
+{{- end}}
+    },
+    defaultK: {{.DefaultNearestK}},
+  },
+{{- end}}
   historyActorCTE: '',
   clearHistoryActor: '',
 {{- with .SystemActor}}

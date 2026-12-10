@@ -1,0 +1,126 @@
+{
+  "dialect": "sqlite",
+  "expanded": "1f76aa77ced7fcefd7f9055ee02276034d087e372b05e22f09752248da425257",
+  "from": "da2244f62eb417ad5384c05a5872fa73f89da316a1ccb60d8432113eb2776f43",
+  "hash": "d0a4e538ddbf791bce99ea404ae7ff2fe90f3cb33e2ebb3087728794920a8144",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/product",
+          "reason": "Copying product holds the database's write lock for time that grows with the table.",
+          "subject": "table/product"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/product",
+          "reason": "SQLite's ALTER TABLE cannot drop the check on embedding, so the step rebuilds product: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/product"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_product\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"title\" TEXT NOT NULL CHECK (length(\"title\") \u003e= 2 AND length(\"title\") \u003c= 80),\n  \"price\" INTEGER NOT NULL CHECK (\"price\" \u003e= -9007199254740991 AND \"price\" \u003c= 9007199254740991),\n  \"embedding\" TEXT,\n  \"search_text\" TEXT GENERATED ALWAYS AS (COALESCE(\"title\", '')) VIRTUAL,\n  PRIMARY KEY (\"id\")\n)",
+        "INSERT INTO \"_new_product\" (\"id\", \"title\", \"price\", \"embedding\")\nSELECT \"id\", \"title\", \"price\", \"embedding\"\nFROM \"product\"",
+        "DROP TABLE \"product\"",
+        "ALTER TABLE \"_new_product\" RENAME TO \"product\""
+      ],
+      "subject": "table/product",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "raw-sql",
+          "id": "raw-sql:rawSql",
+          "reason": "The phase rebuilds product, which drops what raw SQL made on them, so the step runs the raw SQL again: product_search_fts; the planner cannot judge what it does.",
+          "subject": "rawSql"
+        }
+      ],
+      "index": 2,
+      "op": "rerunRawSQL",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"product_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"product_search_fts\"",
+        "CREATE VIRTUAL TABLE \"product_search_fts\" USING fts5(search_text, content='product', content_rowid='rowid', tokenize='trigram')",
+        "CREATE TRIGGER \"product_search_fts_insert\" AFTER INSERT ON \"product\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"product_search_fts_update\" AFTER UPDATE ON \"product\" FOR EACH ROW\nWHEN OLD.\"search_text\" IS NOT NEW.\"search_text\" OR OLD.rowid IS NOT NEW.rowid\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (\"product_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\n  INSERT INTO \"product_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"product_search_fts_delete\" AFTER DELETE ON \"product\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (\"product_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\nEND",
+        "INSERT INTO \"product_search_fts\" (\"product_search_fts\") VALUES ('rebuild')"
+      ],
+      "subject": "rawSql",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/product",
+          "reason": "Copying product holds the database's write lock for time that grows with the table.",
+          "subject": "table/product"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/product/constraint/ck_product_embedding",
+          "reason": "Product.embedding gets a CHECK in the database: validating ck_product_embedding fails when a row of product holds a list with fewer than 4 elements or more than 4 elements.",
+          "subject": "table/product/constraint/ck_product_embedding"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/product",
+          "reason": "SQLite's ALTER TABLE cannot add a check on embedding, so the step rebuilds product: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/product"
+        }
+      ],
+      "index": 3,
+      "op": "copyTable",
+      "phase": "contract",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_product\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"title\" TEXT NOT NULL CHECK (length(\"title\") \u003e= 2 AND length(\"title\") \u003c= 80),\n  \"price\" INTEGER NOT NULL CHECK (\"price\" \u003e= -9007199254740991 AND \"price\" \u003c= 9007199254740991),\n  \"embedding\" TEXT CHECK (json_array_length(\"embedding\") \u003e= 4 AND json_array_length(\"embedding\") \u003c= 4),\n  \"search_text\" TEXT GENERATED ALWAYS AS (COALESCE(\"title\", '')) VIRTUAL,\n  PRIMARY KEY (\"id\")\n)",
+        "INSERT INTO \"_new_product\" (\"id\", \"title\", \"price\", \"embedding\")\nSELECT \"id\", \"title\", \"price\", \"embedding\"\nFROM \"product\"",
+        "DROP TABLE \"product\"",
+        "ALTER TABLE \"_new_product\" RENAME TO \"product\""
+      ],
+      "subject": "table/product",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "raw-sql",
+          "id": "raw-sql:rawSql",
+          "reason": "The phase rebuilds product, which drops what raw SQL made on them, so the step runs the raw SQL again: product_search_fts; the planner cannot judge what it does.",
+          "subject": "rawSql"
+        }
+      ],
+      "index": 4,
+      "op": "rerunRawSQL",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"product_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"product_search_fts\"",
+        "CREATE VIRTUAL TABLE \"product_search_fts\" USING fts5(search_text, content='product', content_rowid='rowid', tokenize='trigram')",
+        "CREATE TRIGGER \"product_search_fts_insert\" AFTER INSERT ON \"product\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"product_search_fts_update\" AFTER UPDATE ON \"product\" FOR EACH ROW\nWHEN OLD.\"search_text\" IS NOT NEW.\"search_text\" OR OLD.rowid IS NOT NEW.rowid\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (\"product_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\n  INSERT INTO \"product_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"product_search_fts_delete\" AFTER DELETE ON \"product\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (\"product_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\nEND",
+        "INSERT INTO \"product_search_fts\" (\"product_search_fts\") VALUES ('rebuild')"
+      ],
+      "subject": "rawSql",
+      "transactional": true
+    }
+  ],
+  "to": "34c9181d56066c4e6e854fc2746bc259a371e54305103288332719ce8a8e9ead",
+  "toModel": null,
+  "version": 1
+}

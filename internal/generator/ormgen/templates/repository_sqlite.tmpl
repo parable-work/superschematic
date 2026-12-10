@@ -294,6 +294,9 @@ var {{ $v }} = &sqliteTable{
 		stale:               {{ goRawString .SQLite.Statements.Stale }},
 		reseal:              {{ goRawString .SQLite.Statements.Reseal }},
 		{{- end }}
+		{{- if .VectorFields }}
+		nearest:             {{ goRawString .SQLite.Statements.Nearest }},
+		{{- end }}
 		{{- if .TenantScoped }}
 		tenantColumn:        {{ goRawString .SQLite.Statements.TenantColumn }},
 		tenantCondition:     {{ goRawString .SQLite.Statements.TenantCondition }},
@@ -1301,6 +1304,106 @@ func (r *{{ $repo }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 	skip.SkipCount = true
 	rows, _, err := r.FindMany(ctx, filter, &skip)
 	return rows, err
+}
+{{- end }}
+{{- if .VectorFields }}
+
+// Nearest reads the rows the filter keeps whose field is nearest vector, by
+// the metric, nearest first, at most K of them, each with its distance
+// (D84). SQLite holds a vector as the JSON text of its numbers and has no
+// vector index (#662), so Nearest scans the rows the filter keeps and
+// orders them by the distance it computes of each, pgvector's: it finds
+// the exact neighbours, and the index's settings (EfSearch, IterativeScan,
+// MaxScanTuples, Probes, MaxProbes) set nothing.
+func (r *{{ $repo }}) Nearest(ctx context.Context, field {{ .TypeName }}VectorField, vector types.EmbeddingVector, opts *{{ .TypeName }}NearestOptions) ([]{{ .TypeName }}Neighbour, error) {
+	if opts == nil {
+		opts = &{{ .TypeName }}NearestOptions{}
+	}
+	{{- if $.SchemaHasBlindIndexFields }}
+	keyErr := opts.Filter.bindFieldKeys(r.db.fieldKeys)
+	{{- end }}
+	column, ok := {{ lowerFirst .TypeName }}VectorColumns[field]
+	if !ok {
+		return nil, fmt.Errorf("orm: {{ .TypeName }} has no vector field %q", string(field))
+	}
+	if len(vector) != column.dimensions {
+		return nil, fmt.Errorf("orm: {{ .TypeName }}.%s holds vectors of %d dimensions, not %d", string(field), column.dimensions, len(vector))
+	}
+	metric := opts.Metric
+	if metric == "" {
+		metric = VectorCosine
+	}
+	switch metric {
+	case VectorCosine, VectorL2, VectorInnerProduct:
+	default:
+		return nil, fmt.Errorf("orm: Nearest orders by %s, %s or %s, not %q", VectorCosine, VectorL2, VectorInnerProduct, string(metric))
+	}
+	if opts.K < 0 {
+		return nil, fmt.Errorf("orm: Nearest reads 1 or more {{ .TypeName }} rows, not %d", opts.K)
+	}
+	k := opts.K
+	if k == 0 {
+		k = {{ $.DefaultNearestK }}
+	}
+	fields := opts.Fields
+	if fields.IsZero() {
+		fields = ({{ .TypeName }}Fields{}).All()
+	}
+
+	// The filter's conditions, each qualified by the table, then the keys it
+	// leaves out, then a vector that may be null's presence{{ if .HasSoftDelete }}, then the
+	// soft-delete condition{{ end }}.
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	var args []any
+	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, opts.Filter, &args, false){{ else }}opts.Filter.sqliteConditions(&args){{ end }}
+	if hasTenant {
+		args = append(args, tenantID)
+		conditions = append([]string{fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))}, conditions...)
+	}
+	{{- else }}
+	var args []any
+	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, opts.Filter, &args, false){{ else }}opts.Filter.sqliteConditions(&args){{ end }}
+	{{- end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if keyErr != nil && *keyErr != nil {
+		return nil, *keyErr
+	}
+	{{- end }}
+	if len(opts.ExcludeIDs) > 0 {
+		placeholders := make([]string, len(opts.ExcludeIDs))
+		for i, id := range opts.ExcludeIDs {
+			key, err := {{ $v }}.keyArg(id)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, key)
+			placeholders[i] = fmt.Sprintf({{ goRawString .SQLite.Clauses.Placeholder }}, len(args))
+		}
+		conditions = append(conditions, fmt.Sprintf({{ goRawString .SQLite.Clauses.NotIn }}, {{ goRawString .QualifiedKey }}, strings.Join(placeholders, ", ")))
+	}
+	if column.present != "" {
+		conditions = append(conditions, column.present)
+	}
+	where := {{ $v }}.where(conditions, {{ if .HasSoftDelete }}opts.IncludeDeleted{{ else }}false{{ end }})
+	query := fmt.Sprintf({{ $v }}.st.nearest, {{ $v }}.st.qualifiedColumns, column.sql, where)
+	records, distances, err := {{ $v }}.nearest(ctx, r.q(), query, args, metric, vector, k)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.decode(ctx, records, fields, !opts.Fields.IsZero())
+	if err != nil {
+		return nil, err
+	}
+	neighbours := make([]{{ .TypeName }}Neighbour, len(rows))
+	for i, row := range rows {
+		neighbours[i] = {{ .TypeName }}Neighbour{Row: row, Distance: distances[i]}
+	}
+	return neighbours, nil
 }
 {{- end }}
 

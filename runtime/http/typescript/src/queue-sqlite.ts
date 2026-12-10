@@ -1,5 +1,5 @@
 import type { SqlDatabase, SqlPreparedStatement, SqlValue } from './d1.js';
-import { decimalText } from './pgcodec.js';
+import { decimalText, vectorText } from './pgcodec.js';
 import { NoTenantError, currentTenant } from './tenancy.js';
 import {
   canonicalUUID,
@@ -259,7 +259,19 @@ export function sqliteQueue<M, Enqueue = M>(db: SqlDatabase, queue: QueueDefinit
 export function sqliteColumnValue(value: unknown, field: QueueField): SqlValue {
   if (field.json) return JSON.stringify(value);
   if (field.point) throw new Error('SQLite has no storage for a location');
-  if (field.vector) throw new Error('SQLite has no storage for a vector');
+  // A vector is the JSON text of its numbers on SQLite, and a list of them a
+  // JSON array of vectors (#662).
+  if (field.vector) {
+    if (!field.list) return vectorText(value);
+    if (!Array.isArray(value)) throw new Error(`${JSON.stringify(value)} is no list`);
+    return `[${value.map((element, i) => {
+      try {
+        return vectorText(element);
+      } catch (error) {
+        throw new Error(`element ${i}: ${errorMessage(error)}`, { cause: error });
+      }
+    }).join(',')}]`;
+  }
   if (field.list) {
     if (!Array.isArray(value)) throw new Error(`${JSON.stringify(value)} is no list`);
     return JSON.stringify(value.map((element, i) => sqliteElement(element, field, `element ${i}: `)));
@@ -344,6 +356,11 @@ function sqliteClaimOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, row: 
 export function sqliteMemberValue(column: unknown, field: QueueField): unknown {
   // A JSON column is TEXT on SQLite: its text is decoded once, by the field, a JSON string among it.
   if (field.json) return jsonMemberValue(column, field);
+  // A vector, or a list of them, is its JSON text (#662).
+  if (field.vector) {
+    if (typeof column !== 'string') throw new Error(`the column holds ${JSON.stringify(column)}, no JSON text`);
+    return JSON.parse(column);
+  }
   if (field.list) {
     if (typeof column !== 'string') throw new Error(`the column holds ${JSON.stringify(column)}, no JSON text`);
     const value: unknown = JSON.parse(column);

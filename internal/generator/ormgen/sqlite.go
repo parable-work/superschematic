@@ -283,14 +283,16 @@ func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Reposit
 			Member:      c.Field,
 			Key:         c.Key,
 			EnumDefault: c.EnumDefault,
-			JSON:        c.Class.JSON,
-			List:        c.Class.List,
-			UUID:        c.Class.UUIDLike,
-			Timestamp:   c.Class.DateTimeLike,
-			Boolean:     c.Class.BoolLike,
-			Interval:    c.Class.Interval,
-			Numeric:     c.Class.Decimal,
-			Binary:      c.Class.Binary || sqlutil.IsBinaryType(c.SQLType()),
+			// A vector, or a list of them, is the JSON text of its numbers on
+			// SQLite (#662).
+			JSON:      c.Class.JSON || c.Class.Vector,
+			List:      c.Class.List && !c.Class.Vector,
+			UUID:      c.Class.UUIDLike,
+			Timestamp: c.Class.DateTimeLike,
+			Boolean:   c.Class.BoolLike,
+			Interval:  c.Class.Interval,
+			Numeric:   c.Class.Decimal,
+			Binary:    c.Class.Binary || sqlutil.IsBinaryType(c.SQLType()),
 		}
 		member := repo.OrderedMembers[i]
 		switch {
@@ -452,8 +454,6 @@ func sqliteRefusal(repo *Repository) string {
 		// DDL's triggers keep its history (D189, #618); a history kept for
 		// some days is Postgres's prune function's alone.
 		return "it is @versioned with a history kept for some days (retentionDays), which SQLite has no prune of"
-	case len(repo.VectorFields) > 0:
-		return "it has a vector column, which SQLite has no storage for"
 	case repo.Released:
 		return "it holds a version graph's released rows, which the version graph keeps on Postgres alone"
 	}

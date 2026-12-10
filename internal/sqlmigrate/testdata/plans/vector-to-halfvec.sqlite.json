@@ -1,0 +1,10 @@
+{
+  "dialect": "sqlite",
+  "from": "da2244f62eb417ad5384c05a5872fa73f89da316a1ccb60d8432113eb2776f43",
+  "hash": "5d7d73bef318be7cc0480f44a0d867bb694eced36ea50db0128f396fdd5b72b8",
+  "service": "shop-db",
+  "steps": [],
+  "to": "da2244f62eb417ad5384c05a5872fa73f89da316a1ccb60d8432113eb2776f43",
+  "toModel": null,
+  "version": 1
+}

@@ -245,8 +245,9 @@ func TestQueuesDecimalsAndVectors(t *testing.T) {
 	if q := byName["PriceQuoted"]; q.SQLiteStatements == nil || q.SQLiteUnsupported != "" {
 		t.Errorf("PriceQuoted SQLite = (%v, %q), want supported", q.SQLiteStatements, q.SQLiteUnsupported)
 	}
-	if q := byName["EmbedJob"]; q.SQLiteStatements != nil || !strings.Contains(q.SQLiteUnsupported, "VECTOR") {
-		t.Errorf("EmbedJob SQLite = (%v, %q), want VECTOR refusal", q.SQLiteStatements, q.SQLiteUnsupported)
+	// A vector, or a list of them, is its JSON text on SQLite (#662).
+	if q := byName["EmbedJob"]; q.SQLiteStatements == nil || q.SQLiteUnsupported != "" {
+		t.Errorf("EmbedJob SQLite = (%v, %q), want supported", q.SQLiteStatements, q.SQLiteUnsupported)
 	}
 
 	output, err := Generate(schema, Options{SchemaName: "vec-queue-db", SQLite: true, Clock: codegen.FixedClock(time.Unix(0, 0).UTC())})
@@ -266,7 +267,6 @@ func TestQueuesDecimalsAndVectors(t *testing.T) {
 		`{ name: "tiers", column: "tiers", list: true, numeric: true }`,
 		`{ name: "embedding", column: "embedding", vector: true, dimensions: 3 }`,
 		`{ name: "chunks", column: "chunks", list: true, vector: true, dimensions: 3 }`,
-		`Queue EmbedJob has no statements on SQLite: its field embedding is a VECTOR column`,
 	} {
 		if !strings.Contains(string(text), want) {
 			t.Errorf("queues.ts lacks %q:\n%s", want, text)

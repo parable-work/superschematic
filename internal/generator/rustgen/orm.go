@@ -1060,6 +1060,23 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				info.SQLiteRefused = append(info.SQLiteRefused, ORMRefusal{Type: t.Type, Reason: reason})
 			} else {
 				onSQLite.Statements = tableStatements(sqlutil.SQLiteTableStatementsOf(t).AllStatements())
+				// A vector, or a list of them, is the JSON text of its
+				// numbers on SQLite (#662): the column's JSON, on this
+				// dialect's copy of the columns alone.
+				vectors := map[string]bool{}
+				for _, c := range t.Columns {
+					if c.Class.Vector && !c.Encrypted {
+						vectors[c.Field] = true
+					}
+				}
+				if len(vectors) > 0 {
+					onSQLite.Columns = slices.Clone(onSQLite.Columns)
+					for i := range onSQLite.Columns {
+						if vectors[onSQLite.Columns[i].Name] {
+							onSQLite.Columns[i].JSON, onSQLite.Columns[i].List = true, false
+						}
+					}
+				}
 				// resolve_audience runs the statement in SQLite's words
 				// (#734).
 				if a := onSQLite.Audience; a != nil && a.Resolve != "" {

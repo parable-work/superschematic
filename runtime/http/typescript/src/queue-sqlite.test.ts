@@ -499,6 +499,18 @@ describe('a field on SQLite', () => {
     expect(() => utcTimestamp('yesterday')).toThrow(/no RFC 3339 timestamp/);
   });
 
+  test('a vector, and a list of them, is its JSON text (#662)', () => {
+    const vector = { name: 'v', column: 'v', vector: true, dimensions: 3 };
+    const vectors = { name: 'vs', column: 'vs', list: true, vector: true, dimensions: 3 };
+    expect(sqliteColumnValue([0.5, -1, 1e-7], vector)).toBe('[0.5,-1,1e-7]');
+    expect(sqliteMemberValue('[0.5,-1,1e-7]', vector)).toEqual([0.5, -1, 1e-7]);
+    expect(() => sqliteColumnValue([1, Number.NaN, 0], vector)).toThrow(/finite numbers/);
+    expect(sqliteColumnValue([[0.5, -1, 2], [0.25, 0, -0.125]], vectors)).toBe('[[0.5,-1,2],[0.25,0,-0.125]]');
+    expect(sqliteColumnValue([], vectors)).toBe('[]');
+    expect(sqliteMemberValue('[[0.5,-1,2],[0.25,0,-0.125]]', vectors)).toEqual([[0.5, -1, 2], [0.25, 0, -0.125]]);
+    expect(() => sqliteColumnValue([[1, 2, 3], 'x'], vectors)).toThrow(/element 1: .*no vector/);
+  });
+
   test('each mark converts its column both ways', () => {
     expect(sqliteColumnValue(true, { name: 'b', column: 'b', boolean: true })).toBe(1);
     expect(() => sqliteColumnValue('yes', { name: 'b', column: 'b', boolean: true })).toThrow(/no boolean/);
@@ -855,8 +867,36 @@ RETURNING id, claim_token, attempts, row_key, seq`,
     expect(claims[0]!.message).toEqual({ rate: '7.5', tiers: ['1.2', '0'] });
     expect(claims[1]!.message).toEqual({ rate: '0.0000001' });
 
-    expect(() => sqliteColumnValue([1, 2, 3], { name: 'embedding', column: 'embedding', vector: true })).toThrow('SQLite has no storage for a vector');
     expect(() => sqliteColumnValue('NaN', { name: 'rate', column: 'rate', numeric: true })).toThrow('Generic.Decimal');
     expect(sqliteMemberValue(1e-7, { name: 'rate', column: 'rate', numeric: true })).toBe('0.0000001');
+  });
+
+  test('holds vector fields as their JSON text on SQLite (#662)', async () => {
+    const [db] = database();
+    await db
+      .prepare(createTable('embed_queue', `embedding TEXT NOT NULL CHECK (json_array_length(embedding) >= 3 AND json_array_length(embedding) <= 3),\n  chunks TEXT,`))
+      .run();
+    const st = statements('embed_queue', ['embedding', 'chunks'], false);
+    const embedDef: QueueDefinition<{ embedding: number[]; chunks?: number[][] }> = {
+      ...ping,
+      name: 'EmbedJob',
+      table: 'embed_queue',
+      retainSeconds: 0,
+      fields: [
+        { name: 'embedding', column: 'embedding', vector: true, dimensions: 3 },
+        { name: 'chunks', column: 'chunks', list: true, vector: true, dimensions: 3 },
+      ],
+      statements: st,
+      sqliteStatements: st,
+    };
+
+    await enqueueSqlite(db, embedDef, { embedding: [0.5, -1, 1e-7], chunks: [[1, 2, 3], [0.25, 0, -0.125]] });
+    await enqueueSqlite(db, embedDef, { embedding: [0, 0, 1] });
+    const claims = await sqliteQueue(db, embedDef).claim(10);
+    expect(claims).toHaveLength(2);
+    expect(claims[0]!.message).toEqual({ embedding: [0.5, -1, 1e-7], chunks: [[1, 2, 3], [0.25, 0, -0.125]] });
+    expect(claims[1]!.message).toEqual({ embedding: [0, 0, 1] });
+    // The column's CHECK holds a vector to its dimensions.
+    await expect(enqueueSqlite(db, embedDef, { embedding: [1, 2] })).rejects.toThrow();
   });
 });
