@@ -345,7 +345,7 @@ func TestAForgeReusesWorkByKeyAcrossCommits(t *testing.T) {
 
 	f := &forge{t: t}
 	first := planAt(t, repo, "HEAD")
-	if first.KeyVersion != "3:sha1" {
+	if first.KeyVersion != "4:sha1" {
 		t.Fatalf("key version %s", first.KeyVersion)
 	}
 	hermetic := []string{"api-build", "schema-build", "task-file", "vet"}
@@ -508,7 +508,7 @@ func TestAForgeCutsOffEarlyByContentDigest(t *testing.T) {
 	firstCommit := commit(t, repo, "enable content-keyed schema-build output")
 
 	first := planAt(t, repo, firstCommit)
-	if first.Version != tasks.PlanVersion || first.KeyVersion != "3:sha1" {
+	if first.Version != tasks.PlanVersion || first.KeyVersion != "4:sha1" {
 		t.Fatalf("plan version %d, keyVersion %s", first.Version, first.KeyVersion)
 	}
 	if first.Tasks["schema-build"].Key == nil || first.Tasks["schema-build"].PreKey != nil {

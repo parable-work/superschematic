@@ -203,8 +203,8 @@ func TestKeyVectors(t *testing.T) {
 func TestKeysOfTwoObjectFormatsNeverMatch(t *testing.T) {
 	one := planOf(t, FormatSHA1, testFiles(), testFile(), nil)
 	two := planOf(t, FormatSHA256, testFiles(), testFile(), nil)
-	require.Equal(t, "3:sha1", one.KeyVersion)
-	require.Equal(t, "3:sha256", two.KeyVersion)
+	require.Equal(t, "4:sha1", one.KeyVersion)
+	require.Equal(t, "4:sha256", two.KeyVersion)
 	for name, key := range keysOf(one) {
 		require.NotEqual(t, key, keysOf(two)[name], name)
 	}
@@ -479,7 +479,7 @@ func TestContentKeyedDirectOutput(t *testing.T) {
 
 	plan := planOf(t, FormatSHA1, testFiles(), file, nil)
 	require.Equal(t, tasks.PlanVersion, plan.Version)
-	require.Equal(t, "3:sha1", plan.KeyVersion)
+	require.Equal(t, "4:sha1", plan.KeyVersion)
 
 	// Producer and unrelated ready tasks have Key; pending downstream has PreKey + Awaits;
 	// non-hermetic task has neither.

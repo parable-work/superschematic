@@ -29,15 +29,17 @@ export interface InputKinds {
   path: { readonly paths: readonly string[]; readonly exclude?: readonly string[] };
   /**
    * A schema service, by its handle or its name: its directory, the
-   * directory of each service it names, its schemas root's shared files,
-   * what the naming file says, and the naming file's `[cache] inputs`. A
-   * comment in the naming file, its layout and its `[deps]` are no part
-   * of the input. A handle is the service's
+   * directory of each service it names, its schemas root's workspace
+   * configuration files (`package.json`, lockfiles, `tsconfig*.json`),
+   * any non-service files under the schemas root that it imports or
+   * references, what the naming file says, and the naming file's
+   * `[cache] inputs`. A comment in the naming file, its layout and its
+   * `[deps]` are no part of the input. A handle is the service's
    * sentinel, imported from its package, so a wrong name fails in the
    * editor. `root` names the schemas root when the repository has several
-   * with a service of that name.
+   * with a service of that name. `exclude` leaves matching paths out.
    */
-  schema: { readonly service: ServiceHandle | string; readonly root?: string };
+  schema: { readonly service: ServiceHandle | string; readonly root?: string; readonly exclude?: readonly string[] };
   /**
    * A Go module, by the directory of its go.mod: its files without the
    * modules nested in it, the modules its `replace` lines point at, and
@@ -92,9 +94,10 @@ export interface UnitKinds {
   path: { readonly paths: readonly string[]; readonly marker: string; readonly exclude?: readonly string[] };
   /**
    * Schema services of a schemas root. `root` names the schemas root when
-   * the repository has several.
+   * the repository has several. `exclude` leaves matching paths out of
+   * every discovered service's resolved input set.
    */
-  schema: { readonly root?: string };
+  schema: { readonly root?: string; readonly exclude?: readonly string[] };
   /**
    * Go modules, one unit per `go.mod`. `dir` limits discovery to a
    * directory of the repository (`.` by default).

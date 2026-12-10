@@ -289,7 +289,7 @@ func TestTasksPlanKeysACommit(t *testing.T) {
 	}
 	before := plan("HEAD")
 	require.Equal(t, first, before.Commit)
-	require.Equal(t, "3:sha1", before.KeyVersion)
+	require.Equal(t, "4:sha1", before.KeyVersion)
 	require.Equal(t, []string{"lint", "schema-build", "test"}, before.Order)
 	for name, task := range before.Tasks {
 		require.NotNil(t, task.Key, name)
@@ -542,7 +542,7 @@ types:
 	plan, err := tasks.DecodePlan([]byte(planOut))
 	require.NoError(t, err, planOut)
 	require.Equal(t, 2, plan.Version)
-	require.Equal(t, "3:sha1", plan.KeyVersion)
+	require.Equal(t, "4:sha1", plan.KeyVersion)
 	require.Equal(t, []string{"lint", "schema-build", "go-build", "test", "smoke"}, plan.Order)
 
 	require.NotNil(t, plan.Tasks["lint"].Key)

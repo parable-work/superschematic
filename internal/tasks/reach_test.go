@@ -119,7 +119,7 @@ func TestSchemaResolverLeavesOutWhatABuildWrites(t *testing.T) {
 
 	set, err := SchemaInputSet(MemoryTree(FormatSHA1, files), SchemaRoots(MemoryTree(FormatSHA1, files))[1], "shop-api", nil)
 	require.NoError(t, err)
-	require.Equal(t, []string{"schemas/services/_drafts/notes.md", "schemas/tsconfig.base.json"}, set.Shared)
+	require.Equal(t, []string{"schemas/tsconfig.base.json"}, set.Shared)
 }
 
 // TestASchemaInputReadsTheNamingFileByWhatItSays: the naming file enters

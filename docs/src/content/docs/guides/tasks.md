@@ -326,11 +326,22 @@ may read of the commit:
   outside quoted strings and YAML block scalars. Markdown files (`.md`
   and `.mdx`) name no service when scanning, while staying in their
   owning service's own paths;
-- every tracked file of the schemas root that belongs to no service: the
-  workspace's manifests and the shared files;
+- root-level workspace configuration files of the schemas root
+  (`package.json`, lockfiles, `tsconfig*.json`, and any file a root
+  `tsconfig*.json` extends), project `behaviors` and `[tasks.sections]`
+  schema files declared in `superschematic.toml`, plus any non-service
+  file under the schemas root that a reached service (or a referenced
+  shared file) imports by relative path, `tsconfig` `paths` alias, or
+  package name. Unreferenced sibling directories (such as seed data,
+  fixtures, or docs) and unrelated root files are not included;
 - what the naming file says, and not its bytes: the keys a build of
   the service reads, or the whole file;
 - each file the naming file's `[cache] inputs` lists.
+
+Pass optional `exclude` path or glob patterns on the `schema` input spec
+(or on a `@taskFamily` `over.spec`) to omit specific paths from the
+resolved set. `tasks inputs` checks excluded paths against what the last
+build read, so excluding a file a build reads fails verification.
 
 The naming file is read by value: its tables and keys, in one order.
 A comment, the layout and the order of its keys are no part of the
@@ -881,7 +892,7 @@ follows.
 A ready hermetic task's key covers, in order:
 
 1. the key version, with the repository's object format in it, as
-   `3:sha1`;
+   `4:sha1`;
 2. the task's **work hash**: the SHA-256 of its work fields in canonical
    JSON, with the image and the platform in effect;
 3. for each input, a digest of what it resolves to;

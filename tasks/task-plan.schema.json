@@ -13,7 +13,7 @@
       "enum": [1, 2]
     },
     "keyVersion": {
-      "description": "The key definition's version and the repository's object format, as 3:sha1. Keys of two key versions never compare equal.",
+      "description": "The key definition's version and the repository's object format, as 4:sha1. Keys of two key versions never compare equal.",
       "type": "string",
       "pattern": "^[0-9]+:(sha1|sha256)$"
     },
