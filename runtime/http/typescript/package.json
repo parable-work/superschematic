@@ -66,6 +66,10 @@
       "types": "./dist/oidc.d.ts",
       "import": "./dist/oidc.js"
     },
+    "./perceptions": {
+      "types": "./dist/perceptions.d.ts",
+      "import": "./dist/perceptions.js"
+    },
     "./gcs": {
       "types": "./dist/gcs.d.ts",
       "import": "./dist/gcs.js"
