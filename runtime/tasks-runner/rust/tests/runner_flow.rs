@@ -495,7 +495,21 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
     })
     .to_string();
 
-    let fake_archive = b"fake-tar-gz-bytes-for-build-bin".to_vec();
+    let archive_stage = TempDir::new("e2e-archive");
+    fs::create_dir_all(archive_stage.path().join("dist")).unwrap();
+    fs::write(archive_stage.path().join("dist/app"), b"built\n").unwrap();
+    let archive_file = archive_stage.path().join("bin.tar.gz");
+    let tar_status = Command::new("tar")
+        .current_dir(archive_stage.path())
+        .args(["-czf"])
+        .arg(&archive_file)
+        .args(["--", "dist/app"])
+        .status()
+        .expect("run tar");
+    assert!(tar_status.success());
+    let fake_archive = fs::read(&archive_file).unwrap();
+    let expected_content_digest =
+        superschematic_tasks::digest_paths(archive_stage.path(), &["dist/app"]).unwrap();
 
     // Shared mock state for assertions.
     #[derive(Default)]
@@ -785,6 +799,10 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
         .as_str()
         .unwrap()
         .starts_with("blob:"));
+    assert_eq!(
+        f_st.check_reports[0].1["outputs"][0]["contentDigest"],
+        expected_content_digest
+    );
 
     assert_eq!(f_st.check_reports[1].0, "/api/checks/chk-test/report");
     assert_eq!(f_st.check_reports[1].1["result"], "passed");

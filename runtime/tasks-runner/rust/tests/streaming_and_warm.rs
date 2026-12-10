@@ -11,9 +11,10 @@ use base64::Engine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use superschematic_tasks_runner::{
-    open_output_store, parse_args, parse_cache_mount_entry, sha256_file, CacheMountSpec,
-    ForgeClient, GitMode, HttpObjectStore, LocalFileStore, OutputStore, ParsedArgs, PodsClient,
-    Runner, RunnerConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
+    build_pack_paths_script, canonical_paths_digest_from_archive, open_output_store, parse_args,
+    parse_cache_mount_entry, sha256_file, CacheMountSpec, ForgeClient, GitMode, HttpObjectStore,
+    LocalFileStore, OutputStore, ParsedArgs, PodsClient, Runner, RunnerConfig,
+    DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -332,9 +333,24 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
         }
     });
     let task_file_bytes = serde_json::to_vec(&task_file_json).unwrap();
-    // Large deterministic archive payload (> 64 bytes inline limit).
-    let large_archive = vec![0x5Au8; 512];
+    // Large deterministic real .tar.gz archive (> 64 bytes inline limit) containing dist/out.bin.
+    let archive_stage = TempDir::new("stream-archive");
+    fs::create_dir_all(archive_stage.path().join("dist")).unwrap();
+    fs::write(archive_stage.path().join("dist/out.bin"), vec![0x5Au8; 512]).unwrap();
+    let archive_file = archive_stage.path().join("bundle.tar.gz");
+    let tar_status = Command::new("tar")
+        .current_dir(archive_stage.path())
+        .args(["-czf"])
+        .arg(&archive_file)
+        .args(["--", "dist/out.bin"])
+        .status()
+        .expect("run tar");
+    assert!(tar_status.success());
+    let large_archive = fs::read(&archive_file).unwrap();
+    assert!(large_archive.len() > 64);
     let large_archive_sha = hex_sha256(&large_archive);
+    let expected_canonical_digest =
+        superschematic_tasks::digest_paths(archive_stage.path(), &["dist/out.bin"]).unwrap();
 
     #[derive(Default)]
     struct StreamPodsState {
@@ -618,7 +634,7 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
             .transfer_uploads
             .iter()
             .any(|(p, sz, sha)| p == ".restore-0.tar.gz"
-                && *sz == 512
+                && *sz == large_archive.len()
                 && sha == &large_archive_sha));
         // 1 streaming download of build output archive!
         assert_eq!(pst.transfer_downloads.len(), 1);
@@ -635,6 +651,10 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
         assert_eq!(
             fst.reports[0].1["outputs"][0]["value"],
             format!("blob:{large_archive_sha}")
+        );
+        assert_eq!(
+            fst.reports[0].1["outputs"][0]["contentDigest"],
+            expected_canonical_digest
         );
         assert_eq!(fst.reports[1].1["result"], "passed");
     }
@@ -677,11 +697,17 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
         .expect("upload fallback to /files");
     assert_eq!(up_sha, large_archive_sha);
     let (dl_sha, dl_len) = fb_client
-        .download_file_to_path("pod-fb", "large.bin", &dst, Some(512), 64)
+        .download_file_to_path(
+            "pod-fb",
+            "large.bin",
+            &dst,
+            Some(large_archive.len() as u64),
+            64,
+        )
         .await
         .expect("download fallback to /files");
     assert_eq!(dl_sha, large_archive_sha);
-    assert_eq!(dl_len, 512);
+    assert_eq!(dl_len, large_archive.len() as u64);
     assert_eq!(fs::read(&dst).unwrap(), large_archive);
 }
 
@@ -1353,4 +1379,109 @@ async fn plan_json_streams_via_content_path_and_upload_idempotency_includes_path
         key_a, key_b,
         "uploads of identical bytes to distinct workspace paths must have distinct idempotency keys"
     );
+}
+
+#[test]
+fn pack_paths_skips_missing_literals_and_canonical_digest_ignores_mtime() {
+    let ws1 = TempDir::new("pack-ws1");
+    let repo1 = ws1.path().join("repo");
+    fs::create_dir_all(repo1.join("dist/api/foo")).unwrap();
+    let file1 = repo1.join("dist/api/foo/out.txt");
+    fs::write(&file1, b"canonical-content-v1\n").unwrap();
+
+    // Set an older mtime on run 1.
+    let touch1 = Command::new("touch")
+        .args(["-t", "202001010000"])
+        .arg(&file1)
+        .status()
+        .expect("touch run 1");
+    assert!(touch1.success());
+
+    // Literal list containing one existing path and one missing path must succeed.
+    let paths_literal = vec!["dist/api/foo".to_string(), "dist/orm/foo".to_string()];
+    let script1 = build_pack_paths_script(".out-gen.tar.gz", &paths_literal);
+    let out1 = Command::new("sh")
+        .current_dir(ws1.path())
+        .args(["-c", &script1])
+        .output()
+        .expect("run pack script 1");
+    assert!(
+        out1.status.success(),
+        "pack script with missing optional literal path failed: stderr={}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let archive1 = ws1.path().join(".out-gen.tar.gz");
+    assert!(archive1.exists());
+
+    // Glob + missing literal path list must also succeed.
+    let paths_glob = vec![
+        "dist/api/foo".to_string(),
+        "dist/orm/foo".to_string(),
+        "dist/types/*/foo".to_string(),
+    ];
+    let script_glob = build_pack_paths_script(".out-glob.tar.gz", &paths_glob);
+    let out_glob = Command::new("sh")
+        .current_dir(ws1.path())
+        .args(["-c", &script_glob])
+        .output()
+        .expect("run glob pack script");
+    assert!(
+        out_glob.status.success(),
+        "glob pack script failed: stderr={}",
+        String::from_utf8_lossy(&out_glob.stderr)
+    );
+
+    // Zero matching paths must fail with a clear error.
+    let script_missing = build_pack_paths_script(
+        ".out-none.tar.gz",
+        &["dist/missing-a".to_string(), "dist/missing-b".to_string()],
+    );
+    let out_missing = Command::new("sh")
+        .current_dir(ws1.path())
+        .args(["-c", &script_missing])
+        .output()
+        .expect("run zero-match pack script");
+    assert!(!out_missing.status.success());
+
+    // Run 2: identical content at a completely different mtime.
+    let ws2 = TempDir::new("pack-ws2");
+    let repo2 = ws2.path().join("repo");
+    fs::create_dir_all(repo2.join("dist/api/foo")).unwrap();
+    let file2 = repo2.join("dist/api/foo/out.txt");
+    fs::write(&file2, b"canonical-content-v1\n").unwrap();
+    let touch2 = Command::new("touch")
+        .args(["-t", "202506011200"])
+        .arg(&file2)
+        .status()
+        .expect("touch run 2");
+    assert!(touch2.success());
+
+    let out2 = Command::new("sh")
+        .current_dir(ws2.path())
+        .args(["-c", &script1])
+        .output()
+        .expect("run pack script 2");
+    assert!(out2.status.success());
+    let archive2 = ws2.path().join(".out-gen.tar.gz");
+
+    // Raw .tar.gz archives differ due to mtimes, while canonical content digests match
+    // both each other and superschematic_tasks::digest_paths!
+    let raw_sha1 = hex_sha256(&fs::read(&archive1).unwrap());
+    let raw_sha2 = hex_sha256(&fs::read(&archive2).unwrap());
+    assert_ne!(
+        raw_sha1, raw_sha2,
+        "expected raw tar.gz bytes to differ across mtimes"
+    );
+
+    let tmp_root = TempDir::new("digest-tmp");
+    let canonical1 =
+        canonical_paths_digest_from_archive(&archive1, &paths_literal, tmp_root.path())
+            .expect("canonical digest 1");
+    let canonical2 =
+        canonical_paths_digest_from_archive(&archive2, &paths_literal, tmp_root.path())
+            .expect("canonical digest 2");
+    let expected =
+        superschematic_tasks::digest_paths(&repo1, &paths_literal).expect("direct digest_paths");
+    assert_eq!(canonical1, canonical2);
+    assert_eq!(canonical1, expected);
 }

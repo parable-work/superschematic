@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use superschematic_tasks::{
-    decode_file, decode_plan, digest_image, digest_value, has_wildcard, File, Output, Plan,
-    OUTPUT_IMAGE, OUTPUT_PATHS, OUTPUT_VALUE,
+    decode_file, decode_plan, digest_image, digest_paths, digest_value, has_wildcard, File, Output,
+    Plan, OUTPUT_IMAGE, OUTPUT_PATHS, OUTPUT_VALUE,
 };
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
@@ -803,21 +804,39 @@ impl WorkerContext {
                             self.config.inline_file_limit_bytes,
                         )
                         .await;
-                    let (digest, _size) = match dl_res {
+                    let (blob_digest, _size) = match dl_res {
                         Ok(pair) => pair,
                         Err(err) => {
                             let _ = fs::remove_file(&tmp_archive);
                             return Err(err);
                         }
                     };
-                    let store_res = self.store.put_blob_from_file(&digest, &tmp_archive).await;
+                    let archive_clone = tmp_archive.clone();
+                    let paths_clone = decl.paths.clone();
+                    let tmp_root = self.tmp_dir();
+                    let canonical_res = tokio::task::spawn_blocking(move || {
+                        canonical_paths_digest_from_archive(&archive_clone, &paths_clone, &tmp_root)
+                    })
+                    .await
+                    .map_err(|err| Error::Execution(format!("digesting output archive: {err}")))?;
+                    let content_digest = match canonical_res {
+                        Ok(d) => d,
+                        Err(err) => {
+                            let _ = fs::remove_file(&tmp_archive);
+                            return Err(err);
+                        }
+                    };
+                    let store_res = self
+                        .store
+                        .put_blob_from_file(&blob_digest, &tmp_archive)
+                        .await;
                     let _ = fs::remove_file(&tmp_archive);
                     store_res?;
                     out.push(ReportCheckOutputInput {
                         name: decl.name.clone(),
                         kind: OutputKind::Paths,
-                        value: format!("blob:{digest}"),
-                        content_digest: Some(digest),
+                        value: format!("blob:{blob_digest}"),
+                        content_digest: Some(content_digest),
                     });
                 }
                 OUTPUT_VALUE => {
@@ -1297,7 +1316,10 @@ fn build_task_run_script(argv: &[String], env: &BTreeMap<String, String>) -> Str
     parts.join("; ")
 }
 
-fn build_pack_paths_script(remote_rel: &str, paths: &[String]) -> String {
+/// Builds the shell script executed inside a pod to pack a declared `paths`
+/// output into `remote_rel` (relative to `$WS`). Missing candidate paths or
+/// unmatched globs are skipped; the script fails only when zero entries match.
+pub fn build_pack_paths_script(remote_rel: &str, paths: &[String]) -> String {
     let any_glob = paths.iter().any(|p| has_wildcard(p));
     let rel_q = shell_quote(remote_rel);
     let size_suffix =
@@ -1311,7 +1333,10 @@ fn build_pack_paths_script(remote_rel: &str, paths: &[String]) -> String {
         format!(
             "set -e; WS=\"$PWD\"; cd \"$WS/repo\"; bash -e -c {} _ \"$WS/{}\"; {size_suffix}",
             shell_quote(&format!(
-                "shopt -s globstar nullglob dotglob; tar -czf \"$1\" -- {globs}"
+                "shopt -s nullglob dotglob; shopt -s globstar 2>/dev/null || true; existing=(); \
+                 for p in {globs}; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then existing+=(\"$p\"); fi; done; \
+                 if [ \"${{#existing[@]}}\" -eq 0 ]; then echo \"no output paths matched\" >&2; exit 1; fi; \
+                 tar -czf \"$1\" -- \"${{existing[@]}}\""
             )),
             remote_rel
         )
@@ -1322,9 +1347,44 @@ fn build_pack_paths_script(remote_rel: &str, paths: &[String]) -> String {
             .collect::<Vec<_>>()
             .join(" ");
         format!(
-            "set -e; WS=\"$PWD\"; cd \"$WS/repo\"; tar -czf \"$WS/\"{rel_q} -- {args}; {size_suffix}"
+            "set -e; WS=\"$PWD\"; cd \"$WS/repo\"; set -- {args}; found=0; \
+             for p in \"$@\"; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then set -- \"$@\" \"$p\"; found=1; fi; shift; done; \
+             if [ \"$found\" -eq 0 ]; then echo \"no output paths matched\" >&2; exit 1; fi; \
+             tar -czf \"$WS/\"{rel_q} -- \"$@\"; {size_suffix}"
         )
     }
+}
+
+/// Unpacks a captured `.tar.gz` output archive into a temporary directory under
+/// `tmp_root` and computes its canonical `superschematic_tasks::digest_paths`
+/// content digest (independent of file mtimes and gzip header timestamps).
+pub fn canonical_paths_digest_from_archive(
+    archive_path: &Path,
+    paths: &[String],
+    tmp_root: &Path,
+) -> Result<String, Error> {
+    static UNPACK_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = UNPACK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let unpack_dir = tmp_root.join(format!("unpack-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&unpack_dir);
+    fs::create_dir_all(&unpack_dir)?;
+    let extract_res = Command::new("tar")
+        .arg("-xzf")
+        .arg(archive_path)
+        .arg("-C")
+        .arg(&unpack_dir)
+        .output();
+    let digest_res = match extract_res {
+        Ok(out) if out.status.success() => digest_paths(&unpack_dir, paths).map_err(Error::from),
+        Ok(out) => Err(Error::Execution(format!(
+            "failed to unpack output archive {}: {}",
+            archive_path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))),
+        Err(err) => Err(Error::Io(err)),
+    };
+    let _ = fs::remove_dir_all(&unpack_dir);
+    digest_res
 }
 
 fn parse_archive_size_marker(logs: &str) -> Option<u64> {
