@@ -42,7 +42,7 @@ export abstract class Repo {}
   run: ["superschematic", "build-all", "schemas/services"],
   inputs: [
     { kind: "schema", spec: { service: ShopApi } },
-    { kind: "schema", spec: { service: "shop-db", root: "schemas" } },
+    { kind: "schema", spec: { service: "shop-db", root: "schemas", exclude: ["schemas/bun.lock"] } },
     { kind: "rust-crate", spec: { dir: "crates/shop" } },
     { kind: "js-package", spec: { dir: "web/shop" } },
     { kind: "js-package", spec: { dir: "typescript/shop-cart", workspace: "schemas/dist" } },
@@ -149,7 +149,7 @@ export abstract class BadValueKeyBy {}
 // --- @taskFamily valid cases ---
 
 @taskFamily({
-  over: { kind: "schema", spec: { root: "schemas" }, include: ["schemas/services/*"] },
+  over: { kind: "schema", spec: { root: "schemas", exclude: ["schemas/bun.lock"] }, include: ["schemas/services/*"] },
   run: ["superschematic", "build", "{unit.dir}"],
   outputs: [{ name: "generated", paths: ["schemas/dist/{unit}"], keyBy: "content" }]
 })

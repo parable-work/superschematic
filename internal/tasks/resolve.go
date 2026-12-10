@@ -195,12 +195,14 @@ var schemaUnitsSpec = json.RawMessage(`{
 	"type": "object",
 	"additionalProperties": false,
 	"properties": {
-		"root": {"type": "string", "minLength": 1}
+		"root": {"type": "string", "minLength": 1},
+		"exclude": {"type": "array", "items": {"type": "string", "minLength": 1}}
 	}
 }`)
 
 type schemaUnitsRequestSpec struct {
-	Root string `json:"root,omitempty"`
+	Root    string   `json:"root,omitempty"`
+	Exclude []string `json:"exclude,omitempty"`
 }
 
 // unitsSchema discovers task family units for the `schema` resolver: every
@@ -210,6 +212,11 @@ func unitsSchema(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
 	if trimmed := bytes.TrimSpace(req.Spec); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
 		if err := json.Unmarshal(trimmed, &spec); err != nil {
 			return nil, err
+		}
+	}
+	for _, pattern := range spec.Exclude {
+		if err := CheckPattern(pattern); err != nil {
+			return nil, fmt.Errorf("schema exclude %v", err)
 		}
 	}
 	roots := SchemaRoots(req.Tree)
@@ -250,7 +257,7 @@ func unitsSchema(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
 				break
 			}
 		}
-		rawSpec, err := tasks.Canonical(SchemaSpec{Service: svc, Root: chosen.Dir})
+		rawSpec, err := tasks.Canonical(SchemaSpec{Service: svc, Root: chosen.Dir, Exclude: spec.Exclude})
 		if err != nil {
 			return nil, err
 		}
@@ -272,16 +279,19 @@ var schemaInputSpec = json.RawMessage(`{
 	"additionalProperties": false,
 	"properties": {
 		"service": {"type": "string", "minLength": 1},
-		"root": {"type": "string", "minLength": 1}
+		"root": {"type": "string", "minLength": 1},
+		"exclude": {"type": "array", "items": {"type": "string", "minLength": 1}}
 	}
 }`)
 
-// SchemaSpec is a schema input's spec: a schema service by its name, and
-// the schemas root that holds it when the repository has several with a
-// service of that name.
+// SchemaSpec is a schema input's spec: a schema service by its name, the
+// schemas root that holds it when the repository has several with a service
+// of that name, and optional path/glob patterns excluded from the resolved
+// input set.
 type SchemaSpec struct {
-	Service string `json:"service"`
-	Root    string `json:"root,omitempty"`
+	Service string   `json:"service"`
+	Root    string   `json:"root,omitempty"`
+	Exclude []string `json:"exclude,omitempty"`
 }
 
 // SchemaRoot is one schemas root of a commit: the directory whose
@@ -385,9 +395,11 @@ func rootOf(tree registry.TaskTree, spec SchemaSpec) (SchemaRoot, error) {
 //     literals, YAML block scalars, and TypeScript triple-slash
 //     directives), and Markdown files (.md, .mdx) name no service while
 //     remaining in their own service's set;
-//   - every tracked file of the schemas root that belongs to no service:
-//     the workspace's manifests and lockfile, and the shared files the
-//     services import;
+//   - root-level workspace configuration files of the schemas root
+//     (package.json, lockfiles, tsconfig*.json, and any file they extend),
+//     plus any non-service file under the schemas root that a reached
+//     service (or a referenced shared file) imports by relative path,
+//     tsconfig path alias, or package name;
 //   - what the naming file says, and not its bytes: its tables and keys
 //     as a value (readNaming). A comment, the layout and the order of
 //     its keys are no part of it, and neither is [deps], which says where
@@ -398,8 +410,9 @@ func rootOf(tree registry.TaskTree, spec SchemaSpec) (SchemaRoot, error) {
 //     (namingKeysOf), so an edit to another key moves no key of a task
 //     that builds it;
 //   - but no file in a directory a build writes, by the names the build
-//     cache leaves out (SkippedDirs), and not the copy of the dependency
-//     graph the naming file's [deps] copy names, which a build writes;
+//     cache leaves out (SkippedDirs), not the copy of the dependency
+//     graph the naming file's [deps] copy names, which a build writes,
+//     and no path matching spec.Exclude;
 //   - each file the naming file's [cache] inputs lists.
 //
 // The set is found from tracked text alone, with no schema loaded and
@@ -419,7 +432,36 @@ func resolveSchema(req registry.TaskResolveRequest, keysOf NamingKeysFunc) (regi
 	if err != nil {
 		return registry.TaskResolution{}, err
 	}
+	set, err = FilterSchemaSet(set, spec.Exclude)
+	if err != nil {
+		return registry.TaskResolution{}, err
+	}
 	return registry.TaskResolution{Paths: set.Paths, Generated: set.Generated, Values: set.Values}, nil
+}
+
+// FilterSchemaSet validates exclude patterns and removes any path they cover
+// from set.Paths and set.Shared.
+func FilterSchemaSet(set SchemaSet, exclude []string) (SchemaSet, error) {
+	if len(exclude) == 0 {
+		return set, nil
+	}
+	for _, pattern := range exclude {
+		if err := CheckPattern(pattern); err != nil {
+			return SchemaSet{}, fmt.Errorf("schema exclude %v", err)
+		}
+	}
+	filter := func(in []string) []string {
+		out := make([]string, 0, len(in))
+		for _, p := range in {
+			if !excluded(exclude, p) {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	set.Paths = filter(set.Paths)
+	set.Shared = filter(set.Shared)
+	return set, nil
 }
 
 // SchemaSet is the static input set of a schema service.
@@ -450,16 +492,23 @@ type SchemaSet struct {
 // schema input.
 func NamingValue(namingFile string) string { return "naming " + namingFile }
 
-// namingRead is what the schema resolver reads of a naming file: where
-// build-all copies the dependency graph, and the files generation reads
-// from outside the schemas root.
+// namingRead is what the schema resolver reads of a naming file: project
+// behaviors, task section schemas, where build-all copies the dependency graph,
+// and the files generation reads from outside the schemas root.
 type namingRead struct {
-	Deps struct {
+	Behaviors string `toml:"behaviors"`
+	Deps      struct {
 		Copy string `toml:"copy"`
 	} `toml:"deps"`
 	Cache struct {
 		Inputs []string `toml:"inputs"`
 	} `toml:"cache"`
+	Tasks struct {
+		Sections map[string]struct {
+			File string `toml:"file"`
+			Task string `toml:"task"`
+		} `toml:"sections"`
+	} `toml:"tasks"`
 }
 
 // readNaming reads a naming file's bytes: the two tables the resolver
@@ -526,7 +575,8 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 	}
 	rootFiles := under(tree.Entries(), root.Dir)
 	byService := map[string][]registry.TaskTreeEntry{}
-	var shared []registry.TaskTreeEntry
+	var rootShared []registry.TaskTreeEntry
+	var otherNonService []registry.TaskTreeEntry
 	servicesDir := path.Join(root.Dir, "services") + "/"
 	known := map[string]bool{}
 	for _, service := range root.Services {
@@ -562,39 +612,207 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 			byService[service] = append(byService[service], entry)
 			continue
 		}
-		shared = append(shared, entry)
+		if isRootWorkspaceConfig(root.Dir, entry.Path) {
+			rootShared = append(rootShared, entry)
+			continue
+		}
+		otherNonService = append(otherNonService, entry)
 	}
 
-	// The services name reaches: a scan of each service's tracked text
-	// for the others' identifiers, followed until nothing new is named.
-	reached := map[string]bool{name: true}
-	queue := []string{name}
-	for len(queue) > 0 {
-		service := queue[0]
-		queue = queue[1:]
-		named, err := namedServices(tree, byService[service], service, idents)
+	otherIdx, err := buildNonServiceIndex(tree, root.Dir, otherNonService)
+	if err != nil {
+		return SchemaSet{}, err
+	}
+
+	// Parse root-level tsconfig*.json files for shared `extends` targets and
+	// `compilerOptions.paths` rules, plus files/directories the naming file
+	// registers at registry-assembly time (`behaviors`, `[tasks.sections]`).
+	// Any non-service file they name enters rootShared for every service of
+	// the root.
+	rootSharedSeen := map[string]bool{}
+	for _, entry := range rootShared {
+		rootSharedSeen[entry.Path] = true
+	}
+	addRootShared := func(hit registry.TaskTreeEntry) {
+		if !rootSharedSeen[hit.Path] {
+			rootSharedSeen[hit.Path] = true
+			rootShared = append(rootShared, hit)
+		}
+	}
+	if names.Behaviors != "" {
+		behDir := path.Join(root.Dir, strings.TrimSuffix(names.Behaviors, "/"))
+		for _, hit := range otherIdx.byDir[behDir] {
+			addRootShared(hit)
+		}
+	}
+	if len(names.Tasks.Sections) > 0 {
+		secNames := make([]string, 0, len(names.Tasks.Sections))
+		for secName := range names.Tasks.Sections {
+			secNames = append(secNames, secName)
+		}
+		sort.Strings(secNames)
+		for _, secName := range secNames {
+			sec := names.Tasks.Sections[secName]
+			for _, rel := range []string{sec.File, sec.Task} {
+				if rel == "" {
+					continue
+				}
+				target := path.Join(root.Dir, rel)
+				if hit, ok := otherIdx.byPath[target]; ok {
+					addRootShared(hit)
+				}
+			}
+		}
+	}
+	var pathRules []tsconfigPathRule
+	allOther := false
+	for i := 0; i < len(rootShared); i++ {
+		entry := rootShared[i]
+		if !isTSConfig(entry.Path) {
+			continue
+		}
+		extends, rules, oversized, err := parseTSConfig(tree, entry)
 		if err != nil {
 			return SchemaSet{}, err
 		}
-		for _, other := range named {
-			if !reached[other] {
-				reached[other] = true
-				queue = append(queue, other)
+		if oversized {
+			allOther = true
+		}
+		pathRules = append(pathRules, rules...)
+		for _, ext := range extends {
+			if strings.HasPrefix(ext, "./") || strings.HasPrefix(ext, "../") {
+				target := path.Join(parentDir(entry.Path), ext)
+				for _, hit := range otherIdx.resolvePathTarget(target) {
+					addRootShared(hit)
+				}
+			}
+		}
+	}
+
+	// Unified fixpoint over services and referenced non-service files under
+	// root.Dir: each reached service may name other services and/or reference
+	// shared non-service files; each referenced non-service file may in turn
+	// reference additional non-service files or services.
+	reached := map[string]bool{name: true}
+	svcQueue := []string{name}
+	reachedOther := map[string]registry.TaskTreeEntry{}
+	var otherQueue []registry.TaskTreeEntry
+	addOther := func(entry registry.TaskTreeEntry) {
+		if rootSharedSeen[entry.Path] {
+			return
+		}
+		if _, ok := reachedOther[entry.Path]; !ok {
+			reachedOther[entry.Path] = entry
+			otherQueue = append(otherQueue, entry)
+		}
+	}
+	if allOther {
+		for _, entry := range otherNonService {
+			addOther(entry)
+		}
+	}
+
+	for len(svcQueue) > 0 || len(otherQueue) > 0 {
+		for len(svcQueue) > 0 {
+			service := svcQueue[0]
+			svcQueue = svcQueue[1:]
+			files := byService[service]
+			for _, f := range files {
+				if isTSConfig(f.Path) {
+					_, rules, oversized, err := parseTSConfig(tree, f)
+					if err != nil {
+						return SchemaSet{}, err
+					}
+					if oversized {
+						allOther = true
+					}
+					pathRules = append(pathRules, rules...)
+				}
+			}
+			named, err := namedServices(tree, files, service, idents)
+			if err != nil {
+				return SchemaSet{}, err
+			}
+			for _, other := range named {
+				if !reached[other] {
+					reached[other] = true
+					svcQueue = append(svcQueue, other)
+				}
+			}
+			refs, oversized, err := collectNonServiceRefs(tree, files, otherIdx, pathRules)
+			if err != nil {
+				return SchemaSet{}, err
+			}
+			if oversized {
+				allOther = true
+			}
+			for _, hit := range refs {
+				addOther(hit)
+			}
+		}
+		for len(otherQueue) > 0 {
+			entry := otherQueue[0]
+			otherQueue = otherQueue[1:]
+			if isTSConfig(entry.Path) {
+				_, rules, oversized, err := parseTSConfig(tree, entry)
+				if err != nil {
+					return SchemaSet{}, err
+				}
+				if oversized {
+					allOther = true
+				}
+				pathRules = append(pathRules, rules...)
+			}
+			named, err := namedServices(tree, []registry.TaskTreeEntry{entry}, "", idents)
+			if err != nil {
+				return SchemaSet{}, err
+			}
+			for _, other := range named {
+				if !reached[other] {
+					reached[other] = true
+					svcQueue = append(svcQueue, other)
+				}
+			}
+			refs, oversized, err := collectNonServiceRefs(tree, []registry.TaskTreeEntry{entry}, otherIdx, pathRules)
+			if err != nil {
+				return SchemaSet{}, err
+			}
+			if oversized {
+				allOther = true
+			}
+			for _, hit := range refs {
+				addOther(hit)
+			}
+		}
+		if allOther {
+			for _, entry := range otherNonService {
+				addOther(entry)
 			}
 		}
 	}
 
 	set := SchemaSet{NamingKeys: keys, Kinds: kinds}
+	pathSeen := map[string]bool{}
+	addPath := func(p string) {
+		if !pathSeen[p] {
+			pathSeen[p] = true
+			set.Paths = append(set.Paths, p)
+		}
+	}
 	for service := range reached {
 		set.Services = append(set.Services, service)
 		for _, entry := range byService[service] {
-			set.Paths = append(set.Paths, entry.Path)
+			addPath(entry.Path)
 		}
 	}
 	sort.Strings(set.Services)
-	for _, entry := range shared {
-		set.Paths = append(set.Paths, entry.Path)
+	for _, entry := range rootShared {
+		addPath(entry.Path)
 		set.Shared = append(set.Shared, entry.Path)
+	}
+	sort.Strings(set.Shared)
+	for p := range reachedOther {
+		addPath(p)
 	}
 
 	// The naming file's [cache] inputs: files generation reads from
@@ -608,7 +826,7 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 			return SchemaSet{}, fmt.Errorf("%s: [cache] inputs names %q, which is outside the repository, so no commit holds it", namingFile, rel)
 		}
 		if _, ok := tree.Entry(file); ok {
-			set.Paths = append(set.Paths, file)
+			addPath(file)
 			continue
 		}
 		set.Generated = append(set.Generated, registry.TaskGeneratedPath{Path: file, From: namingFile})

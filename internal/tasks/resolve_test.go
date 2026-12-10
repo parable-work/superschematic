@@ -106,7 +106,6 @@ func TestSchemaResolver(t *testing.T) {
 	res, err := resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-api","root":"schemas"}`)
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"schemas/services/_drafts/notes.md",
 		"schemas/services/shop-api/package.json",
 		"schemas/services/shop-api/schema.config.ts",
 		"schemas/services/shop-api/src/api.schema.ts",
@@ -120,10 +119,10 @@ func TestSchemaResolver(t *testing.T) {
 	require.Len(t, res.Values, 1)
 	require.Equal(t, "naming schemas/superschematic.toml", res.Values[0].Name)
 
-	// A service that names none is itself and the root's shared files.
+	// A service that names none is itself and the root's shared workspace config files.
 	res, err = resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-db"}`)
 	require.NoError(t, err)
-	require.Len(t, res.Paths, 5)
+	require.Len(t, res.Paths, 4)
 
 	// The data forms name a service by its directory's name.
 	files["schemas/services/shop/schema.config.yaml"] = MemoryFile{Data: []byte("name: shop\nkind: General\ndependencies:\n  - name: shop-db\n    kind: DB\n")}
@@ -139,6 +138,138 @@ func TestSchemaResolver(t *testing.T) {
 	require.ErrorContains(t, err, "the commit holds no schema service shop-web")
 	_, err = resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-db","root":"other/schemas"}`)
 	require.ErrorContains(t, err, "the commit holds no schema service shop-db under other/schemas/services")
+}
+
+func TestSchemaResolverNarrowsNonServiceFilesAndSupportsExclude(t *testing.T) {
+	t.Run("unreferenced sibling directories and unrelated root files are omitted", func(t *testing.T) {
+		files := testFiles()
+		files["schemas/package.json"] = MemoryFile{Data: []byte(`{"name":"schemas-root","private":true}`)}
+		files["schemas/bun.lock"] = MemoryFile{Data: []byte("{}\n")}
+		files["schemas/Makefile"] = MemoryFile{Data: []byte("all:\n\t@true\n")}
+		files["schemas/README.md"] = MemoryFile{Data: []byte("# schemas\n")}
+		files["schemas/data/seed.json"] = MemoryFile{Data: []byte(`{"seed":true}`)}
+		files["schemas/data/nested/fixtures.yaml"] = MemoryFile{Data: []byte("rows: []\n")}
+		files["schemas/docs/guide.md"] = MemoryFile{Data: []byte("# guide\n")}
+		files["schemas/shared/unused.ts"] = MemoryFile{Data: []byte("export const unused = 1;\n")}
+
+		res, err := resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-db","root":"schemas"}`)
+		require.NoError(t, err)
+		// Root workspace manifests/configs stay included.
+		require.Contains(t, res.Paths, "schemas/package.json")
+		require.Contains(t, res.Paths, "schemas/bun.lock")
+		require.Contains(t, res.Paths, "schemas/tsconfig.base.json")
+		// Unreferenced sibling dirs and unrelated root files are omitted.
+		require.NotContains(t, res.Paths, "schemas/data/seed.json")
+		require.NotContains(t, res.Paths, "schemas/data/nested/fixtures.yaml")
+		require.NotContains(t, res.Paths, "schemas/docs/guide.md")
+		require.NotContains(t, res.Paths, "schemas/shared/unused.ts")
+		require.NotContains(t, res.Paths, "schemas/services/_drafts/notes.md")
+		require.NotContains(t, res.Paths, "schemas/Makefile")
+		require.NotContains(t, res.Paths, "schemas/README.md")
+
+		// Project behaviors and [tasks.sections] schemas named in superschematic.toml
+		// stay in the shared set.
+		files["schemas/superschematic.toml"] = MemoryFile{Data: []byte(
+			"npm_scope = \"@acme\"\nbehaviors = \"behaviors\"\n[tasks.sections.forge]\ntask = \"forge/task.schema.json\"\n",
+		)}
+		files["schemas/behaviors/custom.behavior.ts"] = MemoryFile{Data: []byte("export class Custom {}\n")}
+		files["schemas/forge/task.schema.json"] = MemoryFile{Data: []byte(`{"type":"object"}`)}
+		res, err = resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-db","root":"schemas"}`)
+		require.NoError(t, err)
+		require.Contains(t, res.Paths, "schemas/behaviors/custom.behavior.ts")
+		require.Contains(t, res.Paths, "schemas/forge/task.schema.json")
+		require.NotContains(t, res.Paths, "schemas/data/seed.json")
+	})
+
+	t.Run("relative imports, transitive shared refs, tsconfig extends/paths, and shared packages are followed", func(t *testing.T) {
+		files := testFiles()
+		files["schemas/tsconfig.base.json"] = MemoryFile{Data: []byte(`{
+			"extends": "./config/tsconfig.strict.json",
+			"compilerOptions": {
+				"paths": {
+					"@acme/shop-db": ["./services/shop-db/src/index.ts"],
+					"@acme/common/*": ["./shared/common/*"]
+				}
+			}
+		}`)}
+		files["schemas/config/tsconfig.strict.json"] = MemoryFile{Data: []byte(`{"compilerOptions":{"strict":true}}`)}
+		files["schemas/shared/helpers.ts"] = MemoryFile{Data: []byte(`import { leaf } from "./leaf.js"; export const h = leaf;`)}
+		files["schemas/shared/leaf.ts"] = MemoryFile{Data: []byte(`export const leaf = 42;`)}
+		files["schemas/shared/common/ids.ts"] = MemoryFile{Data: []byte(`export type ID = string;`)}
+		files["schemas/shared-pkg/package.json"] = MemoryFile{Data: []byte(`{"name":"@acme/shared-pkg"}`)}
+		files["schemas/shared-pkg/index.ts"] = MemoryFile{Data: []byte(`import { ShopDb } from "@acme/shop-db"; export const ref = ShopDb;`)}
+		files["schemas/data/unrelated.json"] = MemoryFile{Data: []byte(`{"ok":true}`)}
+
+		// shop-api imports helpers via relative path and ids via tsconfig path alias.
+		files["schemas/services/shop-api/src/api.schema.ts"] = MemoryFile{Data: []byte(
+			`import { h } from "../../../shared/helpers";` + "\n" +
+				`import type { ID } from "@acme/common/ids";` + "\n" +
+				`export class Products { id: ID; v = h; }` + "\n",
+		)}
+		// shop (isolated service) imports @acme/shared-pkg which transitively names shop-db.
+		files["schemas/services/shop/src/shop.schema.yaml"] = MemoryFile{Data: []byte(
+			"name: shop\nimports:\n  - '@acme/shared-pkg'\n",
+		)}
+
+		apiRes, err := resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-api","root":"schemas"}`)
+		require.NoError(t, err)
+		require.Contains(t, apiRes.Paths, "schemas/config/tsconfig.strict.json")
+		require.Contains(t, apiRes.Paths, "schemas/shared/helpers.ts")
+		require.Contains(t, apiRes.Paths, "schemas/shared/leaf.ts")
+		require.Contains(t, apiRes.Paths, "schemas/shared/common/ids.ts")
+		require.NotContains(t, apiRes.Paths, "schemas/data/unrelated.json")
+		require.NotContains(t, apiRes.Paths, "schemas/shared-pkg/index.ts")
+
+		// shop-db does not import helpers or common/ids, so it only gets root tsconfig + extends.
+		dbRes, err := resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-db","root":"schemas"}`)
+		require.NoError(t, err)
+		require.Contains(t, dbRes.Paths, "schemas/config/tsconfig.strict.json")
+		require.NotContains(t, dbRes.Paths, "schemas/shared/helpers.ts")
+		require.NotContains(t, dbRes.Paths, "schemas/shared/common/ids.ts")
+		require.NotContains(t, dbRes.Paths, "schemas/data/unrelated.json")
+
+		// shop reaches @acme/shared-pkg and transitively shop-db through it.
+		shopRes, err := resolve(t, files, ir.TaskSchemaInput, `{"service":"shop","root":"schemas"}`)
+		require.NoError(t, err)
+		require.Contains(t, shopRes.Paths, "schemas/shared-pkg/index.ts")
+		require.Contains(t, shopRes.Paths, "schemas/services/shop-db/src/db.schema.ts")
+		require.NotContains(t, shopRes.Paths, "schemas/shared/helpers.ts")
+		require.NotContains(t, shopRes.Paths, "schemas/data/unrelated.json")
+	})
+
+	t.Run("exclude filters paths on both schema input spec and schema family units", func(t *testing.T) {
+		files := testFiles()
+		files["schemas/bun.lock"] = MemoryFile{Data: []byte("{}\n")}
+		files["schemas/shared/extra.ts"] = MemoryFile{Data: []byte("export const x = 1;\n")}
+		files["schemas/services/shop-db/src/db.schema.ts"] = MemoryFile{Data: []byte(
+			`import { x } from "../../../shared/extra"; export class Product { x = x; }` + "\n",
+		)}
+
+		res, err := resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-db","root":"schemas","exclude":["schemas/bun.lock","schemas/shared"]}`)
+		require.NoError(t, err)
+		require.Contains(t, res.Paths, "schemas/tsconfig.base.json")
+		require.NotContains(t, res.Paths, "schemas/bun.lock")
+		require.NotContains(t, res.Paths, "schemas/shared/extra.ts")
+
+		// Invalid exclude pattern is rejected.
+		_, err = resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-db","root":"schemas","exclude":["../outside"]}`)
+		require.ErrorContains(t, err, "schema exclude")
+
+		// unitsSchema propagates exclude into every discovered unit's spec.
+		resolver, ok := testRegistry(t).TaskResolver(ir.TaskSchemaInput)
+		require.True(t, ok)
+		units, err := resolver.Units(registry.TaskUnitsRequest{
+			Tree: MemoryTree(FormatSHA1, files),
+			Spec: json.RawMessage(`{"root":"schemas","exclude":["schemas/bun.lock"]}`),
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, units)
+		for _, u := range units {
+			var spec SchemaSpec
+			require.NoError(t, json.Unmarshal(u.Spec, &spec))
+			require.Equal(t, []string{"schemas/bun.lock"}, spec.Exclude)
+		}
+	})
 }
 
 func TestSchemaResolverReadsTheNamingFilesCacheInputs(t *testing.T) {

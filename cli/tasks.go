@@ -872,6 +872,10 @@ func runTasksInputs(cmd *cobra.Command, a *app, flags *tasksInputsFlags, service
 			if err != nil {
 				return fmt.Errorf("tasks inputs: task %s: schema input %s: %w", taskName, spec.Service, err)
 			}
+			set, err = inttasks.FilterSchemaSet(set, spec.Exclude)
+			if err != nil {
+				return fmt.Errorf("tasks inputs: task %s: schema input %s: %w", taskName, spec.Service, err)
+			}
 			checked++
 			reads := schemaReadsOf(opened.version.services, repoRoot, spec.Service)
 			for _, problem := range reads.outside(set, *root) {
