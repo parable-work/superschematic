@@ -10,7 +10,7 @@ require (
 require (
 	github.com/go-chi/chi/v5 v5.4.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/parable-work/superscalar/go v0.0.0-20261127170532-5fe84bd97aa3 // indirect
+	github.com/parable-work/superscalar/go v0.0.0-20261208153526-85b1fce5146e // indirect
 	github.com/parable-work/superschematic/ir v0.0.0 // indirect
 	github.com/parable-work/superschematic/runtime/schema/go v0.0.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
