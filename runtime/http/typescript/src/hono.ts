@@ -42,6 +42,8 @@ import { decodeUploads, uploadBodyLimitBytes, type UploadedFiles } from './uploa
 import { acceptsEventStream, createSubscriptionHub, serveSubscription, type SubscriptionHub } from './subscribe.js';
 import { failureSiteOf, logInternalError } from './internal-error.js';
 import type { Logger } from './logger.js';
+import type { MultiplexTenantResolver } from './multiplex.js';
+import { currentTenant, tenantMiddleware, type TenantContext, type TenantMiddlewareOptions } from './tenancy.js';
 
 // What an operation runs within: its caller, whom an ORM opened with no
 // user acts as (D87). Both mountOperation and mountManualOperation bind
@@ -1261,6 +1263,33 @@ export function subscriptionCallerCheck(options: RouterRuntimeOptions = {}): (ct
       ctx.bearerToken = BEARER_SCHEME.test(header) ? header.slice('bearer'.length).trim() || undefined : undefined;
     }
     await establishCaller(ctx, options);
+  };
+}
+
+/**
+ * The tenant resolver of a multiplexed socket (#927, #923): runs
+ * tenantMiddleware with options over the socket's upgrade request, as the
+ * API's router runs it ahead of its routes, and answers the tenant it
+ * resolved, undefined when it resolved none (a skipped path, or a tenant
+ * failClosedOnUnknownHost false lets through), or the middleware's answer,
+ * the uniform 404 of an unknown tenant or the 500 of a failed lookup, which
+ * refuses the upgrade.
+ */
+export function requestTenantResolver(
+  options: TenantMiddlewareOptions,
+  errors: { readonly logger?: Logger } = {}
+): MultiplexTenantResolver {
+  const resolved = new WeakMap<Request, TenantContext | undefined>();
+  const app = new Hono();
+  app.onError(errorHandler(undefined, errors));
+  app.use('*', tenantMiddleware(options));
+  app.all('*', c => {
+    resolved.set(c.req.raw, currentTenant());
+    return c.body(null, 204);
+  });
+  return async request => {
+    const response = await app.fetch(request);
+    return resolved.has(request) ? resolved.get(request) : response;
   };
 }
 

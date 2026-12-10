@@ -629,6 +629,18 @@ conflicting tuples across tenants:
   and re-run runs in the tenant active when the socket's upgrade was answered
   (or `MultiplexSessionOptions.tenant`), and a `NoTenantError` closes the
   socket with `403 forbidden`.
+- A generated server resolves the multiplexed socket's tenant at its upgrade
+  as its router resolves a route's: the TypeScript server passes the router's
+  `multiplexTenantResolver` as the socket's `resolveTenant`, and the Rust
+  router mounts the socket behind its tenant layer, as the Go server does. An
+  unknown tenant's upgrade is answered the routes' uniform `404`, and the
+  caller check when a subscription opens, and before each run, checks the
+  caller in the socket's tenant, its `@tenantMembers` membership among it.
+- A `"path-prefix"` API's socket resolves no tenant at its upgrade in
+  TypeScript and Rust, since there a route's own path names the tenant and
+  the socket's configured path names none. Each run resolves the tenant its
+  route's path names and checks the caller there, so a caller who is not a
+  member is refused by the run rather than when the subscription opens.
 - Cross-tenant reads by primary key and unknown-host requests both answer
   uniform `404 not_found` responses so callers cannot probe whether a tenant or
   record ID exists elsewhere.

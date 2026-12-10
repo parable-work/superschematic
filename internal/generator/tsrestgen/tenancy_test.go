@@ -69,7 +69,7 @@ func loadTenancyAPIFixture(t *testing.T, allowTenantGlobalDB bool) apiFixture {
     "User": {
       "name": "User",
       "role": "DBTable",
-      "user": { "login": "email" },
+      "user": { "login": "email", "name": "name" },
       "fields": [
         { "name": "id", "typeRef": { "name": "Identity.UUID" }, "required": true, "key": true },
         { "name": "email", "typeRef": { "name": "Contact.Email" }, "required": true, "unique": true },

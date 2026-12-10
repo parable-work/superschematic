@@ -737,6 +737,7 @@ export type {
   MultiplexSessionOptions,
   MultiplexSocket,
   MultiplexSocketData,
+  MultiplexTenantResolver,
   MultiplexUpgradeServer,
 } from './multiplex.js';
 export {

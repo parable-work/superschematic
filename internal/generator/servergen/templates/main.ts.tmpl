@@ -111,7 +111,7 @@ interface BunRuntime {
     development: boolean;
     /** Seconds Bun keeps a connection that sends and receives nothing. */
     idleTimeout: number;
-    fetch: (request: Request, server: BunServer) => Response | Promise<Response>{{ if .HasMultiplexWebSocket }} | undefined{{ end }};
+    fetch: (request: Request, server: BunServer) => Response | Promise<Response>{{ if .HasMultiplexWebSocket }} | Promise<Response | undefined> | undefined{{ end }};
 {{- if .HasMultiplexWebSocket }}
     websocket?: {
       open?(ws: MultiplexServerSocket): void;
@@ -404,6 +404,11 @@ async function main(): Promise<void> {
       operations: {{ .Module }}.createMultiplexOperations({{ .Router }}),
       maxSubsPerConnection: {{ .Module }}.multiplexMaxSubsPerConnection,
       logger,
+{{- if .RouterResolvesTenant }}
+      // The socket's tenant, resolved at its upgrade as the router resolves
+      // a route's (#923), in which its callers are checked and its reads run.
+      resolveTenant: {{ .Module }}.multiplexTenantResolver({{ .Router }}),
+{{- end }}
     },
 {{- end }}
   ]);
