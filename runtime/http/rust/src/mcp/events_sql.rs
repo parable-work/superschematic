@@ -270,11 +270,13 @@ fn chain(err: &(dyn std::error::Error + 'static)) -> String {
     text
 }
 
+// internal is the internal error of a store's failure, which carries
+// what failed: the endpoint logs it, once, and answers "Internal error"
+// (#1170); a worker logs it as its message's failure.
 fn internal(operation: &str, err: impl std::fmt::Display) -> EventError {
-    tracing::error!(operation, error = %err, "mcp events store failed");
     EventError {
         code: INTERNAL_ERROR,
-        message: format!("mcp events: {operation} failed"),
+        message: format!("mcp events: {operation} failed: {err}"),
         data: None,
     }
 }

@@ -52,11 +52,13 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 // code units, as the TypeScript runtime counts a string.
 const SUMMARY_ARGUMENTS: usize = 2000;
 
-// A JSON-RPC error: its code, message and data.
+// A JSON-RPC error: its code, message and data, and for the internal
+// error the cause behind it, which the log hears and the wire does not.
 struct RpcError {
     code: i64,
     message: String,
     data: Option<Value>,
+    cause: Option<String>,
 }
 
 impl RpcError {
@@ -65,7 +67,44 @@ impl RpcError {
             code,
             message: message.into(),
             data: None,
+            cause: None,
         }
+    }
+
+    // internal is the SDK's internal error for cause, whose text stays off
+    // the wire.
+    fn internal(cause: String) -> Self {
+        RpcError {
+            cause: Some(cause),
+            ..RpcError::new(INTERNAL_ERROR, "Internal error")
+        }
+    }
+
+    // logged writes the cause of an internal error once, at error level,
+    // as the router's internal_error line does (#1124, #1170), with the
+    // request id, the method and, for tools/call, the tool's name.
+    fn logged(self, method: &str, tool: Option<&str>, request_id: Option<&str>) -> Self {
+        if let Some(cause) = &self.cause {
+            let request_id = request_id.unwrap_or_default();
+            match tool {
+                Some(tool) => tracing::error!(
+                    requestId = request_id,
+                    method,
+                    tool,
+                    code = "internal_error",
+                    error = %cause,
+                    "internal error"
+                ),
+                None => tracing::error!(
+                    requestId = request_id,
+                    method,
+                    code = "internal_error",
+                    error = %cause,
+                    "internal error"
+                ),
+            }
+        }
+        self
     }
 
     fn with_data(mut self, data: Value) -> Self {
@@ -94,9 +133,8 @@ impl RpcError {
 
     // failure is a handler's error that is no tool error: the SDK's
     // internal error, whose message stays off the wire and goes to the log.
-    fn failure(method: &str, error: &dyn fmt::Display) -> Self {
-        tracing::error!(method, error = %error, "an MCP request failed");
-        RpcError::new(INTERNAL_ERROR, "Internal error")
+    fn failure(error: &dyn fmt::Display) -> Self {
+        RpcError::internal(error.to_string())
     }
 
     // of_call is a tool set's error during tools/call: an unknown tool is
@@ -104,11 +142,17 @@ impl RpcError {
     fn of_call(error: ToolError) -> Self {
         match error {
             ToolError::UnknownTool(message) => RpcError::new(INVALID_PARAMS, message),
-            ToolError::Failed(error) => RpcError::failure("tools/call", &error),
+            ToolError::Failed(error) => RpcError::failure(&error),
         }
     }
 
+    // of_task and of_event are a store's error as it answers it, and its
+    // internal error as the SDK's: what a store failed on is logged, not
+    // sent.
     fn of_task(error: TaskError) -> Self {
+        if error.code == INTERNAL_ERROR {
+            return RpcError::internal(error.message);
+        }
         let mut rpc = RpcError::new(error.code, error.message);
         if let Some(data) = error.data {
             rpc = rpc.with_data(data);
@@ -117,6 +161,9 @@ impl RpcError {
     }
 
     fn of_event(error: EventError) -> Self {
+        if error.code == INTERNAL_ERROR {
+            return RpcError::internal(error.message);
+        }
         let mut rpc = RpcError::new(error.code, error.message);
         if let Some(data) = error.data {
             rpc = rpc.with_data(data);
@@ -425,10 +472,21 @@ impl Server<'_> {
         false
     }
 
-    // dispatch runs one request's method.
+    // dispatch runs one request's method, and logs the cause of an
+    // internal error it answers.
     async fn dispatch(&self, message: &Value, modern: bool) -> Result<Value, RpcError> {
         let method = message["method"].as_str().unwrap_or_default();
         let params = message.get("params").unwrap_or(&Value::Null);
+        self.run(method, params, modern).await.map_err(|error| {
+            let tool = (method == "tools/call")
+                .then(|| params.get("name").and_then(Value::as_str))
+                .flatten();
+            error.logged(method, tool, self.options.request_id.as_deref())
+        })
+    }
+
+    // run runs one request's method.
+    async fn run(&self, method: &str, params: &Value, modern: bool) -> Result<Value, RpcError> {
         match method {
             "initialize" if !modern => self.initialize(params),
             "server/discover" if modern => Ok(self.discover()),
@@ -518,12 +576,11 @@ impl Server<'_> {
             .tools
             .list()
             .await
-            .map_err(|error| RpcError::failure("tools/list", &error))?
+            .map_err(|error| RpcError::failure(&error))?
             .into_iter()
             .filter(|t| !super::is_hidden_lifecycle_hook_name(&t.name))
             .collect();
-        let tools =
-            serde_json::to_value(tools).map_err(|error| RpcError::failure("tools/list", &error))?;
+        let tools = serde_json::to_value(tools).map_err(|error| RpcError::failure(&error))?;
         Ok(json!({"tools": tools}))
     }
 
@@ -603,8 +660,7 @@ impl Server<'_> {
                         })
                         .await
                         .map_err(RpcError::of_task)?;
-                    return serde_json::to_value(created)
-                        .map_err(|e| RpcError::failure("tools/call", &e));
+                    return serde_json::to_value(created).map_err(|e| RpcError::failure(&e));
                 }
             }
             if task_cfg.mode == TaskMode::Required {
@@ -676,7 +732,7 @@ impl Server<'_> {
             caller: &self.options.caller,
             arguments: &rest,
         };
-        let failed = |error| RpcError::failure("tools/call", &error);
+        let failed = |error| RpcError::failure(&error);
         let elicits = modern && elicits_forms(client_capabilities(params));
         let mut refused = None;
         if let Some(token) = token {
@@ -801,7 +857,7 @@ impl Server<'_> {
                 format!("Unknown task: {task_id:?}"),
             ));
         };
-        serde_json::to_value(record).map_err(|e| RpcError::failure("tasks/get", &e))
+        serde_json::to_value(record).map_err(|e| RpcError::failure(&e))
     }
 
     async fn tasks_update(&self, params: &Value) -> Result<Value, RpcError> {
@@ -830,7 +886,7 @@ impl Server<'_> {
             .update(&self.options.caller, task_id, responses)
             .await
             .map_err(RpcError::of_task)?;
-        serde_json::to_value(record).map_err(|e| RpcError::failure("tasks/update", &e))
+        serde_json::to_value(record).map_err(|e| RpcError::failure(&e))
     }
 
     async fn tasks_cancel(&self, params: &Value) -> Result<Value, RpcError> {
@@ -853,7 +909,7 @@ impl Server<'_> {
             .cancel(&self.options.caller, task_id)
             .await
             .map_err(RpcError::of_task)?;
-        serde_json::to_value(record).map_err(|e| RpcError::failure("tasks/cancel", &e))
+        serde_json::to_value(record).map_err(|e| RpcError::failure(&e))
     }
 
     async fn events_list(&self) -> Result<Value, RpcError> {
@@ -867,7 +923,7 @@ impl Server<'_> {
             .await
             .map_err(RpcError::of_event)?;
         list.retain(|def| self.options.admits_event(def));
-        let value = serde_json::to_value(list).map_err(|e| RpcError::failure("events/list", &e))?;
+        let value = serde_json::to_value(list).map_err(|e| RpcError::failure(&e))?;
         Ok(json!({"events": value}))
     }
 
@@ -948,7 +1004,7 @@ impl Server<'_> {
             )
             .await
             .map_err(RpcError::of_event)?;
-        serde_json::to_value(res).map_err(|e| RpcError::failure("events/poll", &e))
+        serde_json::to_value(res).map_err(|e| RpcError::failure(&e))
     }
 
     async fn events_subscribe(&self, params: &Value) -> Result<Value, RpcError> {
@@ -1023,7 +1079,7 @@ impl Server<'_> {
             )
             .await
             .map_err(RpcError::of_event)?;
-        serde_json::to_value(res).map_err(|e| RpcError::failure("events/subscribe", &e))
+        serde_json::to_value(res).map_err(|e| RpcError::failure(&e))
     }
 
     async fn events_unsubscribe(&self, params: &Value) -> Result<Value, RpcError> {
@@ -1046,7 +1102,7 @@ impl Server<'_> {
             .unsubscribe(&self.options.caller, sub_id)
             .await
             .map_err(RpcError::of_event)?;
-        serde_json::to_value(res).map_err(|e| RpcError::failure("events/unsubscribe", &e))
+        serde_json::to_value(res).map_err(|e| RpcError::failure(&e))
     }
 
     async fn stream_events(&self, params: &Value, id: Value) -> Response<Bytes> {
@@ -1107,7 +1163,12 @@ impl Server<'_> {
         let allowed = match events.list(&self.options.caller).await {
             Ok(list) => list,
             Err(err) => {
-                return json_response(StatusCode::OK, &error_message(&RpcError::of_event(err), id));
+                let error = RpcError::of_event(err).logged(
+                    "events/stream",
+                    None,
+                    self.options.request_id.as_deref(),
+                );
+                return json_response(StatusCode::OK, &error_message(&error, id));
             }
         };
         let Some(def) = allowed
@@ -1149,7 +1210,12 @@ impl Server<'_> {
         {
             Ok(res) => res,
             Err(err) => {
-                return json_response(StatusCode::OK, &error_message(&RpcError::of_event(err), id));
+                let error = RpcError::of_event(err).logged(
+                    "events/stream",
+                    None,
+                    self.options.request_id.as_deref(),
+                );
+                return json_response(StatusCode::OK, &error_message(&error, id));
             }
         };
         let mut frames = String::new();
