@@ -66,8 +66,9 @@ var derivedProvenanceDeps = DepsInfo{
 // TestWriteAPIGoldenBehaviorDerivedProvenance pins the package for
 // fixture-derived-provenance-api: its router mounts Derived's pulls and
 // settles on the table as a whole, each calling the repository's operation
-// that takes no key, and the rest on the row under each use's member, and
-// no behavior worker. Regenerate with
+// that takes no key, and the rest on the row under each use's member, the
+// view of Derived's fields and stale among them (#587), and no behavior
+// worker. Regenerate with
 // go test ./internal/generator/tsrestgen -run TestWriteAPIGoldenBehaviorDerivedProvenance -update
 func TestWriteAPIGoldenBehaviorDerivedProvenance(t *testing.T) {
 	fixture := derivedProvenanceFixture(t)
@@ -83,6 +84,8 @@ func TestWriteAPIGoldenBehaviorDerivedProvenance(t *testing.T) {
 	}
 	slices.Sort(paths)
 	if want := []string{
+		"GET /api/article/{id}/derived/view",
+		"GET /api/ticket/{id}/derived/view",
 		"POST /api/article/derived/failed-derivations",
 		"POST /api/article/derived/settle-derivations",
 		"POST /api/article/derived/stale-derivations",

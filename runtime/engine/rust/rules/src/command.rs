@@ -352,11 +352,15 @@ pub enum Action {
         change: RowChange,
     },
     /// A read of a row (D103, D104's step 4): the fields each use computes
-    /// through the reads it asks for, beyond its owned columns and its
-    /// sub-tables ([`crate::Behavior::read_view`]: Rollups' values over the
-    /// rows that point at the row, Dependencies' blocked over its blockers),
-    /// by use id, as the change set's result. It runs no guard and writes
-    /// nothing; a host reads the row's own and owned fields itself.
+    /// at a read, beyond its owned columns, by use id, as the change set's
+    /// result: the ones it computes from the row and its own sub-tables at
+    /// the command's time ([`crate::Behavior::read_fields_at`]: Revisions'
+    /// pendingProposals, Derived's fields and stale, #587) and the ones it
+    /// computes through the reads it asks for
+    /// ([`crate::Behavior::read_view`]: Rollups' values over the rows that
+    /// point at the row, Dependencies' blocked over its blockers). It runs no
+    /// guard and writes nothing; a host reads the row's own and owned fields
+    /// itself.
     Read {
         key: String,
     },

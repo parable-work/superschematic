@@ -5065,6 +5065,90 @@ fn a_read_computes_each_uses_fields_through_its_reads_and_writes_nothing() {
     );
 }
 
+// Meter: computes at a read, from its row and its entries, a total and the
+// read's time (read_fields_at), and through its reads a field that, with
+// the config's override, replaces the total (#587).
+struct Meter;
+
+impl Behavior for Meter {
+    type Config = Value;
+
+    fn declaration(&self) -> Declaration {
+        Declaration::new("Meter")
+            .sub_table(TableDecl::new("entries", "name", ["amount"]))
+            .computed("total")
+            .computed("at")
+    }
+
+    fn parse_config(&self, raw: &Value, _target: &ConfigTarget<'_>) -> Result<Value, ConfigError> {
+        Ok(raw.clone())
+    }
+
+    fn read_fields_at(
+        &self,
+        _config: &Value,
+        row: &Row,
+        tables: &BTreeMap<String, Vec<SubRow>>,
+        now: i64,
+    ) -> Map<String, Value> {
+        let total: i64 = tables
+            .get("entries")
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.value("amount").and_then(Value::as_i64))
+            .sum();
+        object(json!({"total": total, "at": now, "title": row.own.get("title")}))
+    }
+
+    fn read_view(&self, view: &View<'_, Value>) -> Hook<Map<String, Value>> {
+        if view.config().get("override") == Some(&Value::Bool(true)) {
+            return Ok(object(json!({"total": -1})));
+        }
+        Ok(Map::new())
+    }
+}
+
+/// A read gives each use's fields computed from its row and its sub-tables
+/// at the command's time (read_fields_at), reading its sub-tables through
+/// the read exchange, beside the ones it computes through reads, which win
+/// a field both give; a use whose declaration computes nothing reads no
+/// sub-table (#587).
+#[test]
+fn a_read_gives_the_fields_a_use_computes_from_its_row_and_sub_tables() {
+    let core = core().with(Meter);
+    let spec = TypeSpec::new("Order")
+        .with(UseSpec::on_type("Ledger", json!({})))
+        .with(UseSpec::on_type("Meter", json!({})));
+    let mut memory = Memory::default()
+        .with("Order", "o1", row(json!({"title": "Desk"}), json!({}), 3))
+        .with_sub_rows(
+            ["Order", "o1", "Meter", "entries"],
+            json!([
+                {"key": "a", "values": {"amount": 2}},
+                {"key": "b", "values": {"amount": 5}}
+            ]),
+        );
+    let read = command(alice(), Action::Read { key: "o1".into() });
+    let changes = changed(core.drive(&spec, &read, &mut memory));
+    assert_eq!(
+        changes.result,
+        json!({"Meter": {"total": 7, "at": NOW, "title": "Desk"}})
+    );
+    assert!(changes.rows.is_empty() && changes.sub_rows.is_empty());
+    assert_eq!(
+        memory.log,
+        ["row Order o1", "subRows Order o1 Meter entries"]
+    );
+
+    let overridden =
+        TypeSpec::new("Order").with(UseSpec::on_type("Meter", json!({"override": true})));
+    let changes = changed(core.drive(&overridden, &read, &mut memory));
+    assert_eq!(
+        changes.result,
+        json!({"Meter": {"total": -1, "at": NOW, "title": "Desk"}})
+    );
+}
+
 /// A use's shared table (D103's step 4) is the type's table's as a whole: a
 /// create reads its row of a key and inserts it when the table holds none,
 /// or updates it held to the version it read. An operation of the table

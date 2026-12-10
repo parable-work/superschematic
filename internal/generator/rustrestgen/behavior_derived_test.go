@@ -19,7 +19,8 @@ var derivedProvenanceFixture = behaviorFixture{api: "fixture-derived-provenance-
 
 // TestWriteRustAPIGoldenDerivedProvenance pins the crate of
 // fixture-derived-provenance-api: the router mounts each of Derived's and
-// Provenance's operations, and the layout it embeds holds each use's
+// Provenance's operations, Derived's view of its fields and stale among
+// them (#587), and the layout it embeds holds each use's
 // sub-table and each derived field's schema. Regenerate with:
 // go test ./internal/generator/rustrestgen -run TestWriteRustAPIGoldenDerivedProvenance -update
 func TestWriteRustAPIGoldenDerivedProvenance(t *testing.T) {
@@ -45,11 +46,13 @@ func TestWriteRustAPIGoldenDerivedProvenance(t *testing.T) {
 		"article-summaries.derivedRederive POST /api/article/{id}/derived/rederive Article.Derived.rederive",
 		"article-summaries.derivedSettleDerivations POST /api/article/derived/settle-derivations Article.Derived.settleDerivations",
 		"article-summaries.derivedStaleDerivations POST /api/article/derived/stale-derivations Article.Derived.staleDerivations",
+		"article-summaries.derivedView GET /api/article/{id}/derived/view Article.Derived.view",
 		"ticket-triage.derivedApplyDerived POST /api/ticket/{id}/derived/apply-derived Ticket.Derived.applyDerived",
 		"ticket-triage.derivedFailedDerivations POST /api/ticket/derived/failed-derivations Ticket.Derived.failedDerivations",
 		"ticket-triage.derivedRederive POST /api/ticket/{id}/derived/rederive Ticket.Derived.rederive",
 		"ticket-triage.derivedSettleDerivations POST /api/ticket/derived/settle-derivations Ticket.Derived.settleDerivations",
 		"ticket-triage.derivedStaleDerivations POST /api/ticket/derived/stale-derivations Ticket.Derived.staleDerivations",
+		"ticket-triage.derivedView GET /api/ticket/{id}/derived/view Ticket.Derived.view",
 		"ticket-triage.provenanceAccept POST /api/ticket/{id}/provenance/accept Ticket.Provenance.accept",
 		"ticket-triage.provenanceReject POST /api/ticket/{id}/provenance/reject Ticket.Provenance.reject",
 		"ticket-triage.statusTransition POST /api/ticket/{id}/status/transition Ticket.status.transition",

@@ -1266,9 +1266,11 @@ pub trait Behavior: Send + Sync + 'static {
     /// The fields a read of a row shows for the use beyond its owned
     /// columns, computed from its owned fields and its sub-table rows, by
     /// the table's name, each table's rows in key order (the engine's
-    /// computed fields: Timers' `deadlines`). None by default. No adapter
-    /// serves them yet (D103); the replayer compares them
-    /// ([`crate::Core::read_fields`]).
+    /// computed fields: Timers' `deadlines`). None by default. A read
+    /// ([`crate::Action::Read`]) gives them, at its time, for a use whose
+    /// declaration computes a field at a read, its sub-tables read through
+    /// the exchange (#587); a host that read the row and its sub-tables
+    /// itself asks [`crate::Core::read_fields`], as the replayer does.
     fn read_fields(
         &self,
         config: &Self::Config,
@@ -1284,7 +1286,9 @@ pub trait Behavior: Send + Sync + 'static {
     /// rows that point at the row, Dependencies' blocked over its blockers'
     /// statuses. A read ([`crate::Action::Read`]) asks it of every use, in
     /// list order, on the row as the host has it; it reads through the view,
-    /// as a guard does, and writes nothing. None by default.
+    /// as a guard does, and writes nothing. A field it gives replaces the
+    /// one [`Behavior::read_fields_at`] gives (Derived's `stale` over linked
+    /// rows). None by default.
     fn read_view(&self, view: &View<'_, Self::Config>) -> Hook<Map<String, Value>> {
         let _ = view;
         Ok(Map::new())

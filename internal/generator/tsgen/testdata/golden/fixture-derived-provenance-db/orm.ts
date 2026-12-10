@@ -55,7 +55,7 @@ takes no preconditions.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BoolFilter, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BoolFilter, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UseView, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -177,6 +177,18 @@ export interface ArticleUses {
       params: { cursor?: string; limit?: number };
       result: unknown;
     };
+  }> & UseView<"fields" | "stale", T.IdentityUUID, {
+    readonly fields?: {
+      summary?: {
+        confidence?: number;
+        model?: string;
+        overridden?: { at: number; by: string };
+        settledAt?: number;
+        settledBy?: string;
+        sourceHash?: string;
+      };
+    };
+    readonly stale?: Array<'summary'>;
   }>;
 }
 
@@ -385,6 +397,26 @@ export interface TicketUses {
       params: { cursor?: string; limit?: number };
       result: unknown;
     };
+  }> & UseView<"fields" | "stale", T.IdentityUUID, {
+    readonly fields?: {
+      category?: {
+        confidence?: number;
+        model?: string;
+        overridden?: { at: number; by: string };
+        settledAt?: number;
+        settledBy?: string;
+        sourceHash?: string;
+      };
+      priority?: {
+        confidence?: number;
+        model?: string;
+        overridden?: { at: number; by: string };
+        settledAt?: number;
+        settledBy?: string;
+        sourceHash?: string;
+      };
+    };
+    readonly stale?: Array<'category' | 'priority'>;
   }>;
   /** The operations of Provenance, which Ticket implements. */
   readonly provenance: UseOperations<{
@@ -668,6 +700,10 @@ export const fixtureDerivedProvenanceDbRules: RulesLayout = {
                 }
               ]
             }
+          ],
+          "view": [
+            "fields",
+            "stale"
           ]
         }
       ],
@@ -871,6 +907,10 @@ export const fixtureDerivedProvenanceDbRules: RulesLayout = {
                 }
               ]
             }
+          ],
+          "view": [
+            "fields",
+            "stale"
           ]
         },
         {

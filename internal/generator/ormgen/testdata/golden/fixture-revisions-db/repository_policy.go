@@ -284,6 +284,14 @@ type PolicyRevisionsOperations interface {
 	// ListProposals lists the instance's proposals, oldest first, one page at a
 	// time; with state, only those in it.
 	ListProposals(ctx context.Context, id types.IdentityUUID, params PolicyRevisionsListProposalsParams) (*PolicyRevisionsListProposalsResult, error)
+	// View reads the row id names through the behaviors' core as the caller
+	// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+	// and returns the fields revisions computes at the read, by name
+	// (pendingProposals), each as its JSON: a count leaves out the rows the
+	// caller does not see. It writes nothing, and returns ErrNotFound when no
+	// live row holds id, or the row is one the caller does not see (D156), as
+	// GetOne's is.
+	View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error)
 }
 
 // Revisions returns the operations of Policy's revisions.
@@ -403,6 +411,23 @@ func (o policyRevisionsOperations) ListProposals(ctx context.Context, id types.I
 			return nil, fmt.Errorf("orm: the result of Policy's revisions listProposals, %s: %w", raw, err)
 		}
 		return out, nil
+	})
+}
+
+// View reads the row id names through the behaviors' core as the caller
+// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+// and returns the fields revisions computes at the read, by name
+// (pendingProposals), each as its JSON: a count leaves out the rows the
+// caller does not see. It writes nothing, and returns ErrNotFound when no
+// live row holds id, or the row is one the caller does not see (D156), as
+// GetOne's is.
+func (o policyRevisionsOperations) View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return inTransaction(ctx, o.r.database(), o.r.tx, func(tx pgx.Tx) (map[string]json.RawMessage, error) {
+		read, err := rules.RunRead(ctx, rulesHost(tx), "Policy", id.String(), behaviorCaller(ctx))
+		if err != nil {
+			return nil, behaviorNotFound(err, "Policy", id)
+		}
+		return viewOf(read, "Policy", "Revisions")
 	})
 }
 

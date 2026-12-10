@@ -1,13 +1,14 @@
 //! The fields a read of a row computes (D103, D104's step 4), beyond the
 //! row's own fields and its uses' owned ones: what a get and a list show
 //! for each use whose declaration names a field it gives no type, a field
-//! no row holds. Two kinds, as the core has them:
+//! no row holds. The core's read command ([`superschematic_rules::Action::Read`])
+//! gives both kinds, as a table adapter serves them (#587):
 //!
-//! - the fields a use computes from the row and its own sub-tables
-//!   ([`superschematic_rules::Core::read_fields_at`]): Timers' `deadlines`,
-//!   Revisions' `pendingProposals`, Lease's `active` at the read's time;
-//! - the fields a use computes through reads of other rows, the core's read
-//!   command ([`superschematic_rules::Action::Read`]): Rollups' `values`
+//! - the fields a use computes from the row and its own sub-tables at the
+//!   read's time ([`superschematic_rules::Behavior::read_fields_at`]):
+//!   Timers' `deadlines`, Revisions' `pendingProposals`, Lease's `active`;
+//! - the fields a use computes through reads of other rows
+//!   ([`superschematic_rules::Behavior::read_view`]): Rollups' `values`
 //!   over the rows that point at the row, Dependencies' `blocked` over its
 //!   blockers' statuses.
 //!
@@ -17,24 +18,13 @@
 //! (`rollupsValues`). A read computes them as the caller, at the
 //! request's time, and writes nothing.
 
-use std::collections::BTreeMap;
-
 use serde_json::{Map, Value};
-use superschematic_rules::{Action, Command, Refusal, SubRow};
+use superschematic_rules::{Action, Command, Refusal};
 
-use crate::bridge::{self, Bridge, Ran};
+use crate::bridge::{Bridge, Ran};
 use crate::document::{owned_field_name, Model, Use};
 use crate::handler::{Context, Handler, Live, Reads};
-use crate::store::{HeldSubRow, StoreAnswer, StoreRead, StoredRow};
-
-/// Which rows a read computes for: one row (a get), whose sub-tables it
-/// reads by the row, or a page of a list, whose sub-tables it reads for
-/// the whole type at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Scope {
-    Row,
-    Table,
-}
+use crate::store::StoredRow;
 
 impl Handler<'_> {
     /// The uses of a type whose declarations name a field computed at a
@@ -59,7 +49,6 @@ impl Handler<'_> {
         live: &Live,
         model: &Model,
         rows: &[&StoredRow],
-        scope: Scope,
         context: &Context,
         reads: &mut Reads<'_>,
     ) -> Result<Option<Vec<Map<String, Value>>>, Refusal> {
@@ -67,7 +56,6 @@ impl Handler<'_> {
         if computing.is_empty() || rows.is_empty() {
             return Ok(Some(vec![Map::new(); rows.len()]));
         }
-        let tables = self.sub_tables(model, &computing, rows, scope, reads);
         let spec = live
             .specs
             .get(&model.name)
@@ -101,45 +89,28 @@ impl Handler<'_> {
             )
             .with_request(context.request.clone())
             .with_namespace(context.namespace());
-            let through_reads = match bridge.run(&spec, &command, reads.answers) {
+            let read = match bridge.run(&spec, &command, reads.answers) {
                 Ran::Read(need) => {
                     for read in need {
                         reads.ask(read);
                     }
-                    None
+                    continue;
                 }
                 Ran::Refused(refusal) => return Err(refusal),
-                Ran::Changed(changed) => Some(changed.changes.result.clone()),
-            };
-            let Some(tables) = &tables else {
-                continue;
-            };
-            let Some(through_reads) = through_reads else {
-                continue;
+                Ran::Changed(changed) => changed.changes.result.clone(),
             };
             let mut fields = Map::new();
             for used in &computing {
-                let empty = BTreeMap::new();
-                let held = tables
-                    .get(&(row.id.clone(), used.id().to_owned()))
-                    .unwrap_or(&empty);
-                let mut computed = self.core().read_fields_at(
-                    &spec,
-                    used.id(),
-                    &bridge::core_row(row),
-                    held,
-                    context.now,
-                )?;
-                if let Some(Value::Object(viewed)) = through_reads.get(used.id()) {
-                    computed.extend(viewed.clone());
-                }
+                let Some(Value::Object(computed)) = read.get(used.id()) else {
+                    continue;
+                };
                 for (name, value) in computed {
                     if value.is_null() {
                         continue;
                     }
                     let field =
-                        owned_field_name(used.spec.field(), &used.spec.behavior, &name, false);
-                    fields.insert(field, value);
+                        owned_field_name(used.spec.field(), &used.spec.behavior, name, false);
+                    fields.insert(field, value.clone());
                 }
             }
             out.push(fields);
@@ -148,69 +119,6 @@ impl Handler<'_> {
             return Ok(None);
         }
         Ok(Some(out))
-    }
-
-    // sub_tables is each row's sub-table rows of each use that computes
-    // fields, by row id and use id, then by table name, each table in key
-    // order; `None` while the store has not answered.
-    #[allow(clippy::type_complexity)]
-    fn sub_tables(
-        &self,
-        model: &Model,
-        computing: &[&Use],
-        rows: &[&StoredRow],
-        scope: Scope,
-        reads: &mut Reads<'_>,
-    ) -> Option<BTreeMap<(String, String), BTreeMap<String, Vec<SubRow>>>> {
-        let mut out: BTreeMap<(String, String), BTreeMap<String, Vec<SubRow>>> = BTreeMap::new();
-        let mut waiting = false;
-        for used in computing {
-            let Some(declared) = self.declarations().get(&used.spec.behavior) else {
-                continue;
-            };
-            for table in declared.tables.iter().filter(|table| !table.shared) {
-                match scope {
-                    Scope::Row => {
-                        for row in rows {
-                            let read = StoreRead::SubRows {
-                                type_name: model.name.clone(),
-                                id: row.id.clone(),
-                                use_id: used.id().to_owned(),
-                                table: table.name.clone(),
-                            };
-                            match reads.ask(read) {
-                                Some(StoreAnswer::SubRows(held)) => {
-                                    out.entry((row.id.clone(), used.id().to_owned()))
-                                        .or_default()
-                                        .insert(table.name.clone(), held.clone());
-                                }
-                                _ => waiting = true,
-                            }
-                        }
-                    }
-                    Scope::Table => {
-                        let read = StoreRead::TableSubRows {
-                            type_name: model.name.clone(),
-                            use_id: used.id().to_owned(),
-                            table: table.name.clone(),
-                        };
-                        match reads.ask(read) {
-                            Some(StoreAnswer::TableSubRows(held)) => {
-                                for HeldSubRow { id, row } in held {
-                                    out.entry((id.clone(), used.id().to_owned()))
-                                        .or_default()
-                                        .entry(table.name.clone())
-                                        .or_default()
-                                        .push(row.clone());
-                                }
-                            }
-                            _ => waiting = true,
-                        }
-                    }
-                }
-            }
-        }
-        (!waiting).then_some(out)
     }
 }
 

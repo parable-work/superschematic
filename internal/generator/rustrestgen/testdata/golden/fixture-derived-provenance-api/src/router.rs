@@ -49,8 +49,10 @@ use std::sync::Arc;
 // the declared bounds and the scalar's own constraints of each.
 static ARTICLE_SUMMARIES_DERIVED_APPLY_DERIVED_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static ARTICLE_SUMMARIES_DERIVED_REDERIVE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static ARTICLE_SUMMARIES_DERIVED_VIEW_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_TRIAGE_DERIVED_APPLY_DERIVED_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_TRIAGE_DERIVED_REDERIVE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static TICKET_TRIAGE_DERIVED_VIEW_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_TRIAGE_PROVENANCE_ACCEPT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_TRIAGE_PROVENANCE_REJECT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_TRIAGE_STATUS_TRANSITION_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
@@ -113,6 +115,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
     router = router.route("/api/article/{id}/derived/rederive", route);
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
+        .operation("derivedView")
+        .apply(get(handle_article_summaries_derived_view));
+    router = router.route("/api/article/{id}/derived/view", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&state.implementations.authenticator), &[])
         .operation("derivedFailedDerivations")
         .apply(post(handle_ticket_triage_derived_failed_derivations));
     router = router.route("/api/ticket/derived/failed-derivations", route);
@@ -136,6 +143,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .operation("derivedRederive")
         .apply(post(handle_ticket_triage_derived_rederive));
     router = router.route("/api/ticket/{id}/derived/rederive", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&state.implementations.authenticator), &[])
+        .operation("derivedView")
+        .apply(get(handle_ticket_triage_derived_view));
+    router = router.route("/api/ticket/{id}/derived/view", route);
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
         .operation("provenanceAccept")
@@ -1120,6 +1132,178 @@ async fn dispatch_article_summaries_derived_rederive(
     execute().await
 }
 
+/// Decodes the arguments of article-summaries.derivedView in the order the TypeScript
+/// router reads them: path, query, input, then body fields.
+fn decode_article_summaries_derived_view(captures: &HashMap<String, String>) -> Result<ArticleSummariesDerivedViewArgs, ApiError> {
+    Ok(ArticleSummariesDerivedViewArgs {
+        id: ARTICLE_SUMMARIES_DERIVED_VIEW_ID.path(captures)?,
+    })
+}
+
+impl ArticleSummariesDerivedViewArgs {
+    /// Checks arguments a caller built, in-process rather than in a
+    /// request, as the router checks a request's: each by its parameter's
+    /// rules, then the input by its type's, a refusal the 400 the router
+    /// answers.
+    pub fn check(&self) -> Result<(), ApiError> {
+        ARTICLE_SUMMARIES_DERIVED_VIEW_ID.check_value(ParamLocation::Path, &self.id)?;
+        Ok(())
+    }
+}
+
+async fn run_article_summaries_derived_view(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ArticleSummariesDerivedViewArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Article's Derived view, a Derived (#713, #1008): the behaviors' core
+    // reads what the use computes at a read on a transaction of fixture-derived-provenance-db's
+    // pool, as the request's caller.
+    let result: Result<types::ArticleDerivedViewResult, ApiError> = behaviors::run_view(
+        &state.implementations.behaviors,
+        &ctx,
+        "Article",
+        &args.id,
+        "Derived",
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
+async fn handle_article_summaries_derived_view(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let request_id = request_id_from_headers(&headers);
+    // axum decodes each capture once, but keeps an escape it cannot decode
+    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
+    // both answer a problem here.
+    let path_params = match path_params {
+        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
+        _ => {
+            return error_response(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ))
+        }
+    };
+    let query = match query_values(query) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    let args = match decode_article_summaries_derived_view(&path_params) {
+        Ok(args) => args,
+        Err(err) => return error_response(err),
+    };
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/article/{id}/derived/view".to_string());
+    ctx.headers = headers_to_map(&headers);
+    ctx.principal = Some(principal);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    if let Some(response) = check_route_gate(
+        state.route_gate.as_ref(),
+        mcp_gated.is_some(),
+        ctx.principal.as_ref(),
+        RouteAutonomy {
+            operation: "article-summaries.derivedView",
+            method: "GET",
+            class: None,
+            mode: None,
+        },
+        &ctx.path_params,
+        &query,
+        None,
+        request_id.as_deref(),
+    )
+    .await
+    {
+        return response;
+    }
+    run_article_summaries_derived_view(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_article_summaries_derived_view(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedView"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_article_summaries_derived_view(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/article/{id}/derived/view".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "article-summaries.derivedView",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_article_summaries_derived_view(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
 /// Decodes the arguments of ticket-triage.derivedFailedDerivations in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
 fn decode_ticket_triage_derived_failed_derivations(body: &[u8]) -> Result<TicketTriageDerivedFailedDerivationsArgs, ApiError> {
@@ -2055,6 +2239,178 @@ async fn dispatch_ticket_triage_derived_rederive(
     execute().await
 }
 
+/// Decodes the arguments of ticket-triage.derivedView in the order the TypeScript
+/// router reads them: path, query, input, then body fields.
+fn decode_ticket_triage_derived_view(captures: &HashMap<String, String>) -> Result<TicketTriageDerivedViewArgs, ApiError> {
+    Ok(TicketTriageDerivedViewArgs {
+        id: TICKET_TRIAGE_DERIVED_VIEW_ID.path(captures)?,
+    })
+}
+
+impl TicketTriageDerivedViewArgs {
+    /// Checks arguments a caller built, in-process rather than in a
+    /// request, as the router checks a request's: each by its parameter's
+    /// rules, then the input by its type's, a refusal the 400 the router
+    /// answers.
+    pub fn check(&self) -> Result<(), ApiError> {
+        TICKET_TRIAGE_DERIVED_VIEW_ID.check_value(ParamLocation::Path, &self.id)?;
+        Ok(())
+    }
+}
+
+async fn run_ticket_triage_derived_view(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketTriageDerivedViewArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Derived view, a Derived (#713, #1008): the behaviors' core
+    // reads what the use computes at a read on a transaction of fixture-derived-provenance-db's
+    // pool, as the request's caller.
+    let result: Result<types::TicketDerivedViewResult, ApiError> = behaviors::run_view(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Derived",
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_triage_derived_view(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let request_id = request_id_from_headers(&headers);
+    // axum decodes each capture once, but keeps an escape it cannot decode
+    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
+    // both answer a problem here.
+    let path_params = match path_params {
+        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
+        _ => {
+            return error_response(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ))
+        }
+    };
+    let query = match query_values(query) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    let args = match decode_ticket_triage_derived_view(&path_params) {
+        Ok(args) => args,
+        Err(err) => return error_response(err),
+    };
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/ticket/{id}/derived/view".to_string());
+    ctx.headers = headers_to_map(&headers);
+    ctx.principal = Some(principal);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    if let Some(response) = check_route_gate(
+        state.route_gate.as_ref(),
+        mcp_gated.is_some(),
+        ctx.principal.as_ref(),
+        RouteAutonomy {
+            operation: "ticket-triage.derivedView",
+            method: "GET",
+            class: None,
+            mode: None,
+        },
+        &ctx.path_params,
+        &query,
+        None,
+        request_id.as_deref(),
+    )
+    .await
+    {
+        return response;
+    }
+    run_ticket_triage_derived_view(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_triage_derived_view(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedView"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_ticket_triage_derived_view(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/ticket/{id}/derived/view".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-triage.derivedView",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_triage_derived_view(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
 /// Decodes the arguments of ticket-triage.provenanceAccept in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
 fn decode_ticket_triage_provenance_accept(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketTriageProvenanceAcceptArgs, ApiError> {
@@ -2667,6 +3023,8 @@ pub(super) enum DirectRoute {
     Op10,
     Op11,
     Op12,
+    Op13,
+    Op14,
 }
 
 pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
@@ -2675,14 +3033,16 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("POST", "/api/article/derived/stale-derivations", DirectRoute::Op2),
     ("POST", "/api/article/{id}/derived/apply-derived", DirectRoute::Op3),
     ("POST", "/api/article/{id}/derived/rederive", DirectRoute::Op4),
-    ("POST", "/api/ticket/derived/failed-derivations", DirectRoute::Op5),
-    ("POST", "/api/ticket/derived/settle-derivations", DirectRoute::Op6),
-    ("POST", "/api/ticket/derived/stale-derivations", DirectRoute::Op7),
-    ("POST", "/api/ticket/{id}/derived/apply-derived", DirectRoute::Op8),
-    ("POST", "/api/ticket/{id}/derived/rederive", DirectRoute::Op9),
-    ("POST", "/api/ticket/{id}/provenance/accept", DirectRoute::Op10),
-    ("POST", "/api/ticket/{id}/provenance/reject", DirectRoute::Op11),
-    ("POST", "/api/ticket/{id}/status/transition", DirectRoute::Op12),
+    ("GET", "/api/article/{id}/derived/view", DirectRoute::Op5),
+    ("POST", "/api/ticket/derived/failed-derivations", DirectRoute::Op6),
+    ("POST", "/api/ticket/derived/settle-derivations", DirectRoute::Op7),
+    ("POST", "/api/ticket/derived/stale-derivations", DirectRoute::Op8),
+    ("POST", "/api/ticket/{id}/derived/apply-derived", DirectRoute::Op9),
+    ("POST", "/api/ticket/{id}/derived/rederive", DirectRoute::Op10),
+    ("GET", "/api/ticket/{id}/derived/view", DirectRoute::Op11),
+    ("POST", "/api/ticket/{id}/provenance/accept", DirectRoute::Op12),
+    ("POST", "/api/ticket/{id}/provenance/reject", DirectRoute::Op13),
+    ("POST", "/api/ticket/{id}/status/transition", DirectRoute::Op14),
 ];
 
 /// Dispatches an API route directly without axum, applying request IDs and
@@ -2707,14 +3067,16 @@ pub(super) async fn handle_routes(
             DirectRoute::Op2 => dispatch_article_summaries_derived_stale_derivations(Arc::clone(state), request, params).await,
             DirectRoute::Op3 => dispatch_article_summaries_derived_apply_derived(Arc::clone(state), request, params).await,
             DirectRoute::Op4 => dispatch_article_summaries_derived_rederive(Arc::clone(state), request, params).await,
-            DirectRoute::Op5 => dispatch_ticket_triage_derived_failed_derivations(Arc::clone(state), request, params).await,
-            DirectRoute::Op6 => dispatch_ticket_triage_derived_settle_derivations(Arc::clone(state), request, params).await,
-            DirectRoute::Op7 => dispatch_ticket_triage_derived_stale_derivations(Arc::clone(state), request, params).await,
-            DirectRoute::Op8 => dispatch_ticket_triage_derived_apply_derived(Arc::clone(state), request, params).await,
-            DirectRoute::Op9 => dispatch_ticket_triage_derived_rederive(Arc::clone(state), request, params).await,
-            DirectRoute::Op10 => dispatch_ticket_triage_provenance_accept(Arc::clone(state), request, params).await,
-            DirectRoute::Op11 => dispatch_ticket_triage_provenance_reject(Arc::clone(state), request, params).await,
-            DirectRoute::Op12 => dispatch_ticket_triage_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_article_summaries_derived_view(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_ticket_triage_derived_failed_derivations(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_ticket_triage_derived_settle_derivations(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_ticket_triage_derived_stale_derivations(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_ticket_triage_derived_apply_derived(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_ticket_triage_derived_rederive(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_ticket_triage_derived_view(Arc::clone(state), request, params).await,
+            DirectRoute::Op12 => dispatch_ticket_triage_provenance_accept(Arc::clone(state), request, params).await,
+            DirectRoute::Op13 => dispatch_ticket_triage_provenance_reject(Arc::clone(state), request, params).await,
+            DirectRoute::Op14 => dispatch_ticket_triage_status_transition(Arc::clone(state), request, params).await,
         },
         RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
         RouteMatch::NotFound => not_found_response(),

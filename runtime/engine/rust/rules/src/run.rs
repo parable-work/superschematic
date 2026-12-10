@@ -1958,22 +1958,55 @@ impl<'a> Run<'a> {
         Ok(self.changes(result))
     }
 
-    // read_view runs a read of a row (D104's step 4): each use's fields it
-    // computes through reads, by use id, a use with none left out, as the
-    // change set's result. It runs no guard and writes nothing.
+    // read_view runs a read of a row (D104's step 4): each use's fields, by
+    // use id, a use with none left out, as the change set's result. A use
+    // whose declaration computes a field at a read gives the ones it
+    // computes from the row and its own sub-tables at the command's time
+    // (Behavior::read_fields_at: Revisions' pendingProposals, Derived's
+    // fields and stale), its sub-tables read through the exchange (#587);
+    // and every use the ones it computes through reads (Behavior::read_view:
+    // Rollups' values), which win a field both give. It runs no guard and
+    // writes nothing.
     fn read_view(&self, key: &str) -> Hook<ChangeSet> {
-        self.load(key)?;
+        let row = self.load(key)?;
         let mut fields = Map::new();
         for (index, bound) in self.top.uses.iter().enumerate() {
-            let read = bound
-                .registered
-                .behavior
-                .read_view(self.scope(self.top, index, "read", false))?;
+            let mut read = self.read_fields_of(index, &row)?;
+            read.extend(
+                bound
+                    .registered
+                    .behavior
+                    .read_view(self.scope(self.top, index, "read", false))?,
+            );
             if !read.is_empty() {
                 fields.insert(bound.spec.id().to_owned(), Value::Object(read));
             }
         }
         Ok(self.changes(Value::Object(fields)))
+    }
+
+    // read_fields_of is what the use at index of the command's row computes
+    // from the row and its own sub-tables at the command's time, as a host
+    // asks Core::read_fields_at of a row it read; none, and no read, for a
+    // use whose declaration computes no field at a read.
+    fn read_fields_of(&self, index: usize, row: &Row) -> Hook<Map<String, Value>> {
+        let bound = &self.top.uses[index];
+        let declaration = &bound.registered.declaration;
+        if declaration.computed.is_empty() {
+            return Ok(Map::new());
+        }
+        let mut tables = BTreeMap::new();
+        for table in declaration.tables.iter().filter(|table| !table.shared) {
+            tables.insert(
+                table.name.clone(),
+                self.sub_rows(self.top, index, &table.name)?,
+            );
+        }
+        bound
+            .registered
+            .behavior
+            .read_fields_at(&*bound.config, row, &tables, self.command.now)
+            .ok_or_else(|| Refusal::defect(&bound.spec.behavior, CONFIG_OF_ANOTHER_TYPE).into())
     }
 
     // create_on runs a create on a frame whose row the run just added: the
