@@ -514,7 +514,7 @@ cli.New(cli.Config{Name: "superschematic"},
 
 ## Pinned schemas
 
-`schemas/pulumi-cloudflare.json` pins pulumi-cloudflare 6.22.0: the
+`schemas/pulumi-cloudflare.json` pins pulumi-cloudflare 6.25.0: the
 digest of each upstream file and the types the DNS platform and the
 target emit: the DNS record, the account token of bootstrap's graph and
 of a bucket edge, a Worker's `worker`, `workerVersion`,

@@ -20,7 +20,7 @@ resources:
       dependsOn:
         - ${shop-storefront-sweep-carts-version}
         - ${shop-storefront-sweep-carts-worker}
-      version: 6.22.0
+      version: 6.25.0
   # phase rollout; owners shop-storefront-sweep-carts
   shop-storefront-sweep-carts-schedule:
     name: shop-storefront-sweep-carts.schedule
@@ -34,7 +34,7 @@ resources:
       dependsOn:
         - ${shop-storefront-sweep-carts-deployment}
         - ${shop-storefront-sweep-carts-worker}
-      version: 6.22.0
+      version: 6.25.0
   # phase rollout; owners shop-storefront-sweep-carts
   shop-storefront-sweep-carts-version:
     name: shop-storefront-sweep-carts.version
@@ -68,7 +68,7 @@ resources:
     options:
       dependsOn:
         - ${shop-storefront-sweep-carts-worker}
-      version: 6.22.0
+      version: 6.25.0
   # phase infrastructure; owners shop-storefront-sweep-carts
   shop-storefront-sweep-carts-worker:
     name: shop-storefront-sweep-carts.worker
@@ -85,7 +85,7 @@ resources:
         enabled: false
         previewsEnabled: false
     options:
-      version: 6.22.0
+      version: 6.25.0
   # phase rollout; owners shop-storefront-sweep-carts
   shop-storefront-sweep-carts-workflow:
     name: shop-storefront-sweep-carts.workflow
@@ -99,7 +99,7 @@ resources:
       dependsOn:
         - ${shop-storefront-sweep-carts-deployment}
         - ${shop-storefront-sweep-carts-worker}
-      version: 6.22.0
+      version: 6.25.0
   # phase rollout; owners shop-storefront
   shop-storefront-deployment:
     name: shop-storefront.deployment
@@ -115,7 +115,7 @@ resources:
       dependsOn:
         - ${shop-storefront-version}
         - ${shop-storefront-worker}
-      version: 6.22.0
+      version: 6.25.0
   # phase rollout; owners shop-storefront
   shop-storefront-version:
     name: shop-storefront.version
@@ -147,7 +147,7 @@ resources:
     options:
       dependsOn:
         - ${shop-storefront-worker}
-      version: 6.22.0
+      version: 6.25.0
   # phase infrastructure; owners shop-storefront
   shop-storefront-worker:
     name: shop-storefront.worker
@@ -164,7 +164,7 @@ resources:
         enabled: true
         previewsEnabled: false
     options:
-      version: 6.22.0
+      version: 6.25.0
   # phase rollout; owners storefront-web
   storefront-web-deployment:
     name: storefront-web.deployment
@@ -180,7 +180,7 @@ resources:
       dependsOn:
         - ${storefront-web-version}
         - ${storefront-web-worker}
-      version: 6.22.0
+      version: 6.25.0
   # phase rollout; owners storefront-web
   storefront-web-version:
     name: storefront-web.version
@@ -213,7 +213,7 @@ resources:
     options:
       dependsOn:
         - ${storefront-web-worker}
-      version: 6.22.0
+      version: 6.25.0
   # phase infrastructure; owners storefront-web
   storefront-web-worker:
     name: storefront-web.worker
@@ -230,7 +230,7 @@ resources:
         enabled: true
         previewsEnabled: false
     options:
-      version: 6.22.0
+      version: 6.25.0
 outputs:
   shop-storefront-sweep-carts.deployment.id: ${shop-storefront-sweep-carts-deployment.id}
   shop-storefront-sweep-carts.schedule.id: ${shop-storefront-sweep-carts-schedule.id}

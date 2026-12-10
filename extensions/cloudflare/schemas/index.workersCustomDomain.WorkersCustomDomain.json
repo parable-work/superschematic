@@ -4,6 +4,7 @@
     "type": "cloudflare_workers_custom_domain",
     "renames": {
       "accountId": "account_id",
+      "previewsEnabled": "previews_enabled",
       "zoneId": "zone_id",
       "zoneName": "zone_name"
     }
@@ -12,12 +13,18 @@
     "accountId": {
       "type": "string"
     },
+    "enabled": {
+      "type": "boolean"
+    },
     "environment": {
       "type": "string",
       "deprecationMessage": "This attribute is deprecated."
     },
     "hostname": {
       "type": "string"
+    },
+    "previewsEnabled": {
+      "type": "boolean"
     },
     "service": {
       "type": "string"

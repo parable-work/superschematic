@@ -25,6 +25,9 @@
     "defaultRetention": {
       "$ref": "#/types/cloudflare:index/WorkflowDefaultRetention:WorkflowDefaultRetention"
     },
+    "jurisdiction": {
+      "type": "string"
+    },
     "limits": {
       "$ref": "#/types/cloudflare:index/WorkflowLimits:WorkflowLimits"
     },

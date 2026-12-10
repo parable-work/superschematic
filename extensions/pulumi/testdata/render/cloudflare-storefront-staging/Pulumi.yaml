@@ -20,7 +20,7 @@ resources:
       dependsOn:
         - ${shop-storefront-version}
         - ${shop-storefront-worker}
-      version: 6.22.0
+      version: 6.25.0
   # phase rollout; owners shop-storefront
   shop-storefront-version:
     name: shop-storefront.version
@@ -45,7 +45,7 @@ resources:
     options:
       dependsOn:
         - ${shop-storefront-worker}
-      version: 6.22.0
+      version: 6.25.0
   # phase infrastructure; owners shop-storefront
   shop-storefront-worker:
     name: shop-storefront.worker
@@ -62,7 +62,7 @@ resources:
         enabled: true
         previewsEnabled: false
     options:
-      version: 6.22.0
+      version: 6.25.0
 outputs:
   shop-storefront.deployment.id: ${shop-storefront-deployment.id}
   shop-storefront.version.id: ${shop-storefront-version.id}

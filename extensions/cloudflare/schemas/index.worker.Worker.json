@@ -4,15 +4,18 @@
     "type": "cloudflare_worker",
     "renames": {
       "accountId": "account_id",
+      "observability.agents.headSamplingRate": "head_sampling_rate",
       "observability.headSamplingRate": "head_sampling_rate",
       "observability.logs.headSamplingRate": "head_sampling_rate",
       "observability.logs.invocationLogs": "invocation_logs",
+      "observability.redactQueryString": "redact_query_string",
       "observability.traces.headSamplingRate": "head_sampling_rate",
       "observability.traces.propagationPolicy": "propagation_policy",
       "previewsBaseConfig": "previews_base_config",
       "previewsBaseConfig.cacheOptions": "cache_options",
       "previewsBaseConfig.cacheOptions.crossVersionCache": "cross_version_cache",
       "previewsBaseConfig.limits.cpuMs": "cpu_ms",
+      "previewsBaseConfig.observability.agents.headSamplingRate": "head_sampling_rate",
       "previewsBaseConfig.observability.headSamplingRate": "head_sampling_rate",
       "previewsBaseConfig.observability.logs.headSamplingRate": "head_sampling_rate",
       "previewsBaseConfig.observability.logs.invocationLogs": "invocation_logs",
@@ -69,6 +72,9 @@
     "cloudflare:index/WorkerObservability:WorkerObservability": {
       "type": "object",
       "properties": {
+        "agents": {
+          "$ref": "#/types/cloudflare:index/WorkerObservabilityAgents:WorkerObservabilityAgents"
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -81,8 +87,25 @@
         "logs": {
           "$ref": "#/types/cloudflare:index/WorkerObservabilityLogs:WorkerObservabilityLogs"
         },
+        "redactQueryString": {
+          "type": "boolean"
+        },
         "traces": {
           "$ref": "#/types/cloudflare:index/WorkerObservabilityTraces:WorkerObservabilityTraces"
+        }
+      }
+    },
+    "cloudflare:index/WorkerObservabilityAgents:WorkerObservabilityAgents": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "headSamplingRate": {
+          "type": "number"
+        },
+        "persist": {
+          "type": "boolean"
         }
       }
     },
@@ -208,6 +231,9 @@
     "cloudflare:index/WorkerPreviewsBaseConfigObservability:WorkerPreviewsBaseConfigObservability": {
       "type": "object",
       "properties": {
+        "agents": {
+          "$ref": "#/types/cloudflare:index/WorkerPreviewsBaseConfigObservabilityAgents:WorkerPreviewsBaseConfigObservabilityAgents"
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -225,6 +251,20 @@
         },
         "traces": {
           "$ref": "#/types/cloudflare:index/WorkerPreviewsBaseConfigObservabilityTraces:WorkerPreviewsBaseConfigObservabilityTraces"
+        }
+      }
+    },
+    "cloudflare:index/WorkerPreviewsBaseConfigObservabilityAgents:WorkerPreviewsBaseConfigObservabilityAgents": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "headSamplingRate": {
+          "type": "number"
+        },
+        "persist": {
+          "type": "boolean"
         }
       }
     },

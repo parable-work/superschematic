@@ -1,16 +1,16 @@
 {
   "package": "cloudflare",
-  "version": "6.22.0",
+  "version": "6.25.0",
   "sources": [
     {
       "name": "schema.json",
-      "url": "https://raw.githubusercontent.com/pulumi/pulumi-cloudflare/v6.22.0/provider/cmd/pulumi-resource-cloudflare/schema.json",
-      "sha256": "6b6287900efd9b7f494fbb813171561cfd1ab0e71ca169e71bbbc94099146868"
+      "url": "https://raw.githubusercontent.com/pulumi/pulumi-cloudflare/v6.25.0/provider/cmd/pulumi-resource-cloudflare/schema.json",
+      "sha256": "b21e38718574eb97abb17cd7b499c012bb0f57551d20c7fec88cc4126a32daa1"
     },
     {
       "name": "bridge-metadata.json",
-      "url": "https://raw.githubusercontent.com/pulumi/pulumi-cloudflare/v6.22.0/provider/cmd/pulumi-resource-cloudflare/bridge-metadata.json",
-      "sha256": "cca5def047f75f062ee7afaf9ad6ca7812baea0c28c1655d9a5e5e41a026d98c"
+      "url": "https://raw.githubusercontent.com/pulumi/pulumi-cloudflare/v6.25.0/provider/cmd/pulumi-resource-cloudflare/bridge-metadata.json",
+      "sha256": "8e7cdab029c196bbedadbaf05de9d7a6a135e3c33176ec23e82fdf678b40ef71"
     }
   ],
   "types": [

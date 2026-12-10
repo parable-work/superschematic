@@ -447,9 +447,11 @@ func containerVersion(ctx registry.PlatformContext, v accountValues, mode string
 		"containers": []any{map[string]any{
 			"className": ContainerClassName,
 		}},
-		"migrations": map[string]any{
-			"newSqliteClasses": []any{ContainerClassName},
-			"newTag":           "v1",
+		"exports": map[string]any{
+			ContainerClassName: map[string]any{
+				"type":    "durable-object",
+				"storage": "sqlite",
+			},
 		},
 		"bindings": bindings,
 	}
