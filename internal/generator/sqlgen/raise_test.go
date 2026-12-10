@@ -165,3 +165,67 @@ func TestRaiseTriggerNeedsTheDispatchQueue(t *testing.T) {
 		t.Errorf("Generate = %v, want the raise refused", err)
 	}
 }
+
+// TestRaiseWithNoFieldsFiresOnceOnAnOptimisticTable: on SQLite, an
+// @optimistic table's version bump is an update of its own after an
+// update that leaves _version as it was, so a raise on update with no
+// fields fires only on the update that moves the version. An update that
+// leaves the version to the bump, and one that sets it itself as the
+// repositories do, each put one raise step on the dispatch queue, not
+// two. It runs the sqlite3 shell, and skips without it.
+func TestRaiseWithNoFieldsFiresOnceOnAnOptimisticTable(t *testing.T) {
+	sqlite3, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 not found")
+	}
+	s := raiseSchema()
+	task := s.Types["Task"]
+	task.Optimistic = true
+	task.Events = append(task.Events, &ir.EventDef{Kind: "task.changed", Raise: &ir.EventRaise{On: []string{ir.EnqueueOnUpdate}}})
+	out, err := Generate(s, Options{SchemaName: "tasks-db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote := func(s string) string { return `"` + s + `"` }
+	var changed *EnqueueTrigger
+	for i, e := range out.EnqueueTriggers {
+		if e.Raise != nil && e.Raise.Kind == "task.changed" {
+			changed = &out.EnqueueTriggers[i]
+		}
+	}
+	if changed == nil || !changed.VersionBump {
+		t.Fatalf("task.changed's trigger = %+v, want one that knows the table's version bump", changed)
+	}
+	sqlite := changed.SQLiteTriggers(quote)
+	if len(sqlite) != 1 || !strings.Contains(sqlite[0].Definition, "\nWHEN NEW.\"_version\" IS NOT OLD.\"_version\"\n") {
+		t.Fatalf("task.changed's SQLite triggers = %+v", sqlite)
+	}
+	var script strings.Builder
+	script.WriteString(`CREATE TABLE "task" ("id" TEXT PRIMARY KEY, "title" TEXT NOT NULL, "status" TEXT NOT NULL, "assignee" TEXT, "_version" INTEGER NOT NULL DEFAULT 1);` + "\n")
+	script.WriteString(`CREATE TABLE "notice_work_queue" ("id" INTEGER PRIMARY KEY, "step" TEXT NOT NULL, "event" TEXT, "notice" TEXT, "delivery" TEXT, "recipient" TEXT, "subscription" TEXT);` + "\n")
+	// sqlmigrate's sqliteBumpTrigger, which sqlgen cannot import.
+	script.WriteString(`CREATE TRIGGER "trg_task_bump_version" AFTER UPDATE ON "task" FOR EACH ROW WHEN NEW._version = OLD._version BEGIN UPDATE "task" SET _version = OLD._version + 1 WHERE rowid = NEW.rowid; END;` + "\n")
+	for _, trigger := range sqlite {
+		script.WriteString(trigger.Definition + ";\n")
+	}
+	for _, write := range []string{
+		`INSERT INTO "task" VALUES ('t-1', 'Fix valve', 'open', NULL, 1);`,                     // an insert: nothing
+		`UPDATE "task" SET "title" = 'Fix the valve' WHERE "id" = 't-1';`,                      // the bump moves the version: one
+		`UPDATE "task" SET "status" = 'done', "_version" = "_version" + 1 WHERE "id" = 't-1';`, // the write moves it: one
+	} {
+		script.WriteString(write + "\n")
+	}
+	script.WriteString(`SELECT count(*) FROM "notice_work_queue" WHERE json_extract("event", '$.kind') = 'task.changed';` + "\n")
+	script.WriteString(`SELECT "_version" FROM "task" WHERE "id" = 't-1';` + "\n")
+	file := filepath.Join(t.TempDir(), "raise.sql")
+	if err := os.WriteFile(file, []byte(script.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := exec.Command(sqlite3, ":memory:", ".read "+file).CombinedOutput()
+	if err != nil {
+		t.Fatalf("sqlite3: %v\n%s", err, got)
+	}
+	if want := "2\n3\n"; string(got) != want {
+		t.Errorf("task.changed steps and the row's version:\n%s\nwant\n%s", got, want)
+	}
+}

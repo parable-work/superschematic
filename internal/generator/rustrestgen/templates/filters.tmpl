@@ -14,15 +14,18 @@ impl crate::interfaces::{{ .FilterType }} {
     /// [`crate::database_types::orm::{{ .ORMFilter }}`] (D112).
     #[must_use]
     pub fn into_orm_filter(self) -> crate::database_types::orm::{{ .ORMFilter }} {
+{{- $builds := or .PathFields .Or }}
 {{- if .PlainFields }}
-        let {{ if or .PathFields .Or }}mut {{ end }}filter = crate::database_types::orm::{{ .ORMFilter }} {
+        {{ if $builds }}let mut filter = {{ end }}crate::database_types::orm::{{ .ORMFilter }} {
 {{- range .PlainFields }}
             {{ .ORMField }}: self.{{ .FilterField }}.map(Into::into),
 {{- end }}
             ..Default::default()
-        };
+        }{{ if $builds }};{{ end }}
+{{- else if $builds }}
+        let mut filter = crate::database_types::orm::{{ .ORMFilter }}::default();
 {{- else }}
-        let {{ if or .PathFields .Or }}mut {{ end }}filter = crate::database_types::orm::{{ .ORMFilter }}::default();
+        crate::database_types::orm::{{ .ORMFilter }}::default()
 {{- end }}
 {{- $root := .ORMFilter }}
 {{- range .PathFields }}
@@ -78,7 +81,9 @@ impl crate::interfaces::{{ .FilterType }} {
             });
         }
 {{- end }}
+{{- if $builds }}
         filter
+{{- end }}
     }
 
     /// Clones and copies this filter from `{{ .Operation }}` into a repository
