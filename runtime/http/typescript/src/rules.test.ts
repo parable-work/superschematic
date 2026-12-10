@@ -270,6 +270,22 @@ describe.skipIf(rulesCore === undefined)('the host loop on the core', () => {
     });
   });
 
+  test("a malformed layout is refused as the Go and Rust adapters refuse it (#587)", async () => {
+    const order = layout.types.Order!;
+    const cases: [RulesLayout, string][] = [
+      [{ types: { Invoice: order } }, "rules: the behaviors' layout holds type Order under Invoice"],
+      [{ types: { Order: { ...order, table: '' } } }, "rules: the behaviors' layout's type Order names no table or key column"],
+      [{ types: { Order: { ...order, key: { ...order.key, column: '' } } } }, "rules: the behaviors' layout's type Order names no table or key column"],
+      [{ types: { Order: { ...order, version: '' } } }, "rules: the behaviors' layout's type Order composes behaviors and names no version column"],
+    ];
+    for (const [malformed, message] of cases) {
+      const { store } = memoryStore('postgres', draftRow);
+      await expect(execute({ core: rulesCore!, layout: malformed, store, now: () => 5000, request: () => 'req' }, 'Order', transition('paid'))).rejects.toMatchObject({
+        refusal: { code: 'internal', status: 500, message },
+      });
+    }
+  });
+
   test('a SQLite row reads its ISO text as epoch milliseconds, a NULL column as absent, and its version as a number', async () => {
     const { store } = memoryStore('sqlite', { c0: 'Desk', c1: 'paid', c2: null, v: 3 });
     expect(await readRow(host(store), 'Order', key)).toEqual({ own: { title: 'Desk' }, owned: { status: { status: 'paid' } }, version: 3 });

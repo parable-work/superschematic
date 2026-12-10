@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   MAX_ATTEMPTS,
   RulesRefusal,
+  checkLayout,
   execute,
   readArmedDeadlines,
   readRow,
@@ -24,6 +25,7 @@ import {
   type RulesHost,
   type RulesLayout,
   type RulesStore,
+  type RulesTable,
 } from './rules';
 import { principalCaller } from './behavior-routes';
 import { bumpVersion, columnTypes, core, postgresDatabase, rulesCore, rulesDsn, sqliteDatabase, type TestDatabase } from './rules.testing';
@@ -1114,8 +1116,14 @@ for (const dialect of dialects) {
         // A table the layout holds read-only (D152) has no version column:
         // nothing in a row says it moved, so a page of its rows read under
         // a lock is refused, not checked by key alone.
-        const member = memberLayout.types.Member!;
-        const readOnly: RulesLayout = { ...memberLayout, types: { ...memberLayout.types, Member: { ...member, version: '' } } };
+        // checkLayout refuses a table that composes behaviors with no
+        // version column (#587), so the layout is checked before its
+        // version is taken away, as Go's test builds a Layout past
+        // ParseLayout, to reach the guard of the read itself.
+        const unversioned: { -readonly [K in keyof RulesTable]: RulesTable[K] } = { ...memberLayout.types.Member! };
+        const readOnly: RulesLayout = { ...memberLayout, types: { ...memberLayout.types, Member: unversioned } };
+        checkLayout(readOnly);
+        unversioned.version = '';
         await expect(sweepAfter('SELECT 1', [], readOnly)).rejects.toMatchObject({
           status: 500,
           code: 'internal',
