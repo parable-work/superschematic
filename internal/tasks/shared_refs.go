@@ -109,7 +109,13 @@ func (idx *nonServiceIndex) resolvePathTarget(candidate string) []registry.TaskT
 	if candidate == "." || candidate == ".." || strings.HasPrefix(candidate, "../") {
 		return nil
 	}
-	if idx.rootDir != "" && candidate != idx.rootDir && !strings.HasPrefix(candidate, idx.rootDir+"/") {
+	// Never sweep the entire schemas root directory when a relative reference
+	// walks up to rootDir (for example "../.."). Root workspace configs are
+	// already handled separately by isRootWorkspaceConfig.
+	if candidate == idx.rootDir {
+		return nil
+	}
+	if idx.rootDir != "" && !strings.HasPrefix(candidate, idx.rootDir+"/") {
 		return nil
 	}
 	if entry, ok := idx.byPath[candidate]; ok {

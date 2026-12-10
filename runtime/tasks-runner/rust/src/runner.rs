@@ -25,7 +25,7 @@ use crate::forge::{
 use crate::plan::translate_plan;
 use crate::pods::{
     execution_has_attestation, execution_is_terminal, CreatePodInput, CreateTemplateInput,
-    ExecutionView, PodsClient, ServiceContainerSpec, StartExecutionInput,
+    ExecutionView, PodResourcesInput, PodsClient, ServiceContainerSpec, StartExecutionInput,
 };
 use crate::store::{open_output_store, LocalFileStore, OutputStore};
 
@@ -41,6 +41,7 @@ pub struct Runner {
     runner_id: Option<String>,
     template_id: Option<String>,
     sandbox_profile: String,
+    lease_renew_interval: Duration,
     templates: Arc<Mutex<BTreeMap<String, String>>>,
     repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
 }
@@ -54,8 +55,75 @@ struct WorkerContext {
     store: Arc<dyn OutputStore>,
     default_template_id: String,
     sandbox_profile: String,
+    lease_renew_interval: Duration,
     templates: Arc<Mutex<BTreeMap<String, String>>>,
     repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
+}
+
+/// Background lease-renewal guard scoped to a single claimed check.
+///
+/// Renews the check lease throughout pod provisioning, readiness polling,
+/// repository staging, output restoration, execution, and output collection.
+/// Call [`Self::stop`] right before reporting the check so an in-flight
+/// heartbeat never races with lease release.
+struct CheckLeaseGuard {
+    cancel_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl CheckLeaseGuard {
+    fn start(
+        forge: ForgeClient,
+        check_id: String,
+        lease_token: String,
+        interval: Duration,
+    ) -> Self {
+        let interval = interval.max(Duration::from_millis(1));
+        let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            // Consume the immediate tick so renewals happen after each full interval.
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut cancel_rx => break,
+                    _ = ticker.tick() => {
+                        tokio::select! {
+                            biased;
+                            _ = &mut cancel_rx => break,
+                            _ = forge.heartbeat_check(&check_id, &lease_token) => {}
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            cancel_tx: Some(cancel_tx),
+            handle: Some(handle),
+        }
+    }
+
+    async fn stop(&mut self) {
+        if let Some(tx) = self.cancel_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for CheckLeaseGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.cancel_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +147,7 @@ impl Runner {
             runner_id: None,
             template_id: None,
             sandbox_profile: String::from("default"),
+            lease_renew_interval: LEASE_RENEW_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
         })
@@ -106,9 +175,16 @@ impl Runner {
             runner_id: None,
             template_id: None,
             sandbox_profile: String::from("default"),
+            lease_renew_interval: LEASE_RENEW_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    /// Overrides the interval between background check lease heartbeats (useful in tests).
+    pub fn with_lease_renew_interval(mut self, interval: Duration) -> Self {
+        self.lease_renew_interval = interval;
+        self
     }
 
     /// Returns a snapshot of this runner's service status.
@@ -189,6 +265,7 @@ impl Runner {
             store: Arc::clone(&self.store),
             default_template_id,
             sandbox_profile: self.sandbox_profile.clone(),
+            lease_renew_interval: self.lease_renew_interval,
             templates: Arc::clone(&self.templates),
             repo_locks: Arc::clone(&self.repo_locks),
         }))
@@ -321,16 +398,31 @@ fn claim_resource(requested: Option<i64>, available: u32) -> u32 {
 impl WorkerContext {
     async fn execute_claimed_check(&self, claim: &CheckClaim) -> Result<(), Error> {
         let start = Instant::now();
-        let pod_id = self.provision_pod(claim).await?;
+        let mut lease_guard = CheckLeaseGuard::start(
+            self.forge.clone(),
+            claim.check.id.clone(),
+            claim.lease_token.clone(),
+            self.lease_renew_interval,
+        );
+        let pod_id = match self.provision_pod(claim).await {
+            Ok(id) => id,
+            Err(err) => {
+                lease_guard.stop().await;
+                return Err(err);
+            }
+        };
         let outcome = if claim.check.name == "plan" {
-            self.run_plan_in_pod(&pod_id, claim, start).await
+            self.run_plan_in_pod(&pod_id, claim, start, &mut lease_guard)
+                .await
         } else {
-            self.run_task_in_pod(&pod_id, claim, start).await
+            self.run_task_in_pod(&pod_id, claim, start, &mut lease_guard)
+                .await
         };
         let delete_res = self.pods.delete_pod(&pod_id).await;
         if let Err(ref err) = delete_res {
             eprintln!("warning: failed to terminate pod {pod_id}: {err}");
         }
+        lease_guard.stop().await;
         if let Err(ref err) = outcome {
             // Best-effort error report so the check does not hang in running state.
             let _ = self
@@ -424,12 +516,14 @@ impl WorkerContext {
             .as_ref()
             .filter(|s| !s.is_empty())
             .map(|specs| specs.iter().map(service_spec_to_container).collect());
+        let resources = pod_resources_for_claim(claim);
 
         let mut req = CreatePodInput {
             template_id,
             trust_class: Some(self.config.pods_trust_class.clone()),
             base_id: self.config.pods_base_id.clone(),
             workdir: Some(self.config.workspace_dir.clone()),
+            resources,
             cache_mounts,
             services,
             context: Some(context),
@@ -448,6 +542,7 @@ impl WorkerContext {
                     let had_others = (
                         req.base_id.is_some(),
                         req.workdir.is_some(),
+                        req.resources.is_some(),
                         req.cache_mounts.is_some(),
                         req.services.is_some(),
                     );
@@ -464,6 +559,7 @@ impl WorkerContext {
                             == (
                                 req.base_id.is_some(),
                                 req.workdir.is_some(),
+                                req.resources.is_some(),
                                 req.cache_mounts.is_some(),
                                 req.services.is_some(),
                             );
@@ -484,6 +580,7 @@ impl WorkerContext {
         pod_id: &str,
         claim: &CheckClaim,
         start: Instant,
+        lease_guard: &mut CheckLeaseGuard,
     ) -> Result<(), Error> {
         let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
         let runtime_epoch = self.pods.wait_pod_ready(pod_id, ready_timeout).await?;
@@ -500,7 +597,6 @@ impl WorkerContext {
         let (status, logs) = self
             .exec_and_wait(
                 pod_id,
-                claim,
                 &plan_cmd,
                 &self.config.workspace_dir,
                 timeout_secs,
@@ -553,6 +649,8 @@ impl WorkerContext {
 
         let forge_plan = translate_plan(&plan, &file, &self.config, claim)?;
 
+        lease_guard.stop().await;
+
         let _ = self
             .forge
             .report_plan(
@@ -588,6 +686,7 @@ impl WorkerContext {
         pod_id: &str,
         claim: &CheckClaim,
         start: Instant,
+        lease_guard: &mut CheckLeaseGuard,
     ) -> Result<(), Error> {
         let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
         let runtime_epoch = self.pods.wait_pod_ready(pod_id, ready_timeout).await?;
@@ -597,7 +696,6 @@ impl WorkerContext {
         let (clone_status, clone_logs) = self
             .exec_and_wait(
                 pod_id,
-                claim,
                 &checkout_cmd,
                 &self.config.workspace_dir,
                 timeout_secs,
@@ -628,7 +726,6 @@ impl WorkerContext {
         let (exec_status, logs) = self
             .exec_and_wait(
                 pod_id,
-                claim,
                 &run_script,
                 &self.config.workspace_dir,
                 timeout_secs,
@@ -650,6 +747,8 @@ impl WorkerContext {
         }
 
         let summary = format_summary(&exec_status, &logs);
+
+        lease_guard.stop().await;
 
         let _ = self
             .forge
@@ -736,7 +835,6 @@ impl WorkerContext {
             let (status, logs) = self
                 .exec_and_wait(
                     pod_id,
-                    claim,
                     &script,
                     &self.config.workspace_dir,
                     timeout_secs,
@@ -772,7 +870,6 @@ impl WorkerContext {
                     let (status, logs) = self
                         .exec_and_wait(
                             pod_id,
-                            claim,
                             &pack_script,
                             &self.config.workspace_dir,
                             timeout_secs,
@@ -879,7 +976,6 @@ impl WorkerContext {
     async fn exec_and_wait(
         &self,
         pod_id: &str,
-        claim: &CheckClaim,
         shell: &str,
         cwd: &str,
         timeout_seconds: i64,
@@ -900,18 +996,10 @@ impl WorkerContext {
             )
             .await?;
 
-        let mut last_lease_renew = Instant::now();
         let status = loop {
             let st = self.pods.get_execution(pod_id, &exec_id).await?;
             if execution_is_terminal(&st) {
                 break st;
-            }
-            if last_lease_renew.elapsed() >= LEASE_RENEW_INTERVAL {
-                let _ = self
-                    .forge
-                    .heartbeat_check(&claim.check.id, &claim.lease_token)
-                    .await;
-                last_lease_renew = Instant::now();
             }
             tokio::time::sleep(self.pods.poll_interval()).await;
         };
@@ -1176,6 +1264,25 @@ fn service_spec_to_container(spec: &ServiceSpec) -> ServiceContainerSpec {
     }
 }
 
+fn pod_resources_for_claim(claim: &CheckClaim) -> Option<PodResourcesInput> {
+    let vcpu_millis = claim
+        .cores
+        .filter(|&c| c > 1)
+        .map(|c| c.saturating_mul(1000));
+    let memory_mib = claim
+        .memory_gb
+        .filter(|&m| m > 2)
+        .map(|m| m.saturating_mul(1024));
+    if vcpu_millis.is_none() && memory_mib.is_none() {
+        return None;
+    }
+    Some(PodResourcesInput {
+        vcpu_millis,
+        memory_mib,
+        disk_gib: None,
+    })
+}
+
 fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     if !lower.contains("unknown") {
@@ -1192,6 +1299,10 @@ fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
     }
     if req.workdir.is_some() && lower.contains("workdir") {
         req.workdir = None;
+        changed = true;
+    }
+    if req.resources.is_some() && lower.contains("resources") {
+        req.resources = None;
         changed = true;
     }
     if req.cache_mounts.is_some()
@@ -1211,6 +1322,7 @@ fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
             req.context.is_some(),
             req.base_id.is_some(),
             req.workdir.is_some(),
+            req.resources.is_some(),
             req.cache_mounts.is_some(),
             req.services.is_some(),
         ] {
@@ -1221,6 +1333,7 @@ fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
         req.context = None;
         req.base_id = None;
         req.workdir = None;
+        req.resources = None;
         req.cache_mounts = None;
         req.services = None;
     }

@@ -50,11 +50,18 @@ export abstract class ServiceContainerSpec {
   tmpfsMount: Nullable<Validate<string, { minLength: 1; maxLength: 512 }>>;
 }
 
+export abstract class PodResourcesInput {
+  vcpuMillis: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+  memoryMib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+  diskGib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+}
+
 export abstract class CreatePodInput {
   templateId: Validate<string, { minLength: 1 }>;
   trustClass: Nullable<Validate<string, { minLength: 1; maxLength: 64 }>>;
   baseId: Nullable<Validate<string, { minLength: 1; maxLength: 128 }>>;
   workdir: Nullable<Validate<string, { minLength: 1; maxLength: 256 }>>;
+  resources: Nullable<PodResourcesInput>;
   cacheMounts: Nullable<CacheMountSpec[]>;
   services: Nullable<ServiceContainerSpec[]>;
   context: Nullable<Generic.JSON>;

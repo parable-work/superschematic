@@ -12,8 +12,9 @@ use superschematic_tasks_sandbox_api_sdk::{ClientConfig, SDKError, TasksSandboxA
 pub use superschematic_tasks_sandbox_api_types::{
     CacheMountSpec, CapabilitiesView, CompleteTransferInput, CreatePodInput, CreateTemplateInput,
     CreateTransferInput, ExecutionStreamSummary, ExecutionView, FileContentView, PodAcceptedView,
-    PodTerminationView, PodView, ProfileCapabilityView, ServiceContainerSpec, StartExecutionInput,
-    TemplateView, TransferContentSummary, TransferDirection, TransferView, WriteFileInput,
+    PodResourcesInput, PodTerminationView, PodView, ProfileCapabilityView, ServiceContainerSpec,
+    StartExecutionInput, TemplateView, TransferContentSummary, TransferDirection, TransferView,
+    WriteFileInput,
 };
 use tokio::io::AsyncWriteExt;
 
