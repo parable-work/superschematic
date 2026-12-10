@@ -438,6 +438,8 @@ fn plan_three_key_states_and_strict_refusals() {
         format!(
             r#"{{"version":1,"platforms":{{"darwin/arm64":{{"toolchain":"{tc}"}}}},"tasks":{{}}}}"#
         ),
+        r#"{"version":2,"tasks":{"a":{"run":["true"],"uses":[{"task":"b","output":"out","by":"unit"}]}}}"#.to_string(),
+        r#"{"version":2,"tasks":{"a":{"run":["true"],"uses":[{"task":"b","output":"out","by":"covering","optional":true}]}}}"#.to_string(),
         r#"{"version":2,"tasks":{}} {"extra":true}"#.to_string(),
     ] {
         assert!(
@@ -445,6 +447,11 @@ fn plan_three_key_states_and_strict_refusals() {
             "decode_file should reject {bad}"
         );
     }
+
+    // Single-task covering use is accepted in v2.
+    let single_covering = r#"{"version":2,"tasks":{"gen":{"run":["gen"],"outputs":[{"name":"out","kind":"paths","paths":["dist/**"]}],"hermetic":true},"app":{"run":["test"],"uses":[{"task":"gen","output":"out","by":"covering"}],"hermetic":true}}}"#;
+    let decoded_cov = decode_file(single_covering.as_bytes()).expect("decode single task covering");
+    assert_eq!(decoded_cov.tasks["app"].uses[0].by, "covering");
 
     // Invalid plans refused.
     let commit = "1".repeat(40);

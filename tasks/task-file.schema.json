@@ -377,10 +377,12 @@
       "oneOf": [
         {
           "required": ["task"],
+          "properties": {
+            "by": { "const": "covering" }
+          },
           "not": {
             "anyOf": [
               { "required": ["family"] },
-              { "required": ["by"] },
               { "required": ["optional"] }
             ]
           }

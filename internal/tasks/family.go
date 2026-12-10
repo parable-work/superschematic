@@ -424,7 +424,7 @@ func needsExpansion(file *tasks.File) bool {
 		return true
 	}
 	for _, t := range file.Tasks {
-		if len(t.Platforms) > 0 {
+		if len(t.Platforms) > 0 || hasCoveringUse(t.Uses) {
 			return true
 		}
 	}
@@ -1030,7 +1030,7 @@ func mergeMemberSections(famName, unitName string, base, override map[string]jso
 
 func hasCoveringUse(uses []tasks.Use) bool {
 	for _, u := range uses {
-		if u.Family != "" && u.By == tasks.EdgeByCovering {
+		if u.By == tasks.EdgeByCovering {
 			return true
 		}
 	}
@@ -1172,8 +1172,33 @@ func expandTaskUses(
 			if err != nil {
 				return nil, err
 			}
-			for _, target := range targets {
-				out = append(out, tasks.Use{Task: target, Output: use.Output})
+			switch use.By {
+			case "":
+				for _, target := range targets {
+					out = append(out, tasks.Use{Task: target, Output: use.Output})
+				}
+			case tasks.EdgeByCovering:
+				origTarget, ok := origFile.Tasks[use.Task]
+				if !ok {
+					return nil, fmt.Errorf("task %s uses task %s, which the task file does not hold", taskName, use.Task)
+				}
+				targetOut, hasOut := findTaskOutput(origTarget, use.Output)
+				if !hasOut {
+					return nil, fmt.Errorf("task %s uses output %s of task %s, which declares no such output", taskName, use.Output, use.Task)
+				}
+				if targetOut.Kind != tasks.OutputPaths {
+					return nil, fmt.Errorf("task %s uses output %s of task %s with by %q, which requires an output of kind paths (output %s is %s)", taskName, use.Output, use.Task, tasks.EdgeByCovering, use.Output, targetOut.Kind)
+				}
+				covering, err := expandCoveringUses(outFile, taskName, "task "+use.Task, use.Output, targets, generated)
+				if err != nil {
+					if !strict {
+						continue
+					}
+					return nil, err
+				}
+				out = append(out, covering...)
+			default:
+				return nil, fmt.Errorf("task %s uses task %s with unknown by %q", taskName, use.Task, use.By)
 			}
 			continue
 		}
@@ -1237,7 +1262,7 @@ func expandTaskUses(
 			if targetOut.Kind != tasks.OutputPaths {
 				return nil, fmt.Errorf("task %s uses output %s of family %s with by %q, which requires an output of kind paths (output %s is %s)", taskName, use.Output, use.Family, tasks.EdgeByCovering, use.Output, targetOut.Kind)
 			}
-			covering, err := expandCoveringUses(outFile, taskName, use.Family, use.Output, candidateMembers, generated)
+			covering, err := expandCoveringUses(outFile, taskName, "family "+use.Family, use.Output, candidateMembers, generated)
 			if err != nil {
 				if !strict {
 					continue
@@ -1255,7 +1280,7 @@ func expandTaskUses(
 func expandCoveringUses(
 	outFile *tasks.File,
 	consumer string,
-	targetFamily string,
+	targetLabel string,
 	outputName string,
 	targetMembers []string,
 	generated []registry.TaskGeneratedPath,
@@ -1278,10 +1303,19 @@ func expandCoveringUses(
 			out = append(out, tasks.Use{Task: matched[0], Output: outputName})
 		default:
 			sort.Strings(matched)
-			return nil, fmt.Errorf("task %s: %s names %s, which is covered by output %s of multiple members of family %s (%s)", consumer, gen.From, gen.Path, outputName, targetFamily, strings.Join(matched, ", "))
+			return nil, fmt.Errorf("task %s: %s names %s, which is covered by output %s of multiple members of %s (%s)", consumer, gen.From, gen.Path, outputName, targetLabel, strings.Join(matched, ", "))
 		}
 	}
 	return out, nil
+}
+
+func findTaskOutput(task tasks.Task, outputName string) (tasks.Output, bool) {
+	for _, o := range task.Outputs {
+		if o.Name == outputName {
+			return o, true
+		}
+	}
+	return tasks.Output{}, false
 }
 
 func taskOutputCovers(task tasks.Task, outputName, targetPath string) bool {
