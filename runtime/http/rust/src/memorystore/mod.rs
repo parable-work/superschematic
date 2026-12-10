@@ -84,6 +84,12 @@ pub const RATE_LIMIT_DECLARATION: &str = "rate-limit";
 /// the single-use claims of MCP confirmation tokens shared across replicas (#668).
 pub const MCP_CONFIRMATION_DECLARATION: &str = "mcp-confirmation";
 
+/// The reserved declaration the core makes in every MemoryStore schema:
+/// the channel on which the subscription hubs of the replicas of every
+/// server over one database share the notices of its writes (#696), one
+/// channel per database.
+pub const SUBSCRIPTION_CHANGES_DECLARATION: &str = "subscription-changes";
+
 /// What [`RATE_LIMIT_DECLARATION`]'s counter TTL adds to two windows.
 pub const RATE_LIMIT_SLACK: Duration = Duration::from_secs(5);
 
