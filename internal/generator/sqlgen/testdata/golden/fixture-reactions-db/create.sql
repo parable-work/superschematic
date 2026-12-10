@@ -42,6 +42,7 @@ CREATE TABLE project (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   "name" TEXT NOT NULL,
   headline TEXT,
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   status TEXT NOT NULL,
   status_entered_at TIMESTAMPTZ,
   _version BIGINT DEFAULT 1 NOT NULL
@@ -51,7 +52,8 @@ COMMENT ON TABLE project IS 'A project (D103): its status is a Workflow, which i
 done once every task is done with success, and failed once one fails. The
 rules hear Task''s writes through task.project, whoever makes them. Its
 headline is the title of the task that last started, which that task''s
-rule sets (#818).';
+rule sets (#818), and the set stamps its updatedAt, as a repository''s
+update would.';
 
 CREATE TABLE task (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,

@@ -199,10 +199,11 @@ func (r *ProjectRepository) updateColumns(ctx context.Context, update *ProjectUp
 	return columns, nil
 }
 
-// operationOptions are the stamps an operation's write of the row sets, none
-// on a table with no updatedAt or updatedBy.
+// operationOptions are the stamps an operation's write of the row sets:
+// updatedAt.
 func (r *ProjectRepository) operationOptions(ctx context.Context) *rules.ExecuteOptions {
-	return nil
+	columns := map[string]any{}
+	return &rules.ExecuteOptions{OwnColumns: columns, NowColumns: []string{"updated_at"}}
 }
 
 // createThroughCore is CreateOne on the repository's transaction: input's row
@@ -271,6 +272,7 @@ var ProjectAllowedFields = map[string]bool{
 	"id":                true,
 	"name":              true,
 	"headline":          true,
+	"updated_at":        true,
 	"status":            true,
 	"status_entered_at": true,
 	"_version":          true,
@@ -281,6 +283,7 @@ var ProjectQuotedFields = map[string]string{
 	"id":                `id`,
 	"name":              `"name"`,
 	"headline":          `headline`,
+	"updated_at":        `updated_at`,
 	"status":            `status`,
 	"status_entered_at": `status_entered_at`,
 	"_version":          `_version`,
@@ -293,7 +296,7 @@ var ProjectSQL = struct {
 	Columns string
 }{
 	Table:   `project`,
-	Columns: `"id", "name", "headline", "status", "status_entered_at", "_version"`,
+	Columns: `"id", "name", "headline", "updated_at", "status", "status_entered_at", "_version"`,
 }
 
 // projectSortColumns are the columns of Project's sort fields, by
@@ -308,6 +311,7 @@ var projectSortColumns = map[ProjectSortField]struct {
 	ProjectSortById:              {`project.id`, `page_key.id`, false},
 	ProjectSortByName:            {`project."name"`, `page_key."name"`, false},
 	ProjectSortByHeadline:        {`project.headline`, `page_key.headline`, true},
+	ProjectSortByUpdatedAt:       {`project.updated_at`, `page_key.updated_at`, false},
 	ProjectSortByStatus:          {`project.status`, `page_key.status`, false},
 	ProjectSortByStatusEnteredAt: {`project.status_entered_at`, `page_key.status_entered_at`, true},
 }
@@ -399,6 +403,9 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		if opts.Fields.Headline {
 			fieldStrings = append(fieldStrings, "headline")
 		}
+		if opts.Fields.UpdatedAt {
+			fieldStrings = append(fieldStrings, "updated_at")
+		}
 		if opts.Fields.Status {
 			fieldStrings = append(fieldStrings, "status")
 		}
@@ -416,7 +423,7 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		query = fmt.Sprintf(`SELECT %s FROM project WHERE id = $1`, selectFields)
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "name", "headline", "status", "status_entered_at", "_version" FROM project WHERE id = $1`
+		query = `SELECT "id", "name", "headline", "updated_at", "status", "status_entered_at", "_version" FROM project WHERE id = $1`
 	}
 
 	// Execute query
@@ -454,6 +461,8 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 			case "headline":
 				scanDest[i] = &tempHeadline
 				selectedHeadline = true
+			case "updated_at":
+				scanDest[i] = &result.UpdatedAt
 			case "status":
 				scanDest[i] = &result.Status
 			case "status_entered_at":
@@ -492,6 +501,8 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 			&result.Name,
 
 			&tempHeadline,
+
+			&result.UpdatedAt,
 
 			&result.Status,
 
@@ -567,7 +578,7 @@ func (r *ProjectRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 	}
 
 	// Build query with explicit column order
-	query := fmt.Sprintf(`SELECT "id", "name", "headline", "status", "status_entered_at", "_version" FROM project WHERE id IN (%s)`, strings.Join(placeholders, ", "))
+	query := fmt.Sprintf(`SELECT "id", "name", "headline", "updated_at", "status", "status_entered_at", "_version" FROM project WHERE id IN (%s)`, strings.Join(placeholders, ", "))
 
 	// Execute query
 	var rows pgx.Rows
@@ -602,6 +613,8 @@ func (r *ProjectRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 			&entity.Name,
 
 			&tempHeadline,
+
+			&entity.UpdatedAt,
 
 			&entity.Status,
 
@@ -655,6 +668,9 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 		if opts.Fields.Headline {
 			fieldStrings = append(fieldStrings, "headline")
 		}
+		if opts.Fields.UpdatedAt {
+			fieldStrings = append(fieldStrings, "updated_at")
+		}
 		if opts.Fields.Status {
 			fieldStrings = append(fieldStrings, "status")
 		}
@@ -671,7 +687,7 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 		selectFields = buildSelectFieldsTyped(fieldStrings, "project")
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "name", "headline", "status", "status_entered_at", "_version"`
+		selectFields = `"id", "name", "headline", "updated_at", "status", "status_entered_at", "_version"`
 		if opts == nil {
 			opts = &ProjectFindOptions{}
 		}
@@ -684,7 +700,7 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := buildProjectOrderByPlan(opts.OrderBy, `project`)
 	if orderJoins != "" && !usePartialFields {
-		selectFields = `"project"."id", "project"."name", "project"."headline", "project"."status", "project"."status_entered_at", "project"."_version"`
+		selectFields = `"project"."id", "project"."name", "project"."headline", "project"."updated_at", "project"."status", "project"."status_entered_at", "project"."_version"`
 	}
 
 	// Build query
@@ -725,6 +741,8 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 			case "headline":
 				scanDest[i] = &tempHeadline
 				selectedHeadline = true
+			case "updated_at":
+				scanDest[i] = &result.UpdatedAt
 			case "status":
 				scanDest[i] = &result.Status
 			case "status_entered_at":
@@ -764,6 +782,8 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 			&result.Name,
 
 			&tempHeadline,
+
+			&result.UpdatedAt,
 
 			&result.Status,
 
@@ -930,6 +950,9 @@ func projectFieldStrings(fields ProjectFields) []string {
 	if fields.Headline {
 		fieldStrings = append(fieldStrings, "headline")
 	}
+	if fields.UpdatedAt {
+		fieldStrings = append(fieldStrings, "updated_at")
+	}
 	if fields.Status {
 		fieldStrings = append(fieldStrings, "status")
 	}
@@ -986,6 +1009,8 @@ func (r *ProjectRepository) findRows(ctx context.Context, method, query string, 
 			case "headline":
 				scanDest[i] = &tempHeadline
 				selectedHeadline = true
+			case "updated_at":
+				scanDest[i] = &result.UpdatedAt
 			case "status":
 				scanDest[i] = &result.Status
 			case "status_entered_at":
@@ -1071,7 +1096,7 @@ func (r *ProjectRepository) FindPage(ctx context.Context, filter *ProjectFilter,
 		}
 		column, ok := projectSortColumns[field]
 		if !ok {
-			return nil, fmt.Errorf("orm: Project sorts by id, name, headline, status and statusEnteredAt, not %q", string(field))
+			return nil, fmt.Errorf("orm: Project sorts by id, name, headline, updatedAt, status and statusEnteredAt, not %q", string(field))
 		}
 		if seen[field] {
 			return nil, fmt.Errorf("orm: Project sort repeats field %q", string(field))
@@ -1235,7 +1260,7 @@ var projectUniqueKeys = map[ProjectUniqueKey]struct {
 	conflict, keep, rows, held string
 	columns                    []string
 }{
-	ProjectUniqueById: {`(id)`, `id = project.id`, `SELECT "id", "name", "headline", "status", "status_entered_at", "_version" FROM project WHERE (id) IN (%s)`, ``, []string{`id`}},
+	ProjectUniqueById: {`(id)`, `id = project.id`, `SELECT "id", "name", "headline", "updated_at", "status", "status_entered_at", "_version" FROM project WHERE (id) IN (%s)`, ``, []string{`id`}},
 }
 
 // projectKeyOf is the text of row's values of the unique key on, as
@@ -1277,6 +1302,8 @@ func (r *ProjectRepository) scanReturned(row pgx.Row, extra ...any) (*types.Proj
 		&result.Name,
 
 		&tempHeadline,
+
+		&result.UpdatedAt,
 
 		&result.Status,
 
@@ -1402,7 +1429,7 @@ func (r *ProjectRepository) updateThroughCore(ctx context.Context, id types.Iden
 	if err != nil {
 		return nil, err
 	}
-	if err := rules.RunUpdate(ctx, rulesHost(r.tx), "Project", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
+	if err := rules.RunUpdate(ctx, rulesHost(r.tx), "Project", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, NowColumns: []string{"updated_at"}}); err != nil {
 		return nil, behaviorNotFound(err, "Project", id)
 	}
 	return r.GetOne(ctx, id, nil)
@@ -1467,7 +1494,7 @@ func (r *ProjectRepository) upsertChanged(ctx context.Context, id types.Identity
 	if len(current) == 0 {
 		return false, nil
 	}
-	query := `SELECT "id", "name", "headline", "status", "status_entered_at", "_version" FROM project WHERE id = $1` + ` AND ` + fmt.Sprintf(`(%s) IS DISTINCT FROM (%s)`, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
+	query := `SELECT "id", "name", "headline", "updated_at", "status", "status_entered_at", "_version" FROM project WHERE id = $1` + ` AND ` + fmt.Sprintf(`(%s) IS DISTINCT FROM (%s)`, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
 	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...)); {
 	case err == nil:
 		return true, nil
@@ -1582,7 +1609,7 @@ func (r *ProjectRepository) upsertRow(ctx context.Context, input *types.Project,
 	}
 
 	query := fmt.Sprintf(
-		`INSERT INTO project (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "name", "headline", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
+		`INSERT INTO project (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "name", "headline", "updated_at", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
 		strings.Join(fields, ", "),
 		"("+strings.Join(placeholders, ", ")+")",
 		key.conflict,
@@ -1658,6 +1685,9 @@ func (r *ProjectRepository) UpsertMany(ctx context.Context, inputs []*ProjectCre
 	}
 	if update.Id {
 		return nil, fmt.Errorf("orm: UpsertMany of Project sets the fields an update sets, not id")
+	}
+	if update.UpdatedAt {
+		return nil, fmt.Errorf("orm: UpsertMany of Project sets the fields an update sets, not updatedAt")
 	}
 	if update.Version {
 		return nil, fmt.Errorf("orm: UpsertMany of Project sets the fields an update sets, not _version")
@@ -1800,7 +1830,7 @@ func (r *ProjectRepository) upsertBatches(ctx context.Context, inputs []*types.P
 		// The statement's update of each row a key holds sets nothing.
 		assignments := []string{key.keep}
 		query := fmt.Sprintf(
-			`INSERT INTO project (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "name", "headline", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
+			`INSERT INTO project (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "name", "headline", "updated_at", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
 			strings.Join(fieldNames, ", "),
 			strings.Join(valuePlaceholders, ", "),
 			key.conflict,
@@ -2030,10 +2060,7 @@ func (r *ProjectRepository) behaviorUpdateOne(ctx context.Context, id types.Iden
 		if err != nil {
 			return nil, err
 		}
-		if len(patch) == 0 && len(columns) == 0 {
-			return nil, fmt.Errorf("no fields to update")
-		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Project", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Project", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, NowColumns: []string{"updated_at"}, ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Project", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -2063,6 +2090,7 @@ func (r *ProjectRepository) UpdateMany(ctx context.Context, filter *ProjectFilte
 	}
 
 	// Set updated_at
+	setClauses = append(setClauses, "updated_at = statement_timestamp()")
 
 	// Set updated_by
 

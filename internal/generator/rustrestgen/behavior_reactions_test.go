@@ -591,9 +591,24 @@ async fn cases(db: Arc<Database>) {
     let (t8, _) = db.task("Kickoff", &p8).await;
     db.drained().await;
     assert_eq!(db.text("project", "headline", &p8_text).await, None, "no headline before a task starts");
+    let updated_at = || async {
+        db.client
+            .query_one(
+                "SELECT (extract(epoch FROM updated_at) * 1000000)::bigint FROM project WHERE id::text = $1",
+                &[&p8_text],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let before = updated_at().await;
     lee.task.status.transition(t8, to("doing"), None).await.unwrap();
     db.wait_text("project", "headline", &p8_text, Some("Kickoff")).await;
     db.drained().await;
+    // The set, the project's one write, stamps its updatedAt with the
+    // database's clock, as a repository's update would.
+    let after = updated_at().await;
+    assert!(after > before, "the set stamps the project's updatedAt: {after}, before it {before}");
     assert_eq!(db.status("project", &p8_text).await, "active", "a set moves no status");
     let heard: i64 = db
         .client

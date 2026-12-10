@@ -758,6 +758,15 @@ export interface RulesTable {
    * image leaves it out. Absent for none.
    */
   readonly audit?: readonly RulesColumn[];
+  /**
+   * The updatedAt column an update of a row's own or owned fields sets to
+   * the database's clock when another row's command writes it (a Reactions
+   * set or move through a link, on each row that points at the row, or on
+   * hearing a linking row, #818), as a repository's update of the row
+   * would; the command's own row takes its caller's nowColumns instead.
+   * Absent for a table no Reactions rule writes, or with no updatedAt.
+   */
+  readonly updatedAt?: string;
   /** The uses, in the type's list order: each one the table implements, then each field's. */
   readonly uses: readonly RulesUse[];
   /** The queue the table's armed deadlines are messages of; absent when no behavior of it arms any. */
@@ -2977,7 +2986,8 @@ function live(table: RulesTable): string {
  *     each unless a row of the key is back, with no fence. The command's
  *     own row binds its own columns from options.ownColumns when the caller
  *     encoded them, and an update of it sets options.nowColumns to the
- *     database's clock;
+ *     database's clock; an update of another row's columns sets its
+ *     table's updatedAt to that clock (#818);
  *  2. a deadline command's spend of its arming, or a claimed change's of
  *     its message (spend), which must delete one message;
  *  3. each sub-table row write, an insert that must add one row, an update
@@ -3042,6 +3052,12 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
             sets.push(`${quote(column)} = ${stampNow(dialect)}`);
             assignedCols.add(column);
           }
+        } else if (table.updatedAt !== undefined && assigned.length > 0 && !assignedCols.has(table.updatedAt)) {
+          // Another row a rule of the command writes (a Reactions set or
+          // move through a link or on each row, #818) takes the clock a
+          // repository's update stamps.
+          sets.push(`${quote(table.updatedAt)} = ${stampNow(dialect)}`);
+          assignedCols.add(table.updatedAt);
         }
         // The version moves on with every write, the core's own: on
         // Postgres @optimistic's trigger sets it to the same value.

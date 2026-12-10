@@ -243,6 +243,17 @@ type Table struct {
 	// column, and for one whose behaviors read none.
 	Audit []Column `json:"audit,omitempty"`
 
+	// UpdatedAt is the updatedAt column of a table a Reactions rule writes
+	// another row of (#818): the table a then's link points at, the table
+	// a then's each names, and the table of a use whose allTerminal or
+	// anyTerminal rule moves or sets it on a linking row's write. An
+	// adapter sets it to the database's clock on an update of such a row's
+	// own or owned fields that is not the command's own row, as a
+	// repository's update would; the command's own row takes its caller's
+	// NowColumns. Absent for a table no rule writes so, and for one with no
+	// scalar updatedAt.
+	UpdatedAt string `json:"updatedAt,omitempty"`
+
 	// Uses are the type's table uses, implements and field uses, in the
 	// type's list order.
 	Uses []Use `json:"uses"`
@@ -774,6 +785,7 @@ func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	// Mark tables targeted by an Approvals gate's requirementsFrom so the core
 	// validates requirement rows at write time (#625).
 	attachRequirementValidators(schema, layout)
+	attachUpdatedAt(schema, layout, tables)
 	layout.TenantTables = tenantTablesOf(schema)
 	return layout, nil
 }
@@ -892,6 +904,82 @@ func attachRequirementValidators(schema *ir.Schema, layout *Layout) {
 			}
 		}
 	}
+}
+
+// attachUpdatedAt names on each table of layout a Reactions rule writes
+// another row of (reactionsWritten) its updatedAt column, a scalar one of
+// the table's model, so an adapter stamps an update of such a row with the
+// database's clock as a repository's update would (#818).
+func attachUpdatedAt(schema *ir.Schema, layout *Layout, tables []sqlutil.TableModel) {
+	for _, td := range sqlutil.TableTypes(schema) {
+		for _, ref := range td.TableBehaviors() {
+			if ref.Name != "Reactions" {
+				continue
+			}
+			for _, name := range reactionsWritten(schema, td, ref.Config) {
+				table := layout.Types[name]
+				if table == nil || table.UpdatedAt != "" {
+					continue
+				}
+				for i := range tables {
+					if tables[i].Type != name {
+						continue
+					}
+					c := tables[i].AuditColumn(sqlutil.AuditUpdatedAt)
+					if c != nil && c.Def != nil && c.Relation == "" && !c.Def.TypeRef.IsArray && !c.Def.TypeRef.IsMap {
+						table.UpdatedAt = c.Name
+					}
+				}
+			}
+		}
+	}
+}
+
+// reactionsWritten are the tables whose rows a Reactions use of td with
+// config writes under another row's command (#818): the table each rule's
+// then.link points at (a to-one relation of td's), the table its
+// then.each names, and td when an allTerminal or anyTerminal rule moves or
+// sets td's row on a linking row's write. None for a config that does not
+// read; the build holds the names to the schema.
+func reactionsWritten(schema *ir.Schema, td *ir.TypeDef, config json.RawMessage) []string {
+	var parsed struct {
+		Rules []struct {
+			When struct {
+				AllTerminal json.RawMessage `json:"allTerminal"`
+				AnyTerminal json.RawMessage `json:"anyTerminal"`
+			} `json:"when"`
+			Then struct {
+				Link *string `json:"link"`
+				Each *struct {
+					Schema string `json:"schema"`
+				} `json:"each"`
+			} `json:"then"`
+		} `json:"rules"`
+	}
+	if len(config) == 0 || json.Unmarshal(config, &parsed) != nil {
+		return nil
+	}
+	var out []string
+	add := func(name string) {
+		if name != "" && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	for _, rule := range parsed.Rules {
+		switch {
+		case rule.Then.Each != nil:
+			add(rule.Then.Each.Schema)
+		case rule.Then.Link != nil:
+			for _, fd := range td.Fields {
+				if fd != nil && fd.Name == *rule.Then.Link && !fd.TypeRef.IsArray && sqlutil.IsTableRelation(schema, fd) {
+					add(fd.TypeRef.Name)
+				}
+			}
+		case rule.When.AllTerminal != nil || rule.When.AnyTerminal != nil:
+			add(td.Name)
+		}
+	}
+	return out
 }
 
 // declarationsOf is the declaration file of each declarative behavior

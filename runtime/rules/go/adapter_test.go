@@ -244,6 +244,83 @@ func TestAnUpdateOfTheCommandsOwnRowSetsItsNowColumnsToTheDatabasesClock(t *test
 	})
 }
 
+// TestAnUpdateOfAnotherRowSetsItsUpdatedAtToTheDatabasesClock holds a
+// table's UpdatedAt to the database's clock (#818): a command's update of
+// another row's own fields, a Reactions set through a link or on each row
+// that points here, and of its owned fields, a move through a link, stamps
+// it as a repository's update would; the command's own row takes its
+// caller's NowColumns alone.
+func TestAnUpdateOfAnotherRowSetsItsUpdatedAtToTheDatabasesClock(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createOrders(t, db, "order")
+		insertOrder(t, db, uuidColumn, "Desk", "draft", 1000)
+		insertOrder(t, db, absentColumn, "Lamp", "draft", 1000)
+		layout := orderLayout("Identity.UUID", false)
+		layout.Types["Order"].UpdatedAt = "updated_at"
+		core := script(t, changed(`{"rows":[
+			{"kind":"update","type":"Order","key":"`+uuidKey+`","expectedVersion":1,"own":{"title":"Chair"},"owned":{}},
+			{"kind":"update","type":"Order","key":"`+absentKey+`","expectedVersion":1,"own":{"title":"Shelf"},"owned":{}}
+		]}`))
+		var rec *recorded
+		err := inTx(t, db, rules.Host{Core: core, Layout: layout}, func(_ *rulestest.Tx, store rules.Store) rules.Store {
+			wrapped, r := record(store)
+			rec = r
+			return wrapped
+		}, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.Execute(context.Background(), host, "Order", transition(uuidKey, "paid"), nil)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := "statement_timestamp()"
+		if db.Dialect == rules.DialectSQLite {
+			now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+		}
+		p := db.P
+		wantStatements(t, "unit", rec.applied[0], []rules.Statement{
+			{
+				Text:   fmt.Sprintf(`UPDATE "order" SET "title" = %s, "_version" = "_version" + 1 WHERE "id" = %s AND "_version" = %s`, p(1), p(2), p(3)),
+				Values: []any{"Chair", uuidColumn, int64(1)},
+				Expect: 1,
+			},
+			{
+				Text:   fmt.Sprintf(`UPDATE "order" SET "title" = %s, "updated_at" = %s, "_version" = "_version" + 1 WHERE "id" = %s AND "_version" = %s`, p(1), now, p(2), p(3)),
+				Values: []any{"Shelf", absentColumn, int64(1)},
+				Expect: 1,
+			},
+		})
+		rows := db.Rows(t, `SELECT id, updated_at FROM "order" ORDER BY title`)
+		for _, row := range rows {
+			stamped := row[1] != nil
+			if want := fmt.Sprint(row[0]) == absentColumn; stamped != want {
+				t.Errorf("order %v: updated_at = %v, want stamped %v", row[0], row[1], want)
+			}
+		}
+
+		// Another row's owned fields, a move, stamp it too.
+		owned := script(t, changed(`{"rows":[
+			{"kind":"update","type":"Order","key":"`+absentKey+`","expectedVersion":2,"owned":{"status":{"status":"paid","enteredAt":2000}}}
+		]}`))
+		err = inTx(t, db, rules.Host{Core: owned, Layout: layout}, func(_ *rulestest.Tx, store rules.Store) rules.Store {
+			wrapped, r := record(store)
+			rec = r
+			return wrapped
+		}, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.Execute(context.Background(), host, "Order", transition(uuidKey, "paid"), nil)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantStatements(t, "unit", rec.applied[0], []rules.Statement{{
+			Text:   fmt.Sprintf(`UPDATE "order" SET "status" = %s, "status_entered_at" = %s, "updated_at" = %s, "_version" = "_version" + 1 WHERE "id" = %s AND "_version" = %s`, p(1), p(2), now, p(3), p(4)),
+			Values: []any{"paid", at(db, 2000), absentColumn, int64(2)},
+			Expect: 1,
+		}})
+	})
+}
+
 func TestAMovedRowRunsAgainAndOneThatKeepsMovingIsBusy(t *testing.T) {
 	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
 		createOrders(t, db, "order")

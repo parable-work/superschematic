@@ -3040,7 +3040,7 @@
           "error": {
             "class": "SchemaDocumentError",
             "code": "invalid_schema",
-            "message": "schema: /types/Task/behaviors/1: must match \"then\" schema; /types/Task/behaviors/1/config/rules/0/then/set/note: must match exactly one schema in oneOf; /types/Task/behaviors/1/config/rules/0/then/set/note: must be object; /types/Task/behaviors/1/config/rules/0/then/set/note: must be object; /types/Task/behaviors/1/config/rules/0/then/set/note: must be string,number,boolean,null",
+            "message": "schema: /types/Task/behaviors/1: must match \"then\" schema; /types/Task/behaviors/1/config/rules/0/then/set/note: must match exactly one schema in oneOf; /types/Task/behaviors/1/config/rules/0/then/set/note: must be object; /types/Task/behaviors/1/config/rules/0/then/set/note: must be object; /types/Task/behaviors/1/config/rules/0/then/set/note: must be object; /types/Task/behaviors/1/config/rules/0/then/set/note: must be object; /types/Task/behaviors/1/config/rules/0/then/set/note: must be string,number,boolean,null",
             "details": {
               "issues": [
                 {
@@ -3050,6 +3050,14 @@
                 {
                   "path": "/types/Task/behaviors/1/config/rules/0/then/set/note",
                   "message": "must match exactly one schema in oneOf"
+                },
+                {
+                  "path": "/types/Task/behaviors/1/config/rules/0/then/set/note",
+                  "message": "must be object"
+                },
+                {
+                  "path": "/types/Task/behaviors/1/config/rules/0/then/set/note",
+                  "message": "must be object"
                 },
                 {
                   "path": "/types/Task/behaviors/1/config/rules/0/then/set/note",

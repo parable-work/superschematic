@@ -333,6 +333,7 @@ const rulesLayoutJSON = `{
           "type": "string"
         }
       ],
+      "updatedAt": "updated_at",
       "uses": [
         {
           "id": "Reactions",

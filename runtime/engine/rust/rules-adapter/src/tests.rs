@@ -74,6 +74,7 @@ pub(crate) fn order_table() -> Table {
         live: None,
         own: vec![Column::new("title", "title", "string")],
         audit: Vec::new(),
+        updated_at: None,
         uses: vec![Use {
             id: "status".into(),
             behavior: "Workflow".into(),
@@ -162,6 +163,7 @@ impl Behavior for Toy {
             .operation("clear", true)
             .operation("walk", false)
             .operation("mint", true)
+            .operation("retitle", true)
             .operation("holding", false)
             .table_operation("rows", false)
             .table_operation("touch", true)
@@ -303,6 +305,17 @@ impl Behavior for Toy {
                 for n in 0u64.. {
                     cx.read_row("Order", &n.to_string())?;
                 }
+                Ok(Value::Null)
+            }
+            // An update of the own fields of the Order of params' key, as
+            // a Reactions set through a link writes another row (#818).
+            "retitle" => {
+                let key = params
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let title = params.get("title").cloned().unwrap_or(Value::Null);
+                cx.update_on("Order", key, &json!({ "title": title }))?;
                 Ok(Value::Null)
             }
             "mint" => {
@@ -931,6 +944,7 @@ fn audited_table() -> Table {
     });
     Table {
         audit: vec![Column::new("createdBy", "created_by", "Identity.UUID")],
+        updated_at: None,
         spec: TypeSpec::new("Order")
             .with(UseSpec::on_field("status", "Workflow", flow))
             .with_field(FieldSpec::new("title", "string"))
@@ -2653,6 +2667,7 @@ fn probe_table() -> Table {
             Column::new("data", "data", "Generic.JSON"),
         ],
         audit: Vec::new(),
+        updated_at: None,
         uses: vec![Use {
             id: "Toy".into(),
             behavior: "Toy".into(),
@@ -3562,6 +3577,73 @@ fn an_operation_of_the_table_writes_each_row_its_calls_reach_held_to_its_version
         json!({"touched": 0})
     );
     assert_eq!(store.applied(), [Vec::<Statement>::new()]);
+}
+
+/// An update of another row's own fields, which a rule of the command sets
+/// (#818), sets its table's `updated_at` to the database's clock, as a
+/// repository's update of the row would; the command's own row takes its
+/// caller's now columns alone, and a table that names no `updated_at`
+/// stamps none.
+#[test]
+fn an_update_of_another_rows_own_fields_sets_its_updated_at_to_the_databases_clock() {
+    // The layout document names the column `updatedAt`, as the generator
+    // writes it.
+    let mut stamped = toy_table();
+    stamped.updated_at = Some("updated_at".into());
+    let json = serde_json::to_value(&stamped).expect("a table encodes");
+    assert_eq!(json.get("updatedAt"), Some(&json!("updated_at")));
+    let read: Table = serde_json::from_value(json).expect("a table decodes");
+    assert_eq!(read.updated_at.as_deref(), Some("updated_at"));
+    let core = toy();
+    for (dialect, now) in [
+        (Dialect::Postgres, "statement_timestamp()"),
+        (Dialect::Sqlite, "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"),
+    ] {
+        let texts = |updated_at: Option<&str>, key: &str| -> Vec<String> {
+            let mut table = toy_table();
+            table.updated_at = updated_at.map(str::to_owned);
+            let layout = Layout::new([table]);
+            let host = Host::new(&core, &layout).with_clock(|| 2000);
+            let store = MemoryStore::new(dialect, Some(draft_row_of_toy()));
+            block(run::execute(
+                &host,
+                &store,
+                "Order",
+                toy_op("retitle", json!({"key": key, "title": "Chair"})),
+                &ExecuteOptions::default(),
+            ))
+            .expect("applied");
+            let mut applied = store.applied();
+            assert_eq!(applied.len(), 1, "one unit");
+            // The command's own row's write, which moves its version alone,
+            // then the row its rule set, when another.
+            applied
+                .remove(0)
+                .into_iter()
+                .map(|statement| statement.text)
+                .filter(|text| text.contains(r#""title""#))
+                .collect()
+        };
+        let (key, version) = match dialect {
+            Dialect::Postgres => ("$2", "$3"),
+            Dialect::Sqlite => ("?2", "?3"),
+        };
+        let title = match dialect {
+            Dialect::Postgres => "$1",
+            Dialect::Sqlite => "?1",
+        };
+        assert_eq!(
+            texts(Some("updated_at"), ABSENT),
+            [format!(
+                r#"UPDATE "order" SET "title" = {title}, "updated_at" = {now}, "_version" = "_version" + 1 WHERE "id" = {key} AND "_version" = {version}"#
+            )]
+        );
+        let unstamped = format!(
+            r#"UPDATE "order" SET "title" = {title}, "_version" = "_version" + 1 WHERE "id" = {key} AND "_version" = {version}"#
+        );
+        assert_eq!(texts(None, ABSENT), std::slice::from_ref(&unstamped));
+        assert_eq!(texts(Some("updated_at"), KEY), [unstamped]);
+    }
 }
 
 /// Preconditions of `entries`, by use id.
