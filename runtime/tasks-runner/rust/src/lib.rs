@@ -24,5 +24,7 @@ pub use error::Error;
 pub use forge::{ForgeClient, ServiceSpec};
 pub use plan::translate_plan;
 pub use pods::{PodsClient, ServiceContainerSpec, TransferDirection, TransferView};
-pub use runner::{build_pack_paths_script, canonical_paths_digest_from_archive, Runner};
+pub use runner::{
+    build_pack_paths_script, build_task_run_script, canonical_paths_digest_from_archive, Runner,
+};
 pub use store::{open_output_store, sha256_file, HttpObjectStore, LocalFileStore, OutputStore};

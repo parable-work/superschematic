@@ -1292,12 +1292,16 @@ fn run_host_git_vec(args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-fn build_task_run_script(argv: &[String], env: &BTreeMap<String, String>) -> String {
+/// Builds the shell script executed inside a pod to run a task's command with
+/// its declared environment. Exports `SOURCE_DATE_EPOCH=0` by default for
+/// reproducible build outputs before applying task-specific `env` overrides.
+pub fn build_task_run_script(argv: &[String], env: &BTreeMap<String, String>) -> String {
     let mut parts = vec![
         String::from("set -e"),
         String::from(
             "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'",
         ),
+        String::from("export SOURCE_DATE_EPOCH=0"),
         String::from("WS=\"$PWD\""),
         String::from("mkdir -p \"$WS/.task-outputs\" \"$WS/.task-uses\""),
         String::from("export TASK_OUTPUTS=\"$WS/.task-outputs\""),

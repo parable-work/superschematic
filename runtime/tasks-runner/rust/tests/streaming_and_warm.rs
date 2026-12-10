@@ -11,10 +11,10 @@ use base64::Engine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use superschematic_tasks_runner::{
-    build_pack_paths_script, canonical_paths_digest_from_archive, open_output_store, parse_args,
-    parse_cache_mount_entry, sha256_file, CacheMountSpec, ForgeClient, GitMode, HttpObjectStore,
-    LocalFileStore, OutputStore, ParsedArgs, PodsClient, Runner, RunnerConfig,
-    DEFAULT_INLINE_FILE_LIMIT_BYTES,
+    build_pack_paths_script, build_task_run_script, canonical_paths_digest_from_archive,
+    open_output_store, parse_args, parse_cache_mount_entry, sha256_file, CacheMountSpec,
+    ForgeClient, GitMode, HttpObjectStore, LocalFileStore, OutputStore, ParsedArgs, PodsClient,
+    Runner, RunnerConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -1484,4 +1484,24 @@ fn pack_paths_skips_missing_literals_and_canonical_digest_ignores_mtime() {
         superschematic_tasks::digest_paths(&repo1, &paths_literal).expect("direct digest_paths");
     assert_eq!(canonical1, canonical2);
     assert_eq!(canonical1, expected);
+}
+
+#[test]
+fn task_run_script_exports_source_date_epoch_zero_and_allows_env_override() {
+    let default_script = build_task_run_script(&["echo".into(), "ok".into()], &BTreeMap::new());
+    assert!(default_script.contains("export SOURCE_DATE_EPOCH=0;"));
+
+    let mut custom_env = BTreeMap::new();
+    custom_env.insert("SOURCE_DATE_EPOCH".into(), "1700000000".into());
+    let override_script = build_task_run_script(&["echo".into(), "ok".into()], &custom_env);
+    let default_pos = override_script
+        .find("export SOURCE_DATE_EPOCH=0;")
+        .expect("default SOURCE_DATE_EPOCH");
+    let override_pos = override_script
+        .find("export SOURCE_DATE_EPOCH='1700000000';")
+        .expect("override SOURCE_DATE_EPOCH");
+    assert!(
+        override_pos > default_pos,
+        "task env SOURCE_DATE_EPOCH must override default SOURCE_DATE_EPOCH=0"
+    );
 }
