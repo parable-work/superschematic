@@ -1454,6 +1454,32 @@ run reads the row through the grants it holds now. An implementation that
 exports `mcpEventSubscriberPrincipal(deps)` answers who a subscriber is now
 instead. Without either, the recorded permissions stand.
 
+On a tenant-scoped database (`tenancy: { defaultScoped: true }`), the
+log, the subscriptions and the deliveries queue are tenant-scoped like any
+other table, and the TypeScript store names the tenant in every statement on
+them. On Postgres it sets `app.tenant_id` for each one, so row-level security
+admits it.
+
+- An occurrence is written in the tenant of its publish: the request's, or
+  the tenant the notifier routes the event in, which is its row's.
+- A subscription is kept in its subscriber's tenant, the request's, and
+  `events/unsubscribe` finds it only there.
+- `events/poll` and `events/stream` read the caller's tenant's occurrences
+  alone.
+- A fan-out reaches the subscriptions of the occurrence's tenant alone, and
+  the deliverer reads a subscription in its delivery's tenant.
+- Each tenant's log numbers its occurrences from 1, so a cursor belongs to
+  one tenant and says nothing of another's events. Retention, and
+  `maxRetainedEvents`, keep each tenant's newest occurrence.
+- A publish, a read or a subscription with no tenant is refused
+  (`NoTenantError`), as a repository refuses a write.
+
+Marking the three tables `@tenantGlobal()` instead makes them the
+deployment's. Every reader still sees only the events of rows it reads, but
+a person who is a member of two tenants and subscribes at one host is also
+sent the events of the rows they read in the other, and one sequence numbers
+every tenant's occurrences (#1166).
+
 A `@worker` of that queue runs the generated `mcpEventDeliverer`, in a
 container, not in a Workers drain. It POSTs the same body as the Go server:
 the occurrence and the `subscriptionId`. It signs with the subscription's
