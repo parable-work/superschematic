@@ -275,6 +275,20 @@ pub trait Authenticator: Send + Sync + 'static {
         has_any_permission(held, required)
     }
 
+    /// Whether [`Authenticator::permits`] is a rule of the project's own
+    /// rather than the default [`has_any_permission`]. A generated server's
+    /// behavior operations then hand the behaviors' core the permissions
+    /// their API names that `permits` grants the caller, which the core
+    /// holds the caller to by name, so it admits what the routes would and
+    /// no more (D103, [`matched_permissions`]). An authenticator that
+    /// overrides `permits` says so here; one that wraps another answers
+    /// what the one whose `permits` it answers with does. The default is
+    /// `false`: the core checks the caller's own permissions by its dotted
+    /// rule.
+    fn has_own_matcher(&self) -> bool {
+        false
+    }
+
     /// Told of each call of the operation `operation` once its caller is
     /// established, and before its permissions are checked, so a refused
     /// call is told too (D156): what records a call in the access log
@@ -307,6 +321,10 @@ impl<A: Authenticator + ?Sized> Authenticator for Arc<A> {
         (**self).permits(held, required)
     }
 
+    fn has_own_matcher(&self) -> bool {
+        (**self).has_own_matcher()
+    }
+
     async fn called(
         &self,
         principal: Option<&Principal>,
@@ -333,6 +351,30 @@ pub fn has_any_permission(held: &[String], required: &[String]) -> bool {
         || required
             .iter()
             .any(|need| held.iter().any(|have| covers(have, need)))
+}
+
+/// Each of `catalog` that `authenticator.permits` grants a caller holding
+/// `held`, once and in the catalog's order: the permissions a generated
+/// server hands the behaviors' core for a caller under an authenticator
+/// with a matcher of its own ([`Authenticator::has_own_matcher`]), which
+/// the core holds the caller to by name (D103). A permission the catalog
+/// does not name is one the matcher was not asked about, and the caller
+/// does not hold it.
+pub fn matched_permissions(
+    authenticator: &dyn Authenticator,
+    held: &[String],
+    catalog: &[&str],
+) -> Vec<String> {
+    let mut matched: Vec<String> = Vec::new();
+    for permission in catalog {
+        if permission.is_empty() || matched.iter().any(|m| m == permission) {
+            continue;
+        }
+        if authenticator.permits(held, &[(*permission).to_owned()]) {
+            matched.push((*permission).to_owned());
+        }
+    }
+    matched
 }
 
 /// The permission gate for a caller already established: the rule the
@@ -525,6 +567,58 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(ToString::to_string).collect()
+    }
+
+    /// An authenticator whose `permits` is the project's own: root holds
+    /// every permission, and every other permission holds itself alone.
+    struct RootWins;
+
+    #[async_trait]
+    impl Authenticator for RootWins {
+        async fn authenticate(&self, _: &Parts) -> Result<Option<Principal>, ApiError> {
+            Ok(None)
+        }
+
+        fn permits(&self, held: &[String], required: &[String]) -> bool {
+            held.iter().any(|h| h == "root") || required.iter().any(|r| held.contains(r))
+        }
+
+        fn has_own_matcher(&self) -> bool {
+            true
+        }
+    }
+
+    /// An authenticator with the default rule.
+    struct Dotted;
+
+    #[async_trait]
+    impl Authenticator for Dotted {
+        async fn authenticate(&self, _: &Parts) -> Result<Option<Principal>, ApiError> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn matched_permissions_are_the_catalogs_that_the_matcher_grants_by_name() {
+        let catalog = ["orders.ship", "orders.cancel", "orders.ship", ""];
+        let own: Arc<dyn Authenticator> = Arc::new(RootWins);
+        assert!(own.has_own_matcher(), "an Arc answers what it holds");
+        assert_eq!(
+            matched_permissions(own.as_ref(), &strings(&["root"]), &catalog),
+            strings(&["orders.ship", "orders.cancel"])
+        );
+        // orders covers orders.ship by the dotted rule, not by this one.
+        assert!(matched_permissions(own.as_ref(), &strings(&["orders"]), &catalog).is_empty());
+        assert_eq!(
+            matched_permissions(own.as_ref(), &strings(&["orders.cancel"]), &catalog),
+            strings(&["orders.cancel"])
+        );
+        let dotted: Arc<dyn Authenticator> = Arc::new(Dotted);
+        assert!(!dotted.has_own_matcher());
+        assert_eq!(
+            matched_permissions(dotted.as_ref(), &strings(&["orders"]), &catalog),
+            strings(&["orders.ship", "orders.cancel"])
+        );
     }
 
     #[test]

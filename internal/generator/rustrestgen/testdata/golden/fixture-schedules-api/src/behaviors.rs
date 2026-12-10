@@ -21,7 +21,7 @@
 //! `problem_wake_ups_events` with `run_problem_wake_ups_event` as the handlers
 //! in the HTTP runtime's claim loop.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use http::StatusCode;
@@ -31,7 +31,9 @@ use serde_json::{Map, Value};
 use superschematic_http_runtime::postgres::{tokio_postgres, Pool};
 use superschematic_http_runtime::queue::{PostgresQueue, QueueDefinition};
 use superschematic_http_runtime::worker::{Claimed, SelfCompleting};
-use superschematic_http_runtime::{wake, ApiError, BoxError, RequestContext};
+use superschematic_http_runtime::{
+    matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext,
+};
 use superschematic_rules_adapter::{
     postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal,
     TableChange,
@@ -341,14 +343,38 @@ pub const RULES_LAYOUT: &str = r#"{
 #[derive(Clone)]
 pub struct Behaviors {
     pool: Pool,
+    /// The router's authenticator, when its permission rule is the
+    /// project's own (`matched_by`).
+    matcher: Option<Arc<dyn Authenticator>>,
 }
 
 impl Behaviors {
     /// The behavior operations' runner on `pool`, a pool of fixture-schedules-db.
     pub fn new(pool: Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            matcher: None,
+        }
+    }
+
+    /// The runner whose callers hold, for the core, each of
+    /// BEHAVIOR_PERMISSIONS that `authenticator.permits` grants them, by
+    /// name, when that rule is the project's own
+    /// (`Authenticator::has_own_matcher`), so the core admits what the
+    /// routes would and no more (D103); with the default rule the core
+    /// checks a caller's own permissions by its dotted rule. The router
+    /// hands it its authenticator.
+    #[must_use]
+    pub fn matched_by(mut self, authenticator: Arc<dyn Authenticator>) -> Self {
+        self.matcher = authenticator.has_own_matcher().then_some(authenticator);
+        self
     }
 }
+
+/// The permissions the API's catalog and its behavior operations name: the
+/// ones a caller's permissions are matched against under an authenticator
+/// with a rule of its own (`Behaviors::matched_by`).
+const BEHAVIOR_PERMISSIONS: &[&str] = &["problems.schedule"];
 
 /// The core with the behaviors superschematic-rules-behaviors registers,
 /// built once per process: a `Core` is `Send` and `Sync`, so one serves
@@ -385,15 +411,32 @@ fn host() -> Host<'static> {
 /// each left out for a user, its run's Agent and its assurance (D200);
 /// else a calling service standing in for an end user, which holds none
 /// (D37); else no one.
-fn caller(ctx: &RequestContext) -> Caller {
+///
+/// Under an authenticator whose rule is the project's own
+/// (`Behaviors::matched_by`), the principal holds each of
+/// BEHAVIOR_PERMISSIONS that rule grants it, by name alone (D103).
+fn caller(behaviors: &Behaviors, ctx: &RequestContext) -> Caller {
     if let Some(principal) = &ctx.principal {
-        let mut permissions: Vec<&str> = Vec::new();
-        for permission in &principal.permissions {
-            if !permissions.contains(&permission.as_str()) {
-                permissions.push(permission);
+        let mut caller = match &behaviors.matcher {
+            Some(authenticator) => Caller::new(
+                principal.subject.clone(),
+                matched_permissions(
+                    authenticator.as_ref(),
+                    &principal.permissions,
+                    BEHAVIOR_PERMISSIONS,
+                ),
+            )
+            .with_exact_permissions(),
+            None => {
+                let mut permissions: Vec<&str> = Vec::new();
+                for permission in &principal.permissions {
+                    if !permissions.contains(&permission.as_str()) {
+                        permissions.push(permission);
+                    }
+                }
+                Caller::new(principal.subject.clone(), permissions)
             }
-        }
-        let mut caller = Caller::new(principal.subject.clone(), permissions);
+        };
         let named = |kind: &str| (kind != "user").then(|| kind.to_owned());
         caller.kind = named(principal.kind.as_str());
         caller.acting_for = principal.acting_for.as_ref().map(|a| a.subject.clone());
@@ -454,7 +497,7 @@ where
         use_id,
         operation,
         params,
-        caller(ctx),
+        caller(behaviors, ctx),
     )
     .await;
     match ran {

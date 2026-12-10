@@ -3231,7 +3231,10 @@ matcher was not asked about, and the caller does not hold it. That leaves
 out the `.override` Stock and Calendar derive from their permission, and
 a permission only an Approvals row names; and an Approvals requirement
 still counts its signers, whose permissions the database holds, by the
-default rule. A Rust server has no such matcher. A calling
+default rule. A Rust server's matcher is its authenticator's own
+`permits`, which an authenticator that overrides it reports through
+`has_own_matcher`: the behavior handlers then ask it about the catalog's
+permissions in the same way. A calling
 service with no end user holds no permission there. The permission catalog
 lists `orders.ship` under the operation, and `@seedRoles`' coverage counts
 it.

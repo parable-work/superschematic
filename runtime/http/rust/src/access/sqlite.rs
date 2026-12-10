@@ -289,6 +289,12 @@ impl Authenticator for GrantAuthenticator {
         }
     }
 
+    fn has_own_matcher(&self) -> bool {
+        self.inner
+            .as_ref()
+            .is_some_and(|inner| inner.has_own_matcher())
+    }
+
     async fn called(
         &self,
         principal: Option<&Principal>,

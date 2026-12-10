@@ -410,6 +410,10 @@ func (o *APIOutput) BehaviorUses() []string {
 		adapter = append(adapter, "Assurance", "Error", "Refusal")
 		runtime = append(runtime, "ApiError", "RequestContext")
 	}
+	if o.BehaviorMatcher() {
+		// The caller holds what the authenticator's own rule grants (D103).
+		runtime = append(runtime, "matched_permissions", "Authenticator")
+	}
 	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() {
 		adapter = append(adapter, "ExecuteOptions")
 	}
@@ -443,7 +447,9 @@ func (o *APIOutput) BehaviorUses() []string {
 		postgresItems = append(postgresItems, "deadpool_postgres")
 		runtime = append(runtime, "orm")
 	} else if o.HasTenancy && (o.HasBehaviorOperations() || len(o.BehaviorWorkers) > 0) {
-		// apply_tenant_local sets Postgres transaction-local tenant settings (#923).
+		// apply_tenant_local sets Postgres transaction-local tenant
+		// settings (#923); audit_user is the user an operation stamps
+		// (D103).
 		runtime = append(runtime, "orm")
 	}
 	pool := rustutil.UseLine(o.RuntimeCrateIdent+"::postgres", postgresItems)
@@ -822,6 +828,10 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 			"use "+o.RuntimeCrateIdent+"::orm;",
 			"use "+o.RuntimeCrateIdent+"::orm::sqlite::Database;",
 		)
+	}
+	if o.BehaviorMatcher() {
+		// The caller holds what the authenticator's own rule grants (D103).
+		root = append(root, "matched_permissions", "Authenticator")
 	}
 	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() {
 		adapter = append(adapter, "ExecuteOptions")
