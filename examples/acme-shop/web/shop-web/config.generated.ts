@@ -13,6 +13,7 @@
 // bundle: a page's Content-Security-Policy must allow 'wasm-unsafe-eval'
 // in script-src (D55, amended).
 import { ShopApiSDK, type SDKConfig as ShopApiSDKConfig } from '@acme/shop-api-sdk';
+import { ShopStockSDK, type SDKConfig as ShopStockSDKConfig } from '@acme/shop-stock-sdk';
 
 /** The path of the site's config on its own origin. */
 export const CONFIG_PATH = '/__superschematic/config.json';
@@ -47,6 +48,8 @@ export interface ApiEndpoint<Client, Config extends { readonly baseUrl: string }
 export interface Apis {
   /** shop-api */
   readonly shopApi: ApiEndpoint<ShopApiSDK, ShopApiSDKConfig>;
+  /** shop-stock */
+  readonly shopStock: ApiEndpoint<ShopStockSDK, ShopStockSDKConfig>;
 }
 
 let loaded: Promise<SiteConfig> | undefined;
@@ -93,5 +96,6 @@ export async function loadApis(fetcher?: typeof fetch): Promise<Apis> {
   const config = await loadConfig(fetcher);
   return {
     shopApi: endpoint(addressOf(config, 'shop-api'), (options: ShopApiSDKConfig) => new ShopApiSDK(options)),
+    shopStock: endpoint(addressOf(config, 'shop-stock'), (options: ShopStockSDKConfig) => new ShopStockSDK(options)),
   };
 }

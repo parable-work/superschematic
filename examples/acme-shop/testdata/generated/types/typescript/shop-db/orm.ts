@@ -700,7 +700,9 @@ export const collectionPointTable: TableDefinition = {
  * key is the product's id. shop-stock's staff routes receive and count
  * them, and a checkout holds them at the price they sell for, in pounds.
  * Its available units at or below reorderAt make it low, which
- * shop-stock's job OrderRestocks finds.
+ * shop-stock's job OrderRestocks finds. Each change to a row notifies the
+ * servers that serve a subscription watching it (@notifyChanges, #696):
+ * shop-stock's listStock, which the site shop-web reads live.
  */
 export interface InventoryRow {
   id: T.IdentityUUID;

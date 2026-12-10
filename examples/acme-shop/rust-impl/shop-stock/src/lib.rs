@@ -43,8 +43,9 @@ use acme_shop_stock_api::database_types::orm::{
 use acme_shop_stock_api::database_types::{self, RestockStatus, STOCK_LOW_QUEUE};
 use acme_shop_stock_api::types::{self, IdentityUUID};
 use acme_shop_stock_api::{
-    BoxError, Deps, Handlers, Jobs, StockGetStockArgs, StockImplementation, StockReceiveStockArgs,
-    StockSalesImplementation, StockSalesStockSoldArgs, StockSetStockArgs, Workers,
+    BoxError, Deps, Handlers, Jobs, StockGetStockArgs, StockImplementation, StockListStockArgs,
+    StockReceiveStockArgs, StockSalesImplementation, StockSalesStockSoldArgs, StockSetStockArgs,
+    Workers,
 };
 use async_trait::async_trait;
 use http::StatusCode;
@@ -52,6 +53,7 @@ use serde_json::json;
 use superschematic_http_runtime::orm::{
     self, Caller, ConstraintKind, Equals, FindOptions, OrderBy, PageOptions, Text, WriteOptions,
 };
+use superschematic_http_runtime::page::Page;
 use superschematic_http_runtime::postgres::deadpool_postgres::Object;
 use superschematic_http_runtime::queue::{self, QueueDefinition};
 use superschematic_http_runtime::{ApiError, RequestContext, Shutdown};
@@ -211,16 +213,40 @@ pub struct Stock {
 
 #[async_trait]
 impl StockImplementation for Stock {
-    /// Every product the warehouse stocks.
-    async fn list_stock(&self, _ctx: RequestContext) -> Result<Vec<types::StockView>, ApiError> {
+    /// The stock of each product the warehouse stocks, a page at a time in
+    /// the order of the products' ids: those whose `low` the request's
+    /// filter keeps (D106), the low ones or the others, or all of them. A cursor
+    /// holds the id of the last product of the page before, and the page
+    /// starts after it, whether or not that product's stock still matches
+    /// the filter.
+    async fn list_stock(
+        &self,
+        _ctx: RequestContext,
+        args: StockListStockArgs,
+    ) -> Result<Page<types::StockView>, ApiError> {
+        let after: Option<IdentityUUID> = match &args.page.cursor {
+            Some(cursor) => Some(cursor.decode()?),
+            None => None,
+        };
         let client = connection(&self.deps).await?;
         let mut levels: Vec<_> = every_inventory(&self.deps, &client)
             .await?
             .iter()
             .map(view)
+            .filter(|level| after.is_none_or(|after| level.product_id.as_uuid() > after.as_uuid()))
+            .filter(|level| {
+                args.filter.low.as_ref().is_none_or(|by| {
+                    by.eq.is_none_or(|eq| eq == level.low)
+                        && by.ne.is_none_or(|ne| ne != level.low)
+                        && (by.in_.is_empty() || by.in_.contains(&level.low))
+                        && !by.not_in.contains(&level.low)
+                })
+            })
             .collect();
-        levels.sort_by_key(|level| level.product_id.to_string());
-        Ok(levels)
+        levels.sort_by_key(|level| *level.product_id.as_uuid());
+        let limit = usize::try_from(args.page.limit.max(1)).unwrap_or(usize::MAX);
+        levels.truncate(limit.saturating_add(1));
+        Page::from_rows(levels, args.page.limit, |level| level.product_id)
     }
 
     /// A product the warehouse has never stocked holds nothing.

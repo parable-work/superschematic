@@ -8,7 +8,8 @@
 // generated TypeScript SDK at that address. When the package is missing,
 // it scaffolds a minimal site there once, type-checked and built with
 // `bun build` (D101), which reads each API with a @subscribable operation
-// through the live client beside its SDK (#698).
+// through the live client beside its SDK, and shows the first read that
+// takes no argument live (#698).
 //
 // The config module imports each API's SDK: the SDKs validate through
 // superscalar, whose browser build a bundler takes through the `browser`
@@ -31,6 +32,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
+	"github.com/parable-work/superschematic/internal/generator/tsuigen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -69,10 +71,26 @@ type API struct {
 	// Live is the class of the live client beside the SDK (#698),
 	// `ShopApiLive`, which the build writes for an API with a
 	// @subscribable operation, and Reads those operations as the live
-	// client names them, `product.listProducts`. A scaffold sets them
-	// (LiveReads); both are empty for an API with none, or with no SDK.
+	// client names them, `product.listProducts`, with whether each takes
+	// an argument. A scaffold sets them (LiveReads); both are empty for an
+	// API with none, or with no SDK.
 	Live  string
-	Reads []string
+	Reads []sdkgen.LiveReadSignature
+
+	// UI is the npm name of the API's form and record models (#699),
+	// `@acme/shop-api-ui`, which the build writes beside the SDK of an API
+	// whose config sets ui; a scaffold sets it (UIs), and shows its first
+	// read through them. Empty otherwise.
+	UI string
+}
+
+// ReadNames are the operations of Reads, as the live client names them.
+func (a API) ReadNames() []string {
+	names := make([]string, len(a.Reads))
+	for i, read := range a.Reads {
+		names[i] = read.Operation
+	}
+	return names
 }
 
 // HasSDK reports whether the API's config generates a TypeScript SDK.
@@ -83,11 +101,18 @@ func (a API) HasSDK() bool { return a.Package != "" }
 // config; a nil SDKs takes every API to have one.
 type SDKs func(service string) bool
 
-// LiveReads returns the @subscribable operations of the API service named
-// service, `<namespace>.<operation>` as its SDK's live client names them,
-// sorted, or none when it has none or its schema cannot be read. Only a
-// scaffold asks, once, since reading an API's schema may load it.
-type LiveReads func(service string) []string
+// LiveReads returns the reads of the live client beside the SDK of the API
+// service named service, `<namespace>.<operation>` as the client names
+// them, sorted, each with whether it takes an argument
+// (sdkgen.LiveReadSignatures), or none when it has none or its schema
+// cannot be read. Only a scaffold asks, once, since reading an API's
+// schema may load it.
+type LiveReads func(service string) []sdkgen.LiveReadSignature
+
+// UIs reports whether the config of the API service named service sets ui
+// on its TypeScript SDK, so that the build writes its form and record
+// models beside it (#699). Only a scaffold asks.
+type UIs func(service string) bool
 
 // LiveClassName is the class of the live client beside the TypeScript SDK
 // of the API service named service (#698): its SDK's class, `ShopApiSDK`,
@@ -111,8 +136,11 @@ type Site struct {
 	// APIs are the APIs it calls, sorted by service.
 	APIs []API
 
-	// liveReads reads the live reads of each API a scaffold names.
+	// liveReads reads the live reads of each API a scaffold names, and
+	// uis whether it has form and record models.
 	liveReads LiveReads
+	uis       UIs
+	naming    naming.Naming
 }
 
 // LiveAPI returns the first API the site calls that has a live client,
@@ -124,6 +152,39 @@ func (s *Site) LiveAPI() *API {
 		}
 	}
 	return nil
+}
+
+// FirstRead is the read a scaffold calls: an API with a live client, and
+// the first of its reads that takes no argument.
+type FirstRead struct {
+	API  *API
+	Read sdkgen.LiveReadSignature
+}
+
+// FirstRead returns the first read of an API the site calls, in the order
+// of APIs and then of reads, that takes no argument, which the scaffold
+// reads live and shows; nil when every read takes one, since the scaffold
+// cannot know an argument.
+func (s *Site) FirstRead() *FirstRead {
+	for i := range s.APIs {
+		for _, read := range s.APIs[i].Reads {
+			if read.NoArguments {
+				return &FirstRead{API: &s.APIs[i], Read: read}
+			}
+		}
+	}
+	return nil
+}
+
+// ScaffoldDependencies are what the scaffold's package.json names: the
+// SDKs the config imports (Dependencies), then the form and record models
+// its src/main.ts shows its first read through, when it does.
+func (s *Site) ScaffoldDependencies() []tsutil.Dependency {
+	out := s.Dependencies()
+	if first := s.FirstRead(); first != nil && first.API.UI != "" {
+		out = append(out, tsutil.Dependency{Name: first.API.UI, Spec: tsutil.WorkspaceSpec})
+	}
+	return out
 }
 
 // Dependencies are what the site's package depends on for the packages
@@ -153,8 +214,10 @@ func (s *Site) SDKPackages() []string {
 // Of reads what the generator writes for the Site schema s, with an SDK
 // client for each API it calls whose config generates a TypeScript SDK. A
 // scaffold reads each such API through its live client when reads names a
-// @subscribable operation of it; a nil reads names none.
-func Of(s *ir.Schema, n naming.Naming, sdks SDKs, reads LiveReads) (*Site, error) {
+// @subscribable operation of it, and shows its first read through the
+// API's form and record models when uis says it has them; a nil reads or
+// uis names none.
+func Of(s *ir.Schema, n naming.Naming, sdks SDKs, reads LiveReads, uis UIs) (*Site, error) {
 	if s == nil || s.Kind != ir.SchemaKindSite {
 		return nil, errors.New("sitegen: not a Site schema")
 	}
@@ -171,6 +234,8 @@ func Of(s *ir.Schema, n naming.Naming, sdks SDKs, reads LiveReads) (*Site, error
 		Config:  cfg.WithDefaults(),
 
 		liveReads: reads,
+		uis:       uis,
+		naming:    n,
 	}
 	seen := map[string]string{}
 	for _, call := range s.Calls {
@@ -260,7 +325,8 @@ func (s *Site) Write(dir string) (scaffolded bool, err error) {
 // dev server, which reloads them on an edit, on PORT, as stack dev runs a
 // site's dev server (D82); a script that lists the APIs it calls, and
 // opens the live client of each that has one (#698), naming the
-// operations it reads; and a .gitignore for the build's output.
+// operations it reads, and reads the first that takes no argument and
+// shows each state it reaches; and a .gitignore for the build's output.
 func (s *Site) scaffold(dir string) error {
 	if s.liveReads != nil {
 		for i, api := range s.APIs {
@@ -269,6 +335,9 @@ func (s *Site) scaffold(dir string) error {
 			}
 			if reads := s.liveReads(api.Service); len(reads) > 0 {
 				s.APIs[i].Live, s.APIs[i].Reads = LiveClassName(api.Service), reads
+				if s.uis != nil && s.uis(api.Service) {
+					s.APIs[i].UI = tsuigen.NpmPackage(s.naming, api.Service)
+				}
 			}
 		}
 	}
@@ -459,7 +528,7 @@ var packageTemplate = template.Must(template.New("package.json").Funcs(funcs).Pa
     {{ jsonQuote devScript }}: "bun --port=${PORT:-3000} ./index.html",
     {{ jsonQuote typecheckScript }}: "tsc --noEmit -p tsconfig.json"
   },
-{{- with .Dependencies }}
+{{- with .ScaffoldDependencies }}
   "dependencies": {
 {{- range $i, $dep := . }}{{ if $i }},{{ end }}
     {{ jsonQuote $dep.Name }}: {{ jsonQuote $dep.Spec }}
@@ -521,6 +590,9 @@ import { loadApis } from '../{{ configFile }}';
 {{- range .APIs }}{{ if .Live }}
 import { {{ .Live }} } from {{ tsQuote (printf "%s/live" .Package) }};
 {{- end }}{{ end }}
+{{- with .FirstRead }}{{ if .API.UI }}
+import { operations, recordField, showValue, type RecordModel } from {{ tsQuote .API.UI }};
+{{- end }}{{ end }}
 
 const app = document.getElementById('app');
 
@@ -528,27 +600,83 @@ loadApis().then(
   apis => {
     if (!app) return;
 {{- with .LiveAPI }}
-    // The live client of each API with a @subscribable operation. Read one
-    // with its arguments, and show each state it reaches:
-    //
-    //   const query = live.{{ .Property }}.{{ index .Reads 0 }}(...);
-    //   const stop = query.subscribe(() => show(query.getSnapshot()));
-    //
-    // A user signed in reads through a client with their session token,
+    // The live client of each API with a @subscribable operation. A user
+    // signed in reads through a client with their session token,
     // apis.{{ .Property }}.client({ auth: { token } }).
     const live = {
 {{- range $.APIs }}{{ if .Live }}
-      // {{ .Service }}: {{ join .Reads ", " }}
+      // {{ .Service }}: {{ join .ReadNames ", " }}
       {{ .Property }}: new {{ .Live }}(apis.{{ .Property }}.client()),
 {{- end }}{{ end }}
     };
-    app.replaceChildren(
-      ...Object.entries(apis).map(([name, api]) => {
-        const item = document.createElement('p');
-        item.textContent = ` + "`" + `${api.service}: ${api.baseUrl}${name in live ? ', read live' : ''}` + "`" + `;
-        return item;
-      })
-    );
+    const items = Object.entries(apis).map(([name, api]) => {
+      const item = document.createElement('p');
+      item.textContent = ` + "`" + `${api.service}: ${api.baseUrl}${name in live ? ', read live' : ''}` + "`" + `;
+      return item;
+    });
+{{- with $.FirstRead }}
+    // {{ .API.Service }}'s {{ .Read.Operation }}, read live: the page shows each state
+    // its query reaches, and the server sends a new result on each change.
+    // A read that needs a signed-in user ends in its 401 until the client
+    // carries their token.
+{{- if .API.UI }}
+    // Each row shows its record's summary fields by their labels, through
+    // {{ .API.Service }}'s form and record models (#699); their ./react entry
+    // renders records, forms and resources as React components.
+    const result = document.createElement('section');
+    const query = live.{{ .API.Property }}.{{ .Read.Operation }}();
+    // An operation the models give no form has no entry, and its rows show
+    // as JSON.
+    const models: { readonly [tool: string]: { readonly record?: () => RecordModel } | undefined } = operations;
+    const record = models[{{ tsQuote .Read.Tool }}]?.record?.();
+    const rowsOf = (data: unknown): unknown[] =>
+      Array.isArray(data) ? data : data !== null && typeof data === 'object' && Array.isArray((data as { items?: unknown }).items) ? (data as { items: unknown[] }).items : [data];
+    const show = (): void => {
+      const state = query.getSnapshot();
+      if (state.status !== 'success') {
+        result.textContent = state.status === 'loading' ? 'Loading {{ .Read.Operation }}…' : state.error.message;
+        return;
+      }
+      result.replaceChildren(
+        ...rowsOf(state.data).map(row => {
+          const line = document.createElement('p');
+          const value = (row ?? {}) as { readonly [name: string]: unknown };
+          line.textContent = record
+            ? record.summary
+                .map(name => {
+                  const field = recordField(record, name);
+                  return field ? ` + "`" + `${field.label}: ${showValue(field.shape, value[name], value)}` + "`" + ` : '';
+                })
+                .filter(text => text !== '')
+                .join(', ')
+            : JSON.stringify(row);
+          return line;
+        })
+      );
+    };
+{{- else }}
+    const result = document.createElement('pre');
+    const query = live.{{ .API.Property }}.{{ .Read.Operation }}();
+    const show = (): void => {
+      const state = query.getSnapshot();
+      result.textContent =
+        state.status === 'loading'
+          ? 'Loading {{ .Read.Operation }}…'
+          : state.status === 'error'
+            ? state.error.message
+            : JSON.stringify(state.data, null, 2);
+    };
+{{- end }}
+    query.subscribe(show);
+    show();
+    app.replaceChildren(...items, result);
+{{- else }}
+    // Read one with its arguments, and show each state it reaches:
+    //
+    //   const query = live.{{ .Property }}.{{ (index .Reads 0).Operation }}(...);
+    //   const stop = query.subscribe(() => show(query.getSnapshot()));
+    app.replaceChildren(...items);
+{{- end }}
 {{- else }}
     app.replaceChildren(
       ...Object.values(apis).map(api => {

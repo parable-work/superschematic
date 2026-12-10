@@ -395,8 +395,8 @@ value. A `403` ends it.
 
 In snapshot mode the method yields each result. In delta mode it yields
 the data of each `item`: a single row for a read of one row, and one row
-at a time for a list or a page. The Go, Python and Rust SDKs type the
-method by the row; the TypeScript SDK types it by the operation's result.
+at a time for a list or a page. Every SDK types the method by what it
+yields: the row, for a list or a page in delta mode.
 `gone`, `eose`, `reset` and `closed` reach callbacks.
 
 | SDK | Method | Yields |
@@ -590,8 +590,12 @@ lists has no live query yet: its frames do not address the result's rows.
 `examples/acme-shop`'s site `shop-web` reads `shop-api`'s `listProducts`,
 which is `@subscribable` over `shop-db`'s `@notifyChanges` `Product`
 table, through the live client with no UI library, and adds a product
-with an optimistic change. A new site's scaffold opens the live client of
-each API it calls that has one
+with an optimistic change. It reads `shop-stock`'s `listStock`, which is
+`@paginated`, filtered and `@subscribable` over `shop-db`'s `Inventory`
+table on the Rust server, a page at a time with `listStockPages`, and
+shows each level through `shop-stock`'s record model. A new site's
+scaffold opens the live client of each API it calls that has one, and
+reads the first read that takes no argument
 ([Static sites](/superschematic/guides/static-sites/#the-sites-code)).
 
 ## Where it runs

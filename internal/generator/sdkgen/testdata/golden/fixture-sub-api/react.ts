@@ -179,7 +179,7 @@ export function useLiveWrite<A extends unknown[], R>(call: (...args: A) => Promi
 }
 
 /** Reads orders.orderFeed live: its result, kept current by subscribeOrderFeed. */
-export function useOrderFeed(params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]): QueryState<Streamed<OrdersNamespace['subscribeOrderFeed']>> {
+export function useOrderFeed(params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]): QueryState<Streamed<OrdersNamespace['subscribeOrderFeed']>[]> {
   return useLiveQuery(useFixtureSubApiLive().orders.orderFeed(params));
 }
 

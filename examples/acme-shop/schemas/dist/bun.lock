@@ -72,6 +72,9 @@
       "dependencies": {
         "@acme/shop-api-sdk": "workspace:*",
         "@acme/shop-api-types": "workspace:*",
+        "@acme/shop-stock-sdk": "workspace:*",
+        "@acme/shop-stock-types": "workspace:*",
+        "@acme/shop-stock-ui": "workspace:*",
       },
       "devDependencies": {
         "typescript": "7.0.2",
@@ -169,6 +172,24 @@
       },
       "optionalPeers": [
         "@acme/shop-orders-types",
+      ],
+    },
+    "sdk/typescript/shop-stock": {
+      "name": "@acme/shop-stock-sdk",
+      "version": "1.0.0",
+      "devDependencies": {
+        "@types/node": "20.0.0",
+        "@types/react": "19.2.18",
+        "prettier": "3.8.0",
+        "typescript": "7.0.2",
+      },
+      "peerDependencies": {
+        "@acme/shop-stock-types": "*",
+        "react": ">=18",
+      },
+      "optionalPeers": [
+        "@acme/shop-stock-types",
+        "react",
       ],
     },
     "sdk/typescript/shop-storefront": {
@@ -423,6 +444,19 @@
         "typescript": "7.0.2",
       },
     },
+    "types/typescript/shop-stock": {
+      "name": "@acme/shop-stock-types",
+      "version": "1.0.0",
+      "dependencies": {
+        "@acme/shop-db-types": "workspace:*",
+        "js-yaml": "4.1.1",
+        "superscalar": "file:../../../../../../../third_party/superscalar/bindings/typescript",
+      },
+      "devDependencies": {
+        "@types/js-yaml": "4.0.9",
+        "typescript": "7.0.2",
+      },
+    },
     "types/typescript/shop-storefront": {
       "name": "@acme/shop-storefront-types",
       "version": "1.0.0",
@@ -468,6 +502,24 @@
         "pg",
       ],
     },
+    "ui/typescript/shop-stock": {
+      "name": "@acme/shop-stock-ui",
+      "version": "1.0.0",
+      "dependencies": {
+        "@acme/shop-stock-sdk": "workspace:*",
+        "@acme/shop-stock-types": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/react": "19.2.18",
+        "typescript": "7.0.2",
+      },
+      "peerDependencies": {
+        "react": ">=18",
+      },
+      "optionalPeers": [
+        "react",
+      ],
+    },
   },
   "overrides": {
     "@superschematic/http-runtime": "file:../../../../runtime/http/typescript",
@@ -504,6 +556,12 @@
     "@acme/shop-stack-shop-cart-triage-tickets-server": ["@acme/shop-stack-shop-cart-triage-tickets-server@workspace:server/shop-stack/shop-cart-triage-tickets"],
 
     "@acme/shop-stack-shop-storefront-server": ["@acme/shop-stack-shop-storefront-server@workspace:server/shop-stack/shop-storefront"],
+
+    "@acme/shop-stock-sdk": ["@acme/shop-stock-sdk@workspace:sdk/typescript/shop-stock"],
+
+    "@acme/shop-stock-types": ["@acme/shop-stock-types@workspace:types/typescript/shop-stock"],
+
+    "@acme/shop-stock-ui": ["@acme/shop-stock-ui@workspace:ui/typescript/shop-stock"],
 
     "@acme/shop-storefront-api": ["@acme/shop-storefront-api@workspace:api/shop-storefront"],
 
@@ -1425,6 +1483,8 @@
 
     "@acme/shop-stack-shop-storefront-server/@types/node": ["@types/node@22.19.9", "", { "dependencies": { "undici-types": "~6.21.0" } }, "sha512-PD03/U8g1F9T9MI+1OBisaIARhSzeidsUjQaf51fOxrfjeiKN9bLVO06lHuHYjxdnqLWJijJHfqXPSJri2EM2A=="],
 
+    "@acme/shop-stock-types/superscalar": ["superscalar@file:../../../../third_party/superscalar/bindings/typescript", { "devDependencies": { "@napi-rs/cli": "^3.10.12", "@types/node": "^26.6.6", "typescript": "^7.0.2" } }],
+
     "@acme/shop-storefront-api/@superschematic/http-runtime": ["@superschematic/http-runtime@file:../../../../runtime/http/typescript", { "devDependencies": { "@earendil-works/pi-agent-core": "1.7.0", "@earendil-works/pi-ai": "1.7.0", "@earendil-works/pi-coding-agent": "1.7.0", "@google-cloud/cloud-sql-connector": "1.12.0", "@google-cloud/storage": "8.3.0", "@hono/node-server": "2.1.1", "@opentelemetry/api": "1.9.1", "@opentelemetry/api-logs": "0.223.0", "@opentelemetry/context-async-hooks": "2.12.0", "@opentelemetry/core": "2.12.0", "@opentelemetry/exporter-logs-otlp-proto": "0.223.0", "@opentelemetry/exporter-metrics-otlp-proto": "0.223.0", "@opentelemetry/exporter-trace-otlp-proto": "0.223.0", "@opentelemetry/otlp-transformer": "0.223.0", "@opentelemetry/resources": "2.12.0", "@opentelemetry/sdk-logs": "0.223.0", "@opentelemetry/sdk-metrics": "2.12.0", "@opentelemetry/sdk-trace": "2.12.0", "@redis/client": "5.12.1", "@types/node": "22.19.9", "@types/pg": "8.23.1", "hono": "4.13.8", "just-bash": "3.6.1", "pg": "8.23.0", "typescript": "7.0.2" }, "peerDependencies": { "@earendil-works/pi-agent-core": "1.7.0", "@earendil-works/pi-ai": "1.7.0", "@earendil-works/pi-coding-agent": "1.7.0", "@google-cloud/cloud-sql-connector": ">=1.12.0", "@google-cloud/storage": ">=8.0.0", "@hono/node-server": "2.1.1", "@opentelemetry/api": "1.9.1", "@opentelemetry/api-logs": "0.223.0", "@opentelemetry/context-async-hooks": "2.12.0", "@opentelemetry/core": "2.12.0", "@opentelemetry/exporter-logs-otlp-proto": "0.223.0", "@opentelemetry/exporter-metrics-otlp-proto": "0.223.0", "@opentelemetry/exporter-trace-otlp-proto": "0.223.0", "@opentelemetry/otlp-transformer": "0.223.0", "@opentelemetry/resources": "2.12.0", "@opentelemetry/sdk-logs": "0.223.0", "@opentelemetry/sdk-metrics": "2.12.0", "@opentelemetry/sdk-trace": "2.12.0", "@redis/client": "5.12.1", "hono": "4.13.8", "just-bash": ">=3.6.0", "pg": ">=8.11.0" }, "optionalPeers": ["@earendil-works/pi-agent-core", "@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@google-cloud/cloud-sql-connector", "@google-cloud/storage", "@hono/node-server", "@opentelemetry/api", "@opentelemetry/api-logs", "@opentelemetry/context-async-hooks", "@opentelemetry/core", "@opentelemetry/exporter-logs-otlp-proto", "@opentelemetry/exporter-metrics-otlp-proto", "@opentelemetry/exporter-trace-otlp-proto", "@opentelemetry/otlp-transformer", "@opentelemetry/resources", "@opentelemetry/sdk-logs", "@opentelemetry/sdk-metrics", "@opentelemetry/sdk-trace", "@redis/client", "just-bash", "pg"] }],
 
     "@acme/shop-storefront-api/@types/node": ["@types/node@22.19.9", "", { "dependencies": { "undici-types": "~6.21.0" } }, "sha512-PD03/U8g1F9T9MI+1OBisaIARhSzeidsUjQaf51fOxrfjeiKN9bLVO06lHuHYjxdnqLWJijJHfqXPSJri2EM2A=="],
@@ -1551,6 +1611,8 @@
 
     "@acme/shop-orders-types/superscalar/@types/node": ["@types/node@26.6.11", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="],
 
+    "@acme/shop-stock-types/superscalar/@types/node": ["@types/node@26.6.11", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="],
+
     "@acme/shop-storefront-implementation/@superschematic/http-runtime/hono": ["hono@4.13.8", "", {}, "sha512-/Gng7NfoykZl2pjukW5Z6+8Yxm3BPRf86GTbQnt0SbySkvax4fyL4H3HhY1cCpBGmiW9XDRFzRV+CXK2W8QudQ=="],
 
     "@acme/shop-storefront-types/superscalar/@types/node": ["@types/node@26.6.11", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="],
@@ -1624,6 +1686,8 @@
     "@acme/shop-db-types/superscalar/@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
 
     "@acme/shop-orders-types/superscalar/@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
+
+    "@acme/shop-stock-types/superscalar/@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
 
     "@acme/shop-storefront-types/superscalar/@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -108,6 +109,18 @@ type LiveRead struct {
 	Paged bool
 	// PagesHook is a paged read's hook of its pages (use<Name>Pages).
 	PagesHook string
+}
+
+// DataType is the TypeScript type of the read's result, below the
+// namespace's class: what its subscribe method yields, or a list of it for
+// a delta list, whose subscribe method yields a row at a time (#927) that
+// the store gathers into the list.
+func (r LiveRead) DataType(className string) string {
+	streamed := fmt.Sprintf("Streamed<%s['%s']>", className, r.Subscribe)
+	if r.Delta == "rows" {
+		return streamed + "[]"
+	}
+	return streamed
 }
 
 // PagesName is a paged read's method of its pages: <name>Pages.
@@ -331,6 +344,83 @@ func optionsIndex(e EndpointInfo, scope string) int {
 		n++
 	}
 	return n
+}
+
+// LiveReadSignature is a read of an API's live client as a site's code
+// calls it (#698).
+type LiveReadSignature struct {
+	// Operation is the read's namespace, as the client's member of it, and
+	// its operation: product.listProducts, called as
+	// live.product.listProducts(...).
+	Operation string
+	// Tool is the operation's tool name, product.listProducts, which
+	// names its model in the API's form and record models (#699).
+	Tool string
+	// NoArguments reports whether the read may be called with no argument:
+	// it takes no path parameter and no required argument, only its
+	// optional query object, if any.
+	NoArguments bool
+}
+
+// LiveReadSignatures returns the reads of the live client beside the
+// TypeScript SDK of the API schema, sorted by operation: each
+// @subscribable operation but a delta subscription of a page, a map or a
+// list of lists (liveDelta). It reads the schema alone, so a site's
+// scaffold can name an API's reads without generating the API.
+func LiveReadSignatures(schema *ir.Schema) []LiveReadSignature {
+	if schema == nil {
+		return nil
+	}
+	var reads []LiveReadSignature
+	for _, set := range schema.OperationSets {
+		if set == nil {
+			continue
+		}
+		namespace := codegen.OperationNamespace(set.Name)
+		member := tsutil.ToCamelCase(namespace)
+		for _, op := range set.Operations {
+			if op == nil || !liveReadable(op) {
+				continue
+			}
+			reads = append(reads, LiveReadSignature{
+				Operation:   member + "." + op.Name,
+				Tool:        apigen.ToolName(namespace, op.Name),
+				NoArguments: takesNoArguments(op),
+			})
+		}
+	}
+	slices.SortFunc(reads, func(a, b LiveReadSignature) int { return strings.Compare(a.Operation, b.Operation) })
+	return reads
+}
+
+// liveReadable is liveDelta's choice read from the operation: whether the
+// live client reads it.
+func liveReadable(op *ir.FieldDef) bool {
+	if op.Subscribable == nil {
+		return false
+	}
+	if op.Subscribable.Mode != ir.SubscribableModeDelta {
+		return true
+	}
+	return op.Page == nil && !op.TypeRef.IsMap && !op.TypeRef.IsArrayOfArrays
+}
+
+// takesNoArguments reports whether an operation may be read with no
+// argument: its path names no parameter, so its namespace takes no scope
+// either, and each of its arguments is an optional query parameter, which
+// the subscribe method's optional query object holds with its page and its
+// filter. A required query parameter counts, since the server refuses a
+// read without it.
+func takesNoArguments(op *ir.FieldDef) bool {
+	if op.RestPath == "" || strings.Contains(op.RestPath, "{") {
+		return op.RestPath == "" && len(op.Arguments) == 0
+	}
+	for _, arg := range op.Arguments {
+		if arg == nil || !arg.IsQuery || arg.Required {
+			return false
+		}
+	}
+	return true
 }
 
 // buildLive is the live client of an SDK with a @subscribable operation, nil
