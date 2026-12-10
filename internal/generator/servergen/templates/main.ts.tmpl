@@ -267,6 +267,17 @@ async function main(): Promise<void> {
 {{- if .MemoryStores }}
   const memoryStores: readonly MemoryStore[] = [{{ range $i, $m := .MemoryStores }}{{ if $i }}, {{ end }}{{ $m.Var }}{{ end }}];
 {{- end }}
+{{- if .SubscriptionBridges }}
+
+  // Each database's subscription hub shares the notices of its writes with
+  // the server's other replicas over a memory store's subscription-changes
+  // channel (#696). A notice heard while the store is down wakes only this
+  // replica's streams; a disabled store leaves the hub to its own.
+{{- range .SubscriptionBridges }}
+  const {{ .SubscriptionsDetach }} = await attachMemoryStoreSubscriptions({{ .SubscriptionsStore.Var }}, subscriptionChangesRef({{ tsQuote .Service }}), {{ .SubscriptionsHub }});
+{{- end }}
+  const subscriptionBridges: readonly (() => Promise<void>)[] = [{{ range $i, $d := .SubscriptionBridges }}{{ if $i }}, {{ end }}{{ $d.SubscriptionsDetach }}{{ end }}];
+{{- end }}
 
   const app = new Hono();
   // Tell a caller how long the server keeps an idle connection, so that a
@@ -474,7 +485,12 @@ async function main(): Promise<void> {
     drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }})
 {{- end }}
 {{- if .MemoryStores }}
+{{- if .SubscriptionBridges }}
+      // The hubs leave their memory stores, which close once the requests are done.
+      .finally(() => Promise.allSettled(subscriptionBridges.map(detach => detach())))
+{{- else }}
       // The memory stores close once the requests are done.
+{{- end }}
       .finally(() => Promise.allSettled(memoryStores.map(store => store.close())))
 {{- end }}
       .finally(() => telemetry.shutdown())

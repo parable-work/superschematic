@@ -221,8 +221,8 @@ library emits it. Its fields, in order, are the parts of the
 declaration's name, each a required string, integer, boolean, enum, or
 superscalar scalar whose wire form is a string or an integer. A
 declaration's name is its class's in kebab case unless `name` sets it,
-one segment of lowercase letters, digits, `.`, `_` and `-`; `rate-limit`
-is the core's.
+one segment of lowercase letters, digits, `.`, `_` and `-`; `rate-limit`,
+`mcp-confirmation` and `subscription-changes` are the core's.
 
 | Name | On | What it does | Covered in |
 | --- | --- | --- | --- |

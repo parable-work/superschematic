@@ -22,7 +22,7 @@ stream. #696 records the decision, and #927 the delta protocol.
 | --- | --- |
 | `@subscribable` and `@notifyChanges`, the watch derivation, and the build's refusals | |
 | Postgres `pg_notify` triggers and their migrations; SQLite's commit notices in the process | |
-| the TypeScript, Go and Rust servers: snapshot and delta streams, the limits, the caller checked on each run, the drain on shutdown | a hub shared between replicas through a [memory store](/superschematic/guides/memory-stores/) (the runtimes have it; no server wires it) |
+| the TypeScript, Go and Rust servers: snapshot and delta streams, the limits, the caller checked on each run, the drain on shutdown, and a hub shared between replicas through a [memory store](#share-notices-between-replicas) | |
 | the multiplexed WebSocket on the TypeScript, Go and Rust servers | |
 | the TypeScript, Go, Python and Rust SDKs: `subscribe` with cursor resume and backoff, and a multiplexed client | |
 | the [TypeScript live client and React hooks](#the-typescript-live-client-and-react-hooks), its reads over one socket | the live client in other languages; stale marks narrowed by a write's key |
@@ -611,6 +611,26 @@ each API it calls that has one
 Hyperdrive do not give. Each replica hears every notice on its own
 connection, and each stream runs the read on its own replica. Two
 subscriptions of one client are not held to one snapshot of the database.
+
+### Share notices between replicas
+
+A write's `pg_notify` reaches every replica, but a behavior's signal is
+heard only by the replica whose transaction sent it. On a TypeScript
+server, those are the signals the ORM's `onBehaviorSignals` hook
+publishes, a collaborative draft's among them. When an API lists a
+[memory store](/superschematic/guides/memory-stores/), the server shares
+its database's hub through it: the API's `rateLimitStore`, or else the
+first store it lists. The TypeScript, Go and Rust servers attach the hub
+to the store's reserved `subscription-changes` channel of the database
+(`shop-cache:subscription-changes:shop-db`) once both are open, and
+detach it before the stores close on shutdown. Each replica publishes
+the notices only it hears, and wakes its own streams on the others'
+notices. A replica drops its own echo by its replica id, and wakes once
+for an event id it hears twice. While the store is down, a notice
+reaches only the replica that heard it. A disabled store leaves each hub
+to its own replica. Go and Rust servers publish no behavior signals to
+their hub yet, so their bridges carry nothing today. The embedded binary
+is one process and attaches nothing.
 
 See [API routes](/superschematic/guides/api-routes/),
 [Client SDKs](/superschematic/guides/client-sdks/) and

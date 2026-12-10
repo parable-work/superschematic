@@ -898,6 +898,15 @@ type TypeScriptDatabase struct {
 	SubscriptionsHub      string
 	SubscriptionsListener string
 
+	// SubscriptionsStore is the memory store SubscriptionsHub shares its
+	// notices through with the server's other replicas (#696): the
+	// rateLimitStore of the first API on the hub that lists a memory
+	// store, else its first listed store; nil when none lists one, and in
+	// a Workers entry, which holds no hub. SubscriptionsDetach is the
+	// variable of the bridge's detach.
+	SubscriptionsStore  *TypeScriptMemoryStore
+	SubscriptionsDetach string
+
 	// Signals is true when a table of the database composes a behavior
 	// that declares signals (D77's primitive 2): with SubscriptionsHub set,
 	// a server opens the repositories of every API on the database with
@@ -1638,6 +1647,26 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 		s.APIs = append(s.APIs, api)
 	}
+	if !s.Workers {
+		// A database's subscription hub shares its notices with the
+		// server's other replicas through a memory store an API on it
+		// lists (#696).
+		for _, api := range s.APIs {
+			d := api.Database
+			if api.Subscriptions == "" || d == nil || d.SubscriptionsHub != api.Subscriptions || d.SubscriptionsStore != nil {
+				continue
+			}
+			store := api.RateLimitStore
+			if store == nil && len(api.MemoryStores) > 0 {
+				store = api.MemoryStores[0].Store
+			}
+			if store == nil {
+				continue
+			}
+			d.SubscriptionsStore = store
+			d.SubscriptionsDetach = taken.take("detach" + strings.ToUpper(d.SubscriptionsHub[:1]) + d.SubscriptionsHub[1:])
+		}
+	}
 	if s.App != nil {
 		s.App.Module = taken.take(varStem(s.App.Name) + "App")
 	}
@@ -2046,6 +2075,19 @@ func (s *TypeScriptServer) SQLiteSubscriptionDatabases() []*TypeScriptDatabase {
 	return out
 }
 
+// SubscriptionBridges returns the databases whose subscription hub shares
+// its notices with the server's other replicas through a memory store
+// (#696).
+func (s *TypeScriptServer) SubscriptionBridges() []*TypeScriptDatabase {
+	var out []*TypeScriptDatabase
+	for _, d := range s.Databases {
+		if d.SubscriptionsStore != nil {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // SubscriptionDatabases returns the Postgres databases that open a dedicated
 // LISTEN subscription listener (#696).
 func (s *TypeScriptServer) SubscriptionDatabases() []*TypeScriptDatabase {
@@ -2097,6 +2139,9 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 	}
 	if len(s.SQLiteSubscriptionDatabases()) > 0 {
 		out = append(out, "attachSqliteSubscriptions")
+	}
+	if len(s.SubscriptionBridges()) > 0 {
+		out = append(out, "attachMemoryStoreSubscriptions", "subscriptionChangesRef")
 	}
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.SignalHub() != "" }) {
 		out = append(out, "behaviorSignalHook")

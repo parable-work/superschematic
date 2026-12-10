@@ -32,8 +32,9 @@
 //
 // A declaration's name is its class's name in kebab case (`StockChanged`
 // is `stock-changed`) unless `name` sets it, for a name that must outlive
-// a rename of the class. The name `rate-limit` is the core's, which every
-// store declares for the shared rate limit.
+// a rename of the class. The names `rate-limit`, `mcp-confirmation` and
+// `subscription-changes` are the core's, which every store declares for
+// the shared rate limit, MCP confirmations and subscription notices.
 
 /** A class named as a value: an object type a dependency of the store's schema declares. */
 export type PayloadClass = abstract new (...args: never[]) => unknown;
