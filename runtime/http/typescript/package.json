@@ -62,6 +62,10 @@
       "types": "./dist/keysig.d.ts",
       "import": "./dist/keysig.js"
     },
+    "./oidc": {
+      "types": "./dist/oidc.d.ts",
+      "import": "./dist/oidc.js"
+    },
     "./gcs": {
       "types": "./dist/gcs.d.ts",
       "import": "./dist/gcs.js"

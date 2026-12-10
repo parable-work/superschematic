@@ -178,6 +178,7 @@ GO_MODULES = [
     "extensions/embedded",
     "extensions/resolvers",
     "extensions/keyauth",
+    "extensions/oidc",
     "extensions/kubernetes",
     "extensions/workerd",
     "extensions/pulumi",
@@ -542,7 +543,7 @@ def sites():
     # The extension modules and the installed binary, for the same reason,
     # and because each is tagged: a consumer at a tag resolves its siblings
     # from theirs.
-    for ext in ("gcp", "cloudflare", "tailscale", "embedded", "resolvers", "keyauth", "kubernetes"):
+    for ext in ("gcp", "cloudflare", "tailscale", "embedded", "resolvers", "keyauth", "oidc", "kubernetes"):
         out.append(
             (
                 ROOT / "extensions" / ext / "go.mod",
@@ -588,6 +589,7 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/extensions/embedded"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/resolvers"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/keyauth"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/oidc"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/kubernetes"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/workerd"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),
@@ -611,6 +613,7 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/extensions/embedded"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/resolvers"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/keyauth"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/oidc"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/kubernetes"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/workerd"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),

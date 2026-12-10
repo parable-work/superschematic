@@ -71,6 +71,9 @@ mod jwt;
 /// Request-bound keypair HTTP signing (KeySig v1), immutable agent owner
 /// pinning, and stateless federated identity vouchers (#929).
 pub mod keysig;
+/// Standard OIDC / OAuth 2.1 ES256 JWT verifier, encrypted HTTP-only
+/// session cookie cipher, `Authenticator`, and optional Axum BFF routes.
+pub mod oidc;
 // A request in and a response out with no transport, and the block_on a
 // host with no runtime drives it with (D116).
 pub mod handle;

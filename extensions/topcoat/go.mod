@@ -26,6 +26,8 @@ replace github.com/parable-work/superschematic/extensions/resolvers => ../resolv
 
 replace github.com/parable-work/superschematic/extensions/keyauth => ../keyauth
 
+replace github.com/parable-work/superschematic/extensions/oidc => ../oidc
+
 replace github.com/parable-work/superschematic/extensions/kubernetes => ../kubernetes
 
 replace github.com/parable-work/superschematic/extensions/workerd => ../workerd
@@ -147,6 +149,7 @@ require (
 	github.com/parable-work/superschematic/extensions/embedded v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/gcp v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/keyauth v0.0.0 // indirect
+	github.com/parable-work/superschematic/extensions/oidc v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/kubernetes v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/workerd v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/pulumi v0.0.0 // indirect
