@@ -15,7 +15,7 @@
 #   scripts/go-test-shard.sh --shards         # print the shards' names
 #
 # The shards:
-#   sqlmigrate, loader, generators-rust, generators
+#   sqlmigrate, loader, generators-rust, generators, cli
 #             the root module's tests under the directories named below;
 #             generators has what generator-N and generators-rust leave;
 #   generator-1 .. generator-N
@@ -54,8 +54,10 @@ MODULES="ir runtime/schema/go runtime/http/go runtime/migrate/go extensions/gcp 
 # the generator packages run in four: internal/generator in
 # GENERATOR_PARTS parts; rustgen, rustrestgen and rustsdkgen, whose tests
 # are mostly cargo builds, in generators-rust; and the rest of
-# internal/generator/... in generators, with cli, which runs cargo on
-# generated crates too.
+# internal/generator/... in generators. cli has a shard of its own: its
+# stack dev tests wait a fixed time for the servers they build with
+# cargo build --release, and beside servergen and ormgen on four cores
+# TestStackDevRunsARustServer ran out of its ten minutes.
 GENERATOR_PARTS=2
 GENERATOR_PACKAGE=./internal/generator
 
@@ -64,7 +66,7 @@ generator_shards() {
   for i in $(seq 1 "$GENERATOR_PARTS"); do echo "generator-$i"; done
 }
 
-NAMED="sqlmigrate loader $(generator_shards | tr '\n' ' ')generators-rust generators"
+NAMED="sqlmigrate loader $(generator_shards | tr '\n' ' ')generators-rust generators cli"
 SHARDS="$NAMED modules rest"
 
 # patterns prints a named shard's package patterns in the root module.
@@ -74,7 +76,8 @@ patterns() {
     loader) echo "./loader/... ./registry/... ./internal/loader/... ./internal/registry/..." ;;
     generator-*) echo "$GENERATOR_PACKAGE" ;;
     generators-rust) echo "./internal/generator/rustgen/... ./internal/generator/rustrestgen/... ./internal/generator/rustsdkgen/..." ;;
-    generators) echo "./internal/generator/... ./cli/..." ;;
+    generators) echo "./internal/generator/..." ;;
+    cli) echo "./cli/..." ;;
     *) return 1 ;;
   esac
 }

@@ -178,7 +178,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [sqlmigrate, loader, generator-1, generator-2, generators-rust, generators, modules, rest]
+        shard: [sqlmigrate, loader, generator-1, generator-2, generators-rust, generators, cli, modules, rest]
     # As one job the quick tier took about fifty minutes. The full tier
     # compiles and runs every generated module, and its packages queue on
     # one Cargo target directory, so it needed longer than an hour: at
@@ -510,10 +510,10 @@ jobs:
           # one shard, internal/generator, whose tests run one at a time,
           # went from thirty-two minutes to past ninety as its tests
           # doubled (#1150), and rustrestgen took over an hour. So the
-          # generator packages run in four shards, each on a runner and a
-          # target directory of its own (scripts/go-test-shard.sh says
-          # which), rather than under a longer limit that the next tests
-          # would outgrow too.
+          # generator packages run in four shards and cli in a fifth, each
+          # on a runner and a target directory of its own
+          # (scripts/go-test-shard.sh says which), rather than under a
+          # longer limit that the next tests would outgrow too.
           GO_TEST_TIMEOUT: ${{ inputs.tier != 'full' && '30m' || '90m' }}
           SHARD: ${{ matrix.shard }}
           RUST_CODEGEN: ${{ inputs.rust_codegen || 'llvm' }}
