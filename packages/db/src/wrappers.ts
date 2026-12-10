@@ -28,11 +28,12 @@ export type RelationOptions = { onDelete?: OnDeleteAction };
 // Validate<T, C>). No embed is added because nothing reads a `__relationOpts`.
 export type Relation<T, Opts extends RelationOptions = {}> = T & { readonly __relation: true };
 // A field of the table T that a behavior's config reads a value of (D103,
-// D104): one of T's own, a to-one relation named by the field that holds its
-// key, its name and Id (authorityId for authority: Relation<Authority>), as
-// the loader asks there, since a config reads the key, not the row it points
-// at. Any name, for a T that is any.
-export type FieldOf<T> = 0 extends 1 & T ? string : Exclude<Extract<keyof T, string>, RelationNameOf<T>> | RelationKeyOf<T>;
+// D104): one of T's own, or a to-one relation by its name or by the field
+// that holds its key, its name and Id (authority or authorityId for
+// authority: Relation<Authority>). A config reads the key, not the row it
+// points at, so the loader reads the name as the key and either form loads
+// to the same IR (#1129). Any name, for a T that is any.
+export type FieldOf<T> = 0 extends 1 & T ? string : Extract<keyof T, string> | RelationKeyOf<T>;
 // The names of T's to-one relations: authority for authority:
 // Relation<Authority> or Nullable<Relation<Authority>>.
 export type RelationNameOf<T> = {

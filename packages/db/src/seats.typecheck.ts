@@ -1,8 +1,8 @@
 // Type-level checks of Seats<T, C> (D104). Nothing imports this file:
 // `bun run typecheck`, which `make ts` runs, checks it, and fails on an
 // expected error (@ts-expect-error) that no longer errors.
-import { behavior } from "@superschematic/schema";
-import type { Seats, SeatsOn, SeatsSeatOn, StateRules, Workflow } from "./index";
+import { behavior, type Nullable } from "@superschematic/schema";
+import type { Relation, Seats, SeatsOn, SeatsSeatOn, StateRules, Workflow } from "./index";
 
 // The carrier imposes no members: a table implements it with its own
 // fields alone, and its first type argument is the table itself. Its
@@ -35,6 +35,23 @@ export abstract class Problem implements
 const responsible: SeatsSeatOn<Problem> = { fromField: "agent", take: "problems.work" };
 const problemSeats: SeatsOn<Problem> = { seats: { responsible, handles: { max: 5, onFull: "refuse" } } };
 
+// A seat's fromField names a to-one relation by its name or by the field
+// that holds its key: the loader reads lead as leadId, so both load to the
+// same IR (#1129).
+export abstract class Account {
+  id: string;
+}
+export abstract class Project implements Seats<Project, { seats: { lead: { fromField: "lead" }; follower: { max: 200 } } }> {
+  id: string;
+  name: string;
+  lead: Nullable<Relation<Account, { onDelete: "SET NULL" }>>;
+}
+export abstract class KeyedProject implements Seats<Project, { seats: { lead: { fromField: "leadId" }; follower: { max: 200 } } }> {}
+const leadByName: SeatsSeatOn<Project> = { fromField: "lead" };
+const leadByKey: SeatsSeatOn<Project> = { fromField: "leadId" };
+// @ts-expect-error nameId holds no relation's key
+type NoKeyOfAField = Seats<Project, { seats: { lead: { fromField: "nameId" } } }>;
+
 // fromField names a field of the table, onFull is refuse or displace, and a
 // seat is an object of these members alone.
 // @ts-expect-error fromField names a field of the table
@@ -54,5 +71,5 @@ const unknownMember: SeatsSeatOn<Problem> = { max: 1, owner: "agent" };
 @behavior("Seats", { seats: { accountable: { max: 1 } } })
 export abstract class EngineProblem {}
 
-export const checked: readonly unknown[] = [problemSeats, unknownMember];
-export type Refused = NoSuchField | Evict | NoSeats | ManyMax;
+export const checked: readonly unknown[] = [problemSeats, unknownMember, leadByName, leadByKey];
+export type Refused = NoSuchField | Evict | NoSeats | ManyMax | NoKeyOfAField;

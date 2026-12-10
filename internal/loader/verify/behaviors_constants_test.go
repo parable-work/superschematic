@@ -44,8 +44,8 @@ func TestOneWayTypesAreTheCores(t *testing.T) {
 // fields, and each oneWay member, names an own field of the table, in the
 // core's words for a field the table lacks; a oneWay field is not in
 // fields and holds a boolean, a number or a date-time, in the core's words;
-// and the build refuses, in its own, a field a behavior owns, a relation by
-// its name, an audit field, a oneWay list, a Generic.Decimal, and a field
+// and the build refuses, in its own, a field a behavior owns, an audit
+// field, a oneWay list, a Generic.Decimal, and a field
 // the core reads no value of (encrypted at rest, a list of date-times) in
 // fields or oneWay. The first problem alone is reported: fields in order,
 // then oneWay in the canonical config's order. fields may be left out
@@ -65,11 +65,6 @@ func TestConstantsConfigIsHeldToTheTable(t *testing.T) {
 			prefix + "fields: statusEnteredAt is a field Workflow owns, which only its operations change: Constants keeps the table's own fields"},
 		{"the status", func(_, task map[string]any) { constants(task)["fields"] = []any{"status"} },
 			prefix + "fields: status is a field Workflow owns, which only its operations change: Constants keeps the table's own fields"},
-		{"a relation by its name", func(doc, task map[string]any) {
-			person(doc)
-			addField(task, taskField("sponsor", "Person", map[string]any{"relation": map[string]any{"type": "Person"}}))
-			constants(task)["fields"] = []any{"sponsor"}
-		}, prefix + "fields: sponsor is a relation: name the field that holds its key, sponsorId"},
 		{"an audit field", func(_, task map[string]any) { constants(task)["fields"] = []any{"createdBy"} },
 			prefix + "fields: createdBy is an audit field the writes stamp, which no update changes"},
 		{"a field encrypted at rest", func(_, task map[string]any) {
