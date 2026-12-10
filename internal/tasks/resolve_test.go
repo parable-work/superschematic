@@ -308,7 +308,7 @@ func TestSchemaResolverReadsTheNamingFilesCacheInputs(t *testing.T) {
 
 func TestSchemaResolverTakesAFileItCannotReadToNameEveryService(t *testing.T) {
 	files := testFiles()
-	files["schemas/services/shop-db/src/fixtures.json"] = MemoryFile{Data: bytes.Repeat([]byte("x"), ManifestLimit+1)}
+	files["schemas/services/shop-db/src/big.schema.json"] = MemoryFile{Data: bytes.Repeat([]byte("x"), ManifestLimit+1)}
 	res, err := resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-db"}`)
 	require.NoError(t, err)
 	require.Contains(t, res.Paths, "schemas/services/shop/src/shop.schema.yaml")
@@ -316,7 +316,7 @@ func TestSchemaResolverTakesAFileItCannotReadToNameEveryService(t *testing.T) {
 
 	// A file with a NUL byte holds no name, whatever bytes it has.
 	files = testFiles()
-	files["schemas/services/shop-db/src/logo.png"] = MemoryFile{Data: []byte("\x00@acme/shop-api\x00")}
+	files["schemas/services/shop-db/src/logo.schema.json"] = MemoryFile{Data: []byte("\x00@acme/shop-api\x00")}
 	res, err = resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-db"}`)
 	require.NoError(t, err)
 	require.NotContains(t, res.Paths, "schemas/services/shop-api/src/api.schema.ts")
@@ -385,7 +385,7 @@ func TestSchemaResolverIgnoresCommentsAndMarkdown(t *testing.T) {
 	t.Run("typescript triple-slash directive still reaches target service", func(t *testing.T) {
 		files := testFiles()
 		files["schemas/services/shop/src/types.d.ts"] = MemoryFile{Data: []byte(
-			"/// <reference path=\"../shop-db/src/db.schema.ts\" />\n" +
+			"/// <reference path=\"../../shop-db/src/db.schema.ts\" />\n" +
 				"// Not a directive: shop-api\n",
 		)}
 		res, err := resolve(t, files, ir.TaskSchemaInput, `{"service":"shop"}`)
@@ -409,13 +409,136 @@ func TestSchemaResolverIgnoresCommentsAndMarkdown(t *testing.T) {
 		require.NoError(t, err)
 		require.NotContains(t, res.Paths, "schemas/services/shop-api/src/api.schema.ts")
 
-		// A plain .json file (not tsconfig*.json) is scanned raw without comment stripping.
-		files["schemas/services/shop/extra.json"] = MemoryFile{Data: []byte("// shop-db\n")}
+		// A plain .schema.json file (not tsconfig*.json) is scanned raw without comment stripping.
+		files["schemas/services/shop/src/extra.schema.json"] = MemoryFile{Data: []byte("// shop-db\n")}
 		res, err = resolve(t, files, ir.TaskSchemaInput, `{"service":"shop"}`)
 		require.NoError(t, err)
 		require.Contains(t, res.Paths, "schemas/services/shop-db/src/db.schema.ts")
 		require.NotContains(t, res.Paths, "schemas/services/shop-api/src/api.schema.ts")
 	})
+}
+
+func TestSchemaResolverIgnoresEnumStringLiteralsAndFollowsRealRefs(t *testing.T) {
+	baseFiles := func() map[string]MemoryFile {
+		f := func(s string) MemoryFile { return MemoryFile{Data: []byte(s)} }
+		return map[string]MemoryFile{
+			"schemas/superschematic.toml":                  f("npm_scope = \"@acme\"\n"),
+			"schemas/tsconfig.base.json":                   f(`{"compilerOptions":{"strict":true}}`),
+			"schemas/services/enums/package.json":          f(`{"name":"@acme/enums"}`),
+			"schemas/services/enums/schema.config.ts":      f("import { defineConfig } from \"@superschematic/schema-config\";\nexport default defineConfig({ name: \"enums\", outputs: { api: { enabled: false } } });\n"),
+			"schemas/services/enums/src/enums.schema.ts":   f("export enum Peer {\n  API = 'api',\n  WORKER = 'worker',\n}\nconst re = /['\"]/g;\nconst fake = \"import { X } from '@acme/api'\";\nexport const meta = { re, fake };\n"),
+			"schemas/services/enums/fixtures/cases.json":   f(`{"rule":"Stored in lower case as api stores it; see services/worker/main.go"}`),
+			"schemas/services/enums/src/enums.test.ts":     f("import { Req } from \"@acme/api\";\nexport const t = Req;\n"),
+			"schemas/services/api/package.json":            f(`{"name":"@acme/api"}`),
+			"schemas/services/api/schema.config.ts":        f("import { defineConfig } from \"@superschematic/schema-config\";\nexport default defineConfig({ name: \"api\" });\n"),
+			"schemas/services/api/src/api.schema.ts":       f("import { Peer } from \"@acme/enums\";\nexport class Req { peer: Peer; }\n"),
+			"schemas/services/worker/package.json":         f(`{"name":"@acme/worker"}`),
+			"schemas/services/worker/schema.config.ts":     f("import { defineConfig } from \"@superschematic/schema-config\";\nexport default defineConfig({ name: \"worker\" });\n"),
+			"schemas/services/worker/src/worker.schema.ts": f("import { Peer } from \"@acme/enums\";\nexport class Job { peer: Peer; }\n"),
+			"schemas/services/dep/package.json":            f(`{"name":"@acme/dep"}`),
+			"schemas/services/dep/schema.config.ts":        f("import { defineConfig } from \"@superschematic/schema-config\";\nexport default defineConfig({ name: \"dep\" });\n"),
+			"schemas/services/dep/src/dep.schema.ts":       f("export class Dep { id: string; }\n"),
+		}
+	}
+
+	t.Run("leaf enum literals, config output keys, non-schema fixtures, and test files do not reach peer services", func(t *testing.T) {
+		res, err := resolve(t, baseFiles(), ir.TaskSchemaInput, `{"service":"enums","root":"schemas"}`)
+		require.NoError(t, err)
+		require.Contains(t, res.Paths, "schemas/services/enums/src/enums.schema.ts")
+		require.Contains(t, res.Paths, "schemas/services/enums/fixtures/cases.json")
+		require.NotContains(t, res.Paths, "schemas/services/api/src/api.schema.ts")
+		require.NotContains(t, res.Paths, "schemas/services/worker/src/worker.schema.ts")
+		require.NotContains(t, res.Paths, "schemas/services/dep/src/dep.schema.ts")
+	})
+
+	t.Run("real cross-service references in config, manifests, and TS imports are followed", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			mutate  func(map[string]MemoryFile)
+			wantDep bool
+		}{
+			{
+				name: "schema.config.ts inline service sentinel",
+				mutate: func(m map[string]MemoryFile) {
+					m["schemas/services/api/schema.config.ts"] = MemoryFile{Data: []byte(
+						"import { defineConfig, service, SchemaKind } from \"@superschematic/schema-config\";\n" +
+							"export default defineConfig({ name: \"api\", dependencies: [service({ name: \"dep\", kind: SchemaKind.DB })] });\n",
+					)}
+				},
+				wantDep: true,
+			},
+			{
+				name: "package.json dependency",
+				mutate: func(m map[string]MemoryFile) {
+					m["schemas/services/api/package.json"] = MemoryFile{Data: []byte(`{"name":"@acme/api","dependencies":{"@acme/dep":"workspace:*"}}`)}
+				},
+				wantDep: true,
+			},
+			{
+				name: "tsconfig.json references",
+				mutate: func(m map[string]MemoryFile) {
+					m["schemas/services/api/tsconfig.json"] = MemoryFile{Data: []byte(`{"references":[{"path":"../dep"}]}`)}
+				},
+				wantDep: true,
+			},
+			{
+				name: "tsconfig.json paths alias imported in TS",
+				mutate: func(m map[string]MemoryFile) {
+					m["schemas/tsconfig.base.json"] = MemoryFile{Data: []byte(`{"compilerOptions":{"paths":{"@alias/dep-pkg":["./services/dep/src/dep.schema.ts"]}}}`)}
+					m["schemas/services/api/src/api.schema.ts"] = MemoryFile{Data: []byte("import { Dep } from \"@alias/dep-pkg\";\nexport class Req { d: Dep; }\n")}
+				},
+				wantDep: true,
+			},
+			{
+				name: "TS scoped package import",
+				mutate: func(m map[string]MemoryFile) {
+					m["schemas/services/api/src/api.schema.ts"] = MemoryFile{Data: []byte("import type { Dep } from \"@acme/dep/src/dep.schema\";\nexport class Req { d: Dep; }\n")}
+				},
+				wantDep: true,
+			},
+			{
+				name: "TS relative re-export across services",
+				mutate: func(m map[string]MemoryFile) {
+					m["schemas/services/api/src/api.schema.ts"] = MemoryFile{Data: []byte("export { Dep } from \"../../dep/src/dep.schema\";\n")}
+				},
+				wantDep: true,
+			},
+			{
+				name: "TS require call",
+				mutate: func(m map[string]MemoryFile) {
+					m["schemas/services/api/src/api.schema.ts"] = MemoryFile{Data: []byte("const d = require(\"@acme/dep\");\nexport const x = d;\n")}
+				},
+				wantDep: true,
+			},
+			{
+				name: "TS inline service sentinel inside schema file",
+				mutate: func(m map[string]MemoryFile) {
+					m["schemas/services/api/src/api.schema.ts"] = MemoryFile{Data: []byte("const target = service({ name: 'dep', kind: 'DB' });\nexport const x = target;\n")}
+				},
+				wantDep: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				files := baseFiles()
+				tc.mutate(files)
+				res, err := resolve(t, files, ir.TaskSchemaInput, `{"service":"api","root":"schemas"}`)
+				require.NoError(t, err)
+				require.Equal(t, tc.wantDep, slicesContains(res.Paths, "schemas/services/dep/src/dep.schema.ts"))
+				require.NotContains(t, res.Paths, "schemas/services/worker/src/worker.schema.ts")
+			})
+		}
+	})
+}
+
+func slicesContains(xs []string, want string) bool {
+	for _, x := range xs {
+		if x == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestHoldsName(t *testing.T) {
