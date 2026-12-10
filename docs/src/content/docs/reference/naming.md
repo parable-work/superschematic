@@ -2614,6 +2614,14 @@ A union with no discriminator, and the structural predicate where it
 reads a discriminated union another union's member holds, pick by the
 predicate under either value. Any other value fails the load.
 
+### `typescript.json_list_null_elements`
+
+Default: `"refuse"`. Set `"keep"` to let generated TypeScript readers
+keep an explicit null in a list of `Generic.JSON` values. A required list
+still has to be present, and an undefined element is still refused.
+Use the same setting as `go.json_list_null_elements` when Go and TypeScript
+read the same contract.
+
 ### `typescript.unknown_union_member`
 
 Default: `throw`

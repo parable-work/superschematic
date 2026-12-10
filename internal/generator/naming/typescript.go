@@ -81,6 +81,11 @@ type TypeScriptConfig struct {
 	// carry yaml names it, so they install and bundle one YAML library.
 	YAMLPackage string `toml:"yaml_package"`
 
+	// JSONListNullElements controls null elements in lists of any-JSON scalars.
+	// "keep" accepts an explicit null and preserves its position. The default
+	// "refuse" reports it as a missing element.
+	JSONListNullElements string `toml:"json_list_null_elements"`
+
 	// TaggedUnionDecode is "structural" (default) or "tag": how a
 	// generated discriminated union's parse<Union>FromJSON, validate<Union>
 	// and apply<Union>Defaults pick its member. "structural" takes the
@@ -108,6 +113,9 @@ const (
 	TypeScriptYAMLPackageJSYAML = "js-yaml"
 	TypeScriptYAMLPackageYAML   = "yaml"
 
+	TypeScriptJSONListNullRefuse = "refuse"
+	TypeScriptJSONListNullKeep   = "keep"
+
 	TypeScriptTaggedUnionStructural = "structural"
 	TypeScriptTaggedUnionTag        = "tag"
 
@@ -123,6 +131,7 @@ func defaultTypeScriptConfig() TypeScriptConfig {
 		SDKOperationPermissions: TypeScriptOff,
 		SDKDecodeInPlace:        TypeScriptOff,
 		YAMLPackage:             TypeScriptYAMLPackageJSYAML,
+		JSONListNullElements:    TypeScriptJSONListNullRefuse,
 		TaggedUnionDecode:       TypeScriptTaggedUnionStructural,
 		UnknownUnionMember:      TypeScriptUnknownUnionMemberThrow,
 	}
@@ -136,6 +145,7 @@ func (c *TypeScriptConfig) fill(d TypeScriptConfig, fill func(dst *string, def s
 	fill(&c.SDKOperationPermissions, d.SDKOperationPermissions)
 	fill(&c.SDKDecodeInPlace, d.SDKDecodeInPlace)
 	fill(&c.YAMLPackage, d.YAMLPackage)
+	fill(&c.JSONListNullElements, d.JSONListNullElements)
 	fill(&c.TaggedUnionDecode, d.TaggedUnionDecode)
 	fill(&c.UnknownUnionMember, d.UnknownUnionMember)
 }
@@ -158,6 +168,9 @@ func (c TypeScriptConfig) check() error {
 	}
 	if c.YAMLPackage != "" && c.YAMLPackage != TypeScriptYAMLPackageJSYAML && c.YAMLPackage != TypeScriptYAMLPackageYAML {
 		return fmt.Errorf("typescript.yaml_package is %q: use %q or %q", c.YAMLPackage, TypeScriptYAMLPackageJSYAML, TypeScriptYAMLPackageYAML)
+	}
+	if c.JSONListNullElements != "" && c.JSONListNullElements != TypeScriptJSONListNullRefuse && c.JSONListNullElements != TypeScriptJSONListNullKeep {
+		return fmt.Errorf("typescript.json_list_null_elements is %q: use %q or %q", c.JSONListNullElements, TypeScriptJSONListNullRefuse, TypeScriptJSONListNullKeep)
 	}
 	if c.TaggedUnionDecode != "" && c.TaggedUnionDecode != TypeScriptTaggedUnionStructural && c.TaggedUnionDecode != TypeScriptTaggedUnionTag {
 		return fmt.Errorf("typescript.tagged_union_decode is %q: use %q or %q", c.TaggedUnionDecode, TypeScriptTaggedUnionStructural, TypeScriptTaggedUnionTag)
@@ -204,6 +217,11 @@ func (c TypeScriptConfig) HonoVersionOr(pinned string) string {
 // package then writes validators/yaml.ts and reads YAML through it.
 func (c TypeScriptConfig) WritesYAMLModule() bool {
 	return c.YAMLPackage == TypeScriptYAMLPackageYAML
+}
+
+// KeepsNullJSONListElements reports whether json_list_null_elements is "keep".
+func (c TypeScriptConfig) KeepsNullJSONListElements() bool {
+	return c.JSONListNullElements == TypeScriptJSONListNullKeep
 }
 
 // DecodesTaggedUnionsByTag reports whether tagged_union_decode is "tag".
