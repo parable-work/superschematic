@@ -1160,7 +1160,7 @@ export class {{.ClassName}} {
     params?: {{.QueryType}},
     {{- end}}
     options?: AbortSignal | SubscribeOptions
-  ): AsyncIterable<{{.TSOutputType}}> {
+  ): AsyncIterable<{{.TSSubscribeType}}> {
     {{- if $lazy}}
     await loadTypes();
     {{- end}}
@@ -1172,17 +1172,14 @@ export class {{.ClassName}} {
     };
     const subParams = { {{if .HasQuery}}...params, {{end}}...scalarInput };
     {{- end}}
-    const decode = (result: any): {{.TSOutputType}} => {
+    const decode = (result: any): {{.TSSubscribeType}} => {
       {{- if $endpoint.DecodesDeltaPageRow}}
       // A delta subscription of a page sends each of its rows in an item frame of its own, never the page (#927).
-      return {{if $.SDK.DecodesInPlace}}decodePayloads([result], {{$endpoint.OutputParser}})[0]{{else}}{{$endpoint.OutputParser}}(result){{end}} as unknown as {{.TSOutputType}};
+      return {{if $.SDK.DecodesInPlace}}decodePayloads([result], {{$endpoint.OutputParser}})[0]{{else}}{{$endpoint.OutputParser}}(result){{end}};
+      {{- else if $endpoint.DecodesDeltaRow}}
+      // A delta subscription's item frame carries one row of the list (#927).
+      return {{if $.SDK.DecodesInPlace}}decodePayloads([result], {{$endpoint.OutputParser}})[0]{{else}}{{$endpoint.OutputParser}}(result){{end}};
       {{- else}}
-      {{- if $endpoint.DecodesDeltaRow}}
-      if (!Array.isArray(result)) {
-        // A delta subscription's item frame carries one row of the list (#927).
-        return {{if $.SDK.DecodesInPlace}}decodePayloads([result], {{$endpoint.OutputParser}})[0]{{else}}{{$endpoint.OutputParser}}(result){{end}} as unknown as {{.TSOutputType}};
-      }
-      {{- end}}
       {{- if $endpoint.HasOutputParser}}
       {{- if $.SDK.DecodesInPlace}}
       return {{template "decodeInPlace" $endpoint}};
@@ -1220,7 +1217,7 @@ export class {{.ClassName}} {
       // parameters, by their names on the route, in the SUB frame. A socket
       // that never opened sends the subscription over its own stream below.
       try {
-        yield* subscribeOptions.multiplex.stream<{{.TSOutputType}}>(
+        yield* subscribeOptions.multiplex.stream<{{.TSSubscribeType}}>(
           '{{if ne $.Namespace.Name "root"}}{{$.Namespace.Name}}.{{end}}{{.Name}}',
           {{- if not (or .PathParams (and .ScalarArgs (not .HasInput)) .Filter .Sort .HasQuery)}}
           {},
@@ -1249,7 +1246,7 @@ export class {{.ClassName}} {
       }
     }
     {{- end}}
-    yield* this.client.subscribe<{{.TSOutputType}}>(
+    yield* this.client.subscribe<{{.TSSubscribeType}}>(
       `{{scoped_path (.TSPath) $.Namespace.IsScopedNS $.Namespace.ScopeParamName}}`,
       { ...{{if $.SDK.MultiplexWebSocketPath}}subscribeOptions{{else}}toSubscribeOptions(options){{end}}{{if and .ScalarArgs (not .HasInput)}}, params: {{.QueryExpr "subParams"}}{{else if or .Filter .Sort}}, params: {{.QueryExpr "params"}}{{else if .HasQuery}}, params{{end}} },
       decode

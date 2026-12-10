@@ -210,6 +210,20 @@ mod subscribable_configs {
     pub static {{ .SubscribableConstName }}: OperationSubscribable = {{ .SubscribableConfigExpr }};
 {{- end }}
 }
+{{- if .SubscriptionsMaxQueueFrames }}
+
+/// The most frames a stream, or the multiplexed socket, holds that its
+/// client has not read yet before the server ends it with
+/// `closed("slow_consumer")` (outputs.api.subscriptions.maxQueueFrames, #927).
+pub const SUBSCRIPTION_MAX_QUEUE_FRAMES: usize = {{ .SubscriptionsMaxQueueFrames }};
+{{- end }}
+{{- if .SubscriptionsMaxQueueBytes }}
+
+/// The most bytes a stream, or the multiplexed socket, holds that its
+/// client has not read yet before the server ends it with
+/// `closed("slow_consumer")` (outputs.api.subscriptions.maxQueueBytes, #927).
+pub const SUBSCRIPTION_MAX_QUEUE_BYTES: usize = {{ .SubscriptionsMaxQueueBytes }};
+{{- end }}
 {{- if .HasMultiplexWebSocket }}
 
 /// Configured multiplexed WebSocket subscription endpoint path (outputs.api.subscriptions.multiplexWebSocket, #927).
@@ -334,8 +348,8 @@ fn multiplex_config(
         caller: SubscriptionCaller::from_request(None, None, &client),
         recheck_auth,
         max_subs_per_connection: MULTIPLEX_MAX_SUBS_PER_CONNECTION,
-        max_queue_frames: 0,
-        max_queue_bytes: 0,
+        max_queue_frames: {{ if .SubscriptionsMaxQueueFrames }}SUBSCRIPTION_MAX_QUEUE_FRAMES{{ else }}0{{ end }},
+        max_queue_bytes: {{ if .SubscriptionsMaxQueueBytes }}SUBSCRIPTION_MAX_QUEUE_BYTES{{ else }}0{{ end }},
     }
 }
 {{- end }}
@@ -1332,6 +1346,12 @@ async fn handle_{{ .SnakeName }}(
             // A frame's subId is the operation's name, as the TypeScript
             // server's is.
             sub_id: Some({{ rustString .Name }}.to_owned()),
+{{- if $.SubscriptionsMaxQueueFrames }}
+            max_queue_frames: SUBSCRIPTION_MAX_QUEUE_FRAMES,
+{{- end }}
+{{- if $.SubscriptionsMaxQueueBytes }}
+            max_queue_bytes: SUBSCRIPTION_MAX_QUEUE_BYTES,
+{{- end }}
             ..ServeSubscriptionOptions::default()
         });
     }

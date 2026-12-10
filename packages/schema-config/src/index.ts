@@ -124,6 +124,16 @@ export type ApiSubscriptionsConfig = {
    * (such as `TeamAuthenticator` and session/grant verification). Defaults to 0 (disabled).
    */
   readonly singleflightAuthCacheMs?: number;
+  /**
+   * Maximum frames a stream, or a multiplexed socket, holds that its client has not read
+   * before the server ends it with `closed("slow_consumer")`. At least 1. Defaults to 256.
+   */
+  readonly maxQueueFrames?: number;
+  /**
+   * Maximum bytes a stream, or a multiplexed socket, holds that its client has not read
+   * before the server ends it with `closed("slow_consumer")`. At least 256. Defaults to 1048576 (1 MiB).
+   */
+  readonly maxQueueBytes?: number;
 };
 
 /**

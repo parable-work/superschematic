@@ -172,12 +172,7 @@ pub fn translate_plan(
             .collect();
 
         let platform = resolve_task_platform(plan_task, file, name);
-        let toolchain = resolve_task_toolchain(plan_task, file, name, claim);
-        let image_digest = if toolchain.is_some() {
-            None
-        } else {
-            resolve_task_image(plan_task, file, name, claim, cfg)
-        };
+        let (image_digest, toolchain) = resolve_task_env(plan_task, file, name, claim, cfg);
 
         let uses = plan_task
             .uses
@@ -239,47 +234,52 @@ fn resolve_task_platform(plan_task: &PlanTask, file: &File, name: &str) -> Optio
     None
 }
 
-fn resolve_task_toolchain(
-    plan_task: &PlanTask,
-    file: &File,
-    name: &str,
-    claim: &CheckClaim,
-) -> Option<String> {
-    if !plan_task.toolchain.is_empty() {
-        return Some(plan_task.toolchain.clone());
-    }
-    let tc = file.toolchain_of(name);
-    if !tc.is_empty() {
-        return Some(tc.to_string());
-    }
-    if let Some(ref tc) = claim.toolchain {
-        if !tc.is_empty() {
-            return Some(tc.clone());
-        }
-    }
-    None
-}
-
-fn resolve_task_image(
+fn resolve_task_env(
     plan_task: &PlanTask,
     file: &File,
     name: &str,
     claim: &CheckClaim,
     cfg: &RunnerConfig,
-) -> Option<String> {
-    if !plan_task.image.is_empty() {
-        return Some(plan_task.image.clone());
+) -> (Option<String>, Option<String>) {
+    // Respect the task's own declared environment (from expanded plan metadata
+    // or the committed task file) before falling back to the plan claim's
+    // environment so a host-executed plan never overwrites container-image
+    // tasks and vice versa.
+    if !plan_task.toolchain.is_empty() {
+        return (None, Some(plan_task.toolchain.clone()));
     }
-    let img = file.image_of(name);
-    if !img.is_empty() {
-        return Some(img.to_string());
+    if !plan_task.image.is_empty() {
+        return (Some(plan_task.image.clone()), None);
+    }
+    let file_tc = file.toolchain_of(name);
+    if !file_tc.is_empty() {
+        return (None, Some(file_tc.to_string()));
+    }
+    let file_img = file.image_of(name);
+    if !file_img.is_empty() {
+        return (Some(file_img.to_string()), None);
+    }
+    if let Some(ref tc) = claim.toolchain {
+        if !tc.is_empty() {
+            return (None, Some(tc.clone()));
+        }
     }
     if let Some(ref digest) = claim.image_digest {
         if !digest.is_empty() {
-            return Some(digest.clone());
+            return (Some(digest.clone()), None);
         }
     }
-    cfg.plan_image_digest.clone()
+    if let Some(ref digest) = cfg.plan_image_digest {
+        if !digest.is_empty() {
+            return (Some(digest.clone()), None);
+        }
+    }
+    if let Some(ref tc) = cfg.toolchain_digest {
+        if !tc.is_empty() {
+            return (None, Some(tc.clone()));
+        }
+    }
+    (None, None)
 }
 
 fn lookup_output_key_by(

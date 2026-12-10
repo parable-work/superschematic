@@ -102,15 +102,28 @@ An API with a `@subscribable` operation has a
 [live client](/superschematic/guides/subscriptions/#the-typescript-live-client-and-react-hooks)
 beside its SDK (#698), and the scaffold's `src/main.ts` reads it through
 that client: it opens one per such API over the API's `client()`, and
-names in a comment the operations it reads, with a read to start from:
+names in a comment the operations it reads. It reads the first that takes
+no argument, one with no path parameter and no required query parameter,
+and shows each state the read reaches, loading, the result as JSON, or
+the error:
 
 ```ts
 import { ShopApiLive } from "@acme/shop-api-sdk/live";
 
 const live = { shopApi: new ShopApiLive(apis.shopApi.client()) };
-const query = live.shopApi.product.listProducts({ filter: { inStock: true } });
-const stop = query.subscribe(() => show(query.getSnapshot()));
+const query = live.shopApi.product.listProducts();
+query.subscribe(show);
 ```
+
+When the read's API sets `ui` on its TypeScript SDK
+([Forms and records](#forms-and-records)), the scaffold's `package.json`
+also depends on the API's form and record models, and the page shows each
+row of the read by its record's summary fields, each with its label and
+shown as the record model shows it: money in its currency, an enum by its
+label. When every read takes an argument, which the scaffold cannot know,
+it names the first in a comment to start from. A read that needs a signed-in
+user shows its `401` until the client carries the user's token,
+`apis.shopApi.client({ auth: { token } })`.
 
 The scaffold reads each API's schema once for this, when it writes the
 package; an API it cannot read, or one with no `@subscribable` operation,
@@ -269,7 +282,9 @@ and gives each error at its path, as the server's 400 does. The package's
 `RecordView`, `RecordTable`, `useForm`, `useOperation`, `UIProvider`),
 with a class name on each element for the site's CSS and no style of
 its own. React is the package's optional peer: a site that renders the
-models some other way never loads it. The models import the types
+models some other way never loads it: `examples/acme-shop`'s `shop-web`
+shows `shop-stock`'s stock levels through `StockViewRecord`, each field
+by its label, with no UI library. The models import the types
 package's validators from its root, so a site that imports them loads
 superscalar with them, `lazyValidation` or not.
 
@@ -298,6 +313,13 @@ The `./react` entry renders a resource with five components:
 `ResourceList` (a search box, a filter per field with its operator, a
 table whose sortable columns sort it, each item's actions, and a pager),
 `ResourceDetail`, `ResourceCreate`, `ResourceEdit` and `ActionButton`.
+The list reads its search box and a filter's text once the reader stops
+typing, 300 milliseconds after the last key or at once on Enter;
+`UIProvider`'s `typingDelay` changes the wait. A filter by a field that
+names an item of another list (`RefersTo`) offers that list's items, as
+a form's control of the field does: a select of one for `is` and
+`is not`, and a checkbox per item for `is one of` and `is none of`,
+searched as the reader types when the options operation searches.
 An action that needs no more than the item's key is a button, and a
 delete asks for a second click; any other opens its form. There is no
 router: a site puts each view on a page of its own and moves between them
@@ -328,9 +350,79 @@ holds the permissions already, or loads them once for every view, gives
 them to `UIProvider` as `permissions`, and no view asks. While they load, nothing a permission guards shows. An API
 without `GET auth/me` has no source: its views show every action, and the
 server refuses the ones the caller may not take, as it checks every call
-either way. `runtime.ts` holds the list's state without React
+either way.
+
+A list whose operation is
+[`@subscribable`](/superschematic/guides/subscriptions/) stays current.
+Its model's `live` reads it through the SDK's
+[live client](/superschematic/guides/subscriptions/#the-typescript-live-client-and-react-hooks),
+with the search, sort, filters and page the view holds, and `useList`
+reads it that way when it has a live client, given to `UIProvider` as
+`live` or to `ResourceList` itself. The server sends the page again when
+a row it shows changes, so the list changes with no refetch, and two
+views of the same page share one stream. Without a live client the list
+loads through the SDK as any other does:
+
+```tsx
+import { ShopApiLive } from "@acme/shop-api-sdk/live";
+
+const live = new ShopApiLive(sdk);
+
+<UIProvider client={sdk} live={live}>
+  <ResourceList resource={ticketResource} />
+</UIProvider>;
+```
+
+`runtime.ts` holds the list's state without React
 (`newListState`, `listValue`, `sortBy`, `nextPage`, `readFilter`), for a
 site that renders a resource another way.
+
+### Sign-in and admin pages
+
+An API that serves the
+[user model's routes](/superschematic/guides/users-and-sessions/#serve-the-session-routes)
+gets an `identity` model in the same package: each operation of
+`@userSessions` and `@userAdministration` it serves, by what it does
+(`identity.login`, `identity.listUsers`). The `./react` entry renders
+the pages a Topcoat app has over them:
+
+- `SignIn`, a login and a password, and `SignUp`, for an API that
+  registers users. Each keeps a cookie session, which no script reads
+  (`session="bearer"` answers the token instead), and says why a sign-in
+  fails: a wrong login or password, an account that waits for approval,
+  or too many tries.
+- `SignOut`, a button that ends the session.
+- `Account`: the caller's name, login, roles and permissions; a password
+  change, which signs them out of every other session; their sessions,
+  each with a revoke; and, when the API serves API keys, their keys, each
+  with a rotate and a revoke, and a form for a new one, whose token shows
+  once.
+- `Users`, `NewUser` and `UserDetail`, for a caller who holds
+  `identity.users.read`: the users and their state, the ones who wait for
+  approval, a new user, and one user, whom a caller who may write them
+  approves, disables, enables and gives a new password, grants and
+  revokes roles, and whose API keys they revoke.
+- `Roles` and `RoleForm`, for a caller who holds `identity.roles.read`:
+  the roles, a new one, and an edit of one, with a delete that a second
+  click confirms.
+
+A page shows only what the API serves, and an action only to a caller
+who holds the permissions its route requires, as the resource views do.
+As they do, the pages have no router: a site places each on a page of
+its own and moves between them through `onDone`, `onSelect`, `onCreate`
+and `onSignOut`:
+
+```tsx
+import { identity } from "@acme/shop-api-ui";
+import { Account, SignIn, UIProvider } from "@acme/shop-api-ui/react";
+
+<UIProvider client={sdk}>
+  {signedIn ? <Account identity={identity} onSignOut={signOut} /> : <SignIn identity={identity} onDone={signIn} />}
+</UIProvider>;
+```
+
+A cookie session needs the SDK's client made with `credentials:
+'include'`, or `'same-origin'` on [one origin](#one-origin).
 
 ## Deploy it in a stack
 

@@ -898,6 +898,13 @@ export interface MultiplexRoute {
   readonly hub: SubscriptionHub;
   readonly operations: MultiplexSessionOptions['operations'];
   readonly maxSubsPerConnection?: number;
+  /**
+   * What the socket holds that its client has not read yet, in frames and
+   * in bytes, before each subscription ends with closed("slow_consumer")
+   * (outputs.api.subscriptions.maxQueueFrames and maxQueueBytes).
+   */
+  readonly maxQueueFrames?: number;
+  readonly maxQueueBytes?: number;
   /** Where a subscription's terminal internal_error is logged (#1124). */
   readonly logger?: Logger;
   /**
@@ -984,6 +991,8 @@ export function multiplexWebSockets(routes: readonly MultiplexRoute[]): {
       hub: route.hub,
       operations: route.operations,
       ...(route.maxSubsPerConnection !== undefined ? { maxSubsPerConnection: route.maxSubsPerConnection } : {}),
+      ...(route.maxQueueFrames !== undefined ? { maxQueueFrames: route.maxQueueFrames } : {}),
+      ...(route.maxQueueBytes !== undefined ? { maxQueueBytes: route.maxQueueBytes } : {}),
       ...(route.logger !== undefined ? { logger: route.logger } : {}),
       ...(tenant !== undefined ? { tenant } : {}),
       baseContext: multiplexBaseContext(request, server.requestIP?.(request)?.address),

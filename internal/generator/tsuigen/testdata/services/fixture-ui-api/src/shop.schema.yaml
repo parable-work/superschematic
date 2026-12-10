@@ -13,7 +13,8 @@
 # takes an image as a file. A ticket is a row of fixture-ui-db's table,
 # which the TicketOperations list a page at a time (searched, sorted and
 # filtered), read, create, update, delete, and watch and unwatch for the
-# caller; Account serves GET auth/me alone.
+# caller. Account serves the user model's session routes, registration and
+# API keys among them, and Admin its users and roles.
 name: fixture-ui-api
 kind: API
 imports:
@@ -283,6 +284,10 @@ types:
       - name: watcherIds
         title: Watchers
         typeRef: { name: Identity.UUID, isArray: true }
+      - name: productId
+        title: Product
+        typeRef: { name: Identity.UUID }
+        references: { type: Product }
   # A new ticket.
   TicketInput:
     name: TicketInput
@@ -407,13 +412,18 @@ operationSets:
             typeRef: { name: AvatarInput }
             required: true
   - name: Account
-    userSessions: { noLogin: true }
+    userSessions: { register: true, apiKeys: true }
+    operations: []
+  - name: Admin
+    userAdministration: { apiKeys: true }
     operations: []
   - name: TicketOperations
     operations:
       # The tickets, by title, two to a page unless the caller asks for up
       # to ten, searched by q, sorted by title or priority, and filtered by
-      # priority, whether open, and title.
+      # priority, whether open, title, and the product, one of the
+      # products listProducts offers; a subscriber hears each page
+      # again when a ticket changes.
       - name: listTickets
         typeRef: { name: TicketView, isArray: true }
         required: true
@@ -422,12 +432,14 @@ operationSets:
         permissions: [tickets.read]
         tableOperation: {}
         page: { defaultLimit: 2, maxLimit: 10, defaultSort: title }
+        subscribable: { watches: [Ticket] }
         filter:
           argument: filter
           fields:
             - { name: priority }
             - { name: open }
             - { name: title }
+            - { name: productId }
         arguments:
           - name: q
             typeRef: { name: string }

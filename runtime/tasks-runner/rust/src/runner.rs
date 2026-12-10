@@ -17,13 +17,14 @@ use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 
-use crate::config::{GitMode, RunnerConfig, RunnerServiceStatus};
+use crate::config::{ExecutorMode, GitMode, RunnerConfig, RunnerServiceStatus};
 use crate::error::Error;
 use crate::forge::{
     AttestationEvidence, CheckClaim, CheckResult, ClaimCheckInput, ForgeClient, OutputKind,
     RegisterRunnerInput, ReportCheckInput, ReportCheckOutputInput, ReportPlanInput, ServiceSpec,
 };
 use crate::health::{HealthServer, RunnerStateHandle};
+use crate::host_exec::{host_work_root, HostContext, HOST_SANDBOX_LABEL};
 use crate::plan::translate_plan;
 use crate::pods::{
     execution_has_attestation, execution_is_terminal, CreatePodInput, CreateTemplateInput,
@@ -34,15 +35,16 @@ use crate::store::{open_output_store_with_auth, LocalFileStore, OutputStore};
 
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(15);
 const ARCHIVE_SIZE_MARKER: &str = "__TASKS_RUNNER_ARCHIVE_BYTES__=";
-const RESTORE_MAX_CONCURRENCY: usize = 8;
-const BUNDLE_HEAD_REF: &str = "refs/tasks/head";
-const BUNDLE_BASE_REF: &str = "refs/tasks/base";
+pub(crate) const RESTORE_MAX_CONCURRENCY: usize = 8;
+pub(crate) const BUNDLE_HEAD_REF: &str = "refs/tasks/head";
+pub(crate) const BUNDLE_BASE_REF: &str = "refs/tasks/base";
 
-/// Stateful CI runner orchestrating the concurrent forge claim pool and pod executions.
+/// Stateful CI runner orchestrating the concurrent forge claim pool and
+/// sandbox or native host executions.
 pub struct Runner {
     config: RunnerConfig,
     forge: ForgeClient,
-    pods: PodsClient,
+    pods: Option<PodsClient>,
     store: Arc<dyn OutputStore>,
     runner_id: Option<String>,
     template_id: Option<String>,
@@ -58,9 +60,9 @@ pub struct Runner {
 struct WorkerContext {
     config: RunnerConfig,
     forge: ForgeClient,
-    pods: PodsClient,
+    pods: Option<PodsClient>,
     store: Arc<dyn OutputStore>,
-    default_template_id: String,
+    default_template_id: Option<String>,
     sandbox_profile: String,
     lease_renew_interval: Duration,
     templates: Arc<Mutex<BTreeMap<String, String>>>,
@@ -73,13 +75,13 @@ struct WorkerContext {
 /// repository staging, output restoration, execution, and output collection.
 /// Call [`Self::stop`] right before reporting the check so an in-flight
 /// heartbeat never races with lease release.
-struct CheckLeaseGuard {
+pub(crate) struct CheckLeaseGuard {
     cancel_tx: Option<tokio::sync::oneshot::Sender<()>>,
     handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl CheckLeaseGuard {
-    fn start(
+    pub(crate) fn start(
         forge: ForgeClient,
         check_id: String,
         lease_token: String,
@@ -112,7 +114,7 @@ impl CheckLeaseGuard {
         }
     }
 
-    async fn stop(&mut self) {
+    pub(crate) async fn stop(&mut self) {
         if let Some(tx) = self.cancel_tx.take() {
             let _ = tx.send(());
         }
@@ -134,23 +136,40 @@ impl Drop for CheckLeaseGuard {
 }
 
 #[derive(Debug, Clone)]
-struct ResolvedTaskSpec {
-    run: Vec<String>,
-    env: BTreeMap<String, String>,
-    outputs: Vec<Output>,
+pub(crate) struct ResolvedTaskSpec {
+    pub(crate) run: Vec<String>,
+    pub(crate) env: BTreeMap<String, String>,
+    pub(crate) outputs: Vec<Output>,
 }
 
 impl Runner {
     /// Creates a runner from `config`.
     pub fn new(config: RunnerConfig) -> Result<Self, Error> {
         let forge = ForgeClient::new(config.forge_url.clone(), config.forge_token.clone())?;
-        let pods = PodsClient::new(config.pods_url.clone(), config.pods_token.clone())?;
+        let pods = match config.executor {
+            ExecutorMode::Sandbox => {
+                if config.pods_url.trim().is_empty() {
+                    return Err(Error::Config(
+                        "--pods-url is required for --executor sandbox".into(),
+                    ));
+                }
+                Some(PodsClient::new(
+                    config.pods_url.clone(),
+                    config.pods_token.clone(),
+                )?)
+            }
+            ExecutorMode::Host => None,
+        };
         let store = open_output_store_with_auth(
             config.output_store_url.as_deref(),
             &config.output_store,
             config.output_store_token.as_deref(),
             config.gcs_metadata_url.as_deref(),
         )?;
+        let sandbox_profile = match config.executor {
+            ExecutorMode::Sandbox => String::from("default"),
+            ExecutorMode::Host => String::from(HOST_SANDBOX_LABEL),
+        };
         let state = RunnerStateHandle::from_config(&config);
         Ok(Self {
             config,
@@ -159,7 +178,7 @@ impl Runner {
             store,
             runner_id: None,
             template_id: None,
-            sandbox_profile: String::from("default"),
+            sandbox_profile,
             state,
             lease_renew_interval: LEASE_RENEW_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
@@ -167,7 +186,7 @@ impl Runner {
         })
     }
 
-    /// Creates a runner with custom clients (useful in tests).
+    /// Creates a runner with custom forge and pods clients (useful in tests).
     pub fn with_clients(config: RunnerConfig, forge: ForgeClient, pods: PodsClient) -> Self {
         let store = open_output_store_with_auth(
             config.output_store_url.as_deref(),
@@ -179,22 +198,53 @@ impl Runner {
         Self::with_clients_and_store(config, forge, pods, store)
     }
 
-    /// Creates a runner with custom clients and output store (useful in tests).
+    /// Creates a runner with custom forge and pods clients and output store (useful in tests).
     pub fn with_clients_and_store(
         config: RunnerConfig,
         forge: ForgeClient,
         pods: PodsClient,
         store: Arc<dyn OutputStore>,
     ) -> Self {
+        let sandbox_profile = match config.executor {
+            ExecutorMode::Sandbox => String::from("default"),
+            ExecutorMode::Host => String::from(HOST_SANDBOX_LABEL),
+        };
         let state = RunnerStateHandle::from_config(&config);
         Self {
             config,
             forge,
-            pods,
+            pods: Some(pods),
             store,
             runner_id: None,
             template_id: None,
-            sandbox_profile: String::from("default"),
+            sandbox_profile,
+            state,
+            lease_renew_interval: LEASE_RENEW_INTERVAL,
+            templates: Arc::new(Mutex::new(BTreeMap::new())),
+            repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+
+    /// Creates a host-executor runner with a custom forge client and output store
+    /// without instantiating a pods client.
+    pub fn with_forge_and_store(
+        config: RunnerConfig,
+        forge: ForgeClient,
+        store: Arc<dyn OutputStore>,
+    ) -> Self {
+        let sandbox_profile = match config.executor {
+            ExecutorMode::Sandbox => String::from("default"),
+            ExecutorMode::Host => String::from(HOST_SANDBOX_LABEL),
+        };
+        let state = RunnerStateHandle::from_config(&config);
+        Self {
+            config,
+            forge,
+            pods: None,
+            store,
+            runner_id: None,
+            template_id: None,
+            sandbox_profile,
             state,
             lease_renew_interval: LEASE_RENEW_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
@@ -218,42 +268,57 @@ impl Runner {
         self.state.snapshot()
     }
 
-    /// Queries pod capabilities, ensures a pod template exists, and registers
-    /// this runner with the forge.
+    /// Initializes local directories, prepares executor state (ensuring a pod
+    /// template in sandbox mode or creating the host work root in host mode),
+    /// and registers this runner with the forge.
     pub async fn bootstrap(&mut self) -> Result<String, Error> {
         fs::create_dir_all(self.config.output_store.join("blobs"))?;
         fs::create_dir_all(self.config.output_store.join("plans"))?;
         fs::create_dir_all(self.config.output_store.join("git"))?;
         fs::create_dir_all(self.config.output_store.join("tmp"))?;
 
-        if let Ok(caps) = self.pods.capabilities().await {
-            if let Some(first) = caps.profiles.first() {
-                if !first.profile_id.is_empty() {
-                    self.sandbox_profile = first.profile_id.clone();
-                }
+        let template_id = match self.config.executor {
+            ExecutorMode::Host => {
+                fs::create_dir_all(host_work_root(&self.config))?;
+                self.sandbox_profile = String::from(HOST_SANDBOX_LABEL);
+                self.template_id = None;
+                None
             }
-        }
+            ExecutorMode::Sandbox => {
+                let pods = self
+                    .pods
+                    .as_ref()
+                    .ok_or_else(|| Error::Pods("sandbox executor missing pods client".into()))?;
+                if let Ok(caps) = pods.capabilities().await {
+                    if let Some(first) = caps.profiles.first() {
+                        if !first.profile_id.is_empty() {
+                            self.sandbox_profile = first.profile_id.clone();
+                        }
+                    }
+                }
 
-        let template_id = match &self.config.pods_template_id {
-            Some(id) if !id.is_empty() => id.clone(),
-            _ => {
-                let digest = self.config.plan_image_digest.clone().unwrap_or_else(|| {
-                    format!(
-                        "sha256:{}",
-                        sha256_hex(self.config.pods_image_ref.as_bytes())
-                    )
-                });
-                self.pods
-                    .ensure_template(CreateTemplateInput {
-                        name: format!("tasks-runner-{}", self.config.name),
-                        digest,
-                        image_ref: self.config.pods_image_ref.clone(),
-                        default_workdir: Some(self.config.workspace_dir.clone()),
-                    })
-                    .await?
+                let id = match &self.config.pods_template_id {
+                    Some(id) if !id.is_empty() => id.clone(),
+                    _ => {
+                        let digest = self.config.plan_image_digest.clone().unwrap_or_else(|| {
+                            format!(
+                                "sha256:{}",
+                                sha256_hex(self.config.pods_image_ref.as_bytes())
+                            )
+                        });
+                        pods.ensure_template(CreateTemplateInput {
+                            name: format!("tasks-runner-{}", self.config.name),
+                            digest,
+                            image_ref: self.config.pods_image_ref.clone(),
+                            default_workdir: Some(self.config.workspace_dir.clone()),
+                        })
+                        .await?
+                    }
+                };
+                self.template_id = Some(id.clone());
+                Some(id)
             }
         };
-        self.template_id = Some(template_id.clone());
 
         let runner_id = self
             .forge
@@ -273,16 +338,22 @@ impl Runner {
     }
 
     fn worker_context(&self) -> Result<Arc<WorkerContext>, Error> {
-        let default_template_id = self
-            .template_id
-            .clone()
-            .ok_or_else(|| Error::Pods("runner not bootstrapped: missing template_id".into()))?;
+        if self.config.executor == ExecutorMode::Sandbox {
+            if self.pods.is_none() {
+                return Err(Error::Pods("sandbox executor missing pods client".into()));
+            }
+            if self.template_id.is_none() {
+                return Err(Error::Pods(
+                    "runner not bootstrapped: missing template_id".into(),
+                ));
+            }
+        }
         Ok(Arc::new(WorkerContext {
             config: self.config.clone(),
             forge: self.forge.clone(),
             pods: self.pods.clone(),
             store: Arc::clone(&self.store),
-            default_template_id,
+            default_template_id: self.template_id.clone(),
             sandbox_profile: self.sandbox_profile.clone(),
             lease_renew_interval: self.lease_renew_interval,
             templates: Arc::clone(&self.templates),
@@ -495,7 +566,23 @@ fn claim_resource(requested: Option<i64>, available: u32) -> u32 {
 }
 
 impl WorkerContext {
+    fn pods(&self) -> Result<&PodsClient, Error> {
+        self.pods
+            .as_ref()
+            .ok_or_else(|| Error::Pods("sandbox executor missing pods client".into()))
+    }
+
     async fn execute_claimed_check(&self, claim: &CheckClaim) -> Result<(), Error> {
+        if self.config.executor == ExecutorMode::Host {
+            let host_ctx = HostContext {
+                config: self.config.clone(),
+                forge: self.forge.clone(),
+                store: Arc::clone(&self.store),
+                lease_renew_interval: self.lease_renew_interval,
+                repo_locks: Arc::clone(&self.repo_locks),
+            };
+            return crate::host_exec::execute_claimed_check(&host_ctx, claim).await;
+        }
         let start = Instant::now();
         let mut lease_guard = CheckLeaseGuard::start(
             self.forge.clone(),
@@ -517,7 +604,7 @@ impl WorkerContext {
             self.run_task_in_pod(&pod_id, claim, start, &mut lease_guard)
                 .await
         };
-        let delete_res = self.pods.delete_pod(&pod_id).await;
+        let delete_res = self.pods()?.delete_pod(&pod_id).await;
         if let Err(ref err) = delete_res {
             eprintln!("warning: failed to terminate pod {pod_id}: {err}");
         }
@@ -558,15 +645,19 @@ impl WorkerContext {
     }
 
     async fn resolve_template_for_claim(&self, claim: &CheckClaim) -> Result<String, Error> {
+        let default_template_id = self
+            .default_template_id
+            .as_deref()
+            .ok_or_else(|| Error::Pods("runner not bootstrapped: missing template_id".into()))?;
         let Some(digest) = claim
             .image_digest
             .as_deref()
             .filter(|d| !d.trim().is_empty())
         else {
-            return Ok(self.default_template_id.clone());
+            return Ok(default_template_id.to_string());
         };
         let Some(image_ref) = self.config.image_map.get(digest) else {
-            return Ok(self.default_template_id.clone());
+            return Ok(default_template_id.to_string());
         };
 
         let mut cache = self.templates.lock().await;
@@ -576,7 +667,7 @@ impl WorkerContext {
         let short = sha256_hex(digest.as_bytes());
         let name = format!("tasks-runner-{}-{}", self.config.name, &short[..12]);
         let template_id = self
-            .pods
+            .pods()?
             .ensure_template(CreateTemplateInput {
                 name,
                 digest: digest.to_string(),
@@ -631,8 +722,9 @@ impl WorkerContext {
             labels: Some(labels),
         };
         let mut idempotency_key = format!("check-{}", claim.check.id);
+        let pods = self.pods()?;
         for attempt in 0..3 {
-            match self.pods.create_pod(&idempotency_key, req.clone()).await {
+            match pods.create_pod(&idempotency_key, req.clone()).await {
                 Ok(pod_id) => return Ok(pod_id),
                 Err(Error::Http {
                     status: 400,
@@ -675,7 +767,7 @@ impl WorkerContext {
                 Err(err) => return Err(err),
             }
         }
-        self.pods.create_pod(&idempotency_key, req).await
+        pods.create_pod(&idempotency_key, req).await
     }
 
     async fn run_plan_in_pod(
@@ -685,8 +777,9 @@ impl WorkerContext {
         start: Instant,
         lease_guard: &mut CheckLeaseGuard,
     ) -> Result<(), Error> {
+        let pods = self.pods()?;
         let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
-        let runtime_epoch = self.pods.wait_pod_ready(pod_id, ready_timeout).await?;
+        let runtime_epoch = pods.wait_pod_ready(pod_id, ready_timeout).await?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
         let checkout_cmd = self.stage_repo_in_pod(pod_id, claim).await?;
@@ -719,8 +812,7 @@ impl WorkerContext {
         let tmp_plan = self
             .tmp_dir()
             .join(format!("plan-{}.json", sanitize_component(&claim.check.id)));
-        let plan_dl = self
-            .pods
+        let plan_dl = pods
             .download_file_to_path(
                 pod_id,
                 "plan.json",
@@ -741,7 +833,7 @@ impl WorkerContext {
             }
         };
         let task_file_path = format!("repo/{}", self.config.task_file);
-        let file_bytes = self.pods.get_file(pod_id, &task_file_path).await?;
+        let file_bytes = pods.get_file(pod_id, &task_file_path).await?;
 
         let plan = decode_plan(&plan_bytes)?;
         let file = decode_file(&file_bytes)?;
@@ -791,8 +883,9 @@ impl WorkerContext {
         start: Instant,
         lease_guard: &mut CheckLeaseGuard,
     ) -> Result<(), Error> {
+        let pods = self.pods()?;
         let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
-        let runtime_epoch = self.pods.wait_pod_ready(pod_id, ready_timeout).await?;
+        let runtime_epoch = pods.wait_pod_ready(pod_id, ready_timeout).await?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
         let checkout_cmd = self.stage_repo_in_pod(pod_id, claim).await?;
@@ -815,7 +908,7 @@ impl WorkerContext {
         }
 
         let task_file_path = format!("repo/{}", self.config.task_file);
-        let file_bytes = self.pods.get_file(pod_id, &task_file_path).await?;
+        let file_bytes = pods.get_file(pod_id, &task_file_path).await?;
         let file = decode_file(&file_bytes)?;
         let cached_plan = self.load_cached_plan(&claim.sha).await;
         let spec = resolve_task_spec(&claim.check.name, &file, cached_plan.as_ref())?;
@@ -954,11 +1047,12 @@ impl WorkerContext {
         let tmp_dir = self.tmp_dir();
         let inline_limit = self.config.inline_file_limit_bytes;
 
+        let pods_client = self.pods()?.clone();
         for task in tasks {
             while join_set.len() >= RESTORE_MAX_CONCURRENCY {
                 await_stage_task(&mut join_set).await?;
             }
-            let pods = self.pods.clone();
+            let pods = pods_client.clone();
             let store = Arc::clone(&self.store);
             let pod_id = pod_id.to_string();
             let check_slug = check_slug.clone();
@@ -1014,6 +1108,7 @@ impl WorkerContext {
         timeout_secs: i64,
         runtime_epoch: Option<i64>,
     ) -> Result<Vec<ReportCheckOutputInput>, Error> {
+        let pods = self.pods()?;
         let mut out = Vec::with_capacity(declared.len());
         for decl in declared {
             match decl.kind.as_str() {
@@ -1044,8 +1139,7 @@ impl WorkerContext {
                         sanitize_component(&claim.check.id),
                         sanitize_component(&decl.name)
                     ));
-                    let dl_res = self
-                        .pods
+                    let dl_res = pods
                         .download_file_to_path(
                             pod_id,
                             &remote_rel,
@@ -1091,7 +1185,7 @@ impl WorkerContext {
                 }
                 OUTPUT_VALUE => {
                     let remote_rel = format!(".task-outputs/{}", decl.name);
-                    let bytes = self.pods.get_file(pod_id, &remote_rel).await?;
+                    let bytes = pods.get_file(pod_id, &remote_rel).await?;
                     let value = String::from_utf8_lossy(&bytes)
                         .trim_end_matches(['\r', '\n'])
                         .to_string();
@@ -1105,7 +1199,7 @@ impl WorkerContext {
                 }
                 OUTPUT_IMAGE => {
                     let remote_rel = format!(".task-outputs/{}", decl.name);
-                    let bytes = self.pods.get_file(pod_id, &remote_rel).await?;
+                    let bytes = pods.get_file(pod_id, &remote_rel).await?;
                     let raw = String::from_utf8_lossy(&bytes);
                     let canonical = digest_image(&raw)?;
                     out.push(ReportCheckOutputInput {
@@ -1134,8 +1228,8 @@ impl WorkerContext {
         timeout_seconds: i64,
         expected_runtime_epoch: Option<i64>,
     ) -> Result<(ExecutionView, String), Error> {
-        let exec_id = self
-            .pods
+        let pods = self.pods()?;
+        let exec_id = pods
             .start_execution(
                 pod_id,
                 StartExecutionInput {
@@ -1150,15 +1244,14 @@ impl WorkerContext {
             .await?;
 
         let status = loop {
-            let st = self.pods.get_execution(pod_id, &exec_id).await?;
+            let st = pods.get_execution(pod_id, &exec_id).await?;
             if execution_is_terminal(&st) {
                 break st;
             }
-            tokio::time::sleep(self.pods.poll_interval()).await;
+            tokio::time::sleep(pods.poll_interval()).await;
         };
 
-        let logs = self
-            .pods
+        let logs = pods
             .read_execution_events(pod_id, &exec_id)
             .await
             .unwrap_or_default();
@@ -1178,7 +1271,7 @@ impl WorkerContext {
             GitMode::Bundle => {
                 let prepared = self.prepare_repo_bundle(claim).await?;
                 let upload_res = self
-                    .pods
+                    .pods()?
                     .upload_file_from_path(
                         pod_id,
                         ".repo.bundle",
@@ -1263,7 +1356,7 @@ impl WorkerContext {
     }
 }
 
-fn resolve_task_spec(
+pub(crate) fn resolve_task_spec(
     name: &str,
     file: &File,
     cached_plan: Option<&Plan>,
@@ -1293,12 +1386,12 @@ fn resolve_task_spec(
     })
 }
 
-struct RestoreBlobJob {
-    index: usize,
-    hex: String,
-    task: String,
-    output: String,
-    remote_rel: String,
+pub(crate) struct RestoreBlobJob {
+    pub(crate) index: usize,
+    pub(crate) hex: String,
+    pub(crate) task: String,
+    pub(crate) output: String,
+    pub(crate) remote_rel: String,
 }
 
 enum StageUseTask {
@@ -1315,7 +1408,7 @@ struct PreparedBundle {
     bundle_path: PathBuf,
 }
 
-fn partition_claim_uses(
+pub(crate) fn partition_claim_uses(
     uses: &[crate::forge::ClaimedUsedOutput],
 ) -> (Vec<RestoreBlobJob>, Vec<(String, Vec<u8>)>) {
     let mut seen_blobs = BTreeSet::new();
@@ -1362,7 +1455,7 @@ async fn await_stage_task(join_set: &mut JoinSet<Result<(), Error>>) -> Result<(
     Ok(())
 }
 
-fn normalize_base_ref(raw: Option<&str>) -> Option<String> {
+pub(crate) fn normalize_base_ref(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() {
         return None;
@@ -1464,7 +1557,7 @@ fn build_host_git_bundle(
     })
 }
 
-fn ensure_commit_in_mirror(
+pub(crate) fn ensure_commit_in_mirror(
     mirror_str: &str,
     auth_args: &[String],
     clone_url: &str,
@@ -1516,7 +1609,7 @@ fn ensure_commit_in_mirror(
     ])
 }
 
-fn resolve_base_commit_in_mirror(
+pub(crate) fn resolve_base_commit_in_mirror(
     mirror_str: &str,
     auth_args: &[String],
     clone_url: &str,
@@ -1781,7 +1874,7 @@ fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
     changed
 }
 
-fn sanitize_component(raw: &str) -> String {
+pub(crate) fn sanitize_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
@@ -1797,7 +1890,7 @@ fn sanitize_component(raw: &str) -> String {
     }
 }
 
-fn run_host_git(
+pub(crate) fn run_host_git(
     args: &[&str],
     target_dir: Option<&PathBuf>,
     create_dir: bool,
@@ -1822,7 +1915,7 @@ fn run_host_git(
     Ok(())
 }
 
-fn run_host_git_vec(args: &[String]) -> Result<(), Error> {
+pub(crate) fn run_host_git_vec(args: &[String]) -> Result<(), Error> {
     let output = Command::new("git").args(args).output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1979,7 +2072,7 @@ fn format_summary(status: &ExecutionView, logs: &str) -> String {
     }
 }
 
-fn tail_lines(text: &str, max_lines: usize) -> String {
+pub(crate) fn tail_lines(text: &str, max_lines: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
     lines[start..].join("\n")

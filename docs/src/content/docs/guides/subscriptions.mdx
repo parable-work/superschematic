@@ -22,7 +22,7 @@ stream. #696 records the decision, and #927 the delta protocol.
 | --- | --- |
 | `@subscribable` and `@notifyChanges`, the watch derivation, and the build's refusals | |
 | Postgres `pg_notify` triggers and their migrations; SQLite's commit notices in the process | |
-| the TypeScript, Go and Rust servers: snapshot and delta streams, the limits, the caller checked on each run, the drain on shutdown | a hub shared between replicas through a [memory store](/superschematic/guides/memory-stores/) (the runtimes have it; no server wires it) |
+| the TypeScript, Go and Rust servers: snapshot and delta streams, the limits, the caller checked on each run, the drain on shutdown, and a hub shared between replicas through a [memory store](#share-notices-between-replicas) | |
 | the multiplexed WebSocket on the TypeScript, Go and Rust servers | |
 | the TypeScript, Go, Python and Rust SDKs: `subscribe` with cursor resume and backoff, and a multiplexed client | |
 | the [TypeScript live client and React hooks](#the-typescript-live-client-and-react-hooks), its reads over one socket | the live client in other languages; stale marks narrowed by a write's key |
@@ -282,6 +282,8 @@ outputs: {
       maxSubsPerConnection: 64,                 // the subscriptions one socket may hold
       drainJitterMs: 5000,                      // spreads the close of open streams on SIGTERM
       singleflightAuthCacheMs: 0,               // coalesces concurrent team lookups for this long
+      maxQueueFrames: 256,                      // the frames a stream or socket holds unread
+      maxQueueBytes: 1048576,                   // the bytes a stream or socket holds unread
     },
   },
 }
@@ -334,6 +336,8 @@ value and its id, `<value>|<id>`; a number is written padded with zeros to
 The TypeScript, Go and Rust servers end a stream whose caller reads too
 slowly with `closed("slow_consumer")` rather than holding frames without
 bound: a stream holds at most 256 frames or 1 MiB its caller has not read.
+`maxQueueFrames` and `maxQueueBytes` change the bounds for a stream and for
+the multiplexed socket. The build refuses fewer than 1 frame or 256 bytes.
 `maxStreamsPerCaller` counts a caller with no credentials by its client
 address; the Rust server takes it from the `ClientIp` extension or the
 connection's peer, never from `X-Forwarded-For`.
@@ -391,8 +395,8 @@ value. A `403` ends it.
 
 In snapshot mode the method yields each result. In delta mode it yields
 the data of each `item`: a single row for a read of one row, and one row
-at a time for a list or a page. The Go, Python and Rust SDKs type the
-method by the row; the TypeScript SDK types it by the operation's result.
+at a time for a list or a page. Every SDK types the method by what it
+yields: the row, for a list or a page in delta mode.
 `gone`, `eose`, `reset` and `closed` reach callbacks.
 
 | SDK | Method | Yields |
@@ -586,8 +590,12 @@ lists has no live query yet: its frames do not address the result's rows.
 `examples/acme-shop`'s site `shop-web` reads `shop-api`'s `listProducts`,
 which is `@subscribable` over `shop-db`'s `@notifyChanges` `Product`
 table, through the live client with no UI library, and adds a product
-with an optimistic change. A new site's scaffold opens the live client of
-each API it calls that has one
+with an optimistic change. It reads `shop-stock`'s `listStock`, which is
+`@paginated`, filtered and `@subscribable` over `shop-db`'s `Inventory`
+table on the Rust server, a page at a time with `listStockPages`, and
+shows each level through `shop-stock`'s record model. A new site's
+scaffold opens the live client of each API it calls that has one, and
+reads the first read that takes no argument
 ([Static sites](/superschematic/guides/static-sites/#the-sites-code)).
 
 ## Where it runs
@@ -607,6 +615,26 @@ each API it calls that has one
 Hyperdrive do not give. Each replica hears every notice on its own
 connection, and each stream runs the read on its own replica. Two
 subscriptions of one client are not held to one snapshot of the database.
+
+### Share notices between replicas
+
+A write's `pg_notify` reaches every replica, but a behavior's signal is
+heard only by the replica whose transaction sent it. On a TypeScript
+server, those are the signals the ORM's `onBehaviorSignals` hook
+publishes, a collaborative draft's among them. When an API lists a
+[memory store](/superschematic/guides/memory-stores/), the server shares
+its database's hub through it: the API's `rateLimitStore`, or else the
+first store it lists. The TypeScript, Go and Rust servers attach the hub
+to the store's reserved `subscription-changes` channel of the database
+(`shop-cache:subscription-changes:shop-db`) once both are open, and
+detach it before the stores close on shutdown. Each replica publishes
+the notices only it hears, and wakes its own streams on the others'
+notices. A replica drops its own echo by its replica id, and wakes once
+for an event id it hears twice. While the store is down, a notice
+reaches only the replica that heard it. A disabled store leaves each hub
+to its own replica. Go and Rust servers publish no behavior signals to
+their hub yet, so their bridges carry nothing today. The embedded binary
+is one process and attaches nothing.
 
 See [API routes](/superschematic/guides/api-routes/),
 [Client SDKs](/superschematic/guides/client-sdks/) and

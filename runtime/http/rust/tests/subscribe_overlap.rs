@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 
-use superschematic_http_runtime::memorystore::{InProcessMemoryStore, Ref};
+use superschematic_http_runtime::memorystore::{DisabledMemoryStore, InProcessMemoryStore, Ref};
 use superschematic_http_runtime::singleflight::{SingleflightCache, SingleflightOptions};
 use superschematic_http_runtime::subscribe::{
-    attach_memory_store_subscriptions, serve_subscription_with_options, OperationSubscribable,
-    ServeSubscriptionOptions, ServeSubscriptionParams, SubscribableMode, SubscriptionCaller,
-    SubscriptionErrorEvent, SubscriptionHub, SubscriptionNotice, SubscriptionWatch,
-    SubscriptionWatchFilter, DEFAULT_MAX_BACKFILL_ROWS,
+    attach_memory_store_subscriptions, serve_subscription_with_options, subscription_changes_ref,
+    OperationSubscribable, ServeSubscriptionOptions, ServeSubscriptionParams, SubscribableMode,
+    SubscriptionCaller, SubscriptionErrorEvent, SubscriptionHub, SubscriptionNotice,
+    SubscriptionWatch, SubscriptionWatchFilter, DEFAULT_MAX_BACKFILL_ROWS,
 };
 use superschematic_http_runtime::subscribe_ws::{
     decode_ws_frame, encode_ws_close_frame, encode_ws_text_frame, ws_accept_key, MultiplexConfig,
@@ -704,4 +704,52 @@ async fn multiplex_ws_rerun_interval_runs_on_the_clock() {
     assert_eq!(v["type"], "snapshot", "got: {raw}");
     assert_eq!(v["data"]["quiet"], true, "got: {raw}");
     hub.close();
+}
+
+/// A server attaches its hubs while its store is still connecting, since
+/// opening a store never waits for it (D75). The bridge subscribes all the
+/// same, so once the store is up a notice one replica's hub hears wakes the
+/// other's (#696). A disabled store is no error: the hub keeps to its own
+/// replica.
+#[tokio::test]
+async fn memory_store_bridge_attached_before_the_store_is_up() {
+    let store = Arc::new(InProcessMemoryStore::new("shop-cache"));
+    store.set_available(false);
+    let ch = subscription_changes_ref("shop-db").unwrap();
+    assert_eq!(ch.declaration, "subscription-changes");
+    assert_eq!(ch.name, "subscription-changes:shop-db");
+    let hub_a = SubscriptionHub::with_replica_id("rep-a");
+    let hub_b = SubscriptionHub::with_replica_id("rep-b");
+    let seen_b = Arc::new(AtomicUsize::new(0));
+    let sb = Arc::clone(&seen_b);
+    let _gb = hub_b.register(
+        &["order"],
+        "",
+        Arc::new(move |_| {
+            sb.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    let ba =
+        attach_memory_store_subscriptions(Arc::clone(&store) as _, ch.clone(), hub_a.clone()).await;
+    let bb =
+        attach_memory_store_subscriptions(Arc::clone(&store) as _, ch.clone(), hub_b.clone()).await;
+    store.set_available(true);
+    hub_a.notify_local(SubscriptionNotice {
+        table: "order".to_owned(),
+        key: "o-1".to_owned(),
+        event_id: Some("evt-1".to_owned()),
+        ..Default::default()
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(seen_b.load(Ordering::SeqCst), 1);
+
+    let disabled = attach_memory_store_subscriptions(
+        Arc::new(DisabledMemoryStore::new("shop-cache")),
+        ch,
+        hub_a.clone(),
+    )
+    .await;
+    disabled.close().await;
+    ba.close().await;
+    bb.close().await;
 }

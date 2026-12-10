@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/uimodel"
@@ -73,6 +74,9 @@ type List struct {
 	FilterFields []string
 	// Search is the argument that holds the search text, empty for none.
 	Search string
+	// Live is the TypeScript of the list's read through the SDK's live
+	// client (#698), empty for a list the live client does not read.
+	Live string
 }
 
 // Action is one action of a resource: its operation model, its kind, and
@@ -247,6 +251,7 @@ func (g *generator) listOf(op *ir.FieldDef, m modeled) *List {
 			l.Search = arg.Name
 		}
 	}
+	l.Live = g.liveList(m)
 	if op.Filter != nil && m.ep.Filter != nil {
 		l.FilterParam = m.ep.FilterParam()
 		var item *uimodel.Record
@@ -262,14 +267,40 @@ func (g *generator) listOf(op *ir.FieldDef, m modeled) *List {
 	return l
 }
 
+// liveList is the TypeScript of the read of the list m models through the
+// SDK's live client (#698), with the arguments and the query its submit
+// sends, or "" when the live client does not read it: the operation is
+// not @subscribable, or is one the live client leaves to the SDK (a delta
+// subscription of a page, a member's method). A list that reads through
+// it stays current without a refetch.
+func (g *generator) liveList(m modeled) string {
+	live := g.opts.SDK.Live
+	if live == nil || m.ep.Member != "" || m.ep.HasInput || m.ep.HasFileUpload {
+		return ""
+	}
+	reads := func(ns sdkgen.LiveNamespace) bool {
+		return ns.Name == m.ns.Name && slices.ContainsFunc(ns.Reads, func(r sdkgen.LiveRead) bool { return r.Name == m.ep.Name })
+	}
+	if !slices.ContainsFunc(live.Namespaces, reads) {
+		return ""
+	}
+	g.pkg.LiveClass = live.ClassName
+	g.pkg.LivePackage = g.pkg.SDKPackage + "/live"
+	target, args := methodCall("live", m.ns, m.ep, m.op.values, "", "", "v.query")
+	return fmt.Sprintf("(live: %s, v: OperationValue) => %s(%s)", live.ClassName, target, strings.Join(args, ", "))
+}
+
 // filterFieldLiteral writes one field a list filters by: its name, its
-// label, its kind, its operators, and an enum's options.
+// label, its kind, its operators, an enum's options, and, for the item's
+// own field that names an item of another list (RefersTo, D61), where its
+// choices come from, as a form's control of the field takes them.
 func (g *generator) filterFieldLiteral(field *ir.FilterField, item *uimodel.Record) string {
 	label := uimodel.Humanize(field.Name)
+	var own *uimodel.RecordField
 	if item != nil && field.Path == "" {
 		for _, f := range item.Fields {
 			if f.Def.Name == field.Name {
-				label = f.Label
+				label, own = f.Label, f
 			}
 		}
 	}
@@ -282,6 +313,17 @@ func (g *generator) filterFieldLiteral(field *ir.FilterField, item *uimodel.Reco
 	if field.Kind == ir.FilterKindEnum && field.TypeRef != nil {
 		if enum := g.schemas.Enum(field.TypeRef.Name); enum != nil {
 			props = append(props, "options: "+g.enum(enum).Const)
+		}
+	}
+	if own != nil {
+		holder := item.Type.Name + "." + own.Def.Name
+		ref, err := uimodel.FieldReference(g.opts.Schema, g.opts.Dependencies, item.Type, own.Def)
+		if err != nil {
+			g.note(fmt.Sprintf("%s refers to an item the models ignore: %v", holder, err))
+		} else if ref != nil {
+			if c := g.choiceOf(holder, ref); c != nil {
+				props = append(props, "choices: "+c.Const)
+			}
 		}
 	}
 	return "{ " + strings.Join(props, ", ") + " }"
@@ -314,6 +356,9 @@ func (r *Resource) ListLiteral(indent string) string {
 	}
 	if l.Search != "" {
 		line("search: %s,", tsutil.Quote(l.Search))
+	}
+	if l.Live != "" {
+		line("live: %s,", l.Live)
 	}
 	b.WriteString(indent + "}")
 	return b.String()

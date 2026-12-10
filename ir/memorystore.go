@@ -122,8 +122,9 @@ type MemoryStoreDeclaration struct {
 	File string `json:"file,omitempty" yaml:"file,omitempty"`
 
 	// Reserved marks a declaration the core makes in every MemoryStore
-	// schema: rate-limit (MemoryStoreRateLimit) and mcp-confirmation
-	// (MemoryStoreMCPConfirmation). A schema declares none of them, and
+	// schema: rate-limit (MemoryStoreRateLimit), mcp-confirmation
+	// (MemoryStoreMCPConfirmation) and subscription-changes
+	// (MemoryStoreSubscriptionChanges). A schema declares none of them, and
 	// the generators write no definition for one.
 	Reserved bool `json:"reserved,omitempty" yaml:"reserved,omitempty"`
 }
@@ -223,10 +224,39 @@ func MemoryStoreMCPConfirmationDeclaration() *MemoryStoreDeclaration {
 	}
 }
 
+// MemoryStoreSubscriptionChanges is the name of the reserved declaration
+// the core makes in every MemoryStore schema: the channel on which the
+// subscription hub of a database fans the notices of its writes out to
+// the server's other replicas (#696), for each API that uses the store.
+const MemoryStoreSubscriptionChanges = "subscription-changes"
+
+// MemoryStoreSubscriptionNotice is the type of a subscription-changes
+// message: the notice a hub hears, which names the table, the row's key
+// and its by members, never the row.
+const MemoryStoreSubscriptionNotice = "SubscriptionNotice"
+
+// MemoryStoreSubscriptionChangesDeclaration returns the reserved
+// subscription-changes declaration: a channel whose one part is the
+// database's service, so the replicas of every server over one database
+// share it and another database's notices stay apart.
+func MemoryStoreSubscriptionChangesDeclaration() *MemoryStoreDeclaration {
+	return &MemoryStoreDeclaration{
+		Name:   MemoryStoreSubscriptionChanges,
+		Symbol: "SubscriptionChanges",
+		Kind:   MemoryStoreChannel,
+		Parts: []MemoryStorePart{
+			{Name: "database", Type: TypeRef{Name: "string"}, Format: MemoryStorePartString},
+		},
+		Payload:  &TypeRef{Name: MemoryStoreSubscriptionNotice},
+		Doc:      "The notices of each database's writes, which the subscription hubs of the replicas of every server over it share: one channel per database.",
+		Reserved: true,
+	}
+}
+
 // IsReservedMemoryStoreDeclaration reports whether name is one of the
 // core's reserved MemoryStore declaration names.
 func IsReservedMemoryStoreDeclaration(name string) bool {
-	return name == MemoryStoreRateLimit || name == MemoryStoreMCPConfirmation
+	return name == MemoryStoreRateLimit || name == MemoryStoreMCPConfirmation || name == MemoryStoreSubscriptionChanges
 }
 
 // MemoryStoreDeclaration returns the declaration named name, or nil.
@@ -250,6 +280,7 @@ func (s *Schema) AddReservedMemoryStoreDeclarations() {
 	for _, decl := range []*MemoryStoreDeclaration{
 		MemoryStoreRateLimitDeclaration(),
 		MemoryStoreMCPConfirmationDeclaration(),
+		MemoryStoreSubscriptionChangesDeclaration(),
 	} {
 		if s.MemoryStoreDeclaration(decl.Name) == nil {
 			s.MemoryStoreDeclarations = append(s.MemoryStoreDeclarations, decl)

@@ -77,6 +77,9 @@ pub mod lake;
 /// Standard OIDC / OAuth 2.1 ES256 JWT verifier, encrypted HTTP-only
 /// session cookie cipher, `Authenticator`, and optional Axum BFF routes.
 pub mod oidc;
+/// Read-only Perceptions API client authenticated with a delegated OIDC
+/// Bearer access token (`perceptions:read` scope).
+pub mod perceptions;
 // A request in and a response out with no transport, and the block_on a
 // host with no runtime drives it with (D116).
 pub mod handle;

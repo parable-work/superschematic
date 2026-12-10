@@ -94,8 +94,9 @@ type InventoryPayload struct {
 	// Type is the object type's name.
 	Type string `json:"type"`
 
-	// Service is the dependency service that declares it.
-	Service string `json:"service"`
+	// Service is the dependency service that declares it; empty for a
+	// type of the core's, which a reserved channel carries.
+	Service string `json:"service,omitempty"`
 }
 
 // NewInventory lists the declarations of in.Schema, reserved ones
@@ -127,6 +128,10 @@ func NewInventory(in Input) Inventory {
 		if decl.Kind == ir.MemoryStoreChannel {
 			if p, ok := in.PayloadOf(decl); ok {
 				entry.Payload = &InventoryPayload{Type: p.Type, Service: p.Service}
+			} else if decl.Reserved && decl.Payload != nil {
+				// A reserved channel carries a type of the core's, which
+				// no dependency declares.
+				entry.Payload = &InventoryPayload{Type: decl.Payload.Name}
 			} else if decl.Payload == nil {
 				entry.Signal = true
 			}

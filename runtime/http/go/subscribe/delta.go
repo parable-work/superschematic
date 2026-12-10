@@ -3,11 +3,13 @@ package subscribe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/runtime/http/go/memorystore"
 )
 
@@ -214,8 +216,25 @@ func IsDeltaCursorExpired(cursor string, retention time.Duration, now time.Time)
 	return ts.Before(cutoff)
 }
 
+// MemoryStoreChannel is the ref of the channel on which the subscription
+// hubs over database share their notices through a memory store (#696):
+// the core's reserved subscription-changes declaration, whose one part is
+// the database's service.
+func MemoryStoreChannel(database string) (memorystore.Ref, error) {
+	name, err := memorystore.Name(ir.MemoryStoreSubscriptionChanges, database)
+	if err != nil {
+		return memorystore.Ref{}, err
+	}
+	return memorystore.Ref{Declaration: ir.MemoryStoreSubscriptionChanges, Name: name}, nil
+}
+
 // AttachMemoryStore bridges a memorystore.Store pub/sub channel into hub with
 // automatic local-echo deduplication via hub.ReplicaID() (#927).
+//
+// It subscribes whether or not the store is up yet, since a store that is
+// connecting subscribes once it is (D75); a notice the hub hears while the
+// store is down reaches this replica alone. A disabled store refuses the
+// subscription, which is no error: the hub keeps to its own replica.
 func AttachMemoryStore(
 	ctx context.Context,
 	store memorystore.Store,
@@ -234,14 +253,14 @@ func AttachMemoryStore(
 	})
 
 	var sub memorystore.Subscription
-	if store != nil && store.Available() {
+	if store != nil {
 		var err error
 		sub, err = store.Subscribe(ctx, ref, func(_ context.Context, data []byte) {
 			if notice, ok := ParseNotice(string(data)); ok {
 				hub.Notify(notice)
 			}
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, memorystore.ErrUnavailable) {
 			unregPub()
 			return nil, err
 		}

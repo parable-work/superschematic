@@ -8,10 +8,11 @@
 // package's validators, which the SDK's methods run, and submits through
 // the SDK. runtime.ts reads and writes the models; react.tsx renders them.
 import type { FixtureUiApiSDK } from '@schemas/fixture-ui-api-sdk';
-import type { Address, AddressInput, AvatarInput, Capabilities, CurrentUser, Order, OrderInput, OrderLine, OrderLineInput, Product, Profile, RoleRef, SessionUser, TicketInput, TicketPatch, TicketView } from '@schemas/fixture-ui-api-types';
-import { validateAvatarInput, validateOrderInput, validateTicketInput, validateTicketPatch } from '@schemas/fixture-ui-api-types';
+import type { FixtureUiApiLive } from '@schemas/fixture-ui-api-sdk/live';
+import type { Address, AddressInput, ApiKey, AvatarInput, Capabilities, ChangePasswordInput, CreateApiKeyInput, CreateUserInput, CreatedApiKey, CurrentUser, IdentityRole, IdentitySession, IdentityUser, LoginInput, LoginResult, Order, OrderInput, OrderLine, OrderLineInput, Product, Profile, RegisterInput, RoleInput, RoleRef, SessionUser, SetPasswordInput, TicketInput, TicketPatch, TicketView } from '@schemas/fixture-ui-api-types';
+import { validateAvatarInput, validateChangePasswordInput, validateCreateApiKeyInput, validateCreateUserInput, validateLoginInput, validateOrderInput, validateRegisterInput, validateRoleInput, validateSetPasswordInput, validateTicketInput, validateTicketPatch } from '@schemas/fixture-ui-api-types';
 import { defineOperation, toChoices } from './runtime';
-import type { ChoiceSource, FormModel, OperationValue, Option, PermissionSource, RecordModel, ResourceModel } from './runtime';
+import type { ChoiceSource, FormModel, IdentityModel, OperationValue, Option, PermissionSource, RecordModel, ResourceModel } from './runtime';
 
 /** The members of Extra, each by the value its JSON holds and its label. */
 export const ExtraOptions: readonly Option[] = [
@@ -24,6 +25,12 @@ export const OrderStatusOptions: readonly Option[] = [
   { value: 'placed', label: 'Placed' },
   { value: 'shipped', label: 'Shipped' },
   { value: 'cancelled', label: 'Cancelled' },
+];
+
+/** The members of SessionTransport, each by the value its JSON holds and its label. */
+export const SessionTransportOptions: readonly Option[] = [
+  { value: 'bearer', label: 'Bearer' },
+  { value: 'cookie', label: 'Cookie' },
 ];
 
 /** The members of Speed, each by the value its JSON holds and its label. */
@@ -41,6 +48,82 @@ export const productListProductsChoices: ChoiceSource<FixtureUiApiSDK> = {
   search: true,
   list: (sdk: FixtureUiApiSDK, search?: string, signal?: AbortSignal) => sdk.product.listProducts({ q: search, limit: 5 } as never, signal).then(result => toChoices(result, 'id', 'name')),
   lookup: (sdk: FixtureUiApiSDK, values: readonly string[], signal?: AbortSignal) => sdk.product.listProducts({ ids: [...values], limit: 5 } as never, signal).then(result => toChoices(result, 'id', 'name')),
+};
+
+/** The form of RoleInput. */
+export const RoleInputForm: FormModel<RoleInput> = {
+  type: 'RoleInput',
+  validate: validateRoleInput,
+  fields: [
+    { kind: 'value', name: 'name', label: 'Name', required: true, control: 'text', read: 'text', rules: {}, choosable: true },
+    { kind: 'valueRows', name: 'permissions', label: 'Permissions', required: true, control: 'text', read: 'text', rules: {}, choosable: true, min: 0, limit: 1000, start: 1, rowLabel: 'Permissions', addLabel: 'Add' },
+  ],
+};
+
+/** The form of CreateUserInput. */
+export const CreateUserInputForm: FormModel<CreateUserInput> = {
+  type: 'CreateUserInput',
+  validate: validateCreateUserInput,
+  fields: [
+    { kind: 'value', name: 'login', label: 'Login', required: true, control: 'email', read: 'text', rules: { maxLength: 255 }, choosable: true },
+    { kind: 'value', name: 'name', label: 'Name', required: false, control: 'text', read: 'text', rules: { minLength: 2, maxLength: 80 }, choosable: true },
+    { kind: 'value', name: 'password', label: 'Password', required: true, control: 'password', read: 'text', rules: { minLength: 8, maxLength: 128 } },
+  ],
+};
+
+/** The form of SetPasswordInput. */
+export const SetPasswordInputForm: FormModel<SetPasswordInput> = {
+  type: 'SetPasswordInput',
+  validate: validateSetPasswordInput,
+  fields: [
+    { kind: 'value', name: 'password', label: 'Password', required: true, control: 'password', read: 'text', rules: { minLength: 8, maxLength: 128 } },
+  ],
+};
+
+/** The form of CreateApiKeyInput. */
+export const CreateApiKeyInputForm: FormModel<CreateApiKeyInput> = {
+  type: 'CreateApiKeyInput',
+  validate: validateCreateApiKeyInput,
+  fields: [
+    { kind: 'value', name: 'name', label: 'Name', required: true, control: 'text', read: 'text', rules: { minLength: 1, maxLength: 100 }, choosable: true },
+    { kind: 'value', name: 'expiresInSeconds', label: 'Expires in seconds', required: false, control: 'number', read: 'integer', rules: { step: '1', min: -9007199254740991, max: 9007199254740991 }, choosable: true },
+    { kind: 'valueRows', name: 'permissions', label: 'Permissions', required: false, control: 'text', read: 'text', rules: {}, choosable: true, min: 0, limit: 1000, start: 0, rowLabel: 'Permissions', addLabel: 'Add' },
+    { kind: 'valueRows', name: 'allowedOrigins', label: 'Allowed origins', required: false, control: 'text', read: 'text', rules: {}, choosable: true, min: 0, limit: 1000, start: 0, rowLabel: 'Allowed origins', addLabel: 'Add' },
+    { kind: 'valueRows', name: 'allowedAddresses', label: 'Allowed addresses', required: false, control: 'text', read: 'text', rules: {}, choosable: true, min: 0, limit: 1000, start: 0, rowLabel: 'Allowed addresses', addLabel: 'Add' },
+  ],
+};
+
+/** The form of LoginInput. */
+export const LoginInputForm: FormModel<LoginInput> = {
+  type: 'LoginInput',
+  validate: validateLoginInput,
+  fields: [
+    { kind: 'value', name: 'login', label: 'Login', required: true, control: 'email', read: 'text', rules: { maxLength: 255 }, choosable: true },
+    { kind: 'value', name: 'password', label: 'Password', required: true, control: 'password', read: 'text', rules: { minLength: 8, maxLength: 128 } },
+    { kind: 'value', name: 'session', label: 'Session', required: false, control: 'select', read: 'text', rules: {}, options: SessionTransportOptions },
+  ],
+};
+
+/** The form of ChangePasswordInput. */
+export const ChangePasswordInputForm: FormModel<ChangePasswordInput> = {
+  type: 'ChangePasswordInput',
+  validate: validateChangePasswordInput,
+  fields: [
+    { kind: 'value', name: 'current', label: 'Current', required: true, control: 'password', read: 'text', rules: { minLength: 8, maxLength: 128 } },
+    { kind: 'value', name: 'password', label: 'Password', required: true, control: 'password', read: 'text', rules: { minLength: 8, maxLength: 128 } },
+  ],
+};
+
+/** The form of RegisterInput. */
+export const RegisterInputForm: FormModel<RegisterInput> = {
+  type: 'RegisterInput',
+  validate: validateRegisterInput,
+  fields: [
+    { kind: 'value', name: 'login', label: 'Login', required: true, control: 'email', read: 'text', rules: { maxLength: 255 }, choosable: true },
+    { kind: 'value', name: 'name', label: 'Name', required: false, control: 'text', read: 'text', rules: { minLength: 2, maxLength: 80 }, choosable: true },
+    { kind: 'value', name: 'password', label: 'Password', required: true, control: 'password', read: 'text', rules: { minLength: 8, maxLength: 128 } },
+    { kind: 'value', name: 'session', label: 'Session', required: false, control: 'select', read: 'text', rules: {}, options: SessionTransportOptions },
+  ],
 };
 
 /** The form of OrderLineInput. */
@@ -116,6 +199,62 @@ export const TicketPatchForm: FormModel<TicketPatch> = {
   ],
 };
 
+/** The record of IdentityRole. */
+export const IdentityRoleRecord: RecordModel<IdentityRole> = {
+  type: 'IdentityRole',
+  noun: 'Identity role',
+  summary: ['id', 'name', 'permissions'],
+  fields: [
+    { name: 'id', label: 'Id', optional: false, shape: { kind: 'text' } },
+    { name: 'name', label: 'Name', optional: false, shape: { kind: 'text' } },
+    { name: 'permissions', label: 'Permissions', optional: false, shape: { kind: 'list', elem: { kind: 'text' } } },
+  ],
+};
+
+/** The record of IdentityUser. */
+export const IdentityUserRecord: RecordModel<IdentityUser> = {
+  type: 'IdentityUser',
+  noun: 'Identity user',
+  summary: ['id', 'login', 'name', 'disabled', 'pending', 'roles'],
+  fields: [
+    { name: 'id', label: 'Id', optional: false, shape: { kind: 'text' } },
+    { name: 'login', label: 'Login', optional: false, shape: { kind: 'text' } },
+    { name: 'name', label: 'Name', optional: false, shape: { kind: 'text' } },
+    { name: 'disabled', label: 'Disabled', optional: false, shape: { kind: 'boolean' } },
+    { name: 'pending', label: 'Pending', optional: false, shape: { kind: 'boolean' } },
+    { name: 'roles', label: 'Roles', optional: false, shape: { kind: 'list', elem: { kind: 'object', record: () => RoleRefRecord } } },
+  ],
+};
+
+/** The record of RoleRef. */
+export const RoleRefRecord: RecordModel<RoleRef> = {
+  type: 'RoleRef',
+  noun: 'Role ref',
+  summary: ['id', 'name'],
+  fields: [
+    { name: 'id', label: 'Id', optional: false, shape: { kind: 'text' } },
+    { name: 'name', label: 'Name', optional: false, shape: { kind: 'text' } },
+  ],
+};
+
+/** The record of ApiKey. */
+export const ApiKeyRecord: RecordModel<ApiKey> = {
+  type: 'ApiKey',
+  noun: 'Api key',
+  summary: ['id', 'name', 'tokenHint', 'permissions', 'allowedOrigins', 'allowedAddresses', 'createdAt', 'expiresAt', 'lastUsedAt'],
+  fields: [
+    { name: 'id', label: 'Id', optional: false, shape: { kind: 'text' } },
+    { name: 'name', label: 'Name', optional: false, shape: { kind: 'text' } },
+    { name: 'tokenHint', label: 'Token hint', optional: true, shape: { kind: 'text' } },
+    { name: 'permissions', label: 'Permissions', optional: true, shape: { kind: 'list', elem: { kind: 'text' } } },
+    { name: 'allowedOrigins', label: 'Allowed origins', optional: true, shape: { kind: 'list', elem: { kind: 'text' } } },
+    { name: 'allowedAddresses', label: 'Allowed addresses', optional: true, shape: { kind: 'list', elem: { kind: 'text' } } },
+    { name: 'createdAt', label: 'Created at', optional: false, shape: { kind: 'datetime' } },
+    { name: 'expiresAt', label: 'Expires at', optional: false, shape: { kind: 'datetime' } },
+    { name: 'lastUsedAt', label: 'Last used at', optional: true, shape: { kind: 'datetime' } },
+  ],
+};
+
 /** The record of Capabilities. */
 export const CapabilitiesRecord: RecordModel<Capabilities> = {
   type: 'Capabilities',
@@ -126,15 +265,31 @@ export const CapabilitiesRecord: RecordModel<Capabilities> = {
   ],
 };
 
-/** The record of CurrentUser. */
-export const CurrentUserRecord: RecordModel<CurrentUser> = {
-  type: 'CurrentUser',
-  noun: 'Current user',
-  summary: ['user', 'roles', 'permissions'],
+/** The record of CreatedApiKey. */
+export const CreatedApiKeyRecord: RecordModel<CreatedApiKey> = {
+  type: 'CreatedApiKey',
+  noun: 'Created api key',
+  summary: ['id', 'name', 'tokenHint', 'permissions', 'allowedOrigins', 'allowedAddresses', 'createdAt', 'expiresAt'],
+  fields: [
+    { name: 'id', label: 'Id', optional: false, shape: { kind: 'text' } },
+    { name: 'name', label: 'Name', optional: false, shape: { kind: 'text' } },
+    { name: 'tokenHint', label: 'Token hint', optional: true, shape: { kind: 'text' } },
+    { name: 'permissions', label: 'Permissions', optional: true, shape: { kind: 'list', elem: { kind: 'text' } } },
+    { name: 'allowedOrigins', label: 'Allowed origins', optional: true, shape: { kind: 'list', elem: { kind: 'text' } } },
+    { name: 'allowedAddresses', label: 'Allowed addresses', optional: true, shape: { kind: 'list', elem: { kind: 'text' } } },
+    { name: 'createdAt', label: 'Created at', optional: false, shape: { kind: 'datetime' } },
+    { name: 'expiresAt', label: 'Expires at', optional: false, shape: { kind: 'datetime' } },
+  ],
+};
+
+/** The record of LoginResult. */
+export const LoginResultRecord: RecordModel<LoginResult> = {
+  type: 'LoginResult',
+  noun: 'Login result',
+  summary: ['user', 'expiresAt'],
   fields: [
     { name: 'user', label: 'User', optional: false, shape: { kind: 'object', record: () => SessionUserRecord } },
-    { name: 'roles', label: 'Roles', optional: false, shape: { kind: 'list', elem: { kind: 'object', record: () => RoleRefRecord } } },
-    { name: 'permissions', label: 'Permissions', optional: false, shape: { kind: 'list', elem: { kind: 'text' } } },
+    { name: 'expiresAt', label: 'Expires at', optional: false, shape: { kind: 'datetime' } },
   ],
 };
 
@@ -150,14 +305,29 @@ export const SessionUserRecord: RecordModel<SessionUser> = {
   ],
 };
 
-/** The record of RoleRef. */
-export const RoleRefRecord: RecordModel<RoleRef> = {
-  type: 'RoleRef',
-  noun: 'Role ref',
-  summary: ['id', 'name'],
+/** The record of CurrentUser. */
+export const CurrentUserRecord: RecordModel<CurrentUser> = {
+  type: 'CurrentUser',
+  noun: 'Current user',
+  summary: ['user', 'roles', 'permissions'],
+  fields: [
+    { name: 'user', label: 'User', optional: false, shape: { kind: 'object', record: () => SessionUserRecord } },
+    { name: 'roles', label: 'Roles', optional: false, shape: { kind: 'list', elem: { kind: 'object', record: () => RoleRefRecord } } },
+    { name: 'permissions', label: 'Permissions', optional: false, shape: { kind: 'list', elem: { kind: 'text' } } },
+  ],
+};
+
+/** The record of IdentitySession. */
+export const IdentitySessionRecord: RecordModel<IdentitySession> = {
+  type: 'IdentitySession',
+  noun: 'Identity session',
+  summary: ['id', 'createdAt', 'expiresAt', 'lastSeenAt', 'current'],
   fields: [
     { name: 'id', label: 'Id', optional: false, shape: { kind: 'text' } },
-    { name: 'name', label: 'Name', optional: false, shape: { kind: 'text' } },
+    { name: 'createdAt', label: 'Created at', optional: false, shape: { kind: 'datetime' } },
+    { name: 'expiresAt', label: 'Expires at', optional: false, shape: { kind: 'datetime' } },
+    { name: 'lastSeenAt', label: 'Last seen at', optional: true, shape: { kind: 'datetime' } },
+    { name: 'current', label: 'Current', optional: false, shape: { kind: 'boolean' } },
   ],
 };
 
@@ -240,6 +410,7 @@ export const TicketViewRecord: RecordModel<TicketView> = {
     { name: 'priority', label: 'Priority', optional: false, shape: { kind: 'number' } },
     { name: 'open', label: 'Open', optional: false, shape: { kind: 'boolean' } },
     { name: 'watcherIds', label: 'Watchers', optional: true, shape: { kind: 'list', elem: { kind: 'text' } } },
+    { name: 'productId', label: 'Product', optional: true, shape: { kind: 'text' }, reference: productListProductsChoices },
   ],
 };
 
@@ -254,6 +425,73 @@ export const accountCapabilitiesOperation = defineOperation({
   submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.capabilities(signal),
 });
 
+/** Change password: the form of account.changePassword. */
+export const accountChangePasswordOperation = defineOperation({
+  operation: 'account.changePassword',
+  title: 'Change password',
+  method: 'POST',
+  permissions: [],
+  fields: [],
+  input: ChangePasswordInputForm,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.changePassword(v.input as never, signal),
+});
+
+/** Create api key: the form of account.createApiKey. */
+export const accountCreateApiKeyOperation = defineOperation({
+  operation: 'account.createApiKey',
+  title: 'Create api key',
+  method: 'POST',
+  permissions: [],
+  fields: [],
+  input: CreateApiKeyInputForm,
+  record: () => CreatedApiKeyRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.createApiKey(v.input as never, signal),
+});
+
+/** List api keys: the form of account.listApiKeys. */
+export const accountListApiKeysOperation = defineOperation({
+  operation: 'account.listApiKeys',
+  title: 'List api keys',
+  method: 'GET',
+  permissions: [],
+  fields: [],
+  record: () => ApiKeyRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.listApiKeys(signal),
+});
+
+/** List sessions: the form of account.listSessions. */
+export const accountListSessionsOperation = defineOperation({
+  operation: 'account.listSessions',
+  title: 'List sessions',
+  method: 'GET',
+  permissions: [],
+  fields: [],
+  record: () => IdentitySessionRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.listSessions(signal),
+});
+
+/** Login: the form of account.login. */
+export const accountLoginOperation = defineOperation({
+  operation: 'account.login',
+  title: 'Login',
+  method: 'POST',
+  permissions: [],
+  fields: [],
+  input: LoginInputForm,
+  record: () => LoginResultRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.login(v.input as never, signal),
+});
+
+/** Logout: the form of account.logout. */
+export const accountLogoutOperation = defineOperation({
+  operation: 'account.logout',
+  title: 'Logout',
+  method: 'POST',
+  permissions: [],
+  fields: [],
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.logout(signal),
+});
+
 /** Me: the form of account.me. */
 export const accountMeOperation = defineOperation({
   operation: 'account.me',
@@ -263,6 +501,248 @@ export const accountMeOperation = defineOperation({
   fields: [],
   record: () => CurrentUserRecord,
   submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.me(signal),
+});
+
+/** Register: the form of account.register. */
+export const accountRegisterOperation = defineOperation({
+  operation: 'account.register',
+  title: 'Register',
+  method: 'POST',
+  permissions: [],
+  fields: [],
+  input: RegisterInputForm,
+  record: () => LoginResultRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.register(v.input as never, signal),
+});
+
+/** Revoke api key: the form of account.revokeApiKey. */
+export const accountRevokeApiKeyOperation = defineOperation({
+  operation: 'account.revokeApiKey',
+  title: 'Revoke api key',
+  method: 'DELETE',
+  permissions: [],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.revokeApiKey(v.args.id as never, signal),
+});
+
+/** Revoke session: the form of account.revokeSession. */
+export const accountRevokeSessionOperation = defineOperation({
+  operation: 'account.revokeSession',
+  title: 'Revoke session',
+  method: 'DELETE',
+  permissions: [],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.revokeSession(v.args.id as never, signal),
+});
+
+/** Rotate api key: the form of account.rotateApiKey. */
+export const accountRotateApiKeyOperation = defineOperation({
+  operation: 'account.rotateApiKey',
+  title: 'Rotate api key',
+  method: 'POST',
+  permissions: [],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => CreatedApiKeyRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.account.rotateApiKey(v.args.id as never, signal),
+});
+
+/** Approve user: the form of admin.approveUser. */
+export const adminApproveUserOperation = defineOperation({
+  operation: 'admin.approveUser',
+  title: 'Approve user',
+  method: 'POST',
+  permissions: ['identity.users.write'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => IdentityUserRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.approveUser(v.args.id as never, signal),
+});
+
+/** Create role: the form of admin.createRole. */
+export const adminCreateRoleOperation = defineOperation({
+  operation: 'admin.createRole',
+  title: 'Create role',
+  method: 'POST',
+  permissions: ['identity.roles.write'],
+  fields: [],
+  input: RoleInputForm,
+  record: () => IdentityRoleRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.createRole(v.input as never, signal),
+});
+
+/** Create user: the form of admin.createUser. */
+export const adminCreateUserOperation = defineOperation({
+  operation: 'admin.createUser',
+  title: 'Create user',
+  method: 'POST',
+  permissions: ['identity.users.write'],
+  fields: [],
+  input: CreateUserInputForm,
+  record: () => IdentityUserRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.createUser(v.input as never, signal),
+});
+
+/** Delete role: the form of admin.deleteRole. */
+export const adminDeleteRoleOperation = defineOperation({
+  operation: 'admin.deleteRole',
+  title: 'Delete role',
+  method: 'DELETE',
+  permissions: ['identity.roles.write'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.deleteRole(v.args.id as never, signal),
+});
+
+/** Disable user: the form of admin.disableUser. */
+export const adminDisableUserOperation = defineOperation({
+  operation: 'admin.disableUser',
+  title: 'Disable user',
+  method: 'POST',
+  permissions: ['identity.users.write'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => IdentityUserRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.disableUser(v.args.id as never, signal),
+});
+
+/** Enable user: the form of admin.enableUser. */
+export const adminEnableUserOperation = defineOperation({
+  operation: 'admin.enableUser',
+  title: 'Enable user',
+  method: 'POST',
+  permissions: ['identity.users.write'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => IdentityUserRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.enableUser(v.args.id as never, signal),
+});
+
+/** Get user: the form of admin.getUser. */
+export const adminGetUserOperation = defineOperation({
+  operation: 'admin.getUser',
+  title: 'Get user',
+  method: 'GET',
+  permissions: ['identity.users.read'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => IdentityUserRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.getUser(v.args.id as never, signal),
+});
+
+/** Grant role: the form of admin.grantRole. */
+export const adminGrantRoleOperation = defineOperation({
+  operation: 'admin.grantRole',
+  title: 'Grant role',
+  method: 'PUT',
+  permissions: ['identity.roles.write'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+    { kind: 'value', name: 'roleId', label: 'Role id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => IdentityUserRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.grantRole(v.args.id as never, v.args.roleId as never, signal),
+});
+
+/** List roles: the form of admin.listRoles. */
+export const adminListRolesOperation = defineOperation({
+  operation: 'admin.listRoles',
+  title: 'List roles',
+  method: 'GET',
+  permissions: ['identity.roles.read'],
+  fields: [],
+  record: () => IdentityRoleRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.listRoles(signal),
+});
+
+/** List user api keys: the form of admin.listUserApiKeys. */
+export const adminListUserApiKeysOperation = defineOperation({
+  operation: 'admin.listUserApiKeys',
+  title: 'List user api keys',
+  method: 'GET',
+  permissions: ['identity.users.read'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => ApiKeyRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.listUserApiKeys(v.args.id as never, signal),
+});
+
+/** List users: the form of admin.listUsers. */
+export const adminListUsersOperation = defineOperation({
+  operation: 'admin.listUsers',
+  title: 'List users',
+  method: 'GET',
+  permissions: ['identity.users.read'],
+  fields: [
+    { kind: 'value', name: 'pending', label: 'Pending', required: false, location: 'body', control: 'checkbox', read: 'boolean', rules: {} },
+  ],
+  record: () => IdentityUserRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.listUsers(v.args.pending as never, signal),
+});
+
+/** Revoke role: the form of admin.revokeRole. */
+export const adminRevokeRoleOperation = defineOperation({
+  operation: 'admin.revokeRole',
+  title: 'Revoke role',
+  method: 'DELETE',
+  permissions: ['identity.roles.write'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+    { kind: 'value', name: 'roleId', label: 'Role id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  record: () => IdentityUserRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.revokeRole(v.args.id as never, v.args.roleId as never, signal),
+});
+
+/** Revoke user api key: the form of admin.revokeUserApiKey. */
+export const adminRevokeUserApiKeyOperation = defineOperation({
+  operation: 'admin.revokeUserApiKey',
+  title: 'Revoke user api key',
+  method: 'DELETE',
+  permissions: ['identity.users.write'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+    { kind: 'value', name: 'keyId', label: 'Key id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.revokeUserApiKey(v.args.id as never, v.args.keyId as never, signal),
+});
+
+/** Set user password: the form of admin.setUserPassword. */
+export const adminSetUserPasswordOperation = defineOperation({
+  operation: 'admin.setUserPassword',
+  title: 'Set user password',
+  method: 'PUT',
+  permissions: ['identity.users.write'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  input: SetPasswordInputForm,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.setUserPassword(v.args.id as never, v.input as never, signal),
+});
+
+/** Update role: the form of admin.updateRole. */
+export const adminUpdateRoleOperation = defineOperation({
+  operation: 'admin.updateRole',
+  title: 'Update role',
+  method: 'PUT',
+  permissions: ['identity.roles.write'],
+  fields: [
+    { kind: 'value', name: 'id', label: 'Id', required: true, location: 'path', control: 'text', read: 'text', rules: { pattern: '^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' }, choosable: true },
+  ],
+  input: RoleInputForm,
+  record: () => IdentityRoleRecord,
+  submit: (sdk: FixtureUiApiSDK, v: OperationValue, signal?: AbortSignal) => sdk.admin.updateRole(v.args.id as never, v.input as never, signal),
 });
 
 /** Cancel order: the form of order.cancelOrder. */
@@ -431,6 +911,41 @@ export const callerPermissions: PermissionSource<FixtureUiApiSDK> = {
   load: (sdk: FixtureUiApiSDK, signal?: AbortSignal) => accountMeOperation.submit(sdk, { args: {}, files: {} }, signal).then(me => me.permissions),
 };
 
+/**
+ * The user model's operations (D50) the API serves, by what each does: the
+ * sign-in, sign-out, sign-up, account, users and roles pages of react.tsx
+ * take them, and show an action only to a caller who may take it.
+ */
+export const identity: IdentityModel<FixtureUiApiSDK> = {
+  login: accountLoginOperation,
+  logout: accountLogoutOperation,
+  me: accountMeOperation,
+  register: accountRegisterOperation,
+  changePassword: accountChangePasswordOperation,
+  listSessions: accountListSessionsOperation,
+  revokeSession: accountRevokeSessionOperation,
+  createApiKey: accountCreateApiKeyOperation,
+  listApiKeys: accountListApiKeysOperation,
+  rotateApiKey: accountRotateApiKeyOperation,
+  revokeApiKey: accountRevokeApiKeyOperation,
+  listUsers: adminListUsersOperation,
+  getUser: adminGetUserOperation,
+  createUser: adminCreateUserOperation,
+  disableUser: adminDisableUserOperation,
+  enableUser: adminEnableUserOperation,
+  approveUser: adminApproveUserOperation,
+  setUserPassword: adminSetUserPasswordOperation,
+  listUserApiKeys: adminListUserApiKeysOperation,
+  revokeUserApiKey: adminRevokeUserApiKeyOperation,
+  listRoles: adminListRolesOperation,
+  createRole: adminCreateRoleOperation,
+  updateRole: adminUpdateRoleOperation,
+  deleteRole: adminDeleteRoleOperation,
+  grantRole: adminGrantRoleOperation,
+  revokeRole: adminRevokeRoleOperation,
+  permissions: callerPermissions,
+};
+
 /** The Ticket table, as its table operations serve it: a list, a detail, create and edit forms, and actions. */
 export const ticketResource: ResourceModel<FixtureUiApiSDK> = {
   table: 'Ticket',
@@ -447,9 +962,11 @@ export const ticketResource: ResourceModel<FixtureUiApiSDK> = {
         { name: 'priority', label: 'Priority', kind: 'int', operators: ['eq', 'ne', 'in', 'notIn', 'gt', 'gte', 'lt', 'lte'] },
         { name: 'open', label: 'Open', kind: 'bool', operators: ['eq', 'ne', 'in', 'notIn'] },
         { name: 'title', label: 'Title', kind: 'string', operators: ['eq', 'ne', 'in', 'notIn', 'contains'] },
+        { name: 'productId', label: 'Product', kind: 'uuid', operators: ['eq', 'ne', 'in', 'notIn', 'isNull'], choices: productListProductsChoices },
       ],
     },
     search: 'q',
+    live: (live: FixtureUiApiLive, v: OperationValue) => live.ticket.listTickets({ ...v.query, q: v.args.q } as never),
   },
   read: ticketGetTicketOperation,
   create: ticketCreateTicketOperation,
@@ -464,6 +981,13 @@ export const ticketResource: ResourceModel<FixtureUiApiSDK> = {
 
 /** Each form, by its type. */
 export const forms = {
+  RoleInput: RoleInputForm,
+  CreateUserInput: CreateUserInputForm,
+  SetPasswordInput: SetPasswordInputForm,
+  CreateApiKeyInput: CreateApiKeyInputForm,
+  LoginInput: LoginInputForm,
+  ChangePasswordInput: ChangePasswordInputForm,
+  RegisterInput: RegisterInputForm,
   OrderLineInput: OrderLineInputForm,
   AddressInput: AddressInputForm,
   OrderInput: OrderInputForm,
@@ -474,10 +998,16 @@ export const forms = {
 
 /** Each record, by its type. */
 export const records = {
-  Capabilities: CapabilitiesRecord,
-  CurrentUser: CurrentUserRecord,
-  SessionUser: SessionUserRecord,
+  IdentityRole: IdentityRoleRecord,
+  IdentityUser: IdentityUserRecord,
   RoleRef: RoleRefRecord,
+  ApiKey: ApiKeyRecord,
+  Capabilities: CapabilitiesRecord,
+  CreatedApiKey: CreatedApiKeyRecord,
+  LoginResult: LoginResultRecord,
+  SessionUser: SessionUserRecord,
+  CurrentUser: CurrentUserRecord,
+  IdentitySession: IdentitySessionRecord,
   Order: OrderRecord,
   OrderLine: OrderLineRecord,
   Address: AddressRecord,
@@ -489,7 +1019,32 @@ export const records = {
 /** Each operation's form, by its tool name. */
 export const operations = {
   'account.capabilities': accountCapabilitiesOperation,
+  'account.changePassword': accountChangePasswordOperation,
+  'account.createApiKey': accountCreateApiKeyOperation,
+  'account.listApiKeys': accountListApiKeysOperation,
+  'account.listSessions': accountListSessionsOperation,
+  'account.login': accountLoginOperation,
+  'account.logout': accountLogoutOperation,
   'account.me': accountMeOperation,
+  'account.register': accountRegisterOperation,
+  'account.revokeApiKey': accountRevokeApiKeyOperation,
+  'account.revokeSession': accountRevokeSessionOperation,
+  'account.rotateApiKey': accountRotateApiKeyOperation,
+  'admin.approveUser': adminApproveUserOperation,
+  'admin.createRole': adminCreateRoleOperation,
+  'admin.createUser': adminCreateUserOperation,
+  'admin.deleteRole': adminDeleteRoleOperation,
+  'admin.disableUser': adminDisableUserOperation,
+  'admin.enableUser': adminEnableUserOperation,
+  'admin.getUser': adminGetUserOperation,
+  'admin.grantRole': adminGrantRoleOperation,
+  'admin.listRoles': adminListRolesOperation,
+  'admin.listUserApiKeys': adminListUserApiKeysOperation,
+  'admin.listUsers': adminListUsersOperation,
+  'admin.revokeRole': adminRevokeRoleOperation,
+  'admin.revokeUserApiKey': adminRevokeUserApiKeyOperation,
+  'admin.setUserPassword': adminSetUserPasswordOperation,
+  'admin.updateRole': adminUpdateRoleOperation,
   'order.cancelOrder': orderCancelOrderOperation,
   'order.placeOrder': orderPlaceOrderOperation,
   'product.getProduct': productGetProductOperation,

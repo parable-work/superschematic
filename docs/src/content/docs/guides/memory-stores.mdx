@@ -68,8 +68,11 @@ are the parts of the declaration's name:
 - **Names.** A declaration's name is its class's name in kebab case:
   `ProductChanged` is `product-changed`. `name` in the decorator sets it,
   for a name that must outlive a rename of the class. A name is one
-  segment (below). The name `rate-limit` is the core's, which every store
-  declares for the [shared rate limit](#share-a-rate-limit).
+  segment (below). The names `rate-limit`, `mcp-confirmation` and
+  `subscription-changes` are the core's, which every store declares for
+  the [shared rate limit](#share-a-rate-limit), an MCP endpoint's
+  confirmations and the
+  [subscription notices](#share-subscription-notices).
 - **Channels.** `@channel()` with no payload is a signal, whose name is
   the whole message. `@channel({ payload: StockLevel })` carries an object
   type a dependency of the store's schema declares; the store's config
@@ -437,6 +440,20 @@ holds no lock while it calls the store, and gives a request to httprate's
 in-process limiter when it falls back.
 `runtime/http/testdata/memorystore_parity.json` holds the rule's vectors,
 which the three runtimes pass.
+
+## Share subscription notices
+
+A server whose API lists a store shares the hub of the API's database
+through it, so a behavior's signal that one replica sends wakes the
+`@subscribable` streams of every replica (#696). Only TypeScript servers
+send such signals today. The store is the API's
+`rateLimitStore`, or else the first it lists. The notices travel on the
+reserved `subscription-changes` channel, one per database:
+`shop-cache:subscription-changes:shop-db`. Each message is the notice a
+hub hears, with the table, the row's key and its `by` members, never the
+row. While the store is unavailable, each replica wakes only its own
+streams. See
+[Subscriptions](/superschematic/guides/subscriptions/#share-notices-between-replicas).
 
 ## Run it locally
 

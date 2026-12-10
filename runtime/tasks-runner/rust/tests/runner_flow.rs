@@ -10,8 +10,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::{json, Value};
 use superschematic_tasks_runner::{
-    parse_args, parse_args_with_env, ForgeClient, GitMode, ParsedArgs, PodsClient, Runner,
-    RunnerConfig, TasksRunnerEnvConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
+    parse_args, parse_args_with_env, ExecutorMode, ForgeClient, GitMode, ParsedArgs, PodsClient,
+    Runner, RunnerConfig, TasksRunnerEnvConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -301,6 +301,7 @@ fn assert_redacted_secrets(text: &str, marker: &str) {
 #[test]
 fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
     let env_cfg = TasksRunnerEnvConfig {
+        tasks_runner_executor: "sandbox".into(),
         tasks_runner_forge_url: "http://env-forge:4000".into(),
         tasks_runner_forge_token: "super-secret-forge-tok".into(),
         tasks_runner_pods_url: "http://env-pods:5000".into(),
@@ -310,6 +311,9 @@ fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
         tasks_runner_pods_image_ref: "local:env-shell".into(),
         tasks_runner_pods_trust_class: "untrusted".into(),
         tasks_runner_cache_mounts: "cargo=/cache/cargo:/root/.cargo:ro".into(),
+        tasks_runner_toolchain_digest: String::new(),
+        tasks_runner_host_workdir: String::new(),
+        tasks_runner_host_env_allow: String::new(),
         tasks_runner_name: "env-runner".into(),
         tasks_runner_trust_class: "untrusted-ci".into(),
         tasks_runner_platform: "linux/arm64".into(),
@@ -747,6 +751,7 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
 
     let store = TempDir::new("store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: Some("forge-secret".into()),
         pods_url: pods_url.clone(),
@@ -756,6 +761,9 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
         pods_trust_class: "untrusted".into(),
         pods_base_id: None,
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "test-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "darwin/arm64".into(),
@@ -951,6 +959,7 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
 
     let store = TempDir::new("fail-store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -960,6 +969,9 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
         pods_trust_class: "untrusted".into(),
         pods_base_id: None,
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "fail-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -1126,6 +1138,7 @@ async fn template_409_reuses_existing_and_sse_decodes_utf8_and_base64_payloads()
 
     let store = TempDir::new("restart-store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -1135,6 +1148,9 @@ async fn template_409_reuses_existing_and_sse_decodes_utf8_and_base64_payloads()
         pods_trust_class: "untrusted".into(),
         pods_base_id: None,
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "restart-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "darwin/arm64".into(),
@@ -1366,6 +1382,7 @@ async fn bundle_mode_fetches_on_host_and_stages_airgapped_bundle_into_pod() {
 
     let store = TempDir::new("bundle-store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -1375,6 +1392,9 @@ async fn bundle_mode_fetches_on_host_and_stages_airgapped_bundle_into_pod() {
         pods_trust_class: "untrusted".into(),
         pods_base_id: None,
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "bundle-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -1591,6 +1611,7 @@ async fn provision_pod_retries_without_context_on_400_unknown_fields() {
 
     let store = TempDir::new("compat-store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -1600,6 +1621,9 @@ async fn provision_pod_retries_without_context_on_400_unknown_fields() {
         pods_trust_class: "untrusted".into(),
         pods_base_id: None,
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "compat-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -1818,6 +1842,7 @@ async fn concurrent_pool_executes_checks_in_parallel_tracks_free_resources_and_d
 
     let store = TempDir::new("parallel-store");
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -1827,6 +1852,9 @@ async fn concurrent_pool_executes_checks_in_parallel_tracks_free_resources_and_d
         pods_trust_class: "untrusted".into(),
         pods_base_id: None,
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "par-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -2032,6 +2060,7 @@ async fn image_map_and_workspace_dir_select_per_digest_template_and_cwd() {
     image_map.insert(img_a.to_string(), "registry.example/ci:a".to_string());
     image_map.insert(img_b.to_string(), "registry.example/ci:b".to_string());
     let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
         forge_token: None,
         pods_url: pods_url.clone(),
@@ -2041,6 +2070,9 @@ async fn image_map_and_workspace_dir_select_per_digest_template_and_cwd() {
         pods_trust_class: "untrusted".into(),
         pods_base_id: None,
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "img-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),

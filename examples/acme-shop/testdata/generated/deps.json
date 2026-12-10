@@ -361,6 +361,28 @@
       ]
     },
     {
+      "id": "shop-stock-sdk",
+      "language": "typescript",
+      "kind": "sdk",
+      "name": "@acme/shop-stock-sdk",
+      "path": "sdk/typescript/shop-stock",
+      "service": "shop-stock",
+      "deps": [
+        "shop-stock-types"
+      ]
+    },
+    {
+      "id": "shop-stock-types",
+      "language": "typescript",
+      "kind": "types",
+      "name": "@acme/shop-stock-types",
+      "path": "types/typescript/shop-stock",
+      "service": "shop-stock",
+      "deps": [
+        "shop-db-types"
+      ]
+    },
+    {
       "id": "shop-storefront-api",
       "language": "typescript",
       "kind": "api",

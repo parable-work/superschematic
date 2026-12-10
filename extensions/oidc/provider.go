@@ -109,7 +109,13 @@ func (p Provider) TypeScriptFiles(output *registry.APIOutput) ([]registry.Render
 	fmt.Fprintf(&buf, "  extractOidcAccessToken,\n")
 	fmt.Fprintf(&buf, "  OidcTokenVerifier,\n")
 	fmt.Fprintf(&buf, "  type OidcVerifierOptions,\n")
-	fmt.Fprintf(&buf, "} from '%s/oidc';\n\n", runtimePkg)
+	fmt.Fprintf(&buf, "} from '%s/oidc';\n", runtimePkg)
+	fmt.Fprintf(&buf, "import {\n")
+	fmt.Fprintf(&buf, "  createPerceptionsClient,\n")
+	fmt.Fprintf(&buf, "  deriveApiBaseUrlFromIssuer,\n")
+	fmt.Fprintf(&buf, "  type PerceptionsClient,\n")
+	fmt.Fprintf(&buf, "  type PerceptionsClientOptions,\n")
+	fmt.Fprintf(&buf, "} from '%s/perceptions';\n\n", runtimePkg)
 
 	buf.WriteString("export const OIDC_CONFIG = {\n")
 	fmt.Fprintf(&buf, "  issuerUrl: %q,\n", cfg.IssuerURL)
@@ -159,6 +165,15 @@ func (p Provider) TypeScriptFiles(output *registry.APIOutput) ([]registry.Render
 	buf.WriteString("  return createOidcAuthRoutes(oidcConfigFromEnv({}, options));\n")
 	buf.WriteString("}\n\n")
 
+	buf.WriteString("export function createOidcPerceptionsClient(\n")
+	buf.WriteString("  env: Readonly<Record<string, string | undefined>> = {},\n")
+	buf.WriteString("  overrides: Partial<PerceptionsClientOptions> = {},\n")
+	buf.WriteString("): PerceptionsClient {\n")
+	buf.WriteString("  const issuer = env.OIDC_ISSUER_URL?.trim() || OIDC_CONFIG.issuerUrl;\n")
+	buf.WriteString("  const apiBaseUrl = overrides.apiBaseUrl ?? (env.OIDC_API_URL?.trim() || deriveApiBaseUrlFromIssuer(issuer));\n")
+	buf.WriteString("  return createPerceptionsClient({ ...overrides, apiBaseUrl });\n")
+	buf.WriteString("}\n\n")
+
 	buf.WriteString("export { extractOidcAccessToken };\n")
 
 	return []registry.RenderedFile{
@@ -185,6 +200,8 @@ func (p Provider) RustFiles(_ *registry.APIOutput) ([]registry.RenderedFile, []s
 	buf.WriteString("use crate::runtime::oidc::{\n")
 	buf.WriteString("    OidcAuthenticator, OidcBff, OidcConfig, OidcSessionCipher, OidcTokenClient, OidcVerifier,\n")
 	buf.WriteString("};\n")
+	buf.WriteString("#[cfg(feature = \"http-client\")]\n")
+	buf.WriteString("use crate::runtime::perceptions::{derive_api_base_url_from_issuer, PerceptionsClient};\n")
 	buf.WriteString("#[cfg(feature = \"server\")]\n")
 	buf.WriteString("use crate::runtime::oidc::oidc_router;\n\n")
 
@@ -241,6 +258,16 @@ func (p Provider) RustFiles(_ *registry.APIOutput) ([]registry.RenderedFile, []s
 	buf.WriteString("#[cfg(feature = \"server\")]\n")
 	buf.WriteString("pub fn configured_oidc_router(bff: Arc<OidcBff>) -> axum::Router {\n")
 	buf.WriteString("    oidc_router(bff)\n")
+	buf.WriteString("}\n\n")
+
+	buf.WriteString("#[cfg(feature = \"http-client\")]\n")
+	buf.WriteString("pub fn oidc_perceptions_client(config: &OidcConfig) -> Result<PerceptionsClient, String> {\n")
+	buf.WriteString("    let api_base = std::env::var(\"OIDC_API_URL\")\n")
+	buf.WriteString("        .ok()\n")
+	buf.WriteString("        .map(|s| s.trim().to_string())\n")
+	buf.WriteString("        .filter(|s| !s.is_empty())\n")
+	buf.WriteString("        .unwrap_or_else(|| derive_api_base_url_from_issuer(&config.issuer_url));\n")
+	buf.WriteString("    PerceptionsClient::new(api_base, config.jwks_ca_file.as_deref())\n")
 	buf.WriteString("}\n")
 
 	return []registry.RenderedFile{

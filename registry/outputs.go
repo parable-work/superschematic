@@ -121,6 +121,10 @@ type APIOutputConfig struct {
 	Standalone bool `json:"standalone,omitempty"`
 }
 
+// MinSubscriptionQueueBytes is the smallest outputs.api.subscriptions.maxQueueBytes:
+// the least the TypeScript and Rust runtimes hold for a stream.
+const MinSubscriptionQueueBytes = 256
+
 // APISubscriptionsConfig configures outputs.api.subscriptions (#927).
 type APISubscriptionsConfig struct {
 	// SSE enables per-route Server-Sent Events (default true when nil).
@@ -142,6 +146,13 @@ type APISubscriptionsConfig struct {
 	// cache window in milliseconds for hot connect/auth lookups (such as
 	// TeamAuthenticator). Defaults to 0 (disabled).
 	SingleflightAuthCacheMs *int `json:"singleflightAuthCacheMs,omitempty"`
+
+	// MaxQueueFrames and MaxQueueBytes bound what a stream, or a
+	// multiplexed socket, holds that its client has not read yet: past
+	// either the server ends it with closed("slow_consumer"). Nil keeps
+	// the runtime's default, 256 frames and 1 MiB.
+	MaxQueueFrames *int `json:"maxQueueFrames,omitempty"`
+	MaxQueueBytes  *int `json:"maxQueueBytes,omitempty"`
 }
 
 // SQLOutputConfig configures the DB kind's sql output. The DDL and the ORM
@@ -446,6 +457,24 @@ func (o *Outputs) SubscriptionsSingleflightAuthCacheMs() int {
 	return 0
 }
 
+// SubscriptionsMaxQueueFrames returns outputs.api.subscriptions.maxQueueFrames,
+// or 0 for the runtime's default.
+func (o *Outputs) SubscriptionsMaxQueueFrames() int {
+	if s := o.APISubscriptions(); s != nil && s.MaxQueueFrames != nil {
+		return *s.MaxQueueFrames
+	}
+	return 0
+}
+
+// SubscriptionsMaxQueueBytes returns outputs.api.subscriptions.maxQueueBytes,
+// or 0 for the runtime's default.
+func (o *Outputs) SubscriptionsMaxQueueBytes() int {
+	if s := o.APISubscriptions(); s != nil && s.MaxQueueBytes != nil {
+		return *s.MaxQueueBytes
+	}
+	return 0
+}
+
 // SQL dialects outputs.sql.dialects may list (the SqlDialect type in
 // @superschematic/schema-config), in the order messages name them.
 const (
@@ -665,6 +694,15 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 			}
 			if subs.SingleflightAuthCacheMs != nil && *subs.SingleflightAuthCacheMs < 0 {
 				return nil, fmt.Errorf("outputs.api.subscriptions.singleflightAuthCacheMs must be at least 0, not %d", *subs.SingleflightAuthCacheMs)
+			}
+			// The TypeScript and Rust runtimes hold at least one frame
+			// and 256 bytes whatever they are given; a smaller bound is
+			// refused here, so the three languages keep the same one.
+			if subs.MaxQueueFrames != nil && *subs.MaxQueueFrames < 1 {
+				return nil, fmt.Errorf("outputs.api.subscriptions.maxQueueFrames must be at least 1, not %d", *subs.MaxQueueFrames)
+			}
+			if subs.MaxQueueBytes != nil && *subs.MaxQueueBytes < MinSubscriptionQueueBytes {
+				return nil, fmt.Errorf("outputs.api.subscriptions.maxQueueBytes must be at least %d, not %d", MinSubscriptionQueueBytes, *subs.MaxQueueBytes)
 			}
 		}
 	}

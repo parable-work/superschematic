@@ -185,7 +185,7 @@ export function useLiveWrite<A extends unknown[], R>(call: (...args: A) => Promi
 {{- range .Reads}}
 
 /** Reads {{$ns.Name}}.{{.Name}} live: its result, kept current by {{.Subscribe}}. */
-export function {{.Hook}}({{.Signature $ns.ClassName $ns.ScopeParamName}}): QueryState<Streamed<{{$ns.ClassName}}['{{.Subscribe}}']>> {
+export function {{.Hook}}({{.Signature $ns.ClassName $ns.ScopeParamName}}): QueryState<{{.DataType $ns.ClassName}}> {
   return useLiveQuery({{$live.HookName}}().{{$ns.Property}}{{if $ns.ScopeParamName}}({{$ns.ScopeParamName}}){{end}}.{{.Name}}({{.Args ""}}));
 }
 {{- if .Paged}}

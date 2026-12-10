@@ -66,6 +66,10 @@
       "types": "./dist/oidc.d.ts",
       "import": "./dist/oidc.js"
     },
+    "./perceptions": {
+      "types": "./dist/perceptions.d.ts",
+      "import": "./dist/perceptions.js"
+    },
     "./lake": {
       "types": "./dist/lake.d.ts",
       "import": "./dist/lake.js"

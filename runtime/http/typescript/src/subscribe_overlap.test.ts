@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import type { Principal } from './auth.js';
 import { currentCaller } from './caller.js';
 import { mountOperation } from './hono.js';
-import { InProcessMemoryStore } from './memorystore.js';
+import { InProcessMemoryStore, disabledMemoryStore } from './memorystore.js';
 import {
   MultiplexSubscriptionSession,
   type MultiplexOperationEntry,
@@ -16,6 +16,7 @@ import {
   attachMemoryStoreSubscriptions,
   createSubscriptionHub,
   serveSubscription,
+  subscriptionChangesRef,
   type OperationSubscribable,
   type SubscriptionFrame,
 } from './subscribe.js';
@@ -585,6 +586,32 @@ describe('Fleet resilience: drain jitter, local-echo dedup, and singleflight coa
     expect(seenA).toEqual(['issue-42']);
     expect(seenB).toEqual(['issue-42']);
 
+    await detachA();
+    await detachB();
+    hubA.close();
+    hubB.close();
+  });
+
+  test('a hub attached while its store is down hears the other replicas once the store is up, and a disabled store is no error (#696)', async () => {
+    const store = new InProcessMemoryStore('shop-cache');
+    store.setAvailable(false);
+    const ref = subscriptionChangesRef('shop-db');
+    expect(ref).toEqual({ declaration: 'subscription-changes', name: 'subscription-changes:shop-db' });
+    const hubA = createSubscriptionHub({ replicaId: 'replica-a' });
+    const hubB = createSubscriptionHub({ replicaId: 'replica-b' });
+    const seenB: string[] = [];
+    hubB.register(['order'], n => {
+      if (n) seenB.push(n.key);
+    });
+    const detachA = await attachMemoryStoreSubscriptions(store, ref, hubA);
+    const detachB = await attachMemoryStoreSubscriptions(store, ref, hubB);
+    store.setAvailable(true);
+    hubA.notifyLocal({ table: 'order', key: 'o-1', eventId: 'evt-1' });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(seenB).toEqual(['o-1']);
+
+    const detachDisabled = await attachMemoryStoreSubscriptions(disabledMemoryStore('shop-cache'), ref, hubA);
+    await detachDisabled();
     await detachA();
     await detachB();
     hubA.close();
