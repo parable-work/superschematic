@@ -2025,3 +2025,134 @@ async fn report_harness_issue_unattended_redacts_and_serves_route() {
     .await;
     assert_eq!(st_agent, StatusCode::FORBIDDEN);
 }
+
+// =========================================================================
+// #1150 — An untrusted tool result counts once per call
+// =========================================================================
+
+/// The run's untrusted count, read from its row.
+async fn untrusted_count(h: &Harness, run_id: &str) -> i64 {
+    let client = h.store.client().await.unwrap();
+    let repos = client
+        .db()
+        .repositories(h.store.definition().unwrap())
+        .unwrap()
+        .as_system();
+    let run_row = repos
+        .table("AgentRun")
+        .unwrap()
+        .find_one(
+            Some(json!({ "id": { "eq": run_id } }).as_object().unwrap()),
+            &Default::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    run_row["untrusted"].as_i64().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn issue_1150_an_untrusted_tool_result_counts_once_per_call() {
+    let h = setup_harness(|a| {
+        a.with_tool(
+            "fetch_page",
+            AgentTool {
+                untrusted: true,
+                ..AgentTool::new(
+                    "Fetches a page",
+                    json!({ "type": "object" }),
+                    OperationClass::Read,
+                    Arc::new(StaticTool(json!("page b"))),
+                )
+            },
+        )
+    });
+    let (run_id, token) =
+        seed_and_start_run(&h, "reader-bot", "Read.", json!({}), None, None).await;
+    let usage = ModelUsage {
+        input_tokens: 10,
+        output_tokens: 5,
+        cache_read_tokens: Some(0),
+        cache_write_tokens: Some(0),
+        model: Some("claude-sonnet-4-5".to_owned()),
+        amount: None,
+    };
+    let call = |id: &str, name: &str, url: &str| ModelToolCall {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        input: json!({ "url": url }),
+    };
+    h.model.push_ok(ModelCompletion {
+        content: String::new(),
+        tool_calls: vec![
+            call("tc-gated", "web_fetch", "https://example.test/a"),
+            call("tc-mcp", "fetch_page", "https://example.test/b"),
+            call("tc-runner", "web_fetch", "https://example.test/c"),
+        ],
+        stop: ModelStop::ToolUse,
+        usage: usage.clone(),
+        model: Some("claude-sonnet-4-5".to_owned()),
+        thinking: None,
+        provider_state: None,
+    });
+    let router = h.agents.routes(None);
+    let (status, resp) = post_json(&router, "/api/agents/turn", &token, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+
+    // The gate counts tc-gated as it records its run; the MCP tool counts
+    // tc-mcp as it runs it; the runner runs tc-runner without the gate.
+    let (status, resp) = post_json(
+        &router,
+        "/api/agents/gate",
+        &token,
+        json!({ "tool": "web_fetch", "input": { "url": "https://example.test/a" }, "phase": "post", "toolCallId": "tc-gated" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    let (status, resp) = post_json(
+        &router,
+        "/api/agents/mcp",
+        &token,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "fetch_page", "arguments": { "url": "https://example.test/b" }, "_meta": meta } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert!(resp["result"]["isError"] != json!(true), "{resp}");
+    assert_eq!(untrusted_count(&h, &run_id).await, 2);
+
+    // The next turn takes the three results in, each untrusted; only
+    // tc-runner's counts.
+    let (status, resp) = post_json(
+        &router,
+        "/api/agents/turn",
+        &token,
+        json!({ "messages": [
+            { "role": "tool", "toolCallId": "tc-gated", "toolName": "web_fetch", "content": "page a" },
+            { "role": "tool", "toolCallId": "tc-mcp", "toolName": "fetch_page", "content": "page b" },
+            { "role": "tool", "toolCallId": "tc-runner", "toolName": "web_fetch", "content": "page c", "untrusted": true },
+        ] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    let turns = h.model.captured();
+    let marked: Vec<(Option<String>, bool)> = turns[1]
+        .messages
+        .iter()
+        .filter(|m| m.role == ModelRole::Tool)
+        .map(|m| (m.tool_call_id.clone(), m.untrusted))
+        .collect();
+    assert_eq!(
+        marked,
+        vec![
+            (Some("tc-gated".to_owned()), true),
+            (Some("tc-mcp".to_owned()), true),
+            (Some("tc-runner".to_owned()), true),
+        ]
+    );
+    assert_eq!(untrusted_count(&h, &run_id).await, 3);
+}

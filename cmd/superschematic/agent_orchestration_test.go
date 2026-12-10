@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/cli"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/testpaths"
 )
@@ -172,19 +173,7 @@ func TestAgentOrchestrationExampleUsesTheGeneratedWiring(t *testing.T) {
 	if testing.Short() {
 		return
 	}
-	bun, err := exec.LookPath("bun")
-	if err != nil {
-		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
-	}
-	paths := testpaths.Local(t)
-	install := exec.Command(bun, "install")
-	install.Dir = out
-	if output, err := install.CombinedOutput(); err != nil {
-		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
-	}
-	if err := tsgen.LinkWorkspaceProviderRuntime(out); err != nil {
-		t.Fatal(err)
-	}
+	_, paths := installGeneratedWorkspace(t, out)
 	tsc := filepath.Join(paths.HTTPRuntimeTypeScript, "node_modules", ".bin", "tsc")
 	for _, dir := range []string{
 		filepath.Join(out, "server", "work-stack", "work-api"),
@@ -335,19 +324,7 @@ func TestAgentOrchestrationExampleOnCloudflare(t *testing.T) {
 	if testing.Short() {
 		return
 	}
-	bun, err := exec.LookPath("bun")
-	if err != nil {
-		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
-	}
-	paths := testpaths.Local(t)
-	install := exec.Command(bun, "install")
-	install.Dir = out
-	if output, err := install.CombinedOutput(); err != nil {
-		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
-	}
-	if err := tsgen.LinkWorkspaceProviderRuntime(out); err != nil {
-		t.Fatal(err)
-	}
+	_, paths := installGeneratedWorkspace(t, out)
 	tsc := filepath.Join(paths.HTTPRuntimeTypeScript, "node_modules", ".bin", "tsc")
 	for _, server := range []string{"work-api", "work-api-dispatch", "work-api-notify", "work-api-indexing"} {
 		check := exec.Command(tsc, "--noEmit", "-p", "tsconfig.json")
@@ -495,18 +472,7 @@ export default defineProvider({
 		return
 	}
 
-	bun, err := exec.LookPath("bun")
-	if err != nil {
-		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
-	}
-	install := exec.Command(bun, "install")
-	install.Dir = out
-	if output, err := install.CombinedOutput(); err != nil {
-		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
-	}
-	if err := tsgen.LinkWorkspaceProviderRuntime(out); err != nil {
-		t.Fatal(err)
-	}
+	bun, _ := installGeneratedWorkspace(t, out)
 
 	bundleOut := t.TempDir()
 	bundleCmd := exec.Command(bun, "bundle.ts", bundleOut)
@@ -534,4 +500,30 @@ export default defineProvider({
 	if !bytes.Contains(edgeEnv, []byte("superschematic_rules_wasm.wasm")) {
 		t.Errorf("work-stack Edge environment.json missing superschematic_rules_wasm.wasm module")
 	}
+}
+
+// installGeneratedWorkspace runs bun install at out, a build's output
+// root, and links the HTTP runtime into the workspace's path providers,
+// and returns bun and the checkout's paths. The root's overrides install
+// the HTTP runtime from this checkout's package, whose exports are its
+// dist/, so it builds that first, through testpaths.BuildHTTPRuntime
+// (CONTRIBUTING.md, "Shared build outputs"): this module's tests run in a
+// CI job of their own, where no test of another package has built it.
+func installGeneratedWorkspace(t *testing.T, out string) (string, naming.LocalPaths) {
+	t.Helper()
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
+	}
+	paths := testpaths.Local(t)
+	testpaths.BuildHTTPRuntime(t, bun, paths)
+	install := exec.Command(bun, "install")
+	install.Dir = out
+	if output, err := install.CombinedOutput(); err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
+	}
+	if err := tsgen.LinkWorkspaceProviderRuntime(out); err != nil {
+		t.Fatal(err)
+	}
+	return bun, paths
 }

@@ -135,8 +135,10 @@ func TestGenericJSONUnionImportsAndRecursion(t *testing.T) {
 
 // TestGeneratedGenericJSONFields builds the crate against the real scalar
 // crate and runs Rust tests: Generic.JSON keeps exact number digits and
-// objects whose keys look like serde_json's private markers, in every field
-// shape and through both union forms, from text and from a Value; the other
+// objects whose keys look like serde_json's private number marker, in every
+// field shape and through both union forms, from text and from a Value, and
+// an object keyed by its raw-value marker, which serde_json since 1.0.157
+// refuses inside a raw value, is refused or kept, never misread; the other
 // fields and the missing, null and empty cases behave as before, but for an
 // optional Generic.JSON value, whose null is a value apart from absent.
 func TestGeneratedGenericJSONFields(t *testing.T) {
@@ -171,7 +173,27 @@ func TestGeneratedGenericJSONFields(t *testing.T) {
 use serde_json::{json, Value};
 
 fn evidence() -> Value {
-    json!({"nested":[{"$serde_json::private::Number":"1"},{"$serde_json::private::RawValue":"true"},{"$serde_json::private::Number":"literal text","extra":[]}],"n":"12345678901234567890.12345678901234567890123456789".parse::<serde_json::Number>().unwrap()})
+    json!({"nested":[{"$serde_json::private::Number":"1"},{"$serde_json::private::Number":"literal text","extra":[]}],"n":"12345678901234567890.12345678901234567890123456789".parse::<serde_json::Number>().unwrap()})
+}
+
+// An object keyed by serde_json's raw-value marker, which serde_json since
+// 1.0.157 refuses inside a raw value, the adapter's way in. The adapter may
+// refuse it too, but never read it as something else.
+#[test]
+fn generated_fields_refuse_or_keep_the_raw_value_marker() {
+    let marker = json!({"$serde_json::private::RawValue":"true"});
+    let input = json!({"value":marker,"values":[],"mapping":{},"mapOfArrays":{},"children":[{"payload":marker}],"email":"test@example.com","count":0.0,"enabled":false});
+    for decoded in [serde_json::from_str::<JsonFields>(&input.to_string()), serde_json::from_value::<JsonFields>(input.clone())] {
+        if let Ok(value) = decoded {
+            assert_eq!(value.value, marker);
+            assert_eq!(value.children[0].payload, marker);
+        }
+    }
+    let tagged = json!({"kind":"json","payload":marker});
+    if let Ok(value) = serde_json::from_str::<TaggedJson>(&tagged.to_string()) {
+        let TaggedJson::Child(child) = value else { panic!("wrong variant") };
+        assert_eq!(child.payload, marker);
+    }
 }
 
 #[test]

@@ -75,10 +75,11 @@ nothing. To release it:
 ```
 
 which writes the next plan under `plans/Desktop/notes-db/`, to commit.
-The example has three: `0001.json` made the `Note` table, `0002.json`
-added the queue, and `0003.json` the `Task` table. A binary carries them
-all, and takes a file the first release wrote forward by the second and
-the third as it starts.
+The example has four: `0001.json` made the `Note` table, `0002.json`
+added the queue, `0003.json` the `Task` table, and `0004.json` the queue's
+`traceparent` column, which every queue table gained. A binary carries
+them all, and takes a file the first release wrote forward by the other
+three as it starts.
 
 `superschematic stack dev` runs the environment as one process, with its
 file under `schemas/.superschematic/`, migrated from whatever model it

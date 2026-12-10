@@ -290,7 +290,7 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 		compactionEntries = append(compactionEntries, TranscriptEntry{Kind: "compaction", Content: summary, Compaction: body.Compaction})
 	}
 
-	outside := int64(0)
+	var results []IncomingToolResult
 	incomingDisarmedReply := false
 	incomingHasToolError := false
 	type incomingPair struct {
@@ -313,7 +313,7 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 		}
 		isUntrusted := (m.ToolCallID != "" && untrustedCalls[m.ToolCallID]) || m.Role == providers.RoleUser || m.Untrusted || (resolvedTool != "" && untrusted[resolvedTool])
 		if isUntrusted && m.Role == providers.RoleTool {
-			outside++
+			results = append(results, IncomingToolResult{CallID: m.ToolCallID, Tool: resolvedTool})
 		}
 		if m.Role == providers.RoleTool {
 			lower := strings.ToLower(m.Content)
@@ -336,6 +336,17 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 		}
 		pairs = append(pairs, incomingPair{entry: entry, live: liveMsg})
 	}
+
+	// An untrusted result counts once: not again when the gate or the MCP
+	// tool that ran its call counted it (#1150).
+	countedBefore := UntrustedResultsCounted(recorded, untrustedCalls, results, func(tool string) bool {
+		if untrusted[tool] {
+			return true
+		}
+		_, local := classifyLocalTool(tool, nil)
+		return local
+	})
+	outside := int64(len(results) - len(countedBefore))
 
 	var explicitPostCompact *providers.ModelMessage
 	var postCompactEntries []TranscriptEntry
@@ -1299,7 +1310,7 @@ func (a *Agents) localGate(ctx context.Context, principal RunPrincipal, data []b
 		if untrusted {
 			counts["untrusted"] = 1
 		}
-		_ = a.record(ctx, run.Str("id"), body.Tool, body.Input, "done", counts)
+		_ = a.recordCall(ctx, run.Str("id"), body.Tool, body.Input, "done", body.CallID, counts, untrusted)
 		return 200, map[string]any{"allowed": true, "untrusted": untrusted}
 	}
 	gated, err := a.Gate(ctx, principal, body.Tool, body.Input, GateOptions{Class: class})
@@ -1435,6 +1446,7 @@ func (a *Agents) credentialFill(ctx context.Context, principal RunPrincipal, dat
 		Ref      string `json:"ref"`
 		Site     string `json:"site"`
 		Selector string `json:"selector"`
+		CallID   string `json:"toolCallId"`
 	}
 	_ = json.Unmarshal(data, &body)
 	body.Ref = strings.TrimSpace(body.Ref)
@@ -1488,7 +1500,7 @@ func (a *Agents) credentialFill(ctx context.Context, principal RunPrincipal, dat
 	})
 	targetJSON, _ := json.Marshal(targetMap)
 	_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "credential", Ref: body.Ref, Content: "used " + body.Ref + " on " + string(targetJSON) + " (fill)"})
-	_ = a.record(ctx, runID, "credential_fill", map[string]any{"ref": body.Ref, "site": origin, "selector": body.Selector}, "done", map[string]int64{"writes": 1, "untrusted": 1})
+	_ = a.recordCall(ctx, runID, "credential_fill", map[string]any{"ref": body.Ref, "site": origin, "selector": body.Selector}, "done", strings.TrimSpace(body.CallID), map[string]int64{"writes": 1, "untrusted": 1}, true)
 	return 200, map[string]any{"ref": body.Ref, "provider": "ephemeral", "value": capture.value}
 }
 
@@ -1660,4 +1672,107 @@ func (a *Agents) dispatchMCP(ctx context.Context, m rpcMessage, tools func() (*T
 		return result(map[string]any{"content": []any{map[string]any{"type": "text", "text": string(text)}}})
 	}
 	return rpcError(m.ID, -32601, "Method not found")
+}
+
+// countedCallOutcomes are the outcomes of a call entry whose counters the
+// gate, a credential route or an MCP tool moved: the call was allowed, or
+// ran.
+var countedCallOutcomes = map[string]bool{"allowed": true, "done": true, "ok": true}
+
+// IncomingToolResult is a tool result a completion takes in: its call's id
+// and the tool the call named.
+type IncomingToolResult struct {
+	CallID string
+	Tool   string
+}
+
+// UntrustedResultsCounted says which of a completion's incoming untrusted
+// tool results the run already counted, by index in incoming, so each
+// untrusted call counts once (#1150). The gate and the credential routes
+// count a call as they allow or run it and record it under its id (ref): a
+// record under the call's id counted it when the call is among
+// untrustedCalls, which the gate fills for an untrusted call. An MCP tool
+// counts the call it runs too, but its record holds no call id: it counted
+// the result of a call to it that the completion which made the call
+// issued, a record after that completion to a result, in order, the results
+// already taken in having had theirs. toolUntrusted says whether a tool is
+// untrusted of itself, as the MCP tool that counted it was.
+func UntrustedResultsCounted(recorded []TranscriptEntry, untrustedCalls map[string]bool, incoming []IncomingToolResult, toolUntrusted func(string) bool) map[int]bool {
+	counted := map[int]bool{}
+	refs := map[string]bool{}
+	for _, e := range recorded {
+		if e.Kind == "call" && e.Ref != "" && countedCallOutcomes[e.Outcome] {
+			refs[e.Ref] = true
+		}
+	}
+	type issuedTool struct {
+		issued int
+		tool   string
+	}
+	left := map[issuedTool][]int{}
+	recordsAfter := func(issued int, tool string) []int {
+		key := issuedTool{issued, tool}
+		if records, ok := left[key]; ok {
+			return records
+		}
+		calls := map[string]bool{}
+		for _, c := range recorded[issued].ToolCalls {
+			if c.Name == tool {
+				calls[c.ID] = true
+			}
+		}
+		records := []int{}
+		for i := issued + 1; i < len(recorded); i++ {
+			e := recorded[i]
+			if e.Kind == "call" && e.Ref == "" && e.Tool == tool && countedCallOutcomes[e.Outcome] {
+				records = append(records, i)
+			}
+		}
+		// The results of the completion's calls already taken in had a record each.
+		for i := issued + 1; i < len(recorded) && len(records) > 0; i++ {
+			e := recorded[i]
+			if e.Kind == "message" && e.Role == providers.RoleTool && e.ToolCallID != "" && calls[e.ToolCallID] && !refs[e.ToolCallID] {
+				records = records[1:]
+			}
+		}
+		left[key] = records
+		return records
+	}
+	for at, result := range incoming {
+		if result.CallID == "" {
+			continue
+		}
+		if refs[result.CallID] {
+			if untrustedCalls[result.CallID] {
+				counted[at] = true
+			}
+			continue
+		}
+		if result.Tool == "" || !toolUntrusted(result.Tool) {
+			continue
+		}
+		issued := -1
+		for i, e := range recorded {
+			if e.Kind != "completion" {
+				continue
+			}
+			for _, c := range e.ToolCalls {
+				if c.ID == result.CallID && c.Name == result.Tool {
+					issued = i
+					break
+				}
+			}
+			if issued >= 0 {
+				break
+			}
+		}
+		if issued < 0 {
+			continue
+		}
+		if records := recordsAfter(issued, result.Tool); len(records) > 0 {
+			left[issuedTool{issued, result.Tool}] = records[1:]
+			counted[at] = true
+		}
+	}
+	return counted
 }

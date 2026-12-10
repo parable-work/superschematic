@@ -154,9 +154,9 @@ describe.skipIf(dsn === '')('Encrypted<T> fields under the repositories', () => 
   });
 
   test('no filter holds an encrypted field, and the DDL bounds the plaintext, not the envelope', async () => {
-    const before = await orm.plaidItem.findMany(null);
-    const ignored = await orm.plaidItem.findMany({ accessToken: { eq: 'token-4' } } as never);
-    expect(ignored.total).toBe(before.total);
+    // A filter on an encrypted field without @blindIndex is refused, not
+    // ignored (#982).
+    await expect(orm.plaidItem.findMany({ accessToken: { eq: 'token-4' } } as never)).rejects.toThrow('PlaidItem.accessToken is Encrypted<T> without @blindIndex and cannot be filtered');
     // Validate's maxLength 200 bounds the plaintext; its envelope is longer, and no CHECK refuses it.
     const long = 'x'.repeat(190);
     const item = await orm.plaidItem.createOne({ itemId: 'long', institution: 'Long Bank', accessToken: long });

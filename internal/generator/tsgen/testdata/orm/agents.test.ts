@@ -554,7 +554,9 @@ describe.skipIf(!available)('agent runs', () => {
     await until(async () => (await w!.sys.agentApproval.findMany({ run: { eq: id } })).rows.length > 0);
     const approval = (await w.sys.agentApproval.findMany({ run: { eq: id } })).rows[0]!;
     expect(approval).toMatchObject({ operation: 'pay_invoice', operationClass: 'moneyMovement', state: 'pending', permission: 'agents.approve', paramsHash: paramsHash('pay_invoice', params) });
-    expect(approval.params).toEqual(params);
+    // The stored params carry the way the approval is confirmed (#912); the
+    // hash is of the call's own.
+    expect(approval.params).toEqual({ ...params, _confirmationMode: 'ephemeral_link' });
     await until(async () => (await run(w!, id)).status === 'waiting');
     expect((await w.sys.invoice.findOne({ id: { eq: invoice } }))!.paid).toBe(0);
     // The request is urgent and reaches the approver by SMS; she approves there.
