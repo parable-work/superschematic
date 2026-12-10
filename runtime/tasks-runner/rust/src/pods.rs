@@ -70,6 +70,7 @@ struct CreateTemplateResponse {
 pub struct CreatePodRequest {
     pub template_id: String,
     pub trust_class: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub context: BTreeMap<String, String>,
     pub labels: BTreeMap<String, String>,
 }

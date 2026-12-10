@@ -225,19 +225,29 @@ impl Runner {
         let mut labels = BTreeMap::new();
         labels.insert("runner".into(), self.config.name.clone());
         labels.insert("check".into(), claim.check.name.clone());
+        labels.insert("repository".into(), claim.repository.clone());
+        labels.insert("task".into(), claim.check.name.clone());
 
+        let mut req = CreatePodRequest {
+            template_id,
+            trust_class: self.config.pods_trust_class.clone(),
+            context,
+            labels,
+        };
         let idempotency_key = format!("check-{}", claim.check.id);
-        self.pods
-            .create_pod(
-                &idempotency_key,
-                &CreatePodRequest {
-                    template_id,
-                    trust_class: self.config.pods_trust_class.clone(),
-                    context,
-                    labels,
-                },
-            )
-            .await
+        match self.pods.create_pod(&idempotency_key, &req).await {
+            Ok(pod_id) => Ok(pod_id),
+            Err(Error::Http {
+                status: 400,
+                ref message,
+                ..
+            }) if is_unknown_context_error(message) => {
+                req.context.clear();
+                let fallback_key = format!("check-{}-nocontext", claim.check.id);
+                self.pods.create_pod(&fallback_key, &req).await
+            }
+            Err(err) => Err(err),
+        }
     }
 
     async fn run_plan_in_pod(
@@ -794,6 +804,11 @@ fn build_bundle_checkout_script(ref_name: &str, sha: &str) -> String {
          actual=$(git rev-parse HEAD); \
          [ \"$actual\" = {sha_q} ]"
     )
+}
+
+fn is_unknown_context_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("context") && lower.contains("unknown")
 }
 
 fn sanitize_component(raw: &str) -> String {

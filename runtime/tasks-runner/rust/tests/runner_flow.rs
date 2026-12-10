@@ -1289,3 +1289,175 @@ async fn bundle_mode_fetches_on_host_and_stages_airgapped_bundle_into_pod() {
         "airgapped-ok\n"
     );
 }
+
+#[tokio::test]
+async fn provision_pod_retries_without_context_on_400_unknown_fields() {
+    let sha = "d".repeat(40);
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let task_file_json = json!({
+        "version": 2,
+        "image": img,
+        "platform": "linux/amd64",
+        "tasks": {
+            "hello": {
+                "run": ["echo", "hi"],
+                "hermetic": true
+            }
+        }
+    })
+    .to_string();
+
+    let claimed_once = Arc::new(Mutex::new(false));
+    let c_ref = Arc::clone(&claimed_once);
+    let sha_c = sha.clone();
+    let forge_url = start_mock_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/v2/runners/register") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"id": "runner-compat-1"}}).to_string(),
+        ),
+        ("POST", "/v2/runners/claim") => {
+            let mut flag = c_ref.lock().unwrap();
+            if !*flag {
+                *flag = true;
+                (
+                    200,
+                    "application/json".into(),
+                    json!({"data": {
+                        "check": { "id": "chk-compat", "name": "hello", "pipelineRunId": "run-c", "sha": sha_c },
+                        "repository": "demo/compat",
+                        "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/compat.git",
+                        "sha": sha_c,
+                        "tier": "pr",
+                        "imageDigest": img,
+                        "platform": "linux/amd64",
+                        "uses": [],
+                        "cores": 1,
+                        "memoryGb": 1,
+                        "timeoutSeconds": 120,
+                        "leaseToken": "lease-compat"
+                    }})
+                    .to_string(),
+                )
+            } else {
+                (200, "application/json".into(), json!({"data": null}).to_string())
+            }
+        }
+        ("POST", "/v2/checks/chk-compat/report") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"ok": true}}).to_string(),
+        ),
+        _ => (404, "application/json".into(), json!({"error": "not found"}).to_string()),
+    })
+    .await;
+
+    type PodAttempts = Arc<Mutex<Vec<(String, Value)>>>;
+    let attempts: PodAttempts = Arc::new(Mutex::new(Vec::new()));
+    let a_ref = Arc::clone(&attempts);
+    let file_b64 = BASE64.encode(task_file_json.as_bytes());
+    let pods_url = start_mock_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/capabilities") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"profiles": [{"profileId": "older-v1"}]}}).to_string(),
+        ),
+        ("POST", "/api/v1/pods") => {
+            let idem = req.headers.get("idempotency-key").cloned().unwrap_or_default();
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            let has_context = body.get("context").is_some();
+            a_ref.lock().unwrap().push((idem, body));
+            if has_context {
+                (
+                    400,
+                    "application/json".into(),
+                    json!({"error": "unknown fields: context"}).to_string(),
+                )
+            } else {
+                (
+                    201,
+                    "application/json".into(),
+                    json!({"data": {"podId": "pod-compat-1"}}).to_string(),
+                )
+            }
+        }
+        ("GET", "/api/v1/pods/pod-compat-1") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"state": "running", "runtimeEpoch": 1, "readiness": {"commands_ready": true}}}).to_string(),
+        ),
+        ("POST", "/api/v1/pods/pod-compat-1/executions") => (
+            201,
+            "application/json".into(),
+            json!({"data": {"id": "exec-c1"}}).to_string(),
+        ),
+        ("GET", "/api/v1/pods/pod-compat-1/executions/exec-c1") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"state": "exited", "exitCode": 0}}).to_string(),
+        ),
+        ("GET", p) if p.ends_with("/events?cursor=0") => (
+            200,
+            "text/event-stream".into(),
+            "data: {\"payload\":\"ok\\n\",\"encoding\":\"utf8\"}\n\n".into(),
+        ),
+        ("GET", p) if p.contains("tasks.json") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"contentBase64": file_b64}}).to_string(),
+        ),
+        ("DELETE", "/api/v1/pods/pod-compat-1") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"terminated": true}}).to_string(),
+        ),
+        _ => (404, "application/json".into(), json!({"error": "not found"}).to_string()),
+    })
+    .await;
+
+    let store = TempDir::new("compat-store");
+    let cfg = RunnerConfig {
+        forge_url: forge_url.clone(),
+        forge_token: None,
+        pods_url: pods_url.clone(),
+        pods_token: None,
+        pods_template_id: Some("tpl-older".into()),
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        name: "compat-runner".into(),
+        trust_class: "untrusted-ci".into(),
+        platform: "linux/amd64".into(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: None,
+        output_store: store.path().to_path_buf(),
+        cores: 1,
+        memory_gb: 2,
+        labels: vec![],
+        poll_interval_ms: 10,
+        git_mode: GitMode::Clone,
+        pod_ready_timeout_secs: 30,
+        once: true,
+    };
+
+    let mut runner = Runner::with_clients(
+        cfg,
+        ForgeClient::new(&forge_url, None),
+        PodsClient::new(&pods_url, None).with_poll_interval(Duration::from_millis(5)),
+    );
+    let count = runner
+        .run()
+        .await
+        .expect("fallback without context succeeds");
+    assert_eq!(count, 1);
+
+    let tries = attempts.lock().unwrap();
+    assert_eq!(tries.len(), 2);
+    assert_eq!(tries[0].0, "check-chk-compat");
+    assert!(tries[0].1.get("context").is_some());
+    assert_eq!(tries[1].0, "check-chk-compat-nocontext");
+    assert!(tries[1].1.get("context").is_none());
+    assert_eq!(tries[1].1["labels"]["repository"], "demo/compat");
+    assert_eq!(tries[1].1["labels"]["task"], "hello");
+}
