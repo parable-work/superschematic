@@ -1,0 +1,327 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/parable-work/superschematic/runtime/http/go/identity"
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
+)
+
+// The bridge of a database's @event into @mcpEvents("log") (#1106): an
+// MCP event an @mcpEvents(Table) set declares with @mcpEvent({ event })
+// is an occurrence of the table's @event of that kind. The notifier routes
+// every event a write raises from its dispatch queue, the outbox the write
+// enqueued it on in its own transaction, and in the route's transaction
+// hands it to Bridge (notify.Options.Events): Bridge reads the event's
+// row as the system, projects it into each MCP event's data, and appends
+// an occurrence of each to the log whose subject is the row, so a reader
+// sees it only while it reads the row (SQLEventStoreOptions.
+// AuthorizeSubject). A route that runs again, after a failure, appends
+// nothing twice: each occurrence's event id is named by the event's id and
+// the MCP event's name. On Postgres the append notifies every replica's
+// streams (EventsNotifyChannel).
+//
+// An event that offers webhook delivery fans out in the same transaction:
+// each subscription to it that has not expired, whose subscriber may see
+// the event and reads its row, and whose filter the data matches, gets a
+// delivery on @queue() @mcpEvents("deliveries"), which the deliveries
+// worker POSTs (WebhookDeliveries).
+
+// EventSource is a database @event an MCP event bridges: the MCP event's
+// name, the event's table (its type's name) and kind, and the projection
+// of the table's row into the MCP event's data.
+type EventSource struct {
+	Name  string
+	Table string
+	Kind  string
+	// Project is the occurrence's data from the row's JSON, as the
+	// system reads it; the row's JSON unless set.
+	Project func(record map[string]any) (any, error)
+}
+
+// BridgedEvent is an event the notifier routes: its id, its row's table
+// and key, its kind, and when it was raised.
+type BridgedEvent struct {
+	ID    string
+	Table string
+	Key   string
+	Kind  string
+	At    time.Time
+}
+
+// EventBridgeOptions configure an EventBridge.
+type EventBridgeOptions struct {
+	// Tables are the log's, the subscriptions' and the deliveries'.
+	// Without the subscriptions and the deliveries, nothing fans out.
+	Tables      EventTables
+	Definitions []EventDefinition
+	Sources     []EventSource
+	// Access is each event's access, by name, as a route's: a caller the
+	// endpoint authenticated, whose permissions cover Permissions. A
+	// subscription to an event it names is delivered only to a subscriber
+	// that passes. Permits are the request's, and do not apply.
+	Access map[string]EventAccess
+	// UserRoles reports whether the database holds its users' roles
+	// (UserRoleGrant and UserRole), which narrow a user's subscription to
+	// the permissions the user holds now.
+	UserRoles bool
+	// Retention and MaxRetainedEvents are the event store's.
+	Retention         map[string]time.Duration
+	MaxRetainedEvents int
+	// MatchFilter is the event store's.
+	MatchFilter func(args map[string]any, data any) bool
+	// Now is the bridge's clock; time.Now unless set.
+	Now func() time.Time
+}
+
+// EventBridge appends a database's events to the MCP event log and fans
+// them out to their webhook subscriptions.
+type EventBridge struct {
+	log         eventLog
+	subs        *sqlTable
+	deliveries  *sqlTable
+	defs        map[string]EventDefinition
+	sources     map[[2]string][]EventSource
+	access      map[string]EventAccess
+	userRoles   bool
+	matchFilter func(args map[string]any, data any) bool
+	now         func() time.Time
+}
+
+// NewEventBridge is the bridge opts configure.
+func NewEventBridge(opts EventBridgeOptions) (*EventBridge, error) {
+	if opts.Tables.Log == "" {
+		return nil, fmt.Errorf("mcp: the event bridge needs the table of @mcpEvents(\"log\")")
+	}
+	b := &EventBridge{
+		defs:        map[string]EventDefinition{},
+		sources:     map[[2]string][]EventSource{},
+		access:      opts.Access,
+		userRoles:   opts.UserRoles,
+		matchFilter: opts.MatchFilter,
+		now:         opts.Now,
+	}
+	var order []string
+	for _, def := range opts.Definitions {
+		if _, ok := b.defs[def.Name]; !ok {
+			order = append(order, def.Name)
+		}
+		b.defs[def.Name] = def
+	}
+	for _, src := range opts.Sources {
+		if _, ok := b.defs[src.Name]; !ok {
+			return nil, fmt.Errorf("mcp: the event bridge's source %s names no event", src.Name)
+		}
+		key := [2]string{src.Table, src.Kind}
+		b.sources[key] = append(b.sources[key], src)
+	}
+	b.log = eventLog{
+		table:       newSQLTable(opts.Tables.Log, opts.Tables.LogColumns, "id", "seq", "eventId", "name", "subjectTable", "subjectKey", "payloadJson", "createdAt"),
+		order:       order,
+		retention:   opts.Retention,
+		maxRetained: opts.MaxRetainedEvents,
+	}
+	if opts.Tables.Subscriptions != "" && opts.Tables.Deliveries != "" {
+		subs := newSQLTable(opts.Tables.Subscriptions, opts.Tables.SubscriptionColumns, subscriptionFields...)
+		deliveries := newSQLTable(opts.Tables.Deliveries, opts.Tables.DeliveryColumns, deliveryFields...)
+		b.subs, b.deliveries = &subs, &deliveries
+	}
+	if b.matchFilter == nil {
+		b.matchFilter = defaultEventFilterMatch
+	}
+	if b.now == nil {
+		b.now = time.Now
+	}
+	return b, nil
+}
+
+// subscriptionFields and deliveryFields are the fields of
+// @mcpEvents("subscriptions") and @queue() @mcpEvents("deliveries") the
+// bridge and the deliveries worker read and write.
+var (
+	subscriptionFields = []string{"id", "callerSubject", "eventName", "filterJson", "callbackUrl", "secret", "expiresAt", "lastSeq", "createdAt", "updatedAt"}
+	deliveryFields     = []string{"id", "subscriptionId", "eventId", "eventName", "payloadJson", "cursor", "state", "attempts", "lastError", "claimToken", "claimExpiresAt", "updatedAt"}
+)
+
+// Bridges reports whether the bridge takes events of kind on table.
+func (b *EventBridge) Bridges(table, kind string) bool {
+	return len(b.sources[[2]string{table, kind}]) > 0
+}
+
+// Bridge appends event to the log as each MCP event of its table and kind,
+// through h, in h's transaction, and fans each out to its webhook
+// subscriptions. An event of no MCP event's, or whose row is gone, is
+// none.
+func (b *EventBridge) Bridge(ctx context.Context, h notifications.Host, event BridgedEvent) error {
+	sources := b.sources[[2]string{event.Table, event.Kind}]
+	if len(sources) == 0 || event.Key == "" {
+		return nil
+	}
+	record, found, err := h.Record(h.System(ctx), event.Table, event.Key)
+	if err != nil {
+		return fmt.Errorf("mcp: read the row of event %s: %w", event.Kind, err)
+	}
+	if !found {
+		return nil
+	}
+	now := b.now().UTC().Truncate(time.Millisecond)
+	at := event.At
+	if at.IsZero() {
+		at = now
+	}
+	r := hostRunner{h: h}
+	if err := b.log.lock(ctx, r); err != nil {
+		return err
+	}
+	for _, src := range sources {
+		var data any = record
+		if src.Project != nil {
+			if data, err = src.Project(record); err != nil {
+				return fmt.Errorf("mcp: the data of event %s: %w", src.Name, err)
+			}
+		}
+		// One occurrence of each MCP event per database event, whose id
+		// names both.
+		eventID := EventRowID(event.ID + "/" + src.Name)
+		seq, appended, err := b.log.append(ctx, r, now, logEntry{name: src.Name, eventID: eventID, subjectTable: event.Table, subjectKey: event.Key, data: data, at: at})
+		if err != nil {
+			return err
+		}
+		if !appended {
+			continue
+		}
+		def := b.defs[src.Name]
+		if b.subs == nil || !slices.Contains(def.DeliveryModes, EventDeliveryWebhook) {
+			continue
+		}
+		occurrence := EventOccurrence{
+			EventID:   wireIDOf(eventID),
+			Name:      src.Name,
+			Timestamp: at.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano),
+			Data:      data,
+			Cursor:    strconv.FormatInt(seq, 10),
+		}
+		if err := b.fanOut(ctx, h, r, def, event, occurrence, eventID, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WebhookBody is what a delivery POSTs: the occurrence, as events/poll
+// returns one, and the subscription it is delivered to.
+type WebhookBody struct {
+	SubscriptionID string `json:"subscriptionId"`
+	EventOccurrence
+}
+
+// fanOut enqueues a delivery of occurrence to each subscription to def's
+// event that has not expired, whose subscriber may see it and reads its
+// row, and whose filter its data matches.
+func (b *EventBridge) fanOut(ctx context.Context, h notifications.Host, r logRunner, def EventDefinition, event BridgedEvent, occurrence EventOccurrence, eventID string, now time.Time) error {
+	t, d, q := *b.subs, r.dialectOf(), *b.deliveries
+	rows, err := r.rows(ctx, "SELECT CAST("+t.c("id")+" AS TEXT) AS id, "+t.c("callerSubject")+" AS caller, "+t.c("filterJson")+" AS filter FROM "+t.name+" WHERE "+t.c("eventName")+" = ? AND "+t.c("expiresAt")+" > ? ORDER BY "+t.c("createdAt"),
+		def.Name, atIn(d, now))
+	if err != nil {
+		return fmt.Errorf("mcp: read the webhook subscriptions: %w", err)
+	}
+	for _, row := range rows {
+		sub := subscriberOf(textOf(row["caller"]))
+		ok, err := b.permits(ctx, h, def, sub)
+		if err != nil {
+			return err
+		}
+		if !ok || !b.reads(ctx, h, sub, event.Table, event.Key) {
+			continue
+		}
+		filter, err := jsonOf(row["filter"])
+		if err != nil {
+			continue
+		}
+		args, _ := filter.(map[string]any)
+		if !b.matchFilter(args, occurrence.Data) {
+			continue
+		}
+		subscription := textOf(row["id"])
+		body := WebhookBody{SubscriptionID: wireIDOf(subscription), EventOccurrence: occurrence}
+		if _, err := r.exec(ctx, "INSERT INTO "+q.name+" ("+q.c("id")+", "+q.c("subscriptionId")+", "+q.c("eventId")+", "+q.c("eventName")+", "+q.c("payloadJson")+", "+q.c("cursor")+") VALUES ("+castIn(d, "?", "UUID")+", "+castIn(d, "?", "UUID")+", "+castIn(d, "?", "UUID")+", ?, "+castIn(d, "?", "JSONB")+", ?)",
+			newRowID(), subscription, eventID, def.Name, jsonArg(body), occurrence.Cursor); err != nil {
+			return fmt.Errorf("mcp: enqueue a webhook delivery: %w", err)
+		}
+	}
+	return nil
+}
+
+// permits reports whether sub may see def's event: the permissions it
+// subscribed with, narrowed to those a user holds now where the database
+// holds its roles, cover the event's, as a route's check covers them.
+func (b *EventBridge) permits(ctx context.Context, h notifications.Host, def EventDefinition, sub EventSubscriber) (bool, error) {
+	rule, ok := b.access[def.Name]
+	if !ok {
+		return true, nil
+	}
+	if (rule.RequiresAuth || len(rule.Permissions) > 0) && sub.Subject == "" {
+		return false, nil
+	}
+	if len(rule.Permissions) == 0 {
+		return true, nil
+	}
+	held := sub.Permissions
+	if b.userRoles && (sub.Kind == "" || sub.Kind == string(access.KindUser)) {
+		current, err := h.Permissions(ctx, sub.Subject)
+		if err != nil {
+			return false, fmt.Errorf("mcp: the permissions of a webhook subscriber: %w", err)
+		}
+		narrowed := identity.NarrowPermissions(current, held)
+		for _, p := range identity.NarrowPermissions(held, current) {
+			if !slices.Contains(narrowed, p) {
+				narrowed = append(narrowed, p)
+			}
+		}
+		held = narrowed
+	}
+	return session.AnyRoleCoversAny([]session.Role{{Name: "subscription", Permissions: held}}, rule.Permissions), nil
+}
+
+// reads reports whether sub reads the row key of table, through its
+// table's repository as the subscriber: a user by its subject, a party or
+// an agent run through the grants it holds now, the anonymous caller as
+// one.
+func (b *EventBridge) reads(ctx context.Context, h notifications.Host, sub EventSubscriber, table, key string) bool {
+	principal := access.Principal{Subject: sub.Subject, Kind: access.Kind(sub.Kind)}
+	if sub.Subject != "" && principal.KindOrUser() != access.KindUser {
+		grants, err := h.ActiveGrants(ctx, sub.Subject, b.now())
+		if err != nil {
+			return false
+		}
+		if grants == nil {
+			grants = []access.GrantReach{}
+		}
+		principal.Grants = grants
+	}
+	_, found, err := h.Record(h.As(ctx, principal), table, key)
+	return err == nil && found
+}
+
+// AuthorizeSubjectsIn is SQLEventStoreOptions.AuthorizeSubject over h, the
+// database's notifications.Host: the caller of ctx reads the occurrence's
+// row through its table's repository, as any read of theirs does (D156).
+// An occurrence that names no row every caller the event admits sees.
+func AuthorizeSubjectsIn(h notifications.Host) func(ctx context.Context, caller, subjectTable, subjectKey string) bool {
+	return func(ctx context.Context, _ string, subjectTable, subjectKey string) bool {
+		if subjectTable == "" {
+			return true
+		}
+		if subjectKey == "" {
+			return false
+		}
+		_, found, err := h.Record(h.As(ctx, session.GetCaller(ctx)), subjectTable, subjectKey)
+		return err == nil && found
+	}
+}

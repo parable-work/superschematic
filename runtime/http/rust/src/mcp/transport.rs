@@ -937,8 +937,8 @@ impl Server<'_> {
             .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
         self.admit_event(events, name).await?;
         let res = events
-            .poll(
-                &self.options.caller,
+            .poll_as(
+                &self.options.event_reader(),
                 EventPollRequest {
                     name: name.to_owned(),
                     arguments,
@@ -1011,8 +1011,8 @@ impl Server<'_> {
             .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
         self.admit_event(events, name).await?;
         let res = events
-            .subscribe(
-                &self.options.caller,
+            .subscribe_as(
+                &self.options.event_reader(),
                 EventSubscribeRequest {
                     name: name.to_owned(),
                     arguments,
@@ -1137,8 +1137,8 @@ impl Server<'_> {
             );
         }
         let stream_res = match events
-            .stream(
-                &self.options.caller,
+            .stream_as(
+                &self.options.event_reader(),
                 EventStreamRequest {
                     name: name.to_owned(),
                     arguments,

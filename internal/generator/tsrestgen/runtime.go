@@ -384,6 +384,8 @@ func runtimeOf(deps DepsInfo, queue string) string {
 		return WorkerAudience
 	case deps.MCPTasks != nil && queue == deps.MCPTasks.Work:
 		return WorkerMCPTasks
+	case deps.MCPEvents != nil && deps.MCPEvents.Deliveries != "" && queue == deps.MCPEvents.Deliveries:
+		return WorkerMCPDeliveries
 	}
 	return ""
 }

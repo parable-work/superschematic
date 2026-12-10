@@ -512,6 +512,9 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 	if err := o.setWiring(&deps); err != nil {
 		return err
 	}
+	if err := o.checkMcpWebhookKeys(&deps); err != nil {
+		return err
+	}
 	hasNotifier := deps.Wiring != nil && deps.Wiring.Notifier()
 	for i := range o.BehaviorWorkers {
 		if o.BehaviorWorkers[i].Behavior != nil {
@@ -870,7 +873,9 @@ func (o *APIOutput) RuntimeFeatures() []string {
 				features = append(features, "identity-postgres")
 			}
 		}
-		if len(o.Deps.Calls) > 0 {
+		// A webhook delivery is POSTed through the runtime's checked client
+		// (#1106).
+		if len(o.Deps.Calls) > 0 || (o.Deps.SQLite && o.DeliversMcpWebhooks()) {
 			features = append(features, "http-client")
 		}
 	}

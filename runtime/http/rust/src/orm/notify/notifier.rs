@@ -349,6 +349,74 @@ pub(super) struct Preference {
     pub(super) digest: Option<String>,
 }
 
+/// An event the notifier routes, as a [`RoutedEvents`] hook takes it
+/// (#1106): its id, its row's table (its type's name) and key, its kind,
+/// its payload, and when it was raised, in Unix milliseconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutedEvent {
+    pub id: String,
+    pub table: Option<String>,
+    pub key: Option<String>,
+    pub kind: String,
+    pub payload: Values,
+    pub at_ms: i64,
+}
+
+/// What a [`RoutedEvents`] hook runs in: the route's transaction, which
+/// its writes commit with, and the notifier's reads of a row.
+pub struct RoutedHost<'h, 't> {
+    notifier: &'h Notifier,
+    db: Db<'h, PoolTransaction<'t>>,
+}
+
+impl<'h, 't> RoutedHost<'h, 't> {
+    /// Where the route's statements run, in its transaction.
+    pub fn db(&self) -> Db<'h, PoolTransaction<'t>> {
+        self.db
+    }
+
+    /// The notifier's clock.
+    pub fn now(&self) -> SystemTime {
+        self.notifier.now()
+    }
+
+    /// The row `key` of `table`, read as the system in the route's
+    /// transaction; `None` for a row that is gone.
+    pub async fn record(&self, table: &str, key: &str) -> Result<Option<Values>> {
+        self.notifier.row_of(self.db, table, key).await
+    }
+
+    /// Whether `reader` reads the row `key` of `table` through its table's
+    /// repository: a user by its id, a party or an agent through the
+    /// grants it holds now, and the anonymous caller, `None`, as one.
+    pub async fn reads(
+        &self,
+        reader: Option<&RecipientRef>,
+        table: &str,
+        key: &str,
+    ) -> Result<bool> {
+        self.notifier.row_read_by(self.db, reader, table, key).await
+    }
+
+    /// The permissions `reader` holds now, which a permission it recorded
+    /// is narrowed to: a user's roles', where the database holds its
+    /// users' roles or the app reads them ([`Notifier::with_permissions_of`]);
+    /// `None` where nothing says.
+    pub async fn current_permissions(&self, reader: &RecipientRef) -> Result<Option<Vec<String>>> {
+        self.notifier.current_permissions(reader).await
+    }
+}
+
+/// What the notifier hands each event it routes, in the route's
+/// transaction, before it reads the routes (#1106): the bridge of a
+/// database's events into the MCP event log ([`crate::mcp::McpEventBridge`]),
+/// so an occurrence commits with the route or not at all. An error fails
+/// the route, which the dispatch queue retries.
+#[async_trait]
+pub trait RoutedEvents: Send + Sync {
+    async fn routed(&self, host: &RoutedHost<'_, '_>, event: &RoutedEvent) -> Result<(), BoxError>;
+}
+
 pub(super) struct Inner {
     tables: Store,
     queue: PartQueue<NoticeWork>,
@@ -371,6 +439,7 @@ pub(super) struct Inner {
     health: Mutex<HashMap<String, Health>>,
     pub(super) agents: Option<QueueDefinition>,
     pub(super) interpret_agent: Option<String>,
+    events: Option<Arc<dyn RoutedEvents>>,
 }
 
 /// The notifier (D153). Build one with [`Notifier::new`] and its `with_`
@@ -596,6 +665,7 @@ impl Notifier {
                 health: Mutex::new(HashMap::new()),
                 agents: None,
                 interpret_agent: None,
+                events: None,
             }),
         })
     }
@@ -605,6 +675,13 @@ impl Notifier {
             change(inner);
         }
         self
+    }
+
+    /// The notifier that hands each event it routes to `events`, in the
+    /// route's transaction (#1106).
+    #[must_use]
+    pub fn with_routed_events(self, events: Arc<dyn RoutedEvents>) -> Self {
+        self.edit(|inner| inner.events = Some(events))
     }
 
     /// The notifier sending on the channel slots `providers` configures
@@ -1294,6 +1371,71 @@ impl Notifier {
             .with_grants(grants))
     }
 
+    /// Whether `reader` reads the row `key` of `table` through its table's
+    /// repository (#1106): a user by its id, a party or an agent through
+    /// the grants it holds now, and the anonymous caller, `None`, as one.
+    pub async fn reads_row(
+        &self,
+        reader: Option<&RecipientRef>,
+        table: &str,
+        key: &str,
+    ) -> Result<bool> {
+        let client = self.store().client().await?;
+        self.row_read_by(client.db(), reader, table, key).await
+    }
+
+    async fn row_read_by<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        reader: Option<&RecipientRef>,
+        table: &str,
+        key: &str,
+    ) -> Result<bool> {
+        let Some(def) = self.definition_of(Some(table)) else {
+            return Ok(false);
+        };
+        let repositories = match reader {
+            Some(reader) => {
+                let principal = self.reader_of(reader).await?;
+                self.as_reader(client, &principal)?
+            }
+            None => {
+                let mut repositories = client
+                    .repositories(self.inner.definition)?
+                    .with_access(AccessCaller::anonymous());
+                if let Some(keys) = self.inner.tables.keys() {
+                    repositories = repositories.with_keys(keys.as_ref());
+                }
+                repositories
+            }
+        };
+        let mut filter = Values::new();
+        filter.insert(def.key.clone(), eq(key));
+        let found = match repositories.table(&def.name) {
+            Ok(repository) => repository
+                .find_one(Some(&filter), &FindOptions::default())
+                .await
+                .ok()
+                .flatten(),
+            Err(_) => None,
+        };
+        Ok(found.is_some())
+    }
+
+    /// The permissions `reader` holds now (#1106): the app's
+    /// [`PermissionsOf`], or a user's roles' where the database holds its
+    /// users' roles; `None` where nothing says.
+    async fn current_permissions(&self, reader: &RecipientRef) -> Result<Option<Vec<String>>> {
+        if self.inner.permissions_of.is_none()
+            && (reader.kind != "user"
+                || self.roles_table().is_none()
+                || !self.has_table("UserRoleGrant"))
+        {
+            return Ok(None);
+        }
+        self.permissions_of(reader).await.map(Some)
+    }
+
     /// Whether `recipient` reads the event's record, through its table's
     /// repository as the recipient.
     async fn reads<C: PgClient>(
@@ -1918,6 +2060,24 @@ impl Notifier {
     async fn route(&self, event: RaisedEvent) -> Result<()> {
         let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
+        if let Some(events) = &self.inner.events {
+            let host = RoutedHost {
+                notifier: self,
+                db: tx.db(),
+            };
+            let routed = RoutedEvent {
+                id: event.id.clone(),
+                table: event.table.clone(),
+                key: event.key.clone(),
+                kind: event.kind.clone(),
+                payload: event.payload.clone(),
+                at_ms: event.at,
+            };
+            events
+                .routed(&host, &routed)
+                .await
+                .map_err(|err| failed(format!("the routed event {}: {err}", event.kind)))?;
+        }
         let mut filter = Values::new();
         filter.insert("enabled".to_owned(), eq(true));
         filter.insert("eventKind".to_owned(), json!({ "in": [event.kind, "*"] }));

@@ -53,10 +53,25 @@ func TestRustAPIRunsDurableMcpTasksOnSQLite(t *testing.T) {
         db: Arc::new(api::runtime::orm::sqlite::Database::open(&path).expect("open the file")),
         config: api::config::load_env_config().expect("the config"),
     }`, string(createSQL))
-	out := runMcpDurableCrate(t, build, deps, "", "MCP_DURABLE_SQLITE_FILE="+file, "FIXTURE_MCP_DURABLE_DB_DATABASE_URL=sqlite:"+file)
-	if !strings.Contains(out, "the generated MCP task runner ran") {
-		t.Fatalf("the generated MCP task runner did not run on SQLite:\n%s", out)
+	parts := mcpDurableParts{
+		deps: deps,
+		exec: `let sql = sql.to_owned();
+    deps.db
+        .write_async(move |connection| -> Result<(), BoxError> { Ok(connection.execute_batch(&sql)?) })
+        .await
+        .expect("the statement");`,
+		scalar: `let sql = sql.to_owned();
+    deps.db
+        .read_async(move |connection| -> Result<i64, BoxError> {
+            Ok(connection.query_row(&sql, [], |row| row.get::<_, i64>(0))?)
+        })
+        .await
+        .expect("the number")`,
+		reader: `// A commit to the file wakes a stream on any connection to it.
+    wired.mcp_events()`,
 	}
+	out := runMcpDurableCrate(t, build, parts, "MCP_DURABLE_SQLITE_FILE="+file, "FIXTURE_MCP_DURABLE_DB_DATABASE_URL=sqlite:"+file)
+	mcpDurableRan(t, out, "SQLite")
 }
 
 // TestRustAPIRunsDurableMcpTasksOnPostgres is the SQLite test's on the
@@ -109,15 +124,58 @@ func TestRustAPIRunsDurableMcpTasksOnPostgres(t *testing.T) {
     let pool = api::runtime::postgres::connect(&api::runtime::stackconfig::Database::Url(admin)).expect("a pool");
     let client = pool.get().await.expect("a connection");
     client.batch_execute(%q).await.expect("drop the schema");`, "DROP SCHEMA "+schema+" CASCADE")
-	out := runMcpDurableCrate(t, build, deps, cleanup, "MCP_DURABLE_DATABASE_URL="+scoped, "MCP_DURABLE_ADMIN_URL="+dsn, "FIXTURE_MCP_DURABLE_DB_DATABASE_URL="+scoped)
-	if !strings.Contains(out, "the generated MCP task runner ran") {
-		t.Fatalf("the generated MCP task runner did not run on Postgres:\n%s", out)
+	parts := mcpDurableParts{
+		deps:    deps,
+		cleanup: cleanup,
+		exec:    `deps.db.get().await.expect("a connection").batch_execute(sql).await.expect("the statement");`,
+		scalar:  `deps.db.get().await.expect("a connection").query_one(sql, &[]).await.expect("the number").get::<_, i64>(0)`,
+		reader: `// A replica's stream wakes on the change notice another's append sends.
+    let hub = api::runtime::subscribe::SubscriptionHub::new();
+    let url = std::env::var("MCP_DURABLE_DATABASE_URL").expect("MCP_DURABLE_DATABASE_URL");
+    let listener = api::runtime::subscribe::spawn_postgres_subscription_listener(
+        api::runtime::stackconfig::Database::Url(url),
+        hub.clone(),
+    );
+    // The listener lives as long as the test's process.
+    std::mem::forget(listener);
+    wired.mcp_events_on(&hub)`,
+	}
+	out := runMcpDurableCrate(t, build, parts, "MCP_DURABLE_DATABASE_URL="+scoped, "MCP_DURABLE_ADMIN_URL="+dsn, "FIXTURE_MCP_DURABLE_DB_DATABASE_URL="+scoped)
+	mcpDurableRan(t, out, "Postgres")
+}
+
+// mcpDurableRan fails t unless both of the crate's tests ran on dialect.
+func mcpDurableRan(t *testing.T, out, dialect string) {
+	t.Helper()
+	for _, want := range []string{"the generated MCP task runner ran", "the bridged events were delivered"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("%q was not printed on %s:\n%s", want, dialect, out)
+		}
 	}
 }
 
-// mcpDurableSeed is the ticket the test's tasks read, in either dialect.
+// mcpDurableParts are the dialect's parts of the cargo test: the body of
+// its WiringDeps, what it drops when done, how it runs a statement and
+// reads a number, and the event set a second replica streams from.
+type mcpDurableParts struct {
+	deps, cleanup, exec, scalar, reader string
+}
+
+// mcpDurableSeed is the ticket the test's tasks read and the one its
+// events test changes, in either dialect.
 const mcpDurableSeed = "\nINSERT INTO ticket (id, title, status, created_at) VALUES " +
-	"('0b9a3c1e-5f6d-4e2a-9b8c-7d6e5f4a3b2c', 'Printer jam', 'open', '2026-01-02T03:04:05.000Z');\n"
+	"('0b9a3c1e-5f6d-4e2a-9b8c-7d6e5f4a3b2c', 'Printer jam', 'open', '2026-01-02T03:04:05.000Z'), " +
+	"('5d2c8e1a-3b4f-4a6e-8c9d-0e1f2a3b4c5d', 'Toner low', 'open', '2026-01-02T03:04:05.000Z');\n" +
+	"UPDATE ticket SET note = 'n0te-SECRET-9f3a' WHERE id = '5d2c8e1a-3b4f-4a6e-8c9d-0e1f2a3b4c5d';\n"
+
+// mcpDurableEnv is the environment both dialects' tests run in: the
+// database's field keys, one 32-byte key, and a webhook policy that admits
+// the test's receiver on 127.0.0.1 over plain HTTP.
+var mcpDurableEnv = []string{
+	"MCP_DURABLE_FIELD_KEYS=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+	"MCP_WEBHOOK_ALLOW_CIDRS=127.0.0.1/32",
+	"MCP_WEBHOOK_ALLOW_HTTP=true",
+}
 
 type rustMcpDurableAPI struct {
 	outputRoot, apiDir, target, cargo, repoRoot string
@@ -147,10 +205,17 @@ func buildRustMcpDurableAPI(t *testing.T, dialects []any) rustMcpDurableAPI {
 		}
 		schemas[name], configs[name] = schema, cfg
 	}
+	// A secret note on the ticket and in its view, which a bridged
+	// occurrence must not carry: the test's own field, not the fixture's.
+	note := func() *ir.FieldDef {
+		return &ir.FieldDef{Name: "note", TypeRef: ir.TypeRef{Name: "string"}, Secret: true}
+	}
+	schemas[db].Types["Ticket"].Fields = append(schemas[db].Types["Ticket"].Fields, note())
+	schemas[api].Types["TicketView"].Fields = append(schemas[api].Types["TicketView"].Fields, note())
 	cfg := *configs[db]
 	cfg.Outputs = map[string]any{
 		"types": map[string]any{"go": map[string]any{"enabled": true}, "rust": map[string]any{"enabled": true}},
-		"sql":   map[string]any{"dialects": dialects},
+		"sql":   map[string]any{"dialects": dialects, "encryption": map[string]any{"key": "McpDurableKeys.MCP_DURABLE_FIELD_KEYS"}},
 	}
 	configs[db] = &cfg
 	configs[api].Outputs["api"] = map[string]any{"enabled": true, "language": APILanguageRust, "mcp": true}
@@ -206,7 +271,7 @@ async-trait = "0.1.89"
 axum = "0.8.9"
 http = "1"
 serde_json = "1.0.149"
-tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1.52.2", features = ["macros", "net", "rt-multi-thread", "time"] }
 tower = { version = "0.5", features = ["util"] }
 api = { package = %q, path = %q }
 
@@ -215,9 +280,9 @@ api = { package = %q, path = %q }
 `
 
 // runMcpDurableCrate writes the cargo test over the built API crate, with
-// deps the body of its WiringDeps and cleanup what it runs when done, and
-// runs it with env.
-func runMcpDurableCrate(t *testing.T, build rustMcpDurableAPI, deps, cleanup string, env ...string) string {
+// parts the dialect's, and runs it with env, one test at a time, since
+// both share the database.
+func runMcpDurableCrate(t *testing.T, build rustMcpDurableAPI, parts mcpDurableParts, env ...string) string {
 	t.Helper()
 	crateDir := filepath.Join(build.repoRoot, "mcp-durable-wiring")
 	lock, err := os.ReadFile(filepath.Join(testpaths.Local(t).HTTPRuntimeRust, "Cargo.lock"))
@@ -229,7 +294,7 @@ func runMcpDurableCrate(t *testing.T, build rustMcpDurableAPI, deps, cleanup str
 		"Cargo.toml":     manifest,
 		"Cargo.lock":     string(lock),
 		"src/lib.rs":     "//! The generated MCP task runner of fixture-mcp-durable-api: see tests/.\n",
-		"tests/tasks.rs": strings.NewReplacer("__DEPS__", deps, "__CLEANUP__", cleanup).Replace(mcpDurableWiringTest),
+		"tests/tasks.rs": strings.NewReplacer("__DEPS__", parts.deps, "__CLEANUP__", parts.cleanup, "__EXEC__", parts.exec, "__SCALAR__", parts.scalar, "__READER__", parts.reader).Replace(mcpDurableWiringTest),
 	} {
 		path := filepath.Join(crateDir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -239,9 +304,9 @@ func runMcpDurableCrate(t *testing.T, build rustMcpDurableAPI, deps, cleanup str
 			t.Fatal(err)
 		}
 	}
-	run := exec.Command(build.cargo, "test", "--quiet", "--", "--nocapture")
+	run := exec.Command(build.cargo, "test", "--quiet", "--", "--nocapture", "--test-threads=1")
 	run.Dir = crateDir
-	run.Env = append(append(os.Environ(), "CARGO_TARGET_DIR="+build.target), env...)
+	run.Env = append(append(append(os.Environ(), "CARGO_TARGET_DIR="+build.target), mcpDurableEnv...), env...)
 	out, err := run.CombinedOutput()
 	if err != nil {
 		t.Fatalf("cargo test of the generated MCP task runner: %v\n%s", err, out)

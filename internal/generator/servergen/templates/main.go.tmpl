@@ -247,15 +247,81 @@ func run(logger *zap.Logger) error {
 	}
 	defer func() { _ = {{ .MCPEventsListener }}.Close() }()
 {{- end }}
+{{- if .MCPEvents.Subscriptions }}
+	// The webhook policy MCP_WEBHOOK_ALLOW_HOSTS, MCP_WEBHOOK_ALLOW_CIDRS
+	// and MCP_WEBHOOK_ALLOW_HTTP set: events/subscribe checks a callback
+	// against it{{ if .MCPEvents.Webhooks }}, and the deliveries worker every address it connects to{{ end }}.
+	{{ .Var }}WebhookPolicy, err := runtimemcp.LoadWebhookPolicy()
+	if err != nil {
+		return fmt.Errorf("MCP webhooks of {{ .Service }}: %w", err)
+	}
+{{- end }}
 	// The durable event set of its MCP endpoint, in {{ .Database.Service }}'s @mcpEvents
 	// tables (#1106), whose streams {{ if .MCPEventsListener }}that LISTEN{{ else }}the SQLite file's commit hook{{ end }} wakes.
 	{{ .Var }}MCPEvents, err := {{ .Package }}.MCPEventStore({{ .Database.Var }}SQL, {{ .MCPDialect }}{{ if .MCPEvents.Sealed }}, {{ .Var }}Config.{{ .MCPEvents.FieldKeys }}{{ end }}, runtimemcp.SQLEventStoreOptions{
 		Wake: runtimemcp.EventWake({{ .MCPEventsHub }}, {{ .Package }}.MCPEventTables.Log),
+{{- if .MCPEvents.Bridged }}
+		// A caller sees an occurrence the notifier bridged while it reads
+		// the occurrence's row.
+		AuthorizeSubject: runtimemcp.AuthorizeSubjectsIn({{ .Database.Var }}.Notifications()),
+{{- end }}
+{{- if .MCPEvents.Subscriptions }}
+		WebhookPolicy: &{{ .Var }}WebhookPolicy,
+{{- end }}
 	})
 	if err != nil {
 		return fmt.Errorf("MCP events of {{ .Service }}: %w", err)
 	}
 	defer {{ .Var }}MCPEvents.Close()
+{{- if .MCPEvents.Webhooks }}
+	// The worker of the deliveries queue, @queue() @mcpEvents("deliveries"),
+	// which runs in this process on every replica: it POSTs each delivery
+	// the notifier's bridge enqueued, signed with its subscription's
+	// secret, under the webhook policy; the queue retries a transient
+	// failure, and a delivery that fails for good is dead.
+	{{ .Var }}MCPDeliveries, err := {{ .Package }}.MCPWebhookDeliveries({{ .Database.Var }}SQL, {{ .MCPDialect }}, {{ .Var }}Config.{{ .MCPEvents.FieldKeys }}, runtimemcp.WebhookDeliveryOptions{Policy: {{ .Var }}WebhookPolicy})
+	if err != nil {
+		return fmt.Errorf("MCP webhooks of {{ .Service }}: %w", err)
+	}
+{{- if .Database.SQLite }}
+	{{ .Var }}MCPDeliveryQueue := {{ .Database.Package }}.New{{ .MCPEvents.DeliveryQueue }}SQLiteQueue({{ .Database.Var }}SQL)
+{{- else }}
+	{{ .Var }}MCPDeliveryQueue := {{ .Database.Var }}.{{ .MCPEvents.DeliveryQueue }}Queue()
+{{- end }}
+	go func() {
+		err := worker.Run(ctx, {{ .Var }}MCPDeliveries.WorkerQueue(worker.Queue{
+			Name:  {{ quote .MCPEvents.DeliveryQueue }},
+			Lease: {{ .Database.Package }}.{{ .MCPEvents.DeliveryQueue }}Lease,
+			Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
+				claims, err := {{ .Var }}MCPDeliveryQueue.Claim(ctx, n, lease)
+				if err != nil {
+					return nil, err
+				}
+				messages := make([]worker.Message, len(claims))
+				for i, claim := range claims {
+					messages[i] = worker.Message{
+						ID:          claim.ID,
+						Token:       claim.Token,
+						Attempt:     claim.Attempt,
+						Traceparent: claim.Traceparent,
+						Handle: func(ctx context.Context) error {
+							return {{ .Var }}MCPDeliveries.Deliver(ctx, claim.ID)
+						},
+					}
+				}
+				return messages, nil
+			},
+			Extend:   {{ .Var }}MCPDeliveryQueue.Extend,
+			Complete: {{ .Var }}MCPDeliveryQueue.Complete,
+			Fail:     {{ .Var }}MCPDeliveryQueue.Fail,
+			Release:  {{ .Var }}MCPDeliveryQueue.Release,
+			Prune:    {{ .Var }}MCPDeliveryQueue.Prune,
+		}), worker.Options{Logger: logger})
+		if err != nil && ctx.Err() == nil {
+			logger.Error("MCP webhook deliveries worker stopped", zap.String("api", {{ quote .Service }}), zap.Error(err))
+		}
+	}()
+{{- end }}
 {{- end }}
 	{{ .Var }}Router := chi.NewRouter()
 {{- if not .Public }}

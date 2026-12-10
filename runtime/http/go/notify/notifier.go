@@ -51,6 +51,18 @@ type RaiseInput struct {
 	ID string
 }
 
+// RoutedEvent is an event the notifier routes, as Options.Events takes
+// it: its id, its row's table (its type's name) and key, its kind, its
+// payload and when it was raised.
+type RoutedEvent struct {
+	ID      string
+	Table   string
+	Key     string
+	Kind    string
+	Payload map[string]any
+	At      time.Time
+}
+
 // raisedEvent is an event as it travels on the dispatch queue.
 type raisedEvent struct {
 	ID      string         `json:"id"`
@@ -211,6 +223,13 @@ type Options struct {
 	PushDeviceFailureCap int
 	// ZeroMetadataWake omits unread badge counts from OutboundWake payloads (#932).
 	ZeroMetadataWake bool
+	// Events is handed each event the notifier routes, through the
+	// route's host, in its transaction, before the routes are read: what
+	// bridges a database's events into the MCP event log
+	// (mcp.EventBridge, #1106), so an occurrence commits with the route or
+	// not at all. An error fails the route, which the dispatch queue
+	// retries.
+	Events func(ctx context.Context, h notifications.Host, event RoutedEvent) error
 	// Now is the clock; time.Now unless set, for a test.
 	Now func() time.Time
 	// Logger logs what the notifier skips and what failed; a no-op unless
@@ -1233,6 +1252,11 @@ func seconds(s float64) time.Duration {
 
 func (n *Notifier) route(ctx context.Context, event raisedEvent) error {
 	return n.host.Transaction(ctx, func(h notifications.Host) error {
+		if n.opts.Events != nil {
+			if err := n.opts.Events(ctx, h, RoutedEvent{ID: event.ID, Table: event.Table, Key: event.Key, Kind: event.Kind, Payload: event.Payload, At: time.UnixMilli(event.At).UTC()}); err != nil {
+				return err
+			}
+		}
 		candidates, err := n.find(ctx, h, n.routes.where().eq("enabled", true).in("eventKind", event.Kind, "*"), "", 1000)
 		if err != nil {
 			return err

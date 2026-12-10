@@ -1,4 +1,5 @@
 import { authorize, hasAnyPermission, type PermissionMatcher, type Principal } from './auth.js';
+import { checkWebhookUrl, WebhookRefusal, type McpWebhookPolicy } from './mcp-webhook-policy.js';
 
 /** Extension identifier for MCP Events (SEP-3415). */
 export const MCP_EVENTS_EXTENSION = 'io.modelcontextprotocol/events';
@@ -144,114 +145,24 @@ export interface McpEventSet {
 }
 
 /**
- * Validates an outbound webhook callback URL against SSRF rules:
- * - requires `https:` scheme (unless `allowInsecureLocalhost` is explicitly set for local tests)
- * - rejects embedded credentials (`user:pass@`)
- * - rejects localhost, `.localhost`, `.local`, `.internal`, private/loopback/link-local/CGNAT IPv4,
- *   and loopback/unspecified/ULA/link-local/IPv4-mapped IPv6 literals.
+ * Validates an outbound webhook callback URL against SSRF rules (see
+ * mcp-webhook-policy.ts): `https:` required, no embedded credentials, no
+ * local names and no private, loopback, link-local, CGNAT, multicast or
+ * cloud metadata addresses, unless `policy` allowlists them.
+ * `allowInsecureLocalhost` also allows http and https to localhost,
+ * 127.0.0.1 and ::1, for local tests.
  */
-export function validateWebhookCallbackUrl(rawUrl: string, options: { readonly allowInsecureLocalhost?: boolean } = {}): URL {
-  let parsed: URL;
+export function validateWebhookCallbackUrl(
+  rawUrl: string,
+  options: { readonly allowInsecureLocalhost?: boolean; readonly policy?: McpWebhookPolicy } = {}
+): URL {
+  const policy = { ...options.policy, allowInsecureLocalhost: options.policy?.allowInsecureLocalhost || options.allowInsecureLocalhost };
   try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new McpEventError(INVALID_PARAMS, `Invalid callbackUrl: ${JSON.stringify(rawUrl)}`);
+    return checkWebhookUrl(rawUrl, policy);
+  } catch (error) {
+    if (!(error instanceof WebhookRefusal)) throw error;
+    throw new McpEventError(INVALID_PARAMS, `callbackUrl refused: ${error.message}`, { reason: error.reason });
   }
-  if (parsed.username !== '' || parsed.password !== '') {
-    throw new McpEventError(INVALID_PARAMS, 'callbackUrl must not contain credentials');
-  }
-  const scheme = parsed.protocol.toLowerCase();
-  if (scheme !== 'https:') {
-    if (!(options.allowInsecureLocalhost && scheme === 'http:')) {
-      throw new McpEventError(INVALID_PARAMS, 'callbackUrl must use https://');
-    }
-  }
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) {
-    throw new McpEventError(INVALID_PARAMS, 'callbackUrl must include a hostname');
-  }
-  if (options.allowInsecureLocalhost && (host === 'localhost' || host === '127.0.0.1' || host === '::1')) {
-    return parsed;
-  }
-  if (isBlockedHost(host)) {
-    throw new McpEventError(INVALID_PARAMS, `callbackUrl host ${JSON.stringify(host)} is not permitted (SSRF protection)`);
-  }
-  return parsed;
-}
-
-function isBlockedHost(host: string): boolean {
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host === 'metadata.google.internal'
-  ) {
-    return true;
-  }
-  // Numeric / dotted IPv4 check.
-  const ipv4 = parseIPv4(host);
-  if (ipv4) {
-    return isPrivateIPv4(ipv4);
-  }
-  // IPv6 check (contains ':').
-  if (host.includes(':')) {
-    return isBlockedIPv6(host);
-  }
-  return false;
-}
-
-function parseIPv4(host: string): [number, number, number, number] | undefined {
-  const parts = host.split('.');
-  if (parts.length !== 4) return undefined;
-  const nums: number[] = [];
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return undefined;
-    const n = Number(part);
-    if (!Number.isInteger(n) || n < 0 || n > 255) return undefined;
-    nums.push(n);
-  }
-  return [nums[0], nums[1], nums[2], nums[3]];
-}
-
-function isPrivateIPv4([a, b]: [number, number, number, number]): boolean {
-  if (a === 0) return true; // 0.0.0.0/8
-  if (a === 10) return true; // 10.0.0.0/8
-  if (a === 127) return true; // 127.0.0.0/8 loopback
-  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16
-  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
-  if (a >= 224) return true; // multicast & reserved
-  return false;
-}
-
-function isBlockedIPv6(host: string): boolean {
-  const normalized = host.toLowerCase();
-  if (normalized === '::' || normalized === '::1' || normalized === '0:0:0:0:0:0:0:1' || normalized === '0:0:0:0:0:0:0:0') {
-    return true;
-  }
-  // IPv4-mapped IPv6 ::ffff:a.b.c.d or ::ffff:hex:hex
-  if (normalized.startsWith('::ffff:')) {
-    const tail = normalized.slice('::ffff:'.length);
-    const v4 = parseIPv4(tail);
-    if (v4) return isPrivateIPv4(v4);
-    const hexParts = tail.split(':');
-    if (hexParts.length === 2) {
-      const hi = parseInt(hexParts[0], 16);
-      const lo = parseInt(hexParts[1], 16);
-      if (Number.isFinite(hi) && Number.isFinite(lo)) {
-        return isPrivateIPv4([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]);
-      }
-    }
-    return true;
-  }
-  // ULA fc00::/7 (fc.. or fd..) and link-local fe80::/10 (fe8..feb)
-  const firstGroup = normalized.split(':')[0] ?? '';
-  if (/^f[cd][0-9a-f]{2}$/.test(firstGroup)) return true;
-  if (/^fe[89ab][0-9a-f]$/.test(firstGroup)) return true;
-  if (/^ff[0-9a-f]{2}$/.test(firstGroup)) return true;
-  return false;
 }
 
 function decodeStandardWebhookSecret(secret: string): Uint8Array {
@@ -351,6 +262,8 @@ export interface MemoryMcpEventStoreOptions {
   readonly maxRetainedEvents?: number;
   readonly webhookMaxTtlSeconds?: number;
   readonly allowInsecureLocalhost?: boolean;
+  /** The SSRF policy callback URLs are checked against; the default policy when absent. allowInsecureLocalhost adds to it. */
+  readonly webhookPolicy?: McpWebhookPolicy;
   readonly now?: () => number;
   readonly authorizeEvent?: McpEventAuthorizer;
   readonly matchFilter?: (args: Readonly<Record<string, unknown>>, data: unknown) => boolean;
@@ -369,6 +282,7 @@ export class MemoryMcpEventStore implements McpEventSet {
   private readonly maxRetainedEvents: number;
   private readonly webhookMaxTtlSeconds: number;
   private readonly allowInsecureLocalhost: boolean;
+  private readonly webhookPolicy: McpWebhookPolicy;
   private readonly now: () => number;
   private readonly authorizeEvent: McpEventAuthorizer;
   private readonly matchFilter: (args: Readonly<Record<string, unknown>>, data: unknown) => boolean;
@@ -382,6 +296,7 @@ export class MemoryMcpEventStore implements McpEventSet {
     this.maxRetainedEvents = options.maxRetainedEvents ?? 1000;
     this.webhookMaxTtlSeconds = options.webhookMaxTtlSeconds ?? DEFAULT_MCP_EVENT_WEBHOOK_MAX_TTL_SECONDS;
     this.allowInsecureLocalhost = options.allowInsecureLocalhost ?? false;
+    this.webhookPolicy = options.webhookPolicy ?? {};
     this.now = options.now ?? (() => Date.now());
     this.authorizeEvent = options.authorizeEvent ?? (() => true);
     this.matchFilter = options.matchFilter ?? defaultFilterMatch;
@@ -535,7 +450,7 @@ export class MemoryMcpEventStore implements McpEventSet {
 
   async subscribe(caller: string, req: McpEventSubscribeRequest, who?: McpEventCaller): Promise<McpEventSubscribeResult> {
     this.requireEvent(caller, req.name, 'webhook', who);
-    validateWebhookCallbackUrl(req.callbackUrl, { allowInsecureLocalhost: this.allowInsecureLocalhost });
+    validateWebhookCallbackUrl(req.callbackUrl, { allowInsecureLocalhost: this.allowInsecureLocalhost, policy: this.webhookPolicy });
     if (!req.secret || req.secret.length < 16) {
       throw new McpEventError(INVALID_PARAMS, 'Webhook signing secret must be at least 16 characters');
     }

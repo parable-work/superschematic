@@ -24,6 +24,13 @@
 //! to it ([`SqlEventSet::with_hub`]) wakes the streams of every replica. On
 //! SQLite a commit to the file wakes them. A stream checks the log again
 //! at the fallback interval besides, for a notice that was lost.
+//!
+//! An occurrence's `eventId` is kept as a UUID ([`event_row_id`]), and the
+//! log holds one occurrence of an event id under each name: a publish, or
+//! a bridged event ([`super::McpEventBridge`]), that runs again appends
+//! nothing twice. A webhook subscription's `callerSubject` records its
+//! subscriber as JSON ([`EventSubscriber`]); `events/unsubscribe` matches
+//! its caller, and a row that holds the caller alone still matches.
 
 #![cfg_attr(not(any(feature = "postgres", feature = "sqlite")), allow(dead_code))]
 
@@ -35,15 +42,17 @@ use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 
 use super::events::{
-    default_event_filter_match, parse_event_cursor, validate_webhook_callback_url, EventAuthorizer,
-    EventClock, EventDefinition, EventError, EventFilterMatcher, EventOccurrence, EventPollRequest,
-    EventPollResult, EventSet, EventStreamRequest, EventStreamResult, EventSubscribeRequest,
-    EventSubscribeResult, EventUnsubscribeResult, DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS,
+    default_event_filter_match, event_row_id, parse_event_cursor,
+    validate_webhook_callback_url_with_policy, EventAuthorizer, EventClock, EventDefinition,
+    EventError, EventFilterMatcher, EventOccurrence, EventPollRequest, EventPollResult, EventSet,
+    EventStreamRequest, EventStreamResult, EventSubscribeRequest, EventSubscribeResult,
+    EventSubscriber, EventUnsubscribeResult, DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS,
     EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH, EVENT_DELIVERY_WEBHOOK,
 };
 use super::json::canonical_object;
 use super::tasks::{rfc3339_ms, system_now_ms};
 use super::tasks_sql::Dialect;
+use super::webhook_policy::WebhookPolicy;
 use crate::orm::{FieldCell, FieldKeys};
 
 const INTERNAL_ERROR: i64 = -32603;
@@ -195,22 +204,35 @@ pub trait EventSubjectAuthorizer: Send + Sync {
     /// Whether `caller` may see an occurrence about the row `subject_key`
     /// of `subject_table`.
     async fn allows(&self, caller: &str, subject_table: &str, subject_key: &str) -> bool;
+
+    /// Whether `reader`, the caller with its principal, may see it:
+    /// [`EventSubjectAuthorizer::allows`] of its caller unless the
+    /// authorizer reads the row as the principal.
+    async fn allows_reader(
+        &self,
+        reader: &EventSubscriber,
+        subject_table: &str,
+        subject_key: &str,
+    ) -> bool {
+        self.allows(&reader.caller, subject_table, subject_key)
+            .await
+    }
 }
 
 /// An occurrence as the log holds it.
 #[derive(Clone, Debug)]
-struct LogRow {
-    seq: u64,
-    event_id: String,
-    name: String,
-    subject_table: String,
-    subject_key: String,
-    payload: Option<String>,
-    created_at_ms: u64,
+pub(super) struct LogRow {
+    pub(super) seq: u64,
+    pub(super) event_id: String,
+    pub(super) name: String,
+    pub(super) subject_table: String,
+    pub(super) subject_key: String,
+    pub(super) payload: Option<String>,
+    pub(super) created_at_ms: u64,
 }
 
 impl LogRow {
-    fn occurrence(&self) -> EventOccurrence {
+    pub(super) fn occurrence(&self) -> EventOccurrence {
         EventOccurrence {
             event_id: self.event_id.clone(),
             name: self.name.clone(),
@@ -270,11 +292,13 @@ fn seq_param(value: u64) -> i64 {
 }
 
 /// The statements of an event set, with the dialect's placeholders.
-struct Statements {
+pub(super) struct Statements {
     /// The log's newest and oldest `seq`, 0 for an empty log.
     bounds: String,
     /// A page of an event's occurrences past a `seq`: name, seq, limit.
     page: String,
+    /// The `seq` of an event id's occurrence under a name: event id, name.
+    find_event: String,
     /// Appends an occurrence: seq, event id, name, subject table, subject
     /// key, payload, created at.
     insert: String,
@@ -288,8 +312,13 @@ struct Statements {
     /// callback URL, secret, expires at, last seq, created at, updated
     /// at.
     subscribe: Option<String>,
-    /// Deletes a caller's subscription: id, caller.
+    /// A subscription's `callerSubject`: id.
+    subscriber: Option<String>,
+    /// Deletes a subscription: id.
     unsubscribe: Option<String>,
+    /// The live subscriptions to an event, oldest first: their id, their
+    /// `callerSubject` and their filter; event name, now.
+    pub(super) live: Option<String>,
     /// The key one publish holds while it takes the next `seq`.
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     lock: String,
@@ -324,13 +353,34 @@ impl Statements {
                 q(sc.updated_at),
             ))
         });
+        let subscriber = subscriptions.map(|s| {
+            let sc = &s.columns;
+            d.bind(format!(
+                "SELECT {} FROM {} WHERE {} = {uuid}",
+                q(sc.caller_subject),
+                q(s.table),
+                q(sc.id),
+            ))
+        });
         let unsubscribe = subscriptions.map(|s| {
             let sc = &s.columns;
             d.bind(format!(
-                "DELETE FROM {} WHERE {} = {uuid} AND {} = ?",
+                "DELETE FROM {} WHERE {} = {uuid}",
                 q(s.table),
                 q(sc.id),
+            ))
+        });
+        let live = subscriptions.map(|s| {
+            let sc = &s.columns;
+            d.bind(format!(
+                "SELECT {}, {}, {} FROM {} WHERE {} = ? AND {} > {time} ORDER BY {}",
+                d.read_uuid(&q(sc.id)),
                 q(sc.caller_subject),
+                d.read_json(&q(sc.filter_json)),
+                q(s.table),
+                q(sc.event_name),
+                q(sc.expires_at),
+                q(sc.created_at),
             ))
         });
         Self {
@@ -351,6 +401,12 @@ impl Statements {
                 q(c.seq),
                 q(c.seq),
             )),
+            find_event: d.bind(format!(
+                "SELECT {} FROM {t} WHERE {} = {uuid} AND {} = ?",
+                q(c.seq),
+                q(c.event_id),
+                q(c.name),
+            )),
             insert: d.bind(format!(
                 "INSERT INTO {t} ({}, {}, {}, {}, {}, {}, {}) VALUES (?, {uuid}, ?, ?, ?, {json}, {time})",
                 q(c.seq),
@@ -369,7 +425,9 @@ impl Statements {
             )),
             trim_count: d.bind(format!("DELETE FROM {t} WHERE {} < ?", q(c.seq))),
             subscribe,
+            subscriber,
             unsubscribe,
+            live,
             lock: format!("superschematic.mcp_events.{}", log.table),
         }
     }
@@ -397,7 +455,7 @@ pub struct SqlEventSet {
     retention: Arc<HashMap<String, u64>>,
     max_retained: Option<u64>,
     webhook_max_ttl_seconds: u64,
-    allow_insecure_localhost: bool,
+    webhook_policy: WebhookPolicy,
     clock: EventClock,
     authorize: EventAuthorizer,
     match_filter: EventFilterMatcher,
@@ -464,7 +522,7 @@ impl SqlEventSet {
             retention: Arc::new(retention),
             max_retained: None,
             webhook_max_ttl_seconds: DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS,
-            allow_insecure_localhost: false,
+            webhook_policy: WebhookPolicy::default(),
             clock: Arc::new(system_now_ms),
             authorize: Arc::new(|_, _| true),
             match_filter: Arc::new(default_event_filter_match),
@@ -532,7 +590,18 @@ impl SqlEventSet {
     /// The set that takes an `http://` callback on localhost.
     #[must_use]
     pub fn with_allow_insecure_localhost(mut self, allow: bool) -> Self {
-        self.allow_insecure_localhost = allow;
+        self.webhook_policy.allow_insecure_localhost = allow;
+        self
+    }
+
+    /// The set that checks a callback URL against `policy`
+    /// ([`WebhookPolicy::from_env`] reads it), the default policy unless
+    /// set; [`SqlEventSet::with_allow_insecure_localhost`] adds to it.
+    #[must_use]
+    pub fn with_webhook_policy(mut self, policy: WebhookPolicy) -> Self {
+        let localhost = self.webhook_policy.allow_insecure_localhost;
+        self.webhook_policy = policy;
+        self.webhook_policy.allow_insecure_localhost |= localhost;
         self
     }
 
@@ -600,6 +669,72 @@ impl SqlEventSet {
         (self.clock)()
     }
 
+    // Read by the deliveries worker, with the http-client feature.
+    #[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+    /// Whether the set's database is Postgres.
+    pub(super) fn on_postgres(&self) -> bool {
+        self.db.postgres()
+    }
+
+    // Read by the deliveries worker, with the http-client feature.
+    #[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+    /// The set's Postgres pool; `None` on SQLite.
+    #[cfg(feature = "postgres")]
+    pub(super) fn pool(&self) -> Option<&crate::postgres::Pool> {
+        match &self.db {
+            Db::Postgres(pool) => Some(pool),
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(_) => None,
+        }
+    }
+
+    // Read by the deliveries worker, with the http-client feature.
+    #[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+    /// The set's SQLite file; `None` on Postgres.
+    #[cfg(feature = "sqlite")]
+    pub(super) fn file(&self) -> Option<&Arc<crate::orm::sqlite::Database>> {
+        match &self.db {
+            Db::Sqlite(file) => Some(file),
+            #[cfg(feature = "postgres")]
+            Db::Postgres(_) => None,
+        }
+    }
+
+    /// The set's clock, in Unix milliseconds.
+    pub(super) fn now_ms(&self) -> u64 {
+        self.now()
+    }
+
+    /// The set's statements.
+    pub(super) fn statements(&self) -> Arc<Statements> {
+        Arc::clone(&self.sql)
+    }
+
+    /// The definition of the event `name`.
+    pub(super) fn definition(&self, name: &str) -> Option<&EventDefinition> {
+        self.defs.get(name)
+    }
+
+    /// How a filter's arguments match an occurrence's data.
+    pub(super) fn filter_matcher(&self) -> &EventFilterMatcher {
+        &self.match_filter
+    }
+
+    // Read by the deliveries worker, with the http-client feature.
+    #[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+    /// The subscriptions' table, when the set keeps them.
+    pub(super) fn subscriptions_table(&self) -> Option<&McpEventSubscriptionTable> {
+        self.subscriptions.as_ref()
+    }
+
+    // Read by the deliveries worker, with the http-client feature.
+    #[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+    /// The database's field keys, which seal and open a subscription's
+    /// secret.
+    pub(super) fn field_keys(&self) -> Option<&Arc<dyn FieldKeys>> {
+        self.keys.as_ref()
+    }
+
     fn require_event(
         &self,
         caller: &str,
@@ -619,14 +754,14 @@ impl SqlEventSet {
         Ok(def)
     }
 
-    async fn sees(&self, caller: &str, row: &LogRow) -> bool {
+    async fn sees(&self, reader: &EventSubscriber, row: &LogRow) -> bool {
         if row.subject_table.is_empty() {
             return true;
         }
         match &self.subjects {
             Some(subjects) => {
                 subjects
-                    .allows(caller, &row.subject_table, &row.subject_key)
+                    .allows_reader(reader, &row.subject_table, &row.subject_key)
                     .await
             }
             None => false,
@@ -634,27 +769,14 @@ impl SqlEventSet {
     }
 
     /// Appends an occurrence to the log and wakes the streams waiting for
-    /// it: its occurrence, whose cursor is its `seq`.
+    /// it: its occurrence, whose cursor is its `seq`. Its event id is kept
+    /// as [`event_row_id`] makes it, and one the log holds under its name
+    /// is not appended again: the occurrence is the one there, its cursor
+    /// the `seq` it was appended under.
     pub async fn publish(&self, event: EventPublish) -> Result<EventOccurrence, EventError> {
-        let event_id = match event.event_id {
-            Some(id) => {
-                if self.db.postgres() && uuid::Uuid::parse_str(&id).is_err() {
-                    return Err(EventError::invalid_params(format!(
-                        "Event id {id:?} is no UUID"
-                    )));
-                }
-                id
-            }
-            None => uuid::Uuid::new_v4().to_string(),
-        };
+        let event_id = event_row_id(event.event_id.as_deref().unwrap_or_default());
         let now = self.now();
         let created_at_ms = event.timestamp_ms.unwrap_or(now);
-        let retention_ms = self
-            .retention
-            .get(&event.name)
-            .copied()
-            .unwrap_or(DEFAULT_EVENT_RETENTION_SECONDS)
-            .saturating_mul(1000);
         let row = LogRow {
             seq: 0,
             event_id,
@@ -664,19 +786,33 @@ impl SqlEventSet {
             payload: Some(event.data.to_string()),
             created_at_ms,
         };
-        let append = Append {
-            cutoff_ms: now.saturating_sub(retention_ms),
-            max_retained: self.max_retained,
-            notice_table: self.log.table,
-        };
-        let seq = match &self.db {
+        let append = self.append_of(&row.name, now);
+        let (seq, appended) = match &self.db {
             #[cfg(feature = "postgres")]
             Db::Postgres(pool) => pg::append(pool, &self.sql, &row, &append).await?,
             #[cfg(feature = "sqlite")]
             Db::Sqlite(db) => lite::append(db, &self.sql, row.clone(), append).await?,
         };
-        self.local.notify_waiters();
+        if appended {
+            self.local.notify_waiters();
+        }
         Ok(LogRow { seq, ..row }.occurrence())
+    }
+
+    /// What an append of an occurrence of `name` at `now` does besides its
+    /// insert: the log's retention.
+    pub(super) fn append_of(&self, name: &str, now: u64) -> Append {
+        let retention_ms = self
+            .retention
+            .get(name)
+            .copied()
+            .unwrap_or(DEFAULT_EVENT_RETENTION_SECONDS)
+            .saturating_mul(1000);
+        Append {
+            cutoff_ms: now.saturating_sub(retention_ms),
+            max_retained: self.max_retained,
+            notice_table: self.log.table,
+        }
     }
 
     async fn read(&self, name: &str, after: u64) -> Result<Page, EventError> {
@@ -692,7 +828,7 @@ impl SqlEventSet {
     /// arguments match, up to `limit`, and the last `seq` it read.
     async fn collect(
         &self,
-        caller: &str,
+        reader: &EventSubscriber,
         name: &str,
         arguments: &Map<String, Value>,
         mut after: u64,
@@ -705,7 +841,7 @@ impl SqlEventSet {
             let full = i64::try_from(page.rows.len()).unwrap_or(i64::MAX) >= PAGE;
             for row in &page.rows {
                 after = row.seq;
-                if !self.sees(caller, row).await {
+                if !self.sees(reader, row).await {
                     continue;
                 }
                 let occurrence = row.occurrence();
@@ -781,7 +917,7 @@ impl SqlEventSet {
 }
 
 /// What an append does besides its insert.
-struct Append {
+pub(super) struct Append {
     cutoff_ms: u64,
     max_retained: Option<u64>,
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
@@ -834,6 +970,34 @@ impl EventSet for SqlEventSet {
         caller: &str,
         req: EventPollRequest,
     ) -> Result<EventPollResult, EventError> {
+        self.poll_as(&EventSubscriber::caller_only(caller), req)
+            .await
+    }
+
+    async fn stream(
+        &self,
+        caller: &str,
+        req: EventStreamRequest,
+    ) -> Result<EventStreamResult, EventError> {
+        self.stream_as(&EventSubscriber::caller_only(caller), req)
+            .await
+    }
+
+    async fn subscribe(
+        &self,
+        caller: &str,
+        req: EventSubscribeRequest,
+    ) -> Result<EventSubscribeResult, EventError> {
+        self.subscribe_as(&EventSubscriber::caller_only(caller), req)
+            .await
+    }
+
+    async fn poll_as(
+        &self,
+        reader: &EventSubscriber,
+        req: EventPollRequest,
+    ) -> Result<EventPollResult, EventError> {
+        let caller = reader.caller.as_str();
         self.require_event(caller, &req.name, EVENT_DELIVERY_POLL)?;
         let Some(cursor) = req.cursor else {
             let page = self.read(&req.name, u64::MAX).await?;
@@ -846,7 +1010,7 @@ impl EventSet for SqlEventSet {
         let after = parse_event_cursor(&cursor)?;
         let limit = req.limit.filter(|l| *l > 0).unwrap_or(100);
         let (page, mut matched) = self
-            .collect(caller, &req.name, &req.arguments, after, limit)
+            .collect(reader, &req.name, &req.arguments, after, limit)
             .await?;
         let truncated = page.watermark > 0 && after > 0 && after < page.min_seq.saturating_sub(1);
         if truncated {
@@ -865,12 +1029,12 @@ impl EventSet for SqlEventSet {
         })
     }
 
-    async fn stream(
+    async fn stream_as(
         &self,
-        caller: &str,
+        reader: &EventSubscriber,
         req: EventStreamRequest,
     ) -> Result<EventStreamResult, EventError> {
-        self.require_event(caller, &req.name, EVENT_DELIVERY_PUSH)?;
+        self.require_event(&reader.caller, &req.name, EVENT_DELIVERY_PUSH)?;
         let mut after = match req.cursor {
             Some(ref cursor) => parse_event_cursor(cursor)?,
             None => self.read(&req.name, u64::MAX).await?.watermark,
@@ -884,7 +1048,7 @@ impl EventSet for SqlEventSet {
             notified.as_mut().enable();
             let seen = self.commits_seen();
             let (page, events) = self
-                .collect(caller, &req.name, &req.arguments, after, usize::MAX)
+                .collect(reader, &req.name, &req.arguments, after, usize::MAX)
                 .await?;
             after = after.max(page.watermark);
             if !events.is_empty() || tokio::time::Instant::now() >= deadline {
@@ -897,13 +1061,13 @@ impl EventSet for SqlEventSet {
         }
     }
 
-    async fn subscribe(
+    async fn subscribe_as(
         &self,
-        caller: &str,
+        subscriber: &EventSubscriber,
         req: EventSubscribeRequest,
     ) -> Result<EventSubscribeResult, EventError> {
-        self.require_event(caller, &req.name, EVENT_DELIVERY_WEBHOOK)?;
-        validate_webhook_callback_url(&req.callback_url, self.allow_insecure_localhost)?;
+        self.require_event(&subscriber.caller, &req.name, EVENT_DELIVERY_WEBHOOK)?;
+        validate_webhook_callback_url_with_policy(&req.callback_url, &self.webhook_policy)?;
         if req.secret.len() < 16 {
             return Err(EventError::invalid_params(
                 "Webhook signing secret must be at least 16 characters",
@@ -942,7 +1106,7 @@ impl EventSet for SqlEventSet {
         let filter = (!req.arguments.is_empty()).then(|| canonical_object(&req.arguments));
         let insert = Subscription {
             id: sub_id.clone(),
-            caller: caller.to_owned(),
+            caller: subscriber.recorded(),
             name: req.name,
             filter,
             callback_url: req.callback_url,
@@ -1014,18 +1178,19 @@ fn notice(table: &str, seq: u64) -> String {
 }
 
 #[cfg(feature = "postgres")]
-mod pg {
+pub(super) mod pg {
     use super::chain;
     use super::{
         internal, notice, seq_of, seq_param, Append, LogRow, Page, Statements, Subscription,
         MCP_EVENTS_NOTICE_CHANNEL, PAGE,
     };
-    use crate::mcp::events::EventError;
+    use crate::mcp::events::{EventError, EventSubscriber};
+    use crate::postgres::deadpool_postgres::GenericClient;
     use crate::postgres::Pool;
     use tokio_postgres::IsolationLevel;
 
     #[allow(clippy::cast_precision_loss)]
-    fn ms(value: u64) -> f64 {
+    pub(in crate::mcp) fn ms(value: u64) -> f64 {
         value as f64
     }
 
@@ -1034,60 +1199,88 @@ mod pg {
         sql: &Statements,
         row: &LogRow,
         append: &Append,
-    ) -> Result<u64, EventError> {
+    ) -> Result<(u64, bool), EventError> {
         let failed = |err: &dyn std::fmt::Display| internal("publish", err);
         let mut client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
         let tx = client
             .transaction()
             .await
             .map_err(|err| failed(&chain(&err)))?;
-        // One publish takes the next seq at a time, and holds it until it
-        // commits, so no reader's cursor passes a seq that commits later.
-        tx.execute("SELECT pg_advisory_xact_lock(hashtext($1))", &[&sql.lock])
+        let appended = append_in(&tx, sql, row, append)
             .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let bounds = tx
+            .map_err(|err| failed(&err))?;
+        tx.commit().await.map_err(|err| failed(&chain(&err)))?;
+        Ok(appended)
+    }
+
+    /// Appends `row` to the log in `client`'s transaction: its `seq`, and
+    /// whether it appended, false when the log holds its event id under
+    /// its name. One append takes the next seq at a time, and holds it
+    /// until its transaction commits, so no reader's cursor passes a seq
+    /// that commits later; the commit notifies every replica's streams.
+    pub(in crate::mcp) async fn append_in<C: GenericClient + Sync>(
+        client: &C,
+        sql: &Statements,
+        row: &LogRow,
+        append: &Append,
+    ) -> Result<(u64, bool), String> {
+        let failed = |err: tokio_postgres::Error| chain(&err);
+        client
+            .execute("SELECT pg_advisory_xact_lock(hashtext($1))", &[&sql.lock])
+            .await
+            .map_err(failed)?;
+        if let Some(found) = client
+            .query_opt(sql.find_event.as_str(), &[&row.event_id, &row.name])
+            .await
+            .map_err(failed)?
+        {
+            return Ok((seq_of(found.get(0)), false));
+        }
+        let bounds = client
             .query_one(sql.bounds.as_str(), &[])
             .await
-            .map_err(|err| failed(&chain(&err)))?;
+            .map_err(failed)?;
         let seq = seq_of(bounds.get::<_, i64>(0)) + 1;
-        tx.execute(
-            sql.insert.as_str(),
-            &[
-                &seq_param(seq),
-                &row.event_id,
-                &row.name,
-                &row.subject_table,
-                &row.subject_key,
-                &row.payload,
-                &ms(row.created_at_ms),
-            ],
-        )
-        .await
-        .map_err(|err| failed(&chain(&err)))?;
-        tx.execute(
-            sql.trim_age.as_str(),
-            &[&row.name, &ms(append.cutoff_ms), &seq_param(seq)],
-        )
-        .await
-        .map_err(|err| failed(&chain(&err)))?;
+        client
+            .execute(
+                sql.insert.as_str(),
+                &[
+                    &seq_param(seq),
+                    &row.event_id,
+                    &row.name,
+                    &row.subject_table,
+                    &row.subject_key,
+                    &row.payload,
+                    &ms(row.created_at_ms),
+                ],
+            )
+            .await
+            .map_err(failed)?;
+        client
+            .execute(
+                sql.trim_age.as_str(),
+                &[&row.name, &ms(append.cutoff_ms), &seq_param(seq)],
+            )
+            .await
+            .map_err(failed)?;
         if let Some(max) = append.max_retained {
             let keep_from = seq.saturating_sub(max) + 1;
-            tx.execute(sql.trim_count.as_str(), &[&seq_param(keep_from)])
+            client
+                .execute(sql.trim_count.as_str(), &[&seq_param(keep_from)])
                 .await
-                .map_err(|err| failed(&chain(&err)))?;
+                .map_err(failed)?;
         }
-        tx.execute(
-            "SELECT pg_notify($1, $2)",
-            &[
-                &MCP_EVENTS_NOTICE_CHANNEL,
-                &notice(append.notice_table, seq),
-            ],
-        )
-        .await
-        .map_err(|err| failed(&chain(&err)))?;
-        tx.commit().await.map_err(|err| failed(&chain(&err)))?;
-        Ok(seq)
+        client
+            .execute(
+                "SELECT pg_notify($1, $2)",
+                &[
+                    &MCP_EVENTS_NOTICE_CHANNEL,
+                    &notice(append.notice_table, seq),
+                ],
+            )
+            .await
+            .map_err(failed)?;
+        Ok((seq, true))
     }
 
     pub(super) async fn read(
@@ -1176,13 +1369,23 @@ mod pg {
         caller: &str,
     ) -> Result<bool, EventError> {
         let failed = |err: &dyn std::fmt::Display| internal("unsubscribe", err);
-        let statement = sql
-            .unsubscribe
-            .as_deref()
-            .ok_or_else(|| failed(&"no table"))?;
+        let (Some(read), Some(delete)) = (sql.subscriber.as_deref(), sql.unsubscribe.as_deref())
+        else {
+            return Err(failed(&"no table"));
+        };
         let client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
+        let Some(row) = client
+            .query_opt(read, &[&id])
+            .await
+            .map_err(|err| failed(&chain(&err)))?
+        else {
+            return Ok(false);
+        };
+        if EventSubscriber::parse(row.get::<_, &str>(0)).caller != caller {
+            return Ok(false);
+        }
         let deleted = client
-            .execute(statement, &[&id, &caller])
+            .execute(delete, &[&id])
             .await
             .map_err(|err| failed(&chain(&err)))?;
         Ok(deleted == 1)
@@ -1190,18 +1393,18 @@ mod pg {
 }
 
 #[cfg(feature = "sqlite")]
-mod lite {
+pub(super) mod lite {
     use std::sync::Arc;
 
     use super::{
         internal, rfc3339_ms, seq_of, seq_param, Append, LogRow, Page, Statements, Subscription,
         PAGE,
     };
-    use crate::mcp::events::EventError;
+    use crate::mcp::events::{EventError, EventSubscriber};
     use crate::mcp::tasks_sql::time_of;
     use crate::orm::sqlite::Database;
 
-    struct Failed(String);
+    pub(in crate::mcp) struct Failed(pub(in crate::mcp) String);
 
     impl From<crate::orm::Error> for Failed {
         fn from(err: crate::orm::Error) -> Self {
@@ -1226,34 +1429,56 @@ mod lite {
         sql: &Arc<Statements>,
         row: LogRow,
         append: Append,
-    ) -> Result<u64, EventError> {
+    ) -> Result<(u64, bool), EventError> {
         let sql = Arc::clone(sql);
-        db.write_async(move |connection| {
-            let seq = bounds(connection, &sql)?.0 + 1;
-            connection.execute(
-                &sql.insert,
-                rusqlite::params![
-                    seq_param(seq),
-                    row.event_id,
-                    row.name,
-                    row.subject_table,
-                    row.subject_key,
-                    row.payload,
-                    rfc3339_ms(row.created_at_ms),
-                ],
-            )?;
-            connection.execute(
-                &sql.trim_age,
-                rusqlite::params![row.name, rfc3339_ms(append.cutoff_ms), seq_param(seq)],
-            )?;
-            if let Some(max) = append.max_retained {
-                let keep_from = seq.saturating_sub(max) + 1;
-                connection.execute(&sql.trim_count, [seq_param(keep_from)])?;
-            }
-            Ok(seq)
-        })
-        .await
-        .map_err(|Failed(err)| internal("publish", err))
+        db.write_async(move |connection| append_in(connection, &sql, &row, &append))
+            .await
+            .map_err(|Failed(err)| internal("publish", err))
+    }
+
+    /// Appends `row` to the log in `connection`'s transaction: its `seq`,
+    /// and whether it appended, false when the log holds its event id under
+    /// its name. The writing connection holds the file, so one append takes
+    /// the next seq at a time.
+    pub(in crate::mcp) fn append_in(
+        connection: &rusqlite::Connection,
+        sql: &Statements,
+        row: &LogRow,
+        append: &Append,
+    ) -> Result<(u64, bool), Failed> {
+        use rusqlite::OptionalExtension as _;
+        if let Some(seq) = connection
+            .query_row(
+                &sql.find_event,
+                rusqlite::params![row.event_id, row.name],
+                |found| found.get::<_, i64>(0),
+            )
+            .optional()?
+        {
+            return Ok((seq_of(seq), false));
+        }
+        let seq = bounds(connection, sql)?.0 + 1;
+        connection.execute(
+            &sql.insert,
+            rusqlite::params![
+                seq_param(seq),
+                row.event_id,
+                row.name,
+                row.subject_table,
+                row.subject_key,
+                row.payload,
+                rfc3339_ms(row.created_at_ms),
+            ],
+        )?;
+        connection.execute(
+            &sql.trim_age,
+            rusqlite::params![row.name, rfc3339_ms(append.cutoff_ms), seq_param(seq)],
+        )?;
+        if let Some(max) = append.max_retained {
+            let keep_from = seq.saturating_sub(max) + 1;
+            connection.execute(&sql.trim_count, [seq_param(keep_from)])?;
+        }
+        Ok((seq, true))
     }
 
     pub(super) async fn read(
@@ -1329,13 +1554,24 @@ mod lite {
         id: String,
         caller: String,
     ) -> Result<bool, EventError> {
+        use rusqlite::OptionalExtension as _;
         let sql = Arc::clone(sql);
         db.write_async(move |connection| {
-            let statement = sql
-                .unsubscribe
-                .as_deref()
-                .ok_or_else(|| Failed("no table".to_owned()))?;
-            Ok(connection.execute(statement, rusqlite::params![id, caller])? == 1)
+            let (Some(read), Some(delete)) =
+                (sql.subscriber.as_deref(), sql.unsubscribe.as_deref())
+            else {
+                return Err(Failed("no table".to_owned()));
+            };
+            let Some(recorded) = connection
+                .query_row(read, [&id], |row| row.get::<_, String>(0))
+                .optional()?
+            else {
+                return Ok(false);
+            };
+            if EventSubscriber::parse(&recorded).caller != caller {
+                return Ok(false);
+            }
+            Ok(connection.execute(delete, [&id])? == 1)
         })
         .await
         .map_err(|Failed(err)| internal("unsubscribe", err))

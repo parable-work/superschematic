@@ -1,0 +1,801 @@
+{
+  "comment": "The SSRF policy of outbound MCP Events webhooks (#1106): Go's mcp.WebhookPolicy, TypeScript's mcp-webhook-policy.ts and Rust's mcp::WebhookPolicy. policies: the policies the cases name, as allowHosts (exact names, or .suffix for names under suffix), allowCidrs, allowHttp and allowInsecureLocalhost. urls: a callback URL checked when a client subscribes (CheckURL, checkWebhookUrl, check_url) under a policy; want is null when it is allowed, else the reason it is refused. addresses: an address a target's host resolved to, checked when the delivery worker connects (CheckAddress, checkWebhookAddress, check_address); want as in urls. env: the policy read from MCP_WEBHOOK_ALLOW_HOSTS, MCP_WEBHOOK_ALLOW_CIDRS and MCP_WEBHOOK_ALLOW_HTTP: the hosts as read, the number of ranges, and allowHttp; or want null and error, the variable the refusal's message names. reasons lists every refusal reason. Written by hand.",
+  "reasons": [
+    "invalid_url",
+    "credentials",
+    "https_required",
+    "metadata",
+    "link_local",
+    "loopback",
+    "private",
+    "cgnat",
+    "multicast",
+    "unspecified",
+    "reserved",
+    "local_name",
+    "unresolved"
+  ],
+  "policies": {
+    "default": {},
+    "localhost": {
+      "allowInsecureLocalhost": true
+    },
+    "internal": {
+      "allowHosts": [
+        "hooks.corp.example",
+        ".svc.cluster.local"
+      ],
+      "allowCidrs": [
+        "10.20.0.0/16",
+        "fd12:3456::/32"
+      ]
+    },
+    "internalHttp": {
+      "allowHosts": [
+        "hooks.corp.example",
+        ".svc.cluster.local"
+      ],
+      "allowCidrs": [
+        "10.20.0.0/16",
+        "fd12:3456::/32"
+      ],
+      "allowHttp": true
+    },
+    "wide": {
+      "allowHosts": [
+        ".internal",
+        "metadata.google.internal",
+        "localhost"
+      ],
+      "allowCidrs": [
+        "0.0.0.0/0",
+        "::/0"
+      ],
+      "allowHttp": true
+    }
+  },
+  "urls": [
+    {
+      "policy": "default",
+      "url": "https://hooks.example.com/mcp-events",
+      "want": null
+    },
+    {
+      "policy": "default",
+      "url": "https://api.partner.io:8443/webhooks/v1",
+      "want": null
+    },
+    {
+      "policy": "default",
+      "url": "HTTPS://Hooks.Example.COM/x",
+      "want": null
+    },
+    {
+      "policy": "default",
+      "url": "https://hooks.example.com./x",
+      "want": null
+    },
+    {
+      "policy": "default",
+      "url": "http://hooks.example.com/mcp-events",
+      "want": "https_required"
+    },
+    {
+      "policy": "default",
+      "url": "ftp://hooks.example.com/",
+      "want": "https_required"
+    },
+    {
+      "policy": "default",
+      "url": "https://user:pass@hooks.example.com/mcp",
+      "want": "credentials"
+    },
+    {
+      "policy": "default",
+      "url": "not a url",
+      "want": "invalid_url"
+    },
+    {
+      "policy": "default",
+      "url": "https://hooks.example.com:99999/",
+      "want": "invalid_url"
+    },
+    {
+      "policy": "default",
+      "url": "https://localhost/hook",
+      "want": "local_name"
+    },
+    {
+      "policy": "default",
+      "url": "https://localhost./hook",
+      "want": "local_name"
+    },
+    {
+      "policy": "default",
+      "url": "https://sub.localhost/hook",
+      "want": "local_name"
+    },
+    {
+      "policy": "default",
+      "url": "https://service.local/hook",
+      "want": "local_name"
+    },
+    {
+      "policy": "default",
+      "url": "https://db.internal/hook",
+      "want": "local_name"
+    },
+    {
+      "policy": "default",
+      "url": "https://metadata/computeMetadata/v1/",
+      "want": "local_name"
+    },
+    {
+      "policy": "default",
+      "url": "https://metadata.google.internal/computeMetadata/v1/",
+      "want": "metadata"
+    },
+    {
+      "policy": "default",
+      "url": "https://METADATA.GOOGLE.INTERNAL./",
+      "want": "metadata"
+    },
+    {
+      "policy": "default",
+      "url": "https://127.0.0.1/hook",
+      "want": "loopback"
+    },
+    {
+      "policy": "default",
+      "url": "https://127.1/hook",
+      "want": "loopback"
+    },
+    {
+      "policy": "default",
+      "url": "https://0x7f000001/hook",
+      "want": "loopback"
+    },
+    {
+      "policy": "default",
+      "url": "https://2130706433/hook",
+      "want": "loopback"
+    },
+    {
+      "policy": "default",
+      "url": "https://0177.0.0.1/hook",
+      "want": "loopback"
+    },
+    {
+      "policy": "default",
+      "url": "https://1.2.3.999/hook",
+      "want": "invalid_url"
+    },
+    {
+      "policy": "default",
+      "url": "https://10.0.0.1/hook",
+      "want": "private"
+    },
+    {
+      "policy": "default",
+      "url": "https://172.16.0.1/hook",
+      "want": "private"
+    },
+    {
+      "policy": "default",
+      "url": "https://192.168.1.1/hook",
+      "want": "private"
+    },
+    {
+      "policy": "default",
+      "url": "https://169.254.169.254/latest/meta-data/",
+      "want": "metadata"
+    },
+    {
+      "policy": "default",
+      "url": "https://169.254.10.1/",
+      "want": "link_local"
+    },
+    {
+      "policy": "default",
+      "url": "https://100.64.0.1/hook",
+      "want": "cgnat"
+    },
+    {
+      "policy": "default",
+      "url": "https://0.0.0.0/",
+      "want": "unspecified"
+    },
+    {
+      "policy": "default",
+      "url": "https://224.0.0.1/",
+      "want": "multicast"
+    },
+    {
+      "policy": "default",
+      "url": "https://255.255.255.255/",
+      "want": "reserved"
+    },
+    {
+      "policy": "default",
+      "url": "https://192.0.2.10/",
+      "want": "reserved"
+    },
+    {
+      "policy": "default",
+      "url": "https://8.8.8.8/hook",
+      "want": null
+    },
+    {
+      "policy": "default",
+      "url": "https://[::1]/hook",
+      "want": "loopback"
+    },
+    {
+      "policy": "default",
+      "url": "https://[::]/",
+      "want": "unspecified"
+    },
+    {
+      "policy": "default",
+      "url": "https://[fd00::1]/hook",
+      "want": "private"
+    },
+    {
+      "policy": "default",
+      "url": "https://[fe80::1]/hook",
+      "want": "link_local"
+    },
+    {
+      "policy": "default",
+      "url": "https://[fd00:ec2::254]/",
+      "want": "metadata"
+    },
+    {
+      "policy": "default",
+      "url": "https://[::ffff:127.0.0.1]/",
+      "want": "loopback"
+    },
+    {
+      "policy": "default",
+      "url": "https://[::ffff:169.254.169.254]/",
+      "want": "metadata"
+    },
+    {
+      "policy": "default",
+      "url": "https://[64:ff9b::a00:1]/",
+      "want": "private"
+    },
+    {
+      "policy": "default",
+      "url": "https://[ff02::1]/",
+      "want": "multicast"
+    },
+    {
+      "policy": "default",
+      "url": "https://[2001:db8::1]/",
+      "want": "reserved"
+    },
+    {
+      "policy": "default",
+      "url": "https://[2606:4700:4700::1111]/",
+      "want": null
+    },
+    {
+      "policy": "localhost",
+      "url": "http://localhost:8080/hook",
+      "want": null
+    },
+    {
+      "policy": "localhost",
+      "url": "https://localhost/hook",
+      "want": null
+    },
+    {
+      "policy": "localhost",
+      "url": "http://127.0.0.1:3000/x",
+      "want": null
+    },
+    {
+      "policy": "localhost",
+      "url": "http://[::1]:3000/x",
+      "want": null
+    },
+    {
+      "policy": "localhost",
+      "url": "http://sub.localhost/",
+      "want": "local_name"
+    },
+    {
+      "policy": "localhost",
+      "url": "https://127.0.0.2/",
+      "want": "loopback"
+    },
+    {
+      "policy": "localhost",
+      "url": "http://hooks.example.com/",
+      "want": "https_required"
+    },
+    {
+      "policy": "localhost",
+      "url": "https://169.254.169.254/",
+      "want": "metadata"
+    },
+    {
+      "policy": "internal",
+      "url": "https://hooks.corp.example/x",
+      "want": null
+    },
+    {
+      "policy": "internal",
+      "url": "http://hooks.corp.example/x",
+      "want": "https_required"
+    },
+    {
+      "policy": "internal",
+      "url": "https://orders.shop.svc.cluster.local/x",
+      "want": null
+    },
+    {
+      "policy": "internal",
+      "url": "https://svc.cluster.local/",
+      "want": "local_name"
+    },
+    {
+      "policy": "internal",
+      "url": "https://other.corp.example/",
+      "want": null
+    },
+    {
+      "policy": "internal",
+      "url": "https://10.20.1.5/x",
+      "want": null
+    },
+    {
+      "policy": "internal",
+      "url": "https://10.21.0.1/x",
+      "want": "private"
+    },
+    {
+      "policy": "internal",
+      "url": "https://[fd12:3456::9]/",
+      "want": null
+    },
+    {
+      "policy": "internal",
+      "url": "http://10.20.1.5/x",
+      "want": "https_required"
+    },
+    {
+      "policy": "internal",
+      "url": "https://169.254.169.254/",
+      "want": "metadata"
+    },
+    {
+      "policy": "internal",
+      "url": "https://db.internal/",
+      "want": "local_name"
+    },
+    {
+      "policy": "internalHttp",
+      "url": "http://hooks.corp.example/x",
+      "want": null
+    },
+    {
+      "policy": "internalHttp",
+      "url": "http://orders.shop.svc.cluster.local:8080/x",
+      "want": null
+    },
+    {
+      "policy": "internalHttp",
+      "url": "http://10.20.1.5/x",
+      "want": null
+    },
+    {
+      "policy": "internalHttp",
+      "url": "http://[fd12:3456::9]:8080/",
+      "want": null
+    },
+    {
+      "policy": "internalHttp",
+      "url": "http://hooks.example.com/",
+      "want": "https_required"
+    },
+    {
+      "policy": "internalHttp",
+      "url": "http://8.8.8.8/",
+      "want": "https_required"
+    },
+    {
+      "policy": "internalHttp",
+      "url": "http://localhost/",
+      "want": "local_name"
+    },
+    {
+      "policy": "wide",
+      "url": "https://metadata.google.internal/",
+      "want": "metadata"
+    },
+    {
+      "policy": "wide",
+      "url": "http://metadata.google.internal/",
+      "want": "metadata"
+    },
+    {
+      "policy": "wide",
+      "url": "https://169.254.169.254/",
+      "want": "metadata"
+    },
+    {
+      "policy": "wide",
+      "url": "https://[fd00:ec2::254]/",
+      "want": "metadata"
+    },
+    {
+      "policy": "wide",
+      "url": "https://169.254.1.1/",
+      "want": "link_local"
+    },
+    {
+      "policy": "wide",
+      "url": "https://[fe80::1]/",
+      "want": "link_local"
+    },
+    {
+      "policy": "wide",
+      "url": "https://0.0.0.0/",
+      "want": "unspecified"
+    },
+    {
+      "policy": "wide",
+      "url": "https://224.0.0.1/",
+      "want": "multicast"
+    },
+    {
+      "policy": "wide",
+      "url": "https://10.0.0.1/",
+      "want": null
+    },
+    {
+      "policy": "wide",
+      "url": "http://127.0.0.1/",
+      "want": null
+    },
+    {
+      "policy": "wide",
+      "url": "https://db.internal/",
+      "want": null
+    },
+    {
+      "policy": "wide",
+      "url": "http://localhost/",
+      "want": null
+    }
+  ],
+  "addresses": [
+    {
+      "policy": "default",
+      "host": "hooks.example.com",
+      "address": "93.184.216.34",
+      "want": null
+    },
+    {
+      "policy": "default",
+      "host": "hooks.example.com",
+      "address": "2606:4700::1",
+      "want": null
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "127.0.0.1",
+      "want": "loopback"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "10.0.0.5",
+      "want": "private"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "169.254.169.254",
+      "want": "metadata"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "169.254.170.2",
+      "want": "link_local"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "100.100.100.200",
+      "want": "cgnat"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "::1",
+      "want": "loopback"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "::ffff:10.0.0.5",
+      "want": "private"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "fd00:ec2::254",
+      "want": "metadata"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "fe80::1",
+      "want": "link_local"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "0.0.0.0",
+      "want": "unspecified"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "64:ff9b::7f00:1",
+      "want": "loopback"
+    },
+    {
+      "policy": "default",
+      "host": "rebind.example.com",
+      "address": "198.18.0.1",
+      "want": "reserved"
+    },
+    {
+      "policy": "localhost",
+      "host": "localhost",
+      "address": "127.0.0.1",
+      "want": null
+    },
+    {
+      "policy": "localhost",
+      "host": "localhost",
+      "address": "::1",
+      "want": null
+    },
+    {
+      "policy": "localhost",
+      "host": "rebind.example.com",
+      "address": "127.0.0.1",
+      "want": "loopback"
+    },
+    {
+      "policy": "localhost",
+      "host": "localhost",
+      "address": "10.0.0.1",
+      "want": "private"
+    },
+    {
+      "policy": "localhost",
+      "host": "localhost",
+      "address": "127.0.0.2",
+      "want": "loopback"
+    },
+    {
+      "policy": "internal",
+      "host": "hooks.corp.example",
+      "address": "10.1.2.3",
+      "want": null
+    },
+    {
+      "policy": "internal",
+      "host": "orders.shop.svc.cluster.local",
+      "address": "172.20.0.9",
+      "want": null
+    },
+    {
+      "policy": "internal",
+      "host": "rebind.example.com",
+      "address": "10.20.3.4",
+      "want": null
+    },
+    {
+      "policy": "internal",
+      "host": "rebind.example.com",
+      "address": "10.30.3.4",
+      "want": "private"
+    },
+    {
+      "policy": "internal",
+      "host": "rebind.example.com",
+      "address": "fd12:3456::1",
+      "want": null
+    },
+    {
+      "policy": "internal",
+      "host": "rebind.example.com",
+      "address": "::ffff:10.20.0.1",
+      "want": null
+    },
+    {
+      "policy": "internal",
+      "host": "hooks.corp.example",
+      "address": "169.254.169.254",
+      "want": "metadata"
+    },
+    {
+      "policy": "internal",
+      "host": "hooks.corp.example",
+      "address": "fe80::1",
+      "want": "link_local"
+    },
+    {
+      "policy": "wide",
+      "host": "metadata.google.internal",
+      "address": "169.254.169.254",
+      "want": "metadata"
+    },
+    {
+      "policy": "wide",
+      "host": "anything.example",
+      "address": "169.254.169.254",
+      "want": "metadata"
+    },
+    {
+      "policy": "wide",
+      "host": "anything.example",
+      "address": "224.0.0.251",
+      "want": "multicast"
+    },
+    {
+      "policy": "wide",
+      "host": "anything.example",
+      "address": "127.0.0.1",
+      "want": null
+    }
+  ],
+  "env": [
+    {
+      "name": "unset",
+      "env": {},
+      "want": {
+        "allowHosts": [],
+        "allowCidrs": 0,
+        "allowHttp": false
+      }
+    },
+    {
+      "name": "lists",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_HOSTS": " Hooks.Corp.Example , .svc.cluster.local,,",
+        "MCP_WEBHOOK_ALLOW_CIDRS": "10.20.0.0/16, fd12:3456::/32",
+        "MCP_WEBHOOK_ALLOW_HTTP": "TRUE"
+      },
+      "want": {
+        "allowHosts": [
+          "hooks.corp.example",
+          ".svc.cluster.local"
+        ],
+        "allowCidrs": 2,
+        "allowHttp": true
+      }
+    },
+    {
+      "name": "trailing dot",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_HOSTS": "hooks.corp.example."
+      },
+      "want": {
+        "allowHosts": [
+          "hooks.corp.example"
+        ],
+        "allowCidrs": 0,
+        "allowHttp": false
+      }
+    },
+    {
+      "name": "empty values",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_HOSTS": "",
+        "MCP_WEBHOOK_ALLOW_CIDRS": " ",
+        "MCP_WEBHOOK_ALLOW_HTTP": ""
+      },
+      "want": {
+        "allowHosts": [],
+        "allowCidrs": 0,
+        "allowHttp": false
+      }
+    },
+    {
+      "name": "http false",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_HTTP": "false"
+      },
+      "want": {
+        "allowHosts": [],
+        "allowCidrs": 0,
+        "allowHttp": false
+      }
+    },
+    {
+      "name": "host bits set",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_CIDRS": "10.20.1.5/16"
+      },
+      "want": {
+        "allowHosts": [],
+        "allowCidrs": 1,
+        "allowHttp": false
+      }
+    },
+    {
+      "name": "http not a boolean",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_HTTP": "yes"
+      },
+      "error": "MCP_WEBHOOK_ALLOW_HTTP",
+      "want": null
+    },
+    {
+      "name": "cidr without a prefix",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_CIDRS": "10.0.0.0"
+      },
+      "error": "MCP_WEBHOOK_ALLOW_CIDRS",
+      "want": null
+    },
+    {
+      "name": "cidr prefix too long",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_CIDRS": "10.0.0.0/33"
+      },
+      "error": "MCP_WEBHOOK_ALLOW_CIDRS",
+      "want": null
+    },
+    {
+      "name": "cidr not an address",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_CIDRS": "corp/8"
+      },
+      "error": "MCP_WEBHOOK_ALLOW_CIDRS",
+      "want": null
+    },
+    {
+      "name": "host is an address",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_HOSTS": "10.0.0.1"
+      },
+      "error": "MCP_WEBHOOK_ALLOW_HOSTS",
+      "want": null
+    },
+    {
+      "name": "host wildcard",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_HOSTS": "*.corp.example"
+      },
+      "error": "MCP_WEBHOOK_ALLOW_HOSTS",
+      "want": null
+    },
+    {
+      "name": "host empty label",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_HOSTS": "a..b"
+      },
+      "error": "MCP_WEBHOOK_ALLOW_HOSTS",
+      "want": null
+    },
+    {
+      "name": "suffix alone",
+      "env": {
+        "MCP_WEBHOOK_ALLOW_HOSTS": "."
+      },
+      "error": "MCP_WEBHOOK_ALLOW_HOSTS",
+      "want": null
+    }
+  ]
+}

@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -302,5 +303,42 @@ func TestSeatRecipientsAreTheSeatsUsers(t *testing.T) {
 	}
 	if len(messages) != 3 || !slices.Equal(messages[:2], want) || !strings.HasPrefix(messages[2], "a route names a seat its record has none of") {
 		t.Fatalf("logged %q", messages)
+	}
+}
+
+// TestRouteHandsTheEventToEvents (#1106): the route of an event hands it
+// to Options.Events through the route's host, before its routes, and an
+// error there fails the route, so the dispatch queue retries it.
+func TestRouteHandsTheEventToEvents(t *testing.T) {
+	host := &stubRouteHost{defs: routeTestDefs(), records: map[string]map[string]map[string]any{"Ticket": {"t-1": {"id": "t-1"}}}}
+	var got []RoutedEvent
+	fail := false
+	n, err := New(host, Options{Events: func(_ context.Context, h notifications.Host, event RoutedEvent) error {
+		if h == nil {
+			t.Error("Events was handed no host")
+		}
+		got = append(got, event)
+		if fail {
+			return errors.New("the log is down")
+		}
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventJSON, err := json.Marshal(raisedEvent{ID: "ev-1", Table: "Ticket", Key: "t-1", Kind: "ticket.assigned", At: 1700000000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Handle(context.Background(), notifications.Work{Step: "route", Event: eventJSON}); err != nil {
+		t.Fatalf("Handle(route) = %v", err)
+	}
+	want := RoutedEvent{ID: "ev-1", Table: "Ticket", Key: "t-1", Kind: "ticket.assigned", At: time.UnixMilli(1700000000000).UTC()}
+	if len(got) != 1 || got[0].ID != want.ID || got[0].Table != want.Table || got[0].Key != want.Key || got[0].Kind != want.Kind || !got[0].At.Equal(want.At) {
+		t.Fatalf("Events got %+v, want %+v", got, want)
+	}
+	fail = true
+	if err := n.Handle(context.Background(), notifications.Work{Step: "route", Event: eventJSON}); err == nil {
+		t.Fatal("the route succeeded though Events failed")
 	}
 }

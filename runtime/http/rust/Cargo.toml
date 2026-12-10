@@ -124,8 +124,9 @@ default = ["server"]
 server = ["dep:axum", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio", "tokio/io-util", "dep:tokio-util", "dep:tower-layer", "dep:tower-service"]
 # HttpFetcher: the default JWKS fetcher of JwtServiceAuthenticator and the
 # default metadata client of GoogleIdTokenSource. Without it, a service
-# passes its own KeyFetcher or HttpGetter.
-http-client = ["dep:reqwest", "tokio/time"]
+# passes its own KeyFetcher or HttpGetter. With it, the webhook delivery
+# client, whose resolver checks each address over tokio's lookup_host.
+http-client = ["dep:reqwest", "tokio/net", "tokio/time"]
 # The user model's runtime (D50): passwords, sessions, API keys (D114),
 # roles and the session and administration routes, over an identity store. The store runs
 # its SQL through a client the service binds; the two features below add

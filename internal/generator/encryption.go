@@ -118,15 +118,22 @@ func (r run) fieldKeysField(db string, dbSchema *ir.Schema) (*ir.FieldDef, error
 // API serves table operations (D106, D116) or row feature operations (#723):
 // the router's handlers serve them from the database's repositories, which
 // seal and open such a field with the keyring the entrypoint reads from that
-// secret (D85). An API with neither opens no repository of the build's, and
-// is left as it is; it refuses what fieldKeysField refuses.
+// secret (D85). So does an API whose MCP endpoint declares events over a
+// database with @mcpEvents("subscriptions") (#1106): its event set seals
+// each webhook's signing secret, and its deliveries open it. An API with
+// none of these opens no repository of the build's, and is left as it is;
+// it refuses what fieldKeysField refuses.
 func (r run) rustFieldKeys(db string, deps *rustrestgen.DepsInfo) error {
-	if !r.Schema.HasTableOperations() && !slices.ContainsFunc(r.Schema.OperationSets, (*ir.OperationSet).IsRowFeatureOperations) {
+	operations := r.Schema.HasTableOperations() || slices.ContainsFunc(r.Schema.OperationSets, (*ir.OperationSet).IsRowFeatureOperations)
+	if !operations && !r.rustMCPEvents() {
 		return nil
 	}
 	schema, err := r.LoadDependency(db)
 	if err != nil {
 		return fmt.Errorf("generator: load %s, the database whose repositories serve the operations of %s: %w", db, r.Config.Name, err)
+	}
+	if !operations && schema.MCPEventsPart(ir.MCPEventsPartSubscriptions) == nil {
+		return nil
 	}
 	keys, err := r.fieldKeysField(db, schema)
 	if err != nil || keys == nil {
@@ -134,6 +141,23 @@ func (r run) rustFieldKeys(db string, deps *rustrestgen.DepsInfo) error {
 	}
 	deps.FieldKeys = envgen.RustFieldName(keys.Name)
 	return nil
+}
+
+// rustMCPEvents reports whether the API's MCP endpoint is on and declares
+// events: an @mcpEvent of an @mcpEvents set, or an
+// @subscribable({ mcpEvent }).
+func (r run) rustMCPEvents() bool {
+	if !r.Outputs.APIEnabled() || !r.Outputs.API.MCP {
+		return false
+	}
+	for _, set := range r.Schema.OperationSets {
+		for _, op := range set.Operations {
+			if op.MCPEvent != nil || (op.Subscribable != nil && op.Subscribable.MCPEvent != nil) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // envVarsSecret is the field of schema's config, its @envVars class

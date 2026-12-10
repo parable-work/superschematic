@@ -283,6 +283,16 @@ export { mcpTaskStore, mcpTaskTable } from './mcp';
 {{- if .DurableMCPEvents }}
 // The durable event set the server builds over the database (#1106).
 export { mcpEventLog, mcpEventStore, mcpEvents } from './mcp';
+{{- if .MCPEventSubscriptionsLiteral }}
+export { mcpEventSubscriptions } from './mcp';
+{{- end }}
+{{- if .WebhookMCPEvents }}
+// The handler of the webhook deliveries queue (#1106).
+export { mcpEventDeliverer, mcpEventSubscribers } from './mcp';
+{{- end }}
+{{- if .MCPEventSources }}
+export { mcpEventSources } from './mcp';
+{{- end }}
 {{- end }}
 {{- if .MCP.Instructions }}
 export { mcpInstructions };

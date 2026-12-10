@@ -22,6 +22,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/parable-work/superschematic/runtime/http/go/agents"
+	"github.com/parable-work/superschematic/runtime/http/go/mcp"
 	"github.com/parable-work/superschematic/runtime/http/go/notify"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
@@ -43,6 +44,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	if args[0] == "verify" {
+		return verify(args[1:])
+	}
 	path, ok := strings.CutPrefix(os.Getenv("PROBE_DATABASE_URL"), "sqlite:")
 	if !ok {
 		return fmt.Errorf("probe: PROBE_DATABASE_URL is no sqlite:<path>")
@@ -230,4 +234,20 @@ func query(ctx context.Context, raw *sql.DB, text string, args ...string) error 
 		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(out)
+}
+
+// verify <secret> <webhook-id> <webhook-timestamp> <webhook-signature>
+// <body file>: whether the runtime's verifier accepts a webhook's
+// Standard Webhooks headers for its body (#1106); an error when not.
+func verify(args []string) error {
+	body, err := os.ReadFile(args[4])
+	if err != nil {
+		return err
+	}
+	headers := map[string]string{"webhook-id": args[1], "webhook-timestamp": args[2], "webhook-signature": args[3]}
+	if !mcp.VerifyStandardWebhook(args[0], headers, body, time.Now().Unix(), 0) {
+		return fmt.Errorf("probe: the webhook's signature does not verify")
+	}
+	fmt.Println("verified")
+	return nil
 }

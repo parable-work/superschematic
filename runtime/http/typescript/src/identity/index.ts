@@ -180,7 +180,7 @@ export type {
   SessionUser,
   SetPasswordInput,
 } from './service.js';
-export { identityAuthenticator, identityPrincipalOf, identityRouterOptions, identityTaskPrincipal, principalOf } from './authenticator.js';
+export { identityAuthenticator, identityEventSubscriberPrincipal, identityPrincipalOf, identityRouterOptions, identityTaskPrincipal, principalOf } from './authenticator.js';
 export {
   CHANGE_PASSWORD_RATE_LIMIT,
   CREATE_API_KEY_RATE_LIMIT,

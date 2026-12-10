@@ -38,7 +38,7 @@ exactly as a server does.
 {{- if anyQueues .Databases }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/wake"
 {{- end }}
-{{- if or .Worker (anyMCPTasks .APIs) }}
+{{- if or .Worker (anyMCPTasks .APIs) (anyMCPWebhooks .APIs) }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/worker"
 {{- end }}
 {{- if .EnvironmentSearch }}

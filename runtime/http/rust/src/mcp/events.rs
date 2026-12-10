@@ -6,6 +6,7 @@
 //! validation on outbound webhook callback URLs.
 
 use super::tasks::{rfc3339_ms, system_now_ms};
+use super::webhook_policy::WebhookPolicy;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -14,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The SEP-3415 MCP Events extension identifier.
@@ -182,6 +182,139 @@ pub trait EventSet: Send + Sync {
         caller: &str,
         subscription_id: &str,
     ) -> Result<EventUnsubscribeResult, EventError>;
+
+    /// `events/poll` from `reader`, whose principal a set that checks an
+    /// occurrence's row reads it as; [`EventSet::poll`] as its caller unless
+    /// the set says otherwise.
+    async fn poll_as(
+        &self,
+        reader: &EventSubscriber,
+        req: EventPollRequest,
+    ) -> Result<EventPollResult, EventError> {
+        self.poll(&reader.caller, req).await
+    }
+
+    /// `events/stream` from `reader`; [`EventSet::stream`] as its caller
+    /// unless the set says otherwise.
+    async fn stream_as(
+        &self,
+        reader: &EventSubscriber,
+        req: EventStreamRequest,
+    ) -> Result<EventStreamResult, EventError> {
+        self.stream(&reader.caller, req).await
+    }
+
+    /// `events/subscribe` from `subscriber`, whom a set that keeps its
+    /// subscriptions records (#1106); [`EventSet::subscribe`] as its caller
+    /// unless the set says otherwise.
+    async fn subscribe_as(
+        &self,
+        subscriber: &EventSubscriber,
+        req: EventSubscribeRequest,
+    ) -> Result<EventSubscribeResult, EventError> {
+        self.subscribe(&subscriber.caller, req).await
+    }
+}
+
+/// Who subscribes to an event or reads it (#1106), which a webhook
+/// subscription's `callerSubject` holds as JSON, as Go's `EventSubscriber`
+/// and TypeScript's `McpEventSubscriber` do: the caller as the endpoint
+/// names it, which `events/unsubscribe` matches; the principal's subject
+/// and kind (`user`, `party`, `agent`); and the permissions its roles gave
+/// it, an API key's narrowing kept. A bridged occurrence is delivered to a
+/// subscriber whose permissions, narrowed to the roles a user holds now,
+/// pass the event's check, and who reads the occurrence's row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventSubscriber {
+    pub caller: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+}
+
+impl EventSubscriber {
+    /// The caller alone, with no principal and no permissions.
+    pub fn caller_only(caller: impl Into<String>) -> Self {
+        Self {
+            caller: caller.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The subscriber of a request from `caller`, whose principal is
+    /// `principal`.
+    pub fn of(caller: impl Into<String>, principal: Option<&crate::auth::Principal>) -> Self {
+        let mut subscriber = Self::caller_only(caller);
+        if let Some(principal) = principal {
+            subscriber.subject.clone_from(&principal.subject);
+            if !principal.subject.is_empty() {
+                subscriber.kind = principal.kind.as_str().to_owned();
+            }
+            subscriber.permissions.clone_from(&principal.permissions);
+        }
+        subscriber
+    }
+
+    /// A subscription's recorded `callerSubject`: the JSON of a subscriber,
+    /// or, for a row written before it was, the caller alone.
+    pub fn parse(recorded: &str) -> Self {
+        if recorded.trim_start().starts_with('{') {
+            if let Ok(subscriber) = serde_json::from_str::<Self>(recorded) {
+                if !subscriber.caller.is_empty() {
+                    return subscriber;
+                }
+            }
+        }
+        Self::caller_only(recorded)
+    }
+
+    /// The subscriber as its row's `callerSubject` holds it.
+    pub fn recorded(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+/// What a webhook delivery POSTs (#1106): the occurrence, as `events/poll`
+/// answers one, and the subscription it is delivered to, as Go's
+/// `WebhookBody` and TypeScript's `McpWebhookBody` are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookBody {
+    pub subscription_id: String,
+    #[serde(flatten)]
+    pub occurrence: EventOccurrence,
+}
+
+/// The namespace an event id that is no UUID is named in, Go's and
+/// TypeScript's, so the same id names the same row's `eventId` every time.
+pub const EVENT_ID_NAMESPACE: uuid::Uuid = uuid::uuid!("6f0f6f4e-7a52-5d0b-9a39-2f1c4c5e8d10");
+
+/// The UUID an event id is kept as (#1106), Go's `EventRowID`: the id
+/// itself when it is a UUID, hyphenated or base62, and otherwise its
+/// name-based (version 5) UUID in [`EVENT_ID_NAMESPACE`], so an id that is
+/// no UUID deduplicates as itself; a fresh random one for an empty id.
+pub fn event_row_id(event_id: &str) -> String {
+    if event_id.is_empty() {
+        return uuid::Uuid::new_v4().to_string();
+    }
+    // Go's forms of a UUID: hyphenated, or base62 of up to 22 characters.
+    if event_id.len() == 36 || event_id.len() <= 22 {
+        if let Some(id) = crate::uuid62::parse_uuid(event_id) {
+            return id.to_string();
+        }
+    }
+    let mut hashed = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    hashed.update(EVENT_ID_NAMESPACE.as_bytes());
+    hashed.update(event_id.as_bytes());
+    let digest = hashed.finish();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest.as_ref()[..16]);
+    uuid::Builder::from_sha1_bytes(bytes)
+        .into_uuid()
+        .to_string()
 }
 
 /// The three Standard Webhooks headers.
@@ -283,140 +416,32 @@ pub fn verify_standard_webhook(
 /// Validates an outbound webhook callback URL against SSRF rules:
 /// HTTPS required (unless `allow_insecure_localhost`), no embedded credentials,
 /// and no localhost, private, link-local, CGNAT, multicast, or cloud metadata
-/// hosts/IPs.
+/// hosts/IPs: [`WebhookPolicy`]'s default, with http and https to
+/// localhost, 127.0.0.1 and ::1 when `allow_insecure_localhost`.
 pub fn validate_webhook_callback_url(
     raw_url: &str,
     allow_insecure_localhost: bool,
 ) -> Result<(), EventError> {
-    let Some((scheme, rest)) = raw_url.split_once("://") else {
-        return Err(EventError::invalid_params(format!(
-            "Invalid callbackUrl: {raw_url:?}"
-        )));
-    };
-    let scheme_lower = scheme.to_ascii_lowercase();
-    if scheme_lower.is_empty()
-        || !scheme_lower
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
-    {
-        return Err(EventError::invalid_params(format!(
-            "Invalid callbackUrl: {raw_url:?}"
-        )));
-    }
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    if authority.is_empty() {
-        return Err(EventError::invalid_params(format!(
-            "Invalid callbackUrl: {raw_url:?}"
-        )));
-    }
-    if authority.contains('@') {
-        return Err(EventError::invalid_params(
-            "callbackUrl must not contain credentials",
-        ));
-    }
-    if scheme_lower != "https" && !(allow_insecure_localhost && scheme_lower == "http") {
-        return Err(EventError::invalid_params("callbackUrl must use https://"));
-    }
-
-    let host = extract_hostname(authority)?;
-    let host_lower = host.to_ascii_lowercase();
-    if host_lower.is_empty() {
-        return Err(EventError::invalid_params(
-            "callbackUrl must include a hostname",
-        ));
-    }
-    if allow_insecure_localhost && matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "::1")
-    {
-        return Ok(());
-    }
-    if is_blocked_webhook_host(&host_lower) {
-        return Err(EventError::invalid_params(format!(
-            "callbackUrl host {host_lower:?} is not permitted (SSRF protection)"
-        )));
-    }
-    Ok(())
+    validate_webhook_callback_url_with_policy(
+        raw_url,
+        &WebhookPolicy {
+            allow_insecure_localhost,
+            ..WebhookPolicy::default()
+        },
+    )
 }
 
-fn extract_hostname(authority: &str) -> Result<&str, EventError> {
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((ipv6, trailing)) = after_open.split_once(']') else {
-            return Err(EventError::invalid_params(format!(
-                "Invalid callbackUrl authority: {authority:?}"
-            )));
-        };
-        if !trailing.is_empty() {
-            let Some(port) = trailing.strip_prefix(':') else {
-                return Err(EventError::invalid_params(format!(
-                    "Invalid callbackUrl authority: {authority:?}"
-                )));
-            };
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(EventError::invalid_params(format!(
-                    "Invalid callbackUrl port: {port:?}"
-                )));
-            }
-        }
-        return Ok(ipv6);
-    }
-    if let Some((host, port)) = authority.rsplit_once(':') {
-        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(EventError::invalid_params(format!(
-                "Invalid callbackUrl port: {port:?}"
-            )));
-        }
-        return Ok(host);
-    }
-    Ok(authority)
-}
-
-fn is_blocked_webhook_host(host: &str) -> bool {
-    if host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-        || host == "metadata.google.internal"
-    {
-        return true;
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return is_blocked_ip(ip);
-    }
-    false
-}
-
-fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_blocked_ipv4(v4),
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_blocked_ipv4(mapped);
-            }
-            is_blocked_ipv6(v6)
-        }
-    }
-}
-
-fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
-    let o = v4.octets();
-    v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local()
-        || v4.is_multicast()
-        || v4.is_broadcast()
-        || v4.is_unspecified()
-        || o[0] == 0
-        || (o[0] == 100 && (64..=127).contains(&o[1])) // CGNAT 100.64.0.0/10
-        || o[0] >= 224 // multicast + reserved
-}
-
-fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
-    let seg = v6.segments();
-    v6.is_loopback()
-        || v6.is_unspecified()
-        || v6.is_multicast()
-        || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 ULA
-        || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+/// Validates a callback URL against a policy, refusing it as invalid
+/// params whose data names the refusal's reason.
+pub fn validate_webhook_callback_url_with_policy(
+    raw_url: &str,
+    policy: &WebhookPolicy,
+) -> Result<(), EventError> {
+    policy.check_url(raw_url).map_err(|refusal| EventError {
+        code: INVALID_PARAMS,
+        message: format!("callbackUrl refused: {refusal}"),
+        data: Some(serde_json::json!({ "reason": refusal.reason.as_str() })),
+    })
 }
 
 /// Clock returning Unix milliseconds.
@@ -462,7 +487,7 @@ pub struct MemoryEventStore {
     defs: HashMap<String, EventDefinition>,
     max_retained: usize,
     webhook_max_ttl_seconds: u64,
-    allow_insecure_localhost: bool,
+    webhook_policy: WebhookPolicy,
     clock: EventClock,
     authorize: EventAuthorizer,
     match_filter: EventFilterMatcher,
@@ -482,7 +507,7 @@ impl MemoryEventStore {
             defs,
             max_retained: 1000,
             webhook_max_ttl_seconds: DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS,
-            allow_insecure_localhost: false,
+            webhook_policy: WebhookPolicy::default(),
             clock: Arc::new(system_now_ms),
             authorize: Arc::new(|_, _| true),
             match_filter: Arc::new(default_event_filter_match),
@@ -513,7 +538,17 @@ impl MemoryEventStore {
 
     #[must_use]
     pub fn with_allow_insecure_localhost(mut self, allow: bool) -> Self {
-        self.allow_insecure_localhost = allow;
+        self.webhook_policy.allow_insecure_localhost = allow;
+        self
+    }
+
+    /// Checks callback URLs against `policy` (the default policy unless
+    /// set); [`Self::with_allow_insecure_localhost`] adds to it.
+    #[must_use]
+    pub fn with_webhook_policy(mut self, policy: WebhookPolicy) -> Self {
+        let localhost = self.webhook_policy.allow_insecure_localhost;
+        self.webhook_policy = policy;
+        self.webhook_policy.allow_insecure_localhost |= localhost;
         self
     }
 
@@ -735,7 +770,7 @@ impl EventSet for MemoryEventStore {
         req: EventSubscribeRequest,
     ) -> Result<EventSubscribeResult, EventError> {
         self.require_event(caller, &req.name, EVENT_DELIVERY_WEBHOOK)?;
-        validate_webhook_callback_url(&req.callback_url, self.allow_insecure_localhost)?;
+        validate_webhook_callback_url_with_policy(&req.callback_url, &self.webhook_policy)?;
         if req.secret.len() < 16 {
             return Err(EventError::invalid_params(
                 "Webhook signing secret must be at least 16 characters",
@@ -833,5 +868,45 @@ fn value_to_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod event_id_tests {
+    use super::{event_row_id, EventSubscriber};
+
+    #[test]
+    fn event_row_id_names_an_id_as_go_does() {
+        // uuid.NewSHA1(eventIDNamespace, id) in Go.
+        assert_eq!(
+            event_row_id("evt-7/ticket.changed"),
+            "f4b5521f-771b-59f6-98c5-b61924d0aa15"
+        );
+        assert_eq!(
+            event_row_id("0b9f6f0e-1d2a-4b8e-9c3a-5e6f7a8b9c0d/ticket.changed"),
+            "3283527f-17bc-5f2d-ae0a-e16e1663ca76"
+        );
+        // A UUID is itself.
+        assert_eq!(
+            event_row_id("0b9f6f0e-1d2a-4b8e-9c3a-5e6f7a8b9c0d"),
+            "0b9f6f0e-1d2a-4b8e-9c3a-5e6f7a8b9c0d"
+        );
+        assert_ne!(event_row_id(""), event_row_id(""));
+    }
+
+    #[test]
+    fn subscriber_round_trips_and_reads_a_legacy_caller() {
+        let subscriber = EventSubscriber {
+            caller: "user:dana".to_owned(),
+            subject: "dana".to_owned(),
+            kind: "user".to_owned(),
+            permissions: vec!["tickets.read".to_owned()],
+        };
+        assert_eq!(EventSubscriber::parse(&subscriber.recorded()), subscriber);
+        assert_eq!(
+            EventSubscriber::parse("user:dana"),
+            EventSubscriber::caller_only("user:dana")
+        );
+        assert_eq!(EventSubscriber::parse("").caller, "");
     }
 }

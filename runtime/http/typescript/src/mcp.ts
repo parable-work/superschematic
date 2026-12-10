@@ -101,24 +101,45 @@ export {
 export type { McpStoredTask, McpTaskTable, McpTaskTool, McpTaskWorkAction, McpTaskWorkMessage, SqlMcpTaskStoreOptions } from './mcp-tasks-sql.js';
 export { intersectPermissions, mcpTaskCallerOf, mcpTaskPrincipal, mcpTaskPrincipalOf, mcpTaskRunner } from './mcp-task-runner.js';
 export type { McpTaskCallResult, McpTaskPrincipalOf, McpTaskRunner, McpTaskRunnerOptions } from './mcp-task-runner.js';
-export type { McpPgPool } from './mcp-sql.js';
+export type { McpPgPool, McpSql, McpSqlTx } from './mcp-sql.js';
+export { mcpTxOf, ormMcpSql } from './mcp-sql.js';
+export {
+  DEFAULT_MCP_WEBHOOK_MAX_DEAD_LETTERS,
+  DEFAULT_MCP_WEBHOOK_TIMEOUT_MS,
+  mcpWebhookDeliverer,
+} from './mcp-webhook-deliveries.js';
+export type { McpWebhookDeliverer, McpWebhookDeliveryClaim, McpWebhookDelivererOptions, McpWebhookTarget } from './mcp-webhook-deliveries.js';
+export { DeadLetter, isDeadLetter } from './queue-core.js';
 export type { PermissionMatcher } from './auth.js';
-/** The database a durable MCP set is built over: a pg Pool, or a SqlDatabase (SQLite, D1). */
-export type McpStoreDatabase = import('./mcp-sql.js').McpPgPool | import('./d1.js').SqlDatabase;
+/** The database a durable MCP set is built over: a pg Pool, a SqlDatabase (SQLite, D1), or a runner (ormMcpSql). */
+export type McpStoreDatabase = import('./mcp-sql.js').McpPgPool | import('./d1.js').SqlDatabase | import('./mcp-sql.js').McpSql;
 export {
   DEFAULT_MCP_EVENT_LOG_TABLE,
   DEFAULT_MCP_EVENT_RETENTION_SECONDS,
   DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE,
   DEFAULT_MCP_EVENT_WAKE_INTERVAL_MS,
   SqlMcpEventStore,
+  mcpEventBridge,
+  mcpEventRowId,
+  mcpEventSubscriberOf,
+  mcpEventSubscriberPrincipalOf,
   postgresMcpEventStore,
+  readsSubjectAs,
   sqliteMcpEventStore,
 } from './mcp-events-sql.js';
 export type {
+  McpEventBridgeOptions,
+  McpEventDeliveryMessage,
   McpEventLogTable,
   McpEventPublishOptions,
+  McpEventSubjectAuthorizer,
+  McpRaisedEvent,
   McpEventSubject,
+  McpEventSource,
+  McpEventSubscriber,
+  McpEventSubscriberLookup,
   McpEventSubscriptionTable,
+  McpWebhookBody,
   PerMcpEvent,
   SqlMcpEventStoreOptions,
 } from './mcp-events-sql.js';
@@ -139,6 +160,20 @@ export type {
   MemoryMcpEventStoreOptions,
   StandardWebhookHeaders,
 } from './mcp-events.js';
+export {
+  checkWebhookAddress,
+  checkWebhookUrl,
+  loadWebhookPolicy,
+  MCP_WEBHOOK_ALLOW_CIDRS,
+  MCP_WEBHOOK_ALLOW_HOSTS,
+  MCP_WEBHOOK_ALLOW_HTTP,
+  parseWebhookPolicy,
+  postWebhook,
+  WEBHOOK_REFUSAL_REASONS,
+  webhookLookup,
+  WebhookRefusal,
+} from './mcp-webhook-policy.js';
+export type { McpWebhookPolicy, WebhookPost, WebhookRefusalReason, WebhookResolver, WebhookResponse } from './mcp-webhook-policy.js';
 
 /*
 The MCP endpoint of a generated API (D81): POST /api/mcp serves the API's
@@ -912,9 +947,20 @@ class Server {
     }
     const serverInfo = this.serverInfo();
     const encoder = new TextEncoder();
+    let keepalive: ReturnType<typeof setInterval> | undefined;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         let lastCursor = cursor ?? '0';
+        // A comment every few seconds while no occurrence comes: the
+        // response's headers go out, and a server's idle timeout (Bun's,
+        // 10 seconds) does not close a quiet stream.
+        keepalive = setInterval(() => {
+          try {
+            controller.enqueue(encoder.encode(': keepalive\n\n'));
+          } catch {
+            clearInterval(keepalive);
+          }
+        }, MCP_EVENT_STREAM_KEEPALIVE_MS);
         try {
           while (true) {
             const step = await iter.next();
@@ -933,10 +979,12 @@ class Server {
           const errMsg = errorMessage(rpcErrorOf(error), id);
           controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(errMsg)}\n\n`));
         } finally {
+          clearInterval(keepalive);
           controller.close();
         }
       },
       async cancel() {
+        clearInterval(keepalive);
         await iter.return?.();
       },
     });
@@ -950,6 +998,9 @@ class Server {
     return this.options.requestId ?? crypto.randomUUID();
   }
 }
+
+/** How often a quiet events/stream sends an SSE comment, under a server's idle timeout. */
+export const MCP_EVENT_STREAM_KEEPALIVE_MS = 5_000;
 
 // What the person, or the agent, reads of a confirmation that did not
 // redeem, before the call is asked about again.

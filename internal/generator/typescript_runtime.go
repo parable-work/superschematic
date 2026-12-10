@@ -210,6 +210,9 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 			table := mcpTableOf(db, subs, mcpEventSubscriptionMembers)
 			deps.MCPEvents.Subscriptions = &table
 		}
+		if deliveries := db.MCPEventsPart(ir.MCPEventsPartDeliveries); deliveries != nil && deliveries.Queue != nil {
+			deps.MCPEvents.Deliveries = deliveries.Name
+		}
 	}
 }
 
@@ -257,6 +260,9 @@ func (r run) typeScriptRuntimeQueues(db string, schema *ir.Schema) []string {
 	out = append(out, deps.Routes.SearchQueues...)
 	if deps.MCPTasks != nil {
 		out = append(out, deps.MCPTasks.Work)
+	}
+	if deps.MCPEvents != nil && deps.MCPEvents.Deliveries != "" {
+		out = append(out, deps.MCPEvents.Deliveries)
 	}
 	return append(out, deps.Routes.AudienceQueues...)
 }

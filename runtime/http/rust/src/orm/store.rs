@@ -449,6 +449,31 @@ impl<'c, C: PgClient> Db<'c, C> {
         Ok(StoreRepositories { db: self, inner })
     }
 
+    /// The Postgres client the statements run on; `None` on SQLite.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn postgres_client(self) -> Option<&'c C> {
+        match self {
+            Db::Postgres(client) => Some(client),
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(..) => None,
+        }
+    }
+
+    /// Runs `work` on the SQLite connection a write runs on: the held
+    /// write's, in its transaction, or the file's writing connection in a
+    /// transaction of its own; `None` on Postgres.
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn sqlite_write<T, E: From<Error>>(
+        self,
+        work: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Option<Result<T, E>> {
+        match self {
+            Db::Sqlite(lite, _) => Some(lite.run(true, work)),
+            #[cfg(feature = "postgres")]
+            Db::Postgres(_) => None,
+        }
+    }
+
     /// Writes `message` into `queue` on the client, in its transaction
     /// when it is one, due once `delay` has passed (D80).
     pub async fn enqueue<M: Serialize + Sync + ?Sized>(

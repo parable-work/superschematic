@@ -22,6 +22,14 @@ type MCPEventInfo struct {
 	RequiredPerms        []string
 	InputSchema          json.RawMessage
 	PayloadSchema        json.RawMessage
+	// View is the event's payload type, an object type of the API, which
+	// a bridged occurrence's row is projected into (#1106); empty for
+	// another payload.
+	View string
+	// Subscribable is true for an @subscribable({ mcpEvent }) operation's
+	// event, false for an @mcpEvent of an @mcpEvents(Table) set, whose
+	// Event is a database @event kind of Table.
+	Subscribable bool
 }
 
 func extractMCPEvents(schema *ir.Schema) []MCPEventInfo {
@@ -50,6 +58,7 @@ func extractMCPEvents(schema *ir.Schema) []MCPEventInfo {
 					RequiredPerms:        slices.Clone(op.Permissions),
 					InputSchema:          jsonSchemaForArguments(op.Arguments, schema),
 					PayloadSchema:        jsonSchemaForTypeRef(op.TypeRef, schema),
+					View:                 viewOf(op.TypeRef, schema),
 				})
 			}
 			continue
@@ -85,6 +94,8 @@ func extractMCPEvents(schema *ir.Schema) []MCPEventInfo {
 				RequiredPerms:        slices.Clone(op.Permissions),
 				InputSchema:          jsonSchemaForArguments(op.Arguments, schema),
 				PayloadSchema:        jsonSchemaForTypeRef(op.TypeRef, schema),
+				View:                 viewOf(op.TypeRef, schema),
+				Subscribable:         true,
 			})
 		}
 	}
@@ -93,6 +104,18 @@ func extractMCPEvents(schema *ir.Schema) []MCPEventInfo {
 		return events[i].Name < events[j].Name
 	})
 	return events
+}
+
+// viewOf is ref's name when it is one object type of schema, not a list
+// or a map; empty otherwise.
+func viewOf(ref ir.TypeRef, schema *ir.Schema) string {
+	if ref.IsArray || ref.IsMap {
+		return ""
+	}
+	if td, ok := schema.Types[ref.Name]; ok && isObjectTypeDef(td) {
+		return ref.Name
+	}
+	return ""
 }
 
 func isObjectTypeDef(td *ir.TypeDef) bool {
