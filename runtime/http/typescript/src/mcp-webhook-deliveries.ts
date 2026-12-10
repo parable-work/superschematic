@@ -5,6 +5,7 @@ import { signStandardWebhook } from './mcp-events.js';
 import { millisOf, mcpSqlOf, numberOf, quote, timestampOf, uuidText, wireId, type McpPgPool, type McpSql } from './mcp-sql.js';
 import { postWebhook, WebhookRefusal, type McpWebhookPolicy, type WebhookPost, type WebhookResolver, type WebhookResponse } from './mcp-webhook-policy.js';
 import { DeadLetter, type QueueDefinition } from './queue-core.js';
+import { NoTenantError, currentTenant } from './tenancy.js';
 
 /*
 The worker of a @queue() @mcpEvents("deliveries") queue (SEP-3415,
@@ -30,6 +31,12 @@ deliveries died maxDeadLetters times since its last delivered occurrence
 expiresAt becomes now, so no publish fans out to it again; events/unsubscribe
 still removes it. A message of a subscription that is gone or expired is
 dropped.
+
+Of tenant-scoped subscriptions (tenancy.defaultScoped, #1166), a delivery
+is its tenant's: the worker runs it in the tenant of its message, which a
+publish wrote in the occurrence's tenant, and every statement here keeps
+to that tenant and, on Postgres, runs with app.tenant_id set. A delivery
+with no tenant is refused (NoTenantError), and the queue retries it.
 */
 
 /** How long a POST may take before it is abandoned, as a transient failure. */
@@ -101,10 +108,27 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
   };
   const queueSubscription = columnOf('subscriptionId');
   const queueCursor = columnOf('cursor');
+  const tenantColumn = subs.tenant !== undefined ? quote(subs.tenant) : undefined;
+
+  /** The tenant of the delivery the worker runs: its condition on the subscriptions, the queue's, and the scope its statements run in. */
+  const tenantOf = () => {
+    if (tenantColumn === undefined && !options.deliveries.tenantScoped) return { and: '', queueAnd: '', values: [], queueValues: [], scope: undefined };
+    const tenant = currentTenant();
+    if (tenant === undefined) throw new NoTenantError(`mcp: a delivery of ${options.deliveries.table} is a tenant's, and the worker runs it in none`);
+    const id = tenant.tenantId;
+    return {
+      and: tenantColumn !== undefined ? ` AND ${tenantColumn} = ?` : '',
+      values: tenantColumn !== undefined ? [id] : [],
+      queueAnd: options.deliveries.tenantScoped ? ' AND "tenant_id" = ?' : '',
+      queueValues: options.deliveries.tenantScoped ? [id] : [],
+      scope: { tenantId: id },
+    };
+  };
 
   // The subscription, unless it is gone or expired; its secret opened.
   const load = async (id: string): Promise<McpWebhookTarget | undefined> => {
-    const found = await sql.query(`SELECT ${c.callbackUrl}, ${c.secret}, ${c.expiresAt}, ${c.lastSeq} FROM ${st} WHERE ${c.id} = ${cast('uuid')}`, [id]);
+    const own = tenantOf();
+    const found = await sql.query(`SELECT ${c.callbackUrl}, ${c.secret}, ${c.expiresAt}, ${c.lastSeq} FROM ${st} WHERE ${c.id} = ${cast('uuid')}${own.and}`, [id, ...own.values], own.scope);
     const row = found.rows[0];
     const n = subs.columns;
     if (!row || millisOf(row[n.expiresAt]) <= now()) return undefined;
@@ -121,16 +145,18 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
   // occurrence, this one among them, disable it once there are enough.
   const died = async (id: string, target: McpWebhookTarget): Promise<boolean> => {
     const asNumber = pg ? `CAST(${queueCursor} AS BIGINT)` : `CAST(${queueCursor} AS INTEGER)`;
+    const own = tenantOf();
     const found = await sql.query(
-      `SELECT COUNT(*) AS dead FROM ${options.deliveries.table} WHERE ${queueSubscription} = ${cast('uuid')} AND state = 'dead' AND ${asNumber} > ?`,
-      [id, target.lastSeq]
+      `SELECT COUNT(*) AS dead FROM ${options.deliveries.table} WHERE ${queueSubscription} = ${cast('uuid')} AND state = 'dead' AND ${asNumber} > ?${own.queueAnd}`,
+      [id, target.lastSeq, ...own.queueValues],
+      own.scope
     );
     if (numberOf(found.rows[0]?.dead ?? 0) + 1 < maxDeadLetters) return false;
-    await sql.query(`UPDATE ${st} SET ${c.expiresAt} = ${cast('timestamptz')}, ${c.updatedAt} = ${cast('timestamptz')} WHERE ${c.id} = ${cast('uuid')}`, [
-      timestampOf(now()),
-      timestampOf(now()),
-      id,
-    ]);
+    await sql.query(
+      `UPDATE ${st} SET ${c.expiresAt} = ${cast('timestamptz')}, ${c.updatedAt} = ${cast('timestamptz')} WHERE ${c.id} = ${cast('uuid')}${own.and}`,
+      [timestampOf(now()), timestampOf(now()), id, ...own.values],
+      own.scope
+    );
     return true;
   };
 
@@ -169,9 +195,11 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
       }
       if (response.status >= 200 && response.status < 300) {
         const seq = Number(message.cursor);
+        const own = tenantOf();
         await sql.query(
-          `UPDATE ${st} SET ${c.lastSeq} = CASE WHEN ${c.lastSeq} < ${cast('bigint')} THEN ${cast('bigint')} ELSE ${c.lastSeq} END, ${c.updatedAt} = ${cast('timestamptz')} WHERE ${c.id} = ${cast('uuid')}`,
-          [seq, seq, timestampOf(now()), id]
+          `UPDATE ${st} SET ${c.lastSeq} = CASE WHEN ${c.lastSeq} < ${cast('bigint')} THEN ${cast('bigint')} ELSE ${c.lastSeq} END, ${c.updatedAt} = ${cast('timestamptz')} WHERE ${c.id} = ${cast('uuid')}${own.and}`,
+          [seq, seq, timestampOf(now()), id, ...own.values],
+          own.scope
         );
         return;
       }

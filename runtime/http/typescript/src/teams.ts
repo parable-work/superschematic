@@ -61,6 +61,11 @@ function teamsStatement(orm: object): string | undefined {
   return undefined;
 }
 
+/** Whether orm, an ORM or a transaction of one, has a @teamMembers table, which teamsOf reads. */
+export function hasTeamMembers(orm: object): boolean {
+  return teamsStatement(orm) !== undefined;
+}
+
 /**
  * The teams ids are members of, directly or through another team, once
  * each, by their keys as the database writes them, read through orm's
