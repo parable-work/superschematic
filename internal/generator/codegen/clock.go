@@ -1,14 +1,27 @@
 package codegen
 
-import "time"
+import (
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
 
 // Clock is a function that returns the current time.
-// In production this wraps time.Now. In tests it can be replaced
-// with a fixed-time function for deterministic output.
+// In production this wraps time.Now unless SOURCE_DATE_EPOCH is set. In tests
+// it can be replaced with a fixed-time function for deterministic output.
 type Clock func() time.Time
 
-// DefaultClock returns a Clock that uses time.Now.
+// DefaultClock returns a Clock pinned to the Unix timestamp in the
+// SOURCE_DATE_EPOCH environment variable when it is set to a valid base-10
+// integer (following the Reproducible Builds specification). Otherwise it
+// returns time.Now.
 func DefaultClock() Clock {
+	if raw := strings.TrimSpace(os.Getenv("SOURCE_DATE_EPOCH")); raw != "" {
+		if sec, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return FixedClock(time.Unix(sec, 0).UTC())
+		}
+	}
 	return time.Now
 }
 
