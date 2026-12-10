@@ -116,3 +116,42 @@ func TestSubscribableAndNotifyChangesDecorators(t *testing.T) {
 		t.Fatal("expected error for invalid multiplexWebSocket path")
 	}
 }
+
+// TestSubscriptionQueueLimits: outputs.api.subscriptions sets the
+// slow-consumer bounds, maxQueueFrames and maxQueueBytes (#696, #927),
+// which default to 0, the runtime's own default, and refuses a bound the
+// runtimes would not keep: fewer than one frame or 256 bytes.
+func TestSubscriptionQueueLimits(t *testing.T) {
+	outReg := coreOutputRegistry(t)
+	parse := func(subs map[string]any) (*Outputs, error) {
+		return ParseOutputs(map[string]any{
+			"types": map[string]any{"typescript": map[string]any{"enabled": true}},
+			"api":   map[string]any{"enabled": true, "language": "TYPESCRIPT", "subscriptions": subs},
+		}, outReg)
+	}
+	outputs, err := parse(map[string]any{"maxQueueFrames": 16, "maxQueueBytes": 65536})
+	if err != nil {
+		t.Fatalf("ParseOutputs: %v", err)
+	}
+	if got := outputs.SubscriptionsMaxQueueFrames(); got != 16 {
+		t.Errorf("SubscriptionsMaxQueueFrames() = %d, want 16", got)
+	}
+	if got := outputs.SubscriptionsMaxQueueBytes(); got != 65536 {
+		t.Errorf("SubscriptionsMaxQueueBytes() = %d, want 65536", got)
+	}
+	unset, err := parse(map[string]any{"sse": true})
+	if err != nil {
+		t.Fatalf("ParseOutputs: %v", err)
+	}
+	if unset.SubscriptionsMaxQueueFrames() != 0 || unset.SubscriptionsMaxQueueBytes() != 0 {
+		t.Errorf("unset bounds = %d, %d, want 0, 0", unset.SubscriptionsMaxQueueFrames(), unset.SubscriptionsMaxQueueBytes())
+	}
+	for _, bad := range []map[string]any{
+		{"maxQueueFrames": 0},
+		{"maxQueueBytes": 255},
+	} {
+		if _, err := parse(bad); err == nil {
+			t.Errorf("ParseOutputs(%v) = nil error, want a refusal", bad)
+		}
+	}
+}

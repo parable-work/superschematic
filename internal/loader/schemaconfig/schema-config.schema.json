@@ -63,6 +63,14 @@
           "description": "Maximum milliseconds over which `closed(\"server_draining\")` frames are spread uniformly on `SIGTERM`/`SIGINT` so fleets do not reconnect in lockstep. Defaults to 0 unless set.",
           "type": "number"
         },
+        "maxQueueBytes": {
+          "description": "Maximum bytes a stream, or a multiplexed socket, holds that its client has not read before the server ends it with `closed(\"slow_consumer\")`. At least 256. Defaults to 1048576 (1 MiB).",
+          "type": "number"
+        },
+        "maxQueueFrames": {
+          "description": "Maximum frames a stream, or a multiplexed socket, holds that its client has not read before the server ends it with `closed(\"slow_consumer\")`. At least 1. Defaults to 256.",
+          "type": "number"
+        },
         "maxSubsPerConnection": {
           "description": "Maximum concurrent subscriptions per multiplexed WebSocket connection. Defaults to 64.",
           "type": "number"

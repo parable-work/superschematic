@@ -93,6 +93,27 @@ func TestTypeScriptServerMountsTheMultiplexedSocket(t *testing.T) {
 	}
 }
 
+// An API whose config sets the slow-consumer bounds (#927): main.ts gives
+// them to its router, which bounds each route's stream, and to its
+// multiplexed socket. An API that sets none leaves the runtime's defaults.
+func TestTypeScriptServerBoundsTheSubscriptionQueues(t *testing.T) {
+	_, mainTS := planSubscribableTypeScriptServer(t, "", &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions", MaxQueueFrames: 32, MaxQueueBytes: 65536})
+	for _, want := range []string{
+		"subscriptionsMaxQueueFrames: 32",
+		"subscriptionsMaxQueueBytes: 65536",
+		"maxQueueFrames: 32,",
+		"maxQueueBytes: 65536,",
+	} {
+		if !strings.Contains(mainTS, want) {
+			t.Errorf("main.ts missing %q:\n%s", want, mainTS)
+		}
+	}
+	_, unset := planSubscribableTypeScriptServer(t, "", &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions"})
+	if strings.Contains(unset, "MaxQueue") || strings.Contains(unset, "maxQueue") {
+		t.Errorf("main.ts sets a queue bound the config does not:\n%s", unset)
+	}
+}
+
 // An API with tenancy and a multiplexed socket: the socket is upgraded
 // before the router's tenant middleware runs, so its route resolves the
 // tenant with the router's tenant options (#923), and fetch may answer the

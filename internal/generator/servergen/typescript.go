@@ -669,6 +669,11 @@ type TypeScriptAPI struct {
 	MultiplexWebSocket string
 	// SubscriptionsSSEDisabled is true when outputs.api.subscriptions.sse is false (#927).
 	SubscriptionsSSEDisabled bool
+	// SubscriptionsMaxQueueFrames and SubscriptionsMaxQueueBytes are
+	// outputs.api.subscriptions' slow-consumer bounds (#927), 0 for the
+	// runtime's default.
+	SubscriptionsMaxQueueFrames int
+	SubscriptionsMaxQueueBytes  int
 
 	// Moderation wraps the router's authenticator in moderationAuthenticator,
 	// enforcing active bans and timeouts at the identity seam (#931).
@@ -1464,6 +1469,10 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		api.SingleflightAuthCacheMs = o.SubscriptionsSingleflightAuthCacheMs()
 		api.SubscriptionsDrainJitterMs = o.SubscriptionsDrainJitterMs()
 		api.SubscriptionsSSEDisabled = o.HasSubscribable() && !o.SubscriptionsSSEEnabled()
+		if o.HasSubscribable() {
+			api.SubscriptionsMaxQueueFrames = o.SubscriptionsMaxQueueFrames()
+			api.SubscriptionsMaxQueueBytes = o.SubscriptionsMaxQueueBytes()
+		}
 		if o.HasMultiplexWebSocket() && mountRoutes {
 			api.MultiplexWebSocket = o.MultiplexWebSocketPath()
 			if api.Router == "" {
@@ -1920,6 +1929,13 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 	}
 	if a.SubscriptionsSSEDisabled {
 		out = append(out, "subscriptionsSse: false")
+	}
+	// The slow-consumer bounds of each route's stream (#927).
+	if a.SubscriptionsMaxQueueFrames > 0 {
+		out = append(out, fmt.Sprintf("subscriptionsMaxQueueFrames: %d", a.SubscriptionsMaxQueueFrames))
+	}
+	if a.SubscriptionsMaxQueueBytes > 0 {
+		out = append(out, fmt.Sprintf("subscriptionsMaxQueueBytes: %d", a.SubscriptionsMaxQueueBytes))
 	}
 	// The server's logger, where the router writes the error behind each
 	// 500 it answers (#1124); every entrypoint that builds a router holds

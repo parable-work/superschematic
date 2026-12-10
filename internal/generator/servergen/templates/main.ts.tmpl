@@ -403,6 +403,12 @@ async function main(): Promise<void> {
       hub: {{ if .Subscriptions }}{{ .Subscriptions }}{{ else }}createSubscriptionHub(){{ end }},
       operations: {{ .Module }}.createMultiplexOperations({{ .Router }}),
       maxSubsPerConnection: {{ .Module }}.multiplexMaxSubsPerConnection,
+{{- if gt .SubscriptionsMaxQueueFrames 0 }}
+      maxQueueFrames: {{ .SubscriptionsMaxQueueFrames }},
+{{- end }}
+{{- if gt .SubscriptionsMaxQueueBytes 0 }}
+      maxQueueBytes: {{ .SubscriptionsMaxQueueBytes }},
+{{- end }}
       logger,
 {{- if .RouterResolvesTenant }}
       // The socket's tenant, resolved at its upgrade as the router resolves

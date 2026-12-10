@@ -100,6 +100,8 @@ func TestSubscribableRustDeltaAndMultiplexGeneration(t *testing.T) {
 		MultiplexWebSocket:   "/api/subscriptions",
 		MaxSubsPerConnection: 16,
 		DrainJitterMs:        4000,
+		MaxQueueFrames:       12,
+		MaxQueueBytes:        32768,
 	}
 	outDir := t.TempDir()
 	output.RuntimeDepPath = "../runtime"
@@ -127,10 +129,24 @@ func TestSubscribableRustDeltaAndMultiplexGeneration(t *testing.T) {
 		`run: route_run(routes.clone(), "/api/tenants/{id}", Arc::clone(&parts)),`,
 		`operations.insert("getTenant".to_owned(), operation);`,
 		"max_subs_per_connection: MULTIPLEX_MAX_SUBS_PER_CONNECTION,",
+		// The slow-consumer bounds of outputs.api.subscriptions bound the
+		// socket and each route's stream (#927).
+		"pub const SUBSCRIPTION_MAX_QUEUE_FRAMES: usize = 12;",
+		"pub const SUBSCRIPTION_MAX_QUEUE_BYTES: usize = 32768;",
+		"max_queue_frames: SUBSCRIPTION_MAX_QUEUE_FRAMES,",
+		"max_queue_bytes: SUBSCRIPTION_MAX_QUEUE_BYTES,",
 	} {
 		if !strings.Contains(routerSrc, want) {
 			t.Errorf("router.rs missing %q", want)
 		}
+	}
+	for _, want := range []string{"max_queue_frames: SUBSCRIPTION_MAX_QUEUE_FRAMES,", "max_queue_bytes: SUBSCRIPTION_MAX_QUEUE_BYTES,"} {
+		if got := strings.Count(routerSrc, want); got != 2 {
+			t.Errorf("router.rs holds %q %d times, want twice: the socket and the route's stream", want, got)
+		}
+	}
+	if strings.Contains(routerSrc, "max_queue_frames: 0,") {
+		t.Errorf("router.rs leaves the socket's bound at the runtime's default:\n%s", routerSrc)
 	}
 }
 
@@ -143,9 +159,11 @@ func TestSubscribableRustAPICrateLiveSSE(t *testing.T) {
 	withSubscribableGetTenant(schema)
 	withDeltaListTenants(schema)
 	// The multiplexed socket is mounted at its path, as Go's and
-	// TypeScript's are (#927).
+	// TypeScript's are (#927). The slow-consumer bounds the config sets,
+	// the runtime's defaults here, compile into the socket and each
+	// route's stream.
 	cargoTestAPICrateWith(t, "fixture-api", schema, "subscribable_live", subscribableRouterTest+deltaRouterTest+multiplexRouterTest, cargoOptions{
-		subscriptions: &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions"},
+		subscriptions: &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions", MaxQueueFrames: 256, MaxQueueBytes: 1 << 20},
 	})
 }
 

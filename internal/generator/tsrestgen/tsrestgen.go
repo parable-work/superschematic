@@ -3399,6 +3399,24 @@ func (o *APIOutput) MultiplexMaxSubsPerConnection() int {
 	return o.Subscriptions.EffectiveMaxSubsPerConnection()
 }
 
+// SubscriptionsMaxQueueFrames returns outputs.api.subscriptions.maxQueueFrames,
+// or 0 for the runtime's default (#927).
+func (o *APIOutput) SubscriptionsMaxQueueFrames() int {
+	if o == nil {
+		return 0
+	}
+	return o.Subscriptions.EffectiveMaxQueueFrames()
+}
+
+// SubscriptionsMaxQueueBytes returns outputs.api.subscriptions.maxQueueBytes,
+// or 0 for the runtime's default (#927).
+func (o *APIOutput) SubscriptionsMaxQueueBytes() int {
+	if o == nil {
+		return 0
+	}
+	return o.Subscriptions.EffectiveMaxQueueBytes()
+}
+
 // SubscriptionsDrainJitterMs returns outputs.api.subscriptions.drainJitterMs, or 0 (#927).
 func (o *APIOutput) SubscriptionsDrainJitterMs() int {
 	if o == nil || o.Subscriptions == nil || o.Subscriptions.DrainJitterMs < 0 {

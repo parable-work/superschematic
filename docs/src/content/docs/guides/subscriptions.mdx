@@ -282,6 +282,8 @@ outputs: {
       maxSubsPerConnection: 64,                 // the subscriptions one socket may hold
       drainJitterMs: 5000,                      // spreads the close of open streams on SIGTERM
       singleflightAuthCacheMs: 0,               // coalesces concurrent team lookups for this long
+      maxQueueFrames: 256,                      // the frames a stream or socket holds unread
+      maxQueueBytes: 1048576,                   // the bytes a stream or socket holds unread
     },
   },
 }
@@ -334,6 +336,8 @@ value and its id, `<value>|<id>`; a number is written padded with zeros to
 The TypeScript, Go and Rust servers end a stream whose caller reads too
 slowly with `closed("slow_consumer")` rather than holding frames without
 bound: a stream holds at most 256 frames or 1 MiB its caller has not read.
+`maxQueueFrames` and `maxQueueBytes` change the bounds for a stream and for
+the multiplexed socket. The build refuses fewer than 1 frame or 256 bytes.
 `maxStreamsPerCaller` counts a caller with no credentials by its client
 address; the Rust server takes it from the `ClientIp` extension or the
 connection's peer, never from `X-Forwarded-For`.

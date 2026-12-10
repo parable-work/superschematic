@@ -283,6 +283,14 @@ export interface RouterRuntimeOptions {
    */
   subscriptionsSse?: boolean;
   /**
+   * What a @subscribable route's stream holds that its caller has not read
+   * yet, in frames and in bytes, before it ends with closed("slow_consumer")
+   * (outputs.api.subscriptions.maxQueueFrames and maxQueueBytes, #927).
+   * Absent, DEFAULT_MAX_QUEUE_FRAMES and DEFAULT_MAX_QUEUE_BYTES.
+   */
+  subscriptionsMaxQueueFrames?: number;
+  subscriptionsMaxQueueBytes?: number;
+  /**
    * Optional dry-run pre-checks keyed by operation name (D98, #675): run
    * during checkRoute (before MCP asks the person for confirmation) after
    * request decoding, inside withCaller(ctx.principal, ...), so
@@ -1348,6 +1356,8 @@ export function mountOperation<E extends Env>(
           run: () => handler(ctx, request),
           onError: options.onError,
           logger: options.logger,
+          ...(options.subscriptionsMaxQueueFrames !== undefined ? { maxQueueFrames: options.subscriptionsMaxQueueFrames } : {}),
+          ...(options.subscriptionsMaxQueueBytes !== undefined ? { maxQueueBytes: options.subscriptionsMaxQueueBytes } : {}),
         });
       }
       return successResponse(await withCaller(ctx.principal, () => handler(ctx, request)), ctx.requestId, spec, ctx.raw, ctx.responseHeaders);
