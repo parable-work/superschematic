@@ -414,7 +414,7 @@ func (o *APIOutput) BehaviorUses() []string {
 		// The caller holds what the authenticator's own rule grants (D103).
 		runtime = append(runtime, "matched_permissions", "Authenticator")
 	}
-	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() {
+	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || len(o.BehaviorStamps()) > 0 {
 		adapter = append(adapter, "ExecuteOptions")
 	}
 	if len(o.BehaviorWorkers) > 0 {
@@ -446,7 +446,7 @@ func (o *APIOutput) BehaviorUses() []string {
 		// transaction of the pool (D156, D181).
 		postgresItems = append(postgresItems, "deadpool_postgres")
 		runtime = append(runtime, "orm")
-	} else if o.HasTenancy && (o.HasBehaviorOperations() || len(o.BehaviorWorkers) > 0) {
+	} else if o.HasTenancy && (o.HasBehaviorOperations() || len(o.BehaviorWorkers) > 0) || len(o.BehaviorStamps()) > 0 {
 		// apply_tenant_local sets Postgres transaction-local tenant
 		// settings (#923); audit_user is the user an operation stamps
 		// (D103).
@@ -833,7 +833,7 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 		// The caller holds what the authenticator's own rule grants (D103).
 		root = append(root, "matched_permissions", "Authenticator")
 	}
-	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() {
+	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || len(o.BehaviorStamps()) > 0 {
 		adapter = append(adapter, "ExecuteOptions")
 	}
 	if len(o.BehaviorWorkers) > 0 {

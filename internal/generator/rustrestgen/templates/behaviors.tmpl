@@ -284,8 +284,11 @@ where
     {{- if .BehaviorsHeld }}
     reach(&tx, ctx, type_name, &key, use_id, operation).await?;
     {{- end }}
+    {{- if .BehaviorStamps }}
+    let options = stamped(ctx, type_name, ExecuteOptions::default());
+    {{- end }}
     let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
-    let ran = postgres::run_operation(
+    let ran = postgres::run_operation{{ if .BehaviorStamps }}_with{{ end }}(
         &host,
         &*tx,
         type_name,
@@ -294,6 +297,9 @@ where
         operation,
         params,
         {{ if .BehaviorMatcher }}caller(behaviors, ctx){{ else }}caller(ctx){{ end }},
+        {{- if .BehaviorStamps }}
+        &options,
+        {{- end }}
     )
     .await;
     match ran {
@@ -504,6 +510,9 @@ where
     {{- if .BehaviorsHeld }}
     reach(&tx, ctx, type_name, &key, use_id, operation).await?;
     {{- end }}
+    {{- if .BehaviorStamps }}
+    let options = stamped(ctx, type_name, options);
+    {{- end }}
     let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
     let ran = postgres::run_operation_with(
         &host,
@@ -546,6 +555,36 @@ fn presented(input: &mut Value) -> Map<String, Value> {
 }
 {{- end }}
 
+{{- with .BehaviorStamps }}
+
+/// `options` with the stamps an operation's write of a row of `type_name`
+/// sets, as the repositories' operation and the Go and TypeScript servers
+/// set them (D103): its updatedAt from the database's clock, and its
+/// updatedBy, the request's principal when that is a user, whose subject
+/// is a UUID. A table that keeps neither gets none.
+fn stamped(ctx: &RequestContext, type_name: &str, options: ExecuteOptions) -> ExecuteOptions {
+    let (updated_at, updated_by): (Option<&str>, Option<&str>) = match type_name {
+        {{- range . }}
+        "{{ .Type }}" => ({{ if .UpdatedAt }}Some("{{ .UpdatedAt }}"){{ else }}None{{ end }}, {{ if .UpdatedBy }}Some("{{ .UpdatedBy }}"){{ else }}None{{ end }}),
+        {{- end }}
+        _ => return options,
+    };
+    let user = ctx
+        .principal
+        .as_ref()
+        .and_then(|principal| orm::audit_user(&principal.subject));
+    let own_columns = updated_by
+        .zip(user)
+        .map(|(column, user)| (column.to_owned(), Value::String(user)))
+        .into_iter()
+        .collect();
+    ExecuteOptions {
+        own_columns: Some(own_columns),
+        now_columns: updated_at.map(str::to_owned).into_iter().collect(),
+        ..options
+    }
+}
+{{- end }}
 
 {{- if .BehaviorsHeld }}
 

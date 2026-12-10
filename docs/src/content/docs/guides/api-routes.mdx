@@ -3235,7 +3235,10 @@ default rule. A Rust server's matcher is its authenticator's own
 `permits`, which an authenticator that overrides it reports through
 `has_own_matcher`: the behavior handlers then ask it about the catalog's
 permissions in the same way. A calling
-service with no end user holds no permission there. The permission catalog
+service with no end user holds no permission there. An operation's write
+of its row stamps the row's `updatedAt` from the database's clock, and its
+`updatedBy` when the caller is a user, as an update does, in Go,
+TypeScript and Rust alike. The permission catalog
 lists `orders.ship` under the operation, and `@seedRoles`' coverage counts
 it.
 

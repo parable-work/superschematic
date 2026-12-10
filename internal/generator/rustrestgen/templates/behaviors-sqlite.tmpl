@@ -250,6 +250,9 @@ where
         other => other.to_string(),
     };
     let params = serde_json::to_value(params).map_err(internal)?;
+    {{- if .BehaviorStamps }}
+    let options = stamped(ctx, type_name, ExecuteOptions::default());
+    {{- end }}
     let caller = {{ if .BehaviorMatcher }}caller(behaviors, ctx){{ else }}caller(ctx){{ end }};
     {{- if .BehaviorsHeld }}
     let access = orm::AccessCaller::of(ctx.principal.as_ref());
@@ -296,9 +299,15 @@ where
             {{- if not (or .HasTenancy .BehaviorsHeld) }}
             let host = Host::new(core(), layout());
             {{- end }}
+            {{- if .BehaviorStamps }}
+            sqlite::run_operation_with(
+                &host, connection, &type_name, &key, &use_id, &operation, params, caller, &options,
+            )
+            {{- else }}
             sqlite::run_operation(
                 &host, connection, &type_name, &key, &use_id, &operation, params, caller,
             )
+            {{- end }}
             .map_err(Failure::Rules)
         })
         .await;
@@ -552,6 +561,9 @@ where
         preconditions: presented(&mut params),
         ..ExecuteOptions::default()
     };
+    {{- if .BehaviorStamps }}
+    let options = stamped(ctx, type_name, options);
+    {{- end }}
     let caller = {{ if .BehaviorMatcher }}caller(behaviors, ctx){{ else }}caller(ctx){{ end }};
     {{- if .BehaviorsHeld }}
     let access = orm::AccessCaller::of(ctx.principal.as_ref());
@@ -686,6 +698,36 @@ fn reach_row(
             format!("{type_name} {key} does not exist"),
         )))),
         Err(err) => Err(Failure::File(err)),
+    }
+}
+{{- end }}
+{{- with .BehaviorStamps }}
+
+/// `options` with the stamps an operation's write of a row of `type_name`
+/// sets, as the repositories' operation and the Go and TypeScript servers
+/// set them (D103): its updatedAt from the database's clock, and its
+/// updatedBy, the request's principal when that is a user, whose subject
+/// is a UUID. A table that keeps neither gets none.
+fn stamped(ctx: &RequestContext, type_name: &str, options: ExecuteOptions) -> ExecuteOptions {
+    let (updated_at, updated_by): (Option<&str>, Option<&str>) = match type_name {
+        {{- range . }}
+        "{{ .Type }}" => ({{ if .UpdatedAt }}Some("{{ .UpdatedAt }}"){{ else }}None{{ end }}, {{ if .UpdatedBy }}Some("{{ .UpdatedBy }}"){{ else }}None{{ end }}),
+        {{- end }}
+        _ => return options,
+    };
+    let user = ctx
+        .principal
+        .as_ref()
+        .and_then(|principal| orm::audit_user(&principal.subject));
+    let own_columns = updated_by
+        .zip(user)
+        .map(|(column, user)| (column.to_owned(), Value::String(user)))
+        .into_iter()
+        .collect();
+    ExecuteOptions {
+        own_columns: Some(own_columns),
+        now_columns: updated_at.map(str::to_owned).into_iter().collect(),
+        ..options
     }
 }
 {{- end }}
