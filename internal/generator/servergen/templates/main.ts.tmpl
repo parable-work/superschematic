@@ -368,7 +368,7 @@ async function main(): Promise<void> {
 {{- end }}
 {{- end }}
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
 {{- if .AnyCORS }}
 
   // A site's browser calls an API here from the site's origin: each API a
@@ -403,6 +403,7 @@ async function main(): Promise<void> {
       hub: {{ if .Subscriptions }}{{ .Subscriptions }}{{ else }}createSubscriptionHub(){{ end }},
       operations: {{ .Module }}.createMultiplexOperations({{ .Router }}),
       maxSubsPerConnection: {{ .Module }}.multiplexMaxSubsPerConnection,
+      logger,
     },
 {{- end }}
   ]);

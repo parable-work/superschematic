@@ -7,6 +7,7 @@ import { decodeCursor, encodeCursor, refusedCursor, sortTerms, type Page, type P
 import { HttpProblem, badRequest, conflict, forbidden, notFound, unauthorized, unprocessableEntity } from './problem.js';
 import { HOLDS, SEAT } from './row-rule.js';
 import { revealed } from './secret.js';
+import { NoTenantError, currentTenant } from './tenancy.js';
 import { uuidToDb, uuidValue } from './uuid.js';
 
 /*
@@ -129,6 +130,13 @@ export interface TableOperation {
    * hold the path's.
    */
   readonly parents?: readonly string[];
+  /**
+   * The row's member that holds a membership's tenant, for an operation
+   * over the @tenantMembers table (#1123): the request's tenant holds it
+   * as a parent the path never names. A create writes it, and every other
+   * kind keeps only the rows of the request's tenant.
+   */
+  readonly tenant?: string;
   /** The members of the result's view, each the row's member of the same name. */
   readonly view: readonly string[];
   /** The members of the view marked @decrypted, each the opened value of its Encrypted<T> column. */
@@ -921,9 +929,25 @@ function expectedVersionOf(ctx: RequestContext, request: TableRequest): number |
   return parsed;
 }
 
-/** The condition each of the operation's parents is: the row's member holds the path's. */
+/**
+ * The operation's parents and the values the row's members hold for them:
+ * the path's, and for an operation over the @tenantMembers table the
+ * request's tenant (#1123), which no request names. With no tenant, the
+ * operation is refused, 403, as a tenant-scoped table's are.
+ */
+function parentValues(operation: TableOperation, request: TableRequest): [string, unknown][] {
+  const out = (operation.parents ?? []).map((parent): [string, unknown] => [parent, request.path[parent]]);
+  if (operation.tenant !== undefined) {
+    const tenant = currentTenant();
+    if (tenant === undefined) throw new NoTenantError(`${operation.type}: a membership is the request's tenant's, and the request resolved none`);
+    out.push([operation.tenant, tenant.tenantId]);
+  }
+  return out;
+}
+
+/** The condition each of the operation's parents is: the row's member holds the path's, or the request's tenant. */
 function parentsOf(operation: TableOperation, request: TableRequest): Values {
-  return Object.fromEntries((operation.parents ?? []).map((parent): [string, unknown] => [parent, { eq: request.path[parent] }]));
+  return Object.fromEntries(parentValues(operation, request).map(([parent, value]): [string, unknown] => [parent, { eq: value }]));
 }
 
 /**
@@ -1272,7 +1296,7 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
       const value = Object.hasOwn(body, member) ? body[member] : undefined;
       if (value !== undefined && value !== null) input[member] = value;
     }
-    for (const parent of operation.parents ?? []) input[parent] = request.path[parent];
+    for (const [parent, value] of parentValues(operation, request)) input[parent] = value;
     // The row rule's members name the caller in the new row (D108):
     // createdBy as the repository stamps it, each other one set here. A
     // path names rows of other tables, which a create does not set (D156).
@@ -1431,8 +1455,8 @@ export function tableUpsert(orm: object, operation: TableOperation, ctx: Request
       input[member] = value;
       update[member] = value;
     }
-    for (const parent of operation.parents ?? []) {
-      input[parent] = request.path[parent];
+    for (const [parent, value] of parentValues(operation, request)) {
+      input[parent] = value;
     }
     for (const member of operation.by ?? []) {
       if (member.includes('.') || member.startsWith(SEAT_PREFIX)) continue;

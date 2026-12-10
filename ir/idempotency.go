@@ -145,4 +145,9 @@ type IdempotencyTable struct {
 	Body        string `json:"body"`
 	StartedAt   string `json:"startedAt"`
 	ExpiresAt   string `json:"expiresAt"`
+	// Tenant is the tenant column of a tenant-scoped table (#1122), empty
+	// for a global one: the store writes the request's tenant in it, puts
+	// it first in the insert's conflict target and names it in every
+	// WHERE, so one tenant's keys are kept apart from another's.
+	Tenant string `json:"tenant,omitempty"`
 }

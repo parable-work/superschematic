@@ -1903,6 +1903,10 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 	if a.SubscriptionsSSEDisabled {
 		out = append(out, "subscriptionsSse: false")
 	}
+	// The server's logger, where the router writes the error behind each
+	// 500 it answers (#1124); every entrypoint that builds a router holds
+	// one named logger.
+	out = append(out, "logger")
 	return out
 }
 

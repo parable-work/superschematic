@@ -99,9 +99,9 @@ async function build(): Promise<Handle> {
     logger: logger.child({ api: 'ts-notes' }),
   };
   const tsNotesImplementations = await construct('ts-notes', 'implementation', () => tsNotesImpl.create(tsNotesDeps));
-  app.route('/', tsNotesApi.buildRouter(tsNotesImplementations));
+  app.route('/', tsNotesApi.buildRouter(tsNotesImplementations, { logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
   const dispatch: Handle = (request, ctx) =>
     app.fetch(request, {
       requestIP,

@@ -18,6 +18,16 @@
 //
 // The TypeScript runtime's idempotency.ts keeps the same rows and decides
 // each request alike (runtime/http/testdata/idempotency_parity.json).
+//
+// Under tenancy the keys table is a tenant's as any other table is
+// (#1122): with tenancy.defaultScoped it has a tenant column and is unique
+// by tenant and lookup. Its Table names the column, and the store writes
+// the tenant of the request's context in it, puts it first in the
+// insert's conflict target and names it in every WHERE, so the same
+// caller's same key at a second tenant is a row of its own. On Postgres
+// each statement runs in a transaction that sets the tenant for row-level
+// security; the sweep, which deletes every tenant's expired rows, sets its
+// bypass.
 package idempotency
 
 import (
@@ -40,6 +50,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 )
 
 const (
@@ -176,6 +187,9 @@ type Store interface {
 type Table struct {
 	Table   string
 	Columns Columns
+	// Tenant is the tenant column of a tenant-scoped table (#1122), empty
+	// for a global one.
+	Tenant string
 }
 
 // Columns are the reserved table's columns.
@@ -199,6 +213,9 @@ type SQLStore struct {
 	dialect Dialect
 	table   string
 	c       Columns
+	// tenant is the quoted tenant column of a tenant-scoped table, empty
+	// for a global one (#1122).
+	tenant string
 }
 
 // NewSQLStore is the store on db, a Postgres or a SQLite database whose
@@ -206,11 +223,66 @@ type SQLStore struct {
 func NewSQLStore(db *sql.DB, dialect Dialect, names Table) *SQLStore {
 	quote := sqldialect.QuoteIdent
 	c := names.Columns
-	return &SQLStore{db: db, dialect: dialect, table: quote(names.Table), c: Columns{
+	store := &SQLStore{db: db, dialect: dialect, table: quote(names.Table), c: Columns{
 		Lookup: quote(c.Lookup), Operation: quote(c.Operation), Principal: quote(c.Principal), Key: quote(c.Key),
 		RequestHash: quote(c.RequestHash), State: quote(c.State), Status: quote(c.Status), Body: quote(c.Body),
 		StartedAt: quote(c.StartedAt), ExpiresAt: quote(c.ExpiresAt),
 	}}
+	if names.Tenant != "" {
+		store.tenant = quote(names.Tenant)
+	}
+	return store
+}
+
+// querier is a *sql.DB or a *sql.Tx.
+type querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// keyed is a row as a WHERE names it: by the tenant of ctx, when the
+// table has a tenant column, and its lookup (#1122).
+type keyed struct {
+	where  string
+	args   []any
+	tenant string
+}
+
+func (s *SQLStore) row(ctx context.Context, lookup string) (keyed, error) {
+	if s.tenant == "" {
+		return keyed{where: s.c.Lookup + " = ?", args: []any{lookup}}, nil
+	}
+	tc, ok := tenancy.FromContext(ctx)
+	if !ok || tc.IsZero() {
+		return keyed{}, fmt.Errorf("idempotency: no tenant context: the keys of %s are a tenant's", s.table)
+	}
+	return keyed{where: s.tenant + " = ? AND " + s.c.Lookup + " = ?", args: []any{tc.TenantID(), lookup}, tenant: tc.TenantID()}, nil
+}
+
+// in runs fn against the database: on Postgres, for a tenant-scoped
+// table, in a transaction that sets tenant, or with an empty tenant the
+// sweep's bypass, for row-level security, as the ORM sets them (#1122).
+func (s *SQLStore) in(ctx context.Context, tenant string, fn func(q querier) error) error {
+	if s.tenant == "" || s.dialect != Postgres {
+		return fn(s.db)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if tenant != "" {
+		_, err = tx.ExecContext(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenant)
+	} else {
+		_, err = tx.ExecContext(ctx, "SELECT set_config('app.tenant_bypass', 'on', true)")
+	}
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // bind writes a statement's ? placeholders as the dialect numbers them,
@@ -222,12 +294,28 @@ func (s *SQLStore) bind(query string) string {
 	return sqldialect.NumberPlaceholders(query)
 }
 
-func (s *SQLStore) exec(ctx context.Context, query string, args ...any) (int64, error) {
-	result, err := s.db.ExecContext(ctx, s.bind(query), args...)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+func (s *SQLStore) exec(ctx context.Context, tenant string, query string, args ...any) (int64, error) {
+	var changed int64
+	err := s.in(ctx, tenant, func(q querier) error {
+		result, err := q.ExecContext(ctx, s.bind(query), args...)
+		if err != nil {
+			return err
+		}
+		changed, err = result.RowsAffected()
+		return err
+	})
+	return changed, err
+}
+
+// held reads the row k names: its request hash, state, status, body, and
+// when it started and expires.
+func (s *SQLStore) held(ctx context.Context, k keyed) (hash, state string, status sql.NullFloat64, body sql.NullString, startedAt, expiresAt float64, err error) {
+	c := s.c
+	err = s.in(ctx, k.tenant, func(q querier) error {
+		return q.QueryRowContext(ctx, s.bind("SELECT "+c.RequestHash+", "+c.State+", "+c.Status+", "+c.Body+", "+c.StartedAt+", "+c.ExpiresAt+" FROM "+s.table+" WHERE "+k.where), k.args...).
+			Scan(&hash, &state, &status, &body, &startedAt, &expiresAt)
+	})
+	return
 }
 
 // beginAttempts is how often Begin starts over when another request
@@ -237,22 +325,28 @@ const beginAttempts = 5
 // Begin implements Store.
 func (s *SQLStore) Begin(ctx context.Context, a Attempt) (Begin, error) {
 	c := s.c
+	k, err := s.row(ctx, a.Lookup)
+	if err != nil {
+		return Begin{}, err
+	}
+	// The tenant's column leads the columns, the values and the conflict
+	// target (#1122).
+	columns, values, args := "", "", []any{}
+	if k.tenant != "" {
+		columns, values, args = s.tenant+", ", "?, ", []any{k.tenant}
+	}
+	args = append(args, a.Lookup, a.Operation, a.Principal, a.Key, a.RequestHash, float64(a.Now), float64(a.ExpiresAt))
 	for tries := 0; tries < beginAttempts; tries++ {
-		inserted, err := s.exec(ctx,
-			"INSERT INTO "+s.table+" ("+c.Lookup+", "+c.Operation+", "+c.Principal+", "+c.Key+", "+c.RequestHash+", "+c.State+", "+c.StartedAt+", "+c.ExpiresAt+") VALUES (?, ?, ?, ?, ?, 'running', ?, ?) ON CONFLICT ("+c.Lookup+") DO NOTHING",
-			a.Lookup, a.Operation, a.Principal, a.Key, a.RequestHash, float64(a.Now), float64(a.ExpiresAt))
+		inserted, err := s.exec(ctx, k.tenant,
+			"INSERT INTO "+s.table+" ("+columns+c.Lookup+", "+c.Operation+", "+c.Principal+", "+c.Key+", "+c.RequestHash+", "+c.State+", "+c.StartedAt+", "+c.ExpiresAt+") VALUES ("+values+"?, ?, ?, ?, ?, 'running', ?, ?) ON CONFLICT ("+columns+c.Lookup+") DO NOTHING",
+			args...)
 		if err != nil {
 			return Begin{}, fmt.Errorf("idempotency: begin: %w", err)
 		}
 		if inserted == 1 {
 			return Begin{Kind: Started}, nil
 		}
-		var hash, state string
-		var status sql.NullFloat64
-		var body sql.NullString
-		var startedAt, expiresAt float64
-		err = s.db.QueryRowContext(ctx, s.bind("SELECT "+c.RequestHash+", "+c.State+", "+c.Status+", "+c.Body+", "+c.StartedAt+", "+c.ExpiresAt+" FROM "+s.table+" WHERE "+c.Lookup+" = ?"), a.Lookup).
-			Scan(&hash, &state, &status, &body, &startedAt, &expiresAt)
+		hash, state, status, body, startedAt, expiresAt, err := s.held(ctx, k)
 		if err == sql.ErrNoRows {
 			// Swept or abandoned since the insert found it: insert again.
 			continue
@@ -273,9 +367,9 @@ func (s *SQLStore) Begin(ctx context.Context, a Attempt) (Begin, error) {
 		}
 		// An expired row, or a running one past the time limit, becomes
 		// this request's, unless another request changed it first.
-		taken, err := s.exec(ctx,
-			"UPDATE "+s.table+" SET "+c.RequestHash+" = ?, "+c.State+" = 'running', "+c.Status+" = NULL, "+c.Body+" = NULL, "+c.StartedAt+" = ?, "+c.ExpiresAt+" = ? WHERE "+c.Lookup+" = ? AND "+c.StartedAt+" = ? AND "+c.State+" = ?",
-			a.RequestHash, float64(a.Now), float64(a.ExpiresAt), a.Lookup, startedAt, state)
+		taken, err := s.exec(ctx, k.tenant,
+			"UPDATE "+s.table+" SET "+c.RequestHash+" = ?, "+c.State+" = 'running', "+c.Status+" = NULL, "+c.Body+" = NULL, "+c.StartedAt+" = ?, "+c.ExpiresAt+" = ? WHERE "+k.where+" AND "+c.StartedAt+" = ? AND "+c.State+" = ?",
+			append(append([]any{a.RequestHash, float64(a.Now), float64(a.ExpiresAt)}, k.args...), startedAt, state)...)
 		if err != nil {
 			return Begin{}, fmt.Errorf("idempotency: begin: %w", err)
 		}
@@ -289,13 +383,11 @@ func (s *SQLStore) Begin(ctx context.Context, a Attempt) (Begin, error) {
 
 // Peek implements Store.
 func (s *SQLStore) Peek(ctx context.Context, a Attempt) (Begin, error) {
-	c := s.c
-	var hash, state string
-	var status sql.NullFloat64
-	var body sql.NullString
-	var startedAt, expiresAt float64
-	err := s.db.QueryRowContext(ctx, s.bind("SELECT "+c.RequestHash+", "+c.State+", "+c.Status+", "+c.Body+", "+c.StartedAt+", "+c.ExpiresAt+" FROM "+s.table+" WHERE "+c.Lookup+" = ?"), a.Lookup).
-		Scan(&hash, &state, &status, &body, &startedAt, &expiresAt)
+	k, err := s.row(ctx, a.Lookup)
+	if err != nil {
+		return Begin{}, err
+	}
+	hash, state, status, body, startedAt, expiresAt, err := s.held(ctx, k)
 	if err == sql.ErrNoRows {
 		return Begin{Kind: None}, nil
 	}
@@ -320,8 +412,12 @@ func (s *SQLStore) Peek(ctx context.Context, a Attempt) (Begin, error) {
 // Finish implements Store.
 func (s *SQLStore) Finish(ctx context.Context, lookup string, startedAt int64, status int, body string) error {
 	c := s.c
-	if _, err := s.exec(ctx, "UPDATE "+s.table+" SET "+c.State+" = 'done', "+c.Status+" = ?, "+c.Body+" = ? WHERE "+c.Lookup+" = ? AND "+c.StartedAt+" = ? AND "+c.State+" = 'running'",
-		float64(status), body, lookup, float64(startedAt)); err != nil {
+	k, err := s.row(ctx, lookup)
+	if err != nil {
+		return fmt.Errorf("idempotency: finish: %w", err)
+	}
+	if _, err := s.exec(ctx, k.tenant, "UPDATE "+s.table+" SET "+c.State+" = 'done', "+c.Status+" = ?, "+c.Body+" = ? WHERE "+k.where+" AND "+c.StartedAt+" = ? AND "+c.State+" = 'running'",
+		append(append([]any{float64(status), body}, k.args...), float64(startedAt))...); err != nil {
 		return fmt.Errorf("idempotency: finish: %w", err)
 	}
 	return nil
@@ -330,7 +426,11 @@ func (s *SQLStore) Finish(ctx context.Context, lookup string, startedAt int64, s
 // Abandon implements Store.
 func (s *SQLStore) Abandon(ctx context.Context, lookup string, startedAt int64) error {
 	c := s.c
-	if _, err := s.exec(ctx, "DELETE FROM "+s.table+" WHERE "+c.Lookup+" = ? AND "+c.StartedAt+" = ? AND "+c.State+" = 'running'", lookup, float64(startedAt)); err != nil {
+	k, err := s.row(ctx, lookup)
+	if err != nil {
+		return fmt.Errorf("idempotency: abandon: %w", err)
+	}
+	if _, err := s.exec(ctx, k.tenant, "DELETE FROM "+s.table+" WHERE "+k.where+" AND "+c.StartedAt+" = ? AND "+c.State+" = 'running'", append(k.args, float64(startedAt))...); err != nil {
 		return fmt.Errorf("idempotency: abandon: %w", err)
 	}
 	return nil
@@ -339,7 +439,13 @@ func (s *SQLStore) Abandon(ctx context.Context, lookup string, startedAt int64) 
 // Sweep implements Store.
 func (s *SQLStore) Sweep(ctx context.Context, now int64, limit int) (int64, error) {
 	c := s.c
-	swept, err := s.exec(ctx, "DELETE FROM "+s.table+" WHERE "+c.Lookup+" IN (SELECT "+c.Lookup+" FROM "+s.table+" WHERE "+c.ExpiresAt+" <= ? ORDER BY "+c.ExpiresAt+" LIMIT ?)", float64(now), limit)
+	// Every tenant's expired rows, a row named by its tenant and lookup
+	// (#1122), under the bypass.
+	named, selected := c.Lookup, c.Lookup
+	if s.tenant != "" {
+		named, selected = "("+s.tenant+", "+c.Lookup+")", s.tenant+", "+c.Lookup
+	}
+	swept, err := s.exec(ctx, "", "DELETE FROM "+s.table+" WHERE "+named+" IN (SELECT "+selected+" FROM "+s.table+" WHERE "+c.ExpiresAt+" <= ? ORDER BY "+c.ExpiresAt+" LIMIT ?)", float64(now), limit)
 	if err != nil {
 		return 0, fmt.Errorf("idempotency: sweep: %w", err)
 	}

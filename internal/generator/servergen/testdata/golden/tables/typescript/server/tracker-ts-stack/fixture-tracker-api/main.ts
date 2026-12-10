@@ -137,9 +137,9 @@ async function main(): Promise<void> {
   };
   const fixtureTrackerApiImplementations = await construct('fixture-tracker-api', 'implementation', () => fixtureTrackerApiImpl.create(fixtureTrackerApiDeps));
   const fixtureTrackerApiAuthenticate = await construct('fixture-tracker-api', 'authenticator', () => fixtureTrackerApiImpl.authenticate(fixtureTrackerApiDeps));
-  app.route('/', fixtureTrackerApiApi.buildRouter(fixtureTrackerApiImplementations, { authenticate: fixtureTrackerApiAuthenticate, ...fixtureTrackerApiApi.matcherOptionsOf(fixtureTrackerApiImpl), orm: fixtureTrackerApiDeps.orm }));
+  app.route('/', fixtureTrackerApiApi.buildRouter(fixtureTrackerApiImplementations, { authenticate: fixtureTrackerApiAuthenticate, ...fixtureTrackerApiApi.matcherOptionsOf(fixtureTrackerApiImpl), orm: fixtureTrackerApiDeps.orm, logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
 
   const bun = (globalThis as unknown as { Bun: BunRuntime }).Bun;
   let server: BunServer;

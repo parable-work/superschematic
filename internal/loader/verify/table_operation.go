@@ -455,6 +455,18 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		memberCol = checkMemberColumn(owner, result, member, r)
 	}
 
+	// A membership's tenant (#1123): an operation over the @tenantMembers
+	// table takes it from the request, as the tenancy step resolved it, and
+	// neither its path nor its body may name one.
+	tenantMember := tenantMemberOf(result)
+	tenantSets := map[string]bool{}
+	if tenantMember != "" {
+		tenantSets[tenantMember] = true
+		if !schema.HasTenancy() {
+			r.errorf("", "%s: its result %s is @source(%s), the memberships of a tenant, and %s resolves no tenant: an operation over the members table keeps to the request's tenant; give the API tenancy: { resolve: ... } in its config", owner, result.view.Name, result.source.Name, schema.Name)
+		}
+	}
+
 	// The path: the key, optional {member} for add/remove (#814), and the keys of the table's to-one relations.
 	var parents []ir.TableOperationParent
 	parentOf := map[string]bool{}
@@ -473,6 +485,10 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		column := result.column(arg.Name)
 		if column == nil || column.Relation == "" {
 			r.errorf("", "%s: path parameter %s names neither %s's key, %s, nor the key of one of its relations (%s); a path's parameter holds the row to its parent, and nothing says what %s compares", owner, arg.Name, result.source.Name, key, relationKeys(result.model), arg.Name)
+			continue
+		}
+		if tenantSets[arg.Name] {
+			r.errorf("", "%s: path parameter %s names the tenant of a membership of %s, which is the request's tenant: a request may not name another; take %s out of the path", owner, arg.Name, result.source.Name, arg.Name)
 			continue
 		}
 		if !ir.RelationKeyFits(db.schema.Types[column.Relation], &ir.FieldDef{Name: arg.Name, TypeRef: arg.TypeRef}) {
@@ -574,7 +590,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		}
 		input, inputName = view, arg.Name
 		var hasBehaviors bool
-		starts, hasBehaviors = checkBodyView(owner, kind, input, variantUnion, parentOf, callerSets, r)
+		starts, hasBehaviors = checkBodyView(owner, kind, input, variantUnion, parentOf, callerSets, tenantSets, r)
 		if kind == ir.TableOperationCreate && hasBehaviors {
 			behaviors = behaviorops.CreateBehaviorMembers(input.source, reg)
 		}
@@ -594,7 +610,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 
 	filled := &ir.TableOperation{
 		Kind: kind, Database: db.name, Type: result.source.Name, Projection: result.projection,
-		Parents: parents, Input: inputName,
+		Parents: parents, Tenant: tenantMember, Input: inputName,
 		By: op.TableOperation.By, OverridePermission: op.TableOperation.OverridePermission,
 		Starts: starts, Behaviors: behaviors,
 		Member: op.TableOperation.Member, Of: op.TableOperation.Of, Max: op.TableOperation.Max,
@@ -1014,13 +1030,14 @@ func viewMember(c *sqlutil.ColumnModel) string {
 // caller may set (D106). A create also sets every column the table
 // requires and gives no value itself; an update's members are all
 // optional. parents are the path parameters that set a relation, and
-// callerSets the members a create's row rule sets to the caller (D108):
-// the body may set neither. A create's body may hold the field of a
+// callerSets the members a create's row rule sets to the caller (D108),
+// and tenantSets the member of a membership's tenant, the request's
+// (#1123): the body may set none. A create's body may hold the field of a
 // Workflow of the table, the state the row starts in (D109), which the
 // handler reaches by the Workflow's transition; it returns those members,
 // in the view's order. An update's may not: a row changes state through
 // the Workflow's operations.
-func checkBodyView(owner, kind string, body *tableView, variantUnion func(string) *ir.UnionDef, parents, callerSets map[string]bool, r *Result) ([]string, bool) {
+func checkBodyView(owner, kind string, body *tableView, variantUnion func(string) *ir.UnionDef, parents, callerSets, tenantSets map[string]bool, r *Result) ([]string, bool) {
 	set := map[string]bool{}
 	hasField := make(map[string]bool, len(body.view.Fields))
 	for _, f := range body.view.Fields {
@@ -1094,6 +1111,8 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			why = "the relation the path's {" + f.Name + "} sets"
 		case callerSets[f.Name]:
 			why = "the member its row rule sets to the caller"
+		case tenantSets[f.Name]:
+			why = "the tenant of a membership, which is the request's tenant: a request may not name another"
 		}
 		if why != "" {
 			r.errorf("", "%s: its body %s sets %s, %s; leave the field out of the view", owner, body.view.Name, f.Name, why)
@@ -1120,7 +1139,7 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			member += "Id"
 		}
 		_, anchors := body.source.FieldBehavior(c.Field)
-		if set[member] || parents[member] || callerSets[member] || c.Internal || c.Audit != "" || anchors || (c.Def != nil && c.Def.Owned()) {
+		if set[member] || parents[member] || callerSets[member] || tenantSets[member] || c.Internal || c.Audit != "" || anchors || (c.Def != nil && c.Def.Owned()) {
 			continue
 		}
 		if kind == ir.TableOperationUpsert && c.Key {
@@ -1137,6 +1156,21 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 		r.errorf("", "%s: its body %s leaves out %s, which %s requires and gives no default: no request could %s a row; add %s to the view, or name it in the path", owner, body.view.Name, strings.Join(missing, ", "), body.source.Name, kind, pluralIt(len(missing)))
 	}
 	return starts, hasBehaviors
+}
+
+// tenantMemberOf is the member of a @tenantMembers table's row that holds
+// the membership's tenant (tenantId), as a view names it, for an operation
+// over that table (#1123), and empty for any other table.
+func tenantMemberOf(result *tableView) string {
+	if result == nil || result.source == nil || result.source.TenantMembers == nil || result.model == nil {
+		return ""
+	}
+	for _, c := range result.model.Columns {
+		if c.Field == ir.TenantMemberTenantField && c.Relation != "" {
+			return c.Field + "Id"
+		}
+	}
+	return ""
 }
 
 // ownerOperation names a Workflow's transition as the repositories do,

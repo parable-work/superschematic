@@ -75,9 +75,9 @@ async function build(): Promise<Handle> {
   };
   const shopStorefrontImplementations = await construct('shop-storefront', 'implementation', () => shopStorefrontImpl.create(shopStorefrontDeps));
   const shopStorefrontAuthenticate = await construct('shop-storefront', 'authenticator', () => shopStorefrontImpl.authenticate(shopStorefrontDeps));
-  app.route('/', shopStorefrontApi.buildRouter(shopStorefrontImplementations, { authenticate: shopStorefrontAuthenticate, ...shopStorefrontApi.matcherOptionsOf(shopStorefrontImpl), minClientVersions: shopStorefrontConfig.MIN_CLIENT_VERSIONS }));
+  app.route('/', shopStorefrontApi.buildRouter(shopStorefrontImplementations, { authenticate: shopStorefrontAuthenticate, ...shopStorefrontApi.matcherOptionsOf(shopStorefrontImpl), minClientVersions: shopStorefrontConfig.MIN_CLIENT_VERSIONS, logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
   const dispatch: Handle = (request, ctx) =>
     app.fetch(request, {
       requestIP,

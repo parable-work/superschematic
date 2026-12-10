@@ -197,6 +197,15 @@ pub trait Store: Send + Sync {
 pub struct Table {
     pub table: &'static str,
     pub columns: Columns,
+    /// The tenant column of a tenant-scoped table (#1122), `None` for a
+    /// global one. A store over a table with one names the task's tenant
+    /// (`tenancy::current_tenant`) in each statement: it writes it in the
+    /// insert, puts it first in the conflict target and names it in every
+    /// WHERE, so the same caller's same key at a second tenant is a row of
+    /// its own. On Postgres each call runs in a transaction that sets the
+    /// tenant for row-level security; the sweep, which deletes every
+    /// tenant's expired rows, sets its bypass.
+    pub tenant: Option<&'static str>,
 }
 
 /// The reserved table's columns.
@@ -544,11 +553,109 @@ fn in_flight(started_at: i64, in_flight_ms: i64, now: i64) -> Response {
     in_flight_bytes(started_at, in_flight_ms, now).map(Body::from)
 }
 
+/// The tenant a tenant's keys table names (#1122): the request's, as the
+/// tenancy step resolved it, or the task's.
+#[cfg(any(
+    feature = "server",
+    feature = "http-client",
+    feature = "identity",
+    feature = "postgres",
+    feature = "sqlite",
+    feature = "gcs",
+    feature = "memorystore-redis",
+    feature = "otel"
+))]
+fn tenant_of(extensions: &http::Extensions) -> Option<crate::tenancy::TenantContext> {
+    crate::tenancy::tenant_from_extensions(extensions)
+        .cloned()
+        .or_else(crate::tenancy::current_tenant)
+}
+
+/// Runs `work` with `tenant` as the task's, which a store over a tenant's
+/// keys table names (#1122).
+#[cfg(any(
+    feature = "server",
+    feature = "http-client",
+    feature = "identity",
+    feature = "postgres",
+    feature = "sqlite",
+    feature = "gcs",
+    feature = "memorystore-redis",
+    feature = "otel"
+))]
+async fn in_tenant<F: std::future::Future>(
+    tenant: Option<crate::tenancy::TenantContext>,
+    work: F,
+) -> F::Output {
+    match tenant {
+        Some(tenant) => crate::tenancy::scope_tenant(tenant, work).await,
+        None => work.await,
+    }
+}
+
+#[cfg(not(any(
+    feature = "server",
+    feature = "http-client",
+    feature = "identity",
+    feature = "postgres",
+    feature = "sqlite",
+    feature = "gcs",
+    feature = "memorystore-redis",
+    feature = "otel"
+)))]
+fn tenant_of(_extensions: &http::Extensions) -> Option<()> {
+    None
+}
+
+#[cfg(not(any(
+    feature = "server",
+    feature = "http-client",
+    feature = "identity",
+    feature = "postgres",
+    feature = "sqlite",
+    feature = "gcs",
+    feature = "memorystore-redis",
+    feature = "otel"
+)))]
+async fn in_tenant<F: std::future::Future>(_tenant: Option<()>, work: F) -> F::Output {
+    work.await
+}
+
 /// Read-only idempotency check for a direct `http::Request<Bytes>` (no axum).
 /// Returns `Some(response)` when the key is missing/invalid, a replay exists,
 /// or the key is reused/in-flight; returns `None` when the check passes.
 #[allow(clippy::too_many_arguments)]
 pub async fn check_bytes(
+    store: &Arc<dyn Store>,
+    operation: &str,
+    ttl: Duration,
+    required: bool,
+    in_flight_limit: Duration,
+    parts: &http::request::Parts,
+    body: &Bytes,
+    principal: Option<&Principal>,
+    service_caller: Option<&ServiceCaller>,
+) -> Option<http::Response<Bytes>> {
+    // The store names the request's tenant (#1122).
+    in_tenant(
+        tenant_of(&parts.extensions),
+        check_bytes_in(
+            store,
+            operation,
+            ttl,
+            required,
+            in_flight_limit,
+            parts,
+            body,
+            principal,
+            service_caller,
+        ),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn check_bytes_in(
     store: &Arc<dyn Store>,
     operation: &str,
     ttl: Duration,
@@ -618,6 +725,42 @@ pub async fn check_bytes(
 /// (without axum), replaying stored responses and recording new ones.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_bytes<F, Fut>(
+    store: Arc<dyn Store>,
+    operation: &str,
+    ttl: Duration,
+    required: bool,
+    in_flight_limit: Duration,
+    parts: &http::request::Parts,
+    body: &Bytes,
+    principal: Option<&Principal>,
+    service_caller: Option<&ServiceCaller>,
+    run: F,
+) -> http::Response<Bytes>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = http::Response<Bytes>> + Send,
+{
+    // The store names the request's tenant (#1122).
+    in_tenant(
+        tenant_of(&parts.extensions),
+        run_bytes_in(
+            store,
+            operation,
+            ttl,
+            required,
+            in_flight_limit,
+            parts,
+            body,
+            principal,
+            service_caller,
+            run,
+        ),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_bytes_in<F, Fut>(
     store: Arc<dyn Store>,
     operation: &str,
     ttl: Duration,
@@ -898,6 +1041,9 @@ impl Idempotent {
             .get(crate::response::REQUEST_ID_HEADER)
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
+        // The attempt runs as a task of its own, which keeps the request's
+        // tenant for the store's finish (#1122).
+        let tenant = tenant_of(&parts.extensions);
         let request = Request::from_parts(parts, Body::from(body));
         let held = lookup.clone();
         let attempt = async move {
@@ -910,6 +1056,7 @@ impl Idempotent {
             };
             kept.settle(response).await
         };
+        let attempt = in_tenant(tenant, attempt);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return attempt.await;
         };

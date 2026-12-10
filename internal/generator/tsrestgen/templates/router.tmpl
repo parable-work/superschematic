@@ -889,7 +889,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   }
 {{- end }}
 {{- if .HasTenancy }}
-  router.onError(errorHandler());
+  router.onError(errorHandler(undefined, { logger: options.logger }));
   // Multi-tenancy (#923): resolve TenantContext before authentication, route
   // dispatch, rate limiting, minClientVersions, CORS, OpenAPI, and MCP
   // (skipping only /healthz and /readyz). Preserves any ambient TenantContext

@@ -40,6 +40,8 @@ import { downloadResponse } from './download.js';
 import { IDEMPOTENT_REPLAY_HEADER, peekIdempotent, runIdempotent, type IdempotencyStore } from './idempotency.js';
 import { decodeUploads, uploadBodyLimitBytes, type UploadedFiles } from './upload.js';
 import { acceptsEventStream, createSubscriptionHub, serveSubscription, type SubscriptionHub } from './subscribe.js';
+import { failureSiteOf, logInternalError } from './internal-error.js';
+import type { Logger } from './logger.js';
 
 // What an operation runs within: its caller, whom an ORM opened with no
 // user acts as (D87). Both mountOperation and mountManualOperation bind
@@ -214,6 +216,16 @@ export interface RouterRuntimeOptions {
    * with code internal_error; the failure itself never reaches the wire.
    */
   onError?: (error: unknown, ctx: RequestContext) => HttpProblem | Response | undefined | Promise<HttpProblem | Response | undefined>;
+  /**
+   * Where a failure that answers 500 internal_error is logged (#1124): one
+   * line at error level with the request id, the operation, the error, its
+   * cause chain and, for a database error, its SQLSTATE, written before the
+   * answer, as the Go runtime logs it; a stream's terminal internal_error
+   * too. Nothing of the error reaches the client. A generated entrypoint
+   * hands the router the server's logger; absent, createLogger()'s JSON
+   * lines on stdout.
+   */
+  logger?: Logger;
   /** JSON body cap for operations without @bodyLimit; DEFAULT_BODY_LIMIT_BYTES otherwise. */
   bodyLimitBytes?: number;
   /**
@@ -849,6 +861,7 @@ async function failureResponse(error: unknown, ctx: RequestContext, options: Rou
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, ctx.requestId);
   }
+  logInternalError(options.logger, failureSiteOf(ctx), error);
   return problemResponse(internal(undefined, { cause: error }), ctx.requestId);
 }
 
@@ -1305,6 +1318,7 @@ export function mountOperation<E extends Env>(
           },
           run: () => handler(ctx, request),
           onError: options.onError,
+          logger: options.logger,
         });
       }
       return successResponse(await withCaller(ctx.principal, () => handler(ctx, request)), ctx.requestId, spec, ctx.raw, ctx.responseHeaders);
@@ -1375,10 +1389,12 @@ export function notFoundHandler<E extends Env>(): (c: Context<E>) => Response {
 /**
  * An onError handler for the application root, for failures raised outside a
  * generated route (hand-mounted routes, middleware). Same mapping as the
- * generated routes minus the operation context.
+ * generated routes minus the operation context; a failure that answers 500
+ * is logged through options.logger as a route's is (#1124).
  */
 export function errorHandler<E extends Env>(
-  map?: (error: unknown, requestId: string) => HttpProblem | Response | undefined
+  map?: (error: unknown, requestId: string) => HttpProblem | Response | undefined,
+  options: { readonly logger?: Logger } = {}
 ): (error: Error, c: Context<E>) => Response {
   return (error, c) => {
     const requestId = requestIdOf(c.req.raw);
@@ -1390,6 +1406,7 @@ export function errorHandler<E extends Env>(
     const mapped = map?.(error, requestId);
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, requestId);
+    logInternalError(options.logger, { requestId, method: c.req.method, path: c.req.path }, error);
     return problemResponse(internal(undefined, { cause: error }), requestId);
   };
 }

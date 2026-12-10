@@ -307,9 +307,27 @@ pub fn body_fields(
     }
 }
 
+/// Logs the error behind a 500 an operation answers (#1124), whose problem
+/// sends the client nothing of it: one line at error level with the
+/// request id, the problem's code and the error, as the Go runtime's
+/// `SanitizedInternalError` logs it. A stream's re-run answers through
+/// [`operation_bytes_response`] too, so its terminal `internal_error` is
+/// logged the same way. Any other refusal writes nothing.
+pub fn log_internal_error(err: &ApiError, request_id: Option<&str>) {
+    if err.status == StatusCode::INTERNAL_SERVER_ERROR {
+        tracing::error!(
+            requestId = request_id.unwrap_or_default(),
+            code = %err.code,
+            error = %err.message,
+            "internal error"
+        );
+    }
+}
+
 /// What a direct handler answers for its implementation's result as a whole
 /// `http::Response<Bytes>`: the result's JSON in the success envelope, or the
-/// refusal's problem. A result that does not serialize is 500.
+/// refusal's problem, a 500's error logged ([`log_internal_error`]). A
+/// result that does not serialize is 500.
 pub fn operation_bytes_response<T: Serialize>(
     result: Result<T, ApiError>,
     request_id: Option<&str>,
@@ -320,13 +338,16 @@ pub fn operation_bytes_response<T: Serialize>(
         })
     }) {
         Ok(data) => json_bytes_response(StatusCode::OK, wrap_envelope(data, request_id)),
-        Err(err) => error_bytes_response(err),
+        Err(err) => {
+            log_internal_error(&err, request_id);
+            error_bytes_response(err)
+        }
     }
 }
 
 /// What a handler answers for its implementation's result: the result's
-/// JSON in the success envelope, or the refusal's problem. A result that
-/// does not serialize is 500.
+/// JSON in the success envelope, or the refusal's problem, a 500's error
+/// logged ([`log_internal_error`]). A result that does not serialize is 500.
 #[cfg(feature = "server")]
 pub fn operation_response<T: Serialize>(
     result: Result<T, ApiError>,
@@ -338,7 +359,10 @@ pub fn operation_response<T: Serialize>(
         })
     }) {
         Ok(data) => Json(wrap_envelope(data, request_id)).into_response(),
-        Err(err) => error_response(err),
+        Err(err) => {
+            log_internal_error(&err, request_id);
+            error_response(err)
+        }
     }
 }
 
@@ -539,6 +563,42 @@ mod tests {
                 .and_then(|value| crate::auth::parse_bearer(value.to_str().ok()?))
                 .map(caller_of))
         }
+    }
+
+    // A 500's error is logged once, with the request id, and nothing of it
+    // reaches the client; a refusal writes nothing (#1124).
+    #[cfg(feature = "logging")]
+    #[test]
+    fn a_500_logs_its_error_with_the_request_id() {
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&lines);
+        let layer = crate::logging::json_lines("shop-stack", "shop-stock")
+            .with_writer(move |line| sink.lock().unwrap().push(line.to_string()));
+        let subscriber = tracing_subscriber::registry().with(layer);
+        let cause = "relation \"orders\" does not exist (SQLSTATE 42P01)";
+        let (failed, refused) = tracing::subscriber::with_default(subscriber, || {
+            let failed =
+                operation_bytes_response::<Value>(Err(ApiError::internal(cause)), Some("req-500"));
+            let refused = operation_bytes_response::<Value>(
+                Err(ApiError::new(StatusCode::CONFLICT, "conflict", "taken")),
+                Some("req-409"),
+            );
+            (failed, refused)
+        });
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!String::from_utf8_lossy(failed.body()).contains("orders"));
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(line["level"], "error");
+        assert_eq!(line["msg"], "internal error");
+        assert_eq!(line["requestId"], "req-500");
+        assert_eq!(line["code"], "internal_error");
+        assert_eq!(line["error"], cause);
     }
 
     fn principal_of(token: &str) -> Principal {

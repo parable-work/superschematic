@@ -182,7 +182,7 @@ in the output root: a `package.json` in the same workspace, a Dockerfile,
 and a `main.ts` that builds the storefront from its `Deps` and serves it
 with [Bun](https://bun.sh):
 
-<Snippet file="testdata/generated/server/shop-stack/shop-storefront/main.ts" from="// shop-storefront: its implementation" to="app.onError(errorHandler());" />
+<Snippet file="testdata/generated/server/shop-stack/shop-storefront/main.ts" from="// shop-storefront: its implementation" to="app.onError(errorHandler(undefined, { logger }));" />
 
 It answers `/healthz` and `/readyz` beside the API's routes, listens on
 `$PORT`, and drains on SIGTERM. `superschematic stack dev` installs the

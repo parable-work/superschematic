@@ -313,7 +313,7 @@ async function build(): Promise<Handle> {
 {{- end }}
 {{- end }}
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
   const dispatch: Handle = (request, ctx) =>
     app.fetch(request, {
       requestIP,

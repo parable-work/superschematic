@@ -142,9 +142,9 @@ async function main(): Promise<void> {
   };
   const fixtureGraphApiImplementations = await construct('fixture-graph-api', 'implementation', () => fixtureGraphApiImpl.create(fixtureGraphApiDeps));
   const fixtureGraphApiAuthenticate = await construct('fixture-graph-api', 'authenticator', () => fixtureGraphApiImpl.authenticate(fixtureGraphApiDeps));
-  app.route('/', fixtureGraphApiApi.buildRouter(fixtureGraphApiImplementations, { authenticate: fixtureGraphApiAuthenticate, ...fixtureGraphApiApi.matcherOptionsOf(fixtureGraphApiImpl), orm: fixtureGraphApiDeps.orm, graphs: { recipe: fixtureGraphApiDeps.graphs.recipe } }));
+  app.route('/', fixtureGraphApiApi.buildRouter(fixtureGraphApiImplementations, { authenticate: fixtureGraphApiAuthenticate, ...fixtureGraphApiApi.matcherOptionsOf(fixtureGraphApiImpl), orm: fixtureGraphApiDeps.orm, graphs: { recipe: fixtureGraphApiDeps.graphs.recipe }, logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
 
   const bun = (globalThis as unknown as { Bun: BunRuntime }).Bun;
   let server: BunServer;

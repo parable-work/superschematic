@@ -475,7 +475,7 @@ func TestTypeScriptWorkersEntrypointCallsInProcess(t *testing.T) {
 	for _, want := range []string{
 		"import { binding, perIsolate, requestIP, serviceFetch, stackEnvOf } from '@superschematic/http-runtime/workers';",
 		"let self: Handle | undefined;",
-		"  app.onError(errorHandler());\n  const dispatch: Handle = (request, ctx) =>",
+		"  app.onError(errorHandler(undefined, { logger }));\n  const dispatch: Handle = (request, ctx) =>",
 		"  self = request => dispatch(request);\n",
 		"const inProcess = (async (input: RequestInfo | URL, init?: RequestInit) => {",
 		"    baseUrl: endpoint.url,\n    fetch: telemetry.traced(inProcess),\n",

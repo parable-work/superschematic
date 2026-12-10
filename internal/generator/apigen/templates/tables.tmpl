@@ -50,6 +50,9 @@ import (
 {{- if or .TablesRequireCaller .Tables.UsesRowRules .Tables.UsesRowSubject .Tables.UsesRowLift .Tables.UsesRowCreate .Tables.Reveals .Tables.Tombstones (and .Tables.Rules (not .HasBehaviorEndpoints)) }}
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 {{- end }}
+{{- if .Tables.TenantUUIDType }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 {{- if .Tables.Rules }}
 	rules "{{ $.Naming.RulesGoModule }}"
 {{- end }}
@@ -465,6 +468,26 @@ func tableCallerID(ctx context.Context) ({{ .Deps.DatabaseTypesAlias }}.{{ .Tabl
 	}
 	id, err := orm.ParseUserID(subject)
 	return id, err == nil
+}
+{{- end }}
+{{- if .Tables.TenantUUIDType }}
+
+// tableTenantID is the request's tenant as a membership names it (#1123):
+// the tenant the tenancy step resolved, which an operation over the
+// @tenantMembers table writes on a create and keeps every other kind to,
+// so a request reaches its own tenant's memberships alone. A request with
+// no tenant is answered 403, as a tenant-scoped table's operations are.
+func tableTenantID(ctx context.Context) (types.{{ .Tables.TenantUUIDType }}, error) {
+	var none types.{{ .Tables.TenantUUIDType }}
+	tenant, ok := tenancy.FromContext(ctx)
+	if !ok || tenant.IsZero() {
+		return none, NewAppError(ErrCodeForbidden, "Tenant context is required", errors.New("no tenant context")).WithCode("forbidden")
+	}
+	id, err := types.Parse{{ .Tables.TenantUUIDType }}(tenant.TenantID())
+	if err != nil {
+		return none, NewAppError(ErrCodeForbidden, "Tenant context is required", err).WithCode("forbidden")
+	}
+	return id, nil
 }
 {{- end }}
 {{- if .Tables.UsesRowLift }}

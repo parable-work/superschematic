@@ -393,6 +393,12 @@ impl<C: GenericClient + Sync> Repositories<'_, C> {
         request: &TableRequest,
     ) -> Result<TableOutcome, ApiError> {
         let repository = self.table(&operation.table)?;
+        // A membership is the request's tenant's (#1123).
+        let held = super::routes::held_to_tenant(operation, request)?;
+        let (operation, request) = match &held {
+            Some((operation, request)) => (operation, request),
+            None => (operation, request),
+        };
         let routes = Routes {
             runner: repository.runner(),
             operation,

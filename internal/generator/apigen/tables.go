@@ -192,6 +192,11 @@ type TablesInfo struct {
 	UsesRowSubject bool
 	UsesRowLift    bool
 	UsesRowCreate  bool
+	// TenantUUIDType is the Go type name in the API's types package of the
+	// tenant table's key, which an operation over the @tenantMembers
+	// table reads the request's tenant as (tableTenantID, #1123); empty
+	// when no operation does.
+	TenantUUIDType string
 	// CallerUUIDType is the Go type name in the database's types package
 	// returned by orm.ParseUserID (typically "IdentityUUID").
 	CallerUUIDType string
@@ -696,6 +701,30 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	if len(parents) != len(to.Parents) || len(conditions) != expectedConditions {
 		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation's parents are not its path's parameters (D106)", owner)
 	}
+	// An operation over the @tenantMembers table (#1123) holds the
+	// membership's tenant as a parent the path never names: the request's
+	// tenant, which a create writes and every other kind keeps to.
+	var tenantLines []string
+	writeEndpoint := endpoint
+	if to.Tenant != "" {
+		param, column, err := b.tenantParam(owner, result, to)
+		if err != nil {
+			return nil, err
+		}
+		condition, err := b.keyCondition(column, param)
+		if err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, condition)
+		parents[param.Name] = column
+		writeEndpoint.PathParams = append(slices.Clone(endpoint.PathParams), param)
+		tenantLines = []string{
+			param.GoName + ", err := tableTenantID(ctx)",
+			"if err != nil {",
+			"", // the handler's zero, filled below
+			"}",
+		}
+	}
 	needsKey := to.Kind == ir.TableOperationRead || to.Kind == ir.TableOperationUpdate || to.Kind == ir.TableOperationUpsert || to.Kind == ir.TableOperationDelete || to.Kind == ir.TableOperationMerge || isListMutation
 	if needsKey != keyed {
 		return nil, fmt.Errorf("apigen: operation %s: a %s of %s %s; the loader fills a @tableOperation's key (D106)", owner, to.Kind, to.Type, map[bool]string{true: "names its row by the table's key, and its path holds none", false: "takes no key, and its path holds one"}[needsKey])
@@ -786,7 +815,7 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		h.Body = append(h.Body, "repo := "+repo)
 		switch to.Kind {
 		case ir.TableOperationCreate:
-			if err := b.create(owner, h, body, parents, endpoint, asView, to); err != nil {
+			if err := b.create(owner, h, body, parents, writeEndpoint, asView, to); err != nil {
 				return nil, err
 			}
 		case ir.TableOperationUpdate:
@@ -795,7 +824,7 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 				return nil, err
 			}
 		case ir.TableOperationUpsert:
-			if err := b.upsert(owner, h, result, body, parents, endpoint, keyParam, keyCond, asView, to); err != nil {
+			if err := b.upsert(owner, h, result, body, parents, writeEndpoint, keyParam, keyCond, asView, to); err != nil {
 				return nil, err
 			}
 		}
@@ -878,11 +907,40 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		return nil, err
 	}
 	h.Body = append(live, h.Body...)
+	if len(tenantLines) > 0 {
+		tenantLines[2] = "return " + h.Zero + ", err"
+		h.Before = append(tenantLines, h.Before...)
+	}
 
 	for _, param := range params {
 		h.Params += ", " + param
 	}
 	return h, nil
+}
+
+// tenantParam is the request's tenant as an operation over the
+// @tenantMembers table holds its rows to it (#1123): a parameter of the
+// tenant table's key type the handler reads from the request's context
+// (tableTenantID), and the column of the membership's tenant.
+func (b *tableBuilder) tenantParam(owner string, result *tableView, to *ir.TableOperation) (Param, *sqlutil.ColumnModel, error) {
+	column := result.column(to.Tenant)
+	if column == nil || column.Relation == "" {
+		return Param{}, nil, fmt.Errorf("apigen: operation %s: its @tableOperation holds its rows to the request's tenant by %s, which is no relation of %s (#1123)", owner, to.Tenant, to.Type)
+	}
+	tenant := b.db.Types[column.Relation]
+	var key *ir.FieldDef
+	if tenant != nil {
+		key = sqlutil.KeyFieldOf(tenant)
+	}
+	if key == nil || column.Filter != sqlutil.FilterUUID {
+		return Param{}, nil, unserved("the tenant of %s is no UUID, which the Go server reads a request's tenant as", to.Type)
+	}
+	symbol := codegen.BuildScalarTokens(key.TypeRef.Name).Symbol
+	if b.info.TenantUUIDType != "" && b.info.TenantUUIDType != symbol {
+		return Param{}, nil, unserved("the tenants of its tables are keyed by %s and %s", b.info.TenantUUIDType, symbol)
+	}
+	b.info.TenantUUIDType = symbol
+	return Param{Name: to.Tenant, GoName: "tenantID", GoType: "types." + symbol, IsUUID: true}, column, nil
 }
 
 // liveParents are the statements that stop an operation under a

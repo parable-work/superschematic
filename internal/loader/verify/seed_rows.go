@@ -2,6 +2,7 @@ package verify
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -29,6 +30,7 @@ func checkSeedRows(schema *ir.Schema, in Input, r *Result) {
 			r.errorf(td.Owner, "%s: @seedRows seeds the rows of a table of a DB service, and %s is not one", td.Name, td.Name)
 			continue
 		}
+		checkSeedRowsTenant(schema, td, r)
 		fields := map[string]*ir.FieldDef{}
 		for _, fd := range td.Fields {
 			if fd != nil {
@@ -119,4 +121,23 @@ func checkSeedRows(schema *ir.Schema, in Input, r *Result) {
 			seen[string(data)] = i
 		}
 	}
+}
+
+// checkSeedRowsTenant refuses @seedRows on a tenant-scoped table (#1128).
+// A seed row is one row of the deployment, which the migration writes
+// with no tenant, and a tenant-scoped table's tenant_id column is NOT NULL
+// with no default, so Postgres would refuse the row at the migration's
+// seed step. The way out is @tenantGlobal() on the table; where
+// tenancy.defaultScoped scoped it, the message says so.
+func checkSeedRowsTenant(schema *ir.Schema, td *ir.TypeDef, r *Result) {
+	if !td.TenantScoped || td.TenantGlobal {
+		return
+	}
+	why := fmt.Sprintf("%s is tenant-scoped", td.Name)
+	way := fmt.Sprintf("mark %s @tenantGlobal() in place of @tenantScoped() to seed it", td.Name)
+	if schema.Tenancy != nil && schema.Tenancy.DefaultScoped {
+		why = fmt.Sprintf("tenancy.defaultScoped makes %s tenant-scoped, as it does every table not marked @tenantGlobal()", td.Name)
+		way = fmt.Sprintf("mark %s @tenantGlobal() to seed it", td.Name)
+	}
+	r.errorf(td.Owner, "%s: @seedRows seeds rows of the deployment, which the migration writes with no tenant, and %s: its tenant_id column takes no row without one; %s", td.Name, why, way)
 }

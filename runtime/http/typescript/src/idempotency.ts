@@ -2,6 +2,7 @@ import type { SqlDatabase, SqlValue } from './d1.js';
 import { HttpProblem } from './problem.js';
 import { subtleSha256Hex } from './sha256.js';
 import { postgresPlaceholders, quoteIdentifier as quote } from './sql-text.js';
+import { NoTenantError, currentTenant } from './tenancy.js';
 
 /*
 Idempotency keys (D140). An operation declared @idempotent answers a
@@ -24,6 +25,15 @@ again. It is once per key but for that window.
 
 The Go runtime's idempotency package keeps the same rows and decides each
 request alike (runtime/http/testdata/idempotency_parity.json).
+
+Under tenancy the keys table is a tenant's as any other table is
+(#1122): with tenancy.defaultScoped it has a tenant column and is unique
+by tenant and lookup. Its IdempotencyTable names the column, and the
+store writes the active tenant in it, puts it first in the insert's
+conflict target and names it in every WHERE, so the same caller's same
+key at a second tenant is a row of its own. On Postgres each statement
+runs in a transaction that sets the tenant for row-level security; the
+sweep, which deletes every tenant's expired rows, sets its bypass.
 */
 
 /** The request header that carries the key. */
@@ -169,10 +179,29 @@ export interface IdempotencyTable {
     readonly startedAt: string;
     readonly expiresAt: string;
   };
+  /**
+   * The tenant column of a tenant-scoped table (#1122); absent for a
+   * global one. Every statement names the active tenant in it.
+   */
+  readonly tenant?: string;
 }
 
-/** One statement's rows and how many rows it changed. Placeholders are ?, in order. */
-export type IdempotencySql = (sql: string, values: readonly SqlValue[]) => Promise<{ readonly rows: readonly Record<string, unknown>[]; readonly changes: number }>;
+/**
+ * Whose rows a statement on a tenant-scoped table reads and writes
+ * (#1122): one tenant's, or, for the sweep, every tenant's.
+ */
+export type IdempotencyTenantScope = { readonly tenantId: string } | { readonly bypass: true };
+
+/**
+ * One statement's rows and how many rows it changed. Placeholders are ?,
+ * in order. tenant is set for a tenant-scoped table: a Postgres store runs
+ * the statement with the tenant, or the bypass, set for row-level security.
+ */
+export type IdempotencySql = (
+  sql: string,
+  values: readonly SqlValue[],
+  tenant?: IdempotencyTenantScope
+) => Promise<{ readonly rows: readonly Record<string, unknown>[]; readonly changes: number }>;
 
 /** How often begin starts over when another request changes the row under it. */
 const BEGIN_ATTEMPTS = 5;
@@ -181,32 +210,51 @@ const BEGIN_ATTEMPTS = 5;
 export function sqlIdempotencyStore(run: IdempotencySql, names: IdempotencyTable): IdempotencyStore {
   const table = quote(names.table);
   const column = Object.fromEntries(Object.entries(names.columns).map(([member, name]) => [member, quote(name)])) as Record<keyof IdempotencyTable['columns'], string>;
+  // A tenant's keys (#1122): each statement names the active tenant, first.
+  const tenantColumn = names.tenant === undefined ? undefined : quote(names.tenant);
+  const tenantOf = (): string => {
+    const tenant = currentTenant();
+    if (tenant === undefined) throw new NoTenantError(`no active tenant context: the idempotency keys of ${names.table} are a tenant's`);
+    return tenant.tenantId;
+  };
+  /** A row as a WHERE names it, by its tenant, when the table has one, and its lookup; their values; and the tenant. */
+  const row = (lookup: string): { readonly where: string; readonly values: SqlValue[]; readonly tenantId?: string; readonly scope?: IdempotencyTenantScope } => {
+    if (tenantColumn === undefined) return { where: `${column.lookup} = ?`, values: [lookup] };
+    const tenantId = tenantOf();
+    return { where: `${tenantColumn} = ? AND ${column.lookup} = ?`, values: [tenantId, lookup], tenantId, scope: { tenantId } };
+  };
   return {
     async begin(attempt) {
+      const keyed = row(attempt.lookup);
+      // The tenant's column leads the columns, the values and the conflict target.
+      const tenant = keyed.tenantId === undefined ? { column: '', value: '', values: [] } : { column: `${tenantColumn}, `, value: '?, ', values: [keyed.tenantId] };
       for (let tries = 0; tries < BEGIN_ATTEMPTS; tries++) {
         const inserted = await run(
-          `INSERT INTO ${table} (${column.lookup}, ${column.operation}, ${column.principal}, ${column.key}, ${column.requestHash}, ${column.state}, ${column.startedAt}, ${column.expiresAt}) VALUES (?, ?, ?, ?, ?, 'running', ?, ?) ON CONFLICT (${column.lookup}) DO NOTHING`,
-          [attempt.lookup, attempt.operation, attempt.principal, attempt.key, attempt.requestHash, attempt.now, attempt.expiresAt]
+          `INSERT INTO ${table} (${tenant.column}${column.lookup}, ${column.operation}, ${column.principal}, ${column.key}, ${column.requestHash}, ${column.state}, ${column.startedAt}, ${column.expiresAt}) VALUES (${tenant.value}?, ?, ?, ?, ?, 'running', ?, ?) ON CONFLICT (${tenant.column}${column.lookup}) DO NOTHING`,
+          [...tenant.values, attempt.lookup, attempt.operation, attempt.principal, attempt.key, attempt.requestHash, attempt.now, attempt.expiresAt],
+          keyed.scope
         );
         if (inserted.changes === 1) return { kind: 'started' };
         const found = await run(
-          `SELECT ${column.requestHash} AS request_hash, ${column.state} AS state, ${column.status} AS status, ${column.body} AS body, ${column.startedAt} AS started_at, ${column.expiresAt} AS expires_at FROM ${table} WHERE ${column.lookup} = ?`,
-          [attempt.lookup]
+          `SELECT ${column.requestHash} AS request_hash, ${column.state} AS state, ${column.status} AS status, ${column.body} AS body, ${column.startedAt} AS started_at, ${column.expiresAt} AS expires_at FROM ${table} WHERE ${keyed.where}`,
+          keyed.values,
+          keyed.scope
         );
-        const row = found.rows[0];
+        const held = found.rows[0];
         // Swept or abandoned since the insert found it: insert again.
-        if (row === undefined) continue;
-        const startedAt = Number(row.started_at);
-        const expired = Number(row.expires_at) <= attempt.now;
-        const stale = row.state === 'running' && startedAt < attempt.takeOverBefore;
-        if (!expired && row.request_hash !== attempt.requestHash) return { kind: 'mismatch' };
-        if (!expired && row.state === 'done') return { kind: 'replay', status: Number(row.status), body: String(row.body ?? '') };
+        if (held === undefined) continue;
+        const startedAt = Number(held.started_at);
+        const expired = Number(held.expires_at) <= attempt.now;
+        const stale = held.state === 'running' && startedAt < attempt.takeOverBefore;
+        if (!expired && held.request_hash !== attempt.requestHash) return { kind: 'mismatch' };
+        if (!expired && held.state === 'done') return { kind: 'replay', status: Number(held.status), body: String(held.body ?? '') };
         if (!expired && !stale) return { kind: 'running', startedAt };
         // An expired row, or a running one past the time limit, becomes
         // this request's, unless another request changed it first.
         const taken = await run(
-          `UPDATE ${table} SET ${column.requestHash} = ?, ${column.state} = 'running', ${column.status} = NULL, ${column.body} = NULL, ${column.startedAt} = ?, ${column.expiresAt} = ? WHERE ${column.lookup} = ? AND ${column.startedAt} = ? AND ${column.state} = ?`,
-          [attempt.requestHash, attempt.now, attempt.expiresAt, attempt.lookup, startedAt, String(row.state)]
+          `UPDATE ${table} SET ${column.requestHash} = ?, ${column.state} = 'running', ${column.status} = NULL, ${column.body} = NULL, ${column.startedAt} = ?, ${column.expiresAt} = ? WHERE ${keyed.where} AND ${column.startedAt} = ? AND ${column.state} = ?`,
+          [attempt.requestHash, attempt.now, attempt.expiresAt, ...keyed.values, startedAt, String(held.state)],
+          keyed.scope
         );
         if (taken.changes === 1) return { kind: 'started' };
       }
@@ -214,35 +262,42 @@ export function sqlIdempotencyStore(run: IdempotencySql, names: IdempotencyTable
       return { kind: 'running', startedAt: attempt.now };
     },
     async peek(attempt) {
+      const keyed = row(attempt.lookup);
       const found = await run(
-        `SELECT ${column.requestHash} AS request_hash, ${column.state} AS state, ${column.status} AS status, ${column.body} AS body, ${column.startedAt} AS started_at, ${column.expiresAt} AS expires_at FROM ${table} WHERE ${column.lookup} = ?`,
-        [attempt.lookup]
+        `SELECT ${column.requestHash} AS request_hash, ${column.state} AS state, ${column.status} AS status, ${column.body} AS body, ${column.startedAt} AS started_at, ${column.expiresAt} AS expires_at FROM ${table} WHERE ${keyed.where}`,
+        keyed.values,
+        keyed.scope
       );
-      const row = found.rows[0];
-      if (row === undefined) return { kind: 'none' };
-      const startedAt = Number(row.started_at);
-      const expired = Number(row.expires_at) <= attempt.now;
-      const stale = row.state === 'running' && startedAt < attempt.takeOverBefore;
-      if (!expired && row.request_hash !== attempt.requestHash) return { kind: 'mismatch' };
-      if (!expired && row.state === 'done') return { kind: 'replay', status: Number(row.status), body: String(row.body ?? '') };
+      const held = found.rows[0];
+      if (held === undefined) return { kind: 'none' };
+      const startedAt = Number(held.started_at);
+      const expired = Number(held.expires_at) <= attempt.now;
+      const stale = held.state === 'running' && startedAt < attempt.takeOverBefore;
+      if (!expired && held.request_hash !== attempt.requestHash) return { kind: 'mismatch' };
+      if (!expired && held.state === 'done') return { kind: 'replay', status: Number(held.status), body: String(held.body ?? '') };
       if (!expired && !stale) return { kind: 'running', startedAt };
       return { kind: 'none' };
     },
     async finish(lookup, startedAt, status, body) {
-      await run(`UPDATE ${table} SET ${column.state} = 'done', ${column.status} = ?, ${column.body} = ? WHERE ${column.lookup} = ? AND ${column.startedAt} = ? AND ${column.state} = 'running'`, [
-        status,
-        body,
-        lookup,
-        startedAt,
-      ]);
+      const keyed = row(lookup);
+      await run(
+        `UPDATE ${table} SET ${column.state} = 'done', ${column.status} = ?, ${column.body} = ? WHERE ${keyed.where} AND ${column.startedAt} = ? AND ${column.state} = 'running'`,
+        [status, body, ...keyed.values, startedAt],
+        keyed.scope
+      );
     },
     async abandon(lookup, startedAt) {
-      await run(`DELETE FROM ${table} WHERE ${column.lookup} = ? AND ${column.startedAt} = ? AND ${column.state} = 'running'`, [lookup, startedAt]);
+      const keyed = row(lookup);
+      await run(`DELETE FROM ${table} WHERE ${keyed.where} AND ${column.startedAt} = ? AND ${column.state} = 'running'`, [...keyed.values, startedAt], keyed.scope);
     },
     async sweep(now, limit) {
+      // Every tenant's expired rows, a row named by its tenant and lookup.
+      const named = tenantColumn === undefined ? column.lookup : `(${tenantColumn}, ${column.lookup})`;
+      const selected = tenantColumn === undefined ? column.lookup : `${tenantColumn}, ${column.lookup}`;
       const swept = await run(
-        `DELETE FROM ${table} WHERE ${column.lookup} IN (SELECT ${column.lookup} FROM ${table} WHERE ${column.expiresAt} <= ? ORDER BY ${column.expiresAt} LIMIT ?)`,
-        [now, limit]
+        `DELETE FROM ${table} WHERE ${named} IN (SELECT ${selected} FROM ${table} WHERE ${column.expiresAt} <= ? ORDER BY ${column.expiresAt} LIMIT ?)`,
+        [now, limit],
+        tenantColumn === undefined ? undefined : { bypass: true }
       );
       return swept.changes;
     },
@@ -252,13 +307,44 @@ export function sqlIdempotencyStore(run: IdempotencySql, names: IdempotencyTable
 /** What the Postgres store calls: a pg Pool, or a client of one. */
 export interface IdempotencyPgQueryable {
   query(config: { text: string; values: unknown[] }): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+  /**
+   * A client of the pool, which a tenant-scoped table's store takes for
+   * each statement, to run it in a transaction that sets the tenant for
+   * row-level security (#1122).
+   */
+  connect?(): Promise<IdempotencyPgQueryable & { query(text: string): Promise<unknown>; release(): void }>;
 }
 
 /** The store on Postgres, over a pg Pool. */
 export function postgresIdempotencyStore(pool: IdempotencyPgQueryable, names: IdempotencyTable): IdempotencyStore {
-  return sqlIdempotencyStore(async (sql, values) => {
-    const result = await pool.query({ text: postgresPlaceholders(sql), values: [...values] });
-    return { rows: result.rows, changes: result.rowCount ?? 0 };
+  return sqlIdempotencyStore(async (sql, values, tenant) => {
+    const config = { text: postgresPlaceholders(sql), values: [...values] };
+    if (tenant === undefined) {
+      const result = await pool.query(config);
+      return { rows: result.rows, changes: result.rowCount ?? 0 };
+    }
+    // The tenant, or the sweep's bypass, holds for the statement's own
+    // transaction alone, as the ORM sets it (#1122).
+    if (pool.connect === undefined) {
+      throw new Error(`postgresIdempotencyStore: the keys of ${names.table} are a tenant's, and the store needs a pool to set the tenant for each statement`);
+    }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      if ('tenantId' in tenant) {
+        await client.query({ text: "SELECT set_config('app.tenant_id', $1, true)", values: [tenant.tenantId] });
+      } else {
+        await client.query({ text: "SELECT set_config('app.tenant_bypass', 'on', true)", values: [] });
+      }
+      const result = await client.query(config);
+      await client.query('COMMIT');
+      return { rows: result.rows, changes: result.rowCount ?? 0 };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }, names);
 }
 

@@ -81,7 +81,7 @@ func TestIdempotentRoutesPlan(t *testing.T) {
 		}
 	}
 	if literal := output.IdempotencyTableLiteral(); !strings.HasPrefix(literal, "runtime::idempotency::Table {\n    table: \"idempotency_key\",\n    columns: runtime::idempotency::Columns {\n        lookup: \"lookup\",\n") ||
-		!strings.Contains(literal, "        request_hash: \"request_hash\",\n") || !strings.HasSuffix(literal, "        expires_at: \"expires_at\",\n    },\n}") {
+		!strings.Contains(literal, "        request_hash: \"request_hash\",\n") || !strings.HasSuffix(literal, "        expires_at: \"expires_at\",\n    },\n    tenant: None,\n}") {
 		t.Errorf("the table's literal:\n%s", literal)
 	}
 	if err := output.SetDeps(DepsInfo{}); err == nil || !strings.Contains(err.Error(), "@idempotent operations, whose keys its database keeps (D140), and its Deps names no database") {
