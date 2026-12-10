@@ -7,7 +7,8 @@ import { defineConfig, SchemaKind, TargetLanguage } from "@superschematic/schema
 // its authDb, so the sessions shop-api's sign-in starts authenticate its
 // callers too, and its database, whose queue StockLow its Rust worker
 // ReorderStock handles (D65). shop-orders' Go server and job call it
-// through the Go SDK when a checkout is placed. A Rust server holds no
+// through the Go SDK when a checkout is placed, and the site shop-web reads
+// its stock live through the TypeScript SDK. A Rust server holds no
 // bucket.
 export default defineConfig({
   name: "shop-stock",
@@ -20,12 +21,16 @@ export default defineConfig({
   outputs: {
     types: {
       [TargetLanguage.Go]: { enabled: true },
-      [TargetLanguage.Rust]: { enabled: true }
+      [TargetLanguage.Rust]: { enabled: true },
+      [TargetLanguage.TypeScript]: { enabled: true }
     },
     api: { enabled: true, language: "RUST" },
+    // The site shop-web reads listStock live through the TypeScript SDK's
+    // live client (#698).
     sdk: {
       [TargetLanguage.Go]: { enabled: true },
-      [TargetLanguage.Rust]: { enabled: true }
+      [TargetLanguage.Rust]: { enabled: true },
+      [TargetLanguage.TypeScript]: { enabled: true }
     }
   }
 });

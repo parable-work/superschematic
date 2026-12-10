@@ -586,7 +586,9 @@ lists has no live query yet: its frames do not address the result's rows.
 `examples/acme-shop`'s site `shop-web` reads `shop-api`'s `listProducts`,
 which is `@subscribable` over `shop-db`'s `@notifyChanges` `Product`
 table, through the live client with no UI library, and adds a product
-with an optimistic change. A new site's scaffold opens the live client of
+with an optimistic change. It reads `shop-stock`'s `listStock`, which is
+`@paginated`, filtered and `@subscribable` over `shop-db`'s `Inventory`
+table on the Rust server, a page at a time with `listStockPages`. A new site's scaffold opens the live client of
 each API it calls that has one, and reads the first read that takes no
 argument
 ([Static sites](/superschematic/guides/static-sites/#the-sites-code)).

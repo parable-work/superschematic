@@ -2,14 +2,18 @@ import { Generic, Identity } from "superscalar";
 import { Nullable, Validate } from "@superschematic/schema";
 import {
   Authenticated,
+  FilterBy,
   HttpMethod,
   docs,
   mcp,
+  paginated,
   publicRoute,
   requirePermission,
   requireService,
-  rest
+  rest,
+  subscribable
 } from "@superschematic/api";
+import { Inventory } from "@acme/shop-db";
 import { ShopOrders } from "@acme/shop-orders";
 
 // How many units of a product the warehouse holds: shop-db's Inventory row
@@ -53,9 +57,17 @@ export abstract class StockSoldInput {
 
 // Reading stock: anyone may.
 export class StockQueries {
+  // The stock of each product the warehouse holds, a page at a time, by
+  // product; filter[low] keeps the low ones, or the others (D106). A
+  // caller may subscribe to it (#696): the Rust server runs it again on
+  // each change to shop-db's Inventory table and streams each new page,
+  // which the live client beside shop-stock's TypeScript SDK keeps for the
+  // site shop-web (#698).
   @rest(HttpMethod.GET, "stock")
   @publicRoute
-  listStock(): StockView[] {
+  @paginated({ defaultLimit: 20, maxLimit: 100 })
+  @subscribable({ watches: [Inventory] })
+  listStock(filter: FilterBy<StockView, ["low"]>): StockView[] {
     throw new Error("schema declaration only");
   }
 

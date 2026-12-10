@@ -1,7 +1,7 @@
 {
   "name": "@acme/shop-web-site",
   "version": "0.0.0",
-  "description": "The shop's static site, which lists shop-api's products from the browser.",
+  "description": "The shop's static site, which lists shop-api's products and shop-stock's stock from the browser.",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,9 @@
   },
   "dependencies": {
     "@acme/shop-api-sdk": "workspace:*",
-    "@acme/shop-api-types": "workspace:*"
+    "@acme/shop-api-types": "workspace:*",
+    "@acme/shop-stock-sdk": "workspace:*",
+    "@acme/shop-stock-types": "workspace:*"
   },
   "devDependencies": {
     "typescript": "7.0.2"
