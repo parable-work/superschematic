@@ -95,7 +95,18 @@ This generates the complete set of routes under `/api/documents/{id}/collaborati
 
 ### Streaming committed signals to `SubscriptionHub`
 
-Wire `OrmOptions.onBehaviorSignals` with `behaviorSignalHook(hub)` so committed behavior signals (`draftUpdate`, `draftCommitted`, `draftDiscarded`, `presence`) publish to open SSE and multiplexed WebSocket subscribers after `COMMIT` (and drop automatically on rollback):
+A behavior's signals (`draftUpdate`, `draftCommitted`, `draftDiscarded`, `presence`) leave the repositories through `OrmOptions.onBehaviorSignals`, once the transaction that sent them commits. A rolled back transaction sends none. `behaviorSignalHook(hub)` publishes them to a `SubscriptionHub`, which sends each one to the SSE and multiplexed WebSocket streams open on its row as `event: signal`.
+
+A generated TypeScript server does this for you. When a database has a subscription hub, because an API on it serves a `@subscribable` read such as the draft's stream, and a table of it composes a behavior that sends signals, the entrypoint opens that database's repositories with `onBehaviorSignals: behaviorSignalHook(hub)`. A draft held open as a stream then gets `presence` when another editor calls `send-presence`, and `draftUpdate` and `draftCommitted` when an update commits.
+
+What a generated server does not do yet:
+
+- **Other processes.** Only the server's own repositories publish. A behavior worker, its drain on Workers, a job or a worker opens its repositories without a hub, so a signal sent there reaches no stream. No deadline sends a signal today, so this matters only when an implementation's worker or job calls an operation such as `applyUpdate`. The row's change notice still reaches the streams, which get the new draft as `event: data`. The server's Postgres listener already reads a signal carried in a change notice, but nothing sends one yet.
+- **Replicas.** The hook publishes to the hub of the process that ran the write. A stream held by another replica of the server is not sent the signal.
+- **Workers.** A server on Cloudflare Workers has no subscription hub, so its repositories publish no signals.
+- **Go and Rust.** The generated Go and Rust servers drop the signals the behaviors' core sends. Their draft streams get `event: data` only.
+
+To wire the hook by hand, for repositories you open yourself:
 
 ```ts
 import { behaviorSignalHook, createSubscriptionHub } from '@superschematic/http-runtime';
