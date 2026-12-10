@@ -816,13 +816,18 @@ export type FilterKind = 'uuid' | 'string' | 'enum' | 'int' | 'float' | 'decimal
 /** An operator of a filter, as the wire names it. */
 export type FilterOperator = 'eq' | 'ne' | 'in' | 'notIn' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'isNull';
 
-/** One field a list filters by: its name, its label, its kind, the operators it takes, and an enum's members. */
+/**
+ * One field a list filters by: its name, its label, its kind, the operators
+ * it takes, an enum's members, and, for a value that names an item of
+ * another list (RefersTo, D61), where the items to choose come from.
+ */
 export interface FilterField {
   readonly name: string;
   readonly label: string;
   readonly kind: FilterKind;
   readonly operators: readonly FilterOperator[];
   readonly options?: readonly Option[];
+  readonly choices?: ChoiceSource;
 }
 
 /**

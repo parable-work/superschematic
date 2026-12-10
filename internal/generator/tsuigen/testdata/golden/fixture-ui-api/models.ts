@@ -241,6 +241,7 @@ export const TicketViewRecord: RecordModel<TicketView> = {
     { name: 'priority', label: 'Priority', optional: false, shape: { kind: 'number' } },
     { name: 'open', label: 'Open', optional: false, shape: { kind: 'boolean' } },
     { name: 'watcherIds', label: 'Watchers', optional: true, shape: { kind: 'list', elem: { kind: 'text' } } },
+    { name: 'productId', label: 'Product', optional: true, shape: { kind: 'text' }, reference: productListProductsChoices },
   ],
 };
 
@@ -448,6 +449,7 @@ export const ticketResource: ResourceModel<FixtureUiApiSDK> = {
         { name: 'priority', label: 'Priority', kind: 'int', operators: ['eq', 'ne', 'in', 'notIn', 'gt', 'gte', 'lt', 'lte'] },
         { name: 'open', label: 'Open', kind: 'bool', operators: ['eq', 'ne', 'in', 'notIn'] },
         { name: 'title', label: 'Title', kind: 'string', operators: ['eq', 'ne', 'in', 'notIn', 'contains'] },
+        { name: 'productId', label: 'Product', kind: 'uuid', operators: ['eq', 'ne', 'in', 'notIn', 'isNull'], choices: productListProductsChoices },
       ],
     },
     search: 'q',

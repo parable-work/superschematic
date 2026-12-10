@@ -256,7 +256,7 @@ func TestAResourceIsItsTablesOperations(t *testing.T) {
 	}
 	l := r.List
 	if l == nil || l.Operation != "ticketListTicketsOperation" || !l.Paged || l.DefaultLimit != 2 || l.MaxLimit != 10 ||
-		l.SortParam != "sort" || l.DefaultSort != "title" || l.FilterParam != "filter" || len(l.FilterFields) != 3 || l.Search != "q" {
+		l.SortParam != "sort" || l.DefaultSort != "title" || l.FilterParam != "filter" || len(l.FilterFields) != 4 || l.Search != "q" {
 		t.Errorf("list %+v", l)
 	}
 	var actions []string
@@ -343,5 +343,29 @@ func TestASubscribableListReadsThroughTheLiveClient(t *testing.T) {
 	})
 	if f.pkg.LiveClass != "" || f.pkg.Resources[0].List.Live != "" {
 		t.Errorf("a list that is not @subscribable reads through %q: %q", f.pkg.LiveClass, f.pkg.Resources[0].List.Live)
+	}
+}
+
+// TestAReferenceFilterOffersItsChoices: a list filters by a field that
+// names an item of another list (RefersTo, D61), whose filter control
+// offers the items that list's options operation gives, as a form's
+// control of the same field does; a field that names nothing offers none.
+func TestAReferenceFilterOffersItsChoices(t *testing.T) {
+	f := loadFixture(t)
+	l := f.pkg.Resources[0].List
+	var product, title string
+	for _, literal := range l.FilterFields {
+		switch {
+		case strings.Contains(literal, "name: 'productId'"):
+			product = literal
+		case strings.Contains(literal, "name: 'title'"):
+			title = literal
+		}
+	}
+	if !strings.Contains(product, "choices: productListProductsChoices") {
+		t.Errorf("the product filter %q offers no choices", product)
+	}
+	if title == "" || strings.Contains(title, "choices") {
+		t.Errorf("the title filter %q", title)
 	}
 }

@@ -283,6 +283,10 @@ types:
       - name: watcherIds
         title: Watchers
         typeRef: { name: Identity.UUID, isArray: true }
+      - name: productId
+        title: Product
+        typeRef: { name: Identity.UUID }
+        references: { type: Product }
   # A new ticket.
   TicketInput:
     name: TicketInput
@@ -413,7 +417,8 @@ operationSets:
     operations:
       # The tickets, by title, two to a page unless the caller asks for up
       # to ten, searched by q, sorted by title or priority, and filtered by
-      # priority, whether open, and title; a subscriber hears each page
+      # priority, whether open, title, and the product, one of the
+      # products listProducts offers; a subscriber hears each page
       # again when a ticket changes.
       - name: listTickets
         typeRef: { name: TicketView, isArray: true }
@@ -430,6 +435,7 @@ operationSets:
             - { name: priority }
             - { name: open }
             - { name: title }
+            - { name: productId }
         arguments:
           - name: q
             typeRef: { name: string }

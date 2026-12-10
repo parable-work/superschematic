@@ -362,6 +362,7 @@ describe('a resource over table operations', () => {
       ['priority', 'int'],
       ['open', 'bool'],
       ['title', 'string'],
+      ['productId', 'uuid'],
     ]);
     expect(ticketResource.create).toBe(ticketCreateTicketOperation);
     expect(ticketResource.update).toBe(ticketUpdateTicketOperation);
@@ -588,7 +589,8 @@ function stream(options: { signal?: AbortSignal }) {
 /**
  * A live client over a fake SDK, whose ticket list's subscribe method
  * opens a stream the test pushes pages into, and whose list method fails:
- * a list read through the live client calls it never.
+ * a list read through the live client calls it never. Its product list is
+ * empty.
  */
 function liveOf() {
   const streams: { params: unknown; push(value: unknown): void; closed: boolean }[] = [];
@@ -602,6 +604,10 @@ function liveOf() {
       listTickets() {
         throw new Error('a live list refetched');
       },
+    },
+    // The product filter's choices.
+    product: {
+      listProducts: async () => ({ items: [], next: null }),
     },
   };
   return { live: new FixtureUiApiLive(sdk as unknown as FixtureUiApiSDK), sdk: sdk as unknown as FixtureUiApiSDK, streams };
@@ -659,5 +665,88 @@ describe('a list that stays current', () => {
     expect(text()).not.toContain('No coffee');
     expect(streams.length).toBe(1);
     await act(async () => view!.unmount());
+  });
+});
+
+/** A client whose fake answers the ticket list and the product list, and the requests it heard. */
+function shopClient() {
+  return clientOf(url =>
+    url.pathname === '/api/products'
+      ? { status: 200, body: { items: [product(PRODUCT_A, 'Anvil'), product(PRODUCT_B, 'Bellows')], next: null } }
+      : { status: 200, body: tickets }
+  );
+}
+
+/** The host elements of a rendered tree a test finds by type and props. */
+function hosts(view: { root: { findAll(match: (node: { type: unknown; props: Record<string, unknown> }) => boolean): { props: Record<string, any> }[] } }, type: string, props: Record<string, unknown>) {
+  return view.root.findAll(node => node.type === type && Object.entries(props).every(([key, value]) => node.props[key] === value));
+}
+
+describe('a list a reader types into', () => {
+  test('the search box waits for the reader to stop typing, and Enter sends it at once', async () => {
+    const { sdk, requests } = shopClient();
+    let view: any;
+    await act(async () => {
+      view = create(
+        <UIProvider client={sdk} permissions={['tickets.read']} typingDelay={30}>
+          <ResourceList resource={ticketResource} />
+        </UIProvider>
+      );
+    });
+    await settle();
+    const lists = () => requests.filter(request => request.url.pathname === '/api/tickets');
+    expect(lists().length).toBe(1);
+    const search = () => hosts(view, 'input', { 'aria-label': 'Search ticket' })[0]!;
+    for (const text of ['j', 'ja', 'jam']) {
+      await act(async () => search().props.onChange({ target: { value: text } }));
+    }
+    expect(lists().length).toBe(1);
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+    await settle();
+    expect(lists().length).toBe(2);
+    expect(lists()[1]!.url.searchParams.get('q')).toBe('jam');
+    await act(async () => search().props.onChange({ target: { value: 'jams' } }));
+    await act(async () => search().props.onKeyDown({ key: 'Enter', currentTarget: { value: 'jams' } }));
+    await settle();
+    expect(lists().length).toBe(3);
+    expect(lists()[2]!.url.searchParams.get('q')).toBe('jams');
+    await act(async () => view.unmount());
+  });
+
+  test('a filter by a reference offers the items of its list, and sends the one chosen', async () => {
+    const productFilter = list.filter!.fields.find(field => field.name === 'productId')!;
+    expect(productFilter.choices).toBe(productListProductsChoices);
+    const { sdk, requests } = shopClient();
+    let view: any;
+    await act(async () => {
+      view = create(
+        <UIProvider client={sdk} permissions={['tickets.read']} typingDelay={10}>
+          <ResourceList resource={ticketResource} />
+        </UIProvider>
+      );
+    });
+    await settle();
+    const select = () => hosts(view, 'select', { name: 'productId' })[0]!;
+    expect(select().findAll((node: any) => node.type === 'option').map((option: any) => option.children.join(''))).toEqual(['—', 'Anvil', 'Bellows']);
+    expect(hosts(view, 'input', { 'aria-label': 'Find a product' }).length).toBe(1);
+    await act(async () => select().props.onChange({ target: { value: PRODUCT_B } }));
+    await settle();
+    const last = requests.filter(request => request.url.pathname === '/api/tickets').at(-1)!;
+    expect(last.url.searchParams.get('filter[productId]')).toBe(PRODUCT_B);
+    // Is one of: a checkbox per item, the one chosen still checked.
+    const operator = hosts(view, 'select', { 'aria-label': 'Product: how to compare' })[0]!;
+    await act(async () => operator.props.onChange({ target: { value: 'in' } }));
+    const boxes = () => hosts(view, 'input', { type: 'checkbox' }).filter((box: any) => box.props.value === PRODUCT_A || box.props.value === PRODUCT_B);
+    expect(boxes().map((box: any) => [box.props.value, box.props.checked])).toEqual([
+      [PRODUCT_A, false],
+      [PRODUCT_B, true],
+    ]);
+    await act(async () => boxes()[0]!.props.onChange({ target: { checked: true } }));
+    await settle();
+    const both = requests.filter(request => request.url.pathname === '/api/tickets').at(-1)!;
+    expect(both.url.searchParams.get('filter[productId][in]')).toBe(`${PRODUCT_B},${PRODUCT_A}`);
+    await act(async () => view.unmount());
   });
 });

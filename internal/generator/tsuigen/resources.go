@@ -291,13 +291,16 @@ func (g *generator) liveList(m modeled) string {
 }
 
 // filterFieldLiteral writes one field a list filters by: its name, its
-// label, its kind, its operators, and an enum's options.
+// label, its kind, its operators, an enum's options, and, for the item's
+// own field that names an item of another list (RefersTo, D61), where its
+// choices come from, as a form's control of the field takes them.
 func (g *generator) filterFieldLiteral(field *ir.FilterField, item *uimodel.Record) string {
 	label := uimodel.Humanize(field.Name)
+	var own *uimodel.RecordField
 	if item != nil && field.Path == "" {
 		for _, f := range item.Fields {
 			if f.Def.Name == field.Name {
-				label = f.Label
+				label, own = f.Label, f
 			}
 		}
 	}
@@ -310,6 +313,17 @@ func (g *generator) filterFieldLiteral(field *ir.FilterField, item *uimodel.Reco
 	if field.Kind == ir.FilterKindEnum && field.TypeRef != nil {
 		if enum := g.schemas.Enum(field.TypeRef.Name); enum != nil {
 			props = append(props, "options: "+g.enum(enum).Const)
+		}
+	}
+	if own != nil {
+		holder := item.Type.Name + "." + own.Def.Name
+		ref, err := uimodel.FieldReference(g.opts.Schema, g.opts.Dependencies, item.Type, own.Def)
+		if err != nil {
+			g.note(fmt.Sprintf("%s refers to an item the models ignore: %v", holder, err))
+		} else if ref != nil {
+			if c := g.choiceOf(holder, ref); c != nil {
+				props = append(props, "choices: "+c.Const)
+			}
 		}
 	}
 	return "{ " + strings.Join(props, ", ") + " }"

@@ -298,6 +298,13 @@ The `./react` entry renders a resource with five components:
 `ResourceList` (a search box, a filter per field with its operator, a
 table whose sortable columns sort it, each item's actions, and a pager),
 `ResourceDetail`, `ResourceCreate`, `ResourceEdit` and `ActionButton`.
+The list reads its search box and a filter's text once the reader stops
+typing, 300 milliseconds after the last key or at once on Enter;
+`UIProvider`'s `typingDelay` changes the wait. A filter by a field that
+names an item of another list (`RefersTo`) offers that list's items, as
+a form's control of the field does: a select of one for `is` and
+`is not`, and a checkbox per item for `is one of` and `is none of`,
+searched as the reader types when the options operation searches.
 An action that needs no more than the item's key is a button, and a
 delete asks for a second click; any other opens its form. There is no
 router: a site puts each view on a page of its own and moves between them

@@ -10,7 +10,7 @@
 // components hold no style: each element has a class name, sf-<part>, for
 // a site's own CSS. A site imports the ones it wants and writes the rest.
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { ReactNode } from 'react';
+import type { InputHTMLAttributes, ReactNode } from 'react';
 import {
   allows,
   errorsOf,
@@ -92,20 +92,92 @@ export interface UIContextValue {
    * resource's views then ask GET auth/me for none of their own.
    */
   readonly permissions?: readonly string[];
+  /**
+   * How long, in milliseconds, a search box or a filter's text waits for
+   * the next key before a list or a picker reads it: TYPING_DELAY_MS when
+   * absent.
+   */
+  readonly typingDelay?: number;
 }
 
 const UIContext = createContext<UIContextValue>({});
 
 /** Gives the components below it a client of the API's SDK and its live client, the app's choices, and the caller's permissions. */
 export function UIProvider(props: UIContextValue & { readonly children?: ReactNode }): ReactNode {
-  const { client, live, choices, permissions, children } = props;
-  const value = useMemo(() => ({ client, live, choices, permissions }), [client, live, choices, permissions]);
+  const { client, live, choices, permissions, typingDelay, children } = props;
+  const value = useMemo(() => ({ client, live, choices, permissions, typingDelay }), [client, live, choices, permissions, typingDelay]);
   return <UIContext.Provider value={value}>{children}</UIContext.Provider>;
 }
 
 /** The client and the app's choices a UIProvider above gives. */
 export function useUI(): UIContextValue {
   return useContext(UIContext);
+}
+
+// ---------------------------------------------------------------------------
+// Typing
+
+/** How long a search box or a filter's text waits for the next key before a list or a picker reads it. */
+export const TYPING_DELAY_MS = 300;
+
+/**
+ * A text input whose changes wait for the reader to stop typing: onChange
+ * hears the text once delay passes with no key (a UIProvider's typingDelay,
+ * else TYPING_DELAY_MS), or at once on Enter or when the input loses focus,
+ * so a list reads once per word, not once per key. A value given from
+ * outside replaces the text.
+ */
+export function DebouncedInput(
+  props: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> & {
+    readonly value: string;
+    readonly onChange: (value: string) => void;
+    readonly delay?: number;
+  }
+): ReactNode {
+  const { value, onChange, delay, onBlur, onKeyDown, ...rest } = props;
+  const ui = useUI();
+  const wait = delay ?? ui.typingDelay ?? TYPING_DELAY_MS;
+  const [text, setText] = useState(value);
+  const sent = useRef(value);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    if (value !== sent.current) {
+      clearTimeout(timer.current);
+      sent.current = value;
+      setText(value);
+    }
+  }, [value]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const flush = (next: string) => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    if (next !== sent.current) {
+      sent.current = next;
+      latest.current(next);
+    }
+  };
+  return (
+    <input
+      {...rest}
+      value={text}
+      onChange={event => {
+        const next = event.target.value;
+        setText(next);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => flush(next), wait);
+      }}
+      onBlur={event => {
+        flush(event.target.value);
+        onBlur?.(event);
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Enter') flush(event.currentTarget.value);
+        onKeyDown?.(event);
+      }}
+    />
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -380,8 +452,9 @@ export function useChoices(source: ChoiceSource, search?: string): ChoicesState 
 /**
  * The control of a value that names an item of another list (RefersTo,
  * D61): a select of the items its options operation lists, and for one
- * that searches, a search box above it whose text the operation searches
- * by. The value already held stays a choice while the list lacks it.
+ * that searches, a search box above it whose text, once the reader stops
+ * typing, the operation searches by. The value already held stays a
+ * choice while the list lacks it.
  */
 function ReferenceControl(props: {
   readonly source: ChoiceSource;
@@ -398,13 +471,13 @@ function ReferenceControl(props: {
   return (
     <span className="sf-reference">
       {source.search ? (
-        <input
+        <DebouncedInput
           className="sf-control sf-reference-search"
           type="search"
           aria-label={`Find a ${source.noun.toLowerCase()}`}
           value={search}
           disabled={common.disabled}
-          onChange={event => setSearch(event.target.value)}
+          onChange={setSearch}
         />
       ) : null}
       <ChoiceSelect choices={[...held, ...choices]} value={value} onChange={onChange} common={common} required={required} />
@@ -1025,7 +1098,11 @@ function filterInputType(field: FilterField): string {
   }
 }
 
-/** The value control of one filter: a select of yes and no, of an enum's members, checkboxes of them, or an input. */
+/**
+ * The value control of one filter: a select of yes and no, the items of a
+ * reference's list, a select of an enum's members, checkboxes of them, or
+ * an input whose text the list reads once the reader stops typing.
+ */
 function FilterValue(props: { readonly field: FilterField; readonly entry: FilterEntry; readonly onChange: (entry: FilterEntry) => void; readonly id: string }): ReactNode {
   const { field, entry, onChange, id } = props;
   const text = typeof entry.value === 'string' ? entry.value : entry.value.join(',');
@@ -1040,6 +1117,9 @@ function FilterValue(props: { readonly field: FilterField; readonly entry: Filte
         <option value="false">No</option>
       </select>
     );
+  }
+  if (field.choices !== undefined) {
+    return <ReferenceFilter source={field.choices} name={field.name} entry={entry} many={many} onChange={onChange} id={id} />;
   }
   if (field.options !== undefined && many) {
     const checked = new Set(typeof entry.value === 'string' ? entry.value.split(',').filter(v => v !== '') : entry.value);
@@ -1063,15 +1143,76 @@ function FilterValue(props: { readonly field: FilterField; readonly entry: Filte
     return <ChoiceSelect choices={field.options} value={text} onChange={value => onChange({ ...entry, value: String(value ?? '') })} common={{ id, name: field.name, className: 'sf-control' }} required={false} />;
   }
   return (
-    <input
+    <DebouncedInput
       className="sf-control"
       id={id}
       aria-label={label}
       type={many ? 'text' : filterInputType(field)}
       placeholder={many ? 'Values, separated by commas' : undefined}
       value={text}
-      onChange={event => onChange({ ...entry, value: event.target.value })}
+      onChange={value => onChange({ ...entry, value })}
     />
+  );
+}
+
+/**
+ * The value control of a filter of a field that names an item of another
+ * list (RefersTo, D61): the items its options operation lists, searched as
+ * the reader types when it searches; a select of one for is and is not,
+ * and a checkbox per item for is one of and is none of. A value chosen
+ * stays a choice, by the label it was chosen by, while the list lacks it.
+ */
+function ReferenceFilter(props: {
+  readonly source: ChoiceSource;
+  readonly name: string;
+  readonly entry: FilterEntry;
+  readonly many: boolean;
+  readonly onChange: (entry: FilterEntry) => void;
+  readonly id: string;
+}): ReactNode {
+  const { source, name, entry, many, onChange, id } = props;
+  const [search, setSearch] = useState('');
+  const loaded = useChoices(source, search);
+  const choices = loaded.status === 'success' ? loaded.choices : [];
+  const seen = useRef(new Map<string, string>());
+  for (const choice of choices) seen.current.set(choice.value, choice.label);
+  const values = (typeof entry.value === 'string' ? (many ? entry.value.split(',') : [entry.value]) : [...entry.value]).map(value => value.trim()).filter(value => value !== '');
+  const held = values.filter(value => !choices.some(choice => choice.value === value)).map(value => ({ value, label: seen.current.get(value) ?? value }));
+  const all = [...held, ...choices];
+  const noun = source.noun.toLowerCase();
+  return (
+    <span className="sf-reference">
+      {source.search ? (
+        <DebouncedInput className="sf-control sf-reference-search" type="search" aria-label={`Find a ${noun}`} value={search} onChange={setSearch} />
+      ) : null}
+      {many ? (
+        <span className="sf-group">
+          {all.map(choice => (
+            <label key={choice.value} className="sf-option">
+              <input
+                type="checkbox"
+                value={choice.value}
+                checked={values.includes(choice.value)}
+                onChange={event =>
+                  onChange({ ...entry, value: event.target.checked ? [...values, choice.value] : values.filter(value => value !== choice.value) })
+                }
+              />
+              {choice.label}
+            </label>
+          ))}
+        </span>
+      ) : (
+        <ChoiceSelect
+          choices={all}
+          value={values[0] ?? ''}
+          onChange={value => onChange({ ...entry, value: String(value ?? '') })}
+          common={{ id, name, className: 'sf-control' }}
+          required={false}
+        />
+      )}
+      {loaded.status === 'loading' ? <span className="sf-loading">Loading…</span> : null}
+      {loaded.status === 'error' ? <span className="sf-errors">The {noun} list could not be loaded.</span> : null}
+    </span>
   );
 }
 
@@ -1226,8 +1367,9 @@ function Actions<Client>(props: {
 }
 
 /**
- * A resource's list: its search box, its filters, a table of its items
- * whose sortable columns sort it, each item's actions, and its pager.
+ * A resource's list: its search box and its filters, which it reads once
+ * the reader stops typing, a table of its items whose sortable columns
+ * sort it, each item's actions, and its pager.
  * onSelect hears an item chosen, onCreate the New button, onAction an
  * action's result, after which the page loads again, unless the list reads
  * through the live client, which keeps it current. args are the parents a
@@ -1273,12 +1415,12 @@ export function ResourceList<Client>(props: {
     <section className="sf-resource sf-resource-list" data-resource={resource.table}>
       <div className="sf-toolbar">
         {list.search !== undefined ? (
-          <input
+          <DebouncedInput
             className="sf-control sf-search"
             type="search"
             aria-label={`Search ${noun}`}
             value={state.search}
-            onChange={event => setState(refine(state, { search: event.target.value }))}
+            onChange={search => setState(current => refine(current, { search }))}
           />
         ) : null}
         {resource.create !== undefined && onCreate !== undefined && allows(permissions, resource.create) ? (
@@ -1288,7 +1430,7 @@ export function ResourceList<Client>(props: {
         ) : null}
         <Actions resource={resource} scope="table" permissions={permissions} args={args} client={client} onDone={done} />
       </div>
-      <FilterControls list={list} filters={state.filters} errors={errors} onChange={filters => setState(refine(state, { filters }))} />
+      <FilterControls list={list} filters={state.filters} errors={errors} onChange={filters => setState(current => refine(current, { filters }))} />
       <ErrorList errors={errors} path="" />
       {load.status === 'error' ? (
         <p className="sf-errors" role="alert">
