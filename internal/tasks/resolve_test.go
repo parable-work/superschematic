@@ -270,6 +270,29 @@ func TestSchemaResolverNarrowsNonServiceFilesAndSupportsExclude(t *testing.T) {
 			require.Equal(t, []string{"schemas/bun.lock"}, spec.Exclude)
 		}
 	})
+
+	t.Run("parent-directory reference to schemas root does not sweep sibling directories", func(t *testing.T) {
+		files := testFiles()
+		files["schemas/data/seed.json"] = MemoryFile{Data: []byte(`{"seed":true}`)}
+		files["schemas/data/nested/fixtures.yaml"] = MemoryFile{Data: []byte("rows: []\n")}
+		files["schemas/shared/helpers.ts"] = MemoryFile{Data: []byte("export const helper = 1;\n")}
+		files["schemas/services/shop-db/check.test.ts"] = MemoryFile{Data: []byte(
+			`import { join } from "node:path";` + "\n" +
+				`const root = join(import.meta.dir, "../..");` + "\n" +
+				`export const dir = root;` + "\n",
+		)}
+		files["schemas/services/shop-db/src/deep.test.ts"] = MemoryFile{Data: []byte(
+			`const root = "../../..";` + "\n" +
+				`export const r = root;` + "\n",
+		)}
+
+		res, err := resolve(t, files, ir.TaskSchemaInput, `{"service":"shop-db","root":"schemas"}`)
+		require.NoError(t, err)
+		require.Contains(t, res.Paths, "schemas/tsconfig.base.json")
+		require.NotContains(t, res.Paths, "schemas/data/seed.json")
+		require.NotContains(t, res.Paths, "schemas/data/nested/fixtures.yaml")
+		require.NotContains(t, res.Paths, "schemas/shared/helpers.ts")
+	})
 }
 
 func TestSchemaResolverReadsTheNamingFilesCacheInputs(t *testing.T) {
