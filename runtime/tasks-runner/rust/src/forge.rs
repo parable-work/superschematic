@@ -2,9 +2,10 @@ use superschematic_tasks_forge_api_sdk::{ClientConfig, SDKError, TasksForgeApiSd
 pub use superschematic_tasks_forge_api_types::{
     AttestationEvidence, CheckClaim, CheckHeartbeatInput, CheckHeartbeatResult,
     CheckOutputListView, CheckOutputView, CheckResult, CheckView, ClaimCheckInput, ClaimedCheck,
-    ClaimedUsedOutput, InputDigest, OutputKeyBy, OutputKind, PlannedTask, PlannedTaskUse,
-    RegisterRunnerInput, ReportCheckInput, ReportCheckOutputInput, ReportPlanInput,
-    ReportPlanResult, RunnerListView, RunnerStatus, RunnerView, ServiceSpec, SubmittedPlan,
+    ClaimedUsedOutput, EphemeralMountSpec, InputDigest, OutputKeyBy, OutputKind, PlannedTask,
+    PlannedTaskUse, RegisterRunnerInput, ReportCheckInput, ReportCheckOutputInput, ReportPlanInput,
+    ReportPlanResult, RunnerListView, RunnerStatus, RunnerView, ServiceResourcesSpec, ServiceSpec,
+    SubmittedPlan,
 };
 
 use crate::error::{format_api_error, Error};

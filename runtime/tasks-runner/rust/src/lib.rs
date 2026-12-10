@@ -27,7 +27,7 @@ pub use config::{
     DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 pub use error::Error;
-pub use forge::{ForgeClient, ServiceSpec};
+pub use forge::{EphemeralMountSpec, ForgeClient, ServiceResourcesSpec, ServiceSpec};
 pub use health::{health_router, shutdown_signal, HealthServer, RunnerStateHandle};
 pub use host_exec::{
     build_host_env, collect_matching_paths, validate_claim_for_host, DEFAULT_HOST_ENV_ALLOWLIST,
