@@ -3112,6 +3112,20 @@ class TableRepository implements PlainRepository<Values> {
     return this.column(this.def.key);
   }
 
+  /**
+   * The key of type's row a behavior signal is about as a change notice
+   * holds it (#1078, #1169): a UUID key hyphenated, as the trigger's
+   * `<column>::text` writes it and a stream's watch compares it, where the
+   * core holds the row's key in its wire form, base62; any other key as
+   * the core holds it. Null for a signal about no row.
+   */
+  private signalKey(type: string, key: string | null | undefined): string | null {
+    if (key === undefined || key === null) return null;
+    const repository = this.def.name === type ? this : Object.values(this.peers).find(peer => peer.def.name === type);
+    if (repository === undefined || !repository.keyColumn().uuid || uuidValue(key) === undefined) return key;
+    return uuidToDb(key);
+  }
+
   private audit(name: NonNullable<TableColumn['audit']>): TableColumn | undefined {
     return this.def.columns.find(c => c.audit === name);
   }
@@ -6394,7 +6408,7 @@ class TableRepository implements PlainRepository<Values> {
           const layoutTypes = this.orm.rules?.types;
           const mapped: BehaviorSignal[] = emitted.map(sig => ({
             table: layoutTypes?.[sig.row.type]?.table ?? sig.row.type,
-            key: sig.row.key ?? null,
+            key: this.signalKey(sig.row.type, sig.row.key),
             useId: sig.useId,
             name: sig.name,
             data: sig.data,

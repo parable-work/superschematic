@@ -14,7 +14,10 @@ and deliver them via OrmOptions.onBehaviorSignals once COMMIT succeeds.
 export interface BehaviorSignal {
   /** Unquoted SQL table name of the row the signal is about. */
   readonly table: string;
-  /** Primary key of the row the signal is about. */
+  /**
+   * Primary key of the row the signal is about, as a change notice holds it
+   * (#1078): a UUID key hyphenated, as a stream's watch compares it.
+   */
   readonly key: unknown;
   /** Behavior use id that declared the signal. */
   readonly useId: string;
