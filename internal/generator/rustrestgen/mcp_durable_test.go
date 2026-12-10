@@ -241,3 +241,31 @@ func mustLoad(t *testing.T, service string) *ir.Schema {
 	}
 	return schema
 }
+
+// TestMcpEventTablesNameTheirTenant: a @tenantScoped log and subscriptions
+// hand the event set their tenant column, so its statements name the
+// tenant, and @tenantGlobal ones, or ones of no tenancy, do not (#1166).
+func TestMcpEventTablesNameTheirTenant(t *testing.T) {
+	db := mustLoad(t, mcpDurableDB)
+	w := wiringOf(db, false)
+	if w.McpEventLogTableExpr() != "&McpEventLogTable::DEFAULT" || w.McpEventSubscriptionTableExpr() != "&McpEventSubscriptionTable::DEFAULT" {
+		t.Fatalf("no tenancy: %s, %s", w.McpEventLogTableExpr(), w.McpEventSubscriptionTableExpr())
+	}
+	for _, part := range []string{ir.MCPEventsPartLog, ir.MCPEventsPartSubscriptions} {
+		db.MCPEventsPart(part).TenantScoped = true
+	}
+	w = wiringOf(db, false)
+	if got, want := w.McpEventLogTableExpr(), "&McpEventLogTable {\n            tenant: Some(\"tenant_id\"),\n            ..McpEventLogTable::DEFAULT\n        }"; got != want {
+		t.Errorf("a tenant's log:\n%s\nwant\n%s", got, want)
+	}
+	if got, want := w.McpEventSubscriptionTableExpr(), "&McpEventSubscriptionTable {\n                tenant: Some(\"tenant_id\"),\n                ..McpEventSubscriptionTable::DEFAULT\n            }"; got != want {
+		t.Errorf("a tenant's subscriptions:\n%s\nwant\n%s", got, want)
+	}
+	for _, part := range []string{ir.MCPEventsPartLog, ir.MCPEventsPartSubscriptions} {
+		db.MCPEventsPart(part).TenantGlobal = true
+	}
+	w = wiringOf(db, false)
+	if w.McpEventLogTenant != "" || w.McpEventSubscriptionsTenant != "" {
+		t.Errorf("@tenantGlobal tables: %q, %q, want no tenant", w.McpEventLogTenant, w.McpEventSubscriptionsTenant)
+	}
+}
