@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -10,6 +11,9 @@ use superschematic_tasks::{
     decode_file, decode_plan, digest_image, digest_value, has_wildcard, File, Output, Plan,
     OUTPUT_IMAGE, OUTPUT_PATHS, OUTPUT_VALUE,
 };
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
+use tokio::time::MissedTickBehavior;
 
 use crate::config::{GitMode, RunnerConfig, RunnerServiceStatus};
 use crate::error::Error;
@@ -23,10 +27,9 @@ use crate::pods::{
     ExecutionView, PodsClient, StartExecutionInput,
 };
 
-const WORKSPACE_DIR: &str = "/workspace";
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(15);
 
-/// Stateful CI runner orchestrating the forge claim loop and pod executions.
+/// Stateful CI runner orchestrating the concurrent forge claim pool and pod executions.
 pub struct Runner {
     config: RunnerConfig,
     forge: ForgeClient,
@@ -34,6 +37,20 @@ pub struct Runner {
     runner_id: Option<String>,
     template_id: Option<String>,
     sandbox_profile: String,
+    templates: Arc<Mutex<BTreeMap<String, String>>>,
+    repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
+}
+
+/// Immutable shared context cloned into each concurrent check execution task.
+#[derive(Clone)]
+struct WorkerContext {
+    config: RunnerConfig,
+    forge: ForgeClient,
+    pods: PodsClient,
+    default_template_id: String,
+    sandbox_profile: String,
+    templates: Arc<Mutex<BTreeMap<String, String>>>,
+    repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +72,8 @@ impl Runner {
             runner_id: None,
             template_id: None,
             sandbox_profile: String::from("default"),
+            templates: Arc::new(Mutex::new(BTreeMap::new())),
+            repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
 
@@ -67,6 +86,8 @@ impl Runner {
             runner_id: None,
             template_id: None,
             sandbox_profile: String::from("default"),
+            templates: Arc::new(Mutex::new(BTreeMap::new())),
+            repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -87,9 +108,9 @@ impl Runner {
     /// Queries pod capabilities, ensures a pod template exists, and registers
     /// this runner with the forge.
     pub async fn bootstrap(&mut self) -> Result<String, Error> {
-        fs::create_dir_all(self.blobs_dir())?;
-        fs::create_dir_all(self.plans_dir())?;
-        fs::create_dir_all(self.git_dir())?;
+        fs::create_dir_all(self.config.output_store.join("blobs"))?;
+        fs::create_dir_all(self.config.output_store.join("plans"))?;
+        fs::create_dir_all(self.config.output_store.join("git"))?;
 
         if let Ok(caps) = self.pods.capabilities().await {
             if let Some(first) = caps.profiles.first() {
@@ -113,7 +134,7 @@ impl Runner {
                         name: format!("tasks-runner-{}", self.config.name),
                         digest,
                         image_ref: self.config.pods_image_ref.clone(),
-                        default_workdir: Some(WORKSPACE_DIR.to_string()),
+                        default_workdir: Some(self.config.workspace_dir.clone()),
                     })
                     .await?
             }
@@ -135,49 +156,148 @@ impl Runner {
         Ok(runner_id)
     }
 
-    /// Runs the claim-and-execute loop. In `--once` mode, drains all available
-    /// checks until `claim` returns `null` and returns the count of executed checks.
+    fn worker_context(&self) -> Result<Arc<WorkerContext>, Error> {
+        let default_template_id = self
+            .template_id
+            .clone()
+            .ok_or_else(|| Error::Pods("runner not bootstrapped: missing template_id".into()))?;
+        Ok(Arc::new(WorkerContext {
+            config: self.config.clone(),
+            forge: self.forge.clone(),
+            pods: self.pods.clone(),
+            default_template_id,
+            sandbox_profile: self.sandbox_profile.clone(),
+            templates: Arc::clone(&self.templates),
+            repo_locks: Arc::clone(&self.repo_locks),
+        }))
+    }
+
+    /// Runs the concurrent claim-and-execute pool. In `--once` mode, drains all
+    /// available checks until `claim` returns `null` and all in-flight checks
+    /// finish, returning the count of executed checks.
     pub async fn run(&mut self) -> Result<usize, Error> {
         if self.runner_id.is_none() {
             self.bootstrap().await?;
         }
         let runner_id = self.runner_id.clone().expect("bootstrapped runner_id");
+        let ctx = self.worker_context()?;
+
+        let mut join_set: JoinSet<(u32, u32, Result<(), Error>)> = JoinSet::new();
+        let mut in_flight_cores: u32 = 0;
+        let mut in_flight_memory_gb: u32 = 0;
         let mut processed = 0usize;
-        let mut last_heartbeat = Instant::now();
+        let mut first_error: Option<Error> = None;
+
+        let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(1));
+        let mut heartbeat = tokio::time::interval(LEASE_RENEW_INTERVAL);
+        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // Consume the immediate first tick so we heartbeat after one full interval.
+        heartbeat.tick().await;
 
         loop {
-            if last_heartbeat.elapsed() >= LEASE_RENEW_INTERVAL {
-                let _ = self.forge.heartbeat_runner(&runner_id).await;
-                last_heartbeat = Instant::now();
+            if first_error.is_none() {
+                while join_set.len() < self.config.max_concurrency {
+                    let free_cores = self.config.cores.saturating_sub(in_flight_cores);
+                    let free_memory_gb = self.config.memory_gb.saturating_sub(in_flight_memory_gb);
+                    if free_cores == 0 || free_memory_gb == 0 {
+                        break;
+                    }
+                    let claimed = match self
+                        .forge
+                        .claim(ClaimCheckInput {
+                            runner_id: runner_id.clone(),
+                            labels: self.config.labels.clone(),
+                            free_cores: i64::from(free_cores),
+                            free_memory_gb: i64::from(free_memory_gb),
+                        })
+                        .await
+                    {
+                        Ok(c) => c,
+                        Err(err) => {
+                            first_error = Some(err);
+                            break;
+                        }
+                    };
+                    let Some(claim) = claimed else {
+                        break;
+                    };
+                    let req_cores = claim_resource(claim.cores, free_cores);
+                    let req_mem = claim_resource(claim.memory_gb, free_memory_gb);
+                    in_flight_cores = in_flight_cores.saturating_add(req_cores);
+                    in_flight_memory_gb = in_flight_memory_gb.saturating_add(req_mem);
+                    let worker_ctx = Arc::clone(&ctx);
+                    join_set.spawn(async move {
+                        let res = worker_ctx.execute_claimed_check(&claim).await;
+                        (req_cores, req_mem, res)
+                    });
+                }
             }
 
-            let claimed = self
-                .forge
-                .claim(ClaimCheckInput {
-                    runner_id: runner_id.clone(),
-                    labels: self.config.labels.clone(),
-                    free_cores: i64::from(self.config.cores),
-                    free_memory_gb: i64::from(self.config.memory_gb),
-                })
-                .await?;
-
-            match claimed {
-                Some(claim) => {
-                    self.execute_claimed_check(&claim).await?;
-                    processed += 1;
+            if join_set.is_empty() {
+                if let Some(err) = first_error {
+                    return Err(err);
                 }
-                None => {
-                    if self.config.once {
-                        return Ok(processed);
+                if self.config.once {
+                    return Ok(processed);
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(poll_interval) => {}
+                    _ = heartbeat.tick() => {
+                        let _ = self.forge.heartbeat_runner(&runner_id).await;
                     }
-                    tokio::time::sleep(Duration::from_millis(self.config.poll_interval_ms)).await;
                 }
+                continue;
+            }
+
+            let can_poll_more = first_error.is_none()
+                && join_set.len() < self.config.max_concurrency
+                && self.config.cores.saturating_sub(in_flight_cores) > 0
+                && self.config.memory_gb.saturating_sub(in_flight_memory_gb) > 0;
+
+            tokio::select! {
+                Some(joined) = join_set.join_next() => {
+                    match joined {
+                        Ok((req_cores, req_mem, res)) => {
+                            in_flight_cores = in_flight_cores.saturating_sub(req_cores);
+                            in_flight_memory_gb = in_flight_memory_gb.saturating_sub(req_mem);
+                            match res {
+                                Ok(()) => processed += 1,
+                                Err(err) => {
+                                    if first_error.is_none() {
+                                        first_error = Some(err);
+                                    }
+                                }
+                            }
+                        }
+                        Err(join_err) => {
+                            if first_error.is_none() {
+                                first_error = Some(Error::Execution(format!("worker task panicked: {join_err}")));
+                            }
+                        }
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    let _ = self.forge.heartbeat_runner(&runner_id).await;
+                }
+                _ = tokio::time::sleep(poll_interval), if can_poll_more => {}
             }
         }
     }
 
     /// Executes one claimed check (either `plan` or a concrete task).
     pub async fn execute_claimed_check(&self, claim: &CheckClaim) -> Result<(), Error> {
+        let ctx = self.worker_context()?;
+        ctx.execute_claimed_check(claim).await
+    }
+}
+
+fn claim_resource(requested: Option<i64>, available: u32) -> u32 {
+    let raw = requested.unwrap_or(1).max(1);
+    u32::try_from(raw).unwrap_or(available).min(available)
+}
+
+impl WorkerContext {
+    async fn execute_claimed_check(&self, claim: &CheckClaim) -> Result<(), Error> {
         let start = Instant::now();
         let pod_id = self.provision_pod(claim).await?;
         let outcome = if claim.check.name == "plan" {
@@ -224,11 +344,39 @@ impl Runner {
         outcome
     }
 
-    async fn provision_pod(&self, claim: &CheckClaim) -> Result<String, Error> {
+    async fn resolve_template_for_claim(&self, claim: &CheckClaim) -> Result<String, Error> {
+        let Some(digest) = claim
+            .image_digest
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+        else {
+            return Ok(self.default_template_id.clone());
+        };
+        let Some(image_ref) = self.config.image_map.get(digest) else {
+            return Ok(self.default_template_id.clone());
+        };
+
+        let mut cache = self.templates.lock().await;
+        if let Some(existing) = cache.get(digest) {
+            return Ok(existing.clone());
+        }
+        let short = sha256_hex(digest.as_bytes());
+        let name = format!("tasks-runner-{}-{}", self.config.name, &short[..12]);
         let template_id = self
-            .template_id
-            .clone()
-            .ok_or_else(|| Error::Pods("runner not bootstrapped: missing template_id".into()))?;
+            .pods
+            .ensure_template(CreateTemplateInput {
+                name,
+                digest: digest.to_string(),
+                image_ref: image_ref.clone(),
+                default_workdir: Some(self.config.workspace_dir.clone()),
+            })
+            .await?;
+        cache.insert(digest.to_string(), template_id.clone());
+        Ok(template_id)
+    }
+
+    async fn provision_pod(&self, claim: &CheckClaim) -> Result<String, Error> {
+        let template_id = self.resolve_template_for_claim(claim).await?;
         let pipeline_run_id = claim.check.pipeline_run_id.clone().unwrap_or_default();
         let context = json!({
             "repository": claim.repository,
@@ -289,7 +437,7 @@ impl Runner {
                 pod_id,
                 claim,
                 &plan_cmd,
-                WORKSPACE_DIR,
+                &self.config.workspace_dir,
                 timeout_secs,
                 runtime_epoch,
             )
@@ -364,7 +512,7 @@ impl Runner {
                 pod_id,
                 claim,
                 &checkout_cmd,
-                WORKSPACE_DIR,
+                &self.config.workspace_dir,
                 timeout_secs,
                 runtime_epoch,
             )
@@ -395,7 +543,7 @@ impl Runner {
                 pod_id,
                 claim,
                 &run_script,
-                WORKSPACE_DIR,
+                &self.config.workspace_dir,
                 timeout_secs,
                 runtime_epoch,
             )
@@ -492,7 +640,7 @@ impl Runner {
                     pod_id,
                     claim,
                     &script,
-                    WORKSPACE_DIR,
+                    &self.config.workspace_dir,
                     timeout_secs,
                     runtime_epoch,
                 )
@@ -528,7 +676,7 @@ impl Runner {
                             pod_id,
                             claim,
                             &pack_script,
-                            WORKSPACE_DIR,
+                            &self.config.workspace_dir,
                             timeout_secs,
                             runtime_epoch,
                         )
@@ -654,6 +802,15 @@ impl Runner {
         }
     }
 
+    async fn repo_lock(&self, repo_slug: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.repo_locks.lock().await;
+        Arc::clone(
+            locks
+                .entry(repo_slug.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
     async fn prepare_repo_bundle(&self, claim: &CheckClaim) -> Result<(String, Vec<u8>), Error> {
         let git_dir = self.git_dir();
         let repo_slug = sanitize_component(&claim.repository);
@@ -662,7 +819,13 @@ impl Runner {
         let sha = claim.sha.clone();
         let forge_token = self.config.forge_token.clone();
 
+        // Serialize git mirror operations per repository so concurrent checks
+        // for the same repository never contend on `.git` lockfiles.
+        let lock = self.repo_lock(&repo_slug).await;
+        let _guard = lock.lock_owned().await;
+
         tokio::task::spawn_blocking(move || {
+            let _hold_guard = _guard;
             fs::create_dir_all(&git_dir)?;
             let mirror_dir = git_dir.join(format!("{repo_slug}.git"));
             if !mirror_dir.exists() {

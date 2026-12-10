@@ -29,6 +29,9 @@ export abstract class TasksRunnerEnvConfig {
   TASKS_RUNNER_POD_READY_TIMEOUT_SECS: Default<Validate<Generic.Int64, { min: 1 }>, 240>;
   TASKS_RUNNER_CORES: Default<Validate<Generic.Int64, { min: 1 }>, 4>;
   TASKS_RUNNER_MEMORY_GB: Default<Validate<Generic.Int64, { min: 1 }>, 8>;
+  TASKS_RUNNER_MAX_CONCURRENCY: Default<Validate<Generic.Int64, { min: 1 }>, 4>;
+  TASKS_RUNNER_WORKSPACE_DIR: Default<string, "/workspace">;
+  TASKS_RUNNER_IMAGE_MAP: Nullable<string>;
   TASKS_RUNNER_POLL_INTERVAL_MS: Default<Validate<Generic.Int64, { min: 1 }>, 500>;
 }
 
