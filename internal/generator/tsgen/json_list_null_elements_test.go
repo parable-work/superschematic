@@ -23,15 +23,15 @@ const values = [null, { name: 'x' }, null];
 const input = { requiredList: values, optionalList: values, labels: ['ok'] };
 assert(JSON.stringify(parseJSONListFixtureJson(input)) === JSON.stringify(input), 'null bindings changed');
 
-function errors(input: unknown) {
+function expectRequired(input: unknown, path: string) {
   const result = validateJSONListFixture(input as never);
-  assert(result !== true, 'invalid list was accepted');
-  return result;
+  const errors = result === true ? undefined : result[path];
+  assert(Array.isArray(errors) && errors[0]?.validator === 'required', 'expected required at ' + path);
 }
 
-assert(errors({ ...input, requiredList: null }).requiredList?.[0]?.validator === 'required', 'missing required list');
-assert(errors({ ...input, requiredList: [undefined] })['requiredList[0]']?.[0]?.validator === 'required', 'undefined element accepted');
-assert(errors({ ...input, labels: [null] })['labels[0]']?.[0]?.validator === 'required', 'null string accepted');
+expectRequired({ ...input, requiredList: null }, 'requiredList');
+expectRequired({ ...input, requiredList: [undefined] }, 'requiredList[0]');
+expectRequired({ ...input, labels: [null] }, 'labels[0]');
 `
 	config, err := naming.Parse([]byte("[typescript]\njson_list_null_elements = \"keep\"\n"), "test")
 	if err != nil {
