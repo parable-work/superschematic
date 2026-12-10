@@ -625,6 +625,10 @@ conflicting tuples across tenants:
 - A `@subscribable` read's re-run, which a change wakes outside any request,
   runs in the tenant its stream's request resolved, and a stream whose request
   resolved none is answered `403 forbidden`.
+- On the TypeScript runtime's multiplexed socket, each frame, caller recheck
+  and re-run runs in the tenant active when the socket's upgrade was answered
+  (or `MultiplexSessionOptions.tenant`), and a `NoTenantError` closes the
+  socket with `403 forbidden`.
 - Cross-tenant reads by primary key and unknown-host requests both answer
   uniform `404 not_found` responses so callers cannot probe whether a tenant or
   record ID exists elsewhere.

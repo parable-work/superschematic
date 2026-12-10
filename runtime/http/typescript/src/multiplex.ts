@@ -5,6 +5,7 @@ import type { Logger } from './logger.js';
 import type { OperationSpec, RequestContext } from './operation.js';
 import { HttpProblem } from './problem.js';
 import { clientIpOf } from './ratelimit.js';
+import { currentTenant, withTenant, type TenantContext } from './tenancy.js';
 import {
   DEFAULT_MAX_BACKFILL_ROWS,
   DEFAULT_MAX_QUEUE_BYTES,
@@ -103,6 +104,12 @@ export interface MultiplexSessionOptions {
   readonly onError?: (error: unknown, ctx: RequestContext) => HttpProblem | Response | undefined | Promise<HttpProblem | Response | undefined>;
   /** Where a subscription's terminal internal_error is logged (#1124); createLogger()'s JSON lines on stdout when absent. */
   readonly logger?: Logger;
+  /**
+   * The tenant the socket's upgrade request resolved; the tenant active
+   * when the session is constructed when absent. Every frame, auth recheck
+   * and re-run on the socket runs in it.
+   */
+  readonly tenant?: TenantContext;
   readonly now?: () => number;
 }
 
@@ -230,6 +237,7 @@ export class MultiplexSubscriptionSession {
   readonly #maxQueueBytes: number;
   readonly #onError: MultiplexSessionOptions['onError'];
   readonly #logger: Logger | undefined;
+  readonly #tenant: TenantContext | undefined;
   readonly #now: () => number;
 
   readonly #subs = new Map<string, ActiveSub>();
@@ -251,6 +259,13 @@ export class MultiplexSubscriptionSession {
     this.#maxQueueBytes = Math.max(256, options.maxQueueBytes ?? DEFAULT_MAX_QUEUE_BYTES);
     this.#onError = options.onError;
     this.#logger = options.logger;
+    // The tenant the socket's request resolved, as a per-route stream keeps
+    // its request's (#1121). Bun hands each message to the websocket
+    // handlers, and the hub each notice, outside the upgrade's scope; each
+    // frame, recheck and re-run runs inside the tenant, so a tenant-scoped
+    // read reads the socket's tenant and the caller's membership is checked
+    // in it.
+    this.#tenant = options.tenant ?? currentTenant();
     this.#now = options.now ?? Date.now;
 
     this.#unregisterClose = this.#hub.onClose(reason => {
@@ -275,8 +290,18 @@ export class MultiplexSubscriptionSession {
     return [...this.#subs.keys()];
   }
 
-  /** Handles one raw JSON text message received from the WebSocket client. */
-  async handleMessage(raw: string): Promise<void> {
+  /** Handles one raw JSON text message received from the WebSocket client, in the socket's tenant. */
+  handleMessage(raw: string): Promise<void> {
+    return this.#inTenant(() => this.#handleMessage(raw));
+  }
+
+  /** Runs fn in the socket's tenant, or as it is when the socket resolved none. */
+  #inTenant<T>(fn: () => Promise<T>): Promise<T> {
+    const tenant = this.#tenant;
+    return tenant ? withTenant(tenant, fn) : fn();
+  }
+
+  async #handleMessage(raw: string): Promise<void> {
     if (this.#closed) return;
     let parsed: unknown;
     try {
@@ -449,7 +474,8 @@ export class MultiplexSubscriptionSession {
   async #checkConnectionAuth(): Promise<boolean> {
     if (this.#closed || !this.#recheckConnAuth) return !this.#closed;
     try {
-      await this.#recheckConnAuth(this.#baseCtx);
+      const recheck = this.#recheckConnAuth;
+      await this.#inTenant(() => recheck(this.#baseCtx));
       return !this.#closed;
     } catch (error) {
       const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError, this.#logger);
@@ -624,7 +650,8 @@ export class MultiplexSubscriptionSession {
    */
   async #executeSub(sub: ActiveSub, isBackfill: boolean): Promise<void> {
     try {
-      await this.#runSub(sub, isBackfill);
+      // A notice or a timer starts a re-run outside the socket's tenant.
+      await this.#inTenant(() => this.#runSub(sub, isBackfill));
     } finally {
       const rerunIntervalMs = rerunIntervalMsOf(sub.entry.subscribable);
       if (rerunIntervalMs > 0) {

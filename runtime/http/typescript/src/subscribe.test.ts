@@ -9,8 +9,16 @@ import { currentCaller } from './caller.js';
 import { mountOperation, type RouterRuntimeOptions } from './hono.js';
 import { createLogger } from './logger.js';
 import { NoTenantError, currentTenant, tenantMiddleware } from './tenancy.js';
-import { MultiplexSubscriptionSession, type MultiplexSocket } from './multiplex.js';
+import {
+  MultiplexSubscriptionSession,
+  multiplexWebSockets,
+  type MultiplexOperationEntry,
+  type MultiplexServerSocket,
+  type MultiplexSocket,
+  type MultiplexSocketData,
+} from './multiplex.js';
 import type { OperationSpec } from './operation.js';
+import { forbidden } from './problem.js';
 import { createPostgresSubscriptionListener, type PostgresListenClient } from './postgres.js';
 import { extractSqliteDmlTables, openSqlite } from './sqlite.js';
 import {
@@ -911,6 +919,113 @@ describe('Hono @subscribable SSE routes', () => {
     expect(JSON.parse(noTenant!.data)).toEqual({ status: 403, code: 'forbidden', message: 'Tenant context is required' });
     expect(await alpha.next()).toBeNull();
     expect(hub.openStreamCount('user-1')).toBe(0);
+  });
+
+  test('with tenantMiddleware in front, a multiplexed socket runs each frame, recheck and re-run in the tenant its upgrade resolved', async () => {
+    const hub = createSubscriptionHub();
+    const tenants: Record<string, string> = { 'alpha.example.test': 'tenant-alpha', 'beta.example.test': 'tenant-beta' };
+    const memberOf = new Set(['tenant-alpha', 'tenant-beta']);
+    const checkedIn: (string | undefined)[] = [];
+    let failWith: Error | undefined;
+    let version = 1;
+    const spec = makeSpec({ watches: [{ table: 'Order', sqlTable: 'order' }], maxStreamsPerCaller: 8, minIntervalMs: 0, maxLifetimeSeconds: 60 });
+    const entry: MultiplexOperationEntry = {
+      spec,
+      subscribable: spec.subscribable!,
+      // As subscriptionCallerCheck does: the identity service's membership check sees the tenant.
+      recheckAuth: async ctx => {
+        const tenant = currentTenant()?.tenantId;
+        checkedIn.push(tenant);
+        if (tenant === undefined) throw new NoTenantError();
+        if (!memberOf.has(tenant)) throw forbidden('Not a member of the tenant');
+        ctx.principal = { subject: 'user-1', permissions: ['orders.read'] };
+      },
+      // A tenant-scoped repository's read: no tenant, NoTenantError.
+      run: async () => {
+        if (failWith) throw failWith;
+        const tenant = currentTenant()?.tenantId;
+        if (tenant === undefined) throw new NoTenantError();
+        return { tenant, version };
+      },
+    };
+    const mux = multiplexWebSockets([{ path: '/api/subscriptions', hub, operations: { 'orders.getOrder': entry } }]);
+
+    // The socket's upgrade is a route behind the tenant middleware; Bun
+    // hands each message to the websocket handlers outside any request.
+    let upgraded: MultiplexSocketData | undefined;
+    const server = {
+      upgrade(_request: Request, options: { data: MultiplexSocketData }) {
+        upgraded = options.data;
+        return true;
+      },
+    };
+    const app = new Hono();
+    app.use('*', tenantMiddleware({ mode: 'host', lookupHost: host => tenants[host] ?? null }));
+    app.get('/api/subscriptions', c => mux.upgrade(c.req.raw, server) ?? new Response(null));
+    const open = async (host: string) => {
+      upgraded = undefined;
+      const res = await app.fetch(new Request(`http://${host}/api/subscriptions`, { headers: { upgrade: 'websocket' } }));
+      expect(res.status).toBe(200);
+      const frames: { type: string; subId?: string; data?: unknown; code?: string; status?: number; message?: string }[] = [];
+      const closes: (number | undefined)[] = [];
+      const ws: MultiplexServerSocket = {
+        data: upgraded!,
+        send(data: string) {
+          frames.push(JSON.parse(data));
+          return true;
+        },
+        close(code?: number) {
+          closes.push(code);
+        },
+      };
+      mux.websocket.open(ws);
+      return { ws, frames, closes };
+    };
+    const until = async (frames: unknown[], n: number) => {
+      for (let i = 0; i < 100 && frames.length < n; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    };
+    const send = async (ws: MultiplexServerSocket, frame: unknown[]) => {
+      await ws.data.session.handleMessage(JSON.stringify(frame));
+    };
+
+    // 1. A SUB on each of two tenants' sockets: the open's recheck and backfill run in the socket's tenant.
+    const alpha = await open('alpha.example.test');
+    const beta = await open('beta.example.test');
+    await send(alpha.ws, ['SUB', 's1', 'orders.getOrder', { teamId: 't-1', id: 'o-1' }]);
+    await send(beta.ws, ['SUB', 's1', 'orders.getOrder', { teamId: 't-1', id: 'o-1' }]);
+    expect(alpha.frames.map(f => f.type)).toEqual(['snapshot', 'eose']);
+    expect(alpha.frames[0]!.data).toEqual({ tenant: 'tenant-alpha', version: 1 });
+    expect(beta.frames[0]!.data).toEqual({ tenant: 'tenant-beta', version: 1 });
+    expect(checkedIn.sort()).toEqual(['tenant-alpha', 'tenant-beta']);
+
+    // 2. A re-run the hub wakes outside any request: rechecked and run in each socket's tenant.
+    checkedIn.length = 0;
+    version = 2;
+    hub.notify({ table: 'order', key: 'o-1' });
+    await until(alpha.frames, 3);
+    await until(beta.frames, 3);
+    expect(alpha.frames[2]).toMatchObject({ type: 'snapshot', data: { tenant: 'tenant-alpha', version: 2 } });
+    expect(beta.frames[2]).toMatchObject({ type: 'snapshot', data: { tenant: 'tenant-beta', version: 2 } });
+    expect(checkedIn.sort()).toEqual(['tenant-alpha', 'tenant-beta']);
+
+    // 3. A membership ended while the socket is open closes it with 403 at the next wake.
+    memberOf.delete('tenant-beta');
+    version = 3;
+    hub.notify({ table: 'order', key: 'o-1' });
+    await until(alpha.frames, 4);
+    await until(beta.frames, 4);
+    expect(alpha.frames[3]).toMatchObject({ type: 'snapshot', data: { tenant: 'tenant-alpha', version: 3 } });
+    expect(beta.frames[3]).toMatchObject({ type: 'closed', subId: 's1', code: 'forbidden', status: 403 });
+    expect(beta.closes).toEqual([4401]);
+
+    // 4. A NoTenantError on the socket is the 403 a route answers, not a 500.
+    failWith = new NoTenantError();
+    hub.notify({ table: 'order', key: 'o-1' });
+    await until(alpha.frames, 5);
+    expect(alpha.frames[4]).toEqual({ type: 'closed', subId: 's1', code: 'forbidden', status: 403, message: 'Tenant context is required' });
+    expect(alpha.closes).toEqual([4401]);
+    expect(hub.openStreamCount('user-1')).toBe(0);
+    hub.close();
   });
 
   test("a stream's re-run that throws is sent 500 internal_error and the router's logger holds the error (#1124)", async () => {
