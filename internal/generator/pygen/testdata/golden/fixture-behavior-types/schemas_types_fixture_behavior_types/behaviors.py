@@ -955,7 +955,7 @@ class TicketRevisions(BaseModel):
     # The number of the instance's latest revision.
     revision: Optional[int] = Field(default=None, alias="revision", serialization_alias="revision")
     # With review in the config, how many of the instance's proposals are pending; absent without review.
-    pending_proposals: Any = Field(default=None, alias="pendingProposals", serialization_alias="pendingProposals")
+    pending_proposals: int = Field(..., alias="pendingProposals", serialization_alias="pendingProposals")
 
 class TicketCommentsThreads(BaseModel):
     """

@@ -843,7 +843,7 @@ where
     let mut client = behaviors.pool.get().await.map_err(internal)?;
     let tx = client.transaction().await.map_err(internal)?;
     let host = host();
-    let ran = postgres::run_read(&host, &*tx, type_name, &key, caller(ctx)).await;
+    let ran = postgres::run_read(&host, &*tx, type_name, &key, caller(behaviors, ctx)).await;
     match ran {
         Ok(mut read) => {
             tx.commit().await.map_err(internal)?;
