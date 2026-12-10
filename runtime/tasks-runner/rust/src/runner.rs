@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -27,12 +27,16 @@ use crate::health::{HealthServer, RunnerStateHandle};
 use crate::plan::translate_plan;
 use crate::pods::{
     execution_has_attestation, execution_is_terminal, CreatePodInput, CreateTemplateInput,
-    ExecutionView, PodResourcesInput, PodsClient, ServiceContainerSpec, StartExecutionInput,
+    CredentialBindingSpec, ExecutionView, PodResourcesInput, PodsClient, ServiceContainerSpec,
+    StartExecutionInput,
 };
 use crate::store::{open_output_store_with_auth, LocalFileStore, OutputStore};
 
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(15);
 const ARCHIVE_SIZE_MARKER: &str = "__TASKS_RUNNER_ARCHIVE_BYTES__=";
+const RESTORE_MAX_CONCURRENCY: usize = 8;
+const BUNDLE_HEAD_REF: &str = "refs/tasks/head";
+const BUNDLE_BASE_REF: &str = "refs/tasks/base";
 
 /// Stateful CI runner orchestrating the concurrent forge claim pool and pod executions.
 pub struct Runner {
@@ -612,6 +616,7 @@ impl WorkerContext {
             .filter(|s| !s.is_empty())
             .map(|specs| specs.iter().map(service_spec_to_container).collect());
         let resources = pod_resources_for_claim(claim);
+        let credential_bindings = credential_bindings_for_claim(claim);
 
         let mut req = CreatePodInput {
             template_id,
@@ -621,6 +626,7 @@ impl WorkerContext {
             resources,
             cache_mounts,
             services,
+            credential_bindings,
             context: Some(context),
             labels: Some(labels),
         };
@@ -640,6 +646,7 @@ impl WorkerContext {
                         req.resources.is_some(),
                         req.cache_mounts.is_some(),
                         req.services.is_some(),
+                        req.credential_bindings.is_some(),
                     );
                     if !strip_unknown_pod_fields(&mut req, message) {
                         return Err(Error::Http {
@@ -657,6 +664,7 @@ impl WorkerContext {
                                 req.resources.is_some(),
                                 req.cache_mounts.is_some(),
                                 req.services.is_some(),
+                                req.credential_bindings.is_some(),
                             );
                     idempotency_key = if attempt == 0 && only_context_stripped {
                         format!("check-{}-nocontext", claim.check.id)
@@ -881,51 +889,20 @@ impl WorkerContext {
         timeout_secs: i64,
         runtime_epoch: Option<i64>,
     ) -> Result<(), Error> {
-        let mut restore_cmds = Vec::new();
         let uses = claim.uses.as_deref().unwrap_or(&[]);
-        for (idx, u) in uses.iter().enumerate() {
-            let Some(val) = u.value.as_deref() else {
-                continue;
-            };
-            if let Some(hex) = val.strip_prefix("blob:") {
-                let tmp_blob = self.tmp_dir().join(format!(
-                    "restore-{}-{idx}-{}.tar.gz",
-                    sanitize_component(&claim.check.id),
-                    &hex[..hex.len().min(12)]
-                ));
-                let found = self.store.get_blob_to_file(hex, &tmp_blob).await?;
-                if !found {
-                    return Err(Error::Execution(format!(
-                        "missing output blob for {}.{} ({val}) in output store",
-                        u.task, u.output
-                    )));
-                }
-                let remote_rel = format!(".restore-{idx}.tar.gz");
-                let upload_res = self
-                    .pods
-                    .upload_file_from_path(
-                        pod_id,
-                        &remote_rel,
-                        &tmp_blob,
-                        Some("0644"),
-                        self.config.inline_file_limit_bytes,
-                    )
-                    .await;
-                let _ = fs::remove_file(&tmp_blob);
-                upload_res?;
-                restore_cmds.push(format!("tar -xzf \"$WS/{remote_rel}\" -C \"$WS/repo\""));
-            } else {
-                let remote_rel = format!(".task-uses/{}/{}", u.task, u.output);
-                let mut payload = val.as_bytes().to_vec();
-                if !payload.ends_with(b"\n") {
-                    payload.push(b'\n');
-                }
-                self.pods
-                    .put_file(pod_id, &remote_rel, &payload, Some("0644"))
-                    .await?;
-            }
-        }
-        if !restore_cmds.is_empty() {
+        let (unique_blobs, scalar_files) = partition_claim_uses(uses);
+        let remote_archives = self
+            .stage_use_files_concurrently(pod_id, &claim.check.id, unique_blobs, scalar_files)
+            .await?;
+
+        if !remote_archives.is_empty() {
+            let restore_cmds: Vec<String> = remote_archives
+                .iter()
+                .map(|rel| {
+                    let q = shell_quote(rel);
+                    format!("tar -xzf \"$WS/\"{q} -C \"$WS/repo\" && rm -f \"$WS/\"{q}")
+                })
+                .collect();
             let script = format!("set -e; WS=\"$PWD\"; {}", restore_cmds.join(" && "));
             let (status, logs) = self
                 .exec_and_wait(
@@ -946,6 +923,87 @@ impl WorkerContext {
             }
         }
         Ok(())
+    }
+
+    async fn stage_use_files_concurrently(
+        &self,
+        pod_id: &str,
+        check_id: &str,
+        unique_blobs: Vec<RestoreBlobJob>,
+        scalar_files: Vec<(String, Vec<u8>)>,
+    ) -> Result<Vec<String>, Error> {
+        let remote_archives: Vec<String> = unique_blobs
+            .iter()
+            .map(|job| job.remote_rel.clone())
+            .collect();
+
+        let mut tasks: Vec<StageUseTask> =
+            Vec::with_capacity(unique_blobs.len() + scalar_files.len());
+        for blob in unique_blobs {
+            tasks.push(StageUseTask::Blob(blob));
+        }
+        for (remote_rel, payload) in scalar_files {
+            tasks.push(StageUseTask::Scalar {
+                remote_rel,
+                payload,
+            });
+        }
+
+        let mut join_set: JoinSet<Result<(), Error>> = JoinSet::new();
+        let check_slug = sanitize_component(check_id);
+        let tmp_dir = self.tmp_dir();
+        let inline_limit = self.config.inline_file_limit_bytes;
+
+        for task in tasks {
+            while join_set.len() >= RESTORE_MAX_CONCURRENCY {
+                await_stage_task(&mut join_set).await?;
+            }
+            let pods = self.pods.clone();
+            let store = Arc::clone(&self.store);
+            let pod_id = pod_id.to_string();
+            let check_slug = check_slug.clone();
+            let tmp_dir = tmp_dir.clone();
+            join_set.spawn(async move {
+                match task {
+                    StageUseTask::Blob(job) => {
+                        let short = &job.hex[..job.hex.len().min(12)];
+                        let tmp_blob = tmp_dir
+                            .join(format!("restore-{check_slug}-{}-{short}.tar.gz", job.index));
+                        let found = store.get_blob_to_file(&job.hex, &tmp_blob).await?;
+                        if !found {
+                            let _ = fs::remove_file(&tmp_blob);
+                            return Err(Error::Execution(format!(
+                                "missing output blob for {}.{} (blob:{}) in output store",
+                                job.task, job.output, job.hex
+                            )));
+                        }
+                        let upload_res = pods
+                            .upload_file_from_path(
+                                &pod_id,
+                                &job.remote_rel,
+                                &tmp_blob,
+                                Some("0644"),
+                                inline_limit,
+                            )
+                            .await;
+                        let _ = fs::remove_file(&tmp_blob);
+                        upload_res?;
+                        Ok(())
+                    }
+                    StageUseTask::Scalar {
+                        remote_rel,
+                        payload,
+                    } => {
+                        pods.put_file(&pod_id, &remote_rel, &payload, Some("0644"))
+                            .await
+                    }
+                }
+            });
+        }
+        while !join_set.is_empty() {
+            await_stage_task(&mut join_set).await?;
+        }
+        Ok(remote_archives)
     }
 
     async fn collect_outputs(
@@ -1113,24 +1171,33 @@ impl WorkerContext {
             GitMode::Clone => Ok(build_clone_checkout_script(
                 &claim.git_clone_url,
                 &claim.sha,
+                claim.base_ref.as_deref(),
+                claim.base_sha.as_deref(),
                 warm_base,
             )),
             GitMode::Bundle => {
-                let (ref_name, bundle_path) = self.prepare_repo_bundle(claim).await?;
+                let prepared = self.prepare_repo_bundle(claim).await?;
                 let upload_res = self
                     .pods
                     .upload_file_from_path(
                         pod_id,
                         ".repo.bundle",
-                        &bundle_path,
+                        &prepared.bundle_path,
                         Some("0600"),
                         self.config.inline_file_limit_bytes,
                     )
                     .await;
-                let _ = fs::remove_file(&bundle_path);
+                let _ = fs::remove_file(&prepared.bundle_path);
                 upload_res?;
+                let base_ref = prepared
+                    .base_branch
+                    .as_deref()
+                    .map(|branch| (BUNDLE_BASE_REF, branch));
                 Ok(build_bundle_checkout_script(
-                    &ref_name, &claim.sha, warm_base,
+                    &prepared.head_ref,
+                    &claim.sha,
+                    base_ref,
+                    warm_base,
                 ))
             }
         }
@@ -1145,12 +1212,19 @@ impl WorkerContext {
         )
     }
 
-    async fn prepare_repo_bundle(&self, claim: &CheckClaim) -> Result<(String, PathBuf), Error> {
+    async fn prepare_repo_bundle(&self, claim: &CheckClaim) -> Result<PreparedBundle, Error> {
         let git_dir = self.git_dir();
         let repo_slug = sanitize_component(&claim.repository);
         let check_slug = sanitize_component(&claim.check.id);
         let clone_url = claim.git_clone_url.clone();
         let sha = claim.sha.clone();
+        let base_ref = normalize_base_ref(claim.base_ref.as_deref());
+        let base_sha = claim
+            .base_sha
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let forge_token = self.config.forge_token.clone();
 
         // Serialize git mirror operations per repository so concurrent checks
@@ -1160,88 +1234,16 @@ impl WorkerContext {
 
         tokio::task::spawn_blocking(move || {
             let _hold_guard = _guard;
-            fs::create_dir_all(&git_dir)?;
-            let mirror_dir = git_dir.join(format!("{repo_slug}.git"));
-            if !mirror_dir.exists() {
-                run_host_git(&["init", "--bare", "-q"], Some(&mirror_dir), true)?;
-            }
-
-            let mut auth_args: Vec<String> = Vec::new();
-            if let Some(ref tok) = forge_token {
-                if !tok.is_empty() {
-                    auth_args.push("-c".to_string());
-                    auth_args.push(format!("http.extraHeader=Authorization: Bearer {tok}"));
-                }
-            }
-
-            // Try direct SHA fetch first; fall back to fetching all heads/tags
-            // for git servers that do not allow uploadpack.allowReachableSHA1InWant.
-            let mirror_str = mirror_dir.to_string_lossy().into_owned();
-            let mut direct_args: Vec<String> = vec!["-C".into(), mirror_str.clone()];
-            direct_args.extend(auth_args.iter().cloned());
-            direct_args.extend([
-                "fetch".into(),
-                "-q".into(),
-                "--no-tags".into(),
-                clone_url.clone(),
-                sha.clone(),
-            ]);
-
-            if run_host_git_vec(&direct_args).is_err() {
-                let mut fallback_args: Vec<String> = vec!["-C".into(), mirror_str.clone()];
-                fallback_args.extend(auth_args.iter().cloned());
-                fallback_args.extend([
-                    "fetch".into(),
-                    "-q".into(),
-                    "--no-tags".into(),
-                    clone_url.clone(),
-                    "+refs/heads/*:refs/heads/*".into(),
-                    "+refs/tags/*:refs/tags/*".into(),
-                ]);
-                run_host_git_vec(&fallback_args)?;
-            }
-
-            let commit_obj = format!("{sha}^{{commit}}");
-            run_host_git_vec(&[
-                "-C".into(),
-                mirror_str.clone(),
-                "cat-file".into(),
-                "-e".into(),
-                commit_obj,
-            ])?;
-
-            let ref_name = format!("refs/tmp/{check_slug}");
-            let bundle_path = git_dir.join(format!("{check_slug}.bundle"));
-            let _ = fs::remove_file(&bundle_path);
-
-            run_host_git_vec(&[
-                "-C".into(),
-                mirror_str.clone(),
-                "update-ref".into(),
-                ref_name.clone(),
-                sha.clone(),
-            ])?;
-
-            let bundle_str = bundle_path.to_string_lossy().into_owned();
-            let create_res = run_host_git_vec(&[
-                "-C".into(),
-                mirror_str.clone(),
-                "bundle".into(),
-                "create".into(),
-                "-q".into(),
-                bundle_str,
-                ref_name.clone(),
-            ]);
-            let _ = run_host_git_vec(&[
-                "-C".into(),
-                mirror_str,
-                "update-ref".into(),
-                "-d".into(),
-                ref_name.clone(),
-            ]);
-            create_res?;
-
-            Ok((ref_name, bundle_path))
+            build_host_git_bundle(
+                &git_dir,
+                &repo_slug,
+                &check_slug,
+                &clone_url,
+                &sha,
+                base_ref.as_deref(),
+                base_sha.as_deref(),
+                forge_token.as_deref(),
+            )
         })
         .await
         .map_err(|err| Error::Execution(format!("host git bundle task failed: {err}")))?
@@ -1291,9 +1293,306 @@ fn resolve_task_spec(
     })
 }
 
-fn build_clone_checkout_script(clone_url: &str, sha: &str, warm_base: bool) -> String {
+struct RestoreBlobJob {
+    index: usize,
+    hex: String,
+    task: String,
+    output: String,
+    remote_rel: String,
+}
+
+enum StageUseTask {
+    Blob(RestoreBlobJob),
+    Scalar {
+        remote_rel: String,
+        payload: Vec<u8>,
+    },
+}
+
+struct PreparedBundle {
+    head_ref: String,
+    base_branch: Option<String>,
+    bundle_path: PathBuf,
+}
+
+fn partition_claim_uses(
+    uses: &[crate::forge::ClaimedUsedOutput],
+) -> (Vec<RestoreBlobJob>, Vec<(String, Vec<u8>)>) {
+    let mut seen_blobs = BTreeSet::new();
+    let mut blobs = Vec::new();
+    let mut scalars = Vec::new();
+    for u in uses {
+        let Some(val) = u.value.as_deref() else {
+            continue;
+        };
+        if let Some(hex) = val.strip_prefix("blob:") {
+            if seen_blobs.insert(hex.to_string()) {
+                let index = blobs.len();
+                blobs.push(RestoreBlobJob {
+                    index,
+                    hex: hex.to_string(),
+                    task: u.task.clone(),
+                    output: u.output.clone(),
+                    remote_rel: format!(".restore-{index}.tar.gz"),
+                });
+            }
+        } else {
+            let remote_rel = format!(".task-uses/{}/{}", u.task, u.output);
+            let mut payload = val.as_bytes().to_vec();
+            if !payload.ends_with(b"\n") {
+                payload.push(b'\n');
+            }
+            scalars.push((remote_rel, payload));
+        }
+    }
+    (blobs, scalars)
+}
+
+async fn await_stage_task(join_set: &mut JoinSet<Result<(), Error>>) -> Result<(), Error> {
+    if let Some(joined) = join_set.join_next().await {
+        match joined {
+            Ok(res) => res?,
+            Err(err) => {
+                return Err(Error::Execution(format!(
+                    "restore use staging task panicked: {err}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn normalize_base_ref(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_prefix("refs/heads/")
+        .or_else(|| trimmed.strip_prefix("refs/remotes/origin/"))
+        .or_else(|| trimmed.strip_prefix("origin/"))
+        .unwrap_or(trimmed);
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped.to_string())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_host_git_bundle(
+    git_dir: &Path,
+    repo_slug: &str,
+    check_slug: &str,
+    clone_url: &str,
+    sha: &str,
+    base_ref: Option<&str>,
+    base_sha: Option<&str>,
+    forge_token: Option<&str>,
+) -> Result<PreparedBundle, Error> {
+    fs::create_dir_all(git_dir)?;
+    let mirror_dir = git_dir.join(format!("{repo_slug}.git"));
+    if !mirror_dir.exists() {
+        run_host_git(&["init", "--bare", "-q"], Some(&mirror_dir), true)?;
+    }
+    let mirror_str = mirror_dir.to_string_lossy().into_owned();
+    let mut auth_args: Vec<String> = Vec::new();
+    if let Some(tok) = forge_token.filter(|t| !t.is_empty()) {
+        auth_args.push("-c".to_string());
+        auth_args.push(format!("http.extraHeader=Authorization: Bearer {tok}"));
+    }
+
+    ensure_commit_in_mirror(&mirror_str, &auth_args, clone_url, sha)?;
+
+    let resolved_base =
+        resolve_base_commit_in_mirror(&mirror_str, &auth_args, clone_url, base_ref, base_sha);
+    let base_branch = if resolved_base.is_some() {
+        Some(base_ref.unwrap_or("main").to_string())
+    } else {
+        None
+    };
+
+    let bundle_path = git_dir.join(format!("{check_slug}.bundle"));
+    let _ = fs::remove_file(&bundle_path);
+
+    run_host_git_vec(&[
+        "-C".into(),
+        mirror_str.clone(),
+        "update-ref".into(),
+        BUNDLE_HEAD_REF.into(),
+        sha.into(),
+    ])?;
+
+    let mut bundle_refs = vec![BUNDLE_HEAD_REF.to_string()];
+    if let Some(ref bsha) = resolved_base {
+        run_host_git_vec(&[
+            "-C".into(),
+            mirror_str.clone(),
+            "update-ref".into(),
+            BUNDLE_BASE_REF.into(),
+            bsha.clone(),
+        ])?;
+        bundle_refs.push(BUNDLE_BASE_REF.to_string());
+    }
+
+    let mut bundle_args = vec![
+        "-C".into(),
+        mirror_str.clone(),
+        "bundle".into(),
+        "create".into(),
+        "-q".into(),
+        bundle_path.to_string_lossy().into_owned(),
+    ];
+    bundle_args.extend(bundle_refs.iter().cloned());
+    let create_res = run_host_git_vec(&bundle_args);
+
+    for r in &bundle_refs {
+        let _ = run_host_git_vec(&[
+            "-C".into(),
+            mirror_str.clone(),
+            "update-ref".into(),
+            "-d".into(),
+            r.clone(),
+        ]);
+    }
+    create_res?;
+
+    Ok(PreparedBundle {
+        head_ref: BUNDLE_HEAD_REF.to_string(),
+        base_branch,
+        bundle_path,
+    })
+}
+
+fn ensure_commit_in_mirror(
+    mirror_str: &str,
+    auth_args: &[String],
+    clone_url: &str,
+    sha: &str,
+) -> Result<(), Error> {
+    let commit_obj = format!("{sha}^{{commit}}");
+    if run_host_git_vec(&[
+        "-C".into(),
+        mirror_str.into(),
+        "cat-file".into(),
+        "-e".into(),
+        commit_obj.clone(),
+    ])
+    .is_ok()
+    {
+        return Ok(());
+    }
+
+    let mut direct_args: Vec<String> = vec!["-C".into(), mirror_str.into()];
+    direct_args.extend(auth_args.iter().cloned());
+    direct_args.extend([
+        "fetch".into(),
+        "-q".into(),
+        "--no-tags".into(),
+        clone_url.into(),
+        sha.into(),
+    ]);
+
+    if run_host_git_vec(&direct_args).is_err() {
+        let mut fallback_args: Vec<String> = vec!["-C".into(), mirror_str.into()];
+        fallback_args.extend(auth_args.iter().cloned());
+        fallback_args.extend([
+            "fetch".into(),
+            "-q".into(),
+            "--no-tags".into(),
+            clone_url.into(),
+            "+refs/heads/*:refs/heads/*".into(),
+            "+refs/tags/*:refs/tags/*".into(),
+        ]);
+        run_host_git_vec(&fallback_args)?;
+    }
+
+    run_host_git_vec(&[
+        "-C".into(),
+        mirror_str.into(),
+        "cat-file".into(),
+        "-e".into(),
+        commit_obj,
+    ])
+}
+
+fn resolve_base_commit_in_mirror(
+    mirror_str: &str,
+    auth_args: &[String],
+    clone_url: &str,
+    base_ref: Option<&str>,
+    base_sha: Option<&str>,
+) -> Option<String> {
+    if let Some(bsha) = base_sha {
+        if ensure_commit_in_mirror(mirror_str, auth_args, clone_url, bsha).is_ok() {
+            return Some(bsha.to_string());
+        }
+        return None;
+    }
+    let branch = base_ref?;
+    let refspec = format!("+refs/heads/{branch}:refs/heads/{branch}");
+    let mut fetch_args: Vec<String> = vec!["-C".into(), mirror_str.into()];
+    fetch_args.extend(auth_args.iter().cloned());
+    fetch_args.extend([
+        "fetch".into(),
+        "-q".into(),
+        "--no-tags".into(),
+        clone_url.into(),
+        refspec,
+    ]);
+    let _ = run_host_git_vec(&fetch_args);
+
+    let output = Command::new("git")
+        .args([
+            "-C",
+            mirror_str,
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if sha.is_empty() {
+        None
+    } else {
+        Some(sha)
+    }
+}
+
+fn build_clone_checkout_script(
+    clone_url: &str,
+    sha: &str,
+    base_ref: Option<&str>,
+    base_sha: Option<&str>,
+    warm_base: bool,
+) -> String {
     let url_q = shell_quote(clone_url);
     let sha_q = shell_quote(sha);
+    let base_branch = normalize_base_ref(base_ref);
+    let base_sha = base_sha.map(str::trim).filter(|s| !s.is_empty());
+    let base_snippet = if let Some(bsha) = base_sha {
+        let branch = base_branch.as_deref().unwrap_or("main");
+        let bsha_q = shell_quote(bsha);
+        let target_ref_q = shell_quote(&format!("refs/remotes/origin/{branch}"));
+        format!(
+            "; if ! git cat-file -e {bsha_q}'^{{commit}}' 2>/dev/null; then \
+               git fetch -q --no-tags {url_q} {bsha_q}; \
+             fi; \
+             git update-ref {target_ref_q} {bsha_q}"
+        )
+    } else if let Some(branch) = base_branch.as_deref() {
+        let refspec_q = shell_quote(&format!(
+            "+refs/heads/{branch}:refs/remotes/origin/{branch}"
+        ));
+        format!("; git fetch -q --no-tags {url_q} {refspec_q} || true")
+    } else {
+        String::new()
+    };
+
     if warm_base {
         format!(
             "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
@@ -1304,7 +1603,7 @@ fn build_clone_checkout_script(clone_url: &str, sha: &str, warm_base: bool) -> S
                git fetch -q --no-tags {url_q} {sha_q} && git checkout -q --detach FETCH_HEAD; \
              fi; \
              actual=$(git rev-parse HEAD); \
-             [ \"$actual\" = {sha_q} ]"
+             [ \"$actual\" = {sha_q} ]{base_snippet}"
         )
     } else {
         format!(
@@ -1314,14 +1613,26 @@ fn build_clone_checkout_script(clone_url: &str, sha: &str, warm_base: bool) -> S
                git fetch --depth 1 origin {sha_q} && git checkout --detach FETCH_HEAD; \
              fi; \
              actual=$(git rev-parse HEAD); \
-             [ \"$actual\" = {sha_q} ]"
+             [ \"$actual\" = {sha_q} ]{base_snippet}"
         )
     }
 }
 
-fn build_bundle_checkout_script(ref_name: &str, sha: &str, warm_base: bool) -> String {
+fn build_bundle_checkout_script(
+    ref_name: &str,
+    sha: &str,
+    base_bundle_ref: Option<(&str, &str)>,
+    warm_base: bool,
+) -> String {
     let ref_q = shell_quote(ref_name);
     let sha_q = shell_quote(sha);
+    let base_fetch = match base_bundle_ref {
+        Some((bundle_ref, branch)) => {
+            let refspec = shell_quote(&format!("+{bundle_ref}:refs/remotes/origin/{branch}"));
+            format!("git -C \"$WS/repo\" fetch -q --no-tags \"$WS/.repo.bundle\" {refspec}; ")
+        }
+        None => String::new(),
+    };
     if warm_base {
         format!(
             "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
@@ -1329,7 +1640,7 @@ fn build_bundle_checkout_script(ref_name: &str, sha: &str, warm_base: bool) -> S
              if [ ! -d \"$WS/repo/.git\" ]; then git init -q \"$WS/repo\"; fi; \
              git -C \"$WS/repo\" fetch -q --no-tags \"$WS/.repo.bundle\" {ref_q}; \
              git -C \"$WS/repo\" checkout -q --detach FETCH_HEAD; \
-             rm -f \"$WS/.repo.bundle\"; \
+             {base_fetch}rm -f \"$WS/.repo.bundle\"; \
              cd \"$WS/repo\"; \
              actual=$(git rev-parse HEAD); \
              [ \"$actual\" = {sha_q} ]"
@@ -1341,7 +1652,7 @@ fn build_bundle_checkout_script(ref_name: &str, sha: &str, warm_base: bool) -> S
              git init -q \"$WS/repo\"; \
              git -C \"$WS/repo\" fetch -q --no-tags \"$WS/.repo.bundle\" {ref_q}; \
              git -C \"$WS/repo\" checkout -q --detach FETCH_HEAD; \
-             rm -f \"$WS/.repo.bundle\"; \
+             {base_fetch}rm -f \"$WS/.repo.bundle\"; \
              cd \"$WS/repo\"; \
              actual=$(git rev-parse HEAD); \
              [ \"$actual\" = {sha_q} ]"
@@ -1378,6 +1689,33 @@ fn pod_resources_for_claim(claim: &CheckClaim) -> Option<PodResourcesInput> {
     })
 }
 
+fn credential_bindings_for_claim(claim: &CheckClaim) -> Option<Vec<CredentialBindingSpec>> {
+    let refs = claim.credential_bindings.as_ref()?;
+    let bindings: Vec<CredentialBindingSpec> = refs
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|policy_ref| CredentialBindingSpec {
+            name: policy_ref.to_string(),
+            delivery_mode: Some(String::from("proxy")),
+            source_kind: Some(String::from("identity_ref")),
+            source_ref: policy_ref.to_string(),
+            source_version: None,
+            policy_ref: Some(policy_ref.to_string()),
+            upstream_ref: None,
+            target_env: None,
+            base_url_env: None,
+            target_path: None,
+            file_mode: None,
+        })
+        .collect();
+    if bindings.is_empty() {
+        None
+    } else {
+        Some(bindings)
+    }
+}
+
 fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     if !lower.contains("unknown") {
@@ -1410,6 +1748,12 @@ fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
         req.services = None;
         changed = true;
     }
+    if req.credential_bindings.is_some()
+        && (lower.contains("credentialbindings") || lower.contains("credential_bindings"))
+    {
+        req.credential_bindings = None;
+        changed = true;
+    }
     if !changed {
         // Fallback: if the server rejected unknown fields without naming one
         // we matched above, strip any remaining optional extension fields.
@@ -1420,6 +1764,7 @@ fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
             req.resources.is_some(),
             req.cache_mounts.is_some(),
             req.services.is_some(),
+            req.credential_bindings.is_some(),
         ] {
             if slot {
                 changed = true;
@@ -1431,6 +1776,7 @@ fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
         req.resources = None;
         req.cache_mounts = None;
         req.services = None;
+        req.credential_bindings = None;
     }
     changed
 }

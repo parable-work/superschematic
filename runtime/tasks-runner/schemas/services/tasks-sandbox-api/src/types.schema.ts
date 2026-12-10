@@ -56,6 +56,20 @@ export abstract class PodResourcesInput {
   diskGib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
 }
 
+export abstract class CredentialBindingSpec {
+  name: Validate<string, { minLength: 1; maxLength: 128 }>;
+  deliveryMode: Nullable<Validate<string, { minLength: 1; maxLength: 64 }>>;
+  sourceKind: Nullable<Validate<string, { minLength: 1; maxLength: 64 }>>;
+  sourceRef: Validate<string, { minLength: 1; maxLength: 512 }>;
+  sourceVersion: Nullable<Validate<string, { minLength: 1; maxLength: 128 }>>;
+  policyRef: Nullable<Validate<string, { minLength: 1; maxLength: 256 }>>;
+  upstreamRef: Nullable<Validate<string, { minLength: 1; maxLength: 512 }>>;
+  targetEnv: Nullable<Validate<string, { minLength: 1; maxLength: 128 }>>;
+  baseUrlEnv: Nullable<Validate<string, { minLength: 1; maxLength: 128 }>>;
+  targetPath: Nullable<Validate<string, { minLength: 1; maxLength: 512 }>>;
+  fileMode: Nullable<Validate<string, { minLength: 1; maxLength: 16 }>>;
+}
+
 export abstract class CreatePodInput {
   templateId: Validate<string, { minLength: 1 }>;
   trustClass: Nullable<Validate<string, { minLength: 1; maxLength: 64 }>>;
@@ -64,6 +78,7 @@ export abstract class CreatePodInput {
   resources: Nullable<PodResourcesInput>;
   cacheMounts: Nullable<CacheMountSpec[]>;
   services: Nullable<ServiceContainerSpec[]>;
+  credentialBindings: Nullable<CredentialBindingSpec[]>;
   context: Nullable<Generic.JSON>;
   labels: Nullable<Generic.JSON>;
 }
