@@ -663,7 +663,7 @@ whose `@mcp` is visible.
 | `title`, `description` | the `@docs` title and description |
 | `inputSchema` | the tool's `parameters` in `tools/schema.json` |
 | `annotations` | the tool's resolved record in `tools/schema.json` (D123): `readOnlyHint`, `destructiveHint` and `idempotentHint`, as [above](#what-the-api-generator-checks) |
-| `_meta` | the declared `_meta`, the guidance under `superschematic/operation-guidance`, and the invocation policy under its key |
+| `_meta` | the declared `_meta`, the guidance under `superschematic/operation-guidance`, the invocation policy under its key, plus schema-derived `superschematic/limits` (`rateLimitPerMinute`, `rateLimitKey`, `timeoutSeconds`, `maxBodyBytes`, `taskTtlSeconds`, `taskPollIntervalMs`) and `superschematic/boundaries` (`autonomyClass`, `autonomyMode`, `confirmationRequired`, `requireOwnership`, `requiredPermissions`) when declared |
 
 A hidden or unclassified operation is no tool: it is not listed, and a
 call of it is the invalid-params error of a tool the API does not have.

@@ -411,6 +411,14 @@ export function formatToolManPage(
   if (responseShape) {
     lines.push(`- **Returns:** \`${responseShape}\``);
   }
+  const limitsSummary = formatMetaLimits(meta['superschematic/limits']);
+  if (limitsSummary) {
+    lines.push(`- **Limits:** ${limitsSummary}`);
+  }
+  const boundariesSummary = formatMetaBoundaries(meta['superschematic/boundaries']);
+  if (boundariesSummary) {
+    lines.push(`- **Boundaries:** ${boundariesSummary}`);
+  }
 
   if (tool.description) {
     lines.push('', tool.description.trim());
@@ -515,4 +523,48 @@ export function projectMcpOps(tools: readonly McpTool[], options: OpsProjectionO
   }
 
   return { files, areaByHandle, areas, manPages, responseShapes };
+}
+
+function formatMetaLimits(raw: unknown): string {
+  if (!raw || typeof raw !== 'object') return '';
+  const lim = raw as Record<string, unknown>;
+  const parts: string[] = [];
+  if (typeof lim.rateLimitPerMinute === 'number' && lim.rateLimitPerMinute > 0) {
+    const key = typeof lim.rateLimitKey === 'string' && lim.rateLimitKey ? ` (${lim.rateLimitKey})` : '';
+    parts.push(`rate limit ${lim.rateLimitPerMinute}/min${key}`);
+  }
+  if (typeof lim.timeoutSeconds === 'number' && lim.timeoutSeconds > 0) {
+    parts.push(`timeout ${lim.timeoutSeconds}s`);
+  }
+  if (typeof lim.maxBodyBytes === 'number' && lim.maxBodyBytes > 0) {
+    parts.push(`max body ${lim.maxBodyBytes} bytes`);
+  }
+  if (typeof lim.taskTtlSeconds === 'number' && lim.taskTtlSeconds > 0) {
+    parts.push(`task TTL ${lim.taskTtlSeconds}s`);
+  }
+  if (typeof lim.taskPollIntervalMs === 'number' && lim.taskPollIntervalMs > 0) {
+    parts.push(`poll ${lim.taskPollIntervalMs}ms`);
+  }
+  return parts.join(', ');
+}
+
+function formatMetaBoundaries(raw: unknown): string {
+  if (!raw || typeof raw !== 'object') return '';
+  const b = raw as Record<string, unknown>;
+  const parts: string[] = [];
+  if (typeof b.autonomyClass === 'string' && b.autonomyClass) {
+    const mode = typeof b.autonomyMode === 'string' && b.autonomyMode ? ` (${b.autonomyMode})` : '';
+    parts.push(`autonomy \`${b.autonomyClass}\`${mode}`);
+  }
+  if (b.confirmationRequired === true) {
+    parts.push('human confirmation required');
+  }
+  if (b.requireOwnership === true) {
+    parts.push('ownership check');
+  }
+  if (Array.isArray(b.requiredPermissions) && b.requiredPermissions.length > 0) {
+    const perms = b.requiredPermissions.map(p => `\`${String(p)}\``).join(', ');
+    parts.push(`permissions: ${perms}`);
+  }
+  return parts.join('; ');
 }

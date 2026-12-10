@@ -32,7 +32,35 @@ const (
 	// comes back in (D93), the runtimes' confirmation argument, so a tool
 	// that asks takes no argument of its name.
 	ConfirmationArgument = "confirmationToken"
+	// MetaLimitsKey is the MCP _meta key carrying schema-derived execution
+	// limits (rate limits, timeouts, body limits, task TTLs) when declared.
+	MetaLimitsKey = "superschematic/limits"
+	// MetaBoundariesKey is the MCP _meta key carrying schema-derived
+	// boundary rationale (autonomy class, human confirmation, ownership,
+	// required permissions) when declared.
+	MetaBoundariesKey = "superschematic/boundaries"
 )
+
+// ToolLimits describes backend execution limits derived from an operation's
+// schema decorators (@rateLimit, @timeout, @bodyLimit, @mcp({ task })).
+type ToolLimits struct {
+	RateLimitPerMinute int    `json:"rateLimitPerMinute,omitempty"`
+	RateLimitKey       string `json:"rateLimitKey,omitempty"`
+	TimeoutSeconds     int    `json:"timeoutSeconds,omitempty"`
+	MaxBodyBytes       int    `json:"maxBodyBytes,omitempty"`
+	TaskTTLSeconds     int    `json:"taskTtlSeconds,omitempty"`
+	TaskPollIntervalMs int    `json:"taskPollIntervalMs,omitempty"`
+}
+
+// ToolBoundaries describes why a narrow MCP tool enforces a hard boundary
+// (autonomy class, human confirmation, ownership check, or permissions).
+type ToolBoundaries struct {
+	AutonomyClass        string   `json:"autonomyClass,omitempty"`
+	AutonomyMode         string   `json:"autonomyMode,omitempty"`
+	ConfirmationRequired bool     `json:"confirmationRequired,omitempty"`
+	RequireOwnership     bool     `json:"requireOwnership,omitempty"`
+	RequiredPermissions  []string `json:"requiredPermissions,omitempty"`
+}
 
 // Endpoint is an API's MCP endpoint (D81): the router serves its visible
 // @mcp tools at POST /api/mcp, and runs each call through the route of the
@@ -256,13 +284,6 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 		}
 		routed.Autonomy = autonomyOf(api, tool.OperationID)
 		routed.Task = taskOf(api, tool.OperationID)
-		routed.source = &toolSource{
-			definition: tool,
-			route:      route,
-			parameters: parameters,
-			idempotent: idempotentOf(api, tool.OperationID),
-			budget:     tools.Keys.ModelInputSchemaBudget,
-		}
 		// A tool whose policy the build's policy confirms runs once the
 		// person confirms the call, whose token comes back in an argument
 		// of its own (D93).
@@ -272,6 +293,27 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 			}
 			routed.Confirm = true
 			info.Confirming = append(info.Confirming, routed.Name)
+		}
+		limits := limitsOf(api, tool.OperationID, routed.Task)
+		if limits != nil {
+			if _, exists := routed.Meta[MetaLimitsKey]; !exists {
+				routed.Meta[MetaLimitsKey] = limits
+			}
+		}
+		boundaries := boundariesOf(api, tool.OperationID, routed.Confirm)
+		if boundaries != nil {
+			if _, exists := routed.Meta[MetaBoundariesKey]; !exists {
+				routed.Meta[MetaBoundariesKey] = boundaries
+			}
+		}
+		routed.source = &toolSource{
+			definition: tool,
+			route:      route,
+			parameters: parameters,
+			idempotent: idempotentOf(api, tool.OperationID),
+			limits:     limits,
+			boundaries: boundaries,
+			budget:     tools.Keys.ModelInputSchemaBudget,
 		}
 		info.Tools = append(info.Tools, routed)
 	}
@@ -313,6 +355,81 @@ func taskOf(api *apigen.APIOutput, operationID string) *ir.MCPTaskConfig {
 		}
 	}
 	return nil
+}
+
+// limitsOf extracts declared execution limits for operationID, or nil when none are declared.
+func limitsOf(api *apigen.APIOutput, operationID string, task *ir.MCPTaskConfig) *ToolLimits {
+	var out ToolLimits
+	hasAny := false
+	for _, ep := range api.Endpoints {
+		if ep.HandlerName != operationID {
+			continue
+		}
+		if ep.RateLimit != nil && *ep.RateLimit > 0 {
+			out.RateLimitPerMinute = *ep.RateLimit
+			if ep.RateLimitKey != "" {
+				out.RateLimitKey = ep.RateLimitKey
+			}
+			hasAny = true
+		}
+		if ep.Timeout != nil && *ep.Timeout > 0 {
+			out.TimeoutSeconds = *ep.Timeout
+			hasAny = true
+		}
+		if ep.BodyLimit != nil && *ep.BodyLimit > 0 {
+			out.MaxBodyBytes = *ep.BodyLimit
+			hasAny = true
+		}
+		break
+	}
+	if task != nil {
+		if task.TTLSeconds != nil && *task.TTLSeconds > 0 {
+			out.TaskTTLSeconds = *task.TTLSeconds
+			hasAny = true
+		}
+		if task.PollIntervalMs != nil && *task.PollIntervalMs > 0 {
+			out.TaskPollIntervalMs = *task.PollIntervalMs
+			hasAny = true
+		}
+	}
+	if !hasAny {
+		return nil
+	}
+	return &out
+}
+
+// boundariesOf extracts declared security/confirmation/autonomy boundaries for operationID,
+// or nil when none are declared.
+func boundariesOf(api *apigen.APIOutput, operationID string, confirm bool) *ToolBoundaries {
+	var out ToolBoundaries
+	hasAny := false
+	if confirm {
+		out.ConfirmationRequired = true
+		hasAny = true
+	}
+	for _, ep := range api.Endpoints {
+		if ep.HandlerName != operationID {
+			continue
+		}
+		if ep.Operation != nil && ep.Operation.Autonomy != nil {
+			out.AutonomyClass = ep.Operation.Autonomy.Class
+			out.AutonomyMode = ep.Operation.Autonomy.Mode
+			hasAny = true
+		}
+		if ep.RequireOwnership {
+			out.RequireOwnership = true
+			hasAny = true
+		}
+		if len(ep.RequiredPerms) > 0 {
+			out.RequiredPermissions = append([]string{}, ep.RequiredPerms...)
+			hasAny = true
+		}
+		break
+	}
+	if !hasAny {
+		return nil
+	}
+	return &out
 }
 
 // RouteTool is tool as a router serves it, through route.

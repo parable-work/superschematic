@@ -175,6 +175,9 @@ pub const TOOLS: &str = r#"[
     },
     "_meta": {
       "invocationPolicy": "ask",
+      "superschematic/boundaries": {
+        "confirmationRequired": true
+      },
       "superschematic/operation-guidance": {
         "useWhen": "",
         "doNotUseWhen": "",

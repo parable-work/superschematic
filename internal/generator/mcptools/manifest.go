@@ -37,6 +37,8 @@ type toolSource struct {
 	route      Route
 	parameters toolsutil.JSONSchemaObject
 	idempotent *ir.IdempotentConfig
+	limits     *ToolLimits
+	boundaries *ToolBoundaries
 	budget     int
 }
 
@@ -89,6 +91,8 @@ type ManifestTool struct {
 	Operation   ManifestOperation     `json:"operation"`
 	Autonomy    *ir.OperationAutonomy `json:"autonomy,omitempty"`
 	Task        *ir.MCPTaskConfig     `json:"task,omitempty"`
+	Limits      *ToolLimits           `json:"limits,omitempty"`
+	Boundaries  *ToolBoundaries       `json:"boundaries,omitempty"`
 
 	Confirmation ManifestConfirmation `json:"confirmation"`
 	// Idempotency is the operation's @idempotent (D140); absent without
@@ -244,8 +248,10 @@ func manifestTool(tool Tool, extensions map[string]any) (ManifestTool, error) {
 			RequiresAuth:        definition.RequiresAuth,
 			RequiredPermissions: append([]string{}, definition.RequiredPerms...),
 		},
-		Autonomy: tool.Autonomy,
-		Task:     tool.Task,
+		Autonomy:   tool.Autonomy,
+		Task:       tool.Task,
+		Limits:     source.limits,
+		Boundaries: source.boundaries,
 		Confirmation: ManifestConfirmation{
 			Required: tool.Confirm,
 			Policy:   ManifestPolicyValue{Key: definition.MCP.Invocation.Key, Value: definition.MCP.Invocation.Value},
