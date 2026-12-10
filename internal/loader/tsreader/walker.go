@@ -1622,11 +1622,16 @@ func applyValidateConfig(cfg map[string]any, fd *ir.FieldDef) {
 // target that add fields its own load adds, which applySource applies to
 // the external type so the loader's ExpandExternal passes add them too.
 var externalFieldDecorators = map[string]bool{
-	"audience":          true,
-	"accessGrants":      true,
-	"accessLog":         true,
-	"team":              true,
-	"teamMembers":       true,
+	"audience":     true,
+	"accessGrants": true,
+	"accessLog":    true,
+	"team":         true,
+	"teamMembers":  true,
+	// The tenant and its memberships (#1123): tenancy.ExpandExternal
+	// fills the API's copy of a @tenantMembers class as the database's
+	// load fills its own.
+	"tenant":            true,
+	"tenantMembers":     true,
 	"notifier":          true,
 	"channelIdentities": true,
 	"mcpTasks":          true,

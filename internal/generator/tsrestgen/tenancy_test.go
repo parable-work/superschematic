@@ -359,7 +359,7 @@ func TestTenancyAPIGeneration(t *testing.T) {
 		}
 		for _, want := range []string{
 			"tenancy?: Partial<TenantMiddlewareOptions>;",
-			"router.onError(errorHandler());",
+			"router.onError(errorHandler(undefined, { logger: options.logger }));",
 			"mode: 'host',",
 			"failClosedOnUnknownHost: true,",
 			"runtime.identity.store.resolveTenantByHost",

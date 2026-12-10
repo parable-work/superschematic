@@ -103,7 +103,10 @@ type tableOperation struct {
 	Name    string   `json:"name,omitempty"`
 	Key     string   `json:"key,omitempty"`
 	Parents []string `json:"parents,omitempty"`
-	View    []string `json:"view"`
+	// Tenant is the row's member that holds a membership's tenant, for an
+	// operation over the @tenantMembers table (#1123).
+	Tenant string   `json:"tenant,omitempty"`
+	View   []string `json:"view"`
 	// Include maps relation field names on the result view to nested @source
 	// view metadata (D90, #679).
 	Include map[string]tableInclude `json:"include,omitempty"`
@@ -222,6 +225,8 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		data.Parents = append(data.Parents, parent.Param)
 		table.Path = append(table.Path, *arg)
 	}
+	// The membership's tenant, the request's (#1123).
+	data.Tenant = op.Tenant
 	if op.Kind == ir.TableOperationMerge {
 		// The row that stays (D147), by the table's key.
 		arg := pathArg(ir.TableOperationInto)

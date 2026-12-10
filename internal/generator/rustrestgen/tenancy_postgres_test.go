@@ -16,6 +16,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	"github.com/parable-work/superschematic/internal/loader/idempotency"
 	"github.com/parable-work/superschematic/internal/loader/identity"
 	"github.com/parable-work/superschematic/internal/loader/tenancy"
 	"github.com/parable-work/superschematic/internal/pgtest"
@@ -85,6 +87,11 @@ func multiTenantPostgresDBSchema() *ir.Schema {
 		Name:          "WorkspaceMember",
 		Role:          ir.RoleDBTable,
 		TenantMembers: &ir.TenantMembersDef{},
+	}
+	s.Types["IdempotencyKey"] = &ir.TypeDef{
+		Name:            "IdempotencyKey",
+		Role:            ir.RoleDBTable,
+		IdempotencyKeys: &ir.IdempotencyKeysTrait{},
 	}
 	s.Types["User"] = &ir.TypeDef{
 		Name:         "User",
@@ -170,6 +177,9 @@ func multiTenantPostgresDBSchema() *ir.Schema {
 		},
 	}
 
+	if _, err := idempotency.Expand(s); err != nil {
+		panic(err)
+	}
 	identity.Expand(s)
 	tenancy.Expand(s)
 	tenancy.ExpandPostVerify(s)
@@ -190,10 +200,46 @@ func multiTenantPostgresAPISchema() *ir.Schema {
 			LanguagePrimitive: ir.LanguageString,
 			TypeMappings:      map[string]string{"sql": "UUID"},
 		},
+		"Temporal.DateTime": {
+			Name:              "Temporal.DateTime",
+			Primitive:         "string",
+			LanguagePrimitive: ir.LanguageString,
+			TypeMappings:      map[string]string{"sql": "TIMESTAMPTZ"},
+		},
 	}
 
 	uuidRef := ir.TypeRef{Name: "Identity.UUID"}
 	strRef := ir.TypeRef{Name: "string"}
+	timeRef := ir.TypeRef{Name: "Temporal.DateTime"}
+
+	// The views of the @tenantMembers table (#1123): none names tenantId,
+	// which the request's tenant fills.
+	s.Types["MemberView"] = &ir.TypeDef{
+		Name:   "MemberView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "saas-pg-db.WorkspaceMember"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: uuidRef, Required: true},
+			{Name: "userId", TypeRef: uuidRef, Required: true},
+			{Name: "revokedAt", TypeRef: timeRef},
+		},
+	}
+	s.Types["AddMemberInput"] = &ir.TypeDef{
+		Name:   "AddMemberInput",
+		Role:   ir.RoleAPIInput,
+		Source: &ir.SourceRef{Target: "saas-pg-db.WorkspaceMember"},
+		Fields: []*ir.FieldDef{
+			{Name: "userId", TypeRef: uuidRef, Required: true},
+		},
+	}
+	s.Types["EndMemberInput"] = &ir.TypeDef{
+		Name:   "EndMemberInput",
+		Role:   ir.RoleAPIInput,
+		Source: &ir.SourceRef{Target: "saas-pg-db.WorkspaceMember"},
+		Fields: []*ir.FieldDef{
+			{Name: "revokedAt", TypeRef: timeRef},
+		},
+	}
 
 	s.Types["StatusView"] = &ir.TypeDef{
 		Name: "StatusView",
@@ -271,8 +317,9 @@ func multiTenantPostgresAPISchema() *ir.Schema {
 				Arguments: []*ir.ArgumentDef{
 					{Name: "input", TypeRef: ir.TypeRef{Name: "CreateIssueInput"}, Required: true},
 				},
-				TypeRef:  ir.TypeRef{Name: "IssueView"},
-				Required: true,
+				TypeRef:    ir.TypeRef{Name: "IssueView"},
+				Required:   true,
+				Idempotent: &ir.IdempotentConfig{},
 				TableOperation: &ir.TableOperation{
 					Kind:     ir.TableOperationCreate,
 					Database: "saas-pg-db",
@@ -402,7 +449,71 @@ func multiTenantPostgresAPISchema() *ir.Schema {
 		},
 	}
 
-	s.OperationSets = []*ir.OperationSet{publicSet, issuesSet, workspaceOpsSet}
+	// The memberships of the request's tenant (#1123): the loader's check
+	// fills Tenant, which this hand-built IR names.
+	membersSet := &ir.OperationSet{
+		Name: "Members",
+		Operations: []*ir.FieldDef{
+			{
+				Name:        "listMembers",
+				HTTPMethod:  "GET",
+				RestPath:    "/members",
+				Auth:        true,
+				Permissions: []string{"issues.read"},
+				TypeRef:     ir.TypeRef{Name: "MemberView", IsArray: true},
+				Required:    true,
+				Page:        &ir.OperationPage{DefaultLimit: 100, MaxLimit: 500},
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationList,
+					Database: "saas-pg-db",
+					Type:     "WorkspaceMember",
+					Tenant:   "tenantId",
+				},
+			},
+			{
+				Name:        "addMember",
+				HTTPMethod:  "POST",
+				RestPath:    "/members",
+				Auth:        true,
+				Permissions: []string{"issues.write"},
+				Arguments: []*ir.ArgumentDef{
+					{Name: "input", TypeRef: ir.TypeRef{Name: "AddMemberInput"}, Required: true},
+				},
+				TypeRef:  ir.TypeRef{Name: "MemberView"},
+				Required: true,
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationCreate,
+					Database: "saas-pg-db",
+					Type:     "WorkspaceMember",
+					Input:    "AddMemberInput",
+					Tenant:   "tenantId",
+				},
+			},
+			{
+				Name:        "endMember",
+				HTTPMethod:  "PATCH",
+				RestPath:    "/members/{id}",
+				Auth:        true,
+				Permissions: []string{"issues.write"},
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", TypeRef: uuidRef, Required: true},
+					{Name: "input", TypeRef: ir.TypeRef{Name: "EndMemberInput"}, Required: true},
+				},
+				TypeRef:  ir.TypeRef{Name: "MemberView"},
+				Required: true,
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationUpdate,
+					Database: "saas-pg-db",
+					Type:     "WorkspaceMember",
+					Key:      "id",
+					Input:    "EndMemberInput",
+					Tenant:   "tenantId",
+				},
+			},
+		},
+	}
+
+	s.OperationSets = []*ir.OperationSet{publicSet, issuesSet, workspaceOpsSet, membersSet}
 	return s
 }
 
@@ -532,7 +643,15 @@ func TestTenancyPostgresNonInterference(t *testing.T) {
 	}
 
 	// 4. Generate Rust Axum API server crate (Postgres, Identity, MCP, Deps, PublicDeps).
-	apiOut, err := generateFrom(api, apiSource{authDB: db}, Options{
+	// The keys of createIssue (#1122), tenant-scoped under defaultScoped.
+	keys, err := sqlutil.IdempotencyTableOf(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys.Tenant != ir.TenantIDColumn {
+		t.Fatalf("the keys table under defaultScoped names tenant %q, want %q", keys.Tenant, ir.TenantIDColumn)
+	}
+	apiOut, err := generateFrom(api, apiSource{authDB: db, idempotencyTable: keys}, Options{
 		SchemaName:   "saas-pg-api",
 		AuthDB:       db,
 		Dependencies: map[string]*ir.Schema{"saas-pg-db": db},
@@ -659,6 +778,8 @@ func TestTenancyPostgresNonInterference(t *testing.T) {
 		"test test_4_global_user_per_workspace_roles_and_membership_revocation ... ok",
 		"test test_5_memory_store_and_bucket_non_interference ... ok",
 		"test test_6_declared_query_tenant_mark_and_queue_tenant_restoration ... ok",
+		"test test_7_idempotency_keys_kept_apart_by_tenant ... ok",
+		"test test_8_members_table_operations_keep_to_the_request_tenant ... ok",
 	} {
 		if !strings.Contains(string(out), wantTest) {
 			t.Fatalf("missing expected passing test line %q in cargo test output", wantTest)
@@ -2262,4 +2383,212 @@ async fn test_6_declared_query_tenant_mark_and_queue_tenant_restoration() {
         .await
         .expect("complete Beta job");
 }
+
+async fn send_keyed(
+    router: &axum::Router,
+    host: &str,
+    bearer: &str,
+    key: &str,
+    body: Value,
+) -> (StatusCode, Option<String>, String) {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/issues")
+        .header("host", host)
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("content-type", "application/json")
+        .header("idempotency-key", key)
+        .body(Body::from(body.to_string()))
+        .expect("build keyed request");
+    let resp = router.clone().oneshot(req).await.expect("oneshot router");
+    let status = resp.status();
+    let replay = resp
+        .headers()
+        .get("idempotent-replay")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect body")
+        .to_bytes();
+    (status, replay, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn rows_in_tenant(pool: &Pool, tenant: &str, sql: &str) -> Vec<String> {
+    let mut conn = pool.get().await.expect("pool conn");
+    let tx = conn.transaction().await.expect("tx");
+    tx.execute("SELECT set_config('app.tenant_id', $1, true)", &[&tenant])
+        .await
+        .expect("set tenant");
+    let rows = tx.query(sql, &[]).await.expect("query in tenant");
+    tx.commit().await.expect("commit");
+    rows.iter().map(|row| row.get::<_, String>(0)).collect()
+}
+
+fn items_of(body: &str) -> Vec<Value> {
+    let parsed: Value = serde_json::from_str(body).expect("list json");
+    let data = &parsed["data"];
+    data.get("items")
+        .and_then(Value::as_array)
+        .or_else(|| data.as_array())
+        .cloned()
+        .unwrap_or_else(|| panic!("no list in {body}"))
+}
+
+// Test 7 (#1122): the idempotency keys table is tenant-scoped under
+// defaultScoped; a retry at a tenant is replayed, and the same key at
+// another tenant runs, and is kept, apart.
+#[tokio::test]
+async fn test_7_idempotency_keys_kept_apart_by_tenant() {
+    let h = setup_harness().await;
+    let pool = role_pool_max_one();
+    assert_eq!(api::IDEMPOTENCY_TABLE.tenant, Some("tenant_id"));
+    let body = json!({ "slug": "idem-slug", "title": "Idempotent Issue" });
+
+    let (st1, replay1, body1) =
+        send_keyed(&h.router, HOST_ALPHA, &h.ops_token, "same-key-both-tenants", body.clone()).await;
+    assert!(st1.is_success(), "first keyed create failed ({st1}): {body1}");
+    assert_eq!(replay1, None);
+    let id1 = serde_json::from_str::<Value>(&body1).unwrap()["data"]["id"].clone();
+
+    let (st2, replay2, body2) =
+        send_keyed(&h.router, HOST_ALPHA, &h.ops_token, "same-key-both-tenants", body.clone()).await;
+    assert!(st2.is_success(), "keyed retry failed ({st2}): {body2}");
+    assert_eq!(replay2.as_deref(), Some("true"), "retry not replayed: {body2}");
+    assert_eq!(serde_json::from_str::<Value>(&body2).unwrap()["data"]["id"], id1);
+
+    let (st3, replay3, body3) =
+        send_keyed(&h.router, HOST_BETA, &h.ops_token, "same-key-both-tenants", body.clone()).await;
+    assert!(st3.is_success(), "keyed create at Beta failed ({st3}): {body3}");
+    assert_eq!(replay3, None, "Beta's call was replayed from Alpha's key: {body3}");
+    let id3 = serde_json::from_str::<Value>(&body3).unwrap()["data"]["id"].clone();
+    assert_ne!(id3, id1);
+
+    let keys_sql = "SELECT tenant_id::text || ':' || state FROM idempotency_key";
+    assert_eq!(
+        rows_in_tenant(&pool, TENANT_ALPHA, keys_sql).await,
+        vec![format!("{TENANT_ALPHA}:done")]
+    );
+    assert_eq!(
+        rows_in_tenant(&pool, TENANT_BETA, keys_sql).await,
+        vec![format!("{TENANT_BETA}:done")]
+    );
+}
+
+// Test 8 (#1123): an API's table operations over the @tenantMembers table
+// take the tenant from the request.
+#[tokio::test]
+async fn test_8_members_table_operations_keep_to_the_request_tenant() {
+    let base = setup_base_harness().await;
+    let h = setup_harness().await;
+    let pool = role_pool_max_one();
+
+    let pw_hash = hash_password(
+        "newcomer-password-123",
+        Argon2Params {
+            memory_kib: 64,
+            iterations: 1,
+            parallelism: 1,
+        },
+    )
+    .expect("hash password");
+    let newcomer = base
+        .identity_store
+        .create_user(NewUser {
+            login: "newcomer@example.test".to_owned(),
+            name: "Newcomer".to_owned(),
+            password_hash: pw_hash,
+            at: base.now,
+        })
+        .await
+        .expect("create newcomer");
+    let newcomer_id = parse_uuid(&newcomer.id)
+        .expect("parse newcomer uuid")
+        .hyphenated()
+        .to_string();
+
+    let (st_add, _, body_add) = send(
+        &h.router,
+        "POST",
+        "/api/members",
+        Some(HOST_ALPHA),
+        Some(&h.ops_token),
+        Some(json!({ "userId": newcomer_id })),
+    )
+    .await;
+    assert!(st_add.is_success(), "add member failed ({st_add}): {body_add}");
+    let membership = serde_json::from_str::<Value>(&body_add).unwrap()["data"]["id"]
+        .as_str()
+        .expect("membership id")
+        .to_owned();
+    let membership_uuid = parse_uuid(&membership)
+        .expect("parse membership uuid")
+        .hyphenated()
+        .to_string();
+
+    // The row holds the request's tenant.
+    let written = rows_in_tenant(
+        &pool,
+        TENANT_ALPHA,
+        &format!("SELECT tenant_id::text FROM workspace_member WHERE id = '{membership_uuid}'::uuid"),
+    )
+    .await;
+    assert_eq!(written, vec![TENANT_ALPHA.to_owned()]);
+
+    // Each tenant's list holds its own memberships alone.
+    for (host, tenant, holds) in [(HOST_ALPHA, TENANT_ALPHA, true), (HOST_BETA, TENANT_BETA, false)] {
+        let (st, _, body) = send(&h.router, "GET", "/api/members", Some(host), Some(&h.ops_token), None).await;
+        assert!(st.is_success(), "list members at {host} failed ({st}): {body}");
+        let items = items_of(&body);
+        let ids: Vec<&str> = items.iter().filter_map(|m| m["id"].as_str()).collect();
+        assert_eq!(ids.contains(&membership.as_str()), holds, "{host}'s list: {body}");
+        let rows = rows_in_tenant(
+            &pool,
+            tenant,
+            &format!("SELECT id::text FROM workspace_member WHERE tenant_id = '{tenant}'::uuid"),
+        )
+        .await;
+        assert_eq!(items.len(), rows.len(), "{host}'s list is not its tenant's rows: {body}");
+    }
+
+    // Another tenant's membership is not there to end.
+    let (st_cross, _, body_cross) = send(
+        &h.router,
+        "PATCH",
+        &format!("/api/members/{membership}"),
+        Some(HOST_BETA),
+        Some(&h.ops_token),
+        Some(json!({ "revokedAt": "2026-12-10T00:00:00Z" })),
+    )
+    .await;
+    assert_eq!(st_cross, StatusCode::NOT_FOUND, "cross-tenant update: {body_cross}");
+    let still = rows_in_tenant(
+        &pool,
+        TENANT_ALPHA,
+        &format!("SELECT COALESCE(revoked_at::text, 'active') FROM workspace_member WHERE id = '{membership_uuid}'::uuid"),
+    )
+    .await;
+    assert_eq!(still, vec!["active".to_owned()]);
+
+    let (st_end, _, body_end) = send(
+        &h.router,
+        "PATCH",
+        &format!("/api/members/{membership}"),
+        Some(HOST_ALPHA),
+        Some(&h.ops_token),
+        Some(json!({ "revokedAt": "2026-12-10T00:00:00Z" })),
+    )
+    .await;
+    assert!(st_end.is_success(), "end membership failed ({st_end}): {body_end}");
+    let ended = rows_in_tenant(
+        &pool,
+        TENANT_ALPHA,
+        &format!("SELECT COALESCE(revoked_at::text, 'active') FROM workspace_member WHERE id = '{membership_uuid}'::uuid"),
+    )
+    .await;
+    assert_ne!(ended, vec!["active".to_owned()]);
+}
+
 `

@@ -2,9 +2,12 @@ import type { BehaviorSignalHook } from './behavior-signal.js';
 import { hasAnyPermission, type PermissionMatcher, type Principal } from './auth.js';
 import { withCaller } from './caller.js';
 import { OperationResult } from './envelope.js';
+import { failureSiteOf, logInternalError } from './internal-error.js';
+import type { Logger } from './logger.js';
 import type { MemoryStore, Ref } from './memorystore.js';
 import type { OperationSpec, RequestContext } from './operation.js';
 import { ErrorCode, HttpProblem } from './problem.js';
+import { currentTenant, withTenant } from './tenancy.js';
 import { isHyphenatedUUID, uuidToDb, uuidValue } from './uuid.js';
 
 /*
@@ -901,10 +904,17 @@ function shapeResult(result: unknown, spec: OperationSpec): unknown {
   return unwrapped ?? null;
 }
 
+/**
+ * The terminal event a stream's failure sends: an HttpProblem's status and
+ * code, a NoTenantError's 403 as a route answers it, what onError maps the
+ * failure to, or 500 internal_error, which is logged through logger with
+ * the error behind it (#1124) and sends nothing of the error.
+ */
 export async function toSubscriptionErrorEvent(
   error: unknown,
   ctx: RequestContext,
-  onError?: (error: unknown, ctx: RequestContext) => HttpProblem | Response | undefined | Promise<HttpProblem | Response | undefined>
+  onError?: (error: unknown, ctx: RequestContext) => HttpProblem | Response | undefined | Promise<HttpProblem | Response | undefined>,
+  logger?: Logger
 ): Promise<SubscriptionErrorEvent> {
   if (error instanceof HttpProblem) {
     return {
@@ -912,6 +922,10 @@ export async function toSubscriptionErrorEvent(
       code: error.code ?? 'error',
       message: error.message,
     };
+  }
+  if (error instanceof Error && error.name === 'NoTenantError') {
+    // As a route answers it (#1121).
+    return { status: 403, code: ErrorCode.FORBIDDEN, message: 'Tenant context is required' };
   }
   if (onError) {
     const mapped = await onError(error, ctx);
@@ -930,6 +944,7 @@ export async function toSubscriptionErrorEvent(
       };
     }
   }
+  logInternalError(logger, failureSiteOf(ctx), error, 'internal error in a subscription');
   return {
     status: 500,
     code: 'internal_error',
@@ -949,6 +964,8 @@ export interface ServeSubscriptionParams {
   /** Executes the underlying read handler as ctx.principal and returns the view value. */
   readonly run: () => Promise<unknown>;
   readonly onError?: (error: unknown, ctx: RequestContext) => HttpProblem | Response | undefined | Promise<HttpProblem | Response | undefined>;
+  /** Where a terminal internal_error is logged (#1124); createLogger()'s JSON lines on stdout when absent. */
+  readonly logger?: Logger;
   readonly now?: () => number;
   /** Optional subscription identifier included in delta frames; auto-generated if absent. */
   readonly subId?: string;
@@ -970,7 +987,16 @@ export interface ServeSubscriptionParams {
  * exceeds subscribable.maxStreamsPerCaller.
  */
 export function serveSubscription(params: ServeSubscriptionParams): Response {
-  const { ctx, spec, subscribable, hub, signal, recheckAuth, run, onError } = params;
+  const { ctx, spec, subscribable, hub, signal, onError, logger } = params;
+  // The tenant the request resolved (#1121). A re-run is started by a
+  // notice the hub delivers from its listener, or by a timer that notice or
+  // the clock set, outside the request's scope; each runs inside the
+  // tenant, as it runs as the request's caller, so a tenant-scoped read
+  // reads the stream's tenant and the caller's membership is checked in it.
+  const tenant = currentTenant();
+  const inTenant = <T>(fn: () => Promise<T>): Promise<T> => (tenant ? withTenant(tenant, fn) : fn());
+  const recheckAuth = (): Promise<void> => inTenant(() => params.recheckAuth());
+  const run = (): Promise<unknown> => inTenant(() => withCaller(ctx.principal, () => params.run()));
   const permissionMatcher = params.permissionMatcher ?? hasAnyPermission;
   const now = params.now ?? Date.now;
   const isDelta = subscribable.mode === 'delta';
@@ -1207,7 +1233,7 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
 
       let raw: unknown;
       try {
-        raw = await withCaller(ctx.principal, () => run());
+        raw = await run();
       } catch (err) {
         // Single-row subscription whose target left @audience or was deleted returns 404:
         // emit `gone` with zero row fields instead of leaking or erroring (#927).
@@ -1244,7 +1270,7 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
       lastRunAt = now();
     } catch (error) {
       if (!closed && !signal.aborted) {
-        const ev = await toSubscriptionErrorEvent(error, ctx, onError);
+        const ev = await toSubscriptionErrorEvent(error, ctx, onError, logger);
         const closedFrame = { subId, code: ev.code, status: ev.status, message: ev.message };
         enqueueFrame('closed', JSON.stringify(closedFrame), undefined, true);
       }
@@ -1288,7 +1314,7 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
           return;
         }
       }
-      const raw = await withCaller(ctx.principal, () => run());
+      const raw = await run();
       if (closed || signal.aborted) {
         cleanup(true);
         return;
@@ -1304,7 +1330,7 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
       lastRunAt = now();
     } catch (error) {
       if (!closed && !signal.aborted) {
-        const event = await toSubscriptionErrorEvent(error, ctx, onError);
+        const event = await toSubscriptionErrorEvent(error, ctx, onError, logger);
         enqueueFrame('error', JSON.stringify(event), undefined, true);
       }
       cleanup(true);

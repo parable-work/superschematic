@@ -7,6 +7,8 @@ import pg from 'pg';
 import type { Principal } from './auth.js';
 import { currentCaller } from './caller.js';
 import { mountOperation, type RouterRuntimeOptions } from './hono.js';
+import { createLogger } from './logger.js';
+import { NoTenantError, currentTenant, tenantMiddleware } from './tenancy.js';
 import { MultiplexSubscriptionSession, type MultiplexSocket } from './multiplex.js';
 import type { OperationSpec } from './operation.js';
 import { createPostgresSubscriptionListener, type PostgresListenClient } from './postgres.js';
@@ -824,6 +826,128 @@ describe('Hono @subscribable SSE routes', () => {
     expect(failed!.data).not.toContain('gateway');
     expect(await sse3.next()).toBeNull();
     expect(hub.openStreamCount('user-1')).toBe(0);
+  });
+
+  test('with tenantMiddleware in front, a re-run woken outside any request keeps the tenant its request resolved (#1121)', async () => {
+    const hub = createSubscriptionHub();
+    const tenants: Record<string, string> = { 'alpha.example.test': 'tenant-alpha', 'beta.example.test': 'tenant-beta' };
+    // The tenants whose member user-1 is now; authenticate sees the tenant, as the identity service's membership check does.
+    const memberOf = new Set(['tenant-alpha', 'tenant-beta']);
+    const checkedIn: (string | undefined)[] = [];
+    let failWith: Error | undefined;
+
+    const app = new Hono();
+    app.use('*', tenantMiddleware({ mode: 'host', lookupHost: host => tenants[host] ?? null }));
+    const options: RouterRuntimeOptions = {
+      subscriptions: hub,
+      authenticate: async () => {
+        const tenant = currentTenant()?.tenantId;
+        checkedIn.push(tenant);
+        if (tenant === undefined) throw new NoTenantError();
+        return { subject: 'user-1', permissions: memberOf.has(tenant) ? ['orders.read'] : [] };
+      },
+    };
+    const subscribable = { watches: [{ table: 'Order', sqlTable: 'order' }], maxStreamsPerCaller: 8, minIntervalMs: 0, maxLifetimeSeconds: 60 };
+    let version = 1;
+    mountOperation(app, makeSpec(subscribable), async () => {
+      if (failWith) throw failWith;
+      return { tenant: currentTenant()?.tenantId ?? null, version };
+    }, options);
+    mountOperation(
+      app,
+      makeSpec(
+        { ...subscribable, mode: 'delta', cursorField: 'updatedAt' },
+        { name: 'listOrders', path: '/api/teams/{teamId}/orders', pathParams: [{ name: 'teamId', kind: 'string', required: true }] }
+      ),
+      async () => [{ id: 'o-1', tenant: currentTenant()?.tenantId ?? null, updatedAt: `2026-01-01T00:00:0${version}Z` }],
+      options
+    );
+    const open = (host: string, path = '/api/teams/t-1/orders/o-1') =>
+      app.fetch(new Request(`http://${host}${path}`, { headers: { accept: 'text/event-stream' } }));
+
+    // 1. A snapshot stream in each of two tenants: each frame after a notice holds the stream's tenant.
+    const alpha = new SseReader(await open('alpha.example.test'));
+    const beta = new SseReader(await open('beta.example.test'));
+    expect(JSON.parse((await alpha.next())!.data)).toEqual({ tenant: 'tenant-alpha', version: 1 });
+    expect(JSON.parse((await beta.next())!.data)).toEqual({ tenant: 'tenant-beta', version: 1 });
+    checkedIn.length = 0;
+    version = 2;
+    hub.notify({ table: 'order', key: 'o-1' });
+    expect(JSON.parse((await alpha.next())!.data)).toEqual({ tenant: 'tenant-alpha', version: 2 });
+    expect(JSON.parse((await beta.next())!.data)).toEqual({ tenant: 'tenant-beta', version: 2 });
+    // The caller was checked anew in each stream's tenant.
+    expect(checkedIn.sort()).toEqual(['tenant-alpha', 'tenant-beta']);
+
+    // 2. A delta stream too.
+    const delta = new SseReader(await open('alpha.example.test', '/api/teams/t-1/orders'));
+    const first = await delta.next();
+    expect(first?.event).toBe('item');
+    expect(JSON.parse(first!.data).data).toMatchObject({ tenant: 'tenant-alpha' });
+    expect((await delta.next())?.event).toBe('eose');
+    version = 3;
+    hub.notify({ table: 'order', key: 'o-1' });
+    expect(JSON.parse((await alpha.next())!.data)).toEqual({ tenant: 'tenant-alpha', version: 3 });
+    expect(JSON.parse((await beta.next())!.data)).toEqual({ tenant: 'tenant-beta', version: 3 });
+    const changed = await delta.next();
+    expect(changed?.event).toBe('item');
+    expect(JSON.parse(changed!.data).data).toMatchObject({ tenant: 'tenant-alpha', updatedAt: '2026-01-01T00:00:03Z' });
+    await delta.close();
+
+    // 3. A membership ended while the stream is open closes it with 403 at the next wake.
+    memberOf.delete('tenant-beta');
+    version = 4;
+    hub.notify({ table: 'order', key: 'o-1' });
+    expect(JSON.parse((await alpha.next())!.data)).toEqual({ tenant: 'tenant-alpha', version: 4 });
+    const ended = await beta.next();
+    expect(ended?.event).toBe('error');
+    expect(JSON.parse(ended!.data)).toMatchObject({ status: 403 });
+    expect(await beta.next()).toBeNull();
+
+    // 4. A NoTenantError in a stream is the 403 a route answers, not a 500.
+    failWith = new NoTenantError();
+    hub.notify({ table: 'order', key: 'o-1' });
+    const noTenant = await alpha.next();
+    expect(noTenant?.event).toBe('error');
+    expect(JSON.parse(noTenant!.data)).toEqual({ status: 403, code: 'forbidden', message: 'Tenant context is required' });
+    expect(await alpha.next()).toBeNull();
+    expect(hub.openStreamCount('user-1')).toBe(0);
+  });
+
+  test("a stream's re-run that throws is sent 500 internal_error and the router's logger holds the error (#1124)", async () => {
+    const hub = createSubscriptionHub();
+    const lines: Record<string, unknown>[] = [];
+    const logger = createLogger({}, { write: line => lines.push(JSON.parse(line)) });
+    let fail = false;
+    const app = new Hono();
+    mountOperation(
+      app,
+      makeSpec({ watches: [{ table: 'Order', sqlTable: 'order' }], maxStreamsPerCaller: 4, minIntervalMs: 0, maxLifetimeSeconds: 60 }),
+      async () => {
+        if (fail) throw Object.assign(new Error('could not serialize access'), { code: '40001' });
+        return { status: 'open' };
+      },
+      { subscriptions: hub, authenticate: async () => ({ subject: 'user-1', permissions: ['orders.read'] }), logger }
+    );
+    const res = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream', 'x-request-id': 'req-stream' } }));
+    const sse = new SseReader(res);
+    expect(JSON.parse((await sse.next())!.data)).toEqual({ status: 'open' });
+    expect(lines).toHaveLength(0);
+    fail = true;
+    hub.notify({ table: 'order', key: 'o-1' });
+    const failed = await sse.next();
+    expect(failed?.event).toBe('error');
+    expect(JSON.parse(failed!.data)).toEqual({ status: 500, code: 'internal_error', message: 'An unexpected error occurred' });
+    expect(failed!.data).not.toContain('serialize');
+    expect(await sse.next()).toBeNull();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      level: 'error',
+      msg: 'internal error in a subscription',
+      requestId: 'req-stream',
+      operation: 'getOrder',
+      error: 'could not serialize access',
+      sqlstate: '40001',
+    });
   });
 
   test('emits event: reconnect and closes cleanly when maxLifetimeSeconds elapses', async () => {

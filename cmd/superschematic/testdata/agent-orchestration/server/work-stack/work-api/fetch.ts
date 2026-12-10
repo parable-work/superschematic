@@ -144,9 +144,9 @@ async function build(): Promise<Handle> {
     if (answered) return answered;
     await next();
   });
-  app.route('/', workApiApi.buildRouter(workApiImplementations, { authenticate: workApiAuthenticate, ...workApiApi.matcherOptionsOf(workApiImpl) }));
+  app.route('/', workApiApi.buildRouter(workApiImplementations, { authenticate: workApiAuthenticate, ...workApiApi.matcherOptionsOf(workApiImpl), logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
   const dispatch: Handle = (request, ctx) =>
     app.fetch(request, {
       requestIP,

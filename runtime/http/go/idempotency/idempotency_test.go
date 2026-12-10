@@ -20,6 +20,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	_ "modernc.org/sqlite"
 )
 
@@ -548,6 +549,128 @@ func TestPeekIsReadOnlyAcrossStores(t *testing.T) {
 			}
 			if got, err := store.Begin(ctx, attempt("hash-1", 5000, 9000, 4500)); err != nil || got.Kind != Started {
 				t.Fatalf("begin after expired peek = %+v, %v; want Started", got, err)
+			}
+		})
+	}
+}
+
+// TestTenantScopedTable: a keys table under tenancy (#1122) names the
+// tenant of the request's context in each statement, so one caller's key
+// at a second tenant is a row of its own; a statement with no tenant is
+// refused, and the sweep deletes every tenant's expired rows.
+func TestTenantScopedTable(t *testing.T) {
+	scoped := names
+	scoped.Table = "tenant_idempotency_key"
+	scoped.Tenant = "tenant_id"
+	tenantDDL := func(table, tenant, number string) string {
+		return `CREATE TABLE "` + table + `" (
+  "tenant_id" ` + tenant + ` NOT NULL, "lookup" TEXT NOT NULL, "operation" TEXT NOT NULL, "principal" TEXT NOT NULL, "key" TEXT NOT NULL,
+  "request_hash" TEXT NOT NULL, "state" TEXT NOT NULL, "status" ` + number + `, "body" TEXT,
+  "started_at" ` + number + ` NOT NULL, "expires_at" ` + number + ` NOT NULL, UNIQUE ("tenant_id", "lookup"))`
+	}
+	open := map[string]func() (*SQLStore, *sql.DB, string){
+		"sqlite": func() (*SQLStore, *sql.DB, string) {
+			db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "tenant-keys.db")+"?_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			if _, err := db.Exec(tenantDDL(scoped.Table, "TEXT", "REAL")); err != nil {
+				t.Fatal(err)
+			}
+			return NewSQLStore(db, SQLite, scoped), db, scoped.Table
+		},
+	}
+	if url := os.Getenv(postgresURLEnv); url != "" {
+		open["postgres"] = func() (*SQLStore, *sql.DB, string) {
+			db, err := sql.Open("pgx", url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			table := fmt.Sprintf("tenant_idempotency_key_go_%d", os.Getpid())
+			if _, err := db.Exec(tenantDDL(table, "UUID", "DOUBLE PRECISION")); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_, _ = db.Exec(`DROP TABLE "` + table + `"`)
+				_ = db.Close()
+			})
+			names := scoped
+			names.Table = table
+			return NewSQLStore(db, Postgres, names), db, table
+		}
+	}
+	const (
+		alphaID = "00000000-0000-4000-8000-0000000000a1"
+		betaID  = "00000000-0000-4000-8000-0000000000b2"
+	)
+	for dialect, opener := range open {
+		t.Run(dialect, func(t *testing.T) {
+			store, db, table := opener()
+			alpha := tenancy.WithContext(context.Background(), tenancy.NewForTest(alphaID, "alpha.test"))
+			beta := tenancy.WithContext(context.Background(), tenancy.NewForTest(betaID, "beta.test"))
+			const at = int64(1_800_000_000_000)
+			attempt := func(now int64) Attempt {
+				return Attempt{Lookup: "same-lookup", Operation: "orders.createOrder", Principal: "u1", Key: "k-1", RequestHash: "h-1", Now: now, ExpiresAt: now + 1000, TakeOverBefore: now - 1000}
+			}
+			rows := func() []string {
+				result, err := db.Query(`SELECT CAST("tenant_id" AS TEXT), "state" FROM "` + table + `" ORDER BY 1`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = result.Close() }()
+				var out []string
+				for result.Next() {
+					var tenant, state string
+					if err := result.Scan(&tenant, &state); err != nil {
+						t.Fatal(err)
+					}
+					out = append(out, tenant+":"+state)
+				}
+				return out
+			}
+			must := func(got Begin, err error) Begin {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			if got := must(store.Begin(alpha, attempt(at))); got.Kind != Started {
+				t.Fatalf("alpha's first begin = %+v, want Started", got)
+			}
+			if err := store.Finish(alpha, "same-lookup", at, 201, `{"id":"a"}`); err != nil {
+				t.Fatal(err)
+			}
+			if got := must(store.Begin(alpha, attempt(at+1))); got.Kind != Replay || got.Status != 201 || got.Body != `{"id":"a"}` {
+				t.Fatalf("alpha's retry = %+v, want its stored answer", got)
+			}
+			if got := must(store.Peek(beta, attempt(at+2))); got.Kind != None {
+				t.Fatalf("beta's peek = %+v, want None", got)
+			}
+			if got := must(store.Begin(beta, attempt(at+2))); got.Kind != Started {
+				t.Fatalf("beta's first begin = %+v, want Started", got)
+			}
+			if got, want := strings.Join(rows(), " "), alphaID+":done "+betaID+":running"; got != want {
+				t.Fatalf("rows = %s, want %s", got, want)
+			}
+			// Alpha's abandon of the attempt that started at beta's time leaves beta's row alone.
+			if err := store.Abandon(alpha, "same-lookup", at+2); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Abandon(beta, "same-lookup", at+2); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := strings.Join(rows(), " "), alphaID+":done"; got != want {
+				t.Fatalf("rows after beta's abandon = %s, want %s", got, want)
+			}
+			if _, err := store.Begin(context.Background(), attempt(at)); err == nil {
+				t.Fatal("a begin with no tenant succeeded")
+			}
+			must(store.Begin(beta, attempt(at+3)))
+			swept, err := store.Sweep(alpha, at+10_000, 100)
+			if err != nil || swept != 2 {
+				t.Fatalf("sweep = %d, %v; want 2 rows, every tenant's", swept, err)
 			}
 		})
 	}

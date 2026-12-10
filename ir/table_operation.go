@@ -118,6 +118,14 @@ type TableOperation struct {
 	// relation is that row.
 	Parents []TableOperationParent `json:"parents,omitempty" yaml:"parents,omitempty"`
 
+	// Tenant is the member of a @tenantMembers table's row that holds the
+	// membership's tenant (tenantId), for an operation over that table
+	// (#1123): the request's tenant, as the tenancy step resolved it, holds
+	// it as a parent the path never names. A create writes it, and every
+	// other kind keeps only the rows of the request's tenant. Empty for
+	// every other table, whose tenant the repositories hold.
+	Tenant string `json:"tenant,omitempty" yaml:"tenant,omitempty"`
+
 	// Input is the body argument of a create and an update, by its name;
 	// its type is a @source view of the table.
 	Input string `json:"input,omitempty" yaml:"input,omitempty"`

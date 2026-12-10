@@ -18,6 +18,7 @@ import {
   type ServiceAuthenticator,
 } from './index';
 import { checkRoute, currentAccess, currentCaller, errorHandler, honoPath, mountManualOperation, mountOperation, notFoundHandler, parseJsonBody, type WebhookVerifier } from './hono';
+import { createLogger } from './logger';
 
 const getOrder: OperationSpec = {
   name: 'getOrder',
@@ -284,6 +285,56 @@ describe('mountOperation', () => {
     const body = await crash.json();
     expect(body).toMatchObject({ status: 500, code: 'internal_error' });
     expect(JSON.stringify(body)).not.toContain('secret internals');
+  });
+
+  test('logs the error behind a 500 once, with the request id, the operation, the cause chain and the SQLSTATE (#1124)', async () => {
+    const lines: Record<string, unknown>[] = [];
+    const logger = createLogger({ server: 'orders' }, { write: line => lines.push(JSON.parse(line)), level: 'debug' });
+    const app = new Hono();
+    const dbError = Object.assign(new Error('relation "orders" does not exist'), { code: '42P01' });
+    mountOperation(app, getOrder, async () => {
+      throw new Error('load the order', { cause: dbError });
+    }, { authenticate: async () => principals.reader ?? null, logger });
+    mountOperation(app, { ...health, name: 'mapped', path: '/api/mapped' }, async () => {
+      throw new RangeError('upstream');
+    }, { logger, onError: () => new HttpProblem(502, 'upstream', { code: 'upstream_error' }) });
+    mountOperation(app, { ...health, name: 'refused', path: '/api/refused' }, async () => {
+      throw new HttpProblem(409, 'taken');
+    }, { logger });
+    app.onError(errorHandler(undefined, { logger }));
+    app.get('/api/plain-crash', () => {
+      throw new Error('outside a route');
+    });
+
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const res = await app.request(`/api/orders/${id}`, { headers: { 'x-request-id': 'req-500' } });
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body).toMatchObject({ status: 500, code: 'internal_error', detail: 'An unexpected error occurred' });
+    expect(JSON.stringify(body)).not.toContain('orders" does not exist');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      level: 'error',
+      msg: 'internal error',
+      server: 'orders',
+      requestId: body.requestId,
+      operation: 'getOrder',
+      method: 'GET',
+      error: 'load the order',
+      causes: ['relation "orders" does not exist'],
+      sqlstate: '42P01',
+    });
+
+    // A failure onError maps, and a problem the handler throws, are no 500 and write nothing.
+    expect((await app.request('/api/mapped')).status).toBe(502);
+    expect((await app.request('/api/refused')).status).toBe(409);
+    expect(lines).toHaveLength(1);
+
+    // The application root's handler logs what reaches it too.
+    const crash = await app.request('/api/plain-crash');
+    expect(crash.status).toBe(500);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatchObject({ level: 'error', msg: 'internal error', method: 'GET', path: '/api/plain-crash', error: 'outside a route' });
   });
 
   test('every body parameter is decoded from its JSON value: lists of lists, lists and single values', async () => {

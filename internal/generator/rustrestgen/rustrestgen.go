@@ -833,7 +833,14 @@ func (o *APIOutput) IdempotencyTableLiteral() string {
 	for _, column := range columns {
 		b.WriteString("        " + column[0] + ": " + rustString(column[1]) + ",\n")
 	}
-	b.WriteString("    },\n}")
+	b.WriteString("    },\n")
+	if t.Tenant != "" {
+		// A tenant's keys (#1122).
+		b.WriteString("    tenant: Some(" + rustString(t.Tenant) + "),\n")
+	} else {
+		b.WriteString("    tenant: None,\n")
+	}
+	b.WriteString("}")
 	return b.String()
 }
 

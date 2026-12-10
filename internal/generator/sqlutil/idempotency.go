@@ -43,5 +43,10 @@ func IdempotencyTableOf(schema *ir.Schema) (*ir.IdempotencyTable, error) {
 	if missing != "" {
 		return nil, fmt.Errorf("%s.%s has no field %s the loader adds", schema.Name, td.Name, missing)
 	}
+	if td.TenantScoped && !td.TenantGlobal {
+		// A tenant's keys (#1122): under tenancy.defaultScoped the table is
+		// tenant-scoped as any other, unique by tenant and lookup.
+		names.Tenant = ir.TenantIDColumn
+	}
 	return names, nil
 }

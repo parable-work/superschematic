@@ -266,6 +266,10 @@ type TableRoute struct {
 	// Parents are the path parameters beside the key, each the row's
 	// member that holds a to-one relation's key.
 	Parents []string
+	// Tenant is the row's member that holds a membership's tenant, for an
+	// operation over the @tenantMembers table (#1123): the request's tenant
+	// holds it as a parent the path never names.
+	Tenant string
 	// View are the members of the result's view, and Decrypted those of
 	// them marked @decrypted.
 	View      []string
@@ -383,6 +387,9 @@ func (r *TableRoute) Literal() string {
 	}
 	if len(r.Parents) > 0 {
 		fields = append(fields, "parents: "+tsStringList(r.Parents))
+	}
+	if r.Tenant != "" {
+		fields = append(fields, "tenant: "+tsString(r.Tenant))
 	}
 	fields = append(fields, "view: "+tsStringList(r.View))
 	if len(r.Decrypted) > 0 {
@@ -2213,6 +2220,8 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		}
 		route.Parents = append(route.Parents, parent.Param)
 	}
+	// The membership's tenant, the request's (#1123).
+	route.Tenant = op.Tenant
 	named := len(route.Parents)
 	if keyed {
 		named++
@@ -3297,9 +3306,14 @@ func (e EndpointInfo) IdempotentLiteral() string {
 // the HTTP runtime's IdempotencyTable (D140).
 func (o *APIOutput) IdempotencyTableLiteral() string {
 	t := o.IdempotencyTable
-	return fmt.Sprintf("{ table: %s, columns: { lookup: %s, operation: %s, principal: %s, key: %s, requestHash: %s, state: %s, status: %s, body: %s, startedAt: %s, expiresAt: %s } }",
+	tenant := ""
+	if t.Tenant != "" {
+		// A tenant's keys (#1122).
+		tenant = ", tenant: " + tsString(t.Tenant)
+	}
+	return fmt.Sprintf("{ table: %s, columns: { lookup: %s, operation: %s, principal: %s, key: %s, requestHash: %s, state: %s, status: %s, body: %s, startedAt: %s, expiresAt: %s }%s }",
 		tsString(t.Table), tsString(t.Lookup), tsString(t.Operation), tsString(t.Principal), tsString(t.Key), tsString(t.RequestHash),
-		tsString(t.State), tsString(t.Status), tsString(t.Body), tsString(t.StartedAt), tsString(t.ExpiresAt))
+		tsString(t.State), tsString(t.Status), tsString(t.Body), tsString(t.StartedAt), tsString(t.ExpiresAt), tenant)
 }
 
 // HasSubscribable reports whether any endpoint of the API is @subscribable (#696).

@@ -32,6 +32,7 @@ const NAMES: Table = Table {
         started_at: "started_at",
         expires_at: "expires_at",
     },
+    tenant: None,
 };
 
 fn vectors() -> Value {
@@ -239,4 +240,188 @@ async fn the_postgres_store_answers_each_scenario() {
             .await
             .unwrap();
     }
+}
+
+/// A tenant's keys table (#1122): the store names the task's tenant in each
+/// statement, so one caller's key at a second tenant is a row of its own;
+/// a call with no tenant is refused, and the sweep deletes every tenant's
+/// expired rows.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+async fn a_tenants_keys(store: Arc<dyn Store>, rows: impl Fn() -> Vec<String>) {
+    use superschematic_http_runtime::tenancy::{scope_tenant, TenantContext};
+
+    const ALPHA: &str = "00000000-0000-4000-8000-0000000000a1";
+    const BETA: &str = "00000000-0000-4000-8000-0000000000b2";
+    let alpha = || TenantContext::for_test(ALPHA, Some("alpha.test".into()));
+    let beta = || TenantContext::for_test(BETA, Some("beta.test".into()));
+    let at: i64 = 1_800_000_000_000;
+    let attempt = |now: i64| Attempt {
+        lookup: "same-lookup".into(),
+        operation: "orders.createOrder".into(),
+        principal: "u1".into(),
+        key: "k-1".into(),
+        request_hash: "h-1".into(),
+        now,
+        expires_at: now + 1000,
+        take_over_before: now - 1000,
+    };
+    assert_eq!(
+        scope_tenant(alpha(), store.begin(&attempt(at)))
+            .await
+            .unwrap(),
+        Begin::Started
+    );
+    scope_tenant(
+        alpha(),
+        store.finish("same-lookup", at, 201, r#"{"id":"a"}"#),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        scope_tenant(alpha(), store.begin(&attempt(at + 1)))
+            .await
+            .unwrap(),
+        Begin::Replay {
+            status: 201,
+            body: r#"{"id":"a"}"#.into()
+        }
+    );
+    assert_eq!(
+        scope_tenant(beta(), store.begin(&attempt(at + 2)))
+            .await
+            .unwrap(),
+        Begin::Started
+    );
+    assert_eq!(
+        rows(),
+        vec![format!("{ALPHA}:done"), format!("{BETA}:running")]
+    );
+    scope_tenant(alpha(), store.abandon("same-lookup", at + 2))
+        .await
+        .unwrap();
+    assert_eq!(rows().len(), 2, "alpha's abandon left beta's row alone");
+    scope_tenant(beta(), store.abandon("same-lookup", at + 2))
+        .await
+        .unwrap();
+    assert_eq!(rows(), vec![format!("{ALPHA}:done")]);
+    assert!(store.begin(&attempt(at)).await.is_err(), "no tenant");
+    scope_tenant(beta(), store.begin(&attempt(at + 3)))
+        .await
+        .unwrap();
+    assert_eq!(store.sweep(at + 10_000, 100).await.unwrap(), 2);
+    assert!(rows().is_empty());
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+fn tenant_ddl(table: &str, tenant: &str, number: &str) -> String {
+    format!(
+        r#"CREATE TABLE "{table}" (
+  "tenant_id" {tenant} NOT NULL, "lookup" TEXT NOT NULL, "operation" TEXT NOT NULL, "principal" TEXT NOT NULL, "key" TEXT NOT NULL,
+  "request_hash" TEXT NOT NULL, "state" TEXT NOT NULL, "status" {number}, "body" TEXT,
+  "started_at" {number} NOT NULL, "expires_at" {number} NOT NULL, UNIQUE ("tenant_id", "lookup"))"#
+    )
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sqlite_store_keeps_a_tenants_keys_apart() {
+    use superschematic_http_runtime::idempotency::SqliteStore;
+    use superschematic_http_runtime::orm::sqlite::{rusqlite, Database};
+
+    let dir = std::env::temp_dir().join(format!(
+        "idempotency-tenant-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("keys.db");
+    rusqlite::Connection::open(&path)
+        .and_then(|connection| connection.execute_batch(&tenant_ddl(NAMES.table, "TEXT", "REAL")))
+        .expect("create the file");
+    let names = Table {
+        tenant: Some("tenant_id"),
+        ..NAMES
+    };
+    let store = Arc::new(SqliteStore::new(
+        Arc::new(Database::open(&path).unwrap()),
+        &names,
+    ));
+    let rows = || {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let mut statement = connection
+            .prepare(r#"SELECT "tenant_id", "state" FROM "idempotency_key" ORDER BY 1"#)
+            .unwrap();
+        statement
+            .query_map([], |row| {
+                Ok(format!(
+                    "{}:{}",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    a_tenants_keys(store, rows).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_postgres_store_keeps_a_tenants_keys_apart() {
+    use superschematic_http_runtime::idempotency::PostgresStore;
+    use superschematic_http_runtime::postgres::connect;
+    use superschematic_http_runtime::stackconfig::Database;
+
+    const URL_ENV: &str = "SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL";
+    let Some(url) = std::env::var(URL_ENV).ok().filter(|url| !url.is_empty()) else {
+        eprintln!("skipped: {URL_ENV} is unset");
+        return;
+    };
+    let pool = connect(&Database::Url(url.clone())).unwrap();
+    let table = format!(
+        "tenant_idempotency_key_rust_{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(&tenant_ddl(&table, "UUID", "DOUBLE PRECISION"))
+        .await
+        .unwrap();
+    let names = Table {
+        table: Box::leak(table.clone().into_boxed_str()),
+        tenant: Some("tenant_id"),
+        ..NAMES
+    };
+    let store = Arc::new(PostgresStore::new(pool.clone(), &names));
+    let select =
+        format!(r#"SELECT CAST("tenant_id" AS TEXT) || ':' || "state" FROM "{table}" ORDER BY 1"#);
+    let rows = || {
+        let (select, url) = (select.clone(), url.clone());
+        std::thread::spawn(move || {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(async move {
+                    let pool = connect(&Database::Url(url)).unwrap();
+                    let client = pool.get().await.unwrap();
+                    client
+                        .query(select.as_str(), &[])
+                        .await
+                        .unwrap()
+                        .iter()
+                        .map(|row| row.get::<_, String>(0))
+                        .collect::<Vec<_>>()
+                })
+        })
+        .join()
+        .unwrap()
+    };
+    a_tenants_keys(store, rows).await;
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(&format!("DROP TABLE \"{table}\""))
+        .await
+        .unwrap();
 }

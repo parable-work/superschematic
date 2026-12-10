@@ -15,6 +15,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -70,6 +71,11 @@ func loadTenancyPostgresFixture(t *testing.T) apiFixture {
       "name": "WorkspaceMember",
       "role": "DBTable",
       "tenantMembers": {}
+    },
+    "IdempotencyKey": {
+      "name": "IdempotencyKey",
+      "role": "DBTable",
+      "idempotencyKeys": {}
     },
     "User": {
       "name": "User",
@@ -180,12 +186,39 @@ func loadTenancyPostgresFixture(t *testing.T) apiFixture {
   "name": "app-api",
   "kind": "API",
   "imports": [
-    { "package": "@schemas/app-db", "types": ["Issue"] }
+    { "package": "@schemas/app-db", "types": ["Issue", "WorkspaceMember"] }
   ],
   "scalars": {
-    "Identity.UUID": { "name": "Identity.UUID", "languagePrimitive": "string" }
+    "Identity.UUID": { "name": "Identity.UUID", "languagePrimitive": "string" },
+    "Temporal.DateTime": { "name": "Temporal.DateTime", "languagePrimitive": "string" }
   },
   "types": {
+    "MemberView": {
+      "name": "MemberView",
+      "role": "APIView",
+      "source": { "target": "app-db.WorkspaceMember" },
+      "fields": [
+        { "name": "id", "typeRef": { "name": "Identity.UUID" }, "required": true },
+        { "name": "userId", "typeRef": { "name": "Identity.UUID" }, "required": true },
+        { "name": "revokedAt", "typeRef": { "name": "Temporal.DateTime" }, "required": false }
+      ]
+    },
+    "AddMemberInput": {
+      "name": "AddMemberInput",
+      "role": "APIInput",
+      "source": { "target": "app-db.WorkspaceMember" },
+      "fields": [
+        { "name": "userId", "typeRef": { "name": "Identity.UUID" }, "required": true }
+      ]
+    },
+    "EndMemberInput": {
+      "name": "EndMemberInput",
+      "role": "APIInput",
+      "source": { "target": "app-db.WorkspaceMember" },
+      "fields": [
+        { "name": "revokedAt", "typeRef": { "name": "Temporal.DateTime" }, "required": false }
+      ]
+    },
     "StatusView": {
       "name": "StatusView",
       "role": "APIView",
@@ -279,6 +312,7 @@ func loadTenancyPostgresFixture(t *testing.T) apiFixture {
           "restPath": "/issues",
           "auth": true,
           "permissions": ["issues.write"],
+          "idempotent": {},
           "tableOperation": {},
           "arguments": [
             { "name": "input", "typeRef": { "name": "CreateIssueInput" }, "required": true }
@@ -316,6 +350,49 @@ func loadTenancyPostgresFixture(t *testing.T) apiFixture {
       ]
     },
     {
+      "name": "Members",
+      "operations": [
+        {
+          "name": "listMembers",
+          "httpMethod": "GET",
+          "restPath": "/members",
+          "auth": true,
+          "permissions": ["issues.read"],
+          "tableOperation": {},
+          "page": { "defaultLimit": 100, "maxLimit": 500 },
+          "typeRef": { "name": "MemberView", "isArray": true },
+          "required": true
+        },
+        {
+          "name": "addMember",
+          "httpMethod": "POST",
+          "restPath": "/members",
+          "auth": true,
+          "permissions": ["issues.write"],
+          "tableOperation": {},
+          "arguments": [
+            { "name": "input", "typeRef": { "name": "AddMemberInput" }, "required": true }
+          ],
+          "typeRef": { "name": "MemberView" },
+          "required": true
+        },
+        {
+          "name": "endMember",
+          "httpMethod": "PATCH",
+          "restPath": "/members/{id}",
+          "auth": true,
+          "permissions": ["issues.write"],
+          "tableOperation": {},
+          "arguments": [
+            { "name": "id", "typeRef": { "name": "Identity.UUID" }, "required": true },
+            { "name": "input", "typeRef": { "name": "EndMemberInput" }, "required": true }
+          ],
+          "typeRef": { "name": "MemberView" },
+          "required": true
+        }
+      ]
+    },
+    {
       "name": "Diagnostics",
       "operations": [
         {
@@ -342,12 +419,21 @@ func loadTenancyPostgresFixture(t *testing.T) apiFixture {
 		t.Fatalf("LoadService(app-api): %v", err)
 	}
 	deps := map[string]*ir.Schema{"app-db": dbSchema}
+	// The keys of createIssue (#1122), tenant-scoped under defaultScoped.
+	keys, err := sqlutil.IdempotencyTableOf(dbSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys.Tenant != ir.TenantIDColumn {
+		t.Fatalf("the keys table under defaultScoped names tenant %q, want %q", keys.Tenant, ir.TenantIDColumn)
+	}
 	endpoints, err := apigen.Generate(apiSchema, apigen.Options{
-		Provider:       sessionauth.Provider{},
-		SchemaName:     "app-api",
-		Dependencies:   deps,
-		Clock:          fixedClock,
-		ToolInvocation: reg.ToolInvocationPolicy(),
+		Provider:         sessionauth.Provider{},
+		SchemaName:       "app-api",
+		Dependencies:     deps,
+		Clock:            fixedClock,
+		ToolInvocation:   reg.ToolInvocationPolicy(),
+		IdempotencyTable: keys,
 	})
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
@@ -582,6 +668,7 @@ import {
   createLogger,
   createTestTenantContext,
   inMemoryBucket,
+  postgresIdempotencyStore,
   restoreWorkerTenantContext,
   tenantBucket,
   tenantMemoryStore,
@@ -602,7 +689,7 @@ import {
   type Deps,
   type PublicDeps,
 } from './deps';
-import { buildRouter, identityService } from './router';
+import { buildRouter, idempotencyTable, identityService } from './router';
 
 const ROLE_DSN = process.env.PG_ROLE_DSN!;
 const PG_SCHEMA = process.env.PG_SCHEMA!;
@@ -740,6 +827,7 @@ beforeAll(async () => {
     {
       identity,
       orm,
+      idempotencyStore: postgresIdempotencyStore(appPool, idempotencyTable),
     }
   );
   apiRouter.get('/healthz', c => c.json({ ok: true }));
@@ -1387,6 +1475,107 @@ describe('Live Postgres 16 multi-tenancy non-interference (TypeScript)', () => {
     // Queue is now empty.
     const batch3 = await q.claim(10, 30);
     expect(batch3.length).toBe(0);
+  });
+
+  test("Test 7: an @idempotent create keeps a tenant's keys apart: a retry at a tenant is replayed, and the same key at another tenant makes a row of its own (#1122)", async () => {
+    expect(idempotencyTable.tenant).toBe('tenant_id');
+    const create = (host: string, title: string) =>
+      app.request('http://' + host + '/api/issues', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: 'Bearer ' + ownerBearer,
+          'idempotency-key': 'same-key-both-tenants',
+        },
+        body: JSON.stringify({ slug: 'idem-slug', title }),
+      });
+    const first = await create(HOST_ALPHA, 'Idempotent Issue');
+    expect(first.status).toBe(200);
+    const firstId = ((await first.json()) as { data: { id: string } }).data.id;
+    const retry = await create(HOST_ALPHA, 'Idempotent Issue');
+    expect(retry.status).toBe(200);
+    expect(retry.headers.get('idempotent-replay')).toBe('true');
+    expect(((await retry.json()) as { data: { id: string } }).data.id).toBe(firstId);
+
+    const atBeta = await create(HOST_BETA, 'Idempotent Issue');
+    expect(atBeta.status).toBe(200);
+    expect(atBeta.headers.get('idempotent-replay')).toBeNull();
+    const betaId = ((await atBeta.json()) as { data: { id: string } }).data.id;
+    expect(betaId).not.toBe(firstId);
+
+    // One key row per tenant, each under row-level security.
+    const keysOf = async (tenantId: string): Promise<string[]> => {
+      const client = await appPool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+        const rows = await client.query<{ tenant_id: string; state: string }>('SELECT "tenant_id", state FROM idempotency_key');
+        await client.query('COMMIT');
+        return rows.rows.map(row => row.tenant_id + ':' + row.state);
+      } finally {
+        client.release();
+      }
+    };
+    expect(await keysOf(TENANT_ALPHA_ID)).toEqual([TENANT_ALPHA_ID + ':done']);
+    expect(await keysOf(TENANT_BETA_ID)).toEqual([TENANT_BETA_ID + ':done']);
+  });
+
+  test("Test 8: an API's @tableOperation over the @tenantMembers table keeps to the request's tenant: a list returns its members alone, a create writes it, and an update of another tenant's membership answers 404 (#1123)", async () => {
+    const auth = { authorization: 'Bearer ' + ownerBearer };
+    const newcomer = await identity.register({
+      login: 'newcomer@example.test',
+      name: 'Newcomer',
+      password: 'a very strong newcomer password',
+      session: 'bearer',
+    });
+    if (newcomer.pending) throw new Error('expected newcomer registration not pending');
+
+    const added = await app.request('http://' + HOST_ALPHA + '/api/members', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...auth },
+      body: JSON.stringify({ userId: newcomer.user.id }),
+    });
+    expect(added.status).toBe(200);
+    const membership = ((await added.json()) as { data: { id: string; userId: string; revokedAt?: string | null } }).data;
+
+    // The row holds the request's tenant.
+    const written = await appPool.query<{ tenant_id: string }>('SELECT "tenant_id" FROM workspace_member WHERE id = $1', [uuidToDb(membership.id)]);
+    expect(written.rows.map(row => row.tenant_id)).toEqual([TENANT_ALPHA_ID]);
+
+    type Listed = { data: { items: { id: string; userId: string }[] } };
+    const list = async (host: string) => {
+      const res = await app.request('http://' + host + '/api/members', { headers: auth });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as Listed).data.items;
+    };
+    const alphaMembers = await list(HOST_ALPHA);
+    const betaMembers = await list(HOST_BETA);
+    expect(alphaMembers.map(m => m.id)).toContain(membership.id);
+    expect(betaMembers.map(m => m.id)).not.toContain(membership.id);
+    const alphaRows = await appPool.query<{ id: string }>('SELECT id FROM workspace_member WHERE "tenant_id" = $1', [TENANT_ALPHA_ID]);
+    expect(alphaMembers.length).toBe(alphaRows.rows.length);
+    const betaRows = await appPool.query<{ id: string }>('SELECT id FROM workspace_member WHERE "tenant_id" = $1', [TENANT_BETA_ID]);
+    expect(betaMembers.length).toBe(betaRows.rows.length);
+
+    // Another tenant's membership is not there to end.
+    const revokedAt = new Date().toISOString();
+    const crossTenant = await app.request('http://' + HOST_BETA + '/api/members/' + membership.id, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', ...auth },
+      body: JSON.stringify({ revokedAt }),
+    });
+    expect(crossTenant.status).toBe(404);
+    const stillActive = await appPool.query<{ revoked_at: Date | null }>('SELECT revoked_at FROM workspace_member WHERE id = $1', [uuidToDb(membership.id)]);
+    expect(stillActive.rows[0]?.revoked_at).toBeNull();
+
+    const ended = await app.request('http://' + HOST_ALPHA + '/api/members/' + membership.id, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', ...auth },
+      body: JSON.stringify({ revokedAt }),
+    });
+    expect(ended.status).toBe(200);
+    const endedRow = await appPool.query<{ revoked_at: Date | null }>('SELECT revoked_at FROM workspace_member WHERE id = $1', [uuidToDb(membership.id)]);
+    expect(endedRow.rows[0]?.revoked_at).not.toBeNull();
   });
 });
 `

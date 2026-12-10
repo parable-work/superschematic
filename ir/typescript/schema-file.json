@@ -8803,6 +8803,10 @@
           },
           "type": "array"
         },
+        "tenant": {
+          "default": "",
+          "type": "string"
+        },
         "type": {
           "default": "",
           "type": "string"

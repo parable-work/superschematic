@@ -135,6 +135,17 @@ to the global identity tables (`User`, `Session`, `UserCredential`,
 `UserApiKey`, `UserRole`, and OAuth tables). Queues also default to
 tenant-scoped when `defaultScoped: true` unless marked `@tenantGlobal()`.
 
+A table that `@seedRows` seeds holds rows of the deployment, which the
+migration writes with no tenant, so mark it `@tenantGlobal()`: a seeded table
+that `defaultScoped` (or `@tenantScoped()`) makes tenant-scoped is refused at
+load time, since its `tenant_id` column takes no row without a tenant.
+
+The reserved idempotency keys table (`implements IdempotencyKeys`) is a plain
+table, so `defaultScoped: true` scopes it as any other: each server's store
+writes the request's tenant in its rows and names it in every statement, so
+the same caller's same `Idempotency-Key` at a second tenant runs, and is kept,
+apart from the first.
+
 An API service sets `tenancy` to choose how incoming requests resolve the
 active tenant:
 
@@ -186,6 +197,12 @@ before any SQL or code is emitted:
 - An API declaring `tenancy` must depend on a DB service (or `authDb`) with a
   `@tenant` table. Setting `resolve: "host"` requires `@tenant({ hostField })`
   on that table.
+- `@seedRows` on a tenant-scoped table is refused; mark the table
+  `@tenantGlobal()` to seed it. The message says when `tenancy.defaultScoped`
+  made the table tenant-scoped.
+- A `@tableOperation` over the `@tenantMembers` table takes the membership's
+  tenant from the request: a body or a path that names `tenantId` is refused,
+  and the API must declare `tenancy`.
 
 ## Opaque `TenantContext` and resolution middleware
 
@@ -396,6 +413,74 @@ model (`implements User`, `implements UserRole`):
   clear the global session cookie, and requests from the same session to other
   workspaces where membership is still active continue to succeed.
 
+### Managing memberships from an API
+
+An API's `@source` views of the `@tenantMembers` class see the fields the
+loader fills (`id`, `userId`, `createdAt`, `revokedAt`), so `@tableOperation`
+lists, creates and updates its rows. The membership's tenant is the request's,
+as the tenancy step resolved it: a create writes it, and a list, a read, an
+update and a delete keep to the request's tenant's rows, so another tenant's
+membership answers `404`. No view may name `tenantId`, in a body or a path.
+
+```ts
+// schemas/services/saas-api/src/members.schema.ts
+@source(WorkspaceMember)
+export class MemberView {
+  id: Identity.UUID;
+  userId: Identity.UUID;
+  createdAt: Temporal.DateTime;
+  revokedAt: Nullable<Temporal.DateTime>;
+}
+
+@source(WorkspaceMember)
+export class AddMemberInput {
+  userId: Identity.UUID;
+}
+
+@source(WorkspaceMember)
+export class EndMembershipInput {
+  revokedAt?: Nullable<Temporal.DateTime>;
+}
+
+export class Members extends Authenticated {
+  @rest(HttpMethod.GET, "members")
+  @requirePermission(["users.read"])
+  @paginated({ defaultLimit: 100, maxLimit: 500 })
+  @tableOperation()
+  listMembers(): MemberView[] {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.POST, "members")
+  @requirePermission(["users.write"])
+  @tableOperation()
+  addMember(input: AddMemberInput): MemberView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.PATCH, "members/{id}")
+  @requirePermission(["users.write"])
+  @tableOperation()
+  endMembership(id: Identity.UUID, input: EndMembershipInput): MemberView {
+    throw new Error("schema declaration only");
+  }
+}
+```
+
+### A tenant's first member
+
+The build writes no membership, and the identity runtime answers every
+request of a user who is no member of the request's tenant `403`, so nobody
+can call `addMember` at a tenant that has no member yet. A person who
+registers at a tenant's host has a user account and no membership. The first
+membership of a tenant, and the role grant that lets that member add others,
+is written by whatever creates the tenant: a provisioning job, worker or
+operator script that inserts the `@tenant` row, its first `@tenantMembers` row
+and that member's `UserRoleGrant` together, in the new tenant (on PostgreSQL,
+in a transaction that sets `app.tenant_id` to the new tenant's id, or as a
+role that bypasses row-level security). From then on, a member who holds the
+permission adds and removes members through the API, as above.
+
 ## Tenant-isolated `MemoryStore` and `Bucket`
 
 ### `MemoryStore` namespacing
@@ -532,7 +617,14 @@ conflicting tuples across tenants:
   - Check violations (`23514`): `422 invalid_input` (`"Input violates a validation constraint"`).
   - RLS / privilege violations (`42501`): `403 forbidden`.
 - Any `5xx` error is sanitized to a generic `500 internal` problem with
-  `details` and extensions stripped.
+  `details` and extensions stripped. Each server logs the error behind it, at
+  `error`, with the request's id, so the id a client reports finds it; the
+  TypeScript server's line also names the operation, the error's stack and
+  cause chain, and a database error's SQLSTATE, and covers a `@subscribable`
+  stream's re-run that fails.
+- A `@subscribable` read's re-run, which a change wakes outside any request,
+  runs in the tenant its stream's request resolved, and a stream whose request
+  resolved none is answered `403 forbidden`.
 - Cross-tenant reads by primary key and unknown-host requests both answer
   uniform `404 not_found` responses so callers cannot probe whether a tenant or
   record ID exists elsewhere.

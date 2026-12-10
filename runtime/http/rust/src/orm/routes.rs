@@ -171,6 +171,12 @@ pub struct TableOperation {
     /// table's to-one relations and the row's member that holds it.
     #[serde(default)]
     pub parents: Vec<String>,
+    /// The row's member that holds a membership's tenant, for an operation
+    /// over the `@tenantMembers` table (#1123): the request's tenant holds
+    /// it as a parent the path never names. A create writes it, and every
+    /// other kind keeps only the rows of the request's tenant.
+    #[serde(default)]
+    pub tenant: Option<String>,
     /// The members of the result's view, each the row's member of the
     /// same name.
     pub view: Vec<String>,
@@ -563,6 +569,35 @@ fn log_internal_orm_error(message: &str) -> ApiError {
 fn log_no_tenant_error(message: &str) -> ApiError {
     tracing::warn!(error = %message, "Tenant context required");
     ApiError::forbidden("Tenant context is required")
+}
+
+/// An operation over the `@tenantMembers` table held to the request's
+/// tenant (#1123): the operation with the membership's tenant among its
+/// parents, and the request with the tenant as that parent's value, so a
+/// create writes it and every other kind keeps only its rows; `None` for
+/// any other operation. A request with no tenant is refused, 403, as a
+/// tenant-scoped table's operations are.
+pub(crate) fn held_to_tenant(
+    operation: &TableOperation,
+    request: &TableRequest,
+) -> Result<Option<(TableOperation, TableRequest)>, ApiError> {
+    let Some(member) = &operation.tenant else {
+        return Ok(None);
+    };
+    let Some(tenant) = &request.tenant else {
+        return Err(log_no_tenant_error(&format!(
+            "{}: a membership is the request's tenant's, and the request resolved none",
+            operation.table
+        )));
+    };
+    let mut held = operation.clone();
+    held.tenant = None;
+    held.parents.push(member.clone());
+    let mut request = request.clone();
+    request
+        .path
+        .insert(member.clone(), Value::String(tenant.tenant_id().to_owned()));
+    Ok(Some((held, request)))
 }
 
 pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiError {

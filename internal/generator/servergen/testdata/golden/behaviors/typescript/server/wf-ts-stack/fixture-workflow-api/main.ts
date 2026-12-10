@@ -137,9 +137,9 @@ async function main(): Promise<void> {
   };
   const fixtureWorkflowApiImplementations = await construct('fixture-workflow-api', 'implementation', () => fixtureWorkflowApiImpl.create(fixtureWorkflowApiDeps));
   const fixtureWorkflowApiAuthenticate = await construct('fixture-workflow-api', 'authenticator', () => fixtureWorkflowApiImpl.authenticate(fixtureWorkflowApiDeps));
-  app.route('/', fixtureWorkflowApiApi.buildRouter(fixtureWorkflowApiImplementations, { authenticate: fixtureWorkflowApiAuthenticate, ...fixtureWorkflowApiApi.matcherOptionsOf(fixtureWorkflowApiImpl), orm: fixtureWorkflowApiDeps.orm }));
+  app.route('/', fixtureWorkflowApiApi.buildRouter(fixtureWorkflowApiImplementations, { authenticate: fixtureWorkflowApiAuthenticate, ...fixtureWorkflowApiApi.matcherOptionsOf(fixtureWorkflowApiImpl), orm: fixtureWorkflowApiDeps.orm, logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
 
   const bun = (globalThis as unknown as { Bun: BunRuntime }).Bun;
   let server: BunServer;

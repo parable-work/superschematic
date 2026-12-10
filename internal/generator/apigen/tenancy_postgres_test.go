@@ -13,10 +13,12 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/ormgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/typegen"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 func tenancyPostgresTestDSN() string {
@@ -86,6 +88,11 @@ func loadTenancyPostgresAPIAndDB(t *testing.T) (dbSchema, apiSchema *ir.Schema) 
       "name": "WorkspaceMember",
       "role": "DBTable",
       "tenantMembers": {}
+    },
+    "IdempotencyKey": {
+      "name": "IdempotencyKey",
+      "role": "DBTable",
+      "idempotencyKeys": {}
     },
     "GlobalAnnouncement": {
       "name": "GlobalAnnouncement",
@@ -174,10 +181,40 @@ func loadTenancyPostgresAPIAndDB(t *testing.T) (dbSchema, apiSchema *ir.Schema) 
 	writeTenancyFixtureFile(t, filepath.Join(apiDir, "src", "api.schema.json"), `{
   "name": "tenant-pg-api",
   "kind": "API",
+  "imports": [
+    { "package": "@schemas/tenant-pg-db", "types": ["WorkspaceMember"] }
+  ],
   "scalars": {
-    "Identity.UUID": { "name": "Identity.UUID", "languagePrimitive": "string" }
+    "Identity.UUID": { "name": "Identity.UUID", "languagePrimitive": "string" },
+    "Temporal.DateTime": { "name": "Temporal.DateTime", "languagePrimitive": "string" }
   },
   "types": {
+    "MemberView": {
+      "name": "MemberView",
+      "role": "APIView",
+      "source": { "target": "tenant-pg-db.WorkspaceMember" },
+      "fields": [
+        { "name": "id", "typeRef": { "name": "Identity.UUID" }, "required": true },
+        { "name": "userId", "typeRef": { "name": "Identity.UUID" }, "required": true },
+        { "name": "revokedAt", "typeRef": { "name": "Temporal.DateTime" }, "required": false }
+      ]
+    },
+    "AddMemberInput": {
+      "name": "AddMemberInput",
+      "role": "APIView",
+      "source": { "target": "tenant-pg-db.WorkspaceMember" },
+      "fields": [
+        { "name": "userId", "typeRef": { "name": "Identity.UUID" }, "required": true }
+      ]
+    },
+    "EndMemberInput": {
+      "name": "EndMemberInput",
+      "role": "APIView",
+      "source": { "target": "tenant-pg-db.WorkspaceMember" },
+      "fields": [
+        { "name": "revokedAt", "typeRef": { "name": "Temporal.DateTime" }, "required": false }
+      ]
+    },
     "IssueInput": {
       "name": "IssueInput",
       "role": "APIInput",
@@ -260,6 +297,7 @@ func loadTenancyPostgresAPIAndDB(t *testing.T) (dbSchema, apiSchema *ir.Schema) 
           "restPath": "/issues",
           "auth": true,
           "permissions": ["issues.write"],
+          "idempotent": {},
           "arguments": [
             { "name": "input", "typeRef": { "name": "IssueInput" }, "required": true }
           ],
@@ -313,16 +351,60 @@ func loadTenancyPostgresAPIAndDB(t *testing.T) (dbSchema, apiSchema *ir.Schema) 
           "required": true
         }
       ]
+    },
+    {
+      "name": "Members",
+      "operations": [
+        {
+          "name": "listMembers",
+          "httpMethod": "GET",
+          "restPath": "/members",
+          "auth": true,
+          "permissions": ["issues.read"],
+          "tableOperation": {},
+          "page": { "defaultLimit": 100, "maxLimit": 500 },
+          "typeRef": { "name": "MemberView", "isArray": true },
+          "required": true
+        },
+        {
+          "name": "addMember",
+          "httpMethod": "POST",
+          "restPath": "/members",
+          "auth": true,
+          "permissions": ["issues.write"],
+          "tableOperation": {},
+          "arguments": [
+            { "name": "input", "typeRef": { "name": "AddMemberInput" }, "required": true }
+          ],
+          "typeRef": { "name": "MemberView" },
+          "required": true
+        },
+        {
+          "name": "endMember",
+          "httpMethod": "PATCH",
+          "restPath": "/members/{id}",
+          "auth": true,
+          "permissions": ["issues.write"],
+          "tableOperation": {},
+          "arguments": [
+            { "name": "id", "typeRef": { "name": "Identity.UUID" }, "required": true },
+            { "name": "input", "typeRef": { "name": "EndMemberInput" }, "required": true }
+          ],
+          "typeRef": { "name": "MemberView" },
+          "required": true
+        }
+      ]
     }
   ]
 }`)
 
 	var err error
-	dbSchema, err = loader.LoadService(dbDir)
+	reg := registry.New(naming.Default())
+	dbSchema, err = loader.LoadService(dbDir, loader.WithRegistry(reg))
 	if err != nil {
 		t.Fatalf("load db: %v", err)
 	}
-	apiSchema, err = loader.LoadService(apiDir)
+	apiSchema, err = loader.LoadService(apiDir, loader.WithRegistry(reg), loader.WithDependencies(map[string]*ir.Schema{"tenant-pg-db": dbSchema}))
 	if err != nil {
 		t.Fatalf("load api: %v", err)
 	}
@@ -362,6 +444,7 @@ import (
 	dbtypes "example.com/schemas/types/go/tenant-pg-db"
 	"github.com/parable-work/superschematic/runtime/http/go/bucket"
 	"github.com/parable-work/superschematic/runtime/http/go/identity"
+	runtimeidempotency "github.com/parable-work/superschematic/runtime/http/go/idempotency"
 	"github.com/parable-work/superschematic/runtime/http/go/memorystore"
 	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 )
@@ -802,9 +885,10 @@ func TestPostgresNonInterference(t *testing.T) {
 	}
 	router := chi.NewRouter()
 	if err := api.RegisterRoutes(router, api.Config{
-		DB:       db,
-		Identity: idSvc,
-		Logger:   zap.NewNop(),
+		DB:               db,
+		Identity:         idSvc,
+		Logger:           zap.NewNop(),
+		IdempotencyStore: runtimeidempotency.NewSQLStore(idSQLDB, runtimeidempotency.Postgres, api.IdempotencyTable),
 		Implementations: api.Implementations{
 			PublicInfo: &publicInfoImpl{deps: deps.Public()},
 			GlobalInfo: &globalInfoImpl{deps: deps.Public()},
@@ -1424,6 +1508,187 @@ func TestPostgresNonInterference(t *testing.T) {
 			t.Fatalf("claim batch3 = %+v, want empty", batch3)
 		}
 	})
+
+	// Carol is an admin in both workspaces, for the subtests below.
+	carol, err := idStore.CreateUser(ctx, identity.NewUser{Login: "carol@example.test", Name: "Carol", PasswordHash: pwHash, At: now})
+	if err != nil {
+		t.Fatalf("create carol: %v", err)
+	}
+	carolUUID, err := dbtypes.ParseIdentityUUID(carol.ID)
+	if err != nil {
+		t.Fatalf("parse carol uuid: %v", err)
+	}
+	for _, ws := range []*dbtypes.Workspace{wsAlpha, wsBeta} {
+		if _, err := db.WorkspaceMember.CreateOne(ctx, &dbtypes.WorkspaceMember{Tenant: dbtypes.Workspace{Id: ws.Id}, User: dbtypes.User{Id: &carolUUID}}); err != nil {
+			t.Fatalf("create carol membership: %v", err)
+		}
+	}
+	if err := idStore.GrantRole(ctxAlpha, carol.ID, adminRole.ID, now); err != nil {
+		t.Fatalf("grant carol alpha admin: %v", err)
+	}
+	if err := idStore.GrantRole(ctxBeta, carol.ID, adminRole.ID, now); err != nil {
+		t.Fatalf("grant carol beta admin: %v", err)
+	}
+	carolIssued, err := idSvc.Login(ctx, identity.LoginInput{Login: "carol@example.test", Password: "correct-horse-battery-staple", Session: identity.TransportBearer})
+	if err != nil || carolIssued.Result.Token == nil {
+		t.Fatalf("login carol: %v", err)
+	}
+	carolToken := *carolIssued.Result.Token
+
+	inTenant := func(t *testing.T, tenantID, query string, args ...any) []string {
+		t.Helper()
+		tx, err := appPool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenantID); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := tx.Query(ctx, query, args...)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	dataID := func(t *testing.T, rec *httptest.ResponseRecorder) string {
+		t.Helper()
+		var env struct {
+			Data struct {
+				Id string ` + "`json:\"id\"`" + `
+			} ` + "`json:\"data\"`" + `
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || env.Data.Id == "" {
+			t.Fatalf("decode id: %v (body=%s)", err, rec.Body.String())
+		}
+		return env.Data.Id
+	}
+
+	// Test 7 (#1122): the idempotency keys table is tenant-scoped under defaultScoped.
+	t.Run("IdempotencyKeysKeptApartByTenant", func(t *testing.T) {
+		if api.IdempotencyTable.Tenant != "tenant_id" {
+			t.Fatalf("api.IdempotencyTable.Tenant = %q, want tenant_id", api.IdempotencyTable.Tenant)
+		}
+		create := func(host string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "https://"+host+"/api/issues", strings.NewReader(` + "`{\"slug\":\"idem-slug\",\"title\":\"Idempotent Issue\"}`" + `))
+			req.Host = host
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+carolToken)
+			req.Header.Set("Idempotency-Key", "same-key-both-tenants")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			return rec
+		}
+		first := create("alpha.example.test")
+		if first.Code != http.StatusOK && first.Code != http.StatusCreated {
+			t.Fatalf("first keyed create = %d (body=%s)", first.Code, first.Body.String())
+		}
+		firstID := dataID(t, first)
+		retry := create("alpha.example.test")
+		if retry.Code != first.Code || retry.Header().Get("Idempotent-Replay") != "true" || dataID(t, retry) != firstID {
+			t.Fatalf("retry at alpha = %d replay=%q (body=%s), want the stored answer", retry.Code, retry.Header().Get("Idempotent-Replay"), retry.Body.String())
+		}
+		atBeta := create("beta.example.test")
+		if atBeta.Code != http.StatusOK && atBeta.Code != http.StatusCreated {
+			t.Fatalf("keyed create at beta = %d (body=%s)", atBeta.Code, atBeta.Body.String())
+		}
+		if atBeta.Header().Get("Idempotent-Replay") != "" || dataID(t, atBeta) == firstID {
+			t.Fatalf("beta's call was answered from alpha's key: %s", atBeta.Body.String())
+		}
+		for _, tenantID := range []string{tenantAlphaID, tenantBetaID} {
+			got := inTenant(t, tenantID, "SELECT tenant_id::text || ':' || state FROM idempotency_key")
+			if len(got) != 1 || got[0] != tenantID+":done" {
+				t.Fatalf("keys in tenant %s = %v, want one done key of its own", tenantID, got)
+			}
+		}
+	})
+
+	// Test 8 (#1123): the table operations over the @tenantMembers table keep to the request's tenant.
+	t.Run("MembersTableOperationsKeepToTheRequestTenant", func(t *testing.T) {
+		newcomer, err := idStore.CreateUser(ctx, identity.NewUser{Login: "newcomer@example.test", Name: "Newcomer", PasswordHash: pwHash, At: now})
+		if err != nil {
+			t.Fatalf("create newcomer: %v", err)
+		}
+		newcomerUUID, err := dbtypes.ParseIdentityUUID(newcomer.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		added := do(http.MethodPost, "alpha.example.test", "/api/members", carolToken, []byte(` + "`{\"userId\":\"`" + `+newcomerUUID.ToUUID().String()+` + "`\"}`" + `))
+		if added.Code != http.StatusOK && added.Code != http.StatusCreated {
+			t.Fatalf("add member = %d (body=%s)", added.Code, added.Body.String())
+		}
+		membership := dataID(t, added)
+		parsed, err := dbtypes.ParseIdentityUUID(membership)
+		if err != nil {
+			t.Fatalf("parse membership id %q: %v", membership, err)
+		}
+		membershipUUID := parsed.ToUUID().String()
+		if got := inTenant(t, tenantAlphaID, "SELECT tenant_id::text FROM workspace_member WHERE id = $1::uuid", membershipUUID); len(got) != 1 || got[0] != tenantAlphaID {
+			t.Fatalf("the membership's tenant = %v, want %s", got, tenantAlphaID)
+		}
+
+		for _, c := range []struct {
+			host, tenantID string
+			holds          bool
+		}{{"alpha.example.test", tenantAlphaID, true}, {"beta.example.test", tenantBetaID, false}} {
+			rec := do(http.MethodGet, c.host, "/api/members", carolToken, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("list members at %s = %d (body=%s)", c.host, rec.Code, rec.Body.String())
+			}
+			var env struct {
+				Data json.RawMessage ` + "`json:\"data\"`" + `
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatal(err)
+			}
+			var items []struct {
+				Id string ` + "`json:\"id\"`" + `
+			}
+			if err := json.Unmarshal(env.Data, &items); err != nil {
+				var page struct {
+					Items []struct {
+						Id string ` + "`json:\"id\"`" + `
+					} ` + "`json:\"items\"`" + `
+				}
+				if err := json.Unmarshal(env.Data, &page); err != nil {
+					t.Fatalf("decode list: %v (body=%s)", err, rec.Body.String())
+				}
+				items = page.Items
+			}
+			holds := false
+			for _, item := range items {
+				holds = holds || item.Id == membership
+			}
+			if holds != c.holds {
+				t.Fatalf("%s's list holds the new membership = %v (body=%s)", c.host, holds, rec.Body.String())
+			}
+			rows := inTenant(t, c.tenantID, "SELECT id::text FROM workspace_member WHERE tenant_id = $1::uuid", c.tenantID)
+			if len(items) != len(rows) {
+				t.Fatalf("%s's list has %d memberships, its tenant %d (body=%s)", c.host, len(items), len(rows), rec.Body.String())
+			}
+		}
+
+		end := []byte(` + "`{\"revokedAt\":\"2026-12-10T00:00:00Z\"}`" + `)
+		cross := do(http.MethodPatch, "beta.example.test", "/api/members/"+membership, carolToken, end)
+		if cross.Code != http.StatusNotFound {
+			t.Fatalf("cross-tenant update = %d, want 404 (body=%s)", cross.Code, cross.Body.String())
+		}
+		state := "SELECT COALESCE(revoked_at::text, 'active') FROM workspace_member WHERE id = $1::uuid"
+		if got := inTenant(t, tenantAlphaID, state, membershipUUID); len(got) != 1 || got[0] != "active" {
+			t.Fatalf("after the cross-tenant update the membership is %v, want active", got)
+		}
+		ended := do(http.MethodPatch, "alpha.example.test", "/api/members/"+membership, carolToken, end)
+		if ended.Code != http.StatusOK {
+			t.Fatalf("end membership = %d (body=%s)", ended.Code, ended.Body.String())
+		}
+		if got := inTenant(t, tenantAlphaID, state, membershipUUID); len(got) != 1 || got[0] == "active" {
+			t.Fatalf("after the update the membership is %v, want revoked", got)
+		}
+	})
 }
 `
 
@@ -1460,10 +1725,11 @@ func TestTenancyPostgresNonInterference(t *testing.T) {
 	}
 
 	apiTypesOut, err := typegen.Generate(apiSchema, typegen.Options{
-		SchemaName:   "tenant-pg-api",
-		ModulePath:   apiTypesModule,
-		Dependencies: map[string]*ir.Schema{"tenant-pg-db": dbSchema},
-		Clock:        goModuleClock,
+		SchemaName:        "tenant-pg-api",
+		ModulePath:        apiTypesModule,
+		Dependencies:      map[string]*ir.Schema{"tenant-pg-db": dbSchema},
+		DependencyModules: map[string]string{"tenant-pg-db": dbTypesModule},
+		Clock:             goModuleClock,
 	})
 	if err != nil {
 		t.Fatalf("typegen api: %v", err)
@@ -1491,18 +1757,27 @@ func TestTenancyPostgresNonInterference(t *testing.T) {
 		t.Fatalf("write orm: %v", err)
 	}
 
+	// The keys of createIssue (#1122), tenant-scoped under defaultScoped.
+	keys, err := sqlutil.IdempotencyTableOf(dbSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys.Tenant != ir.TenantIDColumn {
+		t.Fatalf("the keys table under defaultScoped names tenant %q, want %q", keys.Tenant, ir.TenantIDColumn)
+	}
 	apiOut, err := apigen.Generate(apiSchema, apigen.Options{
-		Provider:       sessionauth.Provider{},
-		SchemaName:     "tenant-pg-api",
-		ModulePath:     apiModule,
-		TypesModule:    apiTypesModule,
-		IsPublic:       true,
-		UpstreamSchema: "tenant-pg-db",
-		UpstreamIR:     dbSchema,
-		ORMModule:      ormModule,
-		Dependencies:   map[string]*ir.Schema{"tenant-pg-db": dbSchema},
-		Naming:         names,
-		Clock:          goModuleClock,
+		Provider:         sessionauth.Provider{},
+		SchemaName:       "tenant-pg-api",
+		ModulePath:       apiModule,
+		TypesModule:      apiTypesModule,
+		IsPublic:         true,
+		UpstreamSchema:   "tenant-pg-db",
+		UpstreamIR:       dbSchema,
+		ORMModule:        ormModule,
+		Dependencies:     map[string]*ir.Schema{"tenant-pg-db": dbSchema},
+		Naming:           names,
+		Clock:            goModuleClock,
+		IdempotencyTable: keys,
 	})
 	if err != nil {
 		t.Fatalf("apigen: %v", err)

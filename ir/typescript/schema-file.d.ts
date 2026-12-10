@@ -1243,6 +1243,7 @@ export interface TableOperation {
   parents?: TableOperationParent[];
   projection?: boolean;
   starts?: string[];
+  tenant?: string;
   type?: string;
 }
 

@@ -21,6 +21,7 @@ import {
 } from './index';
 import { mountOperation } from './hono';
 import { openSqlite } from './sqlite';
+import { NoTenantError, createTestTenantContext, withTenant } from './tenancy';
 
 /*
 Idempotency keys (D140): each vector of
@@ -206,6 +207,71 @@ const createOrder: OperationSpec = {
   auth: { public: false, required: true, permissions: [] },
   manual: false,
 };
+
+describe('a tenant-scoped keys table (#1122)', () => {
+  const tenantNames: IdempotencyTable = { ...names, table: 'tenant_idempotency_key', tenant: 'tenant_id' };
+  const attempt = (requestHash: string, now: number) => ({
+    lookup: 'same-lookup',
+    operation: 'orders.createOrder',
+    principal: 'u1',
+    key: 'k-1',
+    requestHash,
+    now,
+    expiresAt: now + 1000,
+    takeOverBefore: now - 1000,
+  });
+  const open = async (): Promise<{ store: IdempotencyStore; rows: () => { tenant_id: string; state: string }[] }> => {
+    const path = join(tmpdir(), `idempotency-tenant-${process.pid}-${Date.now()}-${files++}.db`);
+    const setup = new Database(path);
+    // As sqlgen writes a tenant-scoped table: the tenant column first, unique by tenant and lookup.
+    setup.exec(
+      `CREATE TABLE "${tenantNames.table}" ("tenant_id" TEXT NOT NULL, "lookup" TEXT NOT NULL, "operation" TEXT NOT NULL, "principal" TEXT NOT NULL, "key" TEXT NOT NULL, ` +
+        `"request_hash" TEXT NOT NULL, "state" TEXT NOT NULL, "status" REAL, "body" TEXT, "started_at" REAL NOT NULL, "expires_at" REAL NOT NULL, UNIQUE ("tenant_id", "lookup"))`
+    );
+    setup.close();
+    const store = sqliteIdempotencyStore(await openSqlite(path), tenantNames);
+    const rows = () => {
+      const db = new Database(path, { readonly: true });
+      try {
+        return db.query(`SELECT tenant_id, state FROM "${tenantNames.table}" ORDER BY tenant_id`).all() as { tenant_id: string; state: string }[];
+      } finally {
+        db.close();
+      }
+    };
+    return { store, rows };
+  };
+  const alpha = createTestTenantContext('tenant-alpha');
+  const beta = createTestTenantContext('tenant-beta');
+
+  test('names the active tenant in each statement, so one caller\'s key at a second tenant is a row of its own', async () => {
+    const { store, rows } = await open();
+    const at = 1_800_000_000_000;
+    expect(await withTenant(alpha, () => store.begin(attempt('h-1', at)))).toEqual({ kind: 'started' });
+    await withTenant(alpha, () => store.finish('same-lookup', at, 201, '{"id":"a"}'));
+    expect(await withTenant(alpha, () => store.begin(attempt('h-1', at + 1)))).toEqual({ kind: 'replay', status: 201, body: '{"id":"a"}' });
+    expect(await withTenant(alpha, () => store.peek(attempt('h-1', at + 1)))).toEqual({ kind: 'replay', status: 201, body: '{"id":"a"}' });
+    // The same lookup at another tenant starts a row of its own, and is that tenant's to finish or abandon.
+    expect(await withTenant(beta, () => store.peek(attempt('h-1', at + 2)))).toEqual({ kind: 'none' });
+    expect(await withTenant(beta, () => store.begin(attempt('h-1', at + 2)))).toEqual({ kind: 'started' });
+    expect(rows()).toEqual([
+      { tenant_id: 'tenant-alpha', state: 'done' },
+      { tenant_id: 'tenant-beta', state: 'running' },
+    ]);
+    await withTenant(alpha, () => store.abandon('same-lookup', at + 2));
+    expect(rows()).toHaveLength(2);
+    await withTenant(beta, () => store.abandon('same-lookup', at + 2));
+    expect(rows()).toEqual([{ tenant_id: 'tenant-alpha', state: 'done' }]);
+    // The sweep deletes every tenant's expired rows.
+    await withTenant(beta, () => store.begin(attempt('h-1', at + 3)));
+    expect(await store.sweep(at + 10_000, 100)).toBe(2);
+    expect(rows()).toEqual([]);
+  });
+
+  test('refuses a statement with no active tenant', async () => {
+    const { store } = await open();
+    await expect(store.begin(attempt('h-1', 1_800_000_000_000))).rejects.toBeInstanceOf(NoTenantError);
+  });
+});
 
 describe('a ttl shorter than the time limit', () => {
   for (const [dialect, open] of Object.entries(stores)) {

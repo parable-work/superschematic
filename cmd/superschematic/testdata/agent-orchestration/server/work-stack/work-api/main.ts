@@ -170,9 +170,9 @@ async function main(): Promise<void> {
     if (answered) return answered;
     await next();
   });
-  app.route('/', workApiApi.buildRouter(workApiImplementations, { authenticate: workApiAuthenticate, ...workApiApi.matcherOptionsOf(workApiImpl) }));
+  app.route('/', workApiApi.buildRouter(workApiImplementations, { authenticate: workApiAuthenticate, ...workApiApi.matcherOptionsOf(workApiImpl), logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
 
   const bun = (globalThis as unknown as { Bun: BunRuntime }).Bun;
   let server: BunServer;

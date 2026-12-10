@@ -56,10 +56,15 @@ func (o *APIOutput) IdempotencyTableLiteral() string {
 		t = &ir.IdempotencyTable{}
 	}
 	q := strconv.Quote
+	tenant := ""
+	if t.Tenant != "" {
+		// A tenant's keys (#1122).
+		tenant = ", Tenant: " + q(t.Tenant)
+	}
 	return "runtimeidempotency.Table{Table: " + q(t.Table) + ", Columns: runtimeidempotency.Columns{" +
 		"Lookup: " + q(t.Lookup) + ", Operation: " + q(t.Operation) + ", Principal: " + q(t.Principal) + ", Key: " + q(t.Key) +
 		", RequestHash: " + q(t.RequestHash) + ", State: " + q(t.State) + ", Status: " + q(t.Status) + ", Body: " + q(t.Body) +
-		", StartedAt: " + q(t.StartedAt) + ", ExpiresAt: " + q(t.ExpiresAt) + "}}"
+		", StartedAt: " + q(t.StartedAt) + ", ExpiresAt: " + q(t.ExpiresAt) + "}" + tenant + "}"
 }
 
 // IdempotencyReplayHeader is the response header that marks an answer a

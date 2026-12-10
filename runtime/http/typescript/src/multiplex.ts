@@ -1,6 +1,7 @@
 import { hasAnyPermission, type PermissionMatcher, type Principal } from './auth.js';
 import { withCaller } from './caller.js';
 import { OperationResult } from './envelope.js';
+import type { Logger } from './logger.js';
 import type { OperationSpec, RequestContext } from './operation.js';
 import { HttpProblem } from './problem.js';
 import { clientIpOf } from './ratelimit.js';
@@ -100,6 +101,8 @@ export interface MultiplexSessionOptions {
   /** Optional periodic auth re-check interval in ms while idle; 0 disables timer (rechecks still run on fan-out). */
   readonly authRecheckIntervalMs?: number;
   readonly onError?: (error: unknown, ctx: RequestContext) => HttpProblem | Response | undefined | Promise<HttpProblem | Response | undefined>;
+  /** Where a subscription's terminal internal_error is logged (#1124); createLogger()'s JSON lines on stdout when absent. */
+  readonly logger?: Logger;
   readonly now?: () => number;
 }
 
@@ -226,6 +229,7 @@ export class MultiplexSubscriptionSession {
   readonly #maxQueueFrames: number;
   readonly #maxQueueBytes: number;
   readonly #onError: MultiplexSessionOptions['onError'];
+  readonly #logger: Logger | undefined;
   readonly #now: () => number;
 
   readonly #subs = new Map<string, ActiveSub>();
@@ -246,6 +250,7 @@ export class MultiplexSubscriptionSession {
     this.#maxQueueFrames = Math.max(1, options.maxQueueFrames ?? DEFAULT_MAX_QUEUE_FRAMES);
     this.#maxQueueBytes = Math.max(256, options.maxQueueBytes ?? DEFAULT_MAX_QUEUE_BYTES);
     this.#onError = options.onError;
+    this.#logger = options.logger;
     this.#now = options.now ?? Date.now;
 
     this.#unregisterClose = this.#hub.onClose(reason => {
@@ -447,7 +452,7 @@ export class MultiplexSubscriptionSession {
       await this.#recheckConnAuth(this.#baseCtx);
       return !this.#closed;
     } catch (error) {
-      const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError);
+      const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError, this.#logger);
       const code = ev.status === 401 ? 'unauthorized' : ev.status === 403 ? 'forbidden' : ev.code;
       this.closeAll(code, ev.status, ev.message);
       return false;
@@ -507,7 +512,7 @@ export class MultiplexSubscriptionSession {
         await entry.checkOpen(subCtx, params);
       }
     } catch (error) {
-      const ev = await toSubscriptionErrorEvent(error, subCtx, this.#onError);
+      const ev = await toSubscriptionErrorEvent(error, subCtx, this.#onError, this.#logger);
       if (ev.status === 401 || ev.status === 403) {
         const code = ev.status === 401 ? 'unauthorized' : 'forbidden';
         this.#sendFrame({ type: 'closed', subId, code, status: ev.status, message: ev.message }, true);
@@ -533,7 +538,7 @@ export class MultiplexSubscriptionSession {
         Math.max(entry.subscribable.maxStreamsPerCaller, this.#maxSubs)
       );
     } catch (error) {
-      const ev = await toSubscriptionErrorEvent(error, subCtx, this.#onError);
+      const ev = await toSubscriptionErrorEvent(error, subCtx, this.#onError, this.#logger);
       this.#sendFrame({ type: 'closed', subId, code: ev.code, status: ev.status, message: ev.message });
       return;
     }
@@ -758,7 +763,7 @@ export class MultiplexSubscriptionSession {
       sub.lastRunAt = this.#now();
     } catch (error) {
       if (!sub.closed && !this.#closed) {
-        const ev = await toSubscriptionErrorEvent(error, sub.ctx, this.#onError);
+        const ev = await toSubscriptionErrorEvent(error, sub.ctx, this.#onError, this.#logger);
         if (ev.status === 401 || ev.status === 403) {
           // Auth expiry closes ALL subscriptions on the socket cleanly (#927).
           const code = ev.status === 401 ? 'unauthorized' : 'forbidden';
@@ -866,6 +871,8 @@ export interface MultiplexRoute {
   readonly hub: SubscriptionHub;
   readonly operations: MultiplexSessionOptions['operations'];
   readonly maxSubsPerConnection?: number;
+  /** Where a subscription's terminal internal_error is logged (#1124). */
+  readonly logger?: Logger;
 }
 
 /** What a connection's server socket carries: its session, and the bind of the socket to it. */
@@ -928,6 +935,7 @@ export function multiplexWebSockets(routes: readonly MultiplexRoute[]): {
         hub: route.hub,
         operations: route.operations,
         ...(route.maxSubsPerConnection !== undefined ? { maxSubsPerConnection: route.maxSubsPerConnection } : {}),
+        ...(route.logger !== undefined ? { logger: route.logger } : {}),
         baseContext: multiplexBaseContext(request, server.requestIP?.(request)?.address),
       });
       const data: MultiplexSocketData = {

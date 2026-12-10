@@ -125,9 +125,9 @@ async function build(): Promise<Handle> {
     if (answered) return answered;
     await next();
   });
-  app.route('/', ticketsApiApi.buildRouter(ticketsApiImplementations, { authenticate: ticketsApiAuthenticate, ...ticketsApiApi.matcherOptionsOf(ticketsApiImpl), orm: ticketsApiDeps.orm }));
+  app.route('/', ticketsApiApi.buildRouter(ticketsApiImplementations, { authenticate: ticketsApiAuthenticate, ...ticketsApiApi.matcherOptionsOf(ticketsApiImpl), orm: ticketsApiDeps.orm, logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
   const dispatch: Handle = (request, ctx) =>
     app.fetch(request, {
       requestIP,
