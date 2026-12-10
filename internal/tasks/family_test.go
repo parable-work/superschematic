@@ -1538,4 +1538,75 @@ func TestCoveringOverSchemaFamilyIncludesTransitiveSchemaDeps(t *testing.T) {
 			{Task: "schema-build-mid-linux-amd64", Output: "generated"},
 		}, plan.Tasks["linux-only"].Uses)
 	})
+
+	t.Run("leaf schema enum literals matching peer service names do not collapse covering into a clique", func(t *testing.T) {
+		cliqueFiles := map[string]MemoryFile{
+			"schemas/superschematic.toml":                  {Data: []byte("npm_scope = \"@acme\"\n")},
+			"schemas/tsconfig.base.json":                   {Data: []byte(`{"compilerOptions":{"strict":true}}`)},
+			"schemas/services/enums/package.json":          {Data: []byte(`{"name":"@acme/enums"}`)},
+			"schemas/services/enums/schema.config.ts":      {Data: []byte("export default defineConfig({ name: \"enums\", outputs: { api: { enabled: false } } });\n")},
+			"schemas/services/enums/src/enums.schema.ts":   {Data: []byte("export enum Peer { API = 'api', WORKER = 'worker' }\n")},
+			"schemas/services/api/package.json":            {Data: []byte(`{"name":"@acme/api"}`)},
+			"schemas/services/api/schema.config.ts":        {Data: []byte("export default defineConfig({ name: \"api\" });\n")},
+			"schemas/services/api/src/api.schema.ts":       {Data: []byte("import { Peer } from \"@acme/enums\"; export class Req { peer: Peer; }\n")},
+			"schemas/services/worker/package.json":         {Data: []byte(`{"name":"@acme/worker"}`)},
+			"schemas/services/worker/schema.config.ts":     {Data: []byte("export default defineConfig({ name: \"worker\" });\n")},
+			"schemas/services/worker/src/worker.schema.ts": {Data: []byte("import { Peer } from \"@acme/enums\"; export class Job { peer: Peer; }\n")},
+			"go/leaf-pkg/go.mod":                           {Data: []byte("module example.com/leaf\n")},
+			"go/api-pkg/go.mod":                            {Data: []byte("module example.com/api\n")},
+		}
+		cliqueTree := MemoryTree(FormatSHA1, cliqueFiles)
+		file := &tasks.File{
+			Version:  tasks.FileVersion,
+			Image:    testImage,
+			Platform: "linux/amd64",
+			Families: map[string]tasks.Family{
+				"schema-build": {
+					Over: tasks.FamilyOver{
+						Kind: tasks.InputSchema,
+						Spec: json.RawMessage(`{"root":"schemas"}`),
+					},
+					Run: []string{"superschematic", "build", "{unit.dir}"},
+					Outputs: []tasks.Output{{
+						Name:  "generated",
+						Kind:  tasks.OutputPaths,
+						Paths: []string{"schemas/dist/types/go/{unit}"},
+						KeyBy: tasks.OutputKeyByContent,
+					}},
+					Hermetic: true,
+				},
+			},
+			Tasks: map[string]tasks.Task{
+				"leaf-consumer": {
+					Run: []string{"go", "test", "./..."},
+					Inputs: []tasks.Input{{
+						Kind: "fake-consumer",
+						Spec: json.RawMessage(`{"path":"go/leaf-pkg/go.mod","gen":"schemas/dist/types/go/enums"}`),
+					}},
+					Uses:     []tasks.Use{{Family: "schema-build", Output: "generated", By: tasks.EdgeByCovering}},
+					Hermetic: true,
+				},
+				"api-consumer": {
+					Run: []string{"go", "test", "./..."},
+					Inputs: []tasks.Input{{
+						Kind: "fake-consumer",
+						Spec: json.RawMessage(`{"path":"go/api-pkg/go.mod","gen":"schemas/dist/types/go/api"}`),
+					}},
+					Uses:     []tasks.Use{{Family: "schema-build", Output: "generated", By: tasks.EdgeByCovering}},
+					Hermetic: true,
+				},
+			},
+		}
+
+		plan, err := Plan(PlanInput{Registry: reg, File: file, Tree: cliqueTree, Format: FormatSHA1, Commit: commitA})
+		require.NoError(t, err)
+
+		require.Equal(t, []tasks.Use{
+			{Task: "schema-build-enums", Output: "generated"},
+		}, plan.Tasks["leaf-consumer"].Uses)
+		require.Equal(t, []tasks.Use{
+			{Task: "schema-build-api", Output: "generated"},
+			{Task: "schema-build-enums", Output: "generated"},
+		}, plan.Tasks["api-consumer"].Uses)
+	})
 }

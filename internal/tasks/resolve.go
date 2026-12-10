@@ -496,6 +496,7 @@ func NamingValue(namingFile string) string { return "naming " + namingFile }
 // behaviors, task section schemas, where build-all copies the dependency graph,
 // and the files generation reads from outside the schemas root.
 type namingRead struct {
+	NpmScope  string `toml:"npm_scope"`
 	Behaviors string `toml:"behaviors"`
 	Deps      struct {
 		Copy string `toml:"copy"`
@@ -565,6 +566,7 @@ func skipped(rootDir, p string) bool {
 type preparedSchemaRoot struct {
 	root            SchemaRoot
 	idents          map[string][]string
+	pkgNames        map[string][]string
 	byService       map[string][]registry.TaskTreeEntry
 	rootShared      []registry.TaskTreeEntry
 	rootSharedSeen  map[string]bool
@@ -578,10 +580,6 @@ type preparedSchemaRoot struct {
 }
 
 func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchemaRoot, error) {
-	idents, err := serviceIdentifiers(tree, root)
-	if err != nil {
-		return nil, err
-	}
 	rootFiles := under(tree.Entries(), root.Dir)
 	byService := map[string][]registry.TaskTreeEntry{}
 	var rootShared []registry.TaskTreeEntry
@@ -604,6 +602,10 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 		}
 	}
 	names, _, err := readNaming(data, namingFile, nil)
+	if err != nil {
+		return nil, err
+	}
+	idents, pkgNames, err := serviceIdentifiers(tree, root, names.NpmScope)
 	if err != nil {
 		return nil, err
 	}
@@ -700,6 +702,7 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 	return &preparedSchemaRoot{
 		root:            root,
 		idents:          idents,
+		pkgNames:        pkgNames,
 		byService:       byService,
 		rootShared:      rootShared,
 		rootSharedSeen:  rootSharedSeen,
@@ -756,7 +759,7 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 					pathRules = append(pathRules, rules...)
 				}
 			}
-			named, err := namedServices(tree, files, service, p.idents)
+			named, err := namedServices(tree, files, service, p.root.Dir, p.idents, p.pkgNames, pathRules)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -790,7 +793,7 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 				}
 				pathRules = append(pathRules, rules...)
 			}
-			named, err := namedServices(tree, []registry.TaskTreeEntry{entry}, "", p.idents)
+			named, err := namedServices(tree, []registry.TaskTreeEntry{entry}, "", p.root.Dir, p.idents, p.pkgNames, pathRules)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -886,42 +889,81 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf
 	return set, nil
 }
 
-// serviceIdentifiers returns, for each service of the root, the names
-// another service may name it by: its directory's name, and its
-// package's name when its directory holds a package.json.
-func serviceIdentifiers(tree registry.TaskTree, root SchemaRoot) (map[string][]string, error) {
-	idents := make(map[string][]string, len(root.Services))
+// serviceIdentifiers returns, for each service of the root:
+//   - idents: its directory name and package name(s) (used for manifests and
+//     non-JS config files).
+//   - pkgNames: its package.json name (when present) and scoped package name
+//     derived from npm_scope (used for matching JS/TS module specifiers without
+//     colliding with bare identifiers or enum values).
+func serviceIdentifiers(tree registry.TaskTree, root SchemaRoot, npmScope string) (idents, pkgNames map[string][]string, err error) {
+	idents = make(map[string][]string, len(root.Services))
+	pkgNames = make(map[string][]string, len(root.Services))
+	scope := strings.TrimSuffix(strings.TrimSpace(npmScope), "/")
 	for _, service := range root.Services {
 		idents[service] = []string{service}
+		var pkgs []string
+		addPkg := func(p string) {
+			if p == "" {
+				return
+			}
+			for _, existing := range pkgs {
+				if existing == p {
+					return
+				}
+			}
+			pkgs = append(pkgs, p)
+			if p != service {
+				for _, existing := range idents[service] {
+					if existing == p {
+						return
+					}
+				}
+				idents[service] = append(idents[service], p)
+			}
+		}
+		if scope != "" {
+			addPkg(scope + "/" + service)
+		}
 		manifest := path.Join(root.ServiceDir(service), "package.json")
-		if _, ok := tree.Entry(manifest); !ok {
-			continue
+		if _, ok := tree.Entry(manifest); ok {
+			data, err := tree.Read(manifest)
+			if err != nil {
+				return nil, nil, err
+			}
+			var pkg struct {
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal(data, &pkg); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", manifest, err)
+			}
+			addPkg(pkg.Name)
 		}
-		data, err := tree.Read(manifest)
-		if err != nil {
-			return nil, err
-		}
-		var pkg struct {
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(data, &pkg); err != nil {
-			return nil, fmt.Errorf("%s: %w", manifest, err)
-		}
-		if pkg.Name != "" && pkg.Name != service {
-			idents[service] = append(idents[service], pkg.Name)
+		if len(pkgs) > 0 {
+			pkgNames[service] = pkgs
 		}
 	}
-	return idents, nil
+	return idents, pkgNames, nil
 }
 
-// namedServices returns the services whose identifiers the tracked files
-// of a service hold, sorted. A file over the tree's limit is not read,
-// and the service is then taken to name every service: what the scan
-// cannot see it cannot rule out. A symbolic link, a submodule, a Markdown
-// file (.md, .mdx), and a file with a NUL byte name nothing. Comments in
-// TypeScript, JavaScript, JSONC (including tsconfig*.json), YAML, and
-// TOML files are stripped before scanning for identifiers.
-func namedServices(tree registry.TaskTree, files []registry.TaskTreeEntry, self string, idents map[string][]string) ([]string, error) {
+// namedServices returns the services referenced by the tracked files of a
+// service (or referenced non-service files under rootDir), sorted. A file over
+// the tree's limit is not read, and the service is then taken to name every
+// service: what the scan cannot see it cannot rule out. A symbolic link, a
+// submodule, a Markdown file (.md, .mdx), and a file with a NUL byte name
+// nothing. Comments in TypeScript, JavaScript, JSONC (including tsconfig*.json),
+// YAML, and TOML files are stripped before scanning.
+//
+// TypeScript and JavaScript files are scanned structurally for real module
+// specifiers (import/export-from, dynamic import, require, triple-slash
+// reference directives) and inline service({ name: "..." }) sentinel calls so
+// domain string literals (such as enum values) do not create false edges.
+func namedServices(
+	tree registry.TaskTree,
+	files []registry.TaskTreeEntry,
+	self, rootDir string,
+	idents, pkgNames map[string][]string,
+	pathRules []tsconfigPathRule,
+) ([]string, error) {
 	named := map[string]bool{}
 	all := func() []string {
 		out := make([]string, 0, len(idents))
@@ -940,6 +982,14 @@ func namedServices(tree registry.TaskTree, files []registry.TaskTreeEntry, self 
 		if isMarkdown(entry.Path) {
 			continue
 		}
+		isJS := isJSSourceFile(entry.Path)
+		if isJS {
+			if isJSTestFile(entry.Path) {
+				continue
+			}
+		} else if !isSchemaManifestOrDataFile(entry.Path) {
+			continue
+		}
 		data, err := tree.Read(entry.Path)
 		var tooLarge *TooLargeError
 		if errors.As(err, &tooLarge) {
@@ -952,6 +1002,45 @@ func namedServices(tree registry.TaskTree, files []registry.TaskTreeEntry, self 
 			continue
 		}
 		data = stripComments(entry.Path, data)
+		if isJS {
+			specifiers, serviceNames := extractJSRefs(data)
+			for _, svc := range serviceNames {
+				if svc != self {
+					if _, ok := idents[svc]; ok {
+						named[svc] = true
+					}
+				}
+			}
+			dir := parentDir(entry.Path)
+			for _, spec := range specifiers {
+				if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
+					resolved := path.Clean(path.Join(dir, spec))
+					if target := serviceFromPath(rootDir, resolved, idents); target != "" && target != self {
+						named[target] = true
+					}
+					continue
+				}
+				for service, pkgs := range pkgNames {
+					if service == self || named[service] {
+						continue
+					}
+					for _, pkg := range pkgs {
+						if spec == pkg || strings.HasPrefix(spec, pkg+"/") {
+							named[service] = true
+							break
+						}
+					}
+				}
+				for _, rule := range pathRules {
+					for _, targetPath := range matchTSConfigPathRule(rule, spec) {
+						if target := serviceFromPath(rootDir, path.Clean(targetPath), idents); target != "" && target != self {
+							named[target] = true
+						}
+					}
+				}
+			}
+			continue
+		}
 		for service, names := range idents {
 			if service == self || named[service] {
 				continue
