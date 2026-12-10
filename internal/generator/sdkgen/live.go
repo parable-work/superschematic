@@ -8,6 +8,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -352,6 +353,9 @@ type LiveReadSignature struct {
 	// its operation: product.listProducts, called as
 	// live.product.listProducts(...).
 	Operation string
+	// Tool is the operation's tool name, product.listProducts, which
+	// names its model in the API's form and record models (#699).
+	Tool string
 	// NoArguments reports whether the read may be called with no argument:
 	// it takes no path parameter and no required argument, only its
 	// optional query object, if any.
@@ -372,12 +376,17 @@ func LiveReadSignatures(schema *ir.Schema) []LiveReadSignature {
 		if set == nil {
 			continue
 		}
-		namespace := tsutil.ToCamelCase(codegen.OperationNamespace(set.Name))
+		namespace := codegen.OperationNamespace(set.Name)
+		member := tsutil.ToCamelCase(namespace)
 		for _, op := range set.Operations {
 			if op == nil || !liveReadable(op) {
 				continue
 			}
-			reads = append(reads, LiveReadSignature{Operation: namespace + "." + op.Name, NoArguments: takesNoArguments(op)})
+			reads = append(reads, LiveReadSignature{
+				Operation:   member + "." + op.Name,
+				Tool:        apigen.ToolName(namespace, op.Name),
+				NoArguments: takesNoArguments(op),
+			})
 		}
 	}
 	slices.SortFunc(reads, func(a, b LiveReadSignature) int { return strings.Compare(a.Operation, b.Operation) })

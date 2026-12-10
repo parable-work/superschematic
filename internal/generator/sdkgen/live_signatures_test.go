@@ -53,7 +53,15 @@ func TestLiveReadSignaturesMatchTheLiveClient(t *testing.T) {
 			for _, p := range read.Params {
 				bare = bare && p.Optional
 			}
-			want = append(want, LiveReadSignature{Operation: ns.Property + "." + read.Name, NoArguments: bare})
+			var tool string
+			for _, e := range output.Namespaces {
+				for _, ep := range e.Endpoints {
+					if e.Name == ns.Name && ep.Name == read.Name {
+						tool = ep.ToolName
+					}
+				}
+			}
+			want = append(want, LiveReadSignature{Operation: ns.Property + "." + read.Name, Tool: tool, NoArguments: bare})
 		}
 	}
 	slices.SortFunc(want, func(a, b LiveReadSignature) int { return strings.Compare(a.Operation, b.Operation) })

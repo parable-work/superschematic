@@ -115,8 +115,13 @@ const query = live.shopApi.product.listProducts();
 query.subscribe(show);
 ```
 
-When every read takes an argument, which the scaffold cannot know, it
-names the first in a comment to start from. A read that needs a signed-in
+When the read's API sets `ui` on its TypeScript SDK
+([Forms and records](#forms-and-records)), the scaffold's `package.json`
+also depends on the API's form and record models, and the page shows each
+row of the read by its record's summary fields, each with its label and
+shown as the record model shows it: money in its currency, an enum by its
+label. When every read takes an argument, which the scaffold cannot know,
+it names the first in a comment to start from. A read that needs a signed-in
 user shows its `401` until the client carries the user's token,
 `apis.shopApi.client({ auth: { token } })`.
 

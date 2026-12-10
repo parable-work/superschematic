@@ -28,7 +28,10 @@ func shopWeb() *ir.Schema {
 // order's id, and listProducts, which takes no argument.
 func liveReads(service string) []sdkgen.LiveReadSignature {
 	if service == "shop-api" {
-		return []sdkgen.LiveReadSignature{{Operation: "order.getOrder"}, {Operation: "product.listProducts", NoArguments: true}}
+		return []sdkgen.LiveReadSignature{
+			{Operation: "order.getOrder", Tool: "order.getOrder"},
+			{Operation: "product.listProducts", Tool: "product.listProducts", NoArguments: true},
+		}
 	}
 	return nil
 }
@@ -39,7 +42,7 @@ func liveReads(service string) []sdkgen.LiveReadSignature {
 // argument and shows its state, and lists the rest by their address alone;
 // a scaffold told of no live reads opens none.
 func TestTheScaffoldReadsAnAPIThroughItsLiveClient(t *testing.T) {
-	site, err := sitegen.Of(shopWeb(), naming.Default(), nil, liveReads)
+	site, err := sitegen.Of(shopWeb(), naming.Default(), nil, liveReads, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +70,7 @@ func TestTheScaffoldReadsAnAPIThroughItsLiveClient(t *testing.T) {
 		t.Errorf("LiveClassName = %s", got)
 	}
 
-	plain, err := sitegen.Of(shopWeb(), naming.Default(), nil, nil)
+	plain, err := sitegen.Of(shopWeb(), naming.Default(), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,10 +86,10 @@ func TestTheScaffoldReadsAnAPIThroughItsLiveClient(t *testing.T) {
 	// named for the site to call.
 	withArgs, err := sitegen.Of(shopWeb(), naming.Default(), nil, func(service string) []sdkgen.LiveReadSignature {
 		if service == "shop-api" {
-			return []sdkgen.LiveReadSignature{{Operation: "order.getOrder"}}
+			return []sdkgen.LiveReadSignature{{Operation: "order.getOrder", Tool: "order.getOrder"}}
 		}
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +105,7 @@ func TestTheScaffoldReadsAnAPIThroughItsLiveClient(t *testing.T) {
 	// A build of a site already scaffolded writes its config alone, and
 	// reads no API's schema for it.
 	asked := false
-	again, err := sitegen.Of(shopWeb(), naming.Default(), nil, func(string) []sdkgen.LiveReadSignature { asked = true; return nil })
+	again, err := sitegen.Of(shopWeb(), naming.Default(), nil, func(string) []sdkgen.LiveReadSignature { asked = true; return nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,13 +126,47 @@ func TestTheLiveScaffoldTypeChecks(t *testing.T) {
 	if _, err := os.Stat(tsc); err != nil {
 		testpaths.RequireOrSkipTS(t, "tsc is not installed under runtime/http/typescript (bun install there)")
 	}
-	site, err := sitegen.Of(shopWeb(), naming.Default(), nil, liveReads)
+	for _, ui := range []bool{false, true} {
+		t.Run(map[bool]string{false: "sdk", true: "ui"}[ui], func(t *testing.T) {
+			liveScaffoldTypeChecks(t, tsc, ui)
+		})
+	}
+}
+
+// liveScaffoldTypeChecks type-checks the scaffold that reads shop-api
+// live, and shows its first read through shop-api's form and record
+// models when ui is set.
+func liveScaffoldTypeChecks(t *testing.T, tsc string, ui bool) {
+	t.Helper()
+	uis := func(service string) bool { return ui && service == "shop-api" }
+	site, err := sitegen.Of(shopWeb(), naming.Default(), nil, liveReads, uis)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(t.TempDir(), "shop-web")
 	if _, err := site.Write(dir); err != nil {
 		t.Fatal(err)
+	}
+	if ui {
+		writePackage(t, filepath.Join(dir, "node_modules", "@schemas", "shop-api-ui"), map[string]string{
+			"package.json": `{"name": "@schemas/shop-api-ui", "type": "module", "exports": {".": {"types": "./index.ts", "import": "./index.ts"}}}`,
+			"index.ts": `export type Shape = { readonly kind: 'text' } | { readonly kind: 'money'; readonly currency: string };
+export interface RecordField { readonly name: string; readonly label: string; readonly optional: boolean; readonly shape: Shape }
+export interface RecordModel { readonly type: string; readonly noun: string; readonly title?: string; readonly summary: readonly string[]; readonly fields: readonly RecordField[] }
+export interface OperationModel { readonly operation: string; readonly record?: () => RecordModel }
+export function recordField(record: RecordModel, name: string): RecordField | undefined {
+  return record.fields.find(field => field.name === name);
+}
+export function showValue(shape: Shape, value: unknown, record?: { readonly [name: string]: unknown }): string {
+  return shape.kind + String(value) + String(record);
+}
+const ProductRecord: RecordModel = { type: 'Product', noun: 'Product', title: 'name', summary: ['name'], fields: [{ name: 'name', label: 'Name', optional: false, shape: { kind: 'text' } }] };
+export const operations = {
+  'order.getOrder': { operation: 'order.getOrder' } as OperationModel,
+  'product.listProducts': { operation: 'product.listProducts', record: () => ProductRecord } as OperationModel,
+} as const;
+`,
+		})
 	}
 	sdk := func(name, class string, live bool) {
 		pkg := filepath.Join(dir, "node_modules", "@schemas", name+"-sdk")
@@ -186,6 +223,50 @@ export class ` + class + `Live {
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("tsc: %v\n%s\n%s", err, out, readFile(t, filepath.Join(dir, "src", "main.ts")))
+	}
+}
+
+// writePackage writes files into the package at dir.
+func writePackage(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for file, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestTheScaffoldShowsTheFirstReadThroughItsRecord (#699): when the API of
+// the scaffold's first read has form and record models, the scaffold
+// depends on them and shows each row of the read through the record model
+// of the read's operation, its summary fields by label.
+func TestTheScaffoldShowsTheFirstReadThroughItsRecord(t *testing.T) {
+	site, err := sitegen.Of(shopWeb(), naming.Default(), nil, liveReads, func(service string) bool { return service == "shop-api" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "shop-web")
+	if _, err := site.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	main := readFile(t, filepath.Join(dir, "src", "main.ts"))
+	for _, want := range []string{
+		"import { operations, recordField, showValue, type RecordModel } from '@schemas/shop-api-ui';",
+		"const record = models['product.listProducts']?.record?.();",
+		"const query = live.shopApi.product.listProducts();",
+	} {
+		if !strings.Contains(main, want) {
+			t.Errorf("main.ts lacks %q:\n%s", want, main)
+		}
+	}
+	if manifest := readFile(t, filepath.Join(dir, "package.json")); !strings.Contains(manifest, `"@schemas/shop-api-ui": "workspace:*"`) {
+		t.Errorf("package.json does not depend on shop-api's models:\n%s", manifest)
+	}
+	if deps := site.Dependencies(); len(deps) != 2 {
+		t.Errorf("Dependencies = %v, want the SDKs alone, which the config imports", deps)
 	}
 }
 

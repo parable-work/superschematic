@@ -28,7 +28,7 @@ func (r run) generateSite() error {
 		r.Skip(sitegen.Name)
 		return nil
 	}
-	site, err := sitegen.Of(r.Schema, r.Options.Naming, r.siteSDKs, r.siteLiveReads)
+	site, err := sitegen.Of(r.Schema, r.Options.Naming, r.siteSDKs, r.siteLiveReads, r.siteUIs)
 	if err != nil {
 		return err
 	}
@@ -97,6 +97,25 @@ func (r run) siteSDKs(service string) bool {
 		return true
 	}
 	return outputs.SDKEnabled(LangTypeScript)
+}
+
+// siteUIs reports whether the config of an API the site calls sets ui on
+// its TypeScript SDK, so that the build writes the API's form and record
+// models beside it (#699), which a site's scaffold shows its first read
+// through. An API whose config the build cannot read has none.
+func (r run) siteUIs(service string) bool {
+	if r.Options.DependencyConfig == nil {
+		return false
+	}
+	cfg, ok := r.Options.DependencyConfig(service)
+	if !ok {
+		return false
+	}
+	outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
+	if err != nil {
+		return false
+	}
+	return outputs.SDKUI()
 }
 
 // siteLiveReads returns the reads of the live client beside the SDK of an

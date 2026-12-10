@@ -32,6 +32,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
+	"github.com/parable-work/superschematic/internal/generator/tsuigen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -75,6 +76,12 @@ type API struct {
 	// API with none, or with no SDK.
 	Live  string
 	Reads []sdkgen.LiveReadSignature
+
+	// UI is the npm name of the API's form and record models (#699),
+	// `@acme/shop-api-ui`, which the build writes beside the SDK of an API
+	// whose config sets ui; a scaffold sets it (UIs), and shows its first
+	// read through them. Empty otherwise.
+	UI string
 }
 
 // ReadNames are the operations of Reads, as the live client names them.
@@ -102,6 +109,11 @@ type SDKs func(service string) bool
 // schema may load it.
 type LiveReads func(service string) []sdkgen.LiveReadSignature
 
+// UIs reports whether the config of the API service named service sets ui
+// on its TypeScript SDK, so that the build writes its form and record
+// models beside it (#699). Only a scaffold asks.
+type UIs func(service string) bool
+
 // LiveClassName is the class of the live client beside the TypeScript SDK
 // of the API service named service (#698): its SDK's class, `ShopApiSDK`,
 // with Live in place of SDK.
@@ -124,8 +136,11 @@ type Site struct {
 	// APIs are the APIs it calls, sorted by service.
 	APIs []API
 
-	// liveReads reads the live reads of each API a scaffold names.
+	// liveReads reads the live reads of each API a scaffold names, and
+	// uis whether it has form and record models.
 	liveReads LiveReads
+	uis       UIs
+	naming    naming.Naming
 }
 
 // LiveAPI returns the first API the site calls that has a live client,
@@ -161,6 +176,17 @@ func (s *Site) FirstRead() *FirstRead {
 	return nil
 }
 
+// ScaffoldDependencies are what the scaffold's package.json names: the
+// SDKs the config imports (Dependencies), then the form and record models
+// its src/main.ts shows its first read through, when it does.
+func (s *Site) ScaffoldDependencies() []tsutil.Dependency {
+	out := s.Dependencies()
+	if first := s.FirstRead(); first != nil && first.API.UI != "" {
+		out = append(out, tsutil.Dependency{Name: first.API.UI, Spec: tsutil.WorkspaceSpec})
+	}
+	return out
+}
+
 // Dependencies are what the site's package depends on for the packages
 // the config imports: each SDK, a member of the Bun workspace, in the
 // order of APIs. The scaffold's package.json names them, and the build
@@ -188,8 +214,10 @@ func (s *Site) SDKPackages() []string {
 // Of reads what the generator writes for the Site schema s, with an SDK
 // client for each API it calls whose config generates a TypeScript SDK. A
 // scaffold reads each such API through its live client when reads names a
-// @subscribable operation of it; a nil reads names none.
-func Of(s *ir.Schema, n naming.Naming, sdks SDKs, reads LiveReads) (*Site, error) {
+// @subscribable operation of it, and shows its first read through the
+// API's form and record models when uis says it has them; a nil reads or
+// uis names none.
+func Of(s *ir.Schema, n naming.Naming, sdks SDKs, reads LiveReads, uis UIs) (*Site, error) {
 	if s == nil || s.Kind != ir.SchemaKindSite {
 		return nil, errors.New("sitegen: not a Site schema")
 	}
@@ -206,6 +234,8 @@ func Of(s *ir.Schema, n naming.Naming, sdks SDKs, reads LiveReads) (*Site, error
 		Config:  cfg.WithDefaults(),
 
 		liveReads: reads,
+		uis:       uis,
+		naming:    n,
 	}
 	seen := map[string]string{}
 	for _, call := range s.Calls {
@@ -305,6 +335,9 @@ func (s *Site) scaffold(dir string) error {
 			}
 			if reads := s.liveReads(api.Service); len(reads) > 0 {
 				s.APIs[i].Live, s.APIs[i].Reads = LiveClassName(api.Service), reads
+				if s.uis != nil && s.uis(api.Service) {
+					s.APIs[i].UI = tsuigen.NpmPackage(s.naming, api.Service)
+				}
 			}
 		}
 	}
@@ -495,7 +528,7 @@ var packageTemplate = template.Must(template.New("package.json").Funcs(funcs).Pa
     {{ jsonQuote devScript }}: "bun --port=${PORT:-3000} ./index.html",
     {{ jsonQuote typecheckScript }}: "tsc --noEmit -p tsconfig.json"
   },
-{{- with .Dependencies }}
+{{- with .ScaffoldDependencies }}
   "dependencies": {
 {{- range $i, $dep := . }}{{ if $i }},{{ end }}
     {{ jsonQuote $dep.Name }}: {{ jsonQuote $dep.Spec }}
@@ -557,6 +590,9 @@ import { loadApis } from '../{{ configFile }}';
 {{- range .APIs }}{{ if .Live }}
 import { {{ .Live }} } from {{ tsQuote (printf "%s/live" .Package) }};
 {{- end }}{{ end }}
+{{- with .FirstRead }}{{ if .API.UI }}
+import { operations, recordField, showValue, type RecordModel } from {{ tsQuote .API.UI }};
+{{- end }}{{ end }}
 
 const app = document.getElementById('app');
 
@@ -583,6 +619,42 @@ loadApis().then(
     // its query reaches, and the server sends a new result on each change.
     // A read that needs a signed-in user ends in its 401 until the client
     // carries their token.
+{{- if .API.UI }}
+    // Each row shows its record's summary fields by their labels, through
+    // {{ .API.Service }}'s form and record models (#699); their ./react entry
+    // renders records, forms and resources as React components.
+    const result = document.createElement('section');
+    const query = live.{{ .API.Property }}.{{ .Read.Operation }}();
+    // An operation the models give no form has no entry, and its rows show
+    // as JSON.
+    const models: { readonly [tool: string]: { readonly record?: () => RecordModel } | undefined } = operations;
+    const record = models[{{ tsQuote .Read.Tool }}]?.record?.();
+    const rowsOf = (data: unknown): unknown[] =>
+      Array.isArray(data) ? data : data !== null && typeof data === 'object' && Array.isArray((data as { items?: unknown }).items) ? (data as { items: unknown[] }).items : [data];
+    const show = (): void => {
+      const state = query.getSnapshot();
+      if (state.status !== 'success') {
+        result.textContent = state.status === 'loading' ? 'Loading {{ .Read.Operation }}…' : state.error.message;
+        return;
+      }
+      result.replaceChildren(
+        ...rowsOf(state.data).map(row => {
+          const line = document.createElement('p');
+          const value = (row ?? {}) as { readonly [name: string]: unknown };
+          line.textContent = record
+            ? record.summary
+                .map(name => {
+                  const field = recordField(record, name);
+                  return field ? ` + "`" + `${field.label}: ${showValue(field.shape, value[name], value)}` + "`" + ` : '';
+                })
+                .filter(text => text !== '')
+                .join(', ')
+            : JSON.stringify(row);
+          return line;
+        })
+      );
+    };
+{{- else }}
     const result = document.createElement('pre');
     const query = live.{{ .API.Property }}.{{ .Read.Operation }}();
     const show = (): void => {
@@ -594,6 +666,7 @@ loadApis().then(
             ? state.error.message
             : JSON.stringify(state.data, null, 2);
     };
+{{- end }}
     query.subscribe(show);
     show();
     app.replaceChildren(...items, result);
