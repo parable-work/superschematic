@@ -2165,7 +2165,8 @@ func mergeRawSectionsForGitHub(base, override map[string]json.RawMessage) (map[s
 	for k, v := range base {
 		out[k] = v
 	}
-	for k, ovRaw := range override {
+	for _, k := range slices.Sorted(maps.Keys(override)) {
+		ovRaw := override[k]
 		baseRaw, ok := out[k]
 		if !ok {
 			out[k] = ovRaw

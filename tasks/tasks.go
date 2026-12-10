@@ -459,7 +459,13 @@ func Decode(data []byte) (*File, error) {
 	if f.Image != "" && f.Toolchain != "" {
 		return nil, fmt.Errorf("task file: sets both image and toolchain; name one")
 	}
-	for plat, prof := range f.Platforms {
+	plats := make([]string, 0, len(f.Platforms))
+	for plat := range f.Platforms {
+		plats = append(plats, plat)
+	}
+	sort.Strings(plats)
+	for _, plat := range plats {
+		prof := f.Platforms[plat]
 		if prof.Image != "" && prof.Toolchain != "" {
 			return nil, fmt.Errorf("task file: platforms[%q] sets both image and toolchain; name one", plat)
 		}
