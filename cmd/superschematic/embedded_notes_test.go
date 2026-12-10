@@ -82,11 +82,11 @@ func TestEmbeddedNotesIsOneBinary(t *testing.T) {
 	if filepath.Base(binary) != "notes-stack-desktop" {
 		t.Errorf("the binary is %s, want notes-stack-desktop", binary)
 	}
-	// The build is no release: it carries the plans the example's three
+	// The build is no release: it carries the plans the example's four
 	// releases recorded, as they are, and records nothing.
 	crate := filepath.Join(schemasRoot, "dist", "embedded", "notes-stack", "Desktop")
 	plans := filepath.Join(stackDir, "plans", "Desktop", "notes-db")
-	for _, plan := range []string{"0001.json", "0002.json", "0003.json"} {
+	for _, plan := range []string{"0001.json", "0002.json", "0003.json", "0004.json"} {
 		recorded, err := os.ReadFile(filepath.Join(plans, plan))
 		if err != nil {
 			t.Fatal(err)
@@ -96,10 +96,10 @@ func TestEmbeddedNotesIsOneBinary(t *testing.T) {
 			t.Errorf("the binary does not carry the recorded plan %s as it is: %v", plan, err)
 		}
 	}
-	if recorded, _ := filepath.Glob(filepath.Join(plans, "*.json")); len(recorded) != 3 {
+	if recorded, _ := filepath.Glob(filepath.Join(plans, "*.json")); len(recorded) != 4 {
 		t.Errorf("a build that is no release recorded a plan: %v", recorded)
 	}
-	if !strings.Contains(out, "the binary carries 3 plan(s) of notes-db") {
+	if !strings.Contains(out, "the binary carries 4 plan(s) of notes-db") {
 		t.Errorf("stack build does not say what the binary carries:\n%s", out)
 	}
 
@@ -270,7 +270,8 @@ func TestEmbeddedNotesIsOneBinary(t *testing.T) {
 	// A file an earlier release wrote: the first release's plan alone,
 	// applied by the migration runner, as that release's binary applied
 	// it. The binary takes it forward by the second plan, which adds the
-	// queue, and the third, which adds the Task table, and serves it.
+	// queue, the third, which adds the Task table, and the fourth, which
+	// adds the queue's traceparent column, and serves it.
 	earlier := filepath.Join(t.TempDir(), "data")
 	file := filepath.Join(earlier, "databases", "notes_db.sqlite")
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
@@ -283,8 +284,8 @@ func TestEmbeddedNotesIsOneBinary(t *testing.T) {
 	}
 	third := startBinary(t, binary, earlier, port)
 	log := third.wait(t, origin)
-	if strings.Contains(log, "from an empty database") || strings.Count(log, "applying plan") != 2 {
-		t.Errorf("the binary did not take the earlier release's file forward by the second and the third plan:\n%s", log)
+	if strings.Contains(log, "from an empty database") || strings.Count(log, "applying plan") != 3 {
+		t.Errorf("the binary did not take the earlier release's file forward by the second, the third and the fourth plan:\n%s", log)
 	}
 	status, _, body = request(t, http.MethodPost, origin+"/api/notes-api/api/notes", `{"title":"eggs"}`, nil)
 	if err := json.Unmarshal(body, &created); status != http.StatusOK || err != nil {
