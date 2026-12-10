@@ -25,7 +25,7 @@ use crate::forge::{
 use crate::plan::translate_plan;
 use crate::pods::{
     execution_has_attestation, execution_is_terminal, CreatePodInput, CreateTemplateInput,
-    ExecutionView, PodsClient, ServiceContainerSpec, StartExecutionInput,
+    ExecutionView, PodResourcesInput, PodsClient, ServiceContainerSpec, StartExecutionInput,
 };
 use crate::store::{open_output_store, LocalFileStore, OutputStore};
 
@@ -516,12 +516,14 @@ impl WorkerContext {
             .as_ref()
             .filter(|s| !s.is_empty())
             .map(|specs| specs.iter().map(service_spec_to_container).collect());
+        let resources = pod_resources_for_claim(claim);
 
         let mut req = CreatePodInput {
             template_id,
             trust_class: Some(self.config.pods_trust_class.clone()),
             base_id: self.config.pods_base_id.clone(),
             workdir: Some(self.config.workspace_dir.clone()),
+            resources,
             cache_mounts,
             services,
             context: Some(context),
@@ -540,6 +542,7 @@ impl WorkerContext {
                     let had_others = (
                         req.base_id.is_some(),
                         req.workdir.is_some(),
+                        req.resources.is_some(),
                         req.cache_mounts.is_some(),
                         req.services.is_some(),
                     );
@@ -556,6 +559,7 @@ impl WorkerContext {
                             == (
                                 req.base_id.is_some(),
                                 req.workdir.is_some(),
+                                req.resources.is_some(),
                                 req.cache_mounts.is_some(),
                                 req.services.is_some(),
                             );
@@ -1260,6 +1264,25 @@ fn service_spec_to_container(spec: &ServiceSpec) -> ServiceContainerSpec {
     }
 }
 
+fn pod_resources_for_claim(claim: &CheckClaim) -> Option<PodResourcesInput> {
+    let vcpu_millis = claim
+        .cores
+        .filter(|&c| c > 1)
+        .map(|c| c.saturating_mul(1000));
+    let memory_mib = claim
+        .memory_gb
+        .filter(|&m| m > 2)
+        .map(|m| m.saturating_mul(1024));
+    if vcpu_millis.is_none() && memory_mib.is_none() {
+        return None;
+    }
+    Some(PodResourcesInput {
+        vcpu_millis,
+        memory_mib,
+        disk_gib: None,
+    })
+}
+
 fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     if !lower.contains("unknown") {
@@ -1276,6 +1299,10 @@ fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
     }
     if req.workdir.is_some() && lower.contains("workdir") {
         req.workdir = None;
+        changed = true;
+    }
+    if req.resources.is_some() && lower.contains("resources") {
+        req.resources = None;
         changed = true;
     }
     if req.cache_mounts.is_some()
@@ -1295,6 +1322,7 @@ fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
             req.context.is_some(),
             req.base_id.is_some(),
             req.workdir.is_some(),
+            req.resources.is_some(),
             req.cache_mounts.is_some(),
             req.services.is_some(),
         ] {
@@ -1305,6 +1333,7 @@ fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
         req.context = None;
         req.base_id = None;
         req.workdir = None;
+        req.resources = None;
         req.cache_mounts = None;
         req.services = None;
     }
