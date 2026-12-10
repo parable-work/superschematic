@@ -113,10 +113,13 @@ describe.skipIf(dsn === '')('the DDL under the repositories', () => {
     expect([kept.status, kept.row.id, kept.row.label, kept.row.sortOrder]).toEqual(['unchanged', groceries.id, 'Groceries', 7]);
     expect((await orm.category.getOne(groceries.id)).label).toBe('Groceries');
     expect(await xmin()).toBe(written);
-    // Its rows cannot be matched to inputs or read back by their columns
-    // (D89): upsertMany and an upsert only if changed refuse the key.
-    await expect(orm.category.upsertMany([{ label: 'groceries', kind: personal }], ['label'], ['sortOrder'])).rejects.toThrow(/over an expression/);
-    await expect(orm.category.upsertOne({ label: 'groceries', kind: personal }, ['label'], { sortOrder: 7 }, { onlyIfChanged: true })).rejects.toThrow(/over an expression/);
+    // upsertMany and an upsert only if changed match their rows to the
+    // inputs by the expression's value of each (D105): the held row
+    // updates, then is left as it is.
+    const many = await orm.category.upsertMany([{ label: 'groceries', kind: personal, sortOrder: 9 }], ['label'], ['sortOrder']);
+    expect(many.map(r => [r.status, r.row.id, r.row.label, r.row.sortOrder])).toEqual([['updated', groceries.id, 'Groceries', 9]]);
+    const same = await orm.category.upsertOneResult({ label: 'GROCERIES', kind: personal }, ['label'], { sortOrder: 9 }, { onlyIfChanged: true });
+    expect([same.status, same.row.id, same.row.sortOrder]).toEqual(['unchanged', groceries.id, 9]);
     // The where's key reads back a line it left, only if changed.
     const unchanged = await orm.lineItem.upsertOneResult({ externalId: 'bank-0', amountCents: cents(1), postedAt: new Date() }, ['externalId'], { amountCents: cents(1) }, { onlyIfChanged: true });
     expect(unchanged.status).toBe('inserted');

@@ -196,7 +196,16 @@ func counter(class string) string {
 // Consecutive duplicate approval_required polls for the same tool & args are deduplicated
 // so polling does not flood the run's JSONB transcript column.
 func (a *Agents) record(ctx context.Context, runID, name string, args any, outcome string, counts map[string]int64) error {
-	if len(counts) > 0 {
+	return a.recordCall(ctx, runID, name, args, outcome, "", counts, false)
+}
+
+// recordCall is record of a call the runner named by its id, callID, which
+// the call's transcript entry holds as its ref; untrustedCall adds the id
+// to the run's untrustedCalls, so the completion that takes the call's
+// result in marks it untrusted and counts it no second time (#1150).
+func (a *Agents) recordCall(ctx context.Context, runID, name string, args any, outcome, callID string, counts map[string]int64, untrustedCall bool) error {
+	untrustedCall = untrustedCall && callID != ""
+	if len(counts) > 0 || untrustedCall {
 		if err := a.inTransaction(ctx, func(h orchestration.Host) error {
 			current, err := a.run(ctx, h, runID)
 			if err != nil || current == nil {
@@ -205,6 +214,15 @@ func (a *Agents) record(ctx context.Context, runID, name string, args any, outco
 			update := map[string]any{}
 			for field, by := range counts {
 				update[field] = current.Int(field) + by
+			}
+			if untrustedCall {
+				calls := current.Strings("untrustedCalls")
+				if !slicesContains(calls, callID) {
+					update["untrustedCalls"] = append(append([]string(nil), calls...), callID)
+				}
+			}
+			if len(update) == 0 {
+				return nil
 			}
 			return a.write(a.self(ctx), h, a.runs, runID, update)
 		}); err != nil {
@@ -222,7 +240,7 @@ func (a *Agents) record(ctx context.Context, runID, name string, args any, outco
 			}
 		}
 	}
-	return a.appendEntries(ctx, runID, TranscriptEntry{Kind: "call", Tool: name, Args: args, Outcome: outcome})
+	return a.appendEntries(ctx, runID, TranscriptEntry{Kind: "call", Tool: name, Args: args, Outcome: outcome, Ref: callID})
 }
 
 // runChannel returns the channel kind recorded on an inbound run's input,

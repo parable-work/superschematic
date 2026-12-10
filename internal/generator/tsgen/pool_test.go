@@ -18,7 +18,8 @@ const poolFixture = "fixture-pool-db"
 // Pool's markOut and reportRoom under pool, each taking the row's key, and
 // its pick, an operation of the table as a whole (D104), taking none and no
 // preconditions, its match and prefer typed by the table's own fields, each
-// taking a value and no null, and its answer a member or none with until; a table whose behaviors keep
+// taking a value, or null for the members whose field holds none, and its
+// answer a member or none with until; a table whose behaviors keep
 // sub-tables has no upserts, and one whose behaviors emit events hands an
 // event of its event queue to a handler in the transaction that spends its
 // claim (runEvent).
@@ -45,8 +46,10 @@ export const keyed = (orm: FixturePoolDbOrm, id: AccountRow['id']) => orm.accoun
 export const fenced = (orm: FixturePoolDbOrm) => orm.account.pool.pick({}, { preconditions: { Pool: {} } });
 // @ts-expect-error match holds own fields of the table alone.
 export const stray = (orm: FixturePoolDbOrm) => orm.account.pool.pick({ match: { poolAvailability: 'open' } });
-// @ts-expect-error a member of match takes a value: the core reads a null one as absent (D12).
-export const nothing = (orm: FixturePoolDbOrm) => orm.account.pool.pick({ match: { rank: null } });
+// A null member of match names the members whose field holds no value (#1018).
+export const unranked = (orm: FixturePoolDbOrm) => orm.account.pool.pick({ match: { rank: null } });
+// @ts-expect-error a member of match takes a value or null, not a filter.
+export const filtered = (orm: FixturePoolDbOrm) => orm.account.pool.pick({ match: { rank: { gt: 1 } } });
 
 export async function handle(orm: FixturePoolDbOrm, event: { rowKey: AccountRow['id']; useId: string; kind: string; at: number; payload: unknown }): Promise<boolean> {
   const run = await orm.transaction(tx => tx.account.runEvent(event, { claim: { id: 'message', token: 'token' } }, async () => {}));

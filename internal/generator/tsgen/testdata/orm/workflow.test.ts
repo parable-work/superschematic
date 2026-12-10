@@ -516,9 +516,13 @@ describe('upserts through the generated repository, on SQLite', () => {
       // The held row's own fields update through the core, its states kept.
       const updated = await orm.shipment.upsertOneResult({ reference: 'U-1' }, ['reference'], { reference: 'U-1' });
       expect([updated.status, updated.row.reference, updated.row.status, updated.row.paymentStatus, updated.row._version]).toEqual(['updated', 'U-1', 'pending', 'paid', 3]);
-      // Many rows of it upsert a row at a time on SQLite, as the Go and Rust
-      // repositories upsert them (D182).
-      await expect(orm.shipment.upsertMany([{ reference: 'U-1' }, { reference: 'U-2' }], ['reference'], ['reference'])).rejects.toThrow('a row at a time on SQLite and D1');
+      // Many rows of it upsert through the core in one transaction on
+      // SQLite, as on Postgres; D1 alone refuses them (#663).
+      const many = await orm.shipment.upsertMany([{ reference: 'U-1' }, { reference: 'U-2' }], ['reference'], ['reference']);
+      expect(many.map(result => [result.status, result.row.reference, result.row.status, result.row.paymentStatus, result.row._version])).toEqual([
+        ['updated', 'U-1', 'pending', 'paid', 4],
+        ['inserted', 'U-2', 'pending', 'unpaid', 1],
+      ]);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

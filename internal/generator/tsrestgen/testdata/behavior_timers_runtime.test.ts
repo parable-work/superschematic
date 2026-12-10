@@ -206,8 +206,11 @@ describe('Timers on fixture-timers-api', () => {
     const before = Date.now();
     const id = await ticket('Leak');
     const rows = await deadlineRows(id);
-    expect(Object.keys(rows)).toEqual(['respond']);
+    expect(Object.keys(rows).sort()).toEqual(['respond', 'stale']);
     expect(rows.respond).toMatchObject({ fired: false });
+    // stale starts at each write (#813), but a ticket open is in its until:
+    // it has a row, and nothing due.
+    expect(rows.stale).toEqual({ dueAt: null, fired: false, outcome: null });
     expect(rows.respond!.dueAt!).toBeGreaterThanOrEqual(before + 1500);
     expect(rows.respond!.dueAt!).toBeLessThanOrEqual(Date.now() + 1500);
     expect(await liveMessages(id)).toEqual({ respond: { at: rows.respond!.dueAt!, dueAt: rows.respond!.dueAt! } });
@@ -346,7 +349,7 @@ describe('the MCP endpoint of fixture-timers-api', () => {
     const tool = tools.find((t: { name: string }) => t.name === 'ticket_timers_fire_timer');
     expect(tool).toBeDefined();
     expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(['deadline', 'id']);
-    expect(tool.inputSchema.properties.deadline.enum).toEqual(['idle', 'remind', 'respond']);
+    expect(tool.inputSchema.properties.deadline.enum).toEqual(['idle', 'remind', 'respond', 'stale']);
     const id = await ticket('Hum');
     const called = (await mcp(SAM, 'tools/call', { name: 'ticket_timers_fire_timer', arguments: { id, deadline: 'respond' } })).result;
     expect(called.isError).toBeFalsy();

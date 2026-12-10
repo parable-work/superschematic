@@ -1637,6 +1637,76 @@ const CREDENTIAL_SECRET_ENV_PATTERNS: readonly RegExp[] = [
   /^BW_SESSION$/iu,
 ];
 
+/** The outcomes of a call record whose counters the gate, a credential route or an MCP tool moved: the call was allowed, or ran. */
+const COUNTED_CALL_OUTCOMES: ReadonlySet<string> = new Set(['allowed', 'done', 'ok']);
+
+/** A tool result a completion takes in: its call's id and the tool the call named. */
+export interface IncomingToolResult {
+  readonly callId?: string;
+  readonly tool?: string;
+}
+
+/**
+ * Which of a completion's incoming untrusted tool results a run already
+ * counted, by index in incoming, so each untrusted call counts once
+ * (#1150). The gate and the credential routes count a call as they allow
+ * or run it and record it under its id (ref): a record under the call's id
+ * counted it when the call is among untrustedCalls, which the gate fills
+ * for an untrusted call. An MCP tool counts the call it runs too, but its
+ * record holds no call id: it counted the result of a call to it that the
+ * completion which made the call issued, a record after that completion to
+ * a result, in order, the results already taken in having had theirs.
+ * toolUntrusted says whether a tool is untrusted of itself, as the MCP tool
+ * that counted it was.
+ */
+export function untrustedResultsCounted(
+  recorded: readonly TranscriptEntry[],
+  untrustedCalls: ReadonlySet<string>,
+  incoming: readonly IncomingToolResult[],
+  toolUntrusted: (tool: string) => boolean
+): Set<number> {
+  const counted = new Set<number>();
+  const refs = new Set<string>();
+  for (const e of recorded) if (e.kind === 'call' && e.ref && COUNTED_CALL_OUTCOMES.has(String(e.outcome))) refs.add(e.ref);
+  // The records each issuing completion's calls to a tool have left to give, by completion index and tool.
+  const left = new Map<string, number[]>();
+  const recordsAfter = (issued: number, tool: string): number[] => {
+    const key = `${issued}\u0000${tool}`;
+    let records = left.get(key);
+    if (records) return records;
+    const calls = new Set((recorded[issued]!.toolCalls ?? []).filter(c => c.name === tool).map(c => String(c.id)));
+    records = [];
+    for (let i = issued + 1; i < recorded.length; i++) {
+      const e = recorded[i]!;
+      if (e.kind === 'call' && !e.ref && e.tool === tool && COUNTED_CALL_OUTCOMES.has(String(e.outcome))) records.push(i);
+    }
+    // The results of the completion's calls already taken in had a record each.
+    for (let i = issued + 1; i < recorded.length && records.length > 0; i++) {
+      const e = recorded[i]!;
+      if (e.kind === 'message' && e.role === 'tool' && e.toolCallId && calls.has(e.toolCallId) && !refs.has(e.toolCallId)) records.shift();
+    }
+    left.set(key, records);
+    return records;
+  };
+  incoming.forEach((result, at) => {
+    const { callId, tool } = result;
+    if (!callId) return;
+    if (refs.has(callId)) {
+      if (untrustedCalls.has(callId)) counted.add(at);
+      return;
+    }
+    if (!tool || !toolUntrusted(tool)) return;
+    const issued = recorded.findIndex(e => e.kind === 'completion' && (e.toolCalls ?? []).some(c => String(c.id) === callId && c.name === tool));
+    if (issued < 0) return;
+    const records = recordsAfter(issued, tool);
+    if (records.length > 0) {
+      records.shift();
+      counted.add(at);
+    }
+  });
+  return counted;
+}
+
 const NETWORK_LOCAL_TOOLS = new Set(['fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request', 'browser', 'playwright']);
 const CODING_LOCAL_TOOLS = new Set(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']);
 const BROWSER_PROFILE_TOOLS = new Set(['read', 'ls', 'browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request']);
@@ -7711,7 +7781,16 @@ export function createAgents(options: AgentsOptions): Agents {
     }
 
     await append(orm, String(run.id), [...compactionEntries, ...postCompactEntries, ...incoming]);
-    const outside = incoming.filter(m => m.untrusted && m.role === 'tool').length;
+    // An untrusted result counts once: not again when the gate or the MCP
+    // tool that ran its call counted it (#1150).
+    const results = incoming.filter(m => m.untrusted && m.role === 'tool');
+    const countedBefore = untrustedResultsCounted(
+      recorded,
+      untrustedCalls,
+      results.map(m => ({ ...(m.toolCallId ? { callId: m.toolCallId } : {}), ...(m.tool ? { tool: m.tool } : {}) })),
+      tool => untrusted.has(tool) || Boolean(LOCAL_TOOL_POLICY[tool]?.untrusted) || Boolean(sandboxTools.find(s => s.name === tool)?.untrusted)
+    );
+    const outside = results.length - countedBefore.size;
     if (outside > 0) await runs().updateOne(run.id, { untrusted: Number(run.untrusted ?? 0) + outside });
     if (incomingDisarmedReply) {
       await orm.transaction(async (tx: any) => {

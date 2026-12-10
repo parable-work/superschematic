@@ -118,7 +118,7 @@ describe.skipIf(!available)('settling triage and a messaging bridge', () => {
     expect(message).toMatchObject({ partyTable: 'Contact', disposition: 'run', trust: 'entered', triage: 'closed', triageClosedBy: w.ann });
     const conversation = await w.orm.asSystem().conversation.findOne({ id: { eq: message.conversation } });
     expect(conversation).toMatchObject({ partyTable: 'Contact', channelKind: 'sms' });
-    expect(await pendingRuns(w)).toEqual([{ trigger: 'inbound', party, message: settled.message!, grant: w.grant }]);
+    expect(await pendingRuns(w)).toEqual([{ trigger: 'inbound', party, message: settled.message!, grant: w.grant, channel: 'sms' }]);
     const backlinks = await w.orm.asSystem().references.referencedBy({ table: 'Contact', key: w.fay });
     expect(backlinks.items.some(b => b.table === 'Message' && b.key === held!.message)).toBe(true);
     // The address is the party's now: its next text reaches the party.
@@ -146,7 +146,7 @@ describe.skipIf(!available)('settling triage and a messaging bridge', () => {
     expect(answer).toMatchObject({ outcome: 'verified', party });
     // Then the held message is filed as the party's, at the trust of a verified address.
     expect(await w.inbound.message(held!.message!)).toMatchObject({ partyTable: 'Contact', disposition: 'run', trust: 'verified', triage: 'closed', triageClosedBy: w.ann });
-    expect(await pendingRuns(w)).toEqual([{ trigger: 'inbound', party, message: held!.message!, grant: w.grant }]);
+    expect(await pendingRuns(w)).toEqual([{ trigger: 'inbound', party, message: held!.message!, grant: w.grant, channel: 'sms' }]);
   });
 
   test("settling is held to the triage permission, the party's row and an address that is no user's", async () => {
@@ -181,7 +181,7 @@ describe.skipIf(!available)('settling triage and a messaging bridge', () => {
       ['@dee', 'run', null],
       ['@stranger', 'unknown', 'open'],
     ]);
-    expect(await pendingRuns(w)).toEqual([{ trigger: 'inbound', party: { table: 'Contact', key: w.dee }, message: expect.any(String), grant: expect.any(String) }]);
+    expect(await pendingRuns(w)).toEqual([{ trigger: 'inbound', party: { table: 'Contact', key: w.dee }, message: expect.any(String), grant: expect.any(String), channel: 'chat' }]);
     // A key that is not the relay key relays nothing.
     await expect(
       runBridge({ messages: network([{ id: 'chat-3', from: '@dee', text: 'forged', at: new Date().toISOString() }]), inbound: 'http://app.test/webhooks/chat/inbound', key: 'not-the-key', fetch })
