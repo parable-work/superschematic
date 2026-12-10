@@ -178,7 +178,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [sqlmigrate, loader, generators, modules, rest]
+        shard: [sqlmigrate, loader, generator-1, generator-2, generators-rust, generators, modules, rest]
     # As one job the quick tier took about fifty minutes. The full tier
     # compiles and runs every generated module, and its packages queue on
     # one Cargo target directory, so it needed longer than an hour: at
@@ -428,10 +428,10 @@ jobs:
 
       - name: Install Cranelift nightly toolchain (opt-in)
         # Only when a full-tier caller explicitly passes rust_codegen=cranelift
-        # on the compile-dominated generators shard. Installed after all stable
+        # on the compile-dominated generator shards. Installed after all stable
         # static archives and wasm32 packages above so those always stay on
         # stable LLVM ($RUST_VERSION).
-        if: inputs.tier == 'full' && inputs.rust_codegen == 'cranelift' && matrix.shard == 'generators'
+        if: inputs.tier == 'full' && inputs.rust_codegen == 'cranelift' && startsWith(matrix.shard, 'generator')
         run: |
           rustup toolchain install "$RUST_CRANELIFT_NIGHTLY" --profile minimal --component rustc-codegen-cranelift-preview
 
@@ -506,16 +506,20 @@ jobs:
           # the shared target directory, and the wait counts against each
           # package's limit: in the full tier cli and internal/generator
           # each waited out thirty minutes with no test of theirs running
-          # for more than half a minute. With the wait, the longest there,
-          # internal/generator/servergen, takes about an hour, and cli,
-          # internal/generator and internal/sqlmigrate thirty-two to
-          # thirty-eight minutes each.
+          # for more than half a minute. With every generator package in
+          # one shard, internal/generator, whose tests run one at a time,
+          # went from thirty-two minutes to past ninety as its tests
+          # doubled (#1150), and rustrestgen took over an hour. So the
+          # generator packages run in four shards, each on a runner and a
+          # target directory of its own (scripts/go-test-shard.sh says
+          # which), rather than under a longer limit that the next tests
+          # would outgrow too.
           GO_TEST_TIMEOUT: ${{ inputs.tier != 'full' && '30m' || '90m' }}
           SHARD: ${{ matrix.shard }}
           RUST_CODEGEN: ${{ inputs.rust_codegen || 'llvm' }}
         run: |
           export CGO_LDFLAGS="$(scripts/superscalar-dep.sh --print) $(scripts/versiongraph-archive.sh --print) $(scripts/rules-archive.sh --print)"
-          if [ "$RUST_CODEGEN" = "cranelift" ] && [ "${GO_TEST_SHORT}" = "false" ] && [ "$SHARD" = "generators" ]; then
+          if [ "$RUST_CODEGEN" = "cranelift" ] && [ "${GO_TEST_SHORT}" = "false" ] && [ "${SHARD#generator}" != "$SHARD" ]; then
             REAL_CARGO="$(command -v cargo)"
             SHIM_DIR="$RUNNER_TEMP/cranelift-bin"
             mkdir -p "$SHIM_DIR"
