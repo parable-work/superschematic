@@ -75,7 +75,7 @@ export interface {{$live.ReadsName}} {
   {{- range $live.Namespaces}}
   {{- $ns := .}}
   {{- range .Reads}}
-  '{{.Operation}}': { args: {{.ArgsTuple $ns.ClassName $ns.ScopeParamName}}; data: Streamed<{{$ns.ClassName}}['{{.Subscribe}}']> };
+  '{{.Operation}}': { args: {{.ArgsTuple $ns.ClassName $ns.ScopeParamName}}; data: {{.DataType $ns.ClassName}} };
   {{- end}}
   {{- end}}
 }
@@ -259,7 +259,7 @@ export class {{.LiveClassName}} {
    * frames applied to the list, by each row's id{{else if eq .Delta "row"}}: its delta
    * frames applied to the result{{end}}.
    */
-  public {{.Name}}({{.Signature $ns.ClassName ""}}): Query<Streamed<{{$ns.ClassName}}['{{.Subscribe}}']>> {
+  public {{.Name}}({{.Signature $ns.ClassName ""}}): Query<{{.DataType $ns.ClassName}}> {
     return this.live.store.query('{{.Operation}}', [{{if $ns.ScopeParamName}}{{.Args (printf "this.%s" $ns.ScopeParamName)}}{{else}}{{.Args ""}}{{end}}], {
       open: (options) =>
         this.live.sdk.{{$ns.Property}}{{if $ns.ScopeParamName}}(this.{{$ns.ScopeParamName}}){{end}}.{{.Subscribe}}({{.Args ""}}{{if .Params}}, {{end}}this.live.streamOptions(options)),

@@ -217,6 +217,7 @@ built_before shop-orders shop-stack
 built_before shop-stock shop-stack
 built_before shop-storefront storefront-stack
 built_before shop-api shop-web
+built_before shop-stock shop-web
 built_before shop-wishlist-db shop-wishlist
 built_before shop-wishlist wishlist-stack
 # The pages show the summary lines of build-all, not each service's build.

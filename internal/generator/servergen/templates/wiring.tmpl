@@ -234,6 +234,24 @@ exactly as a server does.
 	defer {{ .Var }}.Close()
 {{- end }}
 {{- end }}
+{{- range .Databases }}
+{{- if .SubscriptionsStore }}
+
+	// The subscription hub of {{ .Service }} shares the notices of its writes with
+	// the server's other replicas over {{ .SubscriptionsStore.Service }}'s subscription-changes
+	// channel (#696). A notice heard while the store is down wakes only
+	// this replica's streams; a disabled store leaves the hub to its own.
+	{{ .SubscriptionsChannel }}, err := subscribe.MemoryStoreChannel({{ quote .Service }})
+	if err != nil {
+		return fmt.Errorf("subscriptions of {{ .Service }}: %w", err)
+	}
+	{{ .SubscriptionsDetach }}, err := subscribe.AttachMemoryStore(ctx, {{ .SubscriptionsStore.Var }}, {{ .SubscriptionsChannel }}, {{ .SubscriptionsHub }})
+	if err != nil {
+		return fmt.Errorf("subscriptions of {{ .Service }} over {{ .SubscriptionsStore.Service }}: %w", err)
+	}
+	defer func() { _ = {{ .SubscriptionsDetach }}() }()
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{- define "deps" }}

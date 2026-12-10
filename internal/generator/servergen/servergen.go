@@ -888,6 +888,16 @@ type Database struct {
 	// empty (in-process SQLite commit hooks feed SubscriptionsHub).
 	SubscriptionsHub      string
 	SubscriptionsListener string
+
+	// SubscriptionsStore is the memory store SubscriptionsHub shares its
+	// notices through with the server's other replicas (#696): the
+	// rateLimitStore of the first API on the hub that lists a memory
+	// store, else its first listed store; nil when none lists one.
+	// SubscriptionsChannel and SubscriptionsDetach are the variables of
+	// the store's channel ref and of the bridge's detach.
+	SubscriptionsStore   *MemoryStore
+	SubscriptionsChannel string
+	SubscriptionsDetach  string
 }
 
 // Client is an SDK client of an API called, built once for every API
@@ -1413,6 +1423,24 @@ func Plan(in Input) (*Server, error) {
 		}
 	}
 	s.APIs = apis
+	// A database's subscription hub shares its notices with the server's
+	// other replicas through a memory store an API on it lists (#696).
+	for _, api := range apis {
+		d := api.Database
+		if api.Subscriptions == "" || d == nil || d.SubscriptionsStore != nil {
+			continue
+		}
+		store := api.RateLimitStore
+		if store == nil && len(api.MemoryStores) > 0 {
+			store = api.MemoryStores[0].Store
+		}
+		if store == nil {
+			continue
+		}
+		d.SubscriptionsStore = store
+		d.SubscriptionsChannel = taken.take(d.SubscriptionsHub + "Channel")
+		d.SubscriptionsDetach = taken.take("detach" + goutil.GoPublicIdentifier(d.SubscriptionsHub))
+	}
 	s.planWiring(in)
 	for _, a := range s.APIs {
 		if a.Triage && (a.Wiring == nil || !a.Wiring.Inbound) {

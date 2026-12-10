@@ -4,7 +4,11 @@
 // beside the package's SDK and types package and React.
 import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
+// react-test-renderer runs effects, which a static render skips.
+// @ts-expect-error: the test's React host brings it, untyped.
+import { act, create } from 'react-test-renderer';
 import { FixtureUiApiSDK, ApiError } from '@schemas/fixture-ui-api-sdk';
+import { FixtureUiApiLive } from '@schemas/fixture-ui-api-sdk/live';
 import {
   OrderInputForm,
   OrderRecord,
@@ -16,6 +20,9 @@ import {
   profileUploadAvatarOperation,
   operations,
   callerPermissions,
+  identity,
+  accountLoginOperation,
+  adminListUsersOperation,
   resources,
   ticketCreateTicketOperation,
   ticketDeleteTicketOperation,
@@ -29,7 +36,9 @@ import {
   decimalToMinor,
   errorsOf,
   itemState,
+  identityFailure,
   listValue,
+  liveLoad,
   needsForm,
   newListState,
   nextPage,
@@ -50,7 +59,26 @@ import {
   writeText,
 } from './runtime';
 import type { FormState } from './runtime';
-import { Form, OperationForm, RecordTable, RecordView, ResourceCreate, ResourceDetail, ResourceEdit, ResourceList, UIProvider } from './react';
+import {
+  Account,
+  Form,
+  NewUser,
+  OperationForm,
+  RecordTable,
+  RecordView,
+  ResourceCreate,
+  ResourceDetail,
+  ResourceEdit,
+  ResourceList,
+  RoleForm,
+  Roles,
+  SignIn,
+  SignOut,
+  SignUp,
+  UIProvider,
+  UserDetail,
+  Users,
+} from './react';
 
 /** A client of the SDK whose requests the fake answers, and the requests it heard. */
 function clientOf(answer: (url: URL, init: RequestInit) => { status: number; body: unknown }) {
@@ -224,7 +252,32 @@ describe('an operation’s form', () => {
     expect(mayTake(profileUploadAvatarOperation, undefined)).toBe(true);
     expect(Object.keys(operations).sort()).toEqual([
       'account.capabilities',
+      'account.changePassword',
+      'account.createApiKey',
+      'account.listApiKeys',
+      'account.listSessions',
+      'account.login',
+      'account.logout',
       'account.me',
+      'account.register',
+      'account.revokeApiKey',
+      'account.revokeSession',
+      'account.rotateApiKey',
+      'admin.approveUser',
+      'admin.createRole',
+      'admin.createUser',
+      'admin.deleteRole',
+      'admin.disableUser',
+      'admin.enableUser',
+      'admin.getUser',
+      'admin.grantRole',
+      'admin.listRoles',
+      'admin.listUserApiKeys',
+      'admin.listUsers',
+      'admin.revokeRole',
+      'admin.revokeUserApiKey',
+      'admin.setUserPassword',
+      'admin.updateRole',
       'order.cancelOrder',
       'order.placeOrder',
       'product.getProduct',
@@ -357,6 +410,7 @@ describe('a resource over table operations', () => {
       ['priority', 'int'],
       ['open', 'bool'],
       ['title', 'string'],
+      ['productId', 'uuid'],
     ]);
     expect(ticketResource.create).toBe(ticketCreateTicketOperation);
     expect(ticketResource.update).toBe(ticketUpdateTicketOperation);
@@ -538,5 +592,442 @@ describe("React's resource views", () => {
       </UIProvider>
     );
     expect(reader).toBe('');
+  });
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// react-test-renderer is deprecated in React 19 and says so once, and React
+// notes that it renders UIProvider beside the static renderer above; it
+// still renders, and the hooks need nothing of a DOM.
+const quiet = console.error;
+console.error = (...args: unknown[]) => {
+  if (typeof args[0] === 'string' && (args[0].includes('react-test-renderer is deprecated') || args[0].includes('multiple renderers concurrently'))) return;
+  quiet(...args);
+};
+
+/** A stream of a subscribe method, which the test pushes results into. */
+function stream(options: { signal?: AbortSignal }) {
+  const queue: unknown[] = [];
+  let wake: (() => void) | undefined;
+  const handle = {
+    closed: false,
+    push(value: unknown) {
+      queue.push(value);
+      wake?.();
+    },
+    iterable: undefined as unknown as AsyncIterable<unknown>,
+  };
+  options.signal?.addEventListener('abort', () => {
+    handle.closed = true;
+    wake?.();
+  });
+  handle.iterable = (async function* () {
+    while (!handle.closed) {
+      if (queue.length === 0) {
+        await new Promise<void>(resolve => (wake = resolve));
+        wake = undefined;
+        continue;
+      }
+      yield queue.shift();
+    }
+  })();
+  return handle;
+}
+
+/**
+ * A live client over a fake SDK, whose ticket list's subscribe method
+ * opens a stream the test pushes pages into, and whose list method fails:
+ * a list read through the live client calls it never. Its product list is
+ * empty.
+ */
+function liveOf() {
+  const streams: { params: unknown; push(value: unknown): void; closed: boolean }[] = [];
+  const sdk = {
+    ticket: {
+      subscribeListTickets(params: unknown, options: { signal?: AbortSignal }) {
+        const s = stream(options);
+        streams.push({ params, push: s.push, get closed() { return s.closed; } });
+        return s.iterable;
+      },
+      listTickets() {
+        throw new Error('a live list refetched');
+      },
+    },
+    // The product filter's choices.
+    product: {
+      listProducts: async () => ({ items: [], next: null }),
+    },
+  };
+  return { live: new FixtureUiApiLive(sdk as unknown as FixtureUiApiSDK), sdk: sdk as unknown as FixtureUiApiSDK, streams };
+}
+
+/** Lets the streams' pushes reach the store and React. */
+async function settle() {
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
+}
+
+describe('a list that stays current', () => {
+  test('a @subscribable list reads through the live client, with its search, sort, filter and page', () => {
+    const { live, streams } = liveOf();
+    const state = nextPage(sortBy(list, refine(newListState(), { search: 'jam', filters: { priority: { operator: 'gte', value: '2' } } }), 'priority'), 'c2');
+    const query = list.live!(live, listValue(list, state).value);
+    const stop = query.subscribe(() => undefined);
+    expect(streams[0]?.params).toEqual({ sort: 'priority', cursor: 'c2', filter: { priority: { gte: 2 } }, q: 'jam' });
+    stop();
+    expect(ticketResource.list?.live).toBeDefined();
+  });
+
+  test('a live read’s state is a list’s load', () => {
+    const before = { items: [], next: null };
+    expect(liveLoad({ status: 'loading' }, before)).toEqual({ status: 'loading', page: before });
+    expect(liveLoad({ status: 'success', data: tickets })).toEqual({ status: 'success', page: tickets });
+    const failed = new ApiError('invalid', 400, undefined, { q: [{ validator: 'maxLength', message: 'too long' }] });
+    expect(liveLoad({ status: 'error', error: failed }, before).status).toBe('invalid');
+    expect(liveLoad({ status: 'error', error: new Error('down') }, before)).toEqual({ status: 'error', error: new Error('down'), page: before });
+  });
+
+  test('a list view shows each page the server sends, with no refetch', async () => {
+    const { live, sdk, streams } = liveOf();
+    let view: { toJSON(): unknown; unmount(): void } | undefined;
+    await act(async () => {
+      view = create(
+        <UIProvider client={sdk} live={live} permissions={['tickets.read']}>
+          <ResourceList resource={ticketResource} />
+        </UIProvider>
+      );
+    });
+    const text = () => JSON.stringify(view!.toJSON());
+    expect(streams.length).toBe(1);
+    expect(text()).toContain('Loading…');
+    streams[0]!.push(tickets);
+    await settle();
+    expect(text()).toContain('Printer jam');
+    expect(text()).toContain('No coffee');
+    // A ticket changes: the server sends the page again, and the view
+    // shows it, over the one stream.
+    streams[0]!.push({ items: [ticket(TICKET_A, 'Printer fixed', 2)], next: null });
+    await settle();
+    expect(text()).toContain('Printer fixed');
+    expect(text()).not.toContain('No coffee');
+    expect(streams.length).toBe(1);
+    await act(async () => view!.unmount());
+  });
+});
+
+/** A client whose fake answers the ticket list and the product list, and the requests it heard. */
+function shopClient() {
+  return clientOf(url =>
+    url.pathname === '/api/products'
+      ? { status: 200, body: { items: [product(PRODUCT_A, 'Anvil'), product(PRODUCT_B, 'Bellows')], next: null } }
+      : { status: 200, body: tickets }
+  );
+}
+
+/** The host elements of a rendered tree a test finds by type and props. */
+function hosts(view: { root: { findAll(match: (node: { type: unknown; props: Record<string, unknown> }) => boolean): { props: Record<string, any> }[] } }, type: string, props: Record<string, unknown>) {
+  return view.root.findAll(node => node.type === type && Object.entries(props).every(([key, value]) => node.props[key] === value));
+}
+
+describe('a list a reader types into', () => {
+  test('the search box waits for the reader to stop typing, and Enter sends it at once', async () => {
+    const { sdk, requests } = shopClient();
+    let view: any;
+    await act(async () => {
+      view = create(
+        <UIProvider client={sdk} permissions={['tickets.read']} typingDelay={30}>
+          <ResourceList resource={ticketResource} />
+        </UIProvider>
+      );
+    });
+    await settle();
+    const lists = () => requests.filter(request => request.url.pathname === '/api/tickets');
+    expect(lists().length).toBe(1);
+    const search = () => hosts(view, 'input', { 'aria-label': 'Search ticket' })[0]!;
+    for (const text of ['j', 'ja', 'jam']) {
+      await act(async () => search().props.onChange({ target: { value: text } }));
+    }
+    expect(lists().length).toBe(1);
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+    await settle();
+    expect(lists().length).toBe(2);
+    expect(lists()[1]!.url.searchParams.get('q')).toBe('jam');
+    await act(async () => search().props.onChange({ target: { value: 'jams' } }));
+    await act(async () => search().props.onKeyDown({ key: 'Enter', currentTarget: { value: 'jams' } }));
+    await settle();
+    expect(lists().length).toBe(3);
+    expect(lists()[2]!.url.searchParams.get('q')).toBe('jams');
+    await act(async () => view.unmount());
+  });
+
+  test('a filter by a reference offers the items of its list, and sends the one chosen', async () => {
+    const productFilter = list.filter!.fields.find(field => field.name === 'productId')!;
+    expect(productFilter.choices).toBe(productListProductsChoices);
+    const { sdk, requests } = shopClient();
+    let view: any;
+    await act(async () => {
+      view = create(
+        <UIProvider client={sdk} permissions={['tickets.read']} typingDelay={10}>
+          <ResourceList resource={ticketResource} />
+        </UIProvider>
+      );
+    });
+    await settle();
+    const select = () => hosts(view, 'select', { name: 'productId' })[0]!;
+    expect(select().findAll((node: any) => node.type === 'option').map((option: any) => option.children.join(''))).toEqual(['—', 'Anvil', 'Bellows']);
+    expect(hosts(view, 'input', { 'aria-label': 'Find a product' }).length).toBe(1);
+    await act(async () => select().props.onChange({ target: { value: PRODUCT_B } }));
+    await settle();
+    const last = requests.filter(request => request.url.pathname === '/api/tickets').at(-1)!;
+    expect(last.url.searchParams.get('filter[productId]')).toBe(PRODUCT_B);
+    // Is one of: a checkbox per item, the one chosen still checked.
+    const operator = hosts(view, 'select', { 'aria-label': 'Product: how to compare' })[0]!;
+    await act(async () => operator.props.onChange({ target: { value: 'in' } }));
+    const boxes = () => hosts(view, 'input', { type: 'checkbox' }).filter((box: any) => box.props.value === PRODUCT_A || box.props.value === PRODUCT_B);
+    expect(boxes().map((box: any) => [box.props.value, box.props.checked])).toEqual([
+      [PRODUCT_A, false],
+      [PRODUCT_B, true],
+    ]);
+    await act(async () => boxes()[0]!.props.onChange({ target: { checked: true } }));
+    await settle();
+    const both = requests.filter(request => request.url.pathname === '/api/tickets').at(-1)!;
+    expect(both.url.searchParams.get('filter[productId][in]')).toBe(`${PRODUCT_B},${PRODUCT_A}`);
+    await act(async () => view.unmount());
+  });
+});
+
+const ADA = '0b6d3f1e-6a3b-4bd5-8f53-61c6b8f4b001';
+const BOB = '0b6d3f1e-6a3b-4bd5-8f53-61c6b8f4b002';
+const ADMIN_ROLE = '0b6d3f1e-6a3b-4bd5-8f53-61c6b8f4c001';
+const CLERK_ROLE = '0b6d3f1e-6a3b-4bd5-8f53-61c6b8f4c002';
+const KEY = '0b6d3f1e-6a3b-4bd5-8f53-61c6b8f4d001';
+const admin = { id: ADMIN_ROLE, name: 'Admin', permissions: ['identity.users.read', 'identity.users.write', 'identity.roles.read', 'identity.roles.write'] };
+const clerk = { id: CLERK_ROLE, name: 'Clerk', permissions: ['tickets.read'] };
+const ada = { id: ADA, login: 'ada@example.com', name: 'Ada', disabled: false, pending: false, roles: [{ id: ADMIN_ROLE, name: 'Admin' }] };
+const bob = { id: BOB, login: 'bob@example.com', name: 'Bob', disabled: false, pending: true, roles: [] };
+const created = '2026-03-04T05:06:07Z';
+
+/**
+ * A client of the user model's routes: the fake answers each by its method
+ * and path, from answers, else as the identity runtime would for Ada, an
+ * administrator; every request is heard.
+ */
+function identityClient(answers: { [route: string]: { status: number; body: unknown } } = {}) {
+  return clientOf((url, init) => {
+    const route = `${init.method ?? 'GET'} ${url.pathname}`;
+    if (answers[route] !== undefined) return answers[route]!;
+    switch (route) {
+      case 'GET /api/auth/me':
+        return { status: 200, body: { user: { id: ADA, login: ada.login, name: ada.name }, roles: [{ id: ADMIN_ROLE, name: 'Admin' }], permissions: admin.permissions } };
+      case 'GET /api/auth/sessions':
+        return { status: 200, body: [{ id: 's1', createdAt: created, expiresAt: created, current: true }, { id: 's2', createdAt: created, expiresAt: created, current: false }] };
+      case 'GET /api/auth/keys':
+        return { status: 200, body: [{ id: KEY, name: 'CI', tokenHint: 'abcd', createdAt: created, expiresAt: created }] };
+      case 'POST /api/auth/keys':
+        return { status: 200, body: { id: KEY, name: 'Deploy', token: 'sk_live_once', createdAt: created, expiresAt: created } };
+      case 'GET /api/auth/admin/users':
+        return { status: 200, body: url.searchParams.get('pending') === 'true' ? [bob] : [ada, bob] };
+      case 'GET /api/auth/admin/roles':
+        return { status: 200, body: [admin, clerk] };
+      case `PUT /api/auth/admin/users/${BOB}/roles/${CLERK_ROLE}`:
+        return { status: 200, body: { ...bob, roles: [{ id: CLERK_ROLE, name: 'Clerk' }] } };
+      case `POST /api/auth/admin/users/${BOB}/approve`:
+        return { status: 200, body: { ...bob, pending: false } };
+      case `GET /api/auth/admin/users/${BOB}/keys`:
+        return { status: 200, body: [] };
+      default:
+        return { status: 200, body: true };
+    }
+  });
+}
+
+/** Renders element under react-test-renderer, its effects run. */
+async function mount(element: unknown) {
+  let view: any;
+  await act(async () => {
+    view = create(element);
+  });
+  await settle();
+  return view;
+}
+
+/** The text a rendered tree shows. */
+function textOf(view: any): string {
+  return JSON.stringify(view.toJSON());
+}
+
+/** Types value into the input named name, and submits its form. */
+async function fill(view: any, values: { [name: string]: string }) {
+  for (const [name, value] of Object.entries(values)) {
+    await act(async () => hosts(view, 'input', { name })[0]!.props.onChange({ target: { value } }));
+  }
+}
+
+async function submit(view: any) {
+  await act(async () => view.root.findAll((node: any) => node.type === 'form')[0]!.props.onSubmit({ preventDefault() {} }));
+  await settle();
+}
+
+async function click(view: any, label: string) {
+  const button = view.root.findAll((node: any) => node.type === 'button' && node.children.join('') === label)[0];
+  if (button === undefined) throw new Error(`no button ${label} in ${textOf(view)}`);
+  await act(async () => button.props.onClick());
+  await settle();
+}
+
+describe('the identity model', () => {
+  test('each of the user model’s operations the API serves, by what it does', () => {
+    expect(identity.login).toBe(accountLoginOperation);
+    expect(identity.listUsers).toBe(adminListUsersOperation);
+    expect(identity.permissions).toBe(callerPermissions);
+    expect(Object.keys(identity)).toContain('revokeUserApiKey');
+    expect(Object.keys(identity)).not.toContain('capabilities');
+  });
+
+  test('a failure is told as the reader can act on it', () => {
+    expect(identityFailure(new ApiError('unauthorized', 401, { code: 'invalid_credentials' }))).toBe('The login or the password is wrong.');
+    expect(identityFailure(new ApiError('unauthorized', 401, { code: 'invalid_credentials' }), true)).toBe('The current password is wrong.');
+    expect(identityFailure(new ApiError('forbidden', 403, { code: 'pending_approval' }))).toBe('Your account waits for an administrator to approve it.');
+    expect(identityFailure(new ApiError('slow down', 429, { code: 'rate_limited' }))).toBe('Too many tries. Wait a minute, then try again.');
+    expect(identityFailure(new Error('down'))).toBeUndefined();
+  });
+});
+
+describe('sign-in, sign-up and sign-out', () => {
+  test('sign-in asks for a login and a password, and keeps a cookie session', async () => {
+    const html = renderToStaticMarkup(<SignIn identity={identity} />);
+    expect(html).toContain('<h2 class="sf-title">Sign in</h2>');
+    expect(html).toContain('type="email"');
+    expect(html).toContain('type="password"');
+    expect(html).not.toContain('Session');
+    const { sdk, requests } = identityClient({ 'POST /api/auth/login': { status: 200, body: { user: { id: ADA, login: ada.login, name: 'Ada' }, expiresAt: created } } });
+    let signedIn: unknown;
+    const view = await mount(<SignIn identity={identity} client={sdk} onDone={result => (signedIn = result)} />);
+    await fill(view, { login: 'ada@example.com', password: 'correct horse' });
+    await submit(view);
+    expect(requests[0]?.url.pathname).toBe('/api/auth/login');
+    expect(requests[0]?.body).toEqual({ login: 'ada@example.com', password: 'correct horse', session: 'cookie' });
+    expect((signedIn as { user: { name: string } }).user.name).toBe('Ada');
+  });
+
+  test('a wrong password, and an account that waits for approval, each say so', async () => {
+    for (const [status, code, said] of [
+      [401, 'invalid_credentials', 'The login or the password is wrong.'],
+      [403, 'pending_approval', 'Your account waits for an administrator to approve it.'],
+    ] as const) {
+      const { sdk } = identityClient({ 'POST /api/auth/login': { status, body: { code, message: code } } });
+      const view = await mount(<SignIn identity={identity} client={sdk} />);
+      await fill(view, { login: 'bob@example.com', password: 'correct horse' });
+      await submit(view);
+      expect(textOf(view)).toContain(said);
+    }
+  });
+
+  test('sign-up registers, and sign-out ends the session', async () => {
+    expect(renderToStaticMarkup(<SignUp identity={identity} />)).toContain('<button type="submit" class="sf-submit">Sign up</button>');
+    expect(renderToStaticMarkup(<SignUp identity={{ ...identity, register: undefined }} />)).toBe('');
+    const { sdk, requests } = identityClient();
+    let out = false;
+    const view = await mount(<SignOut identity={identity} client={sdk} onDone={() => (out = true)} />);
+    await click(view, 'Sign out');
+    expect(requests[0]?.method).toBe('POST');
+    expect(requests[0]?.url.pathname).toBe('/api/auth/logout');
+    expect(out).toBe(true);
+  });
+});
+
+describe('the account page', () => {
+  test('shows the caller, changes their password, and lists their sessions and keys', async () => {
+    const { sdk, requests } = identityClient();
+    const view = await mount(<Account identity={identity} client={sdk} />);
+    const text = textOf(view);
+    expect(text).toContain('ada@example.com');
+    expect(text).toContain('Admin');
+    expect(text).toContain('Current password');
+    expect(text).toContain('New password');
+    expect(text).toContain('Changing your password signs you out of every other session.');
+    expect(text).toContain('Active sessions');
+    expect(text).toContain('Revoke current session');
+    expect(text).toContain('API keys');
+    expect(text).toContain('abcd');
+    await fill(view, { current: 'old password', password: 'new password' });
+    await submit(view);
+    const change = requests.find(request => request.url.pathname === '/api/auth/password')!;
+    expect(change.body).toEqual({ current: 'old password', password: 'new password' });
+    expect(textOf(view)).toContain('Your password is changed.');
+  });
+
+  test('a new key’s token shows once', async () => {
+    const { sdk, requests } = identityClient();
+    const view = await mount(<Account identity={{ ...identity, changePassword: undefined }} client={sdk} />);
+    await fill(view, { name: 'Deploy' });
+    await submit(view);
+    expect(requests.find(request => request.method === 'POST' && request.url.pathname === '/api/auth/keys')?.body).toEqual({ name: 'Deploy' });
+    expect(textOf(view)).toContain('sk_live_once');
+    expect(textOf(view)).toContain('Copy it now: it is not shown again.');
+  });
+});
+
+describe('the users and roles pages', () => {
+  const administrator = admin.permissions;
+
+  test('the users show only to a caller who may read them, and filter to the ones who wait', async () => {
+    expect(renderToStaticMarkup(<UIProvider permissions={['tickets.read']}><Users identity={identity} /></UIProvider>)).toBe('');
+    const { sdk, requests } = identityClient();
+    const view = await mount(
+      <UIProvider client={sdk} permissions={administrator}>
+        <Users identity={identity} onCreate={() => undefined} onSelect={() => undefined} />
+      </UIProvider>
+    );
+    expect(textOf(view)).toContain('Pending approval');
+    expect(textOf(view)).toContain('New user');
+    expect(hosts(view, 'button', { className: 'sf-select' }).length).toBe(2);
+    await act(async () => hosts(view, 'input', { type: 'checkbox' })[0]!.props.onChange({ target: { checked: true } }));
+    await settle();
+    expect(requests.at(-1)?.url.searchParams.get('pending')).toBe('true');
+    expect(hosts(view, 'button', { className: 'sf-select' }).length).toBe(1);
+    const reader = renderToStaticMarkup(<UIProvider permissions={['identity.users.read']}><NewUser identity={identity} /></UIProvider>);
+    expect(reader).toBe('');
+  });
+
+  test('a user’s page approves them and grants a role', async () => {
+    const { sdk, requests } = identityClient();
+    const view = await mount(
+      <UIProvider client={sdk} permissions={administrator}>
+        <UserDetail identity={identity} user={bob} />
+      </UIProvider>
+    );
+    expect(textOf(view)).toContain('The user has no roles.');
+    expect(textOf(view)).toContain('Setting the password signs the user out of every session.');
+    await click(view, 'Approve the user');
+    expect(requests.some(request => request.method === 'POST' && request.url.pathname === `/api/auth/admin/users/${BOB}/approve`)).toBe(true);
+    expect(textOf(view)).toContain('Active');
+    const roles = hosts(view, 'select', { name: 'roleId' })[0]!;
+    expect(roles.findAll((node: any) => node.type === 'option').map((option: any) => option.children.join(''))).toEqual(['Choose…', 'Admin', 'Clerk']);
+    await act(async () => roles.props.onChange({ target: { value: CLERK_ROLE } }));
+    await click(view, 'Grant the role');
+    expect(requests.some(request => request.method === 'PUT' && request.url.pathname === `/api/auth/admin/users/${BOB}/roles/${CLERK_ROLE}`)).toBe(true);
+    expect(textOf(view)).toContain('Clerk');
+    expect(textOf(view)).not.toContain('The user has no roles.');
+  });
+
+  test('the roles, a role’s form, and its delete, which a second click confirms', async () => {
+    const { sdk, requests } = identityClient();
+    const view = await mount(
+      <UIProvider client={sdk} permissions={administrator}>
+        <Roles identity={identity} onCreate={() => undefined} />
+        <RoleForm identity={identity} role={clerk} />
+      </UIProvider>
+    );
+    expect(textOf(view)).toContain('New role');
+    expect(textOf(view)).toContain('identity.users.read, identity.users.write');
+    expect(hosts(view, 'input', { name: 'name' })[0]!.props.value).toBe('Clerk');
+    await click(view, 'Delete the role');
+    expect(requests.some(request => request.method === 'DELETE')).toBe(false);
+    await click(view, 'Confirm: delete the role');
+    expect(requests.some(request => request.method === 'DELETE' && request.url.pathname === `/api/auth/admin/roles/${CLERK_ROLE}`)).toBe(true);
   });
 });

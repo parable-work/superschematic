@@ -2,13 +2,11 @@ package generator
 
 import (
 	"fmt"
-	"slices"
 
-	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/generator/sitegen"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
-	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -30,7 +28,7 @@ func (r run) generateSite() error {
 		r.Skip(sitegen.Name)
 		return nil
 	}
-	site, err := sitegen.Of(r.Schema, r.Options.Naming, r.siteSDKs, r.siteLiveReads)
+	site, err := sitegen.Of(r.Schema, r.Options.Naming, r.siteSDKs, r.siteLiveReads, r.siteUIs)
 	if err != nil {
 		return err
 	}
@@ -101,12 +99,31 @@ func (r run) siteSDKs(service string) bool {
 	return outputs.SDKEnabled(LangTypeScript)
 }
 
-// siteLiveReads returns the @subscribable operations of an API the site
-// calls, `<namespace>.<operation>` as the live client beside its SDK names
-// them (#698), which a site's scaffold reads it through. It reads the
-// API's schema, and names none when it cannot, so the scaffold reads the
-// API through its SDK alone.
-func (r run) siteLiveReads(service string) []string {
+// siteUIs reports whether the config of an API the site calls sets ui on
+// its TypeScript SDK, so that the build writes the API's form and record
+// models beside it (#699), which a site's scaffold shows its first read
+// through. An API whose config the build cannot read has none.
+func (r run) siteUIs(service string) bool {
+	if r.Options.DependencyConfig == nil {
+		return false
+	}
+	cfg, ok := r.Options.DependencyConfig(service)
+	if !ok {
+		return false
+	}
+	outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
+	if err != nil {
+		return false
+	}
+	return outputs.SDKUI()
+}
+
+// siteLiveReads returns the reads of the live client beside the SDK of an
+// API the site calls, `<namespace>.<operation>` as the client names them
+// (#698), each with whether it takes an argument, which a site's scaffold
+// reads it through. It reads the API's schema, and names none when it
+// cannot, so the scaffold reads the API through its SDK alone.
+func (r run) siteLiveReads(service string) []sdkgen.LiveReadSignature {
 	if r.LoadDependency == nil || r.Options.LoadDependency == nil {
 		return nil
 	}
@@ -114,18 +131,5 @@ func (r run) siteLiveReads(service string) []string {
 	if err != nil || schema == nil {
 		return nil
 	}
-	var reads []string
-	for _, set := range schema.OperationSets {
-		if set == nil {
-			continue
-		}
-		namespace := tsutil.ToCamelCase(codegen.OperationNamespace(set.Name))
-		for _, op := range set.Operations {
-			if op != nil && op.Subscribable != nil {
-				reads = append(reads, namespace+"."+op.Name)
-			}
-		}
-	}
-	slices.Sort(reads)
-	return reads
+	return sdkgen.LiveReadSignatures(schema)
 }

@@ -123,6 +123,24 @@
       "doc": "Stock samples for a product page."
     },
     {
+      "symbol": "SubscriptionChanges",
+      "kind": "channel",
+      "name": "subscription-changes",
+      "namePattern": "{store}:subscription-changes:{database}",
+      "parts": [
+        {
+          "name": "database",
+          "type": "string",
+          "format": "string"
+        }
+      ],
+      "payload": {
+        "type": "SubscriptionNotice"
+      },
+      "doc": "The notices of each database's writes, which the subscription hubs of the replicas of every server over it share: one channel per database.",
+      "reserved": true
+    },
+    {
       "symbol": "ProductViews",
       "kind": "counter",
       "name": "views",

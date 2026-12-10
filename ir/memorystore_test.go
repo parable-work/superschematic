@@ -99,7 +99,7 @@ func TestReservedRateLimitDeclaration(t *testing.T) {
 	for _, d := range s.MemoryStoreDeclarations {
 		names = append(names, d.Name)
 	}
-	if strings.Join(names, ",") != "claims,mcp-confirmation,rate-limit,views" {
+	if strings.Join(names, ",") != "claims,mcp-confirmation,rate-limit,subscription-changes,views" {
 		t.Errorf("declarations = %v", names)
 	}
 	if d := s.MemoryStoreDeclaration(MemoryStoreRateLimit); !d.Reserved || d.NamePattern() != "{store}:rate-limit:{service}:{operation}:{window}:{client}" || d.MaxTTLSeconds != 86405 {
@@ -107,6 +107,11 @@ func TestReservedRateLimitDeclaration(t *testing.T) {
 	}
 	if d := s.MemoryStoreDeclaration(MemoryStoreMCPConfirmation); !d.Reserved || d.Kind != MemoryStoreClaim || d.NamePattern() != "{store}:mcp-confirmation:{service}:{nonce}" || d.MaxTTLSeconds != MemoryStoreMaxTTLSeconds {
 		t.Errorf("mcp-confirmation = %+v", d)
+	}
+	// The channel a subscription hub fans its notices out on (#696): one
+	// per database, carrying the notice, never the row.
+	if d := s.MemoryStoreDeclaration(MemoryStoreSubscriptionChanges); !d.Reserved || d.Kind != MemoryStoreChannel || d.NamePattern() != "{store}:subscription-changes:{database}" || d.Payload == nil || d.Payload.Name != "SubscriptionNotice" || !IsReservedMemoryStoreDeclaration(MemoryStoreSubscriptionChanges) {
+		t.Errorf("subscription-changes = %+v", d)
 	}
 	api := NewSchema("shop-api", SchemaKindAPI)
 	api.AddReservedMemoryStoreDeclarations()

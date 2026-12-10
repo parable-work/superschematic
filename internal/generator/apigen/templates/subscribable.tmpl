@@ -31,6 +31,17 @@ import (
 	runtimesubscribe "{{ $.Naming.HTTPRuntimeGoModule }}/subscribe"
 )
 
+{{- if .HasSubscriptionQueueLimits }}
+
+// What a stream, or the multiplexed socket, holds that its client has not
+// read yet before the server ends it with closed("slow_consumer")
+// (outputs.api.subscriptions, #927); 0 keeps the runtime's default.
+const (
+	subscriptionMaxQueueFrames = {{ .SubscriptionsMaxQueueFrames }}
+	subscriptionMaxQueueBytes  = {{ .SubscriptionsMaxQueueBytes }}
+)
+{{- end }}
+
 type subscribableRoute struct {
 	hub     runtimesubscribe.Hub
 	recheck []func(gohttp.Handler) gohttp.Handler
@@ -61,6 +72,10 @@ func serveSubscribable(
 			return runtimesubscribe.RecheckMiddlewares(req, recheck...)
 		},
 		Run: run,
+{{- if .HasSubscriptionQueueLimits }}
+		MaxQueueFrames: subscriptionMaxQueueFrames,
+		MaxQueueBytes:  subscriptionMaxQueueBytes,
+{{- end }}
 		MapError: func(err error) runtimesubscribe.ErrorEvent {
 			if respondErr == nil {
 				return runtimesubscribe.ErrorEventFromError(err)
@@ -176,6 +191,10 @@ func registerMultiplexSubscriptions(r chi.Router, cfg Config) {
 		Hub:                  cfg.Subscriptions,
 		Operations:           ops,
 		MaxSubsPerConnection: {{ .MultiplexMaxSubsPerConnection }},
+{{- if .HasSubscriptionQueueLimits }}
+		MaxQueueFrames:       subscriptionMaxQueueFrames,
+		MaxQueueBytes:        subscriptionMaxQueueBytes,
+{{- end }}
 	}).ServeHTTP)
 }
 

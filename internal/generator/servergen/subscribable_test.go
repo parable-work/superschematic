@@ -93,6 +93,66 @@ func TestTypeScriptServerMountsTheMultiplexedSocket(t *testing.T) {
 	}
 }
 
+// An API whose config sets the slow-consumer bounds (#927): main.ts gives
+// them to its router, which bounds each route's stream, and to its
+// multiplexed socket. An API that sets none leaves the runtime's defaults.
+func TestTypeScriptServerBoundsTheSubscriptionQueues(t *testing.T) {
+	_, mainTS := planSubscribableTypeScriptServer(t, "", &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions", MaxQueueFrames: 32, MaxQueueBytes: 65536})
+	for _, want := range []string{
+		"subscriptionsMaxQueueFrames: 32",
+		"subscriptionsMaxQueueBytes: 65536",
+		"maxQueueFrames: 32,",
+		"maxQueueBytes: 65536,",
+	} {
+		if !strings.Contains(mainTS, want) {
+			t.Errorf("main.ts missing %q:\n%s", want, mainTS)
+		}
+	}
+	_, unset := planSubscribableTypeScriptServer(t, "", &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions"})
+	if strings.Contains(unset, "MaxQueue") || strings.Contains(unset, "maxQueue") {
+		t.Errorf("main.ts sets a queue bound the config does not:\n%s", unset)
+	}
+}
+
+// An API that lists a memory store shares its database's subscription hub
+// with the server's other replicas through it (#696): main.ts attaches the
+// hub to the store's subscription-changes channel of the database once
+// both are open, and detaches it on shutdown before the stores close. With
+// two stores it takes the rateLimitStore, as the MCP confirmations do;
+// with none it attaches nothing.
+func TestTypeScriptServerSharesSubscriptionsThroughAMemoryStore(t *testing.T) {
+	for _, dialect := range []string{"", tsrestgen.SQLiteDialect} {
+		_, mainTS := planSubscribableTypeScriptServerTweaked(t, dialect, nil, nil, func(o *tsrestgen.APIOutput, cfg *envgen.ConfigOutput) {
+			o.Deps.MemoryStores = []tsrestgen.DepsMemoryStore{{Service: "shop-sessions", Field: "shopSessions"}, {Service: "shop-cache", Field: "shopCache"}}
+			o.Deps.RateLimitStore = "shop-cache"
+			cfg.Derived = append(cfg.Derived,
+				envgen.DerivedField{Kind: ir.EdgeMemoryStore, Service: "shop-sessions", Key: "shopSessionsMemoryStore"},
+				envgen.DerivedField{Kind: ir.EdgeMemoryStore, Service: "shop-cache", Key: "shopCacheMemoryStore"})
+		})
+		for _, want := range []string{
+			"attachMemoryStoreSubscriptions,",
+			"subscriptionChangesRef,",
+			"const detachShopDbSubscriptions = await attachMemoryStoreSubscriptions(shopCacheStore, subscriptionChangesRef('shop-db'), shopDbSubscriptions);",
+			"const subscriptionBridges: readonly (() => Promise<void>)[] = [detachShopDbSubscriptions];",
+			".finally(() => Promise.allSettled(subscriptionBridges.map(detach => detach())))",
+		} {
+			if !strings.Contains(mainTS, want) {
+				t.Errorf("main.ts (dialect %q) missing %q:\n%s", dialect, want, mainTS)
+			}
+		}
+		if open, attach := strings.Index(mainTS, "const shopCacheStore = "), strings.Index(mainTS, "await attachMemoryStoreSubscriptions("); open < 0 || attach < open {
+			t.Errorf("main.ts attaches the hub before it opens the store:\n%s", mainTS)
+		}
+		if detach, closeStores := strings.Index(mainTS, "subscriptionBridges.map(detach"), strings.Index(mainTS, "memoryStores.map(store => store.close())"); detach < 0 || closeStores < detach {
+			t.Errorf("main.ts closes the stores before it detaches the hubs:\n%s", mainTS)
+		}
+	}
+	_, none := planSubscribableTypeScriptServer(t, "")
+	if strings.Contains(none, "attachMemoryStoreSubscriptions") {
+		t.Errorf("a server with no memory store attaches its hub to one:\n%s", none)
+	}
+}
+
 // An API with tenancy and a multiplexed socket: the socket is upgraded
 // before the router's tenant middleware runs, so its route resolves the
 // tenant with the router's tenant options (#923), and fetch may answer the
@@ -130,6 +190,13 @@ func planSubscribableTypeScriptServer(t *testing.T, dialect string, subscription
 // planSubscribableTypeScriptServerWith is planSubscribableTypeScriptServer
 // with the API's tenancy block, nil for none.
 func planSubscribableTypeScriptServerWith(t *testing.T, dialect string, subs *apigen.SubscriptionsConfig, tenancy *ir.TenancyConfig) (*servergen.TypeScriptServer, string) {
+	t.Helper()
+	return planSubscribableTypeScriptServerTweaked(t, dialect, subs, tenancy, nil)
+}
+
+// planSubscribableTypeScriptServerTweaked is planSubscribableTypeScriptServerWith
+// with tweak run on the API's output and config before the plan, when not nil.
+func planSubscribableTypeScriptServerTweaked(t *testing.T, dialect string, subs *apigen.SubscriptionsConfig, tenancy *ir.TenancyConfig, tweak func(*tsrestgen.APIOutput, *envgen.ConfigOutput)) (*servergen.TypeScriptServer, string) {
 	t.Helper()
 	schema := ir.NewSchema("shop-api", ir.SchemaKindAPI)
 	schema.Tenancy = tenancy
@@ -181,6 +248,9 @@ func planSubscribableTypeScriptServerWith(t *testing.T, dialect string, subs *ap
 		Derived: []envgen.DerivedField{
 			{Kind: ir.EdgeSQL, Service: "shop-db", Key: "shopDb"},
 		},
+	}
+	if tweak != nil {
+		tweak(tsAPI, cfg)
 	}
 
 	dir := t.TempDir()

@@ -33,6 +33,8 @@ import (
 	ordersns "example.com/acme/sdk/go/shop-orders/namespaces"
 	orderspages "example.com/acme/sdk/go/shop-orders/runtime"
 	stocksdk "example.com/acme/sdk/go/shop-stock"
+	stockns "example.com/acme/sdk/go/shop-stock/namespaces"
+	stockpages "example.com/acme/sdk/go/shop-stock/runtime"
 	"example.com/acme/shop/acmepay"
 	apitypes "example.com/acme/types/go/shop-api"
 	db "example.com/acme/types/go/shop-db"
@@ -285,9 +287,19 @@ func TestStackDevRunsTheShop(t *testing.T) {
 		level.OnHand != 3 || level.Available != 3 || level.ReorderAt == nil || *level.ReorderAt != 2 || level.Low {
 		t.Fatalf("SetStock = %+v, %v", level, err)
 	}
-	stock, err := anyone.StockNamespace.ListStock(ctx)
-	if err != nil || stockOf(stock, product.Id) != 3 {
+	stock, err := anyone.StockNamespace.ListStock(ctx, nil, stockpages.PageRequest{Limit: 100})
+	if err != nil || stockOf(stock.Items, product.Id) != 3 {
 		t.Fatalf("ListStock = %+v, %v; want three of %s", stock, err, product.Id)
+	}
+	// Three on the shelf, low at two: filter[low] keeps it among the
+	// others and not among the low ones (D106).
+	for _, low := range []bool{false, true} {
+		filtered, err := anyone.StockNamespace.ListStock(ctx, &stockns.StockListStockQueryParams{
+			Filter: &stockns.StockListStockFilter{Low: &filterparse.Equals[bool]{Eq: &low}},
+		}, stockpages.PageRequest{Limit: 100})
+		if err != nil || (stockOf(filtered.Items, product.Id) == 3) == low {
+			t.Fatalf("ListStock with filter[low]=%t = %+v, %v", low, filtered, err)
+		}
 	}
 
 	// A collection point, which staff who hold calendar.manage open through
@@ -778,7 +790,8 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	// shop-web, the static site, whose dev server, Bun's, stack dev runs
 	// behind a proxy on the site's origin (D82): the dev server's page, the
 	// page again for a route of the application, and the config, which
-	// names shop-api under /api/shop-api on the site's own origin. The
+	// names shop-api and shop-stock under /api/shop-api and /api/shop-stock
+	// on the site's own origin. The
 	// page's hot-reload socket upgrades through the proxy and opens with the
 	// dev server's version message. A shopper signs in with a cookie session
 	// through the proxy: the login is same-origin, so the identity runtime's
@@ -789,7 +802,7 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	if site == "" {
 		t.Fatalf("environment Dev has no site shop-web")
 	}
-	if !strings.Contains(output.String(), "  site     shop-web                 "+site+", its dev server (bun run dev) and shop-api under /api/<service>") {
+	if !strings.Contains(output.String(), "  site     shop-web                 "+site+", its dev server (bun run dev) and shop-api, shop-stock under /api/<service>") {
 		t.Fatalf("stack dev's summary does not say it runs shop-web's dev server at %s", site)
 	}
 	for _, path := range []string{"/", "/products/42"} {
@@ -804,8 +817,14 @@ func TestStackDevRunsTheShop(t *testing.T) {
 			URL string `json:"url"`
 		} `json:"apis"`
 	}
-	if status != http.StatusOK || json.Unmarshal(body, &config) != nil || config.APIs["shop-api"].URL != site+"/api/shop-api" {
-		t.Fatalf("the site's config: %d %s, want shop-api at %s/api/shop-api", status, body, site)
+	if status != http.StatusOK || json.Unmarshal(body, &config) != nil || config.APIs["shop-api"].URL != site+"/api/shop-api" ||
+		config.APIs["shop-stock"].URL != site+"/api/shop-stock" {
+		t.Fatalf("the site's config: %d %s, want shop-api at %s/api/shop-api and shop-stock at %[3]s/api/shop-stock", status, body, site)
+	}
+	// The stock the page lists live, a page at a time, through the site's
+	// origin with no session: anyone may read it (#698).
+	if status, body := call(t, http.MethodGet, site+"/api/shop-stock/api/stock?limit=10", "", ""); status != http.StatusOK || !strings.Contains(string(body), `"items"`) {
+		t.Fatalf("list the stock through the site's origin: %d %s, want a page", status, body)
 	}
 	if version := hotReloadVersion(t, site); version == "" {
 		t.Fatalf("the site's hot-reload socket sent no version")
@@ -1253,7 +1272,7 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(otherRoot, "impl", "shop-web", "dist", "index.html")); err != nil {
 		t.Fatalf("shop-web's build in %s wrote no page into its mirror: %v", otherRoot, err)
 	}
-	if !strings.Contains(again.output.String(), "  site     shop-web                 "+againEnv.site+", its build and shop-api under /api/<service>") {
+	if !strings.Contains(again.output.String(), "  site     shop-web                 "+againEnv.site+", its build and shop-api, shop-stock under /api/<service>") {
 		t.Fatalf("stack dev --build-sites summary does not say it serves shop-web's build and shop-api at %s", againEnv.site)
 	}
 	if status, body := call(t, http.MethodGet, againEnv.site+"/products/42", "", ""); status != http.StatusOK || !strings.Contains(string(body), "<title>acme shop</title>") || strings.Contains(string(body), "/_bun/client/") {

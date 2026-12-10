@@ -35,7 +35,7 @@ func TestMemoryStoreDeclarationsLoad(t *testing.T) {
 	for _, decl := range schema.MemoryStoreDeclarations {
 		names = append(names, decl.Name)
 	}
-	if got := strings.Join(names, ","); got != "mcp-confirmation,page-viewers,rate-limit,receipt-sent,stock-changed,stock-samples,views" {
+	if got := strings.Join(names, ","); got != "mcp-confirmation,page-viewers,rate-limit,receipt-sent,stock-changed,stock-samples,subscription-changes,views" {
 		t.Errorf("declarations = %s", got)
 	}
 	views := schema.MemoryStoreDeclaration("views")
@@ -311,8 +311,8 @@ func TestMemoryStoreDataForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(schema.MemoryStoreDeclarations); got != 5 {
-		t.Fatalf("declarations = %d, want 5", got)
+	if got := len(schema.MemoryStoreDeclarations); got != 6 {
+		t.Fatalf("declarations = %d, want 6", got)
 	}
 	if d := schema.MemoryStoreDeclaration("page-viewers"); d.Kind != ir.MemoryStoreSet || d.TTLSeconds != 45 || d.MaxMembers != 64 || d.Parts[0].Format != ir.MemoryStorePartString {
 		t.Errorf("page-viewers = %+v", d)
@@ -339,7 +339,8 @@ func TestMemoryStoreDataForm(t *testing.T) {
 		{"key with a payload", "  - name: k\n    symbol: K\n    kind: claim\n    ttlSeconds: 5\n    payload: { name: StockLevel }\n", "a claim has a payload"},
 		{"reserved name", "  - name: rate-limit\n    symbol: RateLimit\n    kind: counter\n    maxTtlSeconds: 5\n", "takes the name rate-limit"},
 		{"reserved confirmation name", "  - name: mcp-confirmation\n    symbol: MCPConfirmation\n    kind: claim\n    maxTtlSeconds: 5\n", "takes the name mcp-confirmation"},
-		{"reserved flag", "  - name: mine\n    symbol: Mine\n    kind: counter\n    maxTtlSeconds: 5\n    reserved: true\n", "only the core's rate-limit and mcp-confirmation are"},
+		{"reserved flag", "  - name: mine\n    symbol: Mine\n    kind: counter\n    maxTtlSeconds: 5\n    reserved: true\n", "only the core's rate-limit, mcp-confirmation and subscription-changes are"},
+		{"reserved subscription name", "  - name: subscription-changes\n    symbol: SubscriptionChanges\n    kind: channel\n", "takes the name subscription-changes"},
 		{"payload not imported", "  - name: c\n    symbol: C\n    kind: channel\n    payload: { name: StockLevel }\n", "StockLevel is imported from no dependency"},
 		{"unknown part type", "  - name: c\n    symbol: C\n    kind: channel\n    parts:\n      - name: x\n        type: { name: Mystery }\n", "Mystery is not a scalar"},
 	} {

@@ -816,13 +816,18 @@ export type FilterKind = 'uuid' | 'string' | 'enum' | 'int' | 'float' | 'decimal
 /** An operator of a filter, as the wire names it. */
 export type FilterOperator = 'eq' | 'ne' | 'in' | 'notIn' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'isNull';
 
-/** One field a list filters by: its name, its label, its kind, the operators it takes, and an enum's members. */
+/**
+ * One field a list filters by: its name, its label, its kind, the operators
+ * it takes, an enum's members, and, for a value that names an item of
+ * another list (RefersTo, D61), where the items to choose come from.
+ */
 export interface FilterField {
   readonly name: string;
   readonly label: string;
   readonly kind: FilterKind;
   readonly operators: readonly FilterOperator[];
   readonly options?: readonly Option[];
+  readonly choices?: ChoiceSource;
 }
 
 /**
@@ -830,7 +835,7 @@ export interface FilterField {
  * sort, the filters and the search it takes. sort and filter name the
  * members of the SDK method's query that hold them.
  */
-export interface ListModel<Client = any> {
+export interface ListModel<Client = any, Live = any> {
   readonly operation: OperationModel<Client, unknown>;
   /** A paged list's page size when the caller asks for none, and the most it may ask for. */
   readonly page?: { readonly defaultLimit: number; readonly maxLimit: number };
@@ -839,7 +844,29 @@ export interface ListModel<Client = any> {
   readonly filter?: { readonly param: string; readonly fields: readonly FilterField[] };
   /** The argument that holds the search text. */
   readonly search?: string;
+  /**
+   * The list read through the API's live client (#698), when its operation
+   * is @subscribable: a query the server keeps current, which a list view
+   * reads in place of submit, so the list changes with no refetch.
+   */
+  readonly live?: (live: Live, value: OperationValue) => LiveQuery;
 }
+
+/**
+ * A read of the SDK's live client (#698), as its Query is: its state, a
+ * listener of each change of it, and a retry after an error.
+ */
+export interface LiveQuery<T = unknown> {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): LiveState<T>;
+  retry(): void;
+}
+
+/** Where a live read stands: loading, its latest result, or its error. */
+export type LiveState<T = unknown> =
+  | { readonly status: 'loading' }
+  | { readonly status: 'success'; readonly data: T; readonly stale?: boolean }
+  | { readonly status: 'error'; readonly error: unknown };
 
 /**
  * An action of a resource: a delete, a merge, an add or a remove of a
@@ -918,6 +945,32 @@ export function pageOf(result: unknown): ItemsPage {
     items: Array.isArray(page?.items) ? page.items : [],
     next: typeof page?.next === 'string' && page.next !== '' ? page.next : null,
   };
+}
+
+/** Where a list's page stands: the page it shows while the next loads, the filters' errors, or the call's failure. */
+export type ListLoad =
+  | { readonly status: 'idle' }
+  | { readonly status: 'loading'; readonly page?: ItemsPage }
+  | { readonly status: 'success'; readonly page: ItemsPage }
+  | { readonly status: 'invalid'; readonly errors: FieldErrors; readonly page?: ItemsPage }
+  | { readonly status: 'error'; readonly error: unknown; readonly page?: ItemsPage };
+
+/**
+ * A list's load from its live read's state: the page its latest result
+ * holds, or previous, the page shown before, while the read loads or after
+ * it fails; a 400's errors at their paths.
+ */
+export function liveLoad(state: LiveState, previous?: ItemsPage): ListLoad {
+  switch (state.status) {
+    case 'loading':
+      return { status: 'loading', page: previous };
+    case 'success':
+      return { status: 'success', page: pageOf(state.data) };
+    case 'error': {
+      const errors = errorsOf(state.error);
+      return errors !== undefined ? { status: 'invalid', errors, page: previous } : { status: 'error', error: state.error, page: previous };
+    }
+  }
 }
 
 /** The sort a list shows: its state's, else its default's first term, as a field and a direction. */
@@ -1107,4 +1160,121 @@ export function allows(state: PermissionsState, op: Pick<OperationModel, 'permis
     case 'held':
       return mayTake(op, state.permissions);
   }
+}
+
+// ---------------------------------------------------------------------------
+// The user model's pages
+
+/**
+ * The user model's operations (D50) an API serves, by what each does:
+ * @userSessions' sign-in, sign-out, sign-up and account operations, and
+ * @userAdministration's users and roles, each present when the API serves
+ * it. react.tsx's identity pages take it, and show an action only to a
+ * caller who holds the permissions its route requires, by permissions.
+ */
+export interface IdentityModel<Client = any> {
+  readonly login?: OperationModel<Client, unknown>;
+  readonly logout?: OperationModel<Client, unknown>;
+  readonly me?: OperationModel<Client, unknown>;
+  readonly register?: OperationModel<Client, unknown>;
+  readonly changePassword?: OperationModel<Client, unknown>;
+  readonly listSessions?: OperationModel<Client, unknown>;
+  readonly revokeSession?: OperationModel<Client, unknown>;
+  readonly createApiKey?: OperationModel<Client, unknown>;
+  readonly listApiKeys?: OperationModel<Client, unknown>;
+  readonly rotateApiKey?: OperationModel<Client, unknown>;
+  readonly revokeApiKey?: OperationModel<Client, unknown>;
+  readonly listUsers?: OperationModel<Client, unknown>;
+  readonly getUser?: OperationModel<Client, unknown>;
+  readonly createUser?: OperationModel<Client, unknown>;
+  readonly disableUser?: OperationModel<Client, unknown>;
+  readonly enableUser?: OperationModel<Client, unknown>;
+  readonly approveUser?: OperationModel<Client, unknown>;
+  readonly setUserPassword?: OperationModel<Client, unknown>;
+  readonly listUserApiKeys?: OperationModel<Client, unknown>;
+  readonly revokeUserApiKey?: OperationModel<Client, unknown>;
+  readonly listRoles?: OperationModel<Client, unknown>;
+  readonly createRole?: OperationModel<Client, unknown>;
+  readonly updateRole?: OperationModel<Client, unknown>;
+  readonly deleteRole?: OperationModel<Client, unknown>;
+  readonly grantRole?: OperationModel<Client, unknown>;
+  readonly revokeRole?: OperationModel<Client, unknown>;
+  /** The caller's permissions' source, GET auth/me. */
+  readonly permissions?: PermissionSource<Client>;
+}
+
+/** A user as the user model's routes answer one: a session's, or an administrator's view of one. */
+export interface IdentityUserValue {
+  readonly id: string;
+  readonly login: string;
+  readonly name?: string;
+  readonly disabled?: boolean;
+  readonly pending?: boolean;
+  readonly roles?: readonly { readonly id: string; readonly name: string }[];
+}
+
+/** A role as the role routes answer one. */
+export interface IdentityRoleValue {
+  readonly id: string;
+  readonly name: string;
+  readonly permissions?: readonly string[];
+}
+
+/** A user's label: their name, else their login. */
+export function userLabel(user: Pick<IdentityUserValue, 'login' | 'name'>): string {
+  return user.name !== undefined && user.name !== '' ? user.name : user.login;
+}
+
+/** Where a user stands: waiting for approval, disabled, or active. */
+export function userState(user: Pick<IdentityUserValue, 'disabled' | 'pending'>): 'Pending approval' | 'Disabled' | 'Active' {
+  return user.pending ? 'Pending approval' : user.disabled ? 'Disabled' : 'Active';
+}
+
+/**
+ * What a call of the user model's routes failed with, as a reader is told
+ * it: a login or a password that does not verify (401, which never says
+ * why; on a password change, the current password), an account that waits
+ * for approval (403 pending_approval), a refusal for want of a permission,
+ * or too many tries (429). Undefined for any other failure, whose own
+ * message says it, and for a 400, whose errors are the fields'.
+ */
+export function identityFailure(error: unknown, password = false): string | undefined {
+  // An ApiError, or one of the SDK's kinds of it (AuthenticationError,
+  // AuthorizationError, RateLimitError), each with its status.
+  if (error === null || typeof error !== 'object' || typeof (error as { statusCode?: unknown }).statusCode !== 'number') {
+    return undefined;
+  }
+  const e = error as { statusCode: number; code?: unknown };
+  switch (e.statusCode) {
+    case 401:
+      return password ? 'The current password is wrong.' : 'The login or the password is wrong.';
+    case 403:
+      return e.code === 'pending_approval' ? 'Your account waits for an administrator to approve it.' : 'You may not do that.';
+    case 429:
+      return 'Too many tries. Wait a minute, then try again.';
+  }
+  return undefined;
+}
+
+/**
+ * op, whose submit leaves out each optional list of its input the reader
+ * left empty: an API key's permissions, origins and addresses, where an
+ * empty list would hold the key to none and a list left out holds it to
+ * the caller's own.
+ */
+export function withoutEmptyLists<Client, Result>(op: OperationModel<Client, Result>): OperationModel<Client, Result> {
+  const optional = new Set((op.input?.fields ?? []).filter(field => (field.kind === 'valueRows' || field.kind === 'objectRows') && !field.required).map(field => field.name));
+  return {
+    ...op,
+    submit(client, value, signal) {
+      const input = value.input !== null && typeof value.input === 'object' ? { ...(value.input as { [name: string]: unknown }) } : value.input;
+      if (input !== null && typeof input === 'object') {
+        for (const name of optional) {
+          const list = (input as { [name: string]: unknown })[name];
+          if (Array.isArray(list) && list.length === 0) delete (input as { [name: string]: unknown })[name];
+        }
+      }
+      return op.submit(client, { ...value, input }, signal);
+    },
+  };
 }

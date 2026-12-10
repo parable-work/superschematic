@@ -26,6 +26,29 @@ type SubscriptionsConfig struct {
 	// SingleflightAuthCacheMs enables short-TTL singleflight coalescing on hot
 	// auth/team lookups when > 0 (default 0 = disabled).
 	SingleflightAuthCacheMs int
+
+	// MaxQueueFrames and MaxQueueBytes bound what a stream or a
+	// multiplexed socket holds that its client has not read yet, before
+	// the server ends it with closed("slow_consumer"). 0 keeps the
+	// runtime's default.
+	MaxQueueFrames int
+	MaxQueueBytes  int
+}
+
+// EffectiveMaxQueueFrames returns MaxQueueFrames, or 0 for the runtime's default.
+func (c *SubscriptionsConfig) EffectiveMaxQueueFrames() int {
+	if c == nil || c.MaxQueueFrames < 0 {
+		return 0
+	}
+	return c.MaxQueueFrames
+}
+
+// EffectiveMaxQueueBytes returns MaxQueueBytes, or 0 for the runtime's default.
+func (c *SubscriptionsConfig) EffectiveMaxQueueBytes() int {
+	if c == nil || c.MaxQueueBytes < 0 {
+		return 0
+	}
+	return c.MaxQueueBytes
 }
 
 // EffectiveSSE reports whether per-route SSE is enabled (default true when nil).
@@ -88,6 +111,28 @@ func (o *APIOutput) SubscriptionsSingleflightAuthCacheMs() int {
 		return 0
 	}
 	return o.Subscriptions.SingleflightAuthCacheMs
+}
+
+// SubscriptionsMaxQueueFrames returns outputs.api.subscriptions.maxQueueFrames, or 0.
+func (o *APIOutput) SubscriptionsMaxQueueFrames() int {
+	if o == nil {
+		return 0
+	}
+	return o.Subscriptions.EffectiveMaxQueueFrames()
+}
+
+// SubscriptionsMaxQueueBytes returns outputs.api.subscriptions.maxQueueBytes, or 0.
+func (o *APIOutput) SubscriptionsMaxQueueBytes() int {
+	if o == nil {
+		return 0
+	}
+	return o.Subscriptions.EffectiveMaxQueueBytes()
+}
+
+// HasSubscriptionQueueLimits reports whether the API sets either
+// slow-consumer bound (#927).
+func (o *APIOutput) HasSubscriptionQueueLimits() bool {
+	return o.SubscriptionsMaxQueueFrames() > 0 || o.SubscriptionsMaxQueueBytes() > 0
 }
 
 // HasSubscribableEndpoints reports whether any routed handler endpoint carries
