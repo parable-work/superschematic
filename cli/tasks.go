@@ -431,13 +431,15 @@ type planMatrixEntry struct {
 	Unit     string                     `json:"unit"`
 	Dir      string                     `json:"dir"`
 	File     string                     `json:"file,omitempty"`
+	Platform string                     `json:"platform,omitempty"`
 	Key      *string                    `json:"key,omitempty"`
 	PreKey   *string                    `json:"preKey,omitempty"`
 	Sections map[string]json.RawMessage `json:"sections,omitempty"`
 }
 
 // writePlanMatrix writes one <family>=<compact-json-array> line per task
-// family in file, sorted by family name, with members sorted by unit name.
+// family in file, sorted by family name, with members sorted by unit name
+// (and platform when multi-platform).
 func writePlanMatrix(w io.Writer, plan *tasks.Plan, file *tasks.File) error {
 	byFamily := make(map[string][]planMatrixEntry, len(file.Families))
 	for _, name := range slices.Sorted(maps.Keys(plan.Tasks)) {
@@ -450,6 +452,7 @@ func writePlanMatrix(w io.Writer, plan *tasks.Plan, file *tasks.File) error {
 			Unit:     pt.Unit,
 			Dir:      pt.UnitDir,
 			File:     pt.UnitFile,
+			Platform: pt.Platform,
 			Key:      pt.Key,
 			PreKey:   pt.PreKey,
 			Sections: pt.Sections,
@@ -460,7 +463,12 @@ func writePlanMatrix(w io.Writer, plan *tasks.Plan, file *tasks.File) error {
 		if entries == nil {
 			entries = []planMatrixEntry{}
 		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Unit < entries[j].Unit })
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].Unit != entries[j].Unit {
+				return entries[i].Unit < entries[j].Unit
+			}
+			return entries[i].Platform < entries[j].Platform
+		})
 		var buf bytes.Buffer
 		enc := json.NewEncoder(&buf)
 		enc.SetEscapeHTML(false)

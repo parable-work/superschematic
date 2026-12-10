@@ -26,6 +26,22 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 		return file, nil
 	}
 	file.Image, file.Toolchain, file.Platform = decl.Image, decl.Toolchain, decl.Platform
+	if len(decl.Platforms) > 0 {
+		file.Platforms = make(map[string]tasks.PlatformProfile, len(decl.Platforms))
+		for _, plat := range slices.Sorted(maps.Keys(decl.Platforms)) {
+			prof := decl.Platforms[plat]
+			rendered := tasks.PlatformProfile{
+				Image:     prof.Image,
+				Toolchain: prof.Toolchain,
+			}
+			profSections, err := canonicalSections(prof.Sections)
+			if err != nil {
+				return nil, fmt.Errorf("@tasks platforms[%q] sections: %w", plat, err)
+			}
+			rendered.Sections = profSections
+			file.Platforms[plat] = rendered
+		}
+	}
 	sections, err := canonicalSections(decl.Sections)
 	if err != nil {
 		return nil, fmt.Errorf("@tasks sections: %w", err)
@@ -49,6 +65,9 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 		}
 		if t.OwnPlatform {
 			task.Platform = t.Platform
+		}
+		if len(t.Platforms) > 0 {
+			task.Platforms = sortedStrings(t.Platforms)
 		}
 		if task.Inputs, err = renderInputs(t.Inputs, "task "+t.Name); err != nil {
 			return nil, err
@@ -96,6 +115,9 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 			}
 			if f.OwnPlatform {
 				fam.Platform = f.Platform
+			}
+			if len(f.Platforms) > 0 {
+				fam.Platforms = sortedStrings(f.Platforms)
 			}
 			if fam.Inputs, err = renderInputs(f.Inputs, "task family "+f.Name); err != nil {
 				return nil, err
@@ -192,6 +214,7 @@ func renderUses(uses []ir.TaskUse) []tasks.Use {
 			Output:   use.Output,
 			By:       use.By,
 			Optional: use.Optional,
+			Platform: use.Platform,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -205,7 +228,10 @@ func renderUses(uses []ir.TaskUse) []tasks.Use {
 		if a.Output != b.Output {
 			return a.Output < b.Output
 		}
-		return a.By < b.By
+		if a.By != b.By {
+			return a.By < b.By
+		}
+		return a.Platform < b.Platform
 	})
 	return out
 }
@@ -221,6 +247,7 @@ func renderFamilyAfter(after []ir.TaskFamilyAfter) []tasks.FamilyAfter {
 			Family:   edge.Family,
 			By:       edge.By,
 			Optional: edge.Optional,
+			Platform: edge.Platform,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -231,7 +258,10 @@ func renderFamilyAfter(after []ir.TaskFamilyAfter) []tasks.FamilyAfter {
 		if a.Family != b.Family {
 			return a.Family < b.Family
 		}
-		return a.By < b.By
+		if a.By != b.By {
+			return a.By < b.By
+		}
+		return a.Platform < b.Platform
 	})
 	return out
 }

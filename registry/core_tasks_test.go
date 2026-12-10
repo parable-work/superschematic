@@ -807,3 +807,125 @@ func TestVerifyTasksAcceptsHermeticToolchainWithoutImage(t *testing.T) {
 		t.Fatalf("unexpected verification errors: %v", f.errs)
 	}
 }
+
+func TestVerifyTasksMultiPlatformAndProfiles(t *testing.T) {
+	reg := tasksRegistry(t)
+	spec, ok := reg.Kind(string(ir.SchemaKindTasks))
+	if !ok {
+		t.Fatal("Tasks kind not registered")
+	}
+	imgLinux := "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918"
+	imgArm := "sha256:7b2f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2919"
+	tcDarwin := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+	valid := func() *ir.Schema {
+		return &ir.Schema{
+			Name: "repo-tasks",
+			Kind: ir.SchemaKindTasks,
+			Types: map[string]*ir.TypeDef{
+				"Repo": {
+					Name:  "Repo",
+					Owner: "src/tasks.schema.ts",
+					Tasks: &ir.TasksDecl{
+						Image:    imgLinux,
+						Platform: "linux/amd64",
+						Platforms: map[string]ir.TaskPlatformProfile{
+							"linux/arm64":  {Image: imgArm},
+							"darwin/arm64": {Toolchain: tcDarwin, Sections: map[string]map[string]any{"labels": {"os": "mac"}}},
+						},
+					},
+				},
+				"Build": {
+					Name:  "Build",
+					Owner: "src/tasks.schema.ts",
+					Task: &ir.TaskDecl{
+						Run:       []string{"build", "--target", "{platform}", "{platform.os}", "{platform.arch}"},
+						Platforms: []string{"linux/amd64", "linux/arm64", "darwin/arm64"},
+						Outputs: []ir.TaskOutput{
+							{Name: "bin", Kind: ir.TaskOutputPaths, Paths: []string{"dist/{platform.os}-{platform.arch}/app"}},
+						},
+					},
+				},
+				"Test": {
+					Name:  "Test",
+					Owner: "src/tasks.schema.ts",
+					Task: &ir.TaskDecl{
+						Run:       []string{"test", "{platform}"},
+						Platforms: []string{"linux/amd64", "darwin/arm64"},
+						Uses:      []ir.TaskUse{{Task: "Build", Output: "bin"}},
+					},
+				},
+				"Release": {
+					Name:  "Release",
+					Owner: "src/tasks.schema.ts",
+					Task: &ir.TaskDecl{
+						Run:  []string{"release"},
+						Uses: []ir.TaskUse{{Task: "Build", Output: "bin", Platform: "darwin/arm64"}},
+					},
+				},
+			},
+		}
+	}
+
+	var f findings
+	spec.Verify(valid(), &f)
+	if len(f.errs) > 0 {
+		t.Fatalf("valid multi-platform schema failed verification: %v", f.errs)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*ir.Schema)
+		want   string
+	}{
+		{"profile invalid platform key", func(s *ir.Schema) {
+			s.Types["Repo"].Tasks.Platforms["macos"] = ir.TaskPlatformProfile{Toolchain: tcDarwin}
+		}, `platforms names "macos"`},
+		{"profile both image and toolchain", func(s *ir.Schema) {
+			s.Types["Repo"].Tasks.Platforms["darwin/arm64"] = ir.TaskPlatformProfile{Image: imgLinux, Toolchain: tcDarwin}
+		}, `platforms["darwin/arm64"] sets both image and toolchain`},
+		{"profile invalid section", func(s *ir.Schema) {
+			s.Types["Repo"].Tasks.Platforms["darwin/arm64"] = ir.TaskPlatformProfile{Toolchain: tcDarwin, Sections: map[string]map[string]any{"forge": {"tier": 42}}}
+		}, `platforms["darwin/arm64"]: section "forge"`},
+		{"task sets both platform and platforms", func(s *ir.Schema) {
+			s.Types["Build"].Task.Platform = "linux/amd64"
+		}, "sets both platform and platforms"},
+		{"task platform lacks image and toolchain", func(s *ir.Schema) {
+			s.Types["Repo"].Tasks.Image = ""
+			s.Types["Build"].Task.Platforms = []string{"darwin/arm64", "linux/amd64"}
+		}, "is hermetic on platform linux/amd64 and has no image or toolchain"},
+		{"multi-platform task cannot use unit placeholder", func(s *ir.Schema) {
+			s.Types["Build"].Task.Run = []string{"build", "{unit}"}
+		}, `unknown placeholder "{unit}"`},
+		{"cross-platform consumer missing target platform", func(s *ir.Schema) {
+			s.Types["Build"].Task.Platforms = []string{"linux/amd64"}
+		}, "on platform darwin/arm64, which build does not declare"},
+		{"explicit platform not declared on target", func(s *ir.Schema) {
+			s.Types["Release"].Task.Uses[0].Platform = "windows/amd64"
+		}, `specifies platform "windows/amd64", which build does not declare`},
+		{"explicit platform on single-platform target", func(s *ir.Schema) {
+			s.Types["Single"] = &ir.TypeDef{
+				Name:  "Single",
+				Owner: "src/tasks.schema.ts",
+				Task: &ir.TaskDecl{
+					Run:     []string{"single"},
+					Outputs: []ir.TaskOutput{{Name: "out", Kind: ir.TaskOutputValue}},
+				},
+			}
+			s.Types["Release"].Task.Uses = []ir.TaskUse{{Task: "Single", Output: "out", Platform: "linux/amd64"}}
+		}, "does not declare platforms"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := valid()
+			tc.change(s)
+			var f findings
+			spec.Verify(s, &f)
+			for _, err := range f.errs {
+				if strings.Contains(err, tc.want) {
+					return
+				}
+			}
+			t.Fatalf("want error containing %q, got %v", tc.want, f.errs)
+		})
+	}
+}
