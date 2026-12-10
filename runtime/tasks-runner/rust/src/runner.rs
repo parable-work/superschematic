@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -9,7 +10,7 @@ use superschematic_tasks::{
     OUTPUT_IMAGE, OUTPUT_PATHS, OUTPUT_VALUE,
 };
 
-use crate::config::RunnerConfig;
+use crate::config::{GitMode, RunnerConfig};
 use crate::error::Error;
 use crate::forge::{
     CheckEvidence, ClaimRequest, ClaimedCheck, ForgeClient, RegisterRunnerRequest,
@@ -21,7 +22,6 @@ use crate::pods::{
 };
 
 const WORKSPACE_DIR: &str = "/workspace";
-const POD_READY_TIMEOUT: Duration = Duration::from_secs(120);
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Stateful CI runner orchestrating the forge claim loop and pod executions.
@@ -73,6 +73,7 @@ impl Runner {
     pub async fn bootstrap(&mut self) -> Result<String, Error> {
         fs::create_dir_all(self.blobs_dir())?;
         fs::create_dir_all(self.plans_dir())?;
+        fs::create_dir_all(self.git_dir())?;
 
         if let Ok(caps) = self.pods.capabilities().await {
             if let Some(first) = caps.profiles.first() {
@@ -224,19 +225,29 @@ impl Runner {
         let mut labels = BTreeMap::new();
         labels.insert("runner".into(), self.config.name.clone());
         labels.insert("check".into(), claim.check.name.clone());
+        labels.insert("repository".into(), claim.repository.clone());
+        labels.insert("task".into(), claim.check.name.clone());
 
+        let mut req = CreatePodRequest {
+            template_id,
+            trust_class: self.config.pods_trust_class.clone(),
+            context,
+            labels,
+        };
         let idempotency_key = format!("check-{}", claim.check.id);
-        self.pods
-            .create_pod(
-                &idempotency_key,
-                &CreatePodRequest {
-                    template_id,
-                    trust_class: self.config.pods_trust_class.clone(),
-                    context,
-                    labels,
-                },
-            )
-            .await
+        match self.pods.create_pod(&idempotency_key, &req).await {
+            Ok(pod_id) => Ok(pod_id),
+            Err(Error::Http {
+                status: 400,
+                ref message,
+                ..
+            }) if is_unknown_context_error(message) => {
+                req.context.clear();
+                let fallback_key = format!("check-{}-nocontext", claim.check.id);
+                self.pods.create_pod(&fallback_key, &req).await
+            }
+            Err(err) => Err(err),
+        }
     }
 
     async fn run_plan_in_pod(
@@ -245,12 +256,13 @@ impl Runner {
         claim: &ClaimedCheck,
         start: Instant,
     ) -> Result<(), Error> {
-        let runtime_epoch = self.pods.wait_pod_ready(pod_id, POD_READY_TIMEOUT).await?;
+        let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
+        let runtime_epoch = self.pods.wait_pod_ready(pod_id, ready_timeout).await?;
         let timeout_secs = claim.timeout_seconds.max(60);
 
-        let clone_cmd = build_clone_checkout_script(&claim.git_clone_url, &claim.sha);
+        let checkout_cmd = self.stage_repo_in_pod(pod_id, claim).await?;
         let plan_cmd = format!(
-            "{clone_cmd} && {} tasks plan {} --file {} > \"$WS/plan.json\"",
+            "{checkout_cmd} && {} tasks plan {} --file {} > \"$WS/plan.json\"",
             shell_quote(&self.config.plan_bin),
             shell_quote(&claim.sha),
             shell_quote(&self.config.task_file),
@@ -323,15 +335,16 @@ impl Runner {
         claim: &ClaimedCheck,
         start: Instant,
     ) -> Result<(), Error> {
-        let runtime_epoch = self.pods.wait_pod_ready(pod_id, POD_READY_TIMEOUT).await?;
+        let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
+        let runtime_epoch = self.pods.wait_pod_ready(pod_id, ready_timeout).await?;
         let timeout_secs = claim.timeout_seconds.max(60);
 
-        let clone_cmd = build_clone_checkout_script(&claim.git_clone_url, &claim.sha);
+        let checkout_cmd = self.stage_repo_in_pod(pod_id, claim).await?;
         let (clone_status, clone_logs) = self
             .exec_and_wait(
                 pod_id,
                 claim,
-                &clone_cmd,
+                &checkout_cmd,
                 WORKSPACE_DIR,
                 timeout_secs,
                 runtime_epoch,
@@ -600,12 +613,130 @@ impl Runner {
         Ok((status, logs))
     }
 
+    async fn stage_repo_in_pod(&self, pod_id: &str, claim: &ClaimedCheck) -> Result<String, Error> {
+        match self.config.git_mode {
+            GitMode::Clone => Ok(build_clone_checkout_script(
+                &claim.git_clone_url,
+                &claim.sha,
+            )),
+            GitMode::Bundle => {
+                let (ref_name, bundle_bytes) = self.prepare_repo_bundle(claim).await?;
+                self.pods
+                    .put_file(pod_id, ".repo.bundle", &bundle_bytes, Some("0600"))
+                    .await?;
+                Ok(build_bundle_checkout_script(&ref_name, &claim.sha))
+            }
+        }
+    }
+
+    async fn prepare_repo_bundle(&self, claim: &ClaimedCheck) -> Result<(String, Vec<u8>), Error> {
+        let git_dir = self.git_dir();
+        let repo_slug = sanitize_component(&claim.repository);
+        let check_slug = sanitize_component(&claim.check.id);
+        let clone_url = claim.git_clone_url.clone();
+        let sha = claim.sha.clone();
+        let forge_token = self.config.forge_token.clone();
+
+        tokio::task::spawn_blocking(move || {
+            fs::create_dir_all(&git_dir)?;
+            let mirror_dir = git_dir.join(format!("{repo_slug}.git"));
+            if !mirror_dir.exists() {
+                run_host_git(&["init", "--bare", "-q"], Some(&mirror_dir), true)?;
+            }
+
+            let mut auth_args: Vec<String> = Vec::new();
+            if let Some(ref tok) = forge_token {
+                if !tok.is_empty() {
+                    auth_args.push("-c".to_string());
+                    auth_args.push(format!("http.extraHeader=Authorization: Bearer {tok}"));
+                }
+            }
+
+            // Try direct SHA fetch first; fall back to fetching all heads/tags
+            // for git servers that do not allow uploadpack.allowReachableSHA1InWant.
+            let mirror_str = mirror_dir.to_string_lossy().into_owned();
+            let mut direct_args: Vec<String> = vec!["-C".into(), mirror_str.clone()];
+            direct_args.extend(auth_args.iter().cloned());
+            direct_args.extend([
+                "fetch".into(),
+                "-q".into(),
+                "--no-tags".into(),
+                clone_url.clone(),
+                sha.clone(),
+            ]);
+
+            if run_host_git_vec(&direct_args).is_err() {
+                let mut fallback_args: Vec<String> = vec!["-C".into(), mirror_str.clone()];
+                fallback_args.extend(auth_args.iter().cloned());
+                fallback_args.extend([
+                    "fetch".into(),
+                    "-q".into(),
+                    "--no-tags".into(),
+                    clone_url.clone(),
+                    "+refs/heads/*:refs/heads/*".into(),
+                    "+refs/tags/*:refs/tags/*".into(),
+                ]);
+                run_host_git_vec(&fallback_args)?;
+            }
+
+            let commit_obj = format!("{sha}^{{commit}}");
+            run_host_git_vec(&[
+                "-C".into(),
+                mirror_str.clone(),
+                "cat-file".into(),
+                "-e".into(),
+                commit_obj,
+            ])?;
+
+            let ref_name = format!("refs/tmp/{check_slug}");
+            let bundle_path = git_dir.join(format!("{check_slug}.bundle"));
+            let _ = fs::remove_file(&bundle_path);
+
+            run_host_git_vec(&[
+                "-C".into(),
+                mirror_str.clone(),
+                "update-ref".into(),
+                ref_name.clone(),
+                sha.clone(),
+            ])?;
+
+            let bundle_str = bundle_path.to_string_lossy().into_owned();
+            let create_res = run_host_git_vec(&[
+                "-C".into(),
+                mirror_str.clone(),
+                "bundle".into(),
+                "create".into(),
+                "-q".into(),
+                bundle_str,
+                ref_name.clone(),
+            ]);
+            let _ = run_host_git_vec(&[
+                "-C".into(),
+                mirror_str,
+                "update-ref".into(),
+                "-d".into(),
+                ref_name.clone(),
+            ]);
+            create_res?;
+
+            let bytes = fs::read(&bundle_path)?;
+            let _ = fs::remove_file(&bundle_path);
+            Ok((ref_name, bytes))
+        })
+        .await
+        .map_err(|err| Error::Execution(format!("host git bundle task failed: {err}")))?
+    }
+
     fn blobs_dir(&self) -> PathBuf {
         self.config.output_store.join("blobs")
     }
 
     fn plans_dir(&self) -> PathBuf {
         self.config.output_store.join("plans")
+    }
+
+    fn git_dir(&self) -> PathBuf {
+        self.config.output_store.join("git")
     }
 
     fn load_cached_plan(&self, sha: &str) -> Option<Plan> {
@@ -649,7 +780,8 @@ fn build_clone_checkout_script(clone_url: &str, sha: &str) -> String {
     let url_q = shell_quote(clone_url);
     let sha_q = shell_quote(sha);
     format!(
-        "set -e; WS=\"$PWD\"; rm -rf \"$WS/repo\"; git clone {url_q} \"$WS/repo\"; cd \"$WS/repo\"; \
+        "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
+         WS=\"$PWD\"; rm -rf \"$WS/repo\"; git clone {url_q} \"$WS/repo\"; cd \"$WS/repo\"; \
          if ! git checkout --detach {sha_q} 2>/dev/null; then \
            git fetch --depth 1 origin {sha_q} && git checkout --detach FETCH_HEAD; \
          fi; \
@@ -658,9 +790,98 @@ fn build_clone_checkout_script(clone_url: &str, sha: &str) -> String {
     )
 }
 
+fn build_bundle_checkout_script(ref_name: &str, sha: &str) -> String {
+    let ref_q = shell_quote(ref_name);
+    let sha_q = shell_quote(sha);
+    format!(
+        "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
+         WS=\"$PWD\"; rm -rf \"$WS/repo\"; \
+         git init -q \"$WS/repo\"; \
+         git -C \"$WS/repo\" fetch -q --no-tags \"$WS/.repo.bundle\" {ref_q}; \
+         git -C \"$WS/repo\" checkout -q --detach FETCH_HEAD; \
+         rm -f \"$WS/.repo.bundle\"; \
+         cd \"$WS/repo\"; \
+         actual=$(git rev-parse HEAD); \
+         [ \"$actual\" = {sha_q} ]"
+    )
+}
+
+fn is_unknown_context_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("context") && lower.contains("unknown")
+}
+
+fn sanitize_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        String::from("repo")
+    } else {
+        out
+    }
+}
+
+fn run_host_git(
+    args: &[&str],
+    target_dir: Option<&PathBuf>,
+    create_dir: bool,
+) -> Result<(), Error> {
+    let mut cmd = Command::new("git");
+    cmd.args(args);
+    if let Some(dir) = target_dir {
+        if create_dir {
+            cmd.arg(dir);
+        }
+    }
+    let output = cmd.output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::Execution(format!(
+            "host git {:?} failed (status {:?}): {}",
+            args,
+            output.status.code(),
+            stderr.trim()
+        )));
+    }
+    Ok(())
+}
+
+fn run_host_git_vec(args: &[String]) -> Result<(), Error> {
+    let output = Command::new("git").args(args).output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Never leak Authorization headers if an auth-bearing command fails.
+        let safe_args: Vec<&str> = args
+            .iter()
+            .map(|a| {
+                if a.starts_with("http.extraHeader=") {
+                    "http.extraHeader=<redacted>"
+                } else {
+                    a.as_str()
+                }
+            })
+            .collect();
+        return Err(Error::Execution(format!(
+            "host git {safe_args:?} failed (status {:?}): {}",
+            output.status.code(),
+            stderr.trim()
+        )));
+    }
+    Ok(())
+}
+
 fn build_task_run_script(argv: &[String], env: &BTreeMap<String, String>) -> String {
     let mut parts = vec![
         String::from("set -e"),
+        String::from(
+            "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'",
+        ),
         String::from("WS=\"$PWD\""),
         String::from("mkdir -p \"$WS/.task-outputs\" \"$WS/.task-uses\""),
         String::from("export TASK_OUTPUTS=\"$WS/.task-outputs\""),

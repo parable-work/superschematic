@@ -2,6 +2,28 @@ use std::path::PathBuf;
 
 use crate::error::Error;
 
+/// Strategy used to get repository sources into an execution pod.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitMode {
+    /// Fetch on the runner host and upload a `.repo.bundle` into the pod so
+    /// workload pods require zero egress network access.
+    Bundle,
+    /// Run `git clone` directly inside the pod.
+    Clone,
+}
+
+impl GitMode {
+    pub fn parse(raw: &str) -> Result<Self, Error> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "bundle" => Ok(Self::Bundle),
+            "clone" => Ok(Self::Clone),
+            other => Err(Error::Config(format!(
+                "invalid git mode {other:?}; expected \"bundle\" or \"clone\""
+            ))),
+        }
+    }
+}
+
 /// Runtime configuration for `superschematic-tasks-runner`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerConfig {
@@ -24,6 +46,8 @@ pub struct RunnerConfig {
     pub memory_gb: u32,
     pub labels: Vec<String>,
     pub poll_interval_ms: u64,
+    pub git_mode: GitMode,
+    pub pod_ready_timeout_secs: u64,
     pub once: bool,
 }
 
@@ -79,6 +103,8 @@ pub fn usage() -> String {
         "  --memory-gb <N>               Advertised runner memory in GB [default: 8]",
         "  --label <LABEL>               Runner label (repeatable)",
         "  --poll-interval-ms <MS>       Claim poll interval in milliseconds [default: 500]",
+        "  --git-mode <bundle|clone>     How sources enter pods (env: TASKS_RUNNER_GIT_MODE) [default: bundle]",
+        "  --pod-ready-timeout-secs <N>  Seconds to wait for pod readiness (env: TASKS_RUNNER_POD_READY_TIMEOUT_SECS) [default: 240]",
         "  --once                        Drain available checks until claim returns null, then exit 0",
         "  -h, --help                    Print this help text",
     ]
@@ -110,6 +136,19 @@ where
     let mut memory_gb: u32 = 8;
     let mut labels: Vec<String> = Vec::new();
     let mut poll_interval_ms: u64 = 500;
+    let mut git_mode = match std::env::var("TASKS_RUNNER_GIT_MODE") {
+        Ok(raw) if !raw.trim().is_empty() => GitMode::parse(&raw)?,
+        _ => GitMode::Bundle,
+    };
+    let mut pod_ready_timeout_secs: u64 = match std::env::var("TASKS_RUNNER_POD_READY_TIMEOUT_SECS")
+    {
+        Ok(raw) if !raw.trim().is_empty() => raw.trim().parse::<u64>().map_err(|_| {
+            Error::Config(format!(
+                "invalid TASKS_RUNNER_POD_READY_TIMEOUT_SECS {raw:?}"
+            ))
+        })?,
+        _ => 240,
+    };
     let mut once = false;
 
     let items: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
@@ -173,6 +212,16 @@ where
                     .parse::<u64>()
                     .map_err(|_| Error::Config(format!("invalid --poll-interval-ms {raw:?}")))?;
             }
+            "--git-mode" => {
+                let raw = next_val(&mut i, inline_val)?;
+                git_mode = GitMode::parse(&raw)?;
+            }
+            "--pod-ready-timeout-secs" => {
+                let raw = next_val(&mut i, inline_val)?;
+                pod_ready_timeout_secs = raw.parse::<u64>().map_err(|_| {
+                    Error::Config(format!("invalid --pod-ready-timeout-secs {raw:?}"))
+                })?;
+            }
             other => {
                 return Err(Error::Config(format!("unknown argument {other:?}")));
             }
@@ -191,6 +240,11 @@ where
     }
     if memory_gb == 0 {
         return Err(Error::Config("--memory-gb must be at least 1".into()));
+    }
+    if pod_ready_timeout_secs == 0 {
+        return Err(Error::Config(
+            "--pod-ready-timeout-secs must be at least 1".into(),
+        ));
     }
 
     Ok(ParsedArgs::Run(Box::new(RunnerConfig {
@@ -213,6 +267,8 @@ where
         memory_gb,
         labels,
         poll_interval_ms,
+        git_mode,
+        pod_ready_timeout_secs,
         once,
     })))
 }

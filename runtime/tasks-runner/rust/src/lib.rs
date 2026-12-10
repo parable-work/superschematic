@@ -12,7 +12,7 @@ pub mod plan;
 pub mod pods;
 pub mod runner;
 
-pub use config::{default_host_platform, parse_args, usage, ParsedArgs, RunnerConfig};
+pub use config::{default_host_platform, parse_args, usage, GitMode, ParsedArgs, RunnerConfig};
 pub use error::Error;
 pub use forge::ForgeClient;
 pub use plan::translate_plan;
