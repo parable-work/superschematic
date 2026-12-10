@@ -25,6 +25,10 @@ export abstract class TasksRunnerEnvConfig {
   TASKS_RUNNER_PLAN_BIN: Default<string, "superschematic">;
   TASKS_RUNNER_PLAN_IMAGE_DIGEST: Nullable<string>;
   TASKS_RUNNER_OUTPUT_STORE: Nullable<string>;
+  TASKS_RUNNER_OUTPUT_STORE_URL: Nullable<string>;
+  TASKS_RUNNER_INLINE_FILE_LIMIT_BYTES: Default<Validate<Generic.Int64, { min: 1 }>, 1048576>;
+  TASKS_RUNNER_PODS_BASE_ID: Nullable<string>;
+  TASKS_RUNNER_CACHE_MOUNTS: Nullable<string>;
   TASKS_RUNNER_GIT_MODE: Default<GitTransferMode, GitTransferMode.Bundle>;
   TASKS_RUNNER_POD_READY_TIMEOUT_SECS: Default<Validate<Generic.Int64, { min: 1 }>, 240>;
   TASKS_RUNNER_CORES: Default<Validate<Generic.Int64, { min: 1 }>, 4>;

@@ -19,21 +19,24 @@ use crate::config::{GitMode, RunnerConfig, RunnerServiceStatus};
 use crate::error::Error;
 use crate::forge::{
     AttestationEvidence, CheckClaim, CheckResult, ClaimCheckInput, ForgeClient, OutputKind,
-    RegisterRunnerInput, ReportCheckInput, ReportCheckOutputInput, ReportPlanInput,
+    RegisterRunnerInput, ReportCheckInput, ReportCheckOutputInput, ReportPlanInput, ServiceSpec,
 };
 use crate::plan::translate_plan;
 use crate::pods::{
     execution_has_attestation, execution_is_terminal, CreatePodInput, CreateTemplateInput,
-    ExecutionView, PodsClient, StartExecutionInput,
+    ExecutionView, PodsClient, ServiceContainerSpec, StartExecutionInput,
 };
+use crate::store::{open_output_store, LocalFileStore, OutputStore};
 
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(15);
+const ARCHIVE_SIZE_MARKER: &str = "__TASKS_RUNNER_ARCHIVE_BYTES__=";
 
 /// Stateful CI runner orchestrating the concurrent forge claim pool and pod executions.
 pub struct Runner {
     config: RunnerConfig,
     forge: ForgeClient,
     pods: PodsClient,
+    store: Arc<dyn OutputStore>,
     runner_id: Option<String>,
     template_id: Option<String>,
     sandbox_profile: String,
@@ -47,6 +50,7 @@ struct WorkerContext {
     config: RunnerConfig,
     forge: ForgeClient,
     pods: PodsClient,
+    store: Arc<dyn OutputStore>,
     default_template_id: String,
     sandbox_profile: String,
     templates: Arc<Mutex<BTreeMap<String, String>>>,
@@ -65,10 +69,12 @@ impl Runner {
     pub fn new(config: RunnerConfig) -> Result<Self, Error> {
         let forge = ForgeClient::new(config.forge_url.clone(), config.forge_token.clone())?;
         let pods = PodsClient::new(config.pods_url.clone(), config.pods_token.clone())?;
+        let store = open_output_store(config.output_store_url.as_deref(), &config.output_store)?;
         Ok(Self {
             config,
             forge,
             pods,
+            store,
             runner_id: None,
             template_id: None,
             sandbox_profile: String::from("default"),
@@ -79,10 +85,23 @@ impl Runner {
 
     /// Creates a runner with custom clients (useful in tests).
     pub fn with_clients(config: RunnerConfig, forge: ForgeClient, pods: PodsClient) -> Self {
+        let store = open_output_store(config.output_store_url.as_deref(), &config.output_store)
+            .unwrap_or_else(|_| Arc::new(LocalFileStore::new(&config.output_store)));
+        Self::with_clients_and_store(config, forge, pods, store)
+    }
+
+    /// Creates a runner with custom clients and output store (useful in tests).
+    pub fn with_clients_and_store(
+        config: RunnerConfig,
+        forge: ForgeClient,
+        pods: PodsClient,
+        store: Arc<dyn OutputStore>,
+    ) -> Self {
         Self {
             config,
             forge,
             pods,
+            store,
             runner_id: None,
             template_id: None,
             sandbox_profile: String::from("default"),
@@ -111,6 +130,7 @@ impl Runner {
         fs::create_dir_all(self.config.output_store.join("blobs"))?;
         fs::create_dir_all(self.config.output_store.join("plans"))?;
         fs::create_dir_all(self.config.output_store.join("git"))?;
+        fs::create_dir_all(self.config.output_store.join("tmp"))?;
 
         if let Ok(caps) = self.pods.capabilities().await {
             if let Some(first) = caps.profiles.first() {
@@ -165,6 +185,7 @@ impl Runner {
             config: self.config.clone(),
             forge: self.forge.clone(),
             pods: self.pods.clone(),
+            store: Arc::clone(&self.store),
             default_template_id,
             sandbox_profile: self.sandbox_profile.clone(),
             templates: Arc::clone(&self.templates),
@@ -392,26 +413,69 @@ impl WorkerContext {
             "task": claim.check.name,
         });
 
+        let cache_mounts = if self.config.cache_mounts.is_empty() {
+            None
+        } else {
+            Some(self.config.cache_mounts.clone())
+        };
+        let services = claim
+            .services
+            .as_ref()
+            .filter(|s| !s.is_empty())
+            .map(|specs| specs.iter().map(service_spec_to_container).collect());
+
         let mut req = CreatePodInput {
             template_id,
             trust_class: Some(self.config.pods_trust_class.clone()),
+            base_id: self.config.pods_base_id.clone(),
+            workdir: Some(self.config.workspace_dir.clone()),
+            cache_mounts,
+            services,
             context: Some(context),
             labels: Some(labels),
         };
-        let idempotency_key = format!("check-{}", claim.check.id);
-        match self.pods.create_pod(&idempotency_key, req.clone()).await {
-            Ok(pod_id) => Ok(pod_id),
-            Err(Error::Http {
-                status: 400,
-                ref message,
-                ..
-            }) if is_unknown_context_error(message) => {
-                req.context = None;
-                let fallback_key = format!("check-{}-nocontext", claim.check.id);
-                self.pods.create_pod(&fallback_key, req).await
+        let mut idempotency_key = format!("check-{}", claim.check.id);
+        for attempt in 0..3 {
+            match self.pods.create_pod(&idempotency_key, req.clone()).await {
+                Ok(pod_id) => return Ok(pod_id),
+                Err(Error::Http {
+                    status: 400,
+                    ref message,
+                    ..
+                }) => {
+                    let had_context = req.context.is_some();
+                    let had_others = (
+                        req.base_id.is_some(),
+                        req.workdir.is_some(),
+                        req.cache_mounts.is_some(),
+                        req.services.is_some(),
+                    );
+                    if !strip_unknown_pod_fields(&mut req, message) {
+                        return Err(Error::Http {
+                            status: 400,
+                            url: "pods.create_pod".into(),
+                            message: message.clone(),
+                        });
+                    }
+                    let only_context_stripped = had_context
+                        && req.context.is_none()
+                        && had_others
+                            == (
+                                req.base_id.is_some(),
+                                req.workdir.is_some(),
+                                req.cache_mounts.is_some(),
+                                req.services.is_some(),
+                            );
+                    idempotency_key = if attempt == 0 && only_context_stripped {
+                        format!("check-{}-nocontext", claim.check.id)
+                    } else {
+                        format!("check-{}-compat-{}", claim.check.id, attempt + 1)
+                    };
+                }
+                Err(err) => return Err(err),
             }
-            Err(err) => Err(err),
         }
+        self.pods.create_pod(&idempotency_key, req).await
     }
 
     async fn run_plan_in_pod(
@@ -461,8 +525,7 @@ impl WorkerContext {
 
         // Cache the raw decoded plan by commit SHA so downstream expanded
         // family and multi-platform tasks can read their resolved run/env/outputs.
-        let cached_plan = self.plans_dir().join(format!("{}.json", claim.sha));
-        let _ = fs::write(&cached_plan, &plan_bytes);
+        let _ = self.store.put_plan(&claim.sha, &plan_bytes).await;
 
         let forge_plan = translate_plan(&plan, &file, &self.config, claim)?;
 
@@ -529,7 +592,7 @@ impl WorkerContext {
         let task_file_path = format!("repo/{}", self.config.task_file);
         let file_bytes = self.pods.get_file(pod_id, &task_file_path).await?;
         let file = decode_file(&file_bytes)?;
-        let cached_plan = self.load_cached_plan(&claim.sha);
+        let cached_plan = self.load_cached_plan(&claim.sha).await;
         let spec = resolve_task_spec(&claim.check.name, &file, cached_plan.as_ref())?;
 
         // Restore upstream outputs before running the task.
@@ -607,20 +670,31 @@ impl WorkerContext {
                 continue;
             };
             if let Some(hex) = val.strip_prefix("blob:") {
-                let blob_path = self.blobs_dir().join(format!("{hex}.tar.gz"));
-                if !blob_path.exists() {
+                let tmp_blob = self.tmp_dir().join(format!(
+                    "restore-{}-{idx}-{}.tar.gz",
+                    sanitize_component(&claim.check.id),
+                    &hex[..hex.len().min(12)]
+                ));
+                let found = self.store.get_blob_to_file(hex, &tmp_blob).await?;
+                if !found {
                     return Err(Error::Execution(format!(
-                        "missing output blob for {}.{} ({val}) at {}",
-                        u.task,
-                        u.output,
-                        blob_path.display()
+                        "missing output blob for {}.{} ({val}) in output store",
+                        u.task, u.output
                     )));
                 }
-                let bytes = fs::read(&blob_path)?;
                 let remote_rel = format!(".restore-{idx}.tar.gz");
-                self.pods
-                    .put_file(pod_id, &remote_rel, &bytes, Some("0644"))
-                    .await?;
+                let upload_res = self
+                    .pods
+                    .upload_file_from_path(
+                        pod_id,
+                        &remote_rel,
+                        &tmp_blob,
+                        Some("0644"),
+                        self.config.inline_file_limit_bytes,
+                    )
+                    .await;
+                let _ = fs::remove_file(&tmp_blob);
+                upload_res?;
                 restore_cmds.push(format!("tar -xzf \"$WS/{remote_rel}\" -C \"$WS/repo\""));
             } else {
                 let remote_rel = format!(".task-uses/{}/{}", u.task, u.output);
@@ -690,10 +764,32 @@ impl WorkerContext {
                             tail_lines(&logs, 20)
                         )));
                     }
-                    let archive = self.pods.get_file(pod_id, &remote_rel).await?;
-                    let digest = sha256_hex(&archive);
-                    let dest = self.blobs_dir().join(format!("{digest}.tar.gz"));
-                    fs::write(&dest, &archive)?;
+                    let known_size = parse_archive_size_marker(&logs);
+                    let tmp_archive = self.tmp_dir().join(format!(
+                        "out-{}-{}.tar.gz",
+                        sanitize_component(&claim.check.id),
+                        sanitize_component(&decl.name)
+                    ));
+                    let dl_res = self
+                        .pods
+                        .download_file_to_path(
+                            pod_id,
+                            &remote_rel,
+                            &tmp_archive,
+                            known_size,
+                            self.config.inline_file_limit_bytes,
+                        )
+                        .await;
+                    let (digest, _size) = match dl_res {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            let _ = fs::remove_file(&tmp_archive);
+                            return Err(err);
+                        }
+                    };
+                    let store_res = self.store.put_blob_from_file(&digest, &tmp_archive).await;
+                    let _ = fs::remove_file(&tmp_archive);
+                    store_res?;
                     out.push(ReportCheckOutputInput {
                         name: decl.name.clone(),
                         kind: OutputKind::Paths,
@@ -787,17 +883,30 @@ impl WorkerContext {
     }
 
     async fn stage_repo_in_pod(&self, pod_id: &str, claim: &CheckClaim) -> Result<String, Error> {
+        let warm_base = self.config.pods_base_id.is_some();
         match self.config.git_mode {
             GitMode::Clone => Ok(build_clone_checkout_script(
                 &claim.git_clone_url,
                 &claim.sha,
+                warm_base,
             )),
             GitMode::Bundle => {
-                let (ref_name, bundle_bytes) = self.prepare_repo_bundle(claim).await?;
-                self.pods
-                    .put_file(pod_id, ".repo.bundle", &bundle_bytes, Some("0600"))
-                    .await?;
-                Ok(build_bundle_checkout_script(&ref_name, &claim.sha))
+                let (ref_name, bundle_path) = self.prepare_repo_bundle(claim).await?;
+                let upload_res = self
+                    .pods
+                    .upload_file_from_path(
+                        pod_id,
+                        ".repo.bundle",
+                        &bundle_path,
+                        Some("0600"),
+                        self.config.inline_file_limit_bytes,
+                    )
+                    .await;
+                let _ = fs::remove_file(&bundle_path);
+                upload_res?;
+                Ok(build_bundle_checkout_script(
+                    &ref_name, &claim.sha, warm_base,
+                ))
             }
         }
     }
@@ -811,7 +920,7 @@ impl WorkerContext {
         )
     }
 
-    async fn prepare_repo_bundle(&self, claim: &CheckClaim) -> Result<(String, Vec<u8>), Error> {
+    async fn prepare_repo_bundle(&self, claim: &CheckClaim) -> Result<(String, PathBuf), Error> {
         let git_dir = self.git_dir();
         let repo_slug = sanitize_component(&claim.repository);
         let check_slug = sanitize_component(&claim.check.id);
@@ -907,29 +1016,22 @@ impl WorkerContext {
             ]);
             create_res?;
 
-            let bytes = fs::read(&bundle_path)?;
-            let _ = fs::remove_file(&bundle_path);
-            Ok((ref_name, bytes))
+            Ok((ref_name, bundle_path))
         })
         .await
         .map_err(|err| Error::Execution(format!("host git bundle task failed: {err}")))?
-    }
-
-    fn blobs_dir(&self) -> PathBuf {
-        self.config.output_store.join("blobs")
-    }
-
-    fn plans_dir(&self) -> PathBuf {
-        self.config.output_store.join("plans")
     }
 
     fn git_dir(&self) -> PathBuf {
         self.config.output_store.join("git")
     }
 
-    fn load_cached_plan(&self, sha: &str) -> Option<Plan> {
-        let path = self.plans_dir().join(format!("{sha}.json"));
-        let bytes = fs::read(path).ok()?;
+    fn tmp_dir(&self) -> PathBuf {
+        self.config.output_store.join("tmp")
+    }
+
+    async fn load_cached_plan(&self, sha: &str) -> Option<Plan> {
+        let bytes = self.store.get_plan(sha).await.ok()??;
         decode_plan(&bytes).ok()
     }
 }
@@ -964,39 +1066,123 @@ fn resolve_task_spec(
     })
 }
 
-fn build_clone_checkout_script(clone_url: &str, sha: &str) -> String {
+fn build_clone_checkout_script(clone_url: &str, sha: &str, warm_base: bool) -> String {
     let url_q = shell_quote(clone_url);
     let sha_q = shell_quote(sha);
-    format!(
-        "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
-         WS=\"$PWD\"; rm -rf \"$WS/repo\"; git clone {url_q} \"$WS/repo\"; cd \"$WS/repo\"; \
-         if ! git checkout --detach {sha_q} 2>/dev/null; then \
-           git fetch --depth 1 origin {sha_q} && git checkout --detach FETCH_HEAD; \
-         fi; \
-         actual=$(git rev-parse HEAD); \
-         [ \"$actual\" = {sha_q} ]"
-    )
+    if warm_base {
+        format!(
+            "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
+             WS=\"$PWD\"; \
+             if [ ! -d \"$WS/repo/.git\" ]; then git clone {url_q} \"$WS/repo\"; fi; \
+             cd \"$WS/repo\"; \
+             if ! git checkout -q --detach {sha_q} 2>/dev/null; then \
+               git fetch -q --no-tags {url_q} {sha_q} && git checkout -q --detach FETCH_HEAD; \
+             fi; \
+             actual=$(git rev-parse HEAD); \
+             [ \"$actual\" = {sha_q} ]"
+        )
+    } else {
+        format!(
+            "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
+             WS=\"$PWD\"; rm -rf \"$WS/repo\"; git clone {url_q} \"$WS/repo\"; cd \"$WS/repo\"; \
+             if ! git checkout --detach {sha_q} 2>/dev/null; then \
+               git fetch --depth 1 origin {sha_q} && git checkout --detach FETCH_HEAD; \
+             fi; \
+             actual=$(git rev-parse HEAD); \
+             [ \"$actual\" = {sha_q} ]"
+        )
+    }
 }
 
-fn build_bundle_checkout_script(ref_name: &str, sha: &str) -> String {
+fn build_bundle_checkout_script(ref_name: &str, sha: &str, warm_base: bool) -> String {
     let ref_q = shell_quote(ref_name);
     let sha_q = shell_quote(sha);
-    format!(
-        "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
-         WS=\"$PWD\"; rm -rf \"$WS/repo\"; \
-         git init -q \"$WS/repo\"; \
-         git -C \"$WS/repo\" fetch -q --no-tags \"$WS/.repo.bundle\" {ref_q}; \
-         git -C \"$WS/repo\" checkout -q --detach FETCH_HEAD; \
-         rm -f \"$WS/.repo.bundle\"; \
-         cd \"$WS/repo\"; \
-         actual=$(git rev-parse HEAD); \
-         [ \"$actual\" = {sha_q} ]"
-    )
+    if warm_base {
+        format!(
+            "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
+             WS=\"$PWD\"; \
+             if [ ! -d \"$WS/repo/.git\" ]; then git init -q \"$WS/repo\"; fi; \
+             git -C \"$WS/repo\" fetch -q --no-tags \"$WS/.repo.bundle\" {ref_q}; \
+             git -C \"$WS/repo\" checkout -q --detach FETCH_HEAD; \
+             rm -f \"$WS/.repo.bundle\"; \
+             cd \"$WS/repo\"; \
+             actual=$(git rev-parse HEAD); \
+             [ \"$actual\" = {sha_q} ]"
+        )
+    } else {
+        format!(
+            "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
+             WS=\"$PWD\"; rm -rf \"$WS/repo\"; \
+             git init -q \"$WS/repo\"; \
+             git -C \"$WS/repo\" fetch -q --no-tags \"$WS/.repo.bundle\" {ref_q}; \
+             git -C \"$WS/repo\" checkout -q --detach FETCH_HEAD; \
+             rm -f \"$WS/.repo.bundle\"; \
+             cd \"$WS/repo\"; \
+             actual=$(git rev-parse HEAD); \
+             [ \"$actual\" = {sha_q} ]"
+        )
+    }
 }
 
-fn is_unknown_context_error(message: &str) -> bool {
+fn service_spec_to_container(spec: &ServiceSpec) -> ServiceContainerSpec {
+    ServiceContainerSpec {
+        name: spec.name.clone(),
+        image: spec.image.clone(),
+        env: spec.env.clone(),
+        ports: spec.ports.clone(),
+        tmpfs_mount: spec.tmpfs_mount.clone(),
+    }
+}
+
+fn strip_unknown_pod_fields(req: &mut CreatePodInput, message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    lower.contains("context") && lower.contains("unknown")
+    if !lower.contains("unknown") {
+        return false;
+    }
+    let mut changed = false;
+    if req.context.is_some() && lower.contains("context") {
+        req.context = None;
+        changed = true;
+    }
+    if req.base_id.is_some() && (lower.contains("baseid") || lower.contains("base_id")) {
+        req.base_id = None;
+        changed = true;
+    }
+    if req.workdir.is_some() && lower.contains("workdir") {
+        req.workdir = None;
+        changed = true;
+    }
+    if req.cache_mounts.is_some()
+        && (lower.contains("cachemounts") || lower.contains("cache_mounts"))
+    {
+        req.cache_mounts = None;
+        changed = true;
+    }
+    if req.services.is_some() && lower.contains("services") {
+        req.services = None;
+        changed = true;
+    }
+    if !changed {
+        // Fallback: if the server rejected unknown fields without naming one
+        // we matched above, strip any remaining optional extension fields.
+        for slot in [
+            req.context.is_some(),
+            req.base_id.is_some(),
+            req.workdir.is_some(),
+            req.cache_mounts.is_some(),
+            req.services.is_some(),
+        ] {
+            if slot {
+                changed = true;
+            }
+        }
+        req.context = None;
+        req.base_id = None;
+        req.workdir = None;
+        req.cache_mounts = None;
+        req.services = None;
+    }
+    changed
 }
 
 fn sanitize_component(raw: &str) -> String {
@@ -1091,6 +1277,8 @@ fn build_task_run_script(argv: &[String], env: &BTreeMap<String, String>) -> Str
 fn build_pack_paths_script(remote_rel: &str, paths: &[String]) -> String {
     let any_glob = paths.iter().any(|p| has_wildcard(p));
     let rel_q = shell_quote(remote_rel);
+    let size_suffix =
+        format!("sz=$(wc -c < \"$WS/\"{rel_q} | tr -d ' '); echo \"{ARCHIVE_SIZE_MARKER}$sz\"");
     if any_glob {
         let globs = paths
             .iter()
@@ -1098,7 +1286,7 @@ fn build_pack_paths_script(remote_rel: &str, paths: &[String]) -> String {
             .collect::<Vec<_>>()
             .join(" ");
         format!(
-            "set -e; WS=\"$PWD\"; cd \"$WS/repo\"; bash -e -c {} _ \"$WS/{}\"",
+            "set -e; WS=\"$PWD\"; cd \"$WS/repo\"; bash -e -c {} _ \"$WS/{}\"; {size_suffix}",
             shell_quote(&format!(
                 "shopt -s globstar nullglob dotglob; tar -czf \"$1\" -- {globs}"
             )),
@@ -1110,8 +1298,21 @@ fn build_pack_paths_script(remote_rel: &str, paths: &[String]) -> String {
             .map(|p| shell_quote(p))
             .collect::<Vec<_>>()
             .join(" ");
-        format!("set -e; WS=\"$PWD\"; cd \"$WS/repo\"; tar -czf \"$WS/\"{rel_q} -- {args}")
+        format!(
+            "set -e; WS=\"$PWD\"; cd \"$WS/repo\"; tar -czf \"$WS/\"{rel_q} -- {args}; {size_suffix}"
+        )
     }
+}
+
+fn parse_archive_size_marker(logs: &str) -> Option<u64> {
+    for line in logs.lines().rev() {
+        if let Some(rest) = line.trim().strip_prefix(ARCHIVE_SIZE_MARKER) {
+            if let Ok(sz) = rest.trim().parse::<u64>() {
+                return Some(sz);
+            }
+        }
+    }
+    None
 }
 
 fn format_summary(status: &ExecutionView, logs: &str) -> String {

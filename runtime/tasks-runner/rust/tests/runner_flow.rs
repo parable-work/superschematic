@@ -11,7 +11,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use superschematic_tasks_runner::{
     parse_args, parse_args_with_env, ForgeClient, GitMode, ParsedArgs, PodsClient, Runner,
-    RunnerConfig, TasksRunnerEnvConfig,
+    RunnerConfig, TasksRunnerEnvConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -299,8 +299,10 @@ fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
         tasks_runner_pods_url: "http://env-pods:5000".into(),
         tasks_runner_pods_token: "super-secret-pods-tok".into(),
         tasks_runner_pods_template_id: "tpl-env".into(),
+        tasks_runner_pods_base_id: "base-env-1".into(),
         tasks_runner_pods_image_ref: "local:env-shell".into(),
         tasks_runner_pods_trust_class: "untrusted".into(),
+        tasks_runner_cache_mounts: "cargo=/cache/cargo:/root/.cargo:ro".into(),
         tasks_runner_name: "env-runner".into(),
         tasks_runner_trust_class: "untrusted-ci".into(),
         tasks_runner_platform: "linux/arm64".into(),
@@ -309,6 +311,8 @@ fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
         tasks_runner_plan_bin: "/opt/superschematic".into(),
         tasks_runner_plan_image_digest: String::new(),
         tasks_runner_output_store: "/tmp/env-store".into(),
+        tasks_runner_output_store_url: "file:///tmp/env-store".into(),
+        tasks_runner_inline_file_limit_bytes: 2048,
         tasks_runner_git_mode: "clone".into(),
         tasks_runner_pod_ready_timeout_secs: 180,
         tasks_runner_cores: 6,
@@ -337,6 +341,17 @@ fn env_config_defaults_mask_secrets_and_allow_cli_overrides() {
     assert_eq!(cfg.pods_url, "http://env-pods:5000");
     assert_eq!(cfg.pods_token.as_deref(), Some("super-secret-pods-tok"));
     assert_eq!(cfg.pods_template_id.as_deref(), Some("tpl-env"));
+    assert_eq!(cfg.pods_base_id.as_deref(), Some("base-env-1"));
+    assert_eq!(cfg.cache_mounts.len(), 1);
+    assert_eq!(cfg.cache_mounts[0].name, "cargo");
+    assert_eq!(cfg.cache_mounts[0].source, "/cache/cargo");
+    assert_eq!(cfg.cache_mounts[0].mount_path, "/root/.cargo");
+    assert!(cfg.cache_mounts[0].read_only);
+    assert_eq!(
+        cfg.output_store_url.as_deref(),
+        Some("file:///tmp/env-store")
+    );
+    assert_eq!(cfg.inline_file_limit_bytes, 2048);
     assert_eq!(cfg.name, "cli-override");
     assert_eq!(cfg.git_mode, GitMode::Bundle);
     assert_eq!(cfg.cores, 6);
@@ -705,6 +720,8 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
         pods_template_id: None,
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
+        pods_base_id: None,
+        cache_mounts: Vec::new(),
         name: "test-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "darwin/arm64".into(),
@@ -713,6 +730,8 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
         plan_bin: "superschematic".into(),
         plan_image_digest: Some(img.into()),
         output_store: store.path().to_path_buf(),
+        output_store_url: None,
+        inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
         cores: 4,
@@ -898,6 +917,8 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
         pods_template_id: Some("existing-tpl".into()),
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
+        pods_base_id: None,
+        cache_mounts: Vec::new(),
         name: "fail-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -906,6 +927,8 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
         plan_bin: "superschematic".into(),
         plan_image_digest: None,
         output_store: store.path().to_path_buf(),
+        output_store_url: None,
+        inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
         cores: 2,
@@ -1066,6 +1089,8 @@ async fn template_409_reuses_existing_and_sse_decodes_utf8_and_base64_payloads()
         pods_template_id: None,
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
+        pods_base_id: None,
+        cache_mounts: Vec::new(),
         name: "restart-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "darwin/arm64".into(),
@@ -1074,6 +1099,8 @@ async fn template_409_reuses_existing_and_sse_decodes_utf8_and_base64_payloads()
         plan_bin: "superschematic".into(),
         plan_image_digest: Some(img.into()),
         output_store: store.path().to_path_buf(),
+        output_store_url: None,
+        inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
         cores: 2,
@@ -1299,6 +1326,8 @@ async fn bundle_mode_fetches_on_host_and_stages_airgapped_bundle_into_pod() {
         pods_template_id: Some("tpl-airgap".into()),
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
+        pods_base_id: None,
+        cache_mounts: Vec::new(),
         name: "bundle-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -1307,6 +1336,8 @@ async fn bundle_mode_fetches_on_host_and_stages_airgapped_bundle_into_pod() {
         plan_bin: "superschematic".into(),
         plan_image_digest: Some(img.into()),
         output_store: store.path().to_path_buf(),
+        output_store_url: None,
+        inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
         cores: 2,
@@ -1517,6 +1548,8 @@ async fn provision_pod_retries_without_context_on_400_unknown_fields() {
         pods_template_id: Some("tpl-older".into()),
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
+        pods_base_id: None,
+        cache_mounts: Vec::new(),
         name: "compat-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -1525,6 +1558,8 @@ async fn provision_pod_retries_without_context_on_400_unknown_fields() {
         plan_bin: "superschematic".into(),
         plan_image_digest: None,
         output_store: store.path().to_path_buf(),
+        output_store_url: None,
+        inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
         cores: 1,
@@ -1737,6 +1772,8 @@ async fn concurrent_pool_executes_checks_in_parallel_tracks_free_resources_and_d
         pods_template_id: Some("tpl-par".into()),
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
+        pods_base_id: None,
+        cache_mounts: Vec::new(),
         name: "par-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -1745,6 +1782,8 @@ async fn concurrent_pool_executes_checks_in_parallel_tracks_free_resources_and_d
         plan_bin: "superschematic".into(),
         plan_image_digest: None,
         output_store: store.path().to_path_buf(),
+        output_store_url: None,
+        inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/workspace".into(),
         image_map: BTreeMap::new(),
         cores: 4,
@@ -1944,6 +1983,8 @@ async fn image_map_and_workspace_dir_select_per_digest_template_and_cwd() {
         pods_template_id: None,
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
+        pods_base_id: None,
+        cache_mounts: Vec::new(),
         name: "img-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),
@@ -1952,6 +1993,8 @@ async fn image_map_and_workspace_dir_select_per_digest_template_and_cwd() {
         plan_bin: "superschematic".into(),
         plan_image_digest: None,
         output_store: store.path().to_path_buf(),
+        output_store_url: None,
+        inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
         workspace_dir: "/work/ci".into(),
         image_map,
         cores: 2,

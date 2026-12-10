@@ -20,6 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22.1"
+reqwest = { version = "0.13.2", default-features = false, features = ["native-tls", "stream"] }
 serde_json = "1.0.149"
 sha2 = "0.11.1"
 # The version is the release's, which scripts/bump_version.py sets with the
@@ -32,7 +33,7 @@ superschematic-tasks-runner-api = { path = "../schemas/dist/api/tasks-runner", d
 superschematic-tasks-runner-types = { path = "../schemas/dist/types/rust/tasks-runner" }
 superschematic-tasks-sandbox-api-sdk = { path = "../schemas/dist/sdk/rust/tasks-sandbox-api" }
 superschematic-tasks-sandbox-api-types = { path = "../schemas/dist/types/rust/tasks-sandbox-api" }
-tokio = { version = "1.52.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.52.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }

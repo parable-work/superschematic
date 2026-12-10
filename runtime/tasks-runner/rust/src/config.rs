@@ -3,8 +3,13 @@ use std::path::PathBuf;
 
 pub use superschematic_tasks_runner_api::config::{load_config, TasksRunnerEnvConfig};
 pub use superschematic_tasks_runner_types::{GitTransferMode, RunnerServiceStatus};
+pub use superschematic_tasks_sandbox_api_types::CacheMountSpec;
 
 use crate::error::Error;
+
+/// Default maximum payload size (1 MiB) sent via inline base64 `/files` before
+/// switching automatically to streaming `/transfers`.
+pub const DEFAULT_INLINE_FILE_LIMIT_BYTES: u64 = 1_048_576;
 
 /// Strategy used to get repository sources into an execution pod.
 pub type GitMode = GitTransferMode;
@@ -52,16 +57,77 @@ pub fn parse_image_map_list(raw: &str) -> Result<BTreeMap<String, String>, Error
     Ok(map)
 }
 
+/// Parses one cache mount specification in `name=source:mountPath[:ro|rw]` format.
+pub fn parse_cache_mount_entry(raw: &str) -> Result<CacheMountSpec, Error> {
+    let trimmed = raw.trim();
+    let Some((name, spec)) = trimmed.split_once('=') else {
+        return Err(Error::Config(format!(
+            "invalid --cache-mount entry {raw:?}; expected <name>=<source>:<mountPath>[:ro|rw]"
+        )));
+    };
+    let name = name.trim();
+    let spec = spec.trim();
+    if name.is_empty() || spec.is_empty() {
+        return Err(Error::Config(format!(
+            "invalid --cache-mount entry {raw:?}; name, source, and mountPath must be non-empty"
+        )));
+    }
+    let (rest, read_only) = if let Some(prefix) = spec.strip_suffix(":ro") {
+        (prefix, true)
+    } else if let Some(prefix) = spec.strip_suffix(":rw") {
+        (prefix, false)
+    } else if let Some(prefix) = spec.strip_suffix(":true") {
+        (prefix, true)
+    } else if let Some(prefix) = spec.strip_suffix(":false") {
+        (prefix, false)
+    } else {
+        (spec, true)
+    };
+    let Some((source, mount_path)) = rest.rsplit_once(':') else {
+        return Err(Error::Config(format!(
+            "invalid --cache-mount entry {raw:?}; expected <name>=<source>:<mountPath>[:ro|rw]"
+        )));
+    };
+    let source = source.trim();
+    let mount_path = mount_path.trim();
+    if source.is_empty() || mount_path.is_empty() {
+        return Err(Error::Config(format!(
+            "invalid --cache-mount entry {raw:?}; source and mountPath must be non-empty"
+        )));
+    }
+    Ok(CacheMountSpec {
+        name: name.to_string(),
+        source: source.to_string(),
+        mount_path: mount_path.to_string(),
+        read_only,
+    })
+}
+
+/// Parses a comma-separated list of cache mount specifications.
+pub fn parse_cache_mount_list(raw: &str) -> Result<Vec<CacheMountSpec>, Error> {
+    let mut mounts = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        mounts.push(parse_cache_mount_entry(trimmed)?);
+    }
+    Ok(mounts)
+}
+
 /// Runtime configuration for `superschematic-tasks-runner`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RunnerConfig {
     pub forge_url: String,
     pub forge_token: Option<String>,
     pub pods_url: String,
     pub pods_token: Option<String>,
     pub pods_template_id: Option<String>,
+    pub pods_base_id: Option<String>,
     pub pods_image_ref: String,
     pub pods_trust_class: String,
+    pub cache_mounts: Vec<CacheMountSpec>,
     pub name: String,
     pub trust_class: String,
     pub platform: String,
@@ -70,6 +136,8 @@ pub struct RunnerConfig {
     pub plan_bin: String,
     pub plan_image_digest: Option<String>,
     pub output_store: PathBuf,
+    pub output_store_url: Option<String>,
+    pub inline_file_limit_bytes: u64,
     pub workspace_dir: String,
     pub image_map: BTreeMap<String, String>,
     pub cores: u32,
@@ -83,7 +151,7 @@ pub struct RunnerConfig {
 }
 
 /// Outcome of CLI argument parsing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ParsedArgs {
     Run(Box<RunnerConfig>),
     Help(String),
@@ -120,8 +188,10 @@ pub fn usage() -> String {
         "  --forge-token <TOKEN>         Optional Bearer token for the forge API",
         "  --pods-token <TOKEN>          Optional Bearer token for the pods API",
         "  --pods-template-id <ID>       Existing pod template ID (auto-creates one if omitted)",
+        "  --pods-base-id <ID>           Warm copy-on-write base ID (env: TASKS_RUNNER_PODS_BASE_ID)",
         "  --pods-image-ref <REF>        Image reference when creating a pod template [default: local:shell]",
         "  --pods-trust-class <CLASS>    Pod backend trustClass [default: untrusted]",
+        "  --cache-mount <SPEC>          Cache mount <name>=<source>:<mountPath>[:ro|rw] (repeatable; env: TASKS_RUNNER_CACHE_MOUNTS)",
         "  --name <NAME>                 Runner name [default: tasks-runner-1]",
         "  --trust-class <CLASS>         Forge runner trustClass [default: untrusted-ci]",
         "  --platform <OS/ARCH>          Runner platform [default: host os/arch]",
@@ -129,7 +199,9 @@ pub fn usage() -> String {
         "  --task-file <PATH>            Repository-relative path to tasks.json [default: ci/tasks.json]",
         "  --plan-bin <BIN>              Binary invoked inside pods to plan tasks [default: superschematic]",
         "  --plan-image-digest <DIGEST>  Fallback image digest reported for plan checks",
-        "  --output-store <DIR>          Directory for cached plans and output blobs [default: <temp>/superschematic-tasks-runner]",
+        "  --output-store <DIR>          Local directory for git mirrors, plans, and blobs [default: <temp>/superschematic-tasks-runner]",
+        "  --output-store-url <URL>      Output store URL (file://, http(s)://, gs://; env: TASKS_RUNNER_OUTPUT_STORE_URL)",
+        "  --inline-file-limit-bytes <N> Max bytes sent inline via /files before streaming /transfers [default: 1048576]",
         "  --workspace-dir <PATH>        Pod working directory (env: TASKS_RUNNER_WORKSPACE_DIR) [default: /workspace]",
         "  --image-map <DIGEST=REF>      Map task imageDigest to pod imageRef (repeatable; env: TASKS_RUNNER_IMAGE_MAP)",
         "  --cores <N>                   Advertised runner CPU cores [default: 4]",
@@ -175,8 +247,10 @@ where
     let mut pods_url = non_empty(&env_cfg.tasks_runner_pods_url);
     let mut pods_token = non_empty(&env_cfg.tasks_runner_pods_token);
     let mut pods_template_id = non_empty(&env_cfg.tasks_runner_pods_template_id);
+    let mut pods_base_id = non_empty(&env_cfg.tasks_runner_pods_base_id);
     let mut pods_image_ref = env_cfg.tasks_runner_pods_image_ref.clone();
     let mut pods_trust_class = env_cfg.tasks_runner_pods_trust_class.clone();
+    let mut cache_mounts = parse_cache_mount_list(&env_cfg.tasks_runner_cache_mounts)?;
     let mut name = env_cfg.tasks_runner_name.clone();
     let mut trust_class = env_cfg.tasks_runner_trust_class.clone();
     let mut platform =
@@ -188,6 +262,11 @@ where
     let mut output_store = non_empty(&env_cfg.tasks_runner_output_store)
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("superschematic-tasks-runner"));
+    let mut output_store_url = non_empty(&env_cfg.tasks_runner_output_store_url);
+    let mut inline_file_limit_bytes = u64::try_from(env_cfg.tasks_runner_inline_file_limit_bytes)
+        .map_err(|_| {
+        Error::Config("TASKS_RUNNER_INLINE_FILE_LIMIT_BYTES out of range".into())
+    })?;
     let mut workspace_dir = env_cfg.tasks_runner_workspace_dir.clone();
     let mut image_map = parse_image_map_list(&env_cfg.tasks_runner_image_map)?;
     let mut cores = u32::try_from(env_cfg.tasks_runner_cores)
@@ -236,8 +315,13 @@ where
             "--pods-url" => pods_url = Some(next_val(&mut i, inline_val)?),
             "--pods-token" => pods_token = Some(next_val(&mut i, inline_val)?),
             "--pods-template-id" => pods_template_id = Some(next_val(&mut i, inline_val)?),
+            "--pods-base-id" => pods_base_id = Some(next_val(&mut i, inline_val)?),
             "--pods-image-ref" => pods_image_ref = next_val(&mut i, inline_val)?,
             "--pods-trust-class" => pods_trust_class = next_val(&mut i, inline_val)?,
+            "--cache-mount" => {
+                let raw = next_val(&mut i, inline_val)?;
+                cache_mounts.push(parse_cache_mount_entry(&raw)?);
+            }
             "--name" => name = next_val(&mut i, inline_val)?,
             "--trust-class" => trust_class = next_val(&mut i, inline_val)?,
             "--platform" => platform = next_val(&mut i, inline_val)?,
@@ -246,6 +330,13 @@ where
             "--plan-bin" => plan_bin = next_val(&mut i, inline_val)?,
             "--plan-image-digest" => plan_image_digest = Some(next_val(&mut i, inline_val)?),
             "--output-store" => output_store = PathBuf::from(next_val(&mut i, inline_val)?),
+            "--output-store-url" => output_store_url = Some(next_val(&mut i, inline_val)?),
+            "--inline-file-limit-bytes" => {
+                let raw = next_val(&mut i, inline_val)?;
+                inline_file_limit_bytes = raw.parse::<u64>().map_err(|_| {
+                    Error::Config(format!("invalid --inline-file-limit-bytes {raw:?}"))
+                })?;
+            }
             "--workspace-dir" => workspace_dir = next_val(&mut i, inline_val)?,
             "--image-map" => {
                 let raw = next_val(&mut i, inline_val)?;
@@ -312,6 +403,11 @@ where
     if max_concurrency == 0 {
         return Err(Error::Config("--max-concurrency must be at least 1".into()));
     }
+    if inline_file_limit_bytes == 0 {
+        return Err(Error::Config(
+            "--inline-file-limit-bytes must be at least 1".into(),
+        ));
+    }
     if pod_ready_timeout_secs == 0 {
         return Err(Error::Config(
             "--pod-ready-timeout-secs must be at least 1".into(),
@@ -324,8 +420,10 @@ where
         pods_url,
         pods_token,
         pods_template_id,
+        pods_base_id,
         pods_image_ref,
         pods_trust_class,
+        cache_mounts,
         name,
         trust_class,
         platform,
@@ -334,6 +432,8 @@ where
         plan_bin,
         plan_image_digest,
         output_store,
+        output_store_url,
+        inline_file_limit_bytes,
         workspace_dir,
         image_map,
         cores,

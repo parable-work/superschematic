@@ -6,7 +6,7 @@ use superschematic_tasks::{
 use crate::config::RunnerConfig;
 use crate::error::Error;
 use crate::forge::{
-    CheckClaim, InputDigest, OutputKeyBy, PlannedTask, PlannedTaskUse, SubmittedPlan,
+    CheckClaim, InputDigest, OutputKeyBy, PlannedTask, PlannedTaskUse, ServiceSpec, SubmittedPlan,
 };
 
 #[derive(Debug, Clone)]
@@ -17,6 +17,7 @@ struct SectionMeta {
     memory_gb: i64,
     timeout_seconds: i64,
     tier: String,
+    services: Vec<ServiceSpec>,
 }
 
 impl SectionMeta {
@@ -28,6 +29,7 @@ impl SectionMeta {
             memory_gb: 1,
             timeout_seconds: 1800,
             tier: String::from("ci"),
+            services: Vec::new(),
         }
     }
 
@@ -76,7 +78,41 @@ impl SectionMeta {
                 self.tier = t.to_string();
             }
         }
+        if let Some(arr) = obj.get("services").and_then(Value::as_array) {
+            let parsed: Vec<ServiceSpec> = arr.iter().filter_map(parse_service_spec).collect();
+            self.services = parsed;
+        }
     }
+}
+
+fn parse_service_spec(val: &Value) -> Option<ServiceSpec> {
+    let obj = val.as_object()?;
+    let name = obj.get("name")?.as_str()?.trim();
+    let image = obj.get("image")?.as_str()?.trim();
+    if name.is_empty() || image.is_empty() {
+        return None;
+    }
+    let env = obj.get("env").cloned().filter(|v| !v.is_null());
+    let ports = obj.get("ports").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_i64)
+            .filter(|p| *p > 0)
+            .collect::<Vec<_>>()
+    });
+    let tmpfs_mount = obj
+        .get("tmpfsMount")
+        .or_else(|| obj.get("tmpfs_mount"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    Some(ServiceSpec {
+        name: name.to_string(),
+        image: image.to_string(),
+        env,
+        ports: ports.filter(|p| !p.is_empty()),
+        tmpfs_mount,
+    })
 }
 
 /// Translates a decoded [`Plan`] and [`File`] into the forge's [`SubmittedPlan`]
@@ -171,6 +207,11 @@ pub fn translate_plan(
             toolchain,
             platform,
             uses,
+            services: if meta.services.is_empty() {
+                None
+            } else {
+                Some(meta.services)
+            },
         });
     }
 
