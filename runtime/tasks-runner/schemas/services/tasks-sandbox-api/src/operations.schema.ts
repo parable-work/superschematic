@@ -11,8 +11,10 @@ import {
 } from "@superschematic/api";
 import {
   CapabilitiesView,
+  CompleteTransferInput,
   CreatePodInput,
   CreateTemplateInput,
+  CreateTransferInput,
   ExecutionStreamSummary,
   ExecutionView,
   FileContentView,
@@ -21,6 +23,8 @@ import {
   PodView,
   StartExecutionInput,
   TemplateView,
+  TransferContentSummary,
+  TransferView,
   WriteFileInput
 } from "./types.schema";
 
@@ -104,6 +108,39 @@ export class Files {
   @rest(HttpMethod.PUT, "v1/pods/{podId}/files")
   @publicRoute
   writeFile(podId: string, input: WriteFileInput): FileContentView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Transfers {
+  @rest(HttpMethod.POST, "v1/pods/{podId}/transfers")
+  @publicRoute
+  createTransfer(podId: string, input: CreateTransferInput): TransferView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.PUT, "v1/pods/{podId}/transfers/{transferId}/content")
+  @publicRoute
+  @manualRouteRegistration
+  uploadTransferContent(podId: string, transferId: string): TransferContentSummary {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.GET, "v1/pods/{podId}/transfers/{transferId}/content")
+  @publicRoute
+  @manualRouteRegistration
+  @httpBinaryStream({ contentType: "application/octet-stream" })
+  downloadTransferContent(podId: string, transferId: string): TransferContentSummary {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.POST, "v1/pods/{podId}/transfers/{transferId}/complete")
+  @publicRoute
+  completeTransfer(
+    podId: string,
+    transferId: string,
+    input: CompleteTransferInput
+  ): TransferView {
     throw new Error("schema declaration only");
   }
 }

@@ -12,13 +12,19 @@ pub mod forge;
 pub mod plan;
 pub mod pods;
 pub mod runner;
+pub mod store;
 
 pub use config::{
-    default_host_platform, load_config, parse_args, parse_args_with_env, parse_git_mode, usage,
-    GitMode, GitTransferMode, ParsedArgs, RunnerConfig, RunnerServiceStatus, TasksRunnerEnvConfig,
+    default_host_platform, load_config, parse_args, parse_args_with_env, parse_cache_mount_entry,
+    parse_cache_mount_list, parse_git_mode, parse_image_map_entry, parse_image_map_list, usage,
+    CacheMountSpec, GitMode, GitTransferMode, ParsedArgs, RunnerConfig, RunnerServiceStatus,
+    TasksRunnerEnvConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 pub use error::Error;
-pub use forge::ForgeClient;
+pub use forge::{ForgeClient, ServiceSpec};
 pub use plan::translate_plan;
-pub use pods::PodsClient;
-pub use runner::Runner;
+pub use pods::{PodsClient, ServiceContainerSpec, TransferDirection, TransferView};
+pub use runner::{
+    build_pack_paths_script, build_task_run_script, canonical_paths_digest_from_archive, Runner,
+};
+pub use store::{open_output_store, sha256_file, HttpObjectStore, LocalFileStore, OutputStore};

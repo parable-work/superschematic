@@ -4,7 +4,7 @@ pub use superschematic_tasks_forge_api_types::{
     CheckOutputListView, CheckOutputView, CheckResult, CheckView, ClaimCheckInput, ClaimedCheck,
     ClaimedUsedOutput, InputDigest, OutputKeyBy, OutputKind, PlannedTask, PlannedTaskUse,
     RegisterRunnerInput, ReportCheckInput, ReportCheckOutputInput, ReportPlanInput,
-    ReportPlanResult, RunnerListView, RunnerStatus, RunnerView, SubmittedPlan,
+    ReportPlanResult, RunnerListView, RunnerStatus, RunnerView, ServiceSpec, SubmittedPlan,
 };
 
 use crate::error::{format_api_error, Error};

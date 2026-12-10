@@ -1,26 +1,35 @@
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use superschematic_tasks_sandbox_api_sdk::namespaces::executions::StreamExecutionEventsQueryParams;
 use superschematic_tasks_sandbox_api_sdk::namespaces::files::ReadFileQueryParams;
 use superschematic_tasks_sandbox_api_sdk::runtime::RequestOptions;
 use superschematic_tasks_sandbox_api_sdk::{ClientConfig, SDKError, TasksSandboxApiSdk};
 pub use superschematic_tasks_sandbox_api_types::{
-    CapabilitiesView, CreatePodInput, CreateTemplateInput, ExecutionStreamSummary, ExecutionView,
-    FileContentView, PodAcceptedView, PodTerminationView, PodView, ProfileCapabilityView,
-    StartExecutionInput, TemplateView, WriteFileInput,
+    CacheMountSpec, CapabilitiesView, CompleteTransferInput, CreatePodInput, CreateTemplateInput,
+    CreateTransferInput, ExecutionStreamSummary, ExecutionView, FileContentView, PodAcceptedView,
+    PodTerminationView, PodView, ProfileCapabilityView, ServiceContainerSpec, StartExecutionInput,
+    TemplateView, TransferContentSummary, TransferDirection, TransferView, WriteFileInput,
 };
+use tokio::io::AsyncWriteExt;
 
 use crate::error::{format_api_error, Error};
+use crate::store::{hex_encode, sha256_file};
 
 const DEFAULT_PODS_TIMEOUT_MS: u64 = 120_000;
+const STREAM_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// HTTP client for the schema-defined `tasks-sandbox-api` (`/api/v1/pods`) backend.
 #[derive(Clone)]
 pub struct PodsClient {
+    base_url: String,
+    token: Option<String>,
     sdk: TasksSandboxApiSdk,
+    http: reqwest::Client,
     poll_interval: Duration,
 }
 
@@ -29,10 +38,21 @@ impl PodsClient {
     pub fn new(base_url: impl Into<String>, token: Option<String>) -> Result<Self, Error> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
         let token = token.filter(|t| !t.trim().is_empty());
-        let config = ClientConfig::with_base_url(base_url, token, Some(DEFAULT_PODS_TIMEOUT_MS));
+        let config = ClientConfig::with_base_url(
+            base_url.clone(),
+            token.clone(),
+            Some(DEFAULT_PODS_TIMEOUT_MS),
+        );
         let sdk = TasksSandboxApiSdk::new(config).map_err(|err| map_sdk_error("pods.init", err))?;
+        let http = reqwest::Client::builder()
+            .timeout(STREAM_TRANSFER_TIMEOUT)
+            .build()
+            .map_err(|err| Error::Pods(format!("building streaming HTTP client: {err}")))?;
         Ok(Self {
+            base_url,
+            token,
             sdk,
+            http,
             poll_interval: Duration::from_millis(150),
         })
     }
@@ -254,6 +274,303 @@ impl PodsClient {
         Ok(decoded)
     }
 
+    /// Initiates a streaming file transfer (`POST /api/v1/pods/{pod_id}/transfers`).
+    pub async fn create_transfer(
+        &self,
+        pod_id: &str,
+        idempotency_key: &str,
+        req: CreateTransferInput,
+    ) -> Result<TransferView, Error> {
+        let opts = RequestOptions::with_header("Idempotency-Key", idempotency_key, None, None);
+        self.sdk
+            .transfers
+            .create_transfer(pod_id.to_string(), req, Some(&opts))
+            .await
+            .map_err(|err| map_sdk_error("transfers.create_transfer", err))
+    }
+
+    /// Commits a streaming file transfer (`POST /api/v1/pods/{pod_id}/transfers/{transfer_id}/complete`).
+    pub async fn complete_transfer(
+        &self,
+        pod_id: &str,
+        transfer_id: &str,
+        actual_sha256: &str,
+    ) -> Result<TransferView, Error> {
+        let idempotency_key = format!("complete-{transfer_id}");
+        let opts = RequestOptions::with_header("Idempotency-Key", idempotency_key, None, None);
+        self.sdk
+            .transfers
+            .complete_transfer(
+                pod_id.to_string(),
+                transfer_id.to_string(),
+                CompleteTransferInput {
+                    actual_sha256: actual_sha256.to_string(),
+                },
+                Some(&opts),
+            )
+            .await
+            .map_err(|err| map_sdk_error("transfers.complete_transfer", err))
+    }
+
+    /// Uploads a local file into the pod workspace. Files up to `inline_limit_bytes`
+    /// use inline `/files`; larger files stream via `/transfers` with automatic
+    /// fallback to `/files` on servers that return 404/405/501 for `/transfers`.
+    pub async fn upload_file_from_path(
+        &self,
+        pod_id: &str,
+        workspace_path: &str,
+        local_path: &Path,
+        mode: Option<&str>,
+        inline_limit_bytes: u64,
+    ) -> Result<String, Error> {
+        let (sha256, size_bytes) = sha256_file(local_path).await?;
+        if size_bytes <= inline_limit_bytes {
+            let bytes = tokio::fs::read(local_path).await?;
+            self.put_file(pod_id, workspace_path, &bytes, mode).await?;
+            return Ok(sha256);
+        }
+
+        let mut idem_hasher = Sha256::new();
+        idem_hasher.update(workspace_path.as_bytes());
+        idem_hasher.update(b"\0");
+        idem_hasher.update(sha256.as_bytes());
+        let idem_hash = hex_encode(&idem_hasher.finalize());
+        let idem = format!("upload-{pod_id}-{}", &idem_hash[..16]);
+        let transfer = match self
+            .create_transfer(
+                pod_id,
+                &idem,
+                CreateTransferInput {
+                    direction: TransferDirection::Upload,
+                    workspace_path: workspace_path.to_string(),
+                    file_mode: mode.map(str::to_string),
+                    expected_sha256: Some(sha256.clone()),
+                    size_bytes: i64::try_from(size_bytes).ok(),
+                },
+            )
+            .await
+        {
+            Ok(view) => view,
+            Err(Error::Http {
+                status: 404 | 405 | 501,
+                ..
+            }) => {
+                let bytes = tokio::fs::read(local_path).await?;
+                self.put_file(pod_id, workspace_path, &bytes, mode).await?;
+                return Ok(sha256);
+            }
+            Err(err) => return Err(err),
+        };
+
+        let target_url = self.resolve_transfer_content_url(
+            pod_id,
+            &transfer.id,
+            transfer.content_path.as_deref(),
+            transfer.staging_uri.as_deref(),
+        );
+        let file = tokio::fs::File::open(local_path).await?;
+        let mut req = self
+            .http
+            .put(&target_url)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::CONTENT_LENGTH, size_bytes)
+            .body(reqwest::Body::from(file));
+        if same_origin(&self.base_url, &target_url) {
+            if let Some(ref tok) = self.token {
+                req = req.bearer_auth(tok);
+            }
+        }
+        let resp = req.send().await.map_err(|err| {
+            Error::Pods(format!("uploading transfer content to {target_url}: {err}"))
+        })?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(Error::Http {
+                status,
+                url: target_url,
+                message: body,
+            });
+        }
+
+        let _ = self
+            .complete_transfer(pod_id, &transfer.id, &sha256)
+            .await?;
+        Ok(sha256)
+    }
+
+    /// Downloads a workspace file to `dest_path`, returning `(sha256_hex, size_bytes)`.
+    /// Uses inline `/files` when `known_size_bytes <= Some(inline_limit_bytes)`, and
+    /// streams via `/transfers` otherwise (falling back to `/files` on 404/405/501).
+    pub async fn download_file_to_path(
+        &self,
+        pod_id: &str,
+        workspace_path: &str,
+        dest_path: &Path,
+        known_size_bytes: Option<u64>,
+        inline_limit_bytes: u64,
+    ) -> Result<(String, u64), Error> {
+        if known_size_bytes.is_some_and(|sz| sz <= inline_limit_bytes) {
+            return self
+                .download_inline_to_path(pod_id, workspace_path, dest_path)
+                .await;
+        }
+
+        let idem = format!(
+            "download-{pod_id}-{}",
+            &hex_encode(&Sha256::digest(workspace_path.as_bytes()))[..16]
+        );
+        let transfer = match self
+            .create_transfer(
+                pod_id,
+                &idem,
+                CreateTransferInput {
+                    direction: TransferDirection::Download,
+                    workspace_path: workspace_path.to_string(),
+                    file_mode: None,
+                    expected_sha256: None,
+                    size_bytes: known_size_bytes.and_then(|s| i64::try_from(s).ok()),
+                },
+            )
+            .await
+        {
+            Ok(view) => view,
+            Err(Error::Http {
+                status: 404 | 405 | 501,
+                ..
+            }) => {
+                return self
+                    .download_inline_to_path(pod_id, workspace_path, dest_path)
+                    .await;
+            }
+            Err(err) => return Err(err),
+        };
+
+        let custom_download_url = self.resolve_custom_download_url(
+            transfer.content_path.as_deref(),
+            transfer.staging_uri.as_deref(),
+        );
+        let mut response = if let Some(download_url) = custom_download_url {
+            let mut req = self.http.get(&download_url);
+            if same_origin(&self.base_url, &download_url) {
+                if let Some(ref tok) = self.token {
+                    req = req.bearer_auth(tok);
+                }
+            }
+            let resp = req.send().await.map_err(|err| {
+                Error::Pods(format!(
+                    "downloading transfer content from {download_url}: {err}"
+                ))
+            })?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(Error::Http {
+                    status,
+                    url: download_url,
+                    message: body,
+                });
+            }
+            resp
+        } else {
+            let stream = self
+                .sdk
+                .transfers
+                .download_transfer_content(pod_id.to_string(), transfer.id.clone(), None)
+                .await
+                .map_err(|err| map_sdk_error("transfers.download_transfer_content", err))?;
+            stream.response
+        };
+
+        if let Some(parent) = dest_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let mut out = tokio::fs::File::create(dest_path).await?;
+        let mut hasher = Sha256::new();
+        let mut total: u64 = 0;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|err| Error::Pods(format!("reading transfer download stream: {err}")))?
+        {
+            hasher.update(&chunk);
+            out.write_all(&chunk).await?;
+            total = total.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        }
+        out.flush().await?;
+        let actual_sha256 = hex_encode(&hasher.finalize());
+        if let Some(ref expected) = transfer.expected_sha256 {
+            let expected_hex = expected.strip_prefix("sha256:").unwrap_or(expected);
+            if !expected_hex.is_empty() && expected_hex != actual_sha256 {
+                let _ = tokio::fs::remove_file(dest_path).await;
+                return Err(Error::Pods(format!(
+                    "transfer {} digest mismatch: expected {expected_hex}, got {actual_sha256}",
+                    transfer.id
+                )));
+            }
+        }
+        match self
+            .complete_transfer(pod_id, &transfer.id, &actual_sha256)
+            .await
+        {
+            Ok(_)
+            | Err(Error::Http {
+                status: 404 | 409, ..
+            }) => {}
+            Err(err) => return Err(err),
+        }
+        Ok((actual_sha256, total))
+    }
+
+    async fn download_inline_to_path(
+        &self,
+        pod_id: &str,
+        workspace_path: &str,
+        dest_path: &Path,
+    ) -> Result<(String, u64), Error> {
+        let bytes = self.get_file(pod_id, workspace_path).await?;
+        if let Some(parent) = dest_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        tokio::fs::write(dest_path, &bytes).await?;
+        let sha256 = hex_encode(&Sha256::digest(&bytes));
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        Ok((sha256, size))
+    }
+
+    fn resolve_custom_download_url(
+        &self,
+        content_path: Option<&str>,
+        staging_uri: Option<&str>,
+    ) -> Option<String> {
+        for candidate in [content_path, staging_uri].into_iter().flatten() {
+            let trimmed = candidate.trim();
+            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                return Some(trimmed.to_string());
+            }
+            if trimmed.starts_with('/') {
+                return Some(format!("{}{trimmed}", self.base_url));
+            }
+        }
+        None
+    }
+
+    fn resolve_transfer_content_url(
+        &self,
+        pod_id: &str,
+        transfer_id: &str,
+        content_path: Option<&str>,
+        staging_uri: Option<&str>,
+    ) -> String {
+        if let Some(custom) = self.resolve_custom_download_url(content_path, staging_uri) {
+            return custom;
+        }
+        format!(
+            "{}/api/v1/pods/{pod_id}/transfers/{transfer_id}/content",
+            self.base_url
+        )
+    }
+
     /// Terminates a pod (`DELETE /api/v1/pods/{pod_id}`).
     pub async fn delete_pod(&self, pod_id: &str) -> Result<(), Error> {
         match self.sdk.pods.delete_pod(pod_id.to_string(), None).await {
@@ -379,4 +696,17 @@ fn extract_event_text(val: &Value) -> Option<String> {
         }
     }
     None
+}
+
+fn extract_origin(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    Some((scheme, authority))
+}
+
+fn same_origin(base: &str, candidate: &str) -> bool {
+    match (extract_origin(base), extract_origin(candidate)) {
+        (Some(a), Some(b)) => a.0.eq_ignore_ascii_case(b.0) && a.1.eq_ignore_ascii_case(b.1),
+        _ => false,
+    }
 }

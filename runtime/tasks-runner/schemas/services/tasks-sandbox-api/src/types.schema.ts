@@ -30,9 +30,33 @@ export abstract class TemplateView {
   defaultWorkdir: Nullable<string>;
 }
 
+export enum TransferDirection {
+  Upload = "upload",
+  Download = "download"
+}
+
+export abstract class CacheMountSpec {
+  name: Validate<string, { minLength: 1; maxLength: 128 }>;
+  source: Validate<string, { minLength: 1; maxLength: 512 }>;
+  mountPath: Validate<string, { minLength: 1; maxLength: 512 }>;
+  readOnly: boolean;
+}
+
+export abstract class ServiceContainerSpec {
+  name: Validate<string, { minLength: 1; maxLength: 128 }>;
+  image: Validate<string, { minLength: 1; maxLength: 512 }>;
+  env: Nullable<Generic.JSON>;
+  ports: Nullable<Generic.Int64[]>;
+  tmpfsMount: Nullable<Validate<string, { minLength: 1; maxLength: 512 }>>;
+}
+
 export abstract class CreatePodInput {
   templateId: Validate<string, { minLength: 1 }>;
   trustClass: Nullable<Validate<string, { minLength: 1; maxLength: 64 }>>;
+  baseId: Nullable<Validate<string, { minLength: 1; maxLength: 128 }>>;
+  workdir: Nullable<Validate<string, { minLength: 1; maxLength: 256 }>>;
+  cacheMounts: Nullable<CacheMountSpec[]>;
+  services: Nullable<ServiceContainerSpec[]>;
   context: Nullable<Generic.JSON>;
   labels: Nullable<Generic.JSON>;
 }
@@ -94,4 +118,36 @@ export abstract class FileContentView {
   sizeBytes: Nullable<Generic.Int64>;
   sha256: Nullable<string>;
   mode: Nullable<string>;
+}
+
+export abstract class CreateTransferInput {
+  direction: TransferDirection;
+  workspacePath: Validate<string, { minLength: 1; maxLength: 1024 }>;
+  fileMode: Nullable<Validate<string, { maxLength: 8 }>>;
+  expectedSha256: Nullable<Validate<string, { maxLength: 128 }>>;
+  sizeBytes: Nullable<Validate<Generic.Int64, { min: 0 }>>;
+}
+
+export abstract class TransferView {
+  id: string;
+  podId: Nullable<string>;
+  direction: Nullable<TransferDirection>;
+  workspacePath: Nullable<string>;
+  fileMode: Nullable<string>;
+  expectedSha256: Nullable<string>;
+  sizeBytes: Nullable<Generic.Int64>;
+  stagingUri: Nullable<string>;
+  contentPath: Nullable<string>;
+  state: Nullable<string>;
+  expiresAt: Nullable<string>;
+}
+
+export abstract class CompleteTransferInput {
+  actualSha256: Validate<string, { minLength: 16; maxLength: 128 }>;
+}
+
+export abstract class TransferContentSummary {
+  transferId: string;
+  sizeBytes: Generic.Int64;
+  sha256: Nullable<string>;
 }

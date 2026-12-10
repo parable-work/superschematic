@@ -72,6 +72,14 @@ export abstract class ClaimedUsedOutput {
   contentDigest: Nullable<string>;
 }
 
+export abstract class ServiceSpec {
+  name: Validate<string, { minLength: 1; maxLength: 128 }>;
+  image: Validate<string, { minLength: 1; maxLength: 512 }>;
+  env: Nullable<Generic.JSON>;
+  ports: Nullable<Generic.Int64[]>;
+  tmpfsMount: Nullable<Validate<string, { minLength: 1; maxLength: 512 }>>;
+}
+
 export abstract class CheckClaim {
   check: ClaimedCheck;
   repository: string;
@@ -82,6 +90,7 @@ export abstract class CheckClaim {
   toolchain: Nullable<string>;
   platform: Nullable<string>;
   uses: Nullable<ClaimedUsedOutput[]>;
+  services: Nullable<ServiceSpec[]>;
   cores: Nullable<Generic.Int64>;
   memoryGb: Nullable<Generic.Int64>;
   timeoutSeconds: Nullable<Generic.Int64>;
@@ -132,6 +141,7 @@ export abstract class PlannedTask {
   toolchain: Nullable<string>;
   platform: Nullable<string>;
   uses: PlannedTaskUse[];
+  services: Nullable<ServiceSpec[]>;
 }
 
 export abstract class SubmittedPlan {
