@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,7 +10,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::{json, Value};
 use superschematic_tasks_runner::{
-    parse_args, ForgeClient, ParsedArgs, PodsClient, Runner, RunnerConfig,
+    parse_args, ForgeClient, GitMode, ParsedArgs, PodsClient, Runner, RunnerConfig,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -180,6 +181,10 @@ fn parse_args_supports_all_flags_and_validation() {
         "arm64",
         "--poll-interval-ms",
         "100",
+        "--git-mode",
+        "clone",
+        "--pod-ready-timeout-secs",
+        "300",
         "--once",
     ])
     .expect("parse valid args");
@@ -204,30 +209,65 @@ fn parse_args_supports_all_flags_and_validation() {
     assert_eq!(cfg.memory_gb, 16);
     assert_eq!(cfg.labels, vec!["gpu", "arm64"]);
     assert_eq!(cfg.poll_interval_ms, 100);
+    assert_eq!(cfg.git_mode, GitMode::Clone);
+    assert_eq!(cfg.pod_ready_timeout_secs, 300);
     assert!(cfg.once);
 
+    // Defaults use bundle mode and 240s readiness timeout.
+    let ParsedArgs::Run(defaults) =
+        parse_args(["--forge-url", "http://x", "--pods-url", "http://y"]).unwrap()
+    else {
+        panic!("expected Run");
+    };
+    assert_eq!(defaults.git_mode, GitMode::Bundle);
+    assert_eq!(defaults.pod_ready_timeout_secs, 240);
+}
+
+#[test]
+fn parse_args_help_and_invalid_flags() {
     assert!(matches!(
         parse_args(["--help"]).unwrap(),
         ParsedArgs::Help(_)
     ));
-    assert!(parse_args(["--forge-url", "http://x"]).is_err());
-    assert!(parse_args([
-        "--forge-url",
-        "http://x",
-        "--pods-url",
-        "http://y",
-        "--cores",
-        "0"
-    ])
-    .is_err());
-    assert!(parse_args([
-        "--forge-url",
-        "http://x",
-        "--pods-url",
-        "http://y",
-        "--bogus"
-    ])
-    .is_err());
+    for bad in [
+        vec!["--forge-url", "http://x"],
+        vec![
+            "--forge-url",
+            "http://x",
+            "--pods-url",
+            "http://y",
+            "--cores",
+            "0",
+        ],
+        vec![
+            "--forge-url",
+            "http://x",
+            "--pods-url",
+            "http://y",
+            "--git-mode",
+            "svn",
+        ],
+        vec![
+            "--forge-url",
+            "http://x",
+            "--pods-url",
+            "http://y",
+            "--pod-ready-timeout-secs",
+            "0",
+        ],
+        vec![
+            "--forge-url",
+            "http://x",
+            "--pods-url",
+            "http://y",
+            "--bogus",
+        ],
+    ] {
+        assert!(
+            parse_args(bad.clone()).is_err(),
+            "expected error for {bad:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -502,6 +542,8 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
         memory_gb: 8,
         labels: vec!["fast".into()],
         poll_interval_ms: 10,
+        git_mode: GitMode::Clone,
+        pod_ready_timeout_secs: 30,
         once: true,
     };
 
@@ -704,6 +746,8 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
         memory_gb: 4,
         labels: vec![],
         poll_interval_ms: 10,
+        git_mode: GitMode::Clone,
+        pod_ready_timeout_secs: 30,
         once: true,
     };
 
@@ -891,6 +935,8 @@ async fn template_409_reuses_existing_and_sse_decodes_utf8_and_base64_payloads()
         memory_gb: 4,
         labels: vec![],
         poll_interval_ms: 10,
+        git_mode: GitMode::Clone,
+        pod_ready_timeout_secs: 30,
         once: true,
     };
 
@@ -919,5 +965,327 @@ async fn template_409_reuses_existing_and_sse_decodes_utf8_and_base64_payloads()
     assert!(
         summary.contains("base64-decoded-line"),
         "summary={summary:?}"
+    );
+}
+
+#[tokio::test]
+async fn bundle_mode_fetches_on_host_and_stages_airgapped_bundle_into_pod() {
+    let repo_dir = TempDir::new("src-repo");
+    let run_git = |args: &[&str]| -> String {
+        let out = Command::new("git")
+            .current_dir(repo_dir.path())
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    run_git(&["init", "-q"]);
+    run_git(&["config", "user.name", "Test User"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let task_file_json = json!({
+        "version": 2,
+        "image": img,
+        "platform": "linux/amd64",
+        "tasks": {
+            "hello": {
+                "run": ["cat", "hello.txt"],
+                "hermetic": true
+            }
+        }
+    })
+    .to_string();
+
+    fs::create_dir_all(repo_dir.path().join("ci")).unwrap();
+    fs::write(repo_dir.path().join("ci/tasks.json"), &task_file_json).unwrap();
+    fs::write(repo_dir.path().join("hello.txt"), "airgapped-ok\n").unwrap();
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-q", "-m", "initial"]);
+    let sha = run_git(&["rev-parse", "HEAD"]);
+    let clone_url = format!("file://{}", repo_dir.path().display());
+
+    let work_hello = "9".repeat(64);
+    let key_hello = "8".repeat(64);
+    let plan_json = json!({
+        "version": 2,
+        "keyVersion": "3:sha1",
+        "commit": sha,
+        "order": ["hello"],
+        "tasks": {
+            "hello": {
+                "workHash": work_hello,
+                "key": key_hello
+            }
+        }
+    })
+    .to_string();
+
+    let queue = Arc::new(Mutex::new(VecDeque::from([
+        json!({
+            "check": { "id": "chk-bundle-plan", "name": "plan", "pipelineRunId": "run-b", "sha": sha },
+            "repository": "acme/airgapped",
+            "gitCloneUrl": clone_url,
+            "sha": sha,
+            "tier": "pr",
+            "imageDigest": img,
+            "platform": "linux/amd64",
+            "uses": [],
+            "cores": 1,
+            "memoryGb": 1,
+            "timeoutSeconds": 120,
+            "leaseToken": "lease-bp"
+        }),
+        json!({
+            "check": { "id": "chk-bundle-hello", "name": "hello", "pipelineRunId": "run-b", "sha": sha },
+            "repository": "acme/airgapped",
+            "gitCloneUrl": clone_url,
+            "sha": sha,
+            "tier": "pr",
+            "imageDigest": img,
+            "platform": "linux/amd64",
+            "uses": [],
+            "cores": 1,
+            "memoryGb": 1,
+            "timeoutSeconds": 120,
+            "leaseToken": "lease-bh"
+        }),
+    ])));
+
+    let q_ref = Arc::clone(&queue);
+    let forge_url = start_mock_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/v2/runners/register") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"id": "runner-bundle-1"}}).to_string(),
+        ),
+        ("POST", "/v2/runners/claim") => {
+            if let Some(next) = q_ref.lock().unwrap().pop_front() {
+                (
+                    200,
+                    "application/json".into(),
+                    json!({"data": next}).to_string(),
+                )
+            } else {
+                (
+                    200,
+                    "application/json".into(),
+                    json!({"data": null}).to_string(),
+                )
+            }
+        }
+        ("POST", p) if p.ends_with("/plan") || p.ends_with("/report") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"ok": true}}).to_string(),
+        ),
+        _ => (
+            404,
+            "application/json".into(),
+            json!({"error": "not found"}).to_string(),
+        ),
+    })
+    .await;
+
+    type UploadedBundles = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+    let uploaded_bundles: UploadedBundles = Arc::new(Mutex::new(Vec::new()));
+    let exec_shells: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let pod_counter = Arc::new(Mutex::new(0u32));
+    let ub_ref = Arc::clone(&uploaded_bundles);
+    let es_ref = Arc::clone(&exec_shells);
+    let pc_ref = Arc::clone(&pod_counter);
+    let plan_b64 = BASE64.encode(plan_json.as_bytes());
+    let file_b64 = BASE64.encode(task_file_json.as_bytes());
+
+    let pods_url = start_mock_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/capabilities") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"profiles": [{"profileId": "airgap-v1"}]}}).to_string(),
+        ),
+        ("POST", "/api/v1/pods") => {
+            let mut n = pc_ref.lock().unwrap();
+            *n += 1;
+            (
+                201,
+                "application/json".into(),
+                json!({"data": {"podId": format!("pod-b-{}", *n)}}).to_string(),
+            )
+        }
+        ("GET", p)
+            if p.starts_with("/api/v1/pods/")
+                && !p.contains("/executions")
+                && !p.contains("/files") =>
+        {
+            (
+                200,
+                "application/json".into(),
+                json!({"data": {"state": "running", "runtimeEpoch": 1, "readiness": {"commands_ready": true}}})
+                    .to_string(),
+            )
+        }
+        ("PUT", p) if p.ends_with("/files") => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            let path = body["path"].as_str().unwrap().to_string();
+            let bytes = BASE64
+                .decode(body["contentBase64"].as_str().unwrap())
+                .unwrap();
+            ub_ref.lock().unwrap().push((path, bytes));
+            (
+                200,
+                "application/json".into(),
+                json!({"data": {"ok": true}}).to_string(),
+            )
+        }
+        ("POST", p) if p.ends_with("/executions") => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            es_ref
+                .lock()
+                .unwrap()
+                .push(body["shell"].as_str().unwrap().to_string());
+            (
+                201,
+                "application/json".into(),
+                json!({"data": {"id": "exec-b"}}).to_string(),
+            )
+        }
+        ("GET", p) if p.contains("/executions/") && !p.ends_with("/events?cursor=0") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"state": "exited", "exitCode": 0}}).to_string(),
+        ),
+        ("GET", p) if p.ends_with("/events?cursor=0") => (
+            200,
+            "text/event-stream".into(),
+            "data: {\"payload\":\"ok\\n\",\"encoding\":\"utf8\"}\n\n".into(),
+        ),
+        ("GET", p) if p.ends_with("path=plan.json") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"contentBase64": plan_b64}}).to_string(),
+        ),
+        ("GET", p) if p.contains("tasks.json") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"contentBase64": file_b64}}).to_string(),
+        ),
+        ("DELETE", p) if p.starts_with("/api/v1/pods/") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"terminated": true}}).to_string(),
+        ),
+        _ => (
+            404,
+            "application/json".into(),
+            json!({"error": "not found"}).to_string(),
+        ),
+    })
+    .await;
+
+    let store = TempDir::new("bundle-store");
+    let cfg = RunnerConfig {
+        forge_url: forge_url.clone(),
+        forge_token: None,
+        pods_url: pods_url.clone(),
+        pods_token: None,
+        pods_template_id: Some("tpl-airgap".into()),
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        name: "bundle-runner".into(),
+        trust_class: "untrusted-ci".into(),
+        platform: "linux/amd64".into(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: Some(img.into()),
+        output_store: store.path().to_path_buf(),
+        cores: 2,
+        memory_gb: 4,
+        labels: vec![],
+        poll_interval_ms: 10,
+        git_mode: GitMode::Bundle,
+        pod_ready_timeout_secs: 30,
+        once: true,
+    };
+
+    let mut runner = Runner::with_clients(
+        cfg,
+        ForgeClient::new(&forge_url, None),
+        PodsClient::new(&pods_url, None).with_poll_interval(Duration::from_millis(5)),
+    );
+    let count = runner.run().await.expect("bundle mode run");
+    assert_eq!(count, 2, "expected plan + hello checks");
+
+    // Both checks uploaded `.repo.bundle` and never passed the clone URL into any pod shell.
+    let bundles = uploaded_bundles.lock().unwrap();
+    assert_eq!(bundles.len(), 2);
+    assert_eq!(bundles[0].0, ".repo.bundle");
+    assert_eq!(bundles[1].0, ".repo.bundle");
+    assert!(!bundles[0].1.is_empty());
+
+    let shells = exec_shells.lock().unwrap();
+    assert!(shells.len() >= 2);
+    for sh in shells.iter() {
+        assert!(
+            !sh.contains(&clone_url),
+            "pod shell must never contain network clone URL: {sh}"
+        );
+        assert!(
+            !sh.contains("git clone"),
+            "bundle mode must not invoke git clone inside pod: {sh}"
+        );
+    }
+    assert!(shells[0].contains("$WS/.repo.bundle"));
+    assert!(shells[0].contains("refs/tmp/chk-bundle-plan"));
+
+    // Prove the uploaded bundle bytes actually restore the exact commit SHA offline.
+    let verify_dir = TempDir::new("bundle-verify");
+    let bundle_file = verify_dir.path().join("staged.bundle");
+    fs::write(&bundle_file, &bundles[0].1).unwrap();
+    let dest_repo = verify_dir.path().join("repo");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .arg(&dest_repo)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&dest_repo)
+        .args(["fetch", "-q", "--no-tags"])
+        .arg(&bundle_file)
+        .arg("refs/tmp/chk-bundle-plan")
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&dest_repo)
+        .args(["checkout", "-q", "--detach", "FETCH_HEAD"])
+        .status()
+        .unwrap()
+        .success());
+    let restored_sha = String::from_utf8_lossy(
+        &Command::new("git")
+            .arg("-C")
+            .arg(&dest_repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .trim()
+    .to_string();
+    assert_eq!(restored_sha, sha);
+    assert_eq!(
+        fs::read_to_string(dest_repo.join("hello.txt")).unwrap(),
+        "airgapped-ok\n"
     );
 }
