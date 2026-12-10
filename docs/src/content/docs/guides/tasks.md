@@ -841,12 +841,16 @@ same bytes.
 ### Read the file
 
 The shape is defined once, as Go types in the public package
-`github.com/parable-work/superschematic/tasks`. A Go reader decodes task
-files and plans with `tasks.Decode` and `tasks.DecodePlan`, and computes
-content digests and completed keys with `tasks.DigestPaths`,
-`tasks.DigestImage`, `tasks.DigestValue` and `tasks.CompleteKey`. A
-reader in another language generates its types from the JSON Schema, so
-nobody writes a mirror by hand:
+`github.com/parable-work/superschematic/tasks` and mirrored in the
+official Rust crate `superschematic-tasks` (`runtime/tasks/rust`). A Go
+reader decodes task files and plans with `tasks.Decode` and
+`tasks.DecodePlan`, and computes content digests and completed keys with
+`tasks.DigestPaths`, `tasks.DigestImage`, `tasks.DigestValue` and
+`tasks.CompleteKey`; a Rust reader uses `decode_file`, `decode_plan`,
+`File::work_hash`, `digest_paths`, `digest_image`, `digest_value`,
+`complete_key`, and `covers` / `match_exact` / `may_write_under` from
+`superschematic-tasks`. A reader in another language generates its types
+from the JSON Schema, so nobody writes a mirror by hand:
 
 ```sh
 superschematic json-schema --task-file > task-file.schema.json
