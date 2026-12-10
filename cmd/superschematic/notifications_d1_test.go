@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,8 +9,6 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/cli"
-	"github.com/parable-work/superschematic/internal/generator/tsgen"
-	"github.com/parable-work/superschematic/internal/testpaths"
 )
 
 // ticketsStack deploys tickets-api over tickets-db (#702): on this machine,
@@ -196,19 +193,7 @@ func TestNotificationsOnD1(t *testing.T) {
 	if testing.Short() {
 		return
 	}
-	bun, err := exec.LookPath("bun")
-	if err != nil {
-		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
-	}
-	paths := testpaths.Local(t)
-	install := exec.Command(bun, "install")
-	install.Dir = out
-	if output, err := install.CombinedOutput(); err != nil {
-		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
-	}
-	if err := tsgen.LinkWorkspaceProviderRuntime(out); err != nil {
-		t.Fatal(err)
-	}
+	_, paths := installGeneratedWorkspace(t, out)
 	tsc := filepath.Join(paths.HTTPRuntimeTypeScript, "node_modules", ".bin", "tsc")
 	for _, server := range []string{"tickets-api", "tickets-api-notify", "tickets-api-hear-cleared", "tickets-api-duty-deadlines"} {
 		check := exec.Command(tsc, "--noEmit", "-p", "tsconfig.json")
