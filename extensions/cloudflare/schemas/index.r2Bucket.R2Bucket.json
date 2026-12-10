@@ -4,12 +4,16 @@
     "type": "cloudflare_r2_bucket",
     "renames": {
       "accountId": "account_id",
+      "forceDestroy": "force_destroy",
       "storageClass": "storage_class"
     }
   },
   "inputProperties": {
     "accountId": {
       "type": "string"
+    },
+    "forceDestroy": {
+      "type": "boolean"
     },
     "jurisdiction": {
       "type": "string"

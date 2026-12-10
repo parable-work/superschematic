@@ -259,9 +259,13 @@ func TestCloudflareContainerWithPrivateNetworkAndMixedWorkers(t *testing.T) {
 	if len(ctrs) != 1 || ctrs[0].(map[string]any)["className"] != cloudflare.ContainerClassName {
 		t.Fatalf("unexpected containers block: %+v", ctrs)
 	}
-	migs := ver.Properties["migrations"].(map[string]any)
-	if migs["newTag"] != "v1" {
-		t.Fatalf("unexpected migrations block: %+v", migs)
+	if ver.Properties["migrations"] != nil {
+		t.Fatalf("unexpected migrations block: %+v (want declarative exports)", ver.Properties["migrations"])
+	}
+	exps := ver.Properties["exports"].(map[string]any)
+	ctrExp, ok := exps[cloudflare.ContainerClassName].(map[string]any)
+	if !ok || ctrExp["type"] != "durable-object" || ctrExp["storage"] != "sqlite" {
+		t.Fatalf("unexpected exports block: %+v", exps)
 	}
 
 	bindings := map[string]map[string]any{}

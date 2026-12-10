@@ -6,6 +6,8 @@
       "accountId": "account_id",
       "annotations.workersMessage": "workers_message",
       "annotations.workersTriggeredBy": "workers_triggered_by",
+      "codeUpdateStrategy": "code_update_strategy",
+      "codeUpdateStrategy.maxDelay": "max_delay",
       "scriptName": "script_name",
       "versions.versionId": "version_id"
     }
@@ -16,6 +18,9 @@
     },
     "annotations": {
       "$ref": "#/types/cloudflare:index/WorkersDeploymentAnnotations:WorkersDeploymentAnnotations"
+    },
+    "codeUpdateStrategy": {
+      "$ref": "#/types/cloudflare:index/WorkersDeploymentCodeUpdateStrategy:WorkersDeploymentCodeUpdateStrategy"
     },
     "force": {
       "type": "boolean"
@@ -50,6 +55,20 @@
           "type": "string"
         }
       }
+    },
+    "cloudflare:index/WorkersDeploymentCodeUpdateStrategy:WorkersDeploymentCodeUpdateStrategy": {
+      "type": "object",
+      "properties": {
+        "maxDelay": {
+          "type": "number"
+        },
+        "mode": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ]
     },
     "cloudflare:index/WorkersDeploymentVersion:WorkersDeploymentVersion": {
       "type": "object",

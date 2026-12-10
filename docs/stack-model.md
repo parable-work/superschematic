@@ -1459,7 +1459,7 @@ v1 has two DNS platforms:
   zone's identifier; and `proxied`, false by default. It refuses a domain
   or a record outside the zone, and a record type other than A, AAAA,
   CNAME and TXT. Each record is a `cloudflare:index/dnsRecord:DnsRecord`
-  of pulumi-cloudflare 6.22.0, whose schema the extension pins, named by
+  of pulumi-cloudflare 6.25.0, whose schema the extension pins, named by
   its full name:
   - records are DNS-only by default, with a TTL of 300 seconds;
   - `proxied: true` proxies each host's A, AAAA and CNAME records, with
@@ -6003,7 +6003,7 @@ platform (section 6.9) (D64):
 - its Hyperdrive platform, for a Postgres outside Cloudflare, and its
   drainer platform, for queue workers, and their connectors (D92);
 - the policy rules;
-- the pinned schemas at pulumi-cloudflare 6.22.0;
+- the pinned schemas at pulumi-cloudflare 6.25.0;
 - bootstrap, with the R2 state bucket, the Secrets Store and the CI
   tokens;
 - bundles, D1 migrations from the deploying machine, and the site
@@ -7377,7 +7377,7 @@ A stack may declare one or more private overlay networks with `@network({ member
 
 ### 20.3 Cloudflare Containers (`cloudflare.container` and `cloudflare.container-worker`)
 
-- `cloudflare.container` (`DeployableServer`) and `cloudflare.container-worker` (`DeployableWorker`) run Go, TypeScript, or Rust Linux OCI images (`ArtifactImage`) backed by an embedded Durable Object Worker shim (`container-proxy.js`), declaring `containers: [{ className: "AppContainer" }]` and `migrations: { newSqliteClasses: ["AppContainer"], newTag: "v1" }` on `cloudflare:index/workerVersion:WorkerVersion`.
+- `cloudflare.container` (`DeployableServer`) and `cloudflare.container-worker` (`DeployableWorker`) run Go, TypeScript, or Rust Linux OCI images (`ArtifactImage`) backed by an embedded Durable Object Worker shim (`container-proxy.js`), declaring `containers: [{ className: "AppContainer" }]` and declarative `exports: { AppContainer: { type: "durable-object", storage: "sqlite" } }` on `cloudflare:index/workerVersion:WorkerVersion`.
 - `TargetSpec.Builder` builds the OCI image, injects the `in-container` network companion wrapper stage when attached to a private network, pushes to `registry.cloudflare.com`, pins `CONTAINER_IMAGE` to an immutable digest, and syncs the Container Application via Cloudflare's REST API.
 
 ### 20.4 Managed BYO hosts (`tailscale.host`, `tailscale.host-worker`) and private `EdgeHTTP` (`network.http`)

@@ -76,7 +76,7 @@ const Package = "cloudflare"
 // ProviderVersion is the pulumi-cloudflare release the resource types are
 // pinned at (schemas/pulumi-cloudflare.json). The provisioner installs the
 // provider at this version, so what resolution validated is what applies.
-const ProviderVersion = "6.22.0"
+const ProviderVersion = "6.25.0"
 
 // Extension is the Cloudflare extension. Its zero value is the one a
 // distribution links; tests set its fields.

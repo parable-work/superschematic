@@ -3536,7 +3536,7 @@ export abstract class Staging {}
 ```
 
 Cloudflare records are `cloudflare:index/dnsRecord:DnsRecord` nodes of
-pulumi-cloudflare 6.22.0, pinned and checked offline like gcp's. They are
+pulumi-cloudflare 6.25.0, pinned and checked offline like gcp's. They are
 DNS-only with a TTL of 300 seconds, unless `proxied` proxies each host's
 A, AAAA and CNAME records. A TXT record, or a name whose first label
 begins with an underscore, is never proxied. A domain or record outside

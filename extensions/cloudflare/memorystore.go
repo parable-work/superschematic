@@ -11,8 +11,9 @@ import (
 
 // The Cloudflare Durable Object memory store platform (D75, #652): a
 // MemoryStore deployable lowers to a private Worker (`workers.dev` and
-// previews off) exporting `MemoryStoreObject` (`memorystore-object.js`) with a
-// SQLite Durable Object migration (`newSqliteClasses: ["MemoryStoreObject"]`).
+// previews off) exporting `MemoryStoreObject` (`memorystore-object.js`) via
+// declarative SQLite Durable Object `exports`
+// (`MemoryStoreObject: { type: "durable-object", storage: "sqlite" }`).
 //
 // All three Worker nodes (`.worker`, `.version`, `.deployment`) live in
 // `PhaseInfrastructure` so the Durable Object class is deployed before any
@@ -100,14 +101,17 @@ func lowerMemoryStore(ctx registry.PlatformContext) (registry.Lowered, error) {
 			"contentBase64": base64.StdEncoding.EncodeToString([]byte(memoryStoreObjectScript)),
 		}},
 		"compatibilityDate": settingString(d.Settings, "compatibilityDate", CompatibilityDate),
-		// Do NOT attach a self-binding to MemoryStoreObject in the same
-		// WorkerVersion as its SQLite migration: Cloudflare's Workers Versions
-		// API refuses (code 100123) any version that both declares a DO
-		// migration and binds to the newly created class. Callers reach
-		// MemoryStoreObject via cross-script durable_object_namespace bindings.
-		"migrations": map[string]any{
-			"newSqliteClasses": []any{MemoryStoreClassName},
-			"newTag":           "v1",
+		// Use declarative `exports` (not legacy imperative `migrations`) so
+		// updating memorystore-object.js never replays an already-applied
+		// migration tag (`old_tag: "" -> new_tag: "v1"`, which Cloudflare's
+		// Workers Deployments API rejects with 412 / code 10079 on re-deploy).
+		// Keep self-binding omitted: callers reach MemoryStoreObject via
+		// cross-script durable_object_namespace bindings.
+		"exports": map[string]any{
+			MemoryStoreClassName: map[string]any{
+				"type":    "durable-object",
+				"storage": "sqlite",
+			},
 		},
 	}
 	nodes := workerNodes(d, v, false, settingBool(d.Settings, "logs", true), version)

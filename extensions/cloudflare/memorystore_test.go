@@ -88,8 +88,11 @@ func TestAMemoryStoreDeploysAsDurableObject(t *testing.T) {
 	if storeVersion.Properties["mainModule"] != cloudflare.MemoryStoreModule {
 		t.Errorf("shop-cache.version mainModule = %v, want %s", storeVersion.Properties["mainModule"], cloudflare.MemoryStoreModule)
 	}
-	if mig := jsonOf(t, storeVersion.Properties["migrations"]); !strings.Contains(mig, `"newSqliteClasses":["MemoryStoreObject"]`) {
-		t.Errorf("shop-cache.version migrations = %s, want MemoryStoreObject sqlite class", mig)
+	if storeVersion.Properties["migrations"] != nil {
+		t.Errorf("shop-cache.version migrations = %#v, want nil (use declarative exports so re-deploys do not replay migration tags)", storeVersion.Properties["migrations"])
+	}
+	if exp := jsonOf(t, storeVersion.Properties["exports"]); !strings.Contains(exp, `"MemoryStoreObject":{"storage":"sqlite","type":"durable-object"}`) {
+		t.Errorf("shop-cache.version exports = %s, want MemoryStoreObject sqlite durable-object export", exp)
 	}
 	if storeVersion.Properties["bindings"] != nil {
 		t.Errorf("shop-cache.version bindings = %#v, want nil (Cloudflare refuses DO self-binding alongside migration, code 100123)", storeVersion.Properties["bindings"])
