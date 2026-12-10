@@ -256,7 +256,7 @@ func TestAResourceIsItsTablesOperations(t *testing.T) {
 	}
 	l := r.List
 	if l == nil || l.Operation != "ticketListTicketsOperation" || !l.Paged || l.DefaultLimit != 2 || l.MaxLimit != 10 ||
-		l.SortParam != "sort" || l.DefaultSort != "title" || l.FilterParam != "filter" || len(l.FilterFields) != 3 || l.Search != "q" {
+		l.SortParam != "sort" || l.DefaultSort != "title" || l.FilterParam != "filter" || len(l.FilterFields) != 4 || l.Search != "q" {
 		t.Errorf("list %+v", l)
 	}
 	var actions []string
@@ -319,5 +319,102 @@ func TestAResourcesOtherOperationsAreItsActionsOrNoted(t *testing.T) {
 	note := "the resource Ticket's list is ticketListTicketsOperation: ticket.listOpenTickets is an operation model alone"
 	if !slices.Contains(f.notes, note) {
 		t.Errorf("notes %q lack %q", f.notes, note)
+	}
+}
+
+// TestASubscribableListReadsThroughTheLiveClient: the fixture's ticket list
+// is @subscribable, so its list reads through the SDK's live client (#698)
+// with the arguments and the query its submit sends; a list that is not
+// has no live read, and neither does a package whose SDK has no live
+// client.
+func TestASubscribableListReadsThroughTheLiveClient(t *testing.T) {
+	f := loadFixture(t)
+	if f.pkg.LiveClass != "FixtureUiApiLive" || f.pkg.LivePackage != "@schemas/fixture-ui-api-sdk/live" {
+		t.Errorf("live client %q from %q", f.pkg.LiveClass, f.pkg.LivePackage)
+	}
+	l := f.pkg.Resources[0].List
+	want := "(live: FixtureUiApiLive, v: OperationValue) => live.ticket.listTickets({ ...v.query, q: v.args.q } as never)"
+	if l == nil || l.Live != want {
+		t.Errorf("live read %q, want %q", l.Live, want)
+	}
+	f = loadFixture(t, func(schema *ir.Schema) {
+		_, list := operationNamed(t, schema, "listTickets")
+		list.Subscribable = nil
+	})
+	if f.pkg.LiveClass != "" || f.pkg.Resources[0].List.Live != "" {
+		t.Errorf("a list that is not @subscribable reads through %q: %q", f.pkg.LiveClass, f.pkg.Resources[0].List.Live)
+	}
+}
+
+// TestAReferenceFilterOffersItsChoices: a list filters by a field that
+// names an item of another list (RefersTo, D61), whose filter control
+// offers the items that list's options operation gives, as a form's
+// control of the same field does; a field that names nothing offers none.
+func TestAReferenceFilterOffersItsChoices(t *testing.T) {
+	f := loadFixture(t)
+	l := f.pkg.Resources[0].List
+	var product, title string
+	for _, literal := range l.FilterFields {
+		switch {
+		case strings.Contains(literal, "name: 'productId'"):
+			product = literal
+		case strings.Contains(literal, "name: 'title'"):
+			title = literal
+		}
+	}
+	if !strings.Contains(product, "choices: productListProductsChoices") {
+		t.Errorf("the product filter %q offers no choices", product)
+	}
+	if title == "" || strings.Contains(title, "choices") {
+		t.Errorf("the title filter %q", title)
+	}
+}
+
+// TestTheUserModelsOperationsAreTheIdentityModel: an API that serves
+// @userSessions and @userAdministration (D50) has an identity model, each
+// of the user model's operations the pages take by what it does, in a
+// fixed order; an API that serves neither has none.
+func TestTheUserModelsOperationsAreTheIdentityModel(t *testing.T) {
+	f := loadFixture(t)
+	got := map[string]string{}
+	var order []string
+	for _, e := range f.pkg.Identity {
+		got[e.Key] = e.Operation
+		order = append(order, e.Key)
+	}
+	for key, want := range map[string]string{
+		"login":           "accountLoginOperation",
+		"logout":          "accountLogoutOperation",
+		"me":              "accountMeOperation",
+		"register":        "accountRegisterOperation",
+		"changePassword":  "accountChangePasswordOperation",
+		"listSessions":    "accountListSessionsOperation",
+		"createApiKey":    "accountCreateApiKeyOperation",
+		"listUsers":       "adminListUsersOperation",
+		"grantRole":       "adminGrantRoleOperation",
+		"deleteRole":      "adminDeleteRoleOperation",
+		"listUserApiKeys": "adminListUserApiKeysOperation",
+	} {
+		if got[key] != want {
+			t.Errorf("identity.%s is %q, want %q", key, got[key], want)
+		}
+	}
+	if _, ok := got["capabilities"]; ok {
+		t.Error("the identity model holds capabilities, which no page takes")
+	}
+	if len(order) < 2 || order[0] != "login" || order[1] != "logout" {
+		t.Errorf("identity keys %q, want login and logout first", order)
+	}
+	f = loadFixture(t, func(schema *ir.Schema) {
+		var sets []*ir.OperationSet
+		for _, s := range schema.OperationSets {
+			if !s.IsIdentityRoutes() {
+				sets = append(sets, s)
+			}
+		}
+		schema.OperationSets = sets
+	})
+	if len(f.pkg.Identity) != 0 {
+		t.Errorf("an API without the user model's routes has an identity model: %v", f.pkg.Identity)
 	}
 }

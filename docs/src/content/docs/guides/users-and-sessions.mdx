@@ -498,6 +498,12 @@ rate limits, and a sign-up page is served only when the API registers
 users or the app's config asks for one. acme's console is at
 `/console/users` and `/console/roles`, for Ada.
 
+A [site](/superschematic/guides/static-sites/#sign-in-and-admin-pages)
+gets the same pages as React components in the API's `-ui` package,
+`SignIn`, `SignUp`, `SignOut`, `Account`, `Users`, `UserDetail`, `Roles`
+and `RoleForm`. These call the routes through the SDK, so only the routes
+the API serves have a page.
+
 ## API keys
 
 A program that calls as a person, an agent over MCP or a script over
