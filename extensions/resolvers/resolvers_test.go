@@ -1521,7 +1521,7 @@ version = "0.1.0"
 [patch.crates-io]
 patched = { path = "vendor/patched" }
 `,
-		"Cargo.lock":               "# root lock\n",
+		"Cargo.lock":                "# root lock\n",
 		"vendor/patched/Cargo.toml": "[package]\nname = \"patched\"\n",
 		"vendor/patched/src/lib.rs": "\n",
 		"crates/shared/Cargo.toml": `
