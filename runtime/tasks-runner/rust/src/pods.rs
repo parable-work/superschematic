@@ -12,10 +12,11 @@ use superschematic_tasks_sandbox_api_sdk::runtime::RequestOptions;
 use superschematic_tasks_sandbox_api_sdk::{ClientConfig, SDKError, TasksSandboxApiSdk};
 pub use superschematic_tasks_sandbox_api_types::{
     CacheMountSpec, CapabilitiesView, CompleteTransferInput, CreatePodInput, CreateTemplateInput,
-    CreateTransferInput, CredentialBindingSpec, ExecutionStreamSummary, ExecutionView,
-    FileContentView, PodAcceptedView, PodResourcesInput, PodTerminationView, PodView,
-    ProfileCapabilityView, ServiceContainerSpec, StartExecutionInput, TemplateView,
-    TransferContentSummary, TransferDirection, TransferView, WriteFileInput,
+    CreateTransferInput, CredentialBindingSpec, EphemeralMountSpec, ExecutionStreamSummary,
+    ExecutionView, FileContentView, PodAcceptedView, PodResourcesInput, PodTerminationView,
+    PodView, ProfileCapabilityView, ServiceContainerSpec, ServiceResourcesSpec,
+    StartExecutionInput, TemplateView, TransferContentSummary, TransferDirection, TransferView,
+    WriteFileInput,
 };
 use tokio::io::AsyncWriteExt;
 

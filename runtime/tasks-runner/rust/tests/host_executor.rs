@@ -813,6 +813,11 @@ async fn host_executor_fails_closed_on_ineligible_claims_and_reports_errored() {
         env: None,
         ports: Some(vec![5432]),
         tmpfs_mount: None,
+        rootless_builder: None,
+        run_as_user: None,
+        run_as_group: None,
+        ephemeral_mounts: None,
+        resources: None,
     }]);
     assert!(validate_claim_for_host(&cfg, &svc_claim).is_err());
 

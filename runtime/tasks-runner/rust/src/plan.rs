@@ -6,7 +6,8 @@ use superschematic_tasks::{
 use crate::config::RunnerConfig;
 use crate::error::Error;
 use crate::forge::{
-    CheckClaim, InputDigest, OutputKeyBy, PlannedTask, PlannedTaskUse, ServiceSpec, SubmittedPlan,
+    CheckClaim, EphemeralMountSpec, InputDigest, OutputKeyBy, PlannedTask, PlannedTaskUse,
+    ServiceResourcesSpec, ServiceSpec, SubmittedPlan,
 };
 
 #[derive(Debug, Clone)]
@@ -106,13 +107,95 @@ fn parse_service_spec(val: &Value) -> Option<ServiceSpec> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+    let rootless_builder = obj
+        .get("rootlessBuilder")
+        .or_else(|| obj.get("rootless_builder"))
+        .and_then(Value::as_bool);
+    let run_as_user = positive_i64(obj.get("runAsUser").or_else(|| obj.get("run_as_user")));
+    let run_as_group = positive_i64(obj.get("runAsGroup").or_else(|| obj.get("run_as_group")));
+    let ephemeral_mounts = obj
+        .get("ephemeralMounts")
+        .or_else(|| obj.get("ephemeral_mounts"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(parse_ephemeral_mount)
+                .collect::<Vec<_>>()
+        })
+        .filter(|m| !m.is_empty());
+    let resources = obj.get("resources").and_then(parse_service_resources);
     Some(ServiceSpec {
         name: name.to_string(),
         image: image.to_string(),
         env,
         ports: ports.filter(|p| !p.is_empty()),
         tmpfs_mount,
+        rootless_builder,
+        run_as_user,
+        run_as_group,
+        ephemeral_mounts,
+        resources,
     })
+}
+
+fn positive_i64(val: Option<&Value>) -> Option<i64> {
+    val.and_then(Value::as_i64).filter(|&n| n > 0)
+}
+
+fn parse_ephemeral_mount(val: &Value) -> Option<EphemeralMountSpec> {
+    let obj = val.as_object()?;
+    let mount_path = obj
+        .get("mountPath")
+        .or_else(|| obj.get("mount_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let size_limit_gib = positive_i64(
+        obj.get("sizeLimitGib")
+            .or_else(|| obj.get("size_limit_gib")),
+    );
+    Some(EphemeralMountSpec {
+        mount_path,
+        size_limit_gib,
+    })
+}
+
+fn parse_service_resources(val: &Value) -> Option<ServiceResourcesSpec> {
+    let obj = val.as_object()?;
+    let spec = ServiceResourcesSpec {
+        vcpu_millis: positive_i64(obj.get("vcpuMillis").or_else(|| obj.get("vcpu_millis"))),
+        memory_mib: positive_i64(obj.get("memoryMib").or_else(|| obj.get("memory_mib"))),
+        cpu_request_millicores: positive_i64(
+            obj.get("cpuRequestMillicores")
+                .or_else(|| obj.get("cpu_request_millicores")),
+        ),
+        cpu_limit_millicores: positive_i64(
+            obj.get("cpuLimitMillicores")
+                .or_else(|| obj.get("cpu_limit_millicores")),
+        ),
+        memory_request_mib: positive_i64(
+            obj.get("memoryRequestMib")
+                .or_else(|| obj.get("memory_request_mib")),
+        ),
+        memory_limit_mib: positive_i64(
+            obj.get("memoryLimitMib")
+                .or_else(|| obj.get("memory_limit_mib")),
+        ),
+        disk_gib: positive_i64(obj.get("diskGib").or_else(|| obj.get("disk_gib"))),
+    };
+    if spec.vcpu_millis.is_none()
+        && spec.memory_mib.is_none()
+        && spec.cpu_request_millicores.is_none()
+        && spec.cpu_limit_millicores.is_none()
+        && spec.memory_request_mib.is_none()
+        && spec.memory_limit_mib.is_none()
+        && spec.disk_gib.is_none()
+    {
+        None
+    } else {
+        Some(spec)
+    }
 }
 
 /// Translates a decoded [`Plan`] and [`File`] into the forge's [`SubmittedPlan`]

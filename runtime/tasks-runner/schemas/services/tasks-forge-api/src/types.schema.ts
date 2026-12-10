@@ -72,12 +72,32 @@ export abstract class ClaimedUsedOutput {
   contentDigest: Nullable<string>;
 }
 
+export abstract class EphemeralMountSpec {
+  mountPath: Validate<string, { minLength: 1; maxLength: 512 }>;
+  sizeLimitGib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+}
+
+export abstract class ServiceResourcesSpec {
+  vcpuMillis: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+  memoryMib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+  cpuRequestMillicores: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+  cpuLimitMillicores: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+  memoryRequestMib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+  memoryLimitMib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+  diskGib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+}
+
 export abstract class ServiceSpec {
   name: Validate<string, { minLength: 1; maxLength: 128 }>;
   image: Validate<string, { minLength: 1; maxLength: 512 }>;
   env: Nullable<Generic.JSON>;
   ports: Nullable<Generic.Int64[]>;
   tmpfsMount: Nullable<Validate<string, { minLength: 1; maxLength: 512 }>>;
+  rootlessBuilder: Nullable<boolean>;
+  runAsUser: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+  runAsGroup: Nullable<Validate<Generic.Int64, { min: 1 }>>;
+  ephemeralMounts: Nullable<EphemeralMountSpec[]>;
+  resources: Nullable<ServiceResourcesSpec>;
 }
 
 export abstract class CheckClaim {

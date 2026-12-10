@@ -10,9 +10,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use superschematic_tasks::{File, Plan};
 use superschematic_tasks_runner::{
-    ExecutorMode, ForgeClient, GitMode, LocalFileStore, OutputStore, PodsClient, Runner,
-    RunnerConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
+    forge, translate_plan, ExecutorMode, ForgeClient, GitMode, LocalFileStore, OutputStore,
+    PodsClient, Runner, RunnerConfig, ServiceContainerSpec, ServiceSpec,
+    DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -685,4 +687,252 @@ async fn provision_pod_forwards_credential_bindings_and_falls_back_on_400() {
     assert!(bodies[1].1.get("credentialBindings").is_some());
     assert_eq!(bodies[2].0, "check-chk-cred-2-compat-1");
     assert!(bodies[2].1.get("credentialBindings").is_none());
+}
+
+#[test]
+fn service_spec_rootless_builder_json_roundtrip_and_omits_unset_fields() {
+    let full_forge = ServiceSpec {
+        name: String::from("buildkit"),
+        image: String::from("moby/buildkit:v0.18.2-rootless"),
+        env: Some(json!({ "BUILDKITD_FLAGS": "--oci-worker-no-process-sandbox" })),
+        ports: Some(vec![1234]),
+        tmpfs_mount: None,
+        rootless_builder: Some(true),
+        run_as_user: Some(1000),
+        run_as_group: Some(1000),
+        ephemeral_mounts: Some(vec![forge::EphemeralMountSpec {
+            mount_path: String::from("/var/lib/buildkit"),
+            size_limit_gib: Some(20),
+        }]),
+        resources: Some(forge::ServiceResourcesSpec {
+            vcpu_millis: None,
+            memory_mib: None,
+            cpu_request_millicores: Some(1000),
+            cpu_limit_millicores: Some(4000),
+            memory_request_mib: Some(2048),
+            memory_limit_mib: Some(8192),
+            disk_gib: Some(20),
+        }),
+    };
+
+    let full_val = serde_json::to_value(&full_forge).expect("serialize full ServiceSpec");
+    assert_eq!(
+        full_val,
+        json!({
+            "name": "buildkit",
+            "image": "moby/buildkit:v0.18.2-rootless",
+            "env": { "BUILDKITD_FLAGS": "--oci-worker-no-process-sandbox" },
+            "ports": [1234],
+            "rootlessBuilder": true,
+            "runAsUser": 1000,
+            "runAsGroup": 1000,
+            "ephemeralMounts": [{ "mountPath": "/var/lib/buildkit", "sizeLimitGib": 20 }],
+            "resources": {
+                "cpuRequestMillicores": 1000,
+                "cpuLimitMillicores": 4000,
+                "memoryRequestMib": 2048,
+                "memoryLimitMib": 8192,
+                "diskGib": 20
+            }
+        })
+    );
+    let decoded_forge: ServiceSpec =
+        serde_json::from_value(full_val.clone()).expect("deserialize ServiceSpec");
+    assert_eq!(
+        serde_json::to_value(&decoded_forge).unwrap(),
+        full_val,
+        "ServiceSpec round-trip must preserve all fields"
+    );
+
+    let decoded_pod: ServiceContainerSpec =
+        serde_json::from_value(full_val.clone()).expect("deserialize ServiceContainerSpec");
+    assert_eq!(
+        serde_json::to_value(&decoded_pod).unwrap(),
+        full_val,
+        "ServiceContainerSpec wire format must match ServiceSpec"
+    );
+
+    let minimal_pod = ServiceContainerSpec {
+        name: String::from("db"),
+        image: String::from("postgres:16"),
+        env: None,
+        ports: Some(vec![5432]),
+        tmpfs_mount: Some(String::from("/var/lib/postgresql/data")),
+        rootless_builder: None,
+        run_as_user: None,
+        run_as_group: None,
+        ephemeral_mounts: None,
+        resources: None,
+    };
+    let min_val = serde_json::to_value(&minimal_pod).expect("serialize minimal service");
+    let min_obj = min_val.as_object().expect("JSON object");
+    for absent in [
+        "rootlessBuilder",
+        "runAsUser",
+        "runAsGroup",
+        "ephemeralMounts",
+        "resources",
+    ] {
+        assert!(
+            !min_obj.contains_key(absent),
+            "unset optional field {absent} should be omitted: {min_val}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn translate_plan_and_runner_forward_rootless_builder_sidecar_fields() {
+    let img = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let sha = "1111111111111111111111111111111111111111";
+    let task_file_json = json!({
+        "version": 2,
+        "tasks": {
+            "build-image": {
+                "run": ["buildctl", "build"],
+                "hermetic": true,
+                "image": img,
+                "platform": "linux/amd64",
+                "sections": {
+                    "runner": {
+                        "services": [
+                            {
+                                "name": "buildkit",
+                                "image": "moby/buildkit:v0.18.2-rootless",
+                                "ports": [1234],
+                                "rootlessBuilder": true,
+                                "runAsUser": 1000,
+                                "runAsGroup": 1000,
+                                "ephemeralMounts": [
+                                    { "mountPath": "/var/lib/buildkit", "sizeLimitGib": 25 }
+                                ],
+                                "resources": {
+                                    "cpuRequestMillicores": 1000,
+                                    "cpuLimitMillicores": 4000,
+                                    "memoryRequestMib": 2048,
+                                    "memoryLimitMib": 8192,
+                                    "diskGib": 25
+                                }
+                            },
+                            {
+                                "name": "cache",
+                                "image": "redis:7",
+                                "ports": [6379]
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    });
+    let plan_json = json!({
+        "version": 2,
+        "commit": sha,
+        "keyVersion": "v2",
+        "order": ["build-image"],
+        "tasks": {
+            "build-image": {
+                "workHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "key": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "inputs": []
+            }
+        }
+    });
+
+    let file: File = serde_json::from_value(task_file_json.clone()).expect("decode task file");
+    let plan: Plan = serde_json::from_value(plan_json).expect("decode plan");
+    let store_dir = TempDir::new("rootless-builder-store");
+    let dummy_claim: forge::CheckClaim = serde_json::from_value(json!({
+        "check": { "id": "chk-plan", "name": "plan", "pipelineRunId": "run-rb", "sha": sha },
+        "repository": "acme/builder",
+        "gitCloneUrl": "https://example.invalid/repo.git",
+        "sha": sha,
+        "uses": [],
+        "leaseToken": "lease-plan"
+    }))
+    .expect("decode dummy claim");
+
+    let dummy_cfg = base_config(
+        String::from("http://127.0.0.1:1"),
+        String::from("http://127.0.0.1:2"),
+        store_dir.path(),
+        GitMode::Clone,
+    );
+    let submitted = translate_plan(&plan, &file, &dummy_cfg, &dummy_claim).expect("translate plan");
+    let planned_services = submitted.tasks[0]
+        .services
+        .as_ref()
+        .expect("planned task has services");
+    assert_eq!(planned_services.len(), 2);
+
+    let expected_services = json!([
+        {
+            "name": "buildkit",
+            "image": "moby/buildkit:v0.18.2-rootless",
+            "ports": [1234],
+            "rootlessBuilder": true,
+            "runAsUser": 1000,
+            "runAsGroup": 1000,
+            "ephemeralMounts": [
+                { "mountPath": "/var/lib/buildkit", "sizeLimitGib": 25 }
+            ],
+            "resources": {
+                "cpuRequestMillicores": 1000,
+                "cpuLimitMillicores": 4000,
+                "memoryRequestMib": 2048,
+                "memoryLimitMib": 8192,
+                "diskGib": 25
+            }
+        },
+        {
+            "name": "cache",
+            "image": "redis:7",
+            "ports": [6379]
+        }
+    ]);
+    assert_eq!(
+        serde_json::to_value(planned_services).unwrap(),
+        expected_services
+    );
+
+    // Feed the translated ServiceSpec list into a queued CheckClaim and verify
+    // Runner forwards every field intact to POST /api/v1/pods.
+    let shared = Arc::new(Mutex::new(Wave5MockState::default()));
+    shared.lock().unwrap().queue.push_back(json!({
+        "check": { "id": "chk-rb-1", "name": "build-image", "pipelineRunId": "run-rb", "sha": sha },
+        "repository": "acme/builder",
+        "gitCloneUrl": "https://example.invalid/repo.git",
+        "sha": sha,
+        "imageDigest": img,
+        "platform": "linux/amd64",
+        "uses": [],
+        "services": serde_json::to_value(planned_services).unwrap(),
+        "cores": 1,
+        "memoryGb": 1,
+        "timeoutSeconds": 60,
+        "leaseToken": "lease-rb-1"
+    }));
+
+    let task_file_bytes = serde_json::to_vec(&task_file_json).unwrap();
+    let pods_url = start_w5a_pods_server(Arc::clone(&shared), task_file_bytes).await;
+    let forge_url = start_w5a_forge_server(Arc::clone(&shared)).await;
+
+    let cfg = base_config(
+        forge_url.clone(),
+        pods_url.clone(),
+        store_dir.path(),
+        GitMode::Clone,
+    );
+    let forge_client = ForgeClient::new(&forge_url, None).unwrap();
+    let pods_client = PodsClient::new(&pods_url, None)
+        .unwrap()
+        .with_poll_interval(Duration::from_millis(5));
+    let mut runner = Runner::with_clients(cfg, forge_client, pods_client);
+    assert_eq!(
+        runner.run().await.expect("rootless builder check passes"),
+        1
+    );
+
+    let bodies = shared.lock().unwrap().create_bodies.clone();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].1["services"], expected_services);
 }

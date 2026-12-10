@@ -1754,12 +1754,38 @@ fn build_bundle_checkout_script(
 }
 
 fn service_spec_to_container(spec: &ServiceSpec) -> ServiceContainerSpec {
+    let ephemeral_mounts = spec.ephemeral_mounts.as_ref().map(|mounts| {
+        mounts
+            .iter()
+            .map(|m| crate::pods::EphemeralMountSpec {
+                mount_path: m.mount_path.clone(),
+                size_limit_gib: m.size_limit_gib,
+            })
+            .collect()
+    });
+    let resources = spec
+        .resources
+        .as_ref()
+        .map(|r| crate::pods::ServiceResourcesSpec {
+            vcpu_millis: r.vcpu_millis,
+            memory_mib: r.memory_mib,
+            cpu_request_millicores: r.cpu_request_millicores,
+            cpu_limit_millicores: r.cpu_limit_millicores,
+            memory_request_mib: r.memory_request_mib,
+            memory_limit_mib: r.memory_limit_mib,
+            disk_gib: r.disk_gib,
+        });
     ServiceContainerSpec {
         name: spec.name.clone(),
         image: spec.image.clone(),
         env: spec.env.clone(),
         ports: spec.ports.clone(),
         tmpfs_mount: spec.tmpfs_mount.clone(),
+        rootless_builder: spec.rootless_builder,
+        run_as_user: spec.run_as_user,
+        run_as_group: spec.run_as_group,
+        ephemeral_mounts,
+        resources,
     }
 }
 
