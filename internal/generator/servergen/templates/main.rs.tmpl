@@ -233,6 +233,16 @@ async fn run() -> Result<(), Failure> {
 {{ .OpenLet }}
 {{- end }}
 {{- end }}
+{{- if .SubscriptionBridges }}
+
+    // Each database's subscription hub shares the notices of its writes with
+    // the server's other replicas over a memory store's subscription-changes
+    // channel (#696). A notice heard while the store is down wakes only this
+    // replica's streams; a disabled store leaves the hub to its own.
+{{- range .SubscriptionBridges }}
+{{ .SubscriptionsBridgeLet }}
+{{- end }}
+{{- end }}
 {{- if .RunsMcpTasks }}
 
     // What stops the MCP tasks and webhook deliveries this process runs,
@@ -462,6 +472,9 @@ async fn run() -> Result<(), Failure> {
 {{- end }}
 {{- else }}
     let served = serve(port, app, readiness).await;
+{{- end }}
+{{- range .SubscriptionBridges }}
+    {{ .SubscriptionsBridge }}.close().await;
 {{- end }}
 {{- if .MemoryStores }}
     // Each memory store closes after the requests in flight finish.

@@ -264,3 +264,85 @@ func TestEmbeddedWiresSQLiteSubscriptions(t *testing.T) {
 		t.Errorf("embedded Cargo.toml missing tower dependency:\n%s", string(cargoBytes))
 	}
 }
+
+// An API that lists a memory store shares its database's subscription hub
+// with the server's other replicas through it (#696): main.rs attaches the
+// hub to the store's subscription-changes channel of the database once
+// both are open, and closes the bridge before the stores close. With two
+// stores it takes the rateLimitStore, as the MCP confirmations do; with
+// none it attaches nothing.
+func TestRustServerSharesSubscriptionsThroughAMemoryStore(t *testing.T) {
+	for _, sqlite := range []bool{false, true} {
+		routes, rustAPI, cfg := subscribableRustAPIFixture(t, sqlite)
+		rustAPI.Deps.MemoryStores = []rustrestgen.DepsMemoryStore{{Service: "shop-sessions", Field: "shop_sessions"}, {Service: "shop-cache", Field: "shop_cache"}}
+		rustAPI.Deps.RateLimitStore = "shop-cache"
+		cfg.Derived = append(cfg.Derived,
+			envgen.DerivedField{Kind: ir.EdgeMemoryStore, Service: "shop-sessions", Key: "shop_sessions_memory_store"},
+			envgen.DerivedField{Kind: ir.EdgeMemoryStore, Service: "shop-cache", Key: "shop_cache_memory_store"})
+		mainRS := planSubscribableRustMain(t, routes, rustAPI, cfg)
+		for _, want := range []string{
+			"use superschematic_http_runtime::subscribe::{",
+			"attach_memory_store_subscriptions",
+			"subscription_changes_ref",
+			"let shop_db_subscriptions_bridge = attach_memory_store_subscriptions(",
+			"Arc::clone(&shop_cache_store),",
+			`subscription_changes_ref("shop-db")`,
+			"shop_db_subscriptions.clone(),",
+			"shop_db_subscriptions_bridge.close().await;",
+		} {
+			if !strings.Contains(mainRS, want) {
+				t.Errorf("main.rs (sqlite %v) missing %q:\n%s", sqlite, want, mainRS)
+			}
+		}
+		if open, attach := strings.Index(mainRS, "let shop_cache_store ="), strings.Index(mainRS, "= attach_memory_store_subscriptions("); open < 0 || attach < open {
+			t.Errorf("main.rs attaches the hub before it opens the store:\n%s", mainRS)
+		}
+		if detach, closeStore := strings.Index(mainRS, "shop_db_subscriptions_bridge.close().await;"), strings.Index(mainRS, "shop_cache_store.close().await;"); detach < 0 || closeStore < detach {
+			t.Errorf("main.rs closes the store before the bridge:\n%s", mainRS)
+		}
+	}
+	routes, rustAPI, cfg := subscribableRustAPIFixture(t, false)
+	if mainRS := planSubscribableRustMain(t, routes, rustAPI, cfg); strings.Contains(mainRS, "attach_memory_store_subscriptions") {
+		t.Errorf("a server with no memory store attaches its hub to one:\n%s", mainRS)
+	}
+}
+
+// planSubscribableRustMain plans and writes ShopServer over the fixture's
+// API and returns its main.rs.
+func planSubscribableRustMain(t *testing.T, routes *apigen.APIOutput, rustAPI *rustrestgen.APIOutput, cfg *envgen.ConfigOutput) string {
+	t.Helper()
+	dir := t.TempDir()
+	outDir := filepath.Join(dir, "server", "shop-stack", "shop-server")
+	srv, err := servergen.PlanRust(servergen.RustInput{
+		Stack:      "shop-stack",
+		Server:     "ShopServer",
+		Dir:        outDir,
+		OutputRoot: dir,
+		Naming:     naming.Default(),
+		Paths:      testpaths.Local(t),
+		APIs: []servergen.RustAPIInput{
+			{
+				Output: rustAPI,
+				Routes: routes,
+				Config: cfg,
+				Dir:    filepath.Join(dir, "api", "shop-api"),
+				Implementation: servergen.RustImplementation{
+					Dir:   filepath.Join(dir, "services", "shop-api", "rust"),
+					Crate: "shop-api-impl",
+					Lib:   "shop_api_impl",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanRust: %v", err)
+	}
+	if err := servergen.WriteRust(srv, outDir); err != nil {
+		t.Fatalf("WriteRust: %v", err)
+	}
+	mainBytes, err := os.ReadFile(filepath.Join(outDir, servergen.RustMainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(mainBytes)
+}

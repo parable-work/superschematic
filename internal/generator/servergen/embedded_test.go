@@ -1,6 +1,7 @@
 package servergen_test
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -630,10 +631,13 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 	repoRoot := testpaths.TempDir(t)
 	f := loadEmbeddedIdentityFixture(t)
 
-	// Load a temporary copy of users-api with apiKeys enabled and two
-	// @bodyLimit operations (1 MiB and 3 MiB) without mutating shared
-	// golden fixtures.
-	f.schemas["users-api"] = loadUsersAPIForEmbeddedBinaryTest(t, f.reg)
+	// Load a temporary copy of users-db with a table of memos whose writes
+	// notify, and of users-api with apiKeys enabled, two @bodyLimit
+	// operations (1 MiB and 3 MiB) and a @subscribable list of the memos,
+	// without mutating shared golden fixtures.
+	usersDB, usersAPI, usersAPIConfig := loadUsersAPIForEmbeddedBinaryTest(t, f.reg)
+	usersAPIConfig.Outputs = f.configs["users-api"].Outputs
+	f.schemas["users-db"], f.schemas["users-api"], f.configs["users-api"] = usersDB, usersAPI, usersAPIConfig
 
 	f.build(t, repoRoot, paths, embeddedIdentityOrder...)
 	out := filepath.Join(repoRoot, "schemas", "dist")
@@ -743,6 +747,27 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 	api.authorized(t, token, http.MethodGet, "/api/greeting", http.StatusNotImplemented, "greet")
 	api.authorized(t, token, http.MethodGet, "/api/auth/me", http.StatusOK, `"login":"ada@example.com"`)
 	admin.authorized(t, token, http.MethodGet, "/api/auth/admin/users", http.StatusForbidden, `"code":"forbidden"`)
+
+	// A @subscribable read over SSE (#696): the binary hears its SQLite
+	// file's commits in the process, so the list's stream sends the list
+	// again when a write adds a memo, and its caller is the stream's.
+	stream, closeStream := openEventStream(t, api.base+"/api/memos", token)
+	if event, data := stream.next(t); event != "data" || !strings.Contains(data, "[]") {
+		t.Fatalf("the memos' stream opened with %s %s, want data of an empty list", event, data)
+	}
+	if resp, body := doRequest(http.MethodPost, api.base+"/api/memos", strings.NewReader(`{"text": "buy milk"}`), map[string]string{
+		"Content-Type":  "application/json",
+		"Authorization": "Bearer " + token,
+	}); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"text":"buy milk"`) {
+		t.Fatalf("POST /api/memos = %d %s", resp.StatusCode, body)
+	}
+	if event, data := stream.next(t); event != "data" || !strings.Contains(data, `"text":"buy milk"`) {
+		t.Fatalf("the memos' stream sent %s %s after the write, want the list with the new memo", event, data)
+	}
+	closeStream()
+	if resp, body := doRequest(http.MethodGet, api.base+"/api/memos", nil, map[string]string{"Accept": "text/event-stream"}); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("a stream with no caller = %d %s, want 401", resp.StatusCode, body)
+	}
 	api.authorized(t, token, http.MethodPost, "/api/auth/logout", http.StatusOK, `"data":true`)
 	api.authorized(t, token, http.MethodGet, "/api/auth/me", http.StatusUnauthorized)
 
@@ -919,10 +944,13 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 }
 
 // loadUsersAPIForEmbeddedBinaryTest copies users-db and users-api into a temp
-// directory, enables apiKeys on Account and adds two @bodyLimit operations
-// (1 MiB and 3 MiB), and loads users-api through the schema loader so route
-// expansion and verification run in full without modifying shared fixtures.
-func loadUsersAPIForEmbeddedBinaryTest(t *testing.T, reg *registry.Registry) *ir.Schema {
+// directory, adds a table of memos to users-db whose writes notify
+// (@notifyChanges), enables apiKeys on Account, adds two @bodyLimit
+// operations (1 MiB and 3 MiB) and the memos' table operations, the list
+// @subscribable, to users-api, which lists users-db as a dependency, and
+// loads both through the schema loader so route expansion and
+// verification run in full without modifying shared fixtures.
+func loadUsersAPIForEmbeddedBinaryTest(t *testing.T, reg *registry.Registry) (*ir.Schema, *ir.Schema, *schemaconfig.SchemaConfig) {
 	t.Helper()
 	tmp := t.TempDir()
 	for _, svc := range []string{"users-db", "users-api"} {
@@ -978,15 +1006,169 @@ func loadUsersAPIForEmbeddedBinaryTest(t *testing.T, reg *registry.Registry) *ir
 			"        middleware: { bodyLimit: 3 }\n",
 		1,
 	)
+	updated = strings.Replace(
+		updated,
+		"operationSets:\n",
+		`imports:
+  - package: "@schemas/users-db"
+    types: [Memo]
+scalars:
+  Identity.UUID:
+    name: Identity.UUID
+    languagePrimitive: string
+`+"operationSets:\n",
+		1,
+	)
+	updated = strings.Replace(updated, "types:\n", `types:
+  MemoView:
+    name: MemoView
+    role: APIView
+    source: { target: users-db.Memo }
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: text
+        typeRef: { name: string }
+        required: true
+  MemoInput:
+    name: MemoInput
+    role: APIInput
+    source: { target: users-db.Memo }
+    fields:
+      - name: text
+        typeRef: { name: string }
+        required: true
+`, 1)
+	updated = strings.Replace(updated, "# A job of the API", `  # The memos, a list a caller may subscribe to, and a new memo,
+  # whose write wakes the list's streams.
+  - name: Memos
+    operations:
+      - name: listMemos
+        typeRef: { name: MemoView, isArray: true }
+        required: true
+        auth: true
+        httpMethod: GET
+        restPath: memos
+        tableOperation: {}
+        page: {}
+        subscribable: { minIntervalMs: 0 }
+      - name: createMemo
+        typeRef: { name: MemoView }
+        required: true
+        auth: true
+        httpMethod: POST
+        restPath: memos
+        tableOperation: {}
+        arguments:
+          - name: input
+            typeRef: { name: MemoInput }
+            required: true
+# A job of the API`, 1)
 	if err := os.WriteFile(schemaPath, []byte(updated), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	schema, _, err := loader.LoadServiceWithConfig(filepath.Join(tmp, "users-api"), loader.WithRegistry(reg))
+	appendFile := func(path, text string) {
+		t.Helper()
+		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		if _, err := file.WriteString(text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendFile(filepath.Join(tmp, "users-api", "schema.config.yaml"), "dependencies:\n  - { name: users-db, kind: DB }\n")
+	appendFile(filepath.Join(tmp, "users-db", "src", "users.schema.yaml"), `  # A memo, whose writes wake the subscriptions that read it.
+  Memo:
+    name: Memo
+    role: DBTable
+    notifyChanges: {}
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+        key: true
+        autoGenerated: true
+      - name: text
+        typeRef: { name: string }
+        required: true
+`)
+	db, _, err := loader.LoadServiceWithConfig(filepath.Join(tmp, "users-db"), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load modified users-db: %v", err)
+	}
+	schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tmp, "users-api"), loader.WithRegistry(reg))
 	if err != nil {
 		t.Fatalf("load modified users-api: %v", err)
 	}
 	schema.Jobs = nil
-	return schema
+	return db, schema, cfg
+}
+
+// eventStream reads the events of a Server-Sent Events answer.
+type eventStream struct {
+	events chan [2]string
+}
+
+// openEventStream opens url as an event stream with a bearer token and
+// returns its reader and the function that closes it.
+func openEventStream(t *testing.T, url, token string) (*eventStream, func()) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("GET %s as an event stream = %d %s %s", url, resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	s := &eventStream{events: make(chan [2]string, 16)}
+	go func() {
+		defer close(s.events)
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+		var event, data string
+		for scanner.Scan() {
+			line := scanner.Text()
+			switch {
+			case line == "":
+				if event != "" || data != "" {
+					s.events <- [2]string{event, data}
+				}
+				event, data = "", ""
+			case strings.HasPrefix(line, "event:"):
+				event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			case strings.HasPrefix(line, "data:"):
+				data += strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			}
+		}
+	}()
+	return s, func() { _ = resp.Body.Close() }
+}
+
+// next returns the stream's next event and its data, waiting at most ten
+// seconds.
+func (s *eventStream) next(t *testing.T) (string, string) {
+	t.Helper()
+	select {
+	case ev, ok := <-s.events:
+		if !ok {
+			t.Fatal("the event stream ended")
+		}
+		return ev[0], ev[1]
+	case <-time.After(10 * time.Second):
+		t.Fatal("no event on the stream within 10s")
+	}
+	return "", ""
 }
 
 // TestEmbeddedCrateWithMemoryStore verifies that an embedded binary wires an

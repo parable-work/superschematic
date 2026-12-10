@@ -857,6 +857,42 @@ type RustDatabase struct {
 	// API on this database has @subscribable GET operations (#696).
 	SubscriptionsHub      string
 	SubscriptionsListener string
+
+	// SubscriptionsStore is the memory store SubscriptionsHub shares its
+	// notices through with the server's other replicas (#696): the
+	// rateLimitStore of the first API on the hub that lists a memory
+	// store, else its first listed store; nil when none lists one.
+	// SubscriptionsBridge is the variable of the bridge.
+	SubscriptionsStore  *RustMemoryStore
+	SubscriptionsBridge string
+}
+
+// SubscriptionsBridgeLet is main.rs's statement that attaches the
+// database's subscription hub to its memory store's subscription-changes
+// channel of the database (#696), as rustfmt lays it out.
+func (d *RustDatabase) SubscriptionsBridgeLet() string {
+	const indent = "    "
+	fn := "attach_memory_store_subscriptions"
+	args := []string{"Arc::clone(&" + d.SubscriptionsStore.Var + ")", "subscription_changes_ref(" + rustString(d.Service) + ")?", d.SubscriptionsHub + ".clone()"}
+	if list := strings.Join(args, ", "); len(list) <= rustCallWidth {
+		if line := indent + "let " + d.SubscriptionsBridge + " = " + fn + "(" + list + ").await;"; len(line) <= rustWidth {
+			return line
+		}
+	}
+	return indent + "let " + d.SubscriptionsBridge + " = " + fn + "(\n" + indent + indent + strings.Join(args, ",\n"+indent+indent) + ",\n" + indent + ")\n" + indent + ".await;"
+}
+
+// SubscriptionBridges are the databases and files whose subscription hub
+// shares its notices with the server's other replicas through a memory
+// store (#696).
+func (s *RustServer) SubscriptionBridges() []*RustDatabase {
+	var out []*RustDatabase
+	for _, d := range append(slices.Clone(s.Databases), s.Files...) {
+		if d.SubscriptionsStore != nil {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // RustClient is an SDK client of an API called, built once for every API
@@ -1463,6 +1499,23 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 		}
 		s.APIs = append(s.APIs, api)
+	}
+	// A database's subscription hub shares its notices with the server's
+	// other replicas through a memory store an API on it lists (#696).
+	for _, api := range s.APIs {
+		d := api.Database
+		if api.Subscriptions == "" || d == nil || d.SubscriptionsHub != api.Subscriptions || d.SubscriptionsStore != nil {
+			continue
+		}
+		store := api.RateLimitStore
+		if store == nil && len(api.MemoryStores) > 0 {
+			store = api.MemoryStores[0].Store
+		}
+		if store == nil {
+			continue
+		}
+		d.SubscriptionsStore = store
+		d.SubscriptionsBridge = taken.take(d.SubscriptionsHub + "_bridge")
 	}
 	if s.Deriver != nil {
 		// A deriver of tables pulls and settles through the repositories
@@ -2326,6 +2379,9 @@ func (s *RustServer) RuntimeUses() []string {
 		}
 		if s.HasSQLiteSubscriptions() {
 			subUses = append(subUses, "spawn_sqlite_subscription_bridge")
+		}
+		if len(s.SubscriptionBridges()) > 0 {
+			subUses = append(subUses, "attach_memory_store_subscriptions", "subscription_changes_ref")
 		}
 		slices.Sort(subUses)
 		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))

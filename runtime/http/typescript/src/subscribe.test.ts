@@ -1239,6 +1239,93 @@ describe('Hono @subscribable SSE routes', () => {
     const second = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' } }));
     expect(second.status).toBe(429);
   });
+
+  test("the router's subscriptionsMaxQueueFrames bounds a stream its caller does not read (#927)", async () => {
+    // A stream whose caller reads nothing while its result changes five
+    // times: with a bound of two frames it ends with closed("slow_consumer"),
+    // and with the runtime's default it holds every frame.
+    const stream = async (options: Partial<RouterRuntimeOptions>): Promise<ParsedSseEvent[]> => {
+      const hub = createSubscriptionHub();
+      let count = 0;
+      const app = new Hono();
+      mountOperation(
+        app,
+        makeSpec({ watches: [{ table: 'Order', sqlTable: 'order' }], maxStreamsPerCaller: 4, minIntervalMs: 0, maxLifetimeSeconds: 60 }),
+        async () => ({ count }),
+        { subscriptions: hub, authenticate: async () => ({ subject: 'user-1', permissions: ['orders.read'] }), ...options }
+      );
+      const ac = new AbortController();
+      const res = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' }, signal: ac.signal }));
+      expect(res.status).toBe(200);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      for (let i = 1; i <= 5; i++) {
+        count = i;
+        hub.notify({ table: 'order', key: 'o-1' });
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      const sse = new SseReader(res);
+      const events: ParsedSseEvent[] = [];
+      for (;;) {
+        let event: ParsedSseEvent | null;
+        try {
+          event = await sse.next(200);
+        } catch {
+          break;
+        }
+        if (!event) break;
+        events.push(event);
+      }
+      ac.abort();
+      await sse.close().catch(() => {});
+      hub.close();
+      return events;
+    };
+
+    const bounded = await stream({ subscriptionsMaxQueueFrames: 2 });
+    expect(bounded.at(-1)?.event).toBe('closed');
+    expect(JSON.parse(bounded.at(-1)!.data)).toMatchObject({ code: 'slow_consumer' });
+
+    const unbounded = await stream({});
+    expect(unbounded.map(e => e.event)).toEqual(['data', 'data', 'data', 'data', 'data', 'data']);
+  });
+
+  test("a multiplexed route's maxQueueFrames bounds a socket its client does not read (#927)", async () => {
+    const hub = createSubscriptionHub();
+    const spec = makeSpec({ watches: [{ table: 'Order', sqlTable: 'order' }], mode: 'delta', cursorField: 'updatedAt', maxStreamsPerCaller: 4, minIntervalMs: 0, maxLifetimeSeconds: 60 });
+    const entry: MultiplexOperationEntry = {
+      spec,
+      subscribable: spec.subscribable!,
+      run: async () => Array.from({ length: 10 }, (_, i) => ({ id: `row-${i}`, updatedAt: `2026-06-01T00:00:0${i}.000Z` })),
+    };
+    const mux = multiplexWebSockets([{ path: '/api/subscriptions', hub, operations: { 'orders.getOrder': entry }, maxQueueFrames: 3 }]);
+    let upgraded: MultiplexSocketData | undefined;
+    const server = {
+      upgrade(_request: Request, options: { data: MultiplexSocketData }) {
+        upgraded = options.data;
+        return true;
+      },
+    };
+    expect(mux.upgrade(new Request('http://localhost/api/subscriptions', { headers: { upgrade: 'websocket' } }), server)).toBeUndefined();
+    const sent: string[] = [];
+    let closedReason: string | undefined;
+    // A socket that reports backpressure on every frame but the last.
+    const ws: MultiplexServerSocket = {
+      data: upgraded!,
+      send(data: string) {
+        if (!data.includes('slow_consumer')) return false;
+        sent.push(data);
+        return true;
+      },
+      close(_code?: number, reason?: string) {
+        closedReason = reason;
+      },
+    };
+    mux.websocket.open(ws);
+    await ws.data.session.handleMessage(JSON.stringify(['SUB', 's1', 'orders.getOrder', { teamId: 't-1', id: 'o-1' }]));
+    expect(closedReason).toBe('slow_consumer');
+    expect(sent.some(f => JSON.parse(f).code === 'slow_consumer')).toBe(true);
+    hub.close();
+  });
 });
 
 describe('createPostgresSubscriptionListener', () => {

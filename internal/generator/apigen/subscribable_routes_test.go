@@ -388,6 +388,8 @@ func TestSubscribableGoDeltaAndMultiplexGeneration(t *testing.T) {
 			MaxSubsPerConnection:    32,
 			DrainJitterMs:           3000,
 			SingleflightAuthCacheMs: 1500,
+			MaxQueueFrames:          16,
+			MaxQueueBytes:           65536,
 		},
 	})
 	if err != nil {
@@ -427,6 +429,22 @@ func TestSubscribableGoDeltaAndMultiplexGeneration(t *testing.T) {
 	} {
 		if !strings.Contains(subSrc, want) {
 			t.Errorf("subscribable.go missing %q", want)
+		}
+	}
+	// The slow-consumer bounds of outputs.api.subscriptions bound both a
+	// route's stream and the multiplexed socket (#927).
+	flat := strings.Join(strings.Fields(subSrc), " ")
+	for _, want := range []string{
+		"subscriptionMaxQueueFrames = 16",
+		"subscriptionMaxQueueBytes = 65536",
+	} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("subscribable.go missing %q:\n%s", want, subSrc)
+		}
+	}
+	for _, want := range []string{"MaxQueueFrames: subscriptionMaxQueueFrames,", "MaxQueueBytes: subscriptionMaxQueueBytes,"} {
+		if got := strings.Count(flat, want); got != 2 {
+			t.Errorf("subscribable.go holds %q %d times, want twice: a route's stream and the socket", want, got)
 		}
 	}
 }

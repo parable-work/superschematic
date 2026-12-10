@@ -1217,6 +1217,8 @@ func (r run) apiSubscriptionsConfig() *apigen.SubscriptionsConfig {
 		MaxSubsPerConnection:    r.Outputs.SubscriptionsMaxSubsPerConnection(),
 		DrainJitterMs:           r.Outputs.SubscriptionsDrainJitterMs(),
 		SingleflightAuthCacheMs: r.Outputs.SubscriptionsSingleflightAuthCacheMs(),
+		MaxQueueFrames:          r.Outputs.SubscriptionsMaxQueueFrames(),
+		MaxQueueBytes:           r.Outputs.SubscriptionsMaxQueueBytes(),
 	}
 }
 

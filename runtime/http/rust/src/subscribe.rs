@@ -62,6 +62,20 @@ pub const DEFAULT_MAX_QUEUE_BYTES: usize = 1024 * 1024;
 /// Default maximum tracked visible row IDs per delta subscription (#927).
 pub const DEFAULT_MAX_TRACKED_VISIBLE_IDS: usize = 10_000;
 
+/// The ref of the channel on which the subscription hubs over `database`
+/// share their notices through a memory store (#696): the core's reserved
+/// subscription-changes declaration, whose one part is the database's
+/// service.
+pub fn subscription_changes_ref(
+    database: &str,
+) -> Result<crate::memorystore::Ref, crate::memorystore::MemoryStoreError> {
+    let declaration = crate::memorystore::SUBSCRIPTION_CHANGES_DECLARATION;
+    Ok(crate::memorystore::Ref::new(
+        declaration,
+        crate::memorystore::name(declaration, &[database])?,
+    ))
+}
+
 /// Delivery mode for a `@subscribable` operation (#696, #927).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1324,7 +1338,9 @@ mod server_impl {
         }
     }
 
-    /// Attaches a [`MemoryStore`] channel to `hub` for cross-replica notice fan-out (#927).
+    /// Attaches a [`MemoryStore`] channel to `hub` for cross-replica notice
+    /// fan-out (#927); a generated server attaches each database's hub to
+    /// [`super::subscription_changes_ref`] of the database (#696).
     pub async fn attach_memory_store_subscriptions(
         store: Arc<dyn MemoryStore>,
         channel: Ref,
@@ -1345,19 +1361,19 @@ mod server_impl {
             }
         }));
 
+        // Subscribes whether or not the store is up yet, since a store that
+        // is connecting subscribes once it is (D75); a notice the hub hears
+        // while the store is down reaches this replica alone. A disabled
+        // store refuses, and the hub keeps to its own replica.
         let hub_sub = hub.clone();
-        let sub = if store.available() {
-            let handler = Arc::new(move |data: &[u8]| {
-                if let Ok(text) = std::str::from_utf8(data) {
-                    if let Some(notice) = parse_subscription_notice(text) {
-                        hub_sub.notify(notice);
-                    }
+        let handler = Arc::new(move |data: &[u8]| {
+            if let Ok(text) = std::str::from_utf8(data) {
+                if let Some(notice) = parse_subscription_notice(text) {
+                    hub_sub.notify(notice);
                 }
-            });
-            store.subscribe(&channel, handler).await.ok()
-        } else {
-            None
-        };
+            }
+        });
+        let sub = store.subscribe(&channel, handler).await.ok();
 
         MemoryStoreSubscriptionBridge {
             _pub_guard: pub_guard,

@@ -86,6 +86,24 @@ func (o *APIOutput) SubscriptionsSingleflightAuthCacheMs() int {
 	return o.Subscriptions.SingleflightAuthCacheMs
 }
 
+// SubscriptionsMaxQueueFrames returns outputs.api.subscriptions.maxQueueFrames,
+// or 0 for the runtime's default (#927).
+func (o *APIOutput) SubscriptionsMaxQueueFrames() int {
+	if o == nil {
+		return 0
+	}
+	return o.Subscriptions.EffectiveMaxQueueFrames()
+}
+
+// SubscriptionsMaxQueueBytes returns outputs.api.subscriptions.maxQueueBytes,
+// or 0 for the runtime's default (#927).
+func (o *APIOutput) SubscriptionsMaxQueueBytes() int {
+	if o == nil {
+		return 0
+	}
+	return o.Subscriptions.EffectiveMaxQueueBytes()
+}
+
 // SubscribableConfigExpr renders the Rust static OperationSubscribable literal
 // for this endpoint (#696, #927).
 func (e EndpointInfo) SubscribableConfigExpr() string {

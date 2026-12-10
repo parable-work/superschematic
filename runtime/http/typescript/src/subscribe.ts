@@ -4,7 +4,7 @@ import { withCaller } from './caller.js';
 import { OperationResult } from './envelope.js';
 import { failureSiteOf, logInternalError } from './internal-error.js';
 import type { Logger } from './logger.js';
-import type { MemoryStore, Ref } from './memorystore.js';
+import { MemoryStoreUnavailableError, memoryStoreName, type MemoryStore, type Ref, type Subscription } from './memorystore.js';
 import type { OperationSpec, RequestContext } from './operation.js';
 import { ErrorCode, HttpProblem } from './problem.js';
 import { currentTenant, withTenant } from './tenancy.js';
@@ -484,10 +484,27 @@ export function createSubscriptionHub(options: SubscriptionHubOptions = {}): Sub
 /** Alias for createSubscriptionHub emphasizing the table-indexed registry role (#927). */
 export const createSubscriptionRegistry = createSubscriptionHub;
 
+/** The core's reserved channel of subscription notices in every memory store (#696). */
+export const SUBSCRIPTION_CHANGES_DECLARATION = 'subscription-changes';
+
+/**
+ * The ref of the channel on which the subscription hubs over database share
+ * their notices through a memory store (#696): the core's reserved
+ * subscription-changes declaration, whose one part is the database's service.
+ */
+export function subscriptionChangesRef(database: string): Ref {
+  return { declaration: SUBSCRIPTION_CHANGES_DECLARATION, name: memoryStoreName(SUBSCRIPTION_CHANGES_DECLARATION, database) };
+}
+
 /**
  * Bridges a MemoryStore pub/sub channel into a SubscriptionHub with automatic
  * local-echo deduplication (via hub.replicaId) (#927).
  * Returns an async teardown function.
+ *
+ * It subscribes whether or not the store is up yet, since a store that is
+ * connecting subscribes once it is (D75); a notice the hub hears while the
+ * store is down reaches this replica alone. A disabled store refuses the
+ * subscription, which is no error: the hub keeps to its own replica.
  */
 export async function attachMemoryStoreSubscriptions(
   store: MemoryStore,
@@ -505,14 +522,20 @@ export async function attachMemoryStoreSubscriptions(
     });
   });
 
-  const sub = store.available()
-    ? await store.subscribe(ref, data => {
-        const notice = parseSubscriptionNotice(decoder.decode(data));
-        if (notice) {
-          hub.notify(notice);
-        }
-      })
-    : undefined;
+  let sub: Subscription | undefined;
+  try {
+    sub = await store.subscribe(ref, data => {
+      const notice = parseSubscriptionNotice(decoder.decode(data));
+      if (notice) {
+        hub.notify(notice);
+      }
+    });
+  } catch (error) {
+    if (!(error instanceof MemoryStoreUnavailableError)) {
+      unregisterPublish();
+      throw error;
+    }
+  }
 
   return async () => {
     unregisterPublish();
