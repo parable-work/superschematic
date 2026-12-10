@@ -369,3 +369,52 @@ func TestAReferenceFilterOffersItsChoices(t *testing.T) {
 		t.Errorf("the title filter %q", title)
 	}
 }
+
+// TestTheUserModelsOperationsAreTheIdentityModel: an API that serves
+// @userSessions and @userAdministration (D50) has an identity model, each
+// of the user model's operations the pages take by what it does, in a
+// fixed order; an API that serves neither has none.
+func TestTheUserModelsOperationsAreTheIdentityModel(t *testing.T) {
+	f := loadFixture(t)
+	got := map[string]string{}
+	var order []string
+	for _, e := range f.pkg.Identity {
+		got[e.Key] = e.Operation
+		order = append(order, e.Key)
+	}
+	for key, want := range map[string]string{
+		"login":           "accountLoginOperation",
+		"logout":          "accountLogoutOperation",
+		"me":              "accountMeOperation",
+		"register":        "accountRegisterOperation",
+		"changePassword":  "accountChangePasswordOperation",
+		"listSessions":    "accountListSessionsOperation",
+		"createApiKey":    "accountCreateApiKeyOperation",
+		"listUsers":       "adminListUsersOperation",
+		"grantRole":       "adminGrantRoleOperation",
+		"deleteRole":      "adminDeleteRoleOperation",
+		"listUserApiKeys": "adminListUserApiKeysOperation",
+	} {
+		if got[key] != want {
+			t.Errorf("identity.%s is %q, want %q", key, got[key], want)
+		}
+	}
+	if _, ok := got["capabilities"]; ok {
+		t.Error("the identity model holds capabilities, which no page takes")
+	}
+	if len(order) < 2 || order[0] != "login" || order[1] != "logout" {
+		t.Errorf("identity keys %q, want login and logout first", order)
+	}
+	f = loadFixture(t, func(schema *ir.Schema) {
+		var sets []*ir.OperationSet
+		for _, s := range schema.OperationSets {
+			if !s.IsIdentityRoutes() {
+				sets = append(sets, s)
+			}
+		}
+		schema.OperationSets = sets
+	})
+	if len(f.pkg.Identity) != 0 {
+		t.Errorf("an API without the user model's routes has an identity model: %v", f.pkg.Identity)
+	}
+}

@@ -7,7 +7,9 @@
 // SDK's validators and the server's 400 key them. A record's display and a
 // table of records. A resource's list, detail, create and edit views, and
 // its actions' buttons, each shown only to a caller who may take it. The
-// components hold no style: each element has a class name, sf-<part>, for
+// user model's pages: sign-in, sign-out, sign-up, the caller's account,
+// and the users and roles an administrator keeps. The components hold no
+// style: each element has a class name, sf-<part>, for
 // a site's own CSS. A site imports the ones it wants and writes the rest.
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { InputHTMLAttributes, ReactNode } from 'react';
@@ -15,6 +17,7 @@ import {
   allows,
   errorsOf,
   hasErrors,
+  identityFailure,
   itemArgs,
   itemState,
   keyOf,
@@ -37,6 +40,9 @@ import {
   showValue,
   stateOf,
   titleOf,
+  userLabel,
+  userState,
+  withoutEmptyLists,
   validateState,
   newListState,
 } from './runtime';
@@ -54,6 +60,9 @@ import type {
   FilterOperator,
   FormState,
   GroupField,
+  IdentityModel,
+  IdentityRoleValue,
+  IdentityUserValue,
   ItemsPage,
   ListLoad,
   ListModel,
@@ -738,8 +747,10 @@ export function OperationForm<Client, Result>(props: {
   readonly onDone?: (result: Result) => void;
   /** Arguments the form holds from initial and shows no control for: an item's key, the parents a view is given. */
   readonly hidden?: readonly string[];
+  /** How a failure, but a 400's, is told: its own message when this answers undefined. */
+  readonly failure?: (error: unknown) => string | undefined;
 }): ReactNode {
-  const { op, client, initial, submitLabel, onDone, hidden } = props;
+  const { op, client, initial, submitLabel, onDone, hidden, failure } = props;
   const { state, setState, errors, submit, submitted } = useOperation(op, client, initial);
   const busy = submitted.status === 'submitting';
   const fields = (op.input === undefined ? op.fields : [...op.fields, ...op.input.fields]).filter(field => !hidden?.includes(field.name));
@@ -759,7 +770,7 @@ export function OperationForm<Client, Result>(props: {
       <Fields fields={fields} state={state} onChange={setState} errors={errors} disabled={busy} />
       {submitted.status === 'error' ? (
         <p className="sf-errors" role="alert">
-          {submitted.error instanceof Error ? submitted.error.message : 'The request failed.'}
+          {failure?.(submitted.error) ?? (submitted.error instanceof Error ? submitted.error.message : 'The request failed.')}
         </p>
       ) : null}
       <button type="submit" className="sf-submit" disabled={busy}>
@@ -1596,6 +1607,727 @@ export function ResourceEdit<Client>(props: {
   return (
     <section className="sf-resource sf-resource-edit" data-resource={resource.table}>
       <OperationForm op={update} client={client} initial={initial} hidden={hidden} submitLabel="Save" onDone={onDone} />
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The user model's pages
+//
+// Sign-in, sign-out and sign-up, the caller's account, and the users and
+// roles an administrator keeps, over the user model's routes (D50) an API
+// serves with @userSessions and @userAdministration, as Topcoat's pages
+// give a Rust app (D44, amended). Each takes the package's identity model
+// and calls the routes through the SDK's client, a prop or a UIProvider's;
+// a page shows only what the API serves, and an action only to a caller
+// who holds the permissions its route requires. The server still checks
+// every call. As the resource views, they have no router: a site places
+// them on its pages and moves between them through their callbacks.
+
+/** Where a read of the user model's routes stands. */
+type Loaded<T> = { readonly status: 'loading' } | { readonly status: 'success'; readonly value: T } | { readonly status: 'error'; readonly error: unknown };
+
+/**
+ * The result of op called with args through client, held for a component,
+ * loaded again when args change and on reload; loading without an op or a
+ * client. set replaces the value, with an action's answer.
+ */
+function useCall<T>(op: OperationModel | undefined, client: unknown, args: { readonly [name: string]: unknown } = {}) {
+  const [loaded, setLoaded] = useState<Loaded<T>>({ status: 'loading' });
+  const [version, setVersion] = useState(0);
+  const key = JSON.stringify(args);
+  useEffect(() => {
+    if (op === undefined || client === undefined) {
+      return;
+    }
+    const controller = new AbortController();
+    setLoaded({ status: 'loading' });
+    op.submit(client, { args, files: {} }, controller.signal).then(
+      value => {
+        if (!controller.signal.aborted) setLoaded({ status: 'success', value: value as T });
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) setLoaded({ status: 'error', error });
+      }
+    );
+    return () => controller.abort();
+    // key holds args' contents.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [op, client, key, version]);
+  const reload = useCallback(() => setVersion(v => v + 1), []);
+  const set = useCallback((value: T) => setLoaded({ status: 'success', value }), []);
+  return { loaded, reload, set };
+}
+
+/** A failure of the user model's routes, as a reader is told it. */
+function Failure(props: { readonly error: unknown; readonly password?: boolean }): ReactNode {
+  const { error, password } = props;
+  return (
+    <p className="sf-errors" role="alert">
+      {identityFailure(error, password) ?? (error instanceof Error ? error.message : 'The request failed.')}
+    </p>
+  );
+}
+
+/** What a read shows while it loads, or when it failed; null once it holds a value. */
+function Pending<T>(props: { readonly loaded: Loaded<T> }): ReactNode {
+  if (props.loaded.status === 'loading') {
+    return <p className="sf-loading">Loading…</p>;
+  }
+  if (props.loaded.status === 'error') {
+    return <Failure error={props.loaded.error} />;
+  }
+  return null;
+}
+
+/** op with its input's fields labeled anew, by name. */
+function relabeled<Client, Result>(op: OperationModel<Client, Result>, labels: { readonly [name: string]: string }): OperationModel<Client, Result> {
+  const relabel = (field: FieldModel): FieldModel => (labels[field.name] !== undefined ? { ...field, label: labels[field.name]! } : field);
+  return {
+    ...op,
+    fields: op.fields.map(relabel),
+    input: op.input !== undefined ? { ...op.input, fields: op.input.fields.map(relabel) } : undefined,
+  };
+}
+
+/**
+ * A button that calls op with args, a second click confirming it when
+ * confirm is given: the confirming button's text. onDone hears the answer.
+ */
+function CallButton(props: {
+  readonly op: OperationModel;
+  readonly client: unknown;
+  readonly args: { readonly [name: string]: unknown };
+  readonly label: string;
+  readonly confirm?: string;
+  readonly className?: string;
+  readonly onDone?: (result: unknown) => void;
+}): ReactNode {
+  const { op, client, args, label, confirm, className, onDone } = props;
+  const [stage, setStage] = useState<'idle' | 'confirming' | 'busy'>('idle');
+  const [failure, setFailure] = useState<unknown>(undefined);
+  const call = () => {
+    setStage('busy');
+    setFailure(undefined);
+    op.submit(client, { args, files: {} }).then(
+      result => {
+        setStage('idle');
+        onDone?.(result);
+      },
+      (error: unknown) => {
+        setStage('idle');
+        setFailure(error ?? new Error('The request failed.'));
+      }
+    );
+  };
+  const confirming = stage === 'confirming';
+  return (
+    <span className={`sf-action ${className ?? ''}`.trim()}>
+      <button
+        type="button"
+        className={confirming ? 'sf-action-confirm' : 'sf-action-call'}
+        disabled={stage === 'busy'}
+        onClick={() => (confirm !== undefined && !confirming ? setStage('confirming') : call())}
+      >
+        {confirming ? confirm : label}
+      </button>
+      {confirming ? (
+        <button type="button" className="sf-action-cancel" onClick={() => setStage('idle')}>
+          Cancel
+        </button>
+      ) : null}
+      {failure !== undefined ? <Failure error={failure} /> : null}
+    </span>
+  );
+}
+
+/** The client a page calls through: its prop's, else a UIProvider's. */
+function useClient(client: unknown): unknown {
+  const ui = useUI();
+  return client ?? ui.client;
+}
+
+/** The props every identity page takes: the package's identity model, and a client of the API's SDK. */
+interface IdentityProps<Client> {
+  readonly identity: IdentityModel<Client>;
+  readonly client?: Client;
+}
+
+/**
+ * The sign-in page: a login and a password, which POST auth/login checks.
+ * A browser keeps a cookie session, which no script reads (session
+ * 'cookie', the default); 'bearer' answers the token, in the result onDone
+ * hears. A wrong login or password, an account that waits for approval and
+ * too many tries each say so. Null when the API serves no sign-in.
+ */
+export function SignIn<Client>(
+  props: IdentityProps<Client> & { readonly session?: 'cookie' | 'bearer'; readonly onDone?: (result: unknown) => void }
+): ReactNode {
+  const { identity, session = 'cookie', onDone } = props;
+  const client = useClient(props.client);
+  const login = identity.login;
+  const initial = useMemo(() => ({ session }), [session]);
+  if (login === undefined) {
+    return null;
+  }
+  return (
+    <section className="sf-identity sf-sign-in">
+      <h2 className="sf-title">Sign in</h2>
+      <OperationForm op={login} client={client} initial={initial} hidden={['session']} submitLabel="Sign in" failure={identityFailure} onDone={onDone} />
+    </section>
+  );
+}
+
+/**
+ * The sign-up page, for an API that registers users (@userSessions({
+ * register: true })): a login, a name and a password, then a session as
+ * sign-in starts one, or, where an administrator approves new users, word
+ * that one must. onDone hears the answer. Null when the API registers none.
+ */
+export function SignUp<Client>(
+  props: IdentityProps<Client> & { readonly session?: 'cookie' | 'bearer'; readonly onDone?: (result: unknown) => void }
+): ReactNode {
+  const { identity, session = 'cookie', onDone } = props;
+  const client = useClient(props.client);
+  const register = identity.register;
+  const initial = useMemo(() => ({ session }), [session]);
+  if (register === undefined) {
+    return null;
+  }
+  return (
+    <section className="sf-identity sf-sign-up">
+      <h2 className="sf-title">Sign up</h2>
+      <OperationForm op={register} client={client} initial={initial} hidden={['session']} submitLabel="Sign up" failure={identityFailure} onDone={onDone} />
+    </section>
+  );
+}
+
+/** The sign-out button: POST auth/logout ends the session and clears its cookie. onDone hears it. Null when the API serves no sign-out. */
+export function SignOut<Client>(props: IdentityProps<Client> & { readonly onDone?: () => void }): ReactNode {
+  const { identity, onDone } = props;
+  const client = useClient(props.client);
+  if (identity.logout === undefined) {
+    return null;
+  }
+  return <CallButton op={identity.logout} client={client} args={{}} label="Sign out" className="sf-sign-out" onDone={() => onDone?.()} />;
+}
+
+/** A session as GET auth/sessions answers it. */
+interface SessionValue {
+  readonly id: string;
+  readonly current?: boolean;
+}
+
+/** An API key as the key routes answer it; a new or rotated one holds its token, once. */
+interface ApiKeyValue {
+  readonly id: string;
+  readonly name?: string;
+  readonly token?: string;
+}
+
+/**
+ * The caller's account: who they are, their roles and permissions; a
+ * password change, which signs them out of every other session; their
+ * sessions, each with a revoke; and, when the API serves API keys, their
+ * keys, each with a rotate and a revoke, and a form for a new one, whose
+ * token shows once. Each part shows when the API serves its routes.
+ * onSignOut hears the caller revoke the session they are in.
+ */
+export function Account<Client>(props: IdentityProps<Client> & { readonly onSignOut?: () => void }): ReactNode {
+  const { identity, onSignOut } = props;
+  const client = useClient(props.client);
+  const me = useCall<{ readonly user: IdentityUserValue; readonly roles?: readonly { readonly name: string }[]; readonly permissions?: readonly string[] }>(
+    identity.me,
+    client
+  );
+  const sessions = useCall<readonly SessionValue[]>(identity.listSessions, client);
+  const keys = useCall<readonly ApiKeyValue[]>(identity.listApiKeys, client);
+  const [passwordForm, setPasswordForm] = useState(0);
+  const [passwordChanged, setPasswordChanged] = useState(false);
+  const [shownToken, setShownToken] = useState<ApiKeyValue | undefined>(undefined);
+  const [keyForm, setKeyForm] = useState(0);
+  const changePassword = useMemo(
+    () => (identity.changePassword !== undefined ? relabeled(identity.changePassword, { current: 'Current password', password: 'New password' }) : undefined),
+    [identity.changePassword]
+  );
+  const createApiKey = useMemo(() => (identity.createApiKey !== undefined ? withoutEmptyLists(identity.createApiKey) : undefined), [identity.createApiKey]);
+  const sessionRecord = identity.listSessions?.record?.();
+  const keyRecord = identity.listApiKeys?.record?.();
+  const madeKey = (result: unknown) => {
+    setShownToken(result as ApiKeyValue);
+    keys.reload();
+  };
+  return (
+    <section className="sf-identity sf-account">
+      <h2 className="sf-title">Account</h2>
+      {identity.me !== undefined ? (
+        me.loaded.status === 'success' ? (
+          <dl className="sf-record">
+            <div className="sf-record-field">
+              <dt>Name</dt>
+              <dd>{userLabel(me.loaded.value.user)}</dd>
+            </div>
+            <div className="sf-record-field">
+              <dt>Login</dt>
+              <dd>{me.loaded.value.user.login}</dd>
+            </div>
+            <div className="sf-record-field">
+              <dt>Roles</dt>
+              <dd>{(me.loaded.value.roles ?? []).map(role => role.name).join(', ') || 'None'}</dd>
+            </div>
+            <div className="sf-record-field">
+              <dt>Permissions</dt>
+              <dd>{(me.loaded.value.permissions ?? []).join(', ') || 'None'}</dd>
+            </div>
+          </dl>
+        ) : (
+          <Pending loaded={me.loaded} />
+        )
+      ) : null}
+      {changePassword !== undefined ? (
+        <section className="sf-identity-part sf-change-password">
+          <h3>Change password</h3>
+          <p className="sf-hint">Changing your password signs you out of every other session.</p>
+          {passwordChanged ? <p className="sf-done">Your password is changed.</p> : null}
+          <OperationForm
+            key={passwordForm}
+            op={changePassword}
+            client={client}
+            submitLabel="Change password"
+            failure={error => identityFailure(error, true)}
+            onDone={() => {
+              setPasswordChanged(true);
+              setPasswordForm(n => n + 1);
+              sessions.reload();
+            }}
+          />
+        </section>
+      ) : null}
+      {identity.listSessions !== undefined ? (
+        <section className="sf-identity-part sf-sessions">
+          <h3>Active sessions</h3>
+          {sessions.loaded.status === 'success' && sessionRecord !== undefined ? (
+            sessions.loaded.value.length === 0 ? (
+              <p className="sf-empty">There are no active sessions.</p>
+            ) : (
+              <RecordTable
+                model={sessionRecord}
+                rows={sessions.loaded.value}
+                actions={row => {
+                  const session = row as SessionValue;
+                  return identity.revokeSession !== undefined ? (
+                    <CallButton
+                      op={identity.revokeSession}
+                      client={client}
+                      args={{ id: session.id }}
+                      label={session.current ? 'Revoke current session' : 'Revoke'}
+                      onDone={() => (session.current ? onSignOut?.() : sessions.reload())}
+                    />
+                  ) : null;
+                }}
+              />
+            )
+          ) : (
+            <Pending loaded={sessions.loaded} />
+          )}
+        </section>
+      ) : null}
+      {identity.listApiKeys !== undefined ? (
+        <section className="sf-identity-part sf-api-keys">
+          <h3>API keys</h3>
+          {shownToken?.token !== undefined ? (
+            <div className="sf-token" role="status">
+              <p>{`${shownToken.name ? `The key ${shownToken.name}` : 'The new key'} is below. Copy it now: it is not shown again.`}</p>
+              <code>{shownToken.token}</code>
+            </div>
+          ) : null}
+          {keys.loaded.status === 'success' && keyRecord !== undefined ? (
+            keys.loaded.value.length === 0 ? (
+              <p className="sf-empty">There are no API keys.</p>
+            ) : (
+              <RecordTable
+                model={keyRecord}
+                rows={keys.loaded.value}
+                actions={row => {
+                  const key = row as ApiKeyValue;
+                  return (
+                    <>
+                      {identity.rotateApiKey !== undefined ? (
+                        <CallButton op={identity.rotateApiKey} client={client} args={{ id: key.id }} label="Rotate" confirm="Confirm: rotate" onDone={madeKey} />
+                      ) : null}
+                      {identity.revokeApiKey !== undefined ? (
+                        <CallButton op={identity.revokeApiKey} client={client} args={{ id: key.id }} label="Revoke" confirm="Confirm: revoke" onDone={() => keys.reload()} />
+                      ) : null}
+                    </>
+                  );
+                }}
+              />
+            )
+          ) : (
+            <Pending loaded={keys.loaded} />
+          )}
+          {createApiKey !== undefined ? (
+            <OperationForm
+              key={keyForm}
+              op={createApiKey}
+              client={client}
+              submitLabel="Create the key"
+              failure={identityFailure}
+              onDone={result => {
+                setKeyForm(n => n + 1);
+                madeKey(result);
+              }}
+            />
+          ) : null}
+        </section>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * The users, for a caller who may read them (identity.users.read): a table
+ * of each user's login, name, state and roles, which onSelect hears a row
+ * of; a filter of the users who wait for approval, when the API approves
+ * new users; and a New user button for a caller who may add one, which
+ * onCreate hears. Null for a caller who may not read them.
+ */
+export function Users<Client>(
+  props: IdentityProps<Client> & { readonly onSelect?: (user: IdentityUserValue) => void; readonly onCreate?: () => void }
+): ReactNode {
+  const { identity, onSelect, onCreate } = props;
+  const client = useClient(props.client);
+  const permissions = usePermissions(identity.permissions, client);
+  const list = identity.listUsers;
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const filters = list?.fields.some(field => field.name === 'pending') ?? false;
+  const users = useCall<readonly IdentityUserValue[]>(allows(permissions, list) ? list : undefined, client, pendingOnly ? { pending: true } : {});
+  if (list === undefined || !allows(permissions, list)) {
+    return null;
+  }
+  return (
+    <section className="sf-identity sf-users">
+      <h2 className="sf-title">Users</h2>
+      <div className="sf-toolbar">
+        {filters ? (
+          <label className="sf-option">
+            <input type="checkbox" checked={pendingOnly} onChange={event => setPendingOnly(event.target.checked)} />
+            Pending approval only
+          </label>
+        ) : null}
+        {identity.createUser !== undefined && onCreate !== undefined && allows(permissions, identity.createUser) ? (
+          <button type="button" className="sf-create" onClick={onCreate}>
+            New user
+          </button>
+        ) : null}
+      </div>
+      {users.loaded.status === 'success' ? (
+        users.loaded.value.length === 0 ? (
+          <p className="sf-empty">There are no users.</p>
+        ) : (
+          <table className="sf-table">
+            <thead>
+              <tr>
+                <th scope="col">User</th>
+                <th scope="col">Login</th>
+                <th scope="col">State</th>
+                <th scope="col">Roles</th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.loaded.value.map(user => (
+                <tr key={user.id}>
+                  <td>
+                    {onSelect !== undefined ? (
+                      <button type="button" className="sf-select" onClick={() => onSelect(user)}>
+                        {userLabel(user)}
+                      </button>
+                    ) : (
+                      userLabel(user)
+                    )}
+                  </td>
+                  <td>{user.login}</td>
+                  <td>{userState(user)}</td>
+                  <td>{(user.roles ?? []).map(role => role.name).join(', ') || 'None'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )
+      ) : (
+        <Pending loaded={users.loaded} />
+      )}
+    </section>
+  );
+}
+
+/** The new user form, for a caller who may add one (identity.users.write): a login, a name and a password. onDone hears the user added. */
+export function NewUser<Client>(props: IdentityProps<Client> & { readonly onDone?: (user: IdentityUserValue) => void }): ReactNode {
+  const { identity, onDone } = props;
+  const client = useClient(props.client);
+  const permissions = usePermissions(identity.permissions, client);
+  const create = identity.createUser;
+  if (create === undefined || !allows(permissions, create)) {
+    return null;
+  }
+  return (
+    <section className="sf-identity sf-new-user">
+      <h2 className="sf-title">New user</h2>
+      <OperationForm op={create} client={client} submitLabel="Add the user" failure={identityFailure} onDone={user => onDone?.(user as IdentityUserValue)} />
+    </section>
+  );
+}
+
+/**
+ * One user, for a caller who may read the users: their login, name, state
+ * and roles. A caller who may write them approves a user who waits,
+ * disables or enables them, and sets their password, which signs them out
+ * of every session; one who may write the roles grants and revokes them;
+ * and, when the API serves it, the user's API keys show, each with a
+ * revoke. user shows a user the site holds already, such as a row of
+ * Users; else id is the user GET auth/admin/users/{id} loads.
+ */
+export function UserDetail<Client>(props: IdentityProps<Client> & { readonly id?: string; readonly user?: IdentityUserValue }): ReactNode {
+  const { identity } = props;
+  const client = useClient(props.client);
+  const permissions = usePermissions(identity.permissions, client);
+  const id = props.user?.id ?? props.id ?? '';
+  const loaded = useCall<IdentityUserValue>(props.user === undefined && allows(permissions, identity.getUser) ? identity.getUser : undefined, client, { id });
+  const [answered, setAnswered] = useState<IdentityUserValue | undefined>(undefined);
+  const roles = useCall<readonly IdentityRoleValue[]>(allows(permissions, identity.listRoles) ? identity.listRoles : undefined, client);
+  const keys = useCall<readonly ApiKeyValue[]>(allows(permissions, identity.listUserApiKeys) ? identity.listUserApiKeys : undefined, client, { id });
+  const [chosenRole, setChosenRole] = useState('');
+  const [passwordForm, setPasswordForm] = useState(0);
+  const [passwordSet, setPasswordSet] = useState(false);
+  const user = answered ?? props.user ?? (loaded.loaded.status === 'success' ? loaded.loaded.value : undefined);
+  if (identity.listUsers === undefined && identity.getUser === undefined) {
+    return null;
+  }
+  if (user === undefined) {
+    return <Pending loaded={loaded.loaded} />;
+  }
+  const answer = (result: unknown) => {
+    if (result !== null && typeof result === 'object' && (result as IdentityUserValue).id === user.id) {
+      setAnswered(result as IdentityUserValue);
+    }
+  };
+  const may = (op: OperationModel | undefined): op is OperationModel => op !== undefined && allows(permissions, op);
+  const held = new Set((user.roles ?? []).map(role => role.id));
+  const grantable = roles.loaded.status === 'success' ? roles.loaded.value.filter(role => !held.has(role.id)) : [];
+  const setPassword = identity.setUserPassword !== undefined ? relabeled(identity.setUserPassword, { password: 'New password' }) : undefined;
+  return (
+    <section className="sf-identity sf-user">
+      <h2 className="sf-title">{userLabel(user)}</h2>
+      <dl className="sf-record">
+        <div className="sf-record-field">
+          <dt>Login</dt>
+          <dd>{user.login}</dd>
+        </div>
+        <div className="sf-record-field">
+          <dt>Name</dt>
+          <dd>{user.name || '—'}</dd>
+        </div>
+        <div className="sf-record-field">
+          <dt>State</dt>
+          <dd>{userState(user)}</dd>
+        </div>
+      </dl>
+      <div className="sf-toolbar">
+        {user.pending && may(identity.approveUser) ? <CallButton op={identity.approveUser} client={client} args={{ id: user.id }} label="Approve the user" onDone={answer} /> : null}
+        {!user.disabled && may(identity.disableUser) ? (
+          <CallButton op={identity.disableUser} client={client} args={{ id: user.id }} label="Disable the user" confirm="Confirm: disable the user" onDone={answer} />
+        ) : null}
+        {user.disabled && may(identity.enableUser) ? <CallButton op={identity.enableUser} client={client} args={{ id: user.id }} label="Enable the user" onDone={answer} /> : null}
+      </div>
+      <section className="sf-identity-part sf-user-roles">
+        <h3>Roles</h3>
+        {(user.roles ?? []).length === 0 ? (
+          <p className="sf-empty">The user has no roles.</p>
+        ) : (
+          <ul className="sf-roles">
+            {(user.roles ?? []).map(role => (
+              <li key={role.id}>
+                {role.name}
+                {may(identity.revokeRole) ? (
+                  <CallButton op={identity.revokeRole} client={client} args={{ id: user.id, roleId: role.id }} label="Revoke" confirm={`Confirm: revoke ${role.name}`} onDone={answer} />
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+        {may(identity.grantRole) && grantable.length > 0 ? (
+          <span className="sf-grant">
+            <ChoiceSelect
+              choices={grantable.map(role => ({ value: role.id, label: role.name }))}
+              value={chosenRole}
+              onChange={value => setChosenRole(String(value ?? ''))}
+              common={{ id: `grant-${user.id}`, name: 'roleId', className: 'sf-control' }}
+              required
+            />
+            {chosenRole !== '' ? (
+              <CallButton
+                op={identity.grantRole}
+                client={client}
+                args={{ id: user.id, roleId: chosenRole }}
+                label="Grant the role"
+                onDone={result => {
+                  setChosenRole('');
+                  answer(result);
+                }}
+              />
+            ) : null}
+          </span>
+        ) : null}
+      </section>
+      {setPassword !== undefined && may(identity.setUserPassword) ? (
+        <section className="sf-identity-part sf-set-password">
+          <h3>Set the password</h3>
+          <p className="sf-hint">Setting the password signs the user out of every session.</p>
+          {passwordSet ? <p className="sf-done">The password is set.</p> : null}
+          <OperationForm
+            key={passwordForm}
+            op={setPassword}
+            client={client}
+            initial={{ id: user.id }}
+            hidden={['id']}
+            submitLabel="Set the password"
+            failure={identityFailure}
+            onDone={() => {
+              setPasswordSet(true);
+              setPasswordForm(n => n + 1);
+            }}
+          />
+        </section>
+      ) : null}
+      {identity.listUserApiKeys !== undefined && allows(permissions, identity.listUserApiKeys) ? (
+        <section className="sf-identity-part sf-api-keys">
+          <h3>API keys</h3>
+          {keys.loaded.status === 'success' ? (
+            keys.loaded.value.length === 0 ? (
+              <p className="sf-empty">There are no API keys.</p>
+            ) : (
+              <RecordTable
+                model={identity.listUserApiKeys.record?.() ?? EMPTY_RECORD}
+                rows={keys.loaded.value}
+                actions={row =>
+                  may(identity.revokeUserApiKey) ? (
+                    <CallButton
+                      op={identity.revokeUserApiKey}
+                      client={client}
+                      args={{ id: user.id, keyId: (row as ApiKeyValue).id }}
+                      label="Revoke"
+                      confirm="Confirm: revoke"
+                      onDone={() => keys.reload()}
+                    />
+                  ) : null
+                }
+              />
+            )
+          ) : (
+            <Pending loaded={keys.loaded} />
+          )}
+        </section>
+      ) : null}
+    </section>
+  );
+}
+
+const EMPTY_RECORD: RecordModel = { type: '', noun: '', summary: [], fields: [] };
+
+/**
+ * The roles, for a caller who may read them (identity.roles.read): each
+ * role's name and permissions, which onSelect hears a row of, and a New
+ * role button for a caller who may add one, which onCreate hears. Null for
+ * a caller who may not read them.
+ */
+export function Roles<Client>(props: IdentityProps<Client> & { readonly onSelect?: (role: IdentityRoleValue) => void; readonly onCreate?: () => void }): ReactNode {
+  const { identity, onSelect, onCreate } = props;
+  const client = useClient(props.client);
+  const permissions = usePermissions(identity.permissions, client);
+  const list = identity.listRoles;
+  const roles = useCall<readonly IdentityRoleValue[]>(allows(permissions, list) ? list : undefined, client);
+  if (list === undefined || !allows(permissions, list)) {
+    return null;
+  }
+  return (
+    <section className="sf-identity sf-roles">
+      <h2 className="sf-title">Roles</h2>
+      <div className="sf-toolbar">
+        {identity.createRole !== undefined && onCreate !== undefined && allows(permissions, identity.createRole) ? (
+          <button type="button" className="sf-create" onClick={onCreate}>
+            New role
+          </button>
+        ) : null}
+      </div>
+      {roles.loaded.status === 'success' ? (
+        roles.loaded.value.length === 0 ? (
+          <p className="sf-empty">There are no roles.</p>
+        ) : (
+          <table className="sf-table">
+            <thead>
+              <tr>
+                <th scope="col">Role</th>
+                <th scope="col">Permissions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {roles.loaded.value.map(role => (
+                <tr key={role.id}>
+                  <td>
+                    {onSelect !== undefined ? (
+                      <button type="button" className="sf-select" onClick={() => onSelect(role)}>
+                        {role.name}
+                      </button>
+                    ) : (
+                      role.name
+                    )}
+                  </td>
+                  <td>{(role.permissions ?? []).join(', ') || 'None'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )
+      ) : (
+        <Pending loaded={roles.loaded} />
+      )}
+    </section>
+  );
+}
+
+/**
+ * A role's form, for a caller who may write the roles
+ * (identity.roles.write): its name and its permissions, one a row. With
+ * role, it edits that role and offers to delete it, which a second click
+ * confirms; without, it adds one. onDone hears the role saved, onDelete the
+ * role deleted.
+ */
+export function RoleForm<Client>(
+  props: IdentityProps<Client> & { readonly role?: IdentityRoleValue; readonly onDone?: (role: IdentityRoleValue) => void; readonly onDelete?: (role: IdentityRoleValue) => void }
+): ReactNode {
+  const { identity, role, onDone, onDelete } = props;
+  const client = useClient(props.client);
+  const permissions = usePermissions(identity.permissions, client);
+  const op = role !== undefined ? identity.updateRole : identity.createRole;
+  const initial = useMemo(() => (op !== undefined && role !== undefined ? itemState(op, role, { id: role.id }) : undefined), [op, role]);
+  if (op === undefined || !allows(permissions, op)) {
+    return null;
+  }
+  return (
+    <section className="sf-identity sf-role">
+      <h2 className="sf-title">{role !== undefined ? role.name : 'New role'}</h2>
+      <OperationForm
+        op={op}
+        client={client}
+        initial={initial}
+        hidden={role !== undefined ? ['id'] : undefined}
+        submitLabel="Save the role"
+        failure={identityFailure}
+        onDone={saved => onDone?.(saved as IdentityRoleValue)}
+      />
+      {role !== undefined && identity.deleteRole !== undefined && allows(permissions, identity.deleteRole) ? (
+        <CallButton op={identity.deleteRole} client={client} args={{ id: role.id }} label="Delete the role" confirm="Confirm: delete the role" onDone={() => onDelete?.(role)} />
+      ) : null}
     </section>
   );
 }

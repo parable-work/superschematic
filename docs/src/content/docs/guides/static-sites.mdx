@@ -362,6 +362,53 @@ const live = new ShopApiLive(sdk);
 (`newListState`, `listValue`, `sortBy`, `nextPage`, `readFilter`), for a
 site that renders a resource another way.
 
+### Sign-in and admin pages
+
+An API that serves the
+[user model's routes](/superschematic/guides/users-and-sessions/#serve-the-session-routes)
+gets an `identity` model in the same package: each operation of
+`@userSessions` and `@userAdministration` it serves, by what it does
+(`identity.login`, `identity.listUsers`). The `./react` entry renders
+the pages a Topcoat app has over them:
+
+- `SignIn`, a login and a password, and `SignUp`, for an API that
+  registers users. Each keeps a cookie session, which no script reads
+  (`session="bearer"` answers the token instead), and says why a sign-in
+  fails: a wrong login or password, an account that waits for approval,
+  or too many tries.
+- `SignOut`, a button that ends the session.
+- `Account`: the caller's name, login, roles and permissions; a password
+  change, which signs them out of every other session; their sessions,
+  each with a revoke; and, when the API serves API keys, their keys, each
+  with a rotate and a revoke, and a form for a new one, whose token shows
+  once.
+- `Users`, `NewUser` and `UserDetail`, for a caller who holds
+  `identity.users.read`: the users and their state, the ones who wait for
+  approval, a new user, and one user, whom a caller who may write them
+  approves, disables, enables and gives a new password, grants and
+  revokes roles, and whose API keys they revoke.
+- `Roles` and `RoleForm`, for a caller who holds `identity.roles.read`:
+  the roles, a new one, and an edit of one, with a delete that a second
+  click confirms.
+
+A page shows only what the API serves, and an action only to a caller
+who holds the permissions its route requires, as the resource views do.
+As they do, the pages have no router: a site places each on a page of
+its own and moves between them through `onDone`, `onSelect`, `onCreate`
+and `onSignOut`:
+
+```tsx
+import { identity } from "@acme/shop-api-ui";
+import { Account, SignIn, UIProvider } from "@acme/shop-api-ui/react";
+
+<UIProvider client={sdk}>
+  {signedIn ? <Account identity={identity} onSignOut={signOut} /> : <SignIn identity={identity} onDone={signIn} />}
+</UIProvider>;
+```
+
+A cookie session needs the SDK's client made with `credentials:
+'include'`, or `'same-origin'` on [one origin](#one-origin).
+
 ## Deploy it in a stack
 
 Name the site in `deploy`. It is exposed whether `expose` names it or

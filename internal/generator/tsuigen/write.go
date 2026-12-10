@@ -146,7 +146,7 @@ import type { {{ join . ", " }} } from {{ quote $.TypesPackage }};
 import { {{ join . ", " }} } from {{ quote $.TypesPackage }};
 {{- end }}
 import { {{ if .Operations }}defineOperation{{ if .HasChoices }}, {{ end }}{{ end }}{{ if .HasChoices }}toChoices{{ end }} } from './runtime';
-import type { {{ if .HasChoices }}ChoiceSource, {{ end }}FormModel, {{ if .Operations }}OperationValue, {{ end }}Option, {{ if .Permissions }}PermissionSource, {{ end }}RecordModel{{ if .Resources }}, ResourceModel{{ end }} } from './runtime';
+import type { {{ if .HasChoices }}ChoiceSource, {{ end }}FormModel, {{ if .Identity }}IdentityModel, {{ end }}{{ if .Operations }}OperationValue, {{ end }}Option, {{ if .Permissions }}PermissionSource, {{ end }}RecordModel{{ if .Resources }}, ResourceModel{{ end }} } from './runtime';
 {{- range .Enums }}
 
 /** The members of {{ .Name }}, each by the value its JSON holds and its label. */
@@ -227,6 +227,22 @@ export const {{ .Const }} = defineOperation({
 export const callerPermissions: PermissionSource<{{ .SDKClass }}> = {
   operation: {{ .Permissions }}.operation,
   load: (sdk: {{ .SDKClass }}, signal?: AbortSignal) => {{ .Permissions }}.submit(sdk, { args: {}, files: {} }, signal).then(me => me.permissions),
+};
+{{- end }}
+{{- if .Identity }}
+
+/**
+ * The user model's operations (D50) the API serves, by what each does: the
+ * sign-in, sign-out, sign-up, account, users and roles pages of react.tsx
+ * take them, and show an action only to a caller who may take it.
+ */
+export const identity: IdentityModel<{{ .SDKClass }}> = {
+{{- range .Identity }}
+  {{ .Key }}: {{ .Operation }},
+{{- end }}
+{{- if .Permissions }}
+  permissions: callerPermissions,
+{{- end }}
 };
 {{- end }}
 {{- range .Resources }}

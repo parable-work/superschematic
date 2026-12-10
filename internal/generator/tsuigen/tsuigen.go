@@ -5,7 +5,9 @@
 // reference's choices come from (RefersTo, D61), and a resource model per
 // table the API's @tableOperations serve (D106): its list, its detail, its
 // create and edit forms and its actions, with the caller's permissions
-// from GET auth/me.
+// from GET auth/me; and the identity model, the user model's operations
+// (D50) the API serves, which the sign-in, account, users and roles pages
+// take.
 //
 // A model holds no UI library: its fields, their controls, labels and
 // rules, its validation through the types package's validators, which the
@@ -14,7 +16,8 @@
 // reading of a schema that the Topcoat extension renders as Rust; this
 // package only writes it as TypeScript. runtime.ts reads and writes a
 // form's controls and a list's; react.tsx renders the models for React,
-// the resources' views among them, as components with no router.
+// the resources' views and the identity pages among them, as components
+// with no router.
 //
 // The package hangs off the API's config, outputs.sdk.typescript.ui, and
 // is written to ui/typescript/<api> as <scope>/<api>-ui, a member of the
@@ -79,6 +82,10 @@ type Package struct {
 	// Permissions is the operation model of GET auth/me, which answers
 	// the caller's permissions, empty when the API serves none.
 	Permissions string
+	// Identity is the identity model: the user model's operations (D50)
+	// the identity pages take, by what each does, empty when the API
+	// serves none.
+	Identity []IdentityEntry
 	// LiveClass is the class of the SDK's live client (#698), which a
 	// @subscribable list reads through, and LivePackage the entry it is
 	// imported from; both empty when no list reads through it.
@@ -124,6 +131,7 @@ func Generate(opts Options) (*Package, error) {
 		return nil, err
 	}
 	g.permissions()
+	g.identity()
 	if err := g.resources(); err != nil {
 		return nil, err
 	}
