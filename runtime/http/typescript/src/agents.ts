@@ -54,6 +54,7 @@ import type { BucketBody } from './bucket.js';
 import { withCaller } from './caller.js';
 import { currentHyperdriveScope, keepHyperdriveAlive, runInHyperdriveScope } from './hyperdrive-scope.js';
 import { createLogger, type Logger } from './logger.js';
+import { SUBSCRIPTION_KEEPALIVE_MS } from './subscribe.js';
 import { serveMcp, isHiddenLifecycleHookName, type McpCallGate, type McpCallOutcome, type McpTool, type McpToolSet } from './mcp.js';
 import {
   DEFAULT_MAX_CONTEXT_RECOVERIES_PER_TURN,
@@ -8112,6 +8113,17 @@ export function createAgents(options: AgentsOptions): Agents {
             }
           };
           let sawTerminal = false;
+          // A model can think for longer than a server's idle timeout (Bun's,
+          // 10 seconds) before its first delta: a comment line keeps the
+          // quiet stream from being closed as idle.
+          const keepalive = setInterval(() => {
+            if (cancelled) return;
+            try {
+              controller.enqueue(encoder.encode(': keepalive\n\n'));
+            } catch {
+              cancelled = true;
+            }
+          }, SUBSCRIPTION_KEEPALIVE_MS);
           try {
             await runInHyperdriveScope(scope, async () => {
               for await (const ev of streamFn(modelTurn)) {
@@ -8155,6 +8167,7 @@ export function createAgents(options: AgentsOptions): Agents {
             }
             send('error', { type: 'about:blank', title: 'model_failed', status: 502, code: 'model_failed', detail: msg });
           } finally {
+            clearInterval(keepalive);
             try {
               controller.close();
             } catch {

@@ -73,6 +73,13 @@ export const DEFAULT_MAX_QUEUE_BYTES = 1024 * 1024;
 /** Default cap on tracked visible IDs per delta subscription (#927). */
 export const DEFAULT_MAX_TRACKED_VISIBLE_IDS = 10_000;
 
+/**
+ * How often an SSE stream sends a `: keepalive` comment, well under a
+ * generated server's idle timeout (Bun's, 10 seconds): a stream with no
+ * change to report is not closed as idle.
+ */
+export const SUBSCRIPTION_KEEPALIVE_MS = 5_000;
+
 /** Delivery mode of a @subscribable operation (#696, #927). */
 export type SubscribableMode = 'snapshot' | 'delta';
 
@@ -979,6 +986,8 @@ export interface ServeSubscriptionParams {
   readonly maxQueueBytes?: number;
   /** Optional custom retention check overriding timestamp-based expiry (#927). */
   readonly isCursorExpired?: (cursor: string) => boolean;
+  /** How often a `: keepalive` comment is sent, in ms; SUBSCRIPTION_KEEPALIVE_MS when absent, 0 for none. */
+  readonly keepaliveMs?: number;
 }
 
 /**
@@ -1027,6 +1036,8 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
   let rerunTimer: ReturnType<typeof setTimeout> | undefined;
+  let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
+  const keepaliveMs = Math.max(0, params.keepaliveMs ?? SUBSCRIPTION_KEEPALIVE_MS);
   const rerunIntervalMs = rerunIntervalMsOf(subscribable);
   let unsubscribeNotice: (() => void) | undefined;
   let unregisterClose: (() => void) | undefined;
@@ -1060,6 +1071,10 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
     if (rerunTimer !== undefined) {
       clearTimeout(rerunTimer);
       rerunTimer = undefined;
+    }
+    if (keepaliveTimer !== undefined) {
+      clearInterval(keepaliveTimer);
+      keepaliveTimer = undefined;
     }
     unsubscribeNotice?.();
     unsubscribeNotice = undefined;
@@ -1122,6 +1137,19 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
     outboundQueue.push(encoded);
     queuedBytes += encoded.byteLength;
     return true;
+  };
+
+  // A comment line, which a client's EventSource ignores, so a quiet stream
+  // is not closed as idle. Frames still queued for a slow reader are output
+  // enough: nothing is added behind them.
+  const sendKeepalive = (): void => {
+    if (closed || !streamController || outboundQueue.length > 0) return;
+    if (streamController.desiredSize !== null && streamController.desiredSize <= 0) return;
+    try {
+      streamController.enqueue(encoder.encode(': keepalive\n\n'));
+    } catch {
+      cleanup(false);
+    }
   };
 
   const onAbort = (): void => {
@@ -1476,6 +1504,8 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
         }
         cleanup(true);
       }, maxLifetimeMs);
+
+      if (keepaliveMs > 0) keepaliveTimer = setInterval(sendKeepalive, keepaliveMs);
 
       // Step 3: Execute backfill query AFTER registering listener (#927).
       void execute(true);
