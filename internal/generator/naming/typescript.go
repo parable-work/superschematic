@@ -98,6 +98,14 @@ type TypeScriptConfig struct {
 	// payload holding a member a newer writer added reads; validate<Union>,
 	// and the parse<Type>Json that runs it, then refuse the value.
 	UnknownUnionMember string `toml:"unknown_union_member"`
+
+	// JSONListNullElements is "refuse" (default) or "keep": what generated
+	// TypeScript validators do with a JSON null element in a list of a scalar
+	// that holds any JSON value (Generic.JSON[] or Generic.JSON[][]). "refuse"
+	// reports null elements as "required", matching every other list. "keep"
+	// accepts explicit null elements while still refusing undefined elements,
+	// outer null on a required list field, and null elements in any other list.
+	JSONListNullElements string `toml:"json_list_null_elements"`
 }
 
 // The values of the [typescript] keys.
@@ -113,6 +121,9 @@ const (
 
 	TypeScriptUnknownUnionMemberThrow       = "throw"
 	TypeScriptUnknownUnionMemberPassThrough = "pass_through"
+
+	TypeScriptJSONListNullRefuse = "refuse"
+	TypeScriptJSONListNullKeep   = "keep"
 )
 
 func defaultTypeScriptConfig() TypeScriptConfig {
@@ -125,6 +136,7 @@ func defaultTypeScriptConfig() TypeScriptConfig {
 		YAMLPackage:             TypeScriptYAMLPackageJSYAML,
 		TaggedUnionDecode:       TypeScriptTaggedUnionStructural,
 		UnknownUnionMember:      TypeScriptUnknownUnionMemberThrow,
+		JSONListNullElements:    TypeScriptJSONListNullRefuse,
 	}
 }
 
@@ -138,6 +150,7 @@ func (c *TypeScriptConfig) fill(d TypeScriptConfig, fill func(dst *string, def s
 	fill(&c.YAMLPackage, d.YAMLPackage)
 	fill(&c.TaggedUnionDecode, d.TaggedUnionDecode)
 	fill(&c.UnknownUnionMember, d.UnknownUnionMember)
+	fill(&c.JSONListNullElements, d.JSONListNullElements)
 }
 
 // check refuses a value the [typescript] table does not take.
@@ -164,6 +177,9 @@ func (c TypeScriptConfig) check() error {
 	}
 	if c.UnknownUnionMember != "" && c.UnknownUnionMember != TypeScriptUnknownUnionMemberThrow && c.UnknownUnionMember != TypeScriptUnknownUnionMemberPassThrough {
 		return fmt.Errorf("typescript.unknown_union_member is %q: use %q or %q", c.UnknownUnionMember, TypeScriptUnknownUnionMemberThrow, TypeScriptUnknownUnionMemberPassThrough)
+	}
+	if c.JSONListNullElements != "" && c.JSONListNullElements != TypeScriptJSONListNullRefuse && c.JSONListNullElements != TypeScriptJSONListNullKeep {
+		return fmt.Errorf("typescript.json_list_null_elements is %q: use %q or %q", c.JSONListNullElements, TypeScriptJSONListNullRefuse, TypeScriptJSONListNullKeep)
 	}
 	return nil
 }
@@ -215,4 +231,9 @@ func (c TypeScriptConfig) DecodesTaggedUnionsByTag() bool {
 // "pass_through".
 func (c TypeScriptConfig) PassesUnknownUnionMembersThrough() bool {
 	return c.UnknownUnionMember == TypeScriptUnknownUnionMemberPassThrough
+}
+
+// KeepsNullJSONListElements reports whether json_list_null_elements is "keep".
+func (c TypeScriptConfig) KeepsNullJSONListElements() bool {
+	return c.JSONListNullElements == TypeScriptJSONListNullKeep
 }
