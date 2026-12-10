@@ -248,7 +248,7 @@ async function build(): Promise<Handle> {
 {{- range .APIs }}
 
   // {{ .Service }}: its implementation, built from its Deps, and its routes.
-  {{ template "ts-deps" . }}
+  {{ template "ts-deps" .OnWorkers }}
   const {{ .Implementations }} = await construct({{ tsQuote .Service }}, 'implementation', () => {{ .Impl }}.create({{ .Deps }}));
 {{- if .Authenticate }}
 {{- if .Grants }}

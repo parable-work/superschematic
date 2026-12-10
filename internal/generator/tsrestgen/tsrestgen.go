@@ -39,6 +39,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 //go:embed templates/*.tmpl
@@ -964,6 +965,14 @@ type APIOutput struct {
 	// or not the API serves the table's behavior operations.
 	TableBehaviors bool
 
+	// BehaviorSignals reports whether a table of the API's database
+	// composes a behavior that declares signals (registry.EmitsSignals,
+	// D77's primitive 2): a server whose database has a subscription hub
+	// opens its repositories with onBehaviorSignals publishing to the hub,
+	// so the signals a committed transaction sent reach the streams open on
+	// their rows (#1169).
+	BehaviorSignals bool
+
 	// GraphSets are the version graphs the API's @graphOperations sets
 	// serve (D138), in the order their first operation is routed: router.ts
 	// declares each for the runtime's handlers and takes its facade in
@@ -1576,6 +1585,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 	}
 
 	output.TableBehaviors = databaseHasTableBehaviors(schema, opts)
+	output.BehaviorSignals = databaseEmitsSignals(schema, opts)
 	populateTenancy(output, schema, opts)
 
 	keyOf, err := operationKeys(apiOutput.Endpoints)
@@ -1892,6 +1902,23 @@ func databaseOf(schema *ir.Schema, opts Options) *ir.Schema {
 func databaseHasTableBehaviors(schema *ir.Schema, opts Options) bool {
 	_, _, found := databaseOf(schema, opts).FindTableBehavior()
 	return found
+}
+
+// databaseEmitsSignals reports whether a table of the API's database, as
+// opts holds it loaded, composes a behavior that declares signals (#1169).
+func databaseEmitsSignals(schema *ir.Schema, opts Options) bool {
+	db := databaseOf(schema, opts)
+	if db == nil {
+		return false
+	}
+	for _, name := range slices.Sorted(maps.Keys(db.Types)) {
+		for _, ref := range db.Types[name].TableBehaviors() {
+			if registry.EmitsSignals(ref.Name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // tenantDatabaseOf finds the API's tenant-bearing DB schema across authDb,

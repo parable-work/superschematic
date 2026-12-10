@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path"
 	"slices"
+	"sync"
 )
 
 // coreBehaviorFiles holds the declarations of the behaviors the core
@@ -96,6 +97,38 @@ func coreBehaviorSpecs() []BehaviorSpec {
 	}
 	return specs
 }
+
+// EmitsSignals reports whether the core's behavior name declares signals
+// (D77's primitive 2): a command of a use of it may send one about its row,
+// which a host publishes to the streams open on the row once the command's
+// transaction has committed (#697, #1169). Only the behaviors' core sends a
+// signal, so a behavior the core does not declare emits none.
+func EmitsSignals(name string) bool {
+	return coreSignalBehaviors()[name]
+}
+
+// coreSignalBehaviors are the names of the core's behaviors whose
+// declarations list signals, read once from coreBehaviorFiles.
+var coreSignalBehaviors = sync.OnceValue(func() map[string]bool {
+	out := map[string]bool{}
+	for _, behavior := range coreBehaviors {
+		data, err := coreBehaviorFiles.ReadFile(path.Join("behaviors", behavior.file+".behavior.json"))
+		if err != nil {
+			panic("registry: core behavior " + behavior.file + ": " + err.Error())
+		}
+		var declaration struct {
+			Name    string            `json:"name"`
+			Signals []json.RawMessage `json:"signals"`
+		}
+		if err := json.Unmarshal(data, &declaration); err != nil {
+			panic("registry: core behavior " + behavior.file + ": " + err.Error())
+		}
+		if len(declaration.Signals) > 0 {
+			out[declaration.Name] = true
+		}
+	}
+	return out
+})
 
 // RulesBehaviors are the behaviors the behaviors' core runs (D103): those
 // superschematic-rules-behaviors registers (its NAMES), in its order, the

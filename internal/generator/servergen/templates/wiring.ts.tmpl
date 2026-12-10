@@ -15,7 +15,13 @@ APIs.
     db: {{ .Database.Var }},
 {{- end }}
 {{- if .ORM }}
+{{- if .SignalHub }}
+    // The signals its behaviors send once a write commits go to the streams
+    // open on their rows, through the database's hub (#1169).
+    orm: {{ .Database.ORM }}({{ .Database.Var }}, { {{ if .ORMFieldKeys }}fieldKeys: {{ .ORMFieldKeys }}, {{ end }}onBehaviorSignals: behaviorSignalHook({{ .SignalHub }}) }),
+{{- else }}
     orm: {{ .Database.ORM }}({{ .Database.Var }}{{ if .ORMFieldKeys }}, { fieldKeys: {{ .ORMFieldKeys }} }{{ end }}),
+{{- end }}
 {{- end }}
 {{- if .DepsGraphs }}
     // The facade of each version graph of its database (#1033), over the
