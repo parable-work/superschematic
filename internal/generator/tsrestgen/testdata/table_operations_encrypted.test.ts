@@ -90,9 +90,11 @@ describe(`Encrypted<T> table operations (${dialect})`, () => {
       const admin = new pg.Client({ connectionString: dsn });
       await admin.connect();
       await admin.query(`CREATE SCHEMA "${schema}"`);
-      await admin.query(`SET search_path TO "${schema}"`);
+      // public, after the test's schema, holds the extensions create.sql
+      // names (Team.key is an Identity.Slug, a CITEXT column).
+      await admin.query(`SET search_path TO "${schema}", public`);
       await admin.query(sql);
-      const pool = new pg.Pool({ connectionString: dsn, options: `-c search_path=${schema}` });
+      const pool = new pg.Pool({ connectionString: dsn, options: `-c search_path=${schema},public` });
       const orm = createOrm(pool, { fieldKeys: ring });
       app = new Hono();
       app.onError(errorHandler());

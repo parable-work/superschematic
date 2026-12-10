@@ -1799,6 +1799,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1808,6 +1809,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/http/go/paging"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"go.uber.org/zap"
 
@@ -1820,6 +1822,16 @@ type encTeamsImpl struct{}
 
 func (encTeamsImpl) SummarizeTeam(context.Context, types.IdentityUUID) (*types.TeamSummary, error) {
 	return &types.TeamSummary{}, nil
+}
+
+// encIssuesImpl writes listIssues, which the Go server leaves to the
+// project here: its filter's commentBody reads comments.body, which is
+// sealed, and the Go repository keeps no filter on a sealed column. The
+// test lists no issues.
+type encIssuesImpl struct{}
+
+func (encIssuesImpl) ListIssues(context.Context, types.IdentityUUID, *string, api.IssuesListIssuesFilter, paging.Request) (paging.Page[types.IssueView], error) {
+	return paging.Page[types.IssueView]{}, errors.New("listIssues is not served in this test")
 }
 
 func TestEncryptedTableOperations(t *testing.T) {
@@ -1846,7 +1858,9 @@ func TestEncryptedTableOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	// public, after the test's schema, holds the extensions create.sql
+	// names (Team.key is an Identity.Slug, a CITEXT column).
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -1876,7 +1890,7 @@ func TestEncryptedTableOperations(t *testing.T) {
 	if err := api.RegisterRoutes(r, api.Config{
 		Logger:          zap.NewNop(),
 		DB:              db,
-		Implementations: api.Implementations{Teams: encTeamsImpl{}},
+		Implementations: api.Implementations{Teams: encTeamsImpl{}, Issues: encIssuesImpl{}},
 	}); err != nil {
 		t.Fatal(err)
 	}
