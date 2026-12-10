@@ -42,7 +42,7 @@ use crate::behavior::{ContractQuery, Hook, Stop};
 use crate::changes::{DeadlineChange, OutboxEvent, SharedRowChange, SubRowChange, SubRowWrite};
 use crate::command::Caller;
 use crate::reads::{
-    Answer, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow, SubRow, TableRef,
+    Answer, Condition, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow, SubRow, TableRef,
 };
 use crate::refusal::{Refusal, Veto};
 use crate::run::{Frame, Run};
@@ -383,6 +383,17 @@ impl<'r, C> View<'r, C> {
     /// defect.
     pub fn sub_rows(&self, table: &str) -> Hook<Vec<SubRow>> {
         self.run.sub_rows(self.frame, self.index, table)
+    }
+
+    /// [`View::sub_rows`] that meet a condition (#588): the host is asked
+    /// for those alone ([`ReadRequest::sub_rows_where`]), with the run's own
+    /// writes applied, so a rule that reads a part of a sub-table (Retries'
+    /// attempts in its window) reads no more. A condition on a field the
+    /// table does not declare, or with a test a condition does not take, is
+    /// a defect.
+    pub fn sub_rows_where(&self, table: &str, condition: &Condition) -> Hook<Vec<SubRow>> {
+        self.run
+            .sub_rows_where(self.frame, self.index, table, Some(condition))
     }
 
     /// The rows of one sub-table of a use of any row, as the run has them:

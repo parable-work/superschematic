@@ -1498,8 +1498,9 @@
             "name": "PendingProposals",
             "doc": "With review in the config, how many of the instance's proposals are pending; absent without review.",
             "shape": {
-              "kind": "json"
-            }
+              "kind": "integer"
+            },
+            "required": true
           }
         ]
       },

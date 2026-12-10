@@ -262,6 +262,13 @@ type TicketDerivedOperations interface {
 	// hash, so the deriver computes them anew. The values stay until new ones
 	// settle.
 	Rederive(ctx context.Context, id types.IdentityUUID, params TicketDerivedRederiveParams) (*TicketDerivedRederiveResult, error)
+	// View reads the row id names through the behaviors' core as the caller
+	// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+	// and returns the fields derived computes at the read, by name (fields,
+	// stale), each as its JSON: a count leaves out the rows the caller does not
+	// see. It writes nothing, and returns ErrNotFound when no live row holds id,
+	// or the row is one the caller does not see (D156), as GetOne's is.
+	View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error)
 }
 
 // Derived returns the operations of Ticket's derived.
@@ -365,6 +372,22 @@ func (o ticketDerivedOperations) Rederive(ctx context.Context, id types.Identity
 			return nil, fmt.Errorf("orm: the result of Ticket's derived rederive, %s: %w", raw, err)
 		}
 		return out, nil
+	})
+}
+
+// View reads the row id names through the behaviors' core as the caller
+// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+// and returns the fields derived computes at the read, by name (fields,
+// stale), each as its JSON: a count leaves out the rows the caller does not
+// see. It writes nothing, and returns ErrNotFound when no live row holds id,
+// or the row is one the caller does not see (D156), as GetOne's is.
+func (o ticketDerivedOperations) View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return inTransaction(ctx, o.r.database(), o.r.tx, func(tx pgx.Tx) (map[string]json.RawMessage, error) {
+		read, err := rules.RunRead(ctx, rulesHost(tx), "Ticket", id.String(), behaviorCaller(ctx))
+		if err != nil {
+			return nil, behaviorNotFound(err, "Ticket", id)
+		}
+		return viewOf(read, "Ticket", "Derived")
 	})
 }
 

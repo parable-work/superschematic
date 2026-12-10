@@ -232,6 +232,7 @@ func TestDerivedProvenanceAPIFixtureLoads(t *testing.T) {
 		"derivedFailedDerivations ticket/derived/failed-derivations (input) Derived",
 		"derivedApplyDerived ticket/{id}/derived/apply-derived (id,input) Derived",
 		"derivedRederive ticket/{id}/derived/rederive (id,input) Derived",
+		"derivedView ticket/{id}/derived/view (id) Derived",
 		"provenanceAccept ticket/{id}/provenance/accept (id,input) Provenance",
 		"provenanceReject ticket/{id}/provenance/reject (id,input) Provenance",
 		"statusTransition ticket/{id}/status/transition (id,input) status",

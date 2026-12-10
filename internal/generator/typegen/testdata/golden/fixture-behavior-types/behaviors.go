@@ -395,7 +395,7 @@ type TicketRevisions struct {
 	// The number of the instance's latest revision.
 	Revision *int64 `json:"revision,omitempty"`
 	// With review in the config, how many of the instance's proposals are pending; absent without review.
-	PendingProposals json.RawMessage `json:"pendingProposals,omitempty"`
+	PendingProposals int64 `json:"pendingProposals"`
 }
 
 // TicketDependencies holds the fields a Ticket's Dependencies adds, as a read returns them: a field with no value is absent.

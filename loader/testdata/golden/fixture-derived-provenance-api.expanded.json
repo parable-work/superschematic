@@ -668,6 +668,124 @@
       ],
       "origin": "behavior"
     },
+    "ArticleDerivedViewResult": {
+      "name": "ArticleDerivedViewResult",
+      "owner": "fixture-derived-provenance-api",
+      "comment": "What Article's derived view returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "fields",
+          "comment": "The last value settled for each derived field, by field: { sourceHash, model, settledAt, settledBy, confidence? }, and overridden: { by, at } once a caller or another behavior's operation wrote it. A field with neither is absent.",
+          "typeRef": {
+            "name": "ArticleDerivedViewResultFields"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "stale",
+          "comment": "The derived fields whose inputs, instruction, model or type moved since their last value, or that rederive asked for, and that no write overrode, in the config's order.",
+          "typeRef": {
+            "name": "ArticleDerivedViewResultStale",
+            "isArray": true
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "ArticleDerivedViewResultFields": {
+      "name": "ArticleDerivedViewResultFields",
+      "owner": "fixture-derived-provenance-api",
+      "comment": "The last value settled for each derived field, by field: { sourceHash, model, settledAt, settledBy, confidence? }, and overridden: { by, at } once a caller or another behavior's operation wrote it. A field with neither is absent.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "summary",
+          "typeRef": {
+            "name": "ArticleDerivedViewResultFieldsSummary"
+          },
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "ArticleDerivedViewResultFieldsSummary": {
+      "name": "ArticleDerivedViewResultFieldsSummary",
+      "owner": "fixture-derived-provenance-api",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "confidence",
+          "typeRef": {
+            "name": "number"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "model",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "overridden",
+          "typeRef": {
+            "name": "ArticleDerivedViewResultFieldsSummaryOverridden"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "settledAt",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "settledBy",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "sourceHash",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "ArticleDerivedViewResultFieldsSummaryOverridden": {
+      "name": "ArticleDerivedViewResultFieldsSummaryOverridden",
+      "owner": "fixture-derived-provenance-api",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "at",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "by",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
     "TicketDerivedApplyDerivedInput": {
       "name": "TicketDerivedApplyDerivedInput",
       "owner": "fixture-derived-provenance-api",
@@ -1314,6 +1432,205 @@
       ],
       "origin": "behavior"
     },
+    "TicketDerivedViewResult": {
+      "name": "TicketDerivedViewResult",
+      "owner": "fixture-derived-provenance-api",
+      "comment": "What Ticket's derived view returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "fields",
+          "comment": "The last value settled for each derived field, by field: { sourceHash, model, settledAt, settledBy, confidence? }, and overridden: { by, at } once a caller or another behavior's operation wrote it. A field with neither is absent.",
+          "typeRef": {
+            "name": "TicketDerivedViewResultFields"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "stale",
+          "comment": "The derived fields whose inputs, instruction, model or type moved since their last value, or that rederive asked for, and that no write overrode, in the config's order.",
+          "typeRef": {
+            "name": "TicketDerivedViewResultStale",
+            "isArray": true
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "TicketDerivedViewResultFields": {
+      "name": "TicketDerivedViewResultFields",
+      "owner": "fixture-derived-provenance-api",
+      "comment": "The last value settled for each derived field, by field: { sourceHash, model, settledAt, settledBy, confidence? }, and overridden: { by, at } once a caller or another behavior's operation wrote it. A field with neither is absent.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "category",
+          "typeRef": {
+            "name": "TicketDerivedViewResultFieldsCategory"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "priority",
+          "typeRef": {
+            "name": "TicketDerivedViewResultFieldsPriority"
+          },
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "TicketDerivedViewResultFieldsCategory": {
+      "name": "TicketDerivedViewResultFieldsCategory",
+      "owner": "fixture-derived-provenance-api",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "confidence",
+          "typeRef": {
+            "name": "number"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "model",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "overridden",
+          "typeRef": {
+            "name": "TicketDerivedViewResultFieldsCategoryOverridden"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "settledAt",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "settledBy",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "sourceHash",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "TicketDerivedViewResultFieldsCategoryOverridden": {
+      "name": "TicketDerivedViewResultFieldsCategoryOverridden",
+      "owner": "fixture-derived-provenance-api",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "at",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "by",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "TicketDerivedViewResultFieldsPriority": {
+      "name": "TicketDerivedViewResultFieldsPriority",
+      "owner": "fixture-derived-provenance-api",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "confidence",
+          "typeRef": {
+            "name": "number"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "model",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "overridden",
+          "typeRef": {
+            "name": "TicketDerivedViewResultFieldsPriorityOverridden"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "settledAt",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "settledBy",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "sourceHash",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "TicketDerivedViewResultFieldsPriorityOverridden": {
+      "name": "TicketDerivedViewResultFieldsPriorityOverridden",
+      "owner": "fixture-derived-provenance-api",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "at",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "by",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
     "TicketProvenanceAcceptInput": {
       "name": "TicketProvenanceAcceptInput",
       "owner": "fixture-derived-provenance-api",
@@ -1518,6 +1835,17 @@
       ],
       "origin": "behavior"
     },
+    "ArticleDerivedViewResultStale": {
+      "name": "ArticleDerivedViewResultStale",
+      "owner": "fixture-derived-provenance-api",
+      "values": [
+        {
+          "name": "Summary",
+          "serializedAs": "summary"
+        }
+      ],
+      "origin": "behavior"
+    },
     "TicketDerivedApplyDerivedResultSettled": {
       "name": "TicketDerivedApplyDerivedResultSettled",
       "owner": "fixture-derived-provenance-api",
@@ -1567,6 +1895,21 @@
       "name": "TicketDerivedStaleDerivationsInputField",
       "owner": "fixture-derived-provenance-api",
       "comment": "Only this derived field.",
+      "values": [
+        {
+          "name": "Category",
+          "serializedAs": "category"
+        },
+        {
+          "name": "Priority",
+          "serializedAs": "priority"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "TicketDerivedViewResultStale": {
+      "name": "TicketDerivedViewResultStale",
+      "owner": "fixture-derived-provenance-api",
       "values": [
         {
           "name": "Category",
@@ -1941,6 +2284,51 @@
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/derived/rederive",
+          "origin": "behavior"
+        },
+        {
+          "name": "derivedView",
+          "comment": "Reads what derived computes at a read of the Ticket row, as the caller.",
+          "docs": {
+            "title": "Ticket derived: view",
+            "description": "Reads what derived computes at a read of the Ticket row, as the caller.",
+            "capability": "ticket.derived.view",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "ticket_derived_view",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "TicketDerivedViewResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Ticket row to read the caller's view of.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-derived-provenance-db",
+            "type": "Ticket",
+            "key": "id",
+            "use": "Derived",
+            "behavior": "Derived",
+            "operation": "view",
+            "view": true
+          },
+          "httpMethod": "GET",
+          "restPath": "ticket/{id}/derived/view",
           "origin": "behavior"
         },
         {
@@ -2356,6 +2744,51 @@
           },
           "httpMethod": "POST",
           "restPath": "article/{id}/derived/rederive",
+          "origin": "behavior"
+        },
+        {
+          "name": "derivedView",
+          "comment": "Reads what derived computes at a read of the Article row, as the caller.",
+          "docs": {
+            "title": "Article derived: view",
+            "description": "Reads what derived computes at a read of the Article row, as the caller.",
+            "capability": "article.derived.view",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "article_derived_view",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "ArticleDerivedViewResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Article row to read the caller's view of.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-derived-provenance-db",
+            "type": "Article",
+            "key": "id",
+            "use": "Derived",
+            "behavior": "Derived",
+            "operation": "view",
+            "view": true
+          },
+          "httpMethod": "GET",
+          "restPath": "article/{id}/derived/view",
           "origin": "behavior"
         }
       ],

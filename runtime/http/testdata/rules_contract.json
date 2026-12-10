@@ -344,7 +344,12 @@
         "type": "Order",
         "key": "o1",
         "useId": "Approvals",
-        "table": "signOffs"
+        "table": "signOffs",
+        "where": {
+          "signedAt": {
+            "gt": 1000
+          }
+        }
       },
       {
         "kind": "linked",

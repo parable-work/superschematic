@@ -190,6 +190,12 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Path:    "/article/{id}/derived/rederive",
 			Handler: createArticleSummariesDerivedRederiveHandler(cfg.DB),
 		},
+		// Reads what derived computes at a read of the Article row, as the caller.
+		{
+			Method:  "GET",
+			Path:    "/article/{id}/derived/view",
+			Handler: createArticleSummariesDerivedViewHandler(cfg.DB),
+		},
 		// Lists the derived fields out of attempts, oldest first, with each one's last failure. Needs the config's permission.
 		{
 			Method:  "POST",
@@ -219,6 +225,12 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Method:  "POST",
 			Path:    "/ticket/{id}/derived/rederive",
 			Handler: createTicketTriageDerivedRederiveHandler(cfg.DB),
+		},
+		// Reads what derived computes at a read of the Ticket row, as the caller.
+		{
+			Method:  "GET",
+			Path:    "/ticket/{id}/derived/view",
+			Handler: createTicketTriageDerivedViewHandler(cfg.DB),
 		},
 		// Accepts proposed fields as they are, as the caller. Needs the review's permission.
 		{
@@ -527,6 +539,48 @@ func createArticleSummariesDerivedRederiveHandler(db orm.DatabaseInterface) goht
 	}
 }
 
+// createArticleSummariesDerivedViewHandler creates a handler for GET /api/article/{id}/derived/view
+//
+// Reads what derived computes at a read of the Article row, as the caller.
+//
+// It reads Article's Derived view, what a Derived computes at a read
+// (#713, #1008), through the ORM of fixture-derived-provenance-db, which runs it through the
+// behaviors' core as the caller: no implementation method serves it.
+func createArticleSummariesDerivedViewHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Run the operation through the ORM, as the request's caller (D103)
+		var result types.ArticleDerivedViewResult
+		if err := runBehaviorView(r.Context(), db.GetArticleRepository().Derived().View, Id, &result); err != nil {
+			respondBehaviorError(w, r, err)
+			return
+		}
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
 // createTicketTriageDerivedFailedDerivationsHandler creates a handler for POST /api/ticket/derived/failed-derivations
 //
 // Lists the derived fields out of attempts, oldest first, with each one's last failure. Needs the config's permission.
@@ -798,6 +852,48 @@ func createTicketTriageDerivedRederiveHandler(db orm.DatabaseInterface) gohttp.H
 		// Run the operation through the ORM, as the request's caller (D103)
 		var result types.TicketDerivedRederiveResult
 		if err := runBehaviorOperation(r.Context(), db.GetTicketRepository().Derived().Rederive, Id, input, &result); err != nil {
+			respondBehaviorError(w, r, err)
+			return
+		}
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createTicketTriageDerivedViewHandler creates a handler for GET /api/ticket/{id}/derived/view
+//
+// Reads what derived computes at a read of the Ticket row, as the caller.
+//
+// It reads Ticket's Derived view, what a Derived computes at a read
+// (#713, #1008), through the ORM of fixture-derived-provenance-db, which runs it through the
+// behaviors' core as the caller: no implementation method serves it.
+func createTicketTriageDerivedViewHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Run the operation through the ORM, as the request's caller (D103)
+		var result types.TicketDerivedViewResult
+		if err := runBehaviorView(r.Context(), db.GetTicketRepository().Derived().View, Id, &result); err != nil {
 			respondBehaviorError(w, r, err)
 			return
 		}

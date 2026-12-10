@@ -278,6 +278,14 @@ type NoteRevisionsOperations interface {
 	// ListProposals lists the instance's proposals, oldest first, one page at a
 	// time; with state, only those in it.
 	ListProposals(ctx context.Context, id types.IdentityUUID, params NoteRevisionsListProposalsParams) (*NoteRevisionsListProposalsResult, error)
+	// View reads the row id names through the behaviors' core as the caller
+	// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+	// and returns the fields revisions computes at the read, by name
+	// (pendingProposals), each as its JSON: a count leaves out the rows the
+	// caller does not see. It writes nothing, and returns ErrNotFound when no
+	// live row holds id, or the row is one the caller does not see (D156), as
+	// GetOne's is.
+	View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error)
 }
 
 // Revisions returns the operations of Note's revisions.
@@ -395,6 +403,23 @@ func (o noteRevisionsOperations) ListProposals(ctx context.Context, id types.Ide
 			return nil, fmt.Errorf("orm: the result of Note's revisions listProposals, %s: %w", raw, err)
 		}
 		return out, nil
+	})
+}
+
+// View reads the row id names through the behaviors' core as the caller
+// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+// and returns the fields revisions computes at the read, by name
+// (pendingProposals), each as its JSON: a count leaves out the rows the
+// caller does not see. It writes nothing, and returns ErrNotFound when no
+// live row holds id, or the row is one the caller does not see (D156), as
+// GetOne's is.
+func (o noteRevisionsOperations) View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return inTransaction(ctx, o.r.database(), o.r.tx, func(tx pgx.Tx) (map[string]json.RawMessage, error) {
+		read, err := rules.RunRead(ctx, rulesHost(tx), "Note", id.String(), behaviorCaller(ctx))
+		if err != nil {
+			return nil, behaviorNotFound(err, "Note", id)
+		}
+		return viewOf(read, "Note", "Revisions")
 	})
 }
 

@@ -67,13 +67,20 @@ pub enum ReadRequest {
     /// The rows of one sub-table of one use on one row
     /// ([`Answer::SubRows`]), each by its key, in key order (by code
     /// point): what a behavior that keeps state in a sub-table reads of
-    /// its row ([`crate::View::sub_rows`]).
+    /// its row ([`crate::View::sub_rows`]). With `where`, the rows that meet
+    /// a condition alone ([`Condition`], D103: a sub-table's rows by a
+    /// condition, #588): what a rule that reads a part of a sub-table reads
+    /// (Retries' attempts in its window, [`crate::View::sub_rows_where`]).
+    /// The core applies the condition to the rows it is answered too, so a
+    /// host may answer more rows than meet it, never fewer.
     SubRows {
         #[serde(rename = "type")]
         type_name: String,
         key: String,
         use_id: String,
         table: String,
+        #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
+        condition: Option<Condition>,
     },
     /// The rows of a type whose own field holds a key ([`Answer::Linked`]),
     /// in the key column's order, at most `limit`, after the key `after`
@@ -274,6 +281,25 @@ impl ReadRequest {
             key: key.into(),
             use_id: use_id.into(),
             table: table.into(),
+            condition: None,
+        }
+    }
+
+    /// The rows of one sub-table of one use on a row of a type that meet a
+    /// condition (#588).
+    pub fn sub_rows_where(
+        type_name: impl Into<String>,
+        key: impl Into<String>,
+        use_id: impl Into<String>,
+        table: impl Into<String>,
+        condition: Condition,
+    ) -> Self {
+        ReadRequest::SubRows {
+            type_name: type_name.into(),
+            key: key.into(),
+            use_id: use_id.into(),
+            table: table.into(),
+            condition: Some(condition),
         }
     }
 
@@ -371,6 +397,157 @@ impl ReadRequest {
             after: after.map(str::to_owned),
             limit: LINKED_PAGE,
         }
+    }
+}
+
+/// A condition on a sub-table's rows (D103: a sub-table's rows by a
+/// condition, #588): the ORM's filter (D90, D99) over the table's declared
+/// fields, its key's among them, each member a field and its tests, every
+/// test of every member ANDed. A test's operand is a value, never null:
+///
+/// - `eq`, `ne`: the field has a value equal to the operand's, or does not
+///   (a field with none among them); numbers compare by value.
+/// - `gt`, `gte`, `lt`, `lte`: the field has a value ordered so against the
+///   operand's, numbers by value and strings by code point; a value of
+///   another kind than the operand's holds none of them.
+/// - `in`: the field has a value equal to one of a list's; an empty list
+///   filters nothing.
+/// - `isNull`: the field has no value (`true`), or has one (`false`).
+///
+/// A host maps each test onto its columns as it can and may leave one out,
+/// since the core applies the whole condition to the rows it is answered.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Condition(pub BTreeMap<String, Map<String, Value>>);
+
+/// The tests a [`Condition`] takes.
+pub const CONDITION_TESTS: [&str; 8] = ["eq", "ne", "gt", "gte", "lt", "lte", "in", "isNull"];
+
+impl Condition {
+    /// A condition that holds for every row.
+    pub fn new() -> Self {
+        Condition::default()
+    }
+
+    /// The condition with a test of a field against an operand.
+    pub fn test(mut self, field: impl Into<String>, test: &str, operand: Value) -> Self {
+        self.0
+            .entry(field.into())
+            .or_default()
+            .insert(test.to_owned(), operand);
+        self
+    }
+
+    /// Whether it tests nothing.
+    pub fn is_empty(&self) -> bool {
+        self.0.values().all(Map::is_empty)
+    }
+
+    /// What is wrong with it for a table whose key field is `key` and whose
+    /// fields are `fields` (`None`: a table that declares none, whose
+    /// fields go unchecked): a field the table does not declare, a test it
+    /// does not know, a null operand, an `in` that is no list or an
+    /// `isNull` that is no boolean; `None` when nothing is.
+    pub fn problem(&self, key: Option<&str>, fields: Option<&[String]>) -> Option<String> {
+        for (field, tests) in &self.0 {
+            let declared =
+                key == Some(field.as_str()) || fields.is_none_or(|fields| fields.contains(field));
+            if !declared {
+                return Some(format!("{field} is not a field of the table"));
+            }
+            for (test, operand) in tests {
+                if !CONDITION_TESTS.contains(&test.as_str()) {
+                    return Some(format!(
+                        "{field} has the test {test}, which a condition does not take ({})",
+                        CONDITION_TESTS.join(", ")
+                    ));
+                }
+                let fits = match test.as_str() {
+                    "in" => operand
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(|item| !item.is_null())),
+                    "isNull" => operand.is_boolean(),
+                    _ => !operand.is_null(),
+                };
+                if !fits {
+                    return Some(format!(
+                        "{field}'s {test} takes {}, and it is given {operand}",
+                        match test.as_str() {
+                            "in" => "a list of values",
+                            "isNull" => "a boolean",
+                            _ => "a value",
+                        }
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether a row of a table whose key field is `key` meets it.
+    pub fn holds(&self, key: Option<&str>, row: &SubRow) -> bool {
+        let keyed = Value::String(row.key.clone());
+        self.0.iter().all(|(field, tests)| {
+            let value = if key == Some(field.as_str()) {
+                Some(&keyed)
+            } else {
+                row.value(field)
+            };
+            tests
+                .iter()
+                .all(|(test, operand)| condition_test(test, value, operand))
+        })
+    }
+}
+
+// condition_test is whether a value (None: the field has none) passes one
+// test of a Condition against its operand.
+fn condition_test(test: &str, value: Option<&Value>, operand: &Value) -> bool {
+    use std::cmp::Ordering;
+    let ordered = |want: &dyn Fn(Ordering) -> bool| {
+        value
+            .and_then(|value| compare_values(value, operand))
+            .is_some_and(want)
+    };
+    match test {
+        "eq" => value.is_some_and(|value| same_value(value, operand)),
+        "ne" => !value.is_some_and(|value| same_value(value, operand)),
+        "gt" => ordered(&|order| order == Ordering::Greater),
+        "gte" => ordered(&|order| order != Ordering::Less),
+        "lt" => ordered(&|order| order == Ordering::Less),
+        "lte" => ordered(&|order| order != Ordering::Greater),
+        "in" => match operand.as_array() {
+            Some(items) if items.is_empty() => true,
+            Some(items) => {
+                value.is_some_and(|value| items.iter().any(|item| same_value(value, item)))
+            }
+            None => false,
+        },
+        "isNull" => operand.as_bool() == Some(value.is_none()),
+        _ => false,
+    }
+}
+
+// same_value is JSON equality with numbers by value.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(_), Value::Number(_)) => {
+            compare_values(a, b) == Some(std::cmp::Ordering::Equal)
+        }
+        _ => a == b,
+    }
+}
+
+// compare_values orders two numbers by value and two strings by code point;
+// None for values of other kinds.
+fn compare_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64()) {
+            (Some(x), Some(y)) => Some(x.cmp(&y)),
+            _ => x.as_f64()?.partial_cmp(&y.as_f64()?),
+        },
+        (Value::String(x), Value::String(y)) => Some(x.cmp(y)),
+        _ => None,
     }
 }
 

@@ -49,11 +49,13 @@ func ReadSubRows(ctx context.Context, host Host, typeName, key, useID, table str
 // readSubRows is the rows of a sub-table of a use on the row of table by
 // key, ordered by the key's code points.
 func readSubRows(ctx context.Context, store Store, table *Table, key, useID, name string) ([]SubRow, error) {
-	rows, _, err := readSubRowsRaw(ctx, store, table, key, useID, name)
+	rows, _, err := readSubRowsRaw(ctx, store, table, key, useID, name, nil)
 	return rows, err
 }
 
-func readSubRowsRaw(ctx context.Context, store Store, table *Table, key, useID, name string) ([]SubRow, []rawSubRow, error) {
+// readSubRowsRaw is readSubRows of the rows that meet a condition, when
+// one is given (#588), with each row's cells as the store gave them.
+func readSubRowsRaw(ctx context.Context, store Store, table *Table, key, useID, name string, where Condition) ([]SubRow, []rawSubRow, error) {
 	_, sub, err := subTableOf(table, useID, name)
 	if err != nil {
 		return nil, nil, err
@@ -73,7 +75,11 @@ func readSubRowsRaw(ctx context.Context, store Store, table *Table, key, useID, 
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := store.Query(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s = %s ORDER BY %s", strings.Join(selected, ", "), quote(sub.Table), quote(sub.Row), placeholder(dialect, 1), order), bound)
+	clauses, binds, err := conditionClauses(dialect, table, sub, where, 2)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := store.Query(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s = %s%s ORDER BY %s", strings.Join(selected, ", "), quote(sub.Table), quote(sub.Row), placeholder(dialect, 1), andClauses(clauses), order), append([]any{bound}, binds...)...)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -73,6 +73,8 @@
 //! ```
 
 #[cfg(any(feature = "postgres", feature = "sqlite", test))]
+mod condition;
+#[cfg(any(feature = "postgres", feature = "sqlite", test))]
 mod convert;
 mod host;
 mod layout;

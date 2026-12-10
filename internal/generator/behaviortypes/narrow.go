@@ -577,8 +577,14 @@ func deleteProperty(schema any, name string) error {
 
 // Revisions: a proposal's patch is the type's patch, a revision's data its
 // own fields; the revision number is absent until the first revision.
-func narrowRevisions(n *Narrowing, _ map[string]any, target Target) error {
+func narrowRevisions(n *Narrowing, config map[string]any, target Target) error {
 	if err := setField(n, "revision", map[string]any{"type": "integer"}, false); err != nil {
+		return err
+	}
+	// pendingProposals counts the row's pending proposals, which a read
+	// computes only with review in the config (#587).
+	_, review := config["review"]
+	if err := setField(n, "pendingProposals", integer(), review); err != nil {
 		return err
 	}
 	patch := target.Base + "Patch"

@@ -548,10 +548,15 @@ type ReadRequest struct {
 	// Tables are the sub-tables a read across a table takes with each row,
 	// each by its use's id and declared name (D104); nil for every other
 	// kind.
-	Tables   []TableRef `json:"tables,omitempty"`
-	After    string     `json:"after,omitempty"`
-	Limit    int        `json:"limit,omitempty"`
-	AsCaller bool       `json:"asCaller,omitempty"`
+	Tables []TableRef `json:"tables,omitempty"`
+	// Where is a sub-table read's condition (#588): the rows it asks for
+	// are those that meet it, and the adapter may answer more, since the
+	// core keeps those alone; nil for every rows of the sub-table, and for
+	// every other kind.
+	Where    Condition `json:"where,omitempty"`
+	After    string    `json:"after,omitempty"`
+	Limit    int       `json:"limit,omitempty"`
+	AsCaller bool      `json:"asCaller,omitempty"`
 	// Behavior is a composing read's behavior (D77's primitive 3); "" for
 	// every other kind.
 	Behavior string `json:"behavior,omitempty"`

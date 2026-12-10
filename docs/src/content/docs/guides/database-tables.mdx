@@ -5430,8 +5430,11 @@ every use's guard among them, and keeps the revision it made with the
 proposal's number; or rejects it with `revisions.reject` and a reason.
 `base` names the revision a proposal was made against, so a reviewer
 sees the row moved since. `revisions.listProposals` reads them, by state
-when asked. A delete of the row deletes its revisions and its proposals.
-Revisions can be added to a table with rows, whose history starts at
+when asked. A read of the row through the core computes
+`pendingProposals`, how many of its proposals are pending, which
+`revisions.view` answers (`orm.policy.revisions.view(id)`, the route
+`GET policy/{id}/revisions/view`, #587). A delete of the row deletes its
+revisions and its proposals. Revisions can be added to a table with rows, whose history starts at
 their next change, and cannot be removed from one.
 
 ```ts
@@ -5791,7 +5794,10 @@ instruction, model label and output, the hash of its last settled value,
 who settled it and when, an override, and the failed attempts. Every
 write of the row through the core keeps them in line. A field is stale
 when its hash moved since its last value. Its value stays until a new one
-settles.
+settles. A read of the row through the core computes `fields`, each
+derived field's last value and override, and `stale`, the fields that are
+stale now, which `derived.view` answers (the route
+`GET ticket/{id}/derived/view`, #587).
 
 `derived.staleDerivations` lists the stale fields a page at a time, each
 with its row's key, its inputs, its instruction, its model label, its

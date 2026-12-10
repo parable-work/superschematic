@@ -13,12 +13,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use superschematic_rules::{
-    Action, Answer, Answered, Answers, Caller, ChangeSet, Code, Command, Core, DeadlineChange,
-    KeyedRow, LinkedRows, OutboxEvent, Outcome, ReadRequest, Refusal, Row, RowChange, RowImage,
-    RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Step, SubRow, SubRowChange, SubRowWrite,
-    TableRef, TypeSpec, ValidationIssue, WriteKind,
+    Action, Answer, Answered, Answers, Caller, ChangeSet, Code, Command, Condition, Core,
+    DeadlineChange, KeyedRow, LinkedRows, OutboxEvent, Outcome, ReadRequest, Refusal, Row,
+    RowChange, RowImage, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Step, SubRow,
+    SubRowChange, SubRowWrite, TableRef, TypeSpec, ValidationIssue, WriteKind,
 };
 
+use crate::condition::{and_clauses, condition_clauses};
 use crate::convert::{
     base62, from_cell, internal, key_value, to_column, uuid_value, Bind, Cell, UUID_TYPES,
 };
@@ -1028,7 +1029,7 @@ pub(crate) async fn read_sub_rows_of<S: Store>(
         return Ok(Vec::new());
     };
     let store = TenantStore::new(store, host);
-    read_sub_rows(&store, of, sub_table_of(of, use_id, table)?, key)
+    read_sub_rows(&store, of, sub_table_of(of, use_id, table)?, key, None)
         .await
         .map(|(rows, _)| rows)
 }
@@ -1288,12 +1289,13 @@ async fn answer_of<S: Store>(
             key,
             use_id,
             table: name,
+            condition,
         } => {
             let Some(table) = layout.table(type_name) else {
                 return Ok((Answer::SubRows(Vec::new()), None));
             };
             let sub = sub_table_of(table, use_id, name)?;
-            let (rows, raw) = read_sub_rows(store, table, sub, key).await?;
+            let (rows, raw) = read_sub_rows(store, table, sub, key, condition.as_ref()).await?;
             Ok((Answer::SubRows(rows), Some(RawSubRowsCapture::SubRows(raw))))
         }
         // Each write of a shared row is held to the version it was read at,
@@ -1861,8 +1863,13 @@ async fn read_sub_rows<S: Store>(
     table: &Table,
     sub: &SubTable,
     key: &str,
+    condition: Option<&Condition>,
 ) -> Result<(Vec<SubRow>, Vec<RawSubRow>), Error> {
     let dialect = store.dialect();
+    let (clauses, mut binds) = match condition {
+        Some(condition) => condition_clauses(dialect, table, sub, condition, 2)?,
+        None => (Vec::new(), Vec::new()),
+    };
     let list: Vec<String> = std::iter::once(&sub.key)
         .chain(&sub.fields)
         .enumerate()
@@ -1873,16 +1880,18 @@ async fn read_sub_rows<S: Store>(
         Dialect::Sqlite => "",
     };
     let text = format!(
-        "SELECT {} FROM {} WHERE {} = {} ORDER BY {}{order}",
+        "SELECT {} FROM {} WHERE {} = {}{} ORDER BY {}{order}",
         list.join(", "),
         quote(&sub.table),
         quote(&sub.row),
         placeholder(dialect, 1),
+        and_clauses(&clauses),
         quote(&sub.key.column.column)
     );
     let mut rows = Vec::new();
     let mut raw = Vec::new();
-    for cells in store.query(&text, &[key_value(table, key)?]).await? {
+    binds.insert(0, key_value(table, key)?);
+    for cells in store.query(&text, &binds).await? {
         let mut cells = cells.into_iter();
         let raw_key = cells.next().unwrap_or(Cell::Null);
         let at = match from_cell(raw_key.clone(), &sub.key.column, table)? {
@@ -2056,6 +2065,7 @@ fn fences_of<S: Store>(
                     key,
                     use_id,
                     table: sub_name,
+                    condition,
                 },
                 Answer::SubRows(decoded),
             ) => {
@@ -2068,11 +2078,14 @@ fn fences_of<S: Store>(
                         RawSubRowsCapture::SubRows(rows) if req == request => Some(rows.as_slice()),
                         _ => None,
                     });
+                    let condition = condition.as_ref();
                     if let Some(raw_rows) = capture {
-                        fences.extend(sub_row_fences(dialect, table, sub, key, raw_rows)?);
+                        fences.extend(sub_row_fences(
+                            dialect, table, sub, key, raw_rows, condition,
+                        )?);
                     } else {
                         fences.extend(sub_row_fences_from_decoded(
-                            dialect, table, sub, key, decoded,
+                            dialect, table, sub, key, decoded, condition,
                         )?);
                     }
                     continue;
@@ -2233,8 +2246,9 @@ fn fences_of<S: Store>(
                         if let Some(raw_rows) = capture.and_then(|map| {
                             map.get(&(keyed.key.clone(), named.use_id.clone(), named.table.clone()))
                         }) {
-                            fences
-                                .extend(sub_row_fences(dialect, table, sub, &keyed.key, raw_rows)?);
+                            fences.extend(sub_row_fences(
+                                dialect, table, sub, &keyed.key, raw_rows, None,
+                            )?);
                         } else {
                             let decoded = keyed
                                 .tables
@@ -2243,7 +2257,7 @@ fn fences_of<S: Store>(
                                 .map(Vec::as_slice)
                                 .unwrap_or(&[]);
                             fences.extend(sub_row_fences_from_decoded(
-                                dialect, table, sub, &keyed.key, decoded,
+                                dialect, table, sub, &keyed.key, decoded, None,
                             )?);
                         }
                     }
@@ -2375,30 +2389,41 @@ fn sub_row_fences(
     sub: &SubTable,
     row_key: &str,
     raw_rows: &[RawSubRow],
+    condition: Option<&Condition>,
 ) -> Result<Vec<Statement>, Error> {
     let bound_row = key_value(table, row_key)?;
+    let matching = |first: usize| match condition {
+        Some(condition) => condition_clauses(dialect, table, sub, condition, first),
+        None => Ok((Vec::new(), Vec::new())),
+    };
     if raw_rows.is_empty() {
+        let (clauses, mut binds) = matching(2)?;
+        binds.insert(0, bound_row);
         return Ok(vec![Statement::check(
             format!(
-                "NOT EXISTS (SELECT 1 FROM {} WHERE {} = {})",
+                "NOT EXISTS (SELECT 1 FROM {} WHERE {} = {}{})",
                 quote(&sub.table),
                 quote(&sub.row),
-                placeholder(dialect, 1)
+                placeholder(dialect, 1),
+                and_clauses(&clauses)
             ),
-            vec![bound_row],
+            binds,
         )]);
     }
     let count =
         i64::try_from(raw_rows.len()).map_err(|_| internal("sub-row count overflows i64"))?;
+    let (clauses, mut binds) = matching(3)?;
+    binds.splice(0..0, [bound_row.clone(), Bind::Int(count)]);
     let mut fences = vec![Statement::check(
         format!(
-            "(SELECT COUNT(*) FROM {} WHERE {} = {}) = {}",
+            "(SELECT COUNT(*) FROM {} WHERE {} = {}{}) = {}",
             quote(&sub.table),
             quote(&sub.row),
             placeholder(dialect, 1),
+            and_clauses(&clauses),
             placeholder(dialect, 2)
         ),
-        vec![bound_row.clone(), Bind::Int(count)],
+        binds,
     )];
     for raw in raw_rows {
         let mut values = vec![bound_row.clone(), Bind::of_cell(&raw.key)];
@@ -2443,29 +2468,40 @@ fn sub_row_fences_from_decoded(
     sub: &SubTable,
     row_key: &str,
     rows: &[SubRow],
+    condition: Option<&Condition>,
 ) -> Result<Vec<Statement>, Error> {
     let bound_row = key_value(table, row_key)?;
+    let matching = |first: usize| match condition {
+        Some(condition) => condition_clauses(dialect, table, sub, condition, first),
+        None => Ok((Vec::new(), Vec::new())),
+    };
     if rows.is_empty() {
+        let (clauses, mut binds) = matching(2)?;
+        binds.insert(0, bound_row);
         return Ok(vec![Statement::check(
             format!(
-                "NOT EXISTS (SELECT 1 FROM {} WHERE {} = {})",
+                "NOT EXISTS (SELECT 1 FROM {} WHERE {} = {}{})",
                 quote(&sub.table),
                 quote(&sub.row),
-                placeholder(dialect, 1)
+                placeholder(dialect, 1),
+                and_clauses(&clauses)
             ),
-            vec![bound_row],
+            binds,
         )]);
     }
     let count = i64::try_from(rows.len()).map_err(|_| internal("sub-row count overflows i64"))?;
+    let (clauses, mut binds) = matching(3)?;
+    binds.splice(0..0, [bound_row.clone(), Bind::Int(count)]);
     let mut fences = vec![Statement::check(
         format!(
-            "(SELECT COUNT(*) FROM {} WHERE {} = {}) = {}",
+            "(SELECT COUNT(*) FROM {} WHERE {} = {}{}) = {}",
             quote(&sub.table),
             quote(&sub.row),
             placeholder(dialect, 1),
+            and_clauses(&clauses),
             placeholder(dialect, 2)
         ),
-        vec![bound_row.clone(), Bind::Int(count)],
+        binds,
     )];
     for row in rows {
         let mut values = vec![bound_row.clone(), Bind::Text(row.key.clone())];

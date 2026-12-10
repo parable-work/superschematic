@@ -3177,7 +3177,8 @@ its fields, in field order:
 A use whose behavior computes a value at a read gets one more
 operation, `view`, a `GET` that takes the row's key alone and answers
 those values as the caller reads them (#713, #1008): Comments' `unread`,
-Rollups' `values`, Dependencies' `blocked` and Blueprint's `children`,
+Rollups' `values`, Dependencies' `blocked`, Blueprint's `children`,
+Revisions' `pendingProposals` and Derived's `fields` and `stale` (#587),
 the fields a view's [`@computed`](#what-a-view-holds) field names.
 
 | | `Batch`'s `rollups`, `view` |

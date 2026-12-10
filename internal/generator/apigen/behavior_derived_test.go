@@ -23,8 +23,8 @@ var derivedProvenanceFixtures = behaviorFixtures{"fixture-derived-provenance-api
 // fixture-derived-provenance-api and holds the files the tables' Derived
 // and Provenance uses change to their golden copies: the routes, whose
 // handlers of staleDerivations, settleDerivations and failedDerivations run
-// on the table as a whole and whose others run on the row; the behaviors'
-// runner; the interfaces; and the OpenAPI document. Regenerate with:
+// on the table as a whole and whose others run on the row, the view of
+// Derived's fields and stale among them (#587); the behaviors' runner; the interfaces; and the OpenAPI document. Regenerate with:
 // go test ./internal/generator/apigen -run TestWriteAPIGoldenDerivedProvenance -update
 func TestWriteAPIGoldenDerivedProvenance(t *testing.T) {
 	api, db := loadFixturePair(t, derivedProvenanceFixtures)
@@ -39,6 +39,8 @@ func TestWriteAPIGoldenDerivedProvenance(t *testing.T) {
 	}
 	slices.Sort(calls)
 	want := []string{
+		"GET /api/article/{id}/derived/view GetArticleRepository().Derived().View runBehaviorView",
+		"GET /api/ticket/{id}/derived/view GetTicketRepository().Derived().View runBehaviorView",
 		"POST /api/article/derived/failed-derivations GetArticleRepository().Derived().FailedDerivations runTableBehaviorOperation",
 		"POST /api/article/derived/settle-derivations GetArticleRepository().Derived().SettleDerivations runTableBehaviorOperation",
 		"POST /api/article/derived/stale-derivations GetArticleRepository().Derived().StaleDerivations runTableBehaviorOperation",

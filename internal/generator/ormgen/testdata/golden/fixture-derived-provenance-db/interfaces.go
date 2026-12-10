@@ -4,6 +4,7 @@ package orm
 
 import (
 	"context"
+	"encoding/json"
 
 	types "example.com/schemas/types/go/fixture-derived-provenance-db"
 	"github.com/jackc/pgx/v5"
@@ -334,6 +335,10 @@ func (noOpArticleDerivedOperations) Rederive(_ context.Context, _ types.Identity
 	return none, ErrNotFound
 }
 
+func (noOpArticleDerivedOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
+}
+
 func (db *NoOpDatabase) GetTicketRepository() TicketRepositoryInterface {
 	return db.Ticket
 }
@@ -445,6 +450,10 @@ func (noOpTicketDerivedOperations) ApplyDerived(_ context.Context, _ types.Ident
 func (noOpTicketDerivedOperations) Rederive(_ context.Context, _ types.IdentityUUID, _ TicketDerivedRederiveParams) (*TicketDerivedRederiveResult, error) {
 	var none *TicketDerivedRederiveResult
 	return none, ErrNotFound
+}
+
+func (noOpTicketDerivedOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
 }
 
 // Provenance returns operations of Ticket's provenance that find no row.
