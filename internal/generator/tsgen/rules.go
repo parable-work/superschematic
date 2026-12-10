@@ -66,7 +66,7 @@ var repositoryMembers = []string{
 	"insertOrder", "insertTuples", "setClauses", "compareAs", "stamp", "uniqueKey", "expressionKey",
 	"keyColumns", "upsertWhere", "upsertRow", "upsertBatches", "heldRow", "rowsOfKeys", "resealed", "rulesHost",
 	"caller", "columnNamed", "ownedColumns", "coreOwn", "createColumns", "updateColumns",
-	"operationColumns", "nowColumns", "wireKey", "createThroughCore", "updateThroughCore", "deleteThroughCore",
+	"operationColumns", "nowColumns", "wireKey", "signalKey", "createThroughCore", "updateThroughCore", "deleteThroughCore",
 	"notFound", "keptNotFound", "operate", "operateTable", "operateView", "bindUses", "refuseOwnedUpdate", "refuseUpsert", "upsertInputs", "actor",
 	"clearActor", "runDeadline", "runChange", "runEvent", "refusePreconditions",
 	"viewer", "sees", "held", "accessConditions", "filterConditions", "reachFilter", "requireReach", "reachesRow", "requireCreatedReach", "grantCreatedTarget", "refuseHeldUpsert",

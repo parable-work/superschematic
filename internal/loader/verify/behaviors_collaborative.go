@@ -74,6 +74,47 @@ func collaborativeProblem(schema *ir.Schema, td *ir.TypeDef, fields []string) st
 		if behaviorlayout.CollaborativeFieldKind(schema, fd) == "" {
 			return fmt.Sprintf("fields: %s (type %s) is not an eligible collaborative field; collaborative fields must be text, a @jsonField object, a map, Generic.JSON, or a list", name, fd.TypeRef.Name)
 		}
+		if pattern := unrunPattern(behaviorlayout.CollaborativeOutput(schema, td, name)); pattern != "" {
+			return fmt.Sprintf("fields: %s (type %s) has the pattern %q, which the behaviors' core cannot run, so a merged draft of it would never commit; the core runs %s", name, fd.TypeRef.Name, pattern, corePatternSubset)
+		}
+	}
+	return ""
+}
+
+// unrunPattern is the first pattern of a Collaborative field's JSON Schema,
+// the one the core holds a merged draft to (behaviorlayout.CollaborativeOutput:
+// its scalar's pattern or its Validate one, and those of a @jsonField's
+// fields), that the core does not run (#1168); "" when it runs every one.
+func unrunPattern(raw json.RawMessage) string {
+	var node any
+	if len(raw) == 0 || json.Unmarshal(raw, &node) != nil {
+		return ""
+	}
+	return unrunPatternIn(node)
+}
+
+func unrunPatternIn(node any) string {
+	switch node := node.(type) {
+	case map[string]any:
+		if pattern, ok := node["pattern"].(string); ok && !corePatternRuns(pattern) {
+			return pattern
+		}
+		keys := make([]string, 0, len(node))
+		for key := range node {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		for _, key := range keys {
+			if found := unrunPatternIn(node[key]); found != "" {
+				return found
+			}
+		}
+	case []any:
+		for _, item := range node {
+			if found := unrunPatternIn(item); found != "" {
+				return found
+			}
+		}
 	}
 	return ""
 }

@@ -69,6 +69,16 @@ Each named field maps deterministically to a Loro container inside the row's `Lo
 
 The schema verifier refuses fields that cannot be collaboratively merged: `@key` columns, relations and relation FK columns, `@stateMachine` columns, `@fenced` counters, behavior-owned columns, `Constants` fields, `Secret<T>`, and `Encrypted<T>`.
 
+It also refuses a field whose pattern the rules core cannot run, and names the pattern. The pattern may be the field's scalar's, its `Validate` one, or one in a `@jsonField`'s fields. The core checks a merged draft with its own matcher, which runs a subset of ECMAScript patterns:
+
+- `^` and `$`, `.`, and literal characters.
+- Classes with ranges, such as `[A-Za-z0-9_-]` and `[^\x00\r\n]`.
+- Groups with alternatives, such as `(a|b)` and `(?:a|b)`.
+- The quantifiers `?`, `*`, `+`, `{n}`, `{n,}` and `{m,n}`.
+- The escapes `\d`, `\w`, `\s`, `\D`, `\W` and `\S` (`\s` is ECMAScript's white space), `\t`, `\n`, `\v`, `\f`, `\r`, `\0`, `\xHH` and `\uHHHH`, and an escaped mark such as `\.`, inside a class and outside one.
+
+Lookarounds, backreferences, word boundaries (`\b`), Unicode properties (`\p{L}`), lazy quantifiers, and any other escaped letter are outside the subset. Every built-in scalar's pattern is inside it, `Text.Markdown`'s `^[\s\S]*$` among them.
+
 ## Expose HTTP routes and live streams
 
 Expose the table's behavior operations in your API schema with `@behaviorOperations`:
@@ -95,7 +105,18 @@ This generates the complete set of routes under `/api/documents/{id}/collaborati
 
 ### Streaming committed signals to `SubscriptionHub`
 
-Wire `OrmOptions.onBehaviorSignals` with `behaviorSignalHook(hub)` so committed behavior signals (`draftUpdate`, `draftCommitted`, `draftDiscarded`, `presence`) publish to open SSE and multiplexed WebSocket subscribers after `COMMIT` (and drop automatically on rollback):
+A behavior's signals (`draftUpdate`, `draftCommitted`, `draftDiscarded`, `presence`) leave the repositories through `OrmOptions.onBehaviorSignals`, once the transaction that sent them commits. A rolled back transaction sends none. `behaviorSignalHook(hub)` publishes them to a `SubscriptionHub`, which sends each one to the SSE and multiplexed WebSocket streams open on its row as `event: signal`.
+
+A generated TypeScript server does this for you. When a database has a subscription hub, because an API on it serves a `@subscribable` read such as the draft's stream, and a table of it composes a behavior that sends signals, the entrypoint opens that database's repositories with `onBehaviorSignals: behaviorSignalHook(hub)`. A draft held open as a stream then gets `presence` when another editor calls `send-presence`, and `draftUpdate` and `draftCommitted` when an update commits.
+
+What a generated server does not do yet:
+
+- **Other processes.** Only the server's own repositories publish. A behavior worker, its drain on Workers, a job or a worker opens its repositories without a hub, so a signal sent there reaches no stream. No deadline sends a signal today, so this matters only when an implementation's worker or job calls an operation such as `applyUpdate`. The row's change notice still reaches the streams, which get the new draft as `event: data`. The server's Postgres listener already reads a signal carried in a change notice, but nothing sends one yet.
+- **Replicas.** The hook publishes to the hub of the process that ran the write. A stream held by another replica of the server is not sent the signal.
+- **Workers.** A server on Cloudflare Workers has no subscription hub, so its repositories publish no signals.
+- **Go and Rust.** The generated Go and Rust servers drop the signals the behaviors' core sends. Their draft streams get `event: data` only.
+
+To wire the hook by hand, for repositories you open yourself:
 
 ```ts
 import { behaviorSignalHook, createSubscriptionHub } from '@superschematic/http-runtime';
