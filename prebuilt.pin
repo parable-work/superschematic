@@ -4,9 +4,9 @@
 # prerelease prebuilt-<family>-<key>, which lists each tarball's digest.
 # The prebuilt-deps workflow publishes the prerelease;
 # `scripts/prebuilt_deps.py pin superscalar versiongraph rules` writes this file.
-superscalar_key=315399403c8bc5c3
-superscalar_manifest_sha256=c9b6b33517a59c563c02cba0050ce6f9ad37719485123797d3b195e8ff1ea2d6
+superscalar_key=b98788129317c6d3
+superscalar_manifest_sha256=a80e4c255f81bc706a343e2fa6946917ad307ce3a5c845422e5fda60b1332ffb
 versiongraph_key=831aecfa75cbaa93
 versiongraph_manifest_sha256=5ccc19dd2dbc69be027e8e79a2b6bd9f71fc0439c23a102815418ce90d47efd0
-rules_key=09a6fd11aebe7c7a
-rules_manifest_sha256=a68f3df185cd1d7ad54acf6e66c7b9e955c804f652cc6a1e31659073f5c848ec
+rules_key=e279bafc8d4aa8ba
+rules_manifest_sha256=40e3230c98119806a6f19257f5901af29aedce75b5686d43e3ef6140970dfd30
