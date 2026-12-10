@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -1503,5 +1503,238 @@ fn task_run_script_exports_source_date_epoch_zero_and_allows_env_override() {
     assert!(
         override_pos > default_pos,
         "task env SOURCE_DATE_EPOCH must override default SOURCE_DATE_EPOCH=0"
+    );
+}
+
+#[derive(Default)]
+struct LeaseEventsState {
+    events: Vec<String>,
+    pod_created_at: Option<Instant>,
+    exec_seq: usize,
+    queue: VecDeque<Value>,
+}
+
+async fn start_slow_ready_pods_server(
+    state: Arc<Mutex<LeaseEventsState>>,
+    ready_delay: Duration,
+    task_file_bytes: Vec<u8>,
+) -> String {
+    start_server(move |req| {
+        let mut st = state.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/capabilities") => HttpResponse::json(
+                200,
+                json!({ "data": { "profiles": [{ "profileId": "remote-sandbox-v1" }] } }),
+            ),
+            ("POST", "/api/v1/pods") => {
+                st.pod_created_at = Some(Instant::now());
+                st.events.push("pod:create".into());
+                HttpResponse::json(201, json!({ "data": { "podId": "pod-slow-1" } }))
+            }
+            ("GET", "/api/v1/pods/pod-slow-1") => {
+                let ready = st
+                    .pod_created_at
+                    .is_some_and(|created| created.elapsed() >= ready_delay);
+                if ready {
+                    HttpResponse::json(
+                        200,
+                        json!({
+                            "data": {
+                                "podId": "pod-slow-1",
+                                "state": "running",
+                                "runtimeEpoch": 1,
+                                "readiness": { "commands_ready": true }
+                            }
+                        }),
+                    )
+                } else {
+                    HttpResponse::json(
+                        200,
+                        json!({
+                            "data": {
+                                "podId": "pod-slow-1",
+                                "state": "provisioning",
+                                "readiness": { "commands_ready": false }
+                            }
+                        }),
+                    )
+                }
+            }
+            ("DELETE", "/api/v1/pods/pod-slow-1") => {
+                st.events.push("pod:delete".into());
+                HttpResponse::json(200, json!({ "data": { "terminated": true } }))
+            }
+            ("PUT", p) if p.ends_with("/files") => {
+                HttpResponse::json(200, json!({ "data": { "ok": true } }))
+            }
+            ("GET", p) if p.contains("/files?") => HttpResponse::json(
+                200,
+                json!({ "data": { "contentBase64": BASE64.encode(&task_file_bytes) } }),
+            ),
+            ("POST", p) if p.ends_with("/executions") => {
+                st.exec_seq += 1;
+                let seq = st.exec_seq;
+                st.events.push(format!("pod:exec:{seq}"));
+                let id = format!("exec-slow-{seq}");
+                HttpResponse::json(201, json!({ "data": { "id": id, "state": "running" } }))
+            }
+            ("GET", p) if p.contains("/executions/") && p.contains("/events") => {
+                HttpResponse::bytes(200, "text/event-stream", Vec::new())
+            }
+            ("GET", p) if p.contains("/executions/") => HttpResponse::json(
+                200,
+                json!({
+                    "data": {
+                        "id": "exec-slow",
+                        "state": "exited",
+                        "exitCode": 0,
+                        "attestation": { "jwt": "signed.jwt.token" }
+                    }
+                }),
+            ),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+        }
+    })
+    .await
+}
+
+async fn start_lease_forge_server(state: Arc<Mutex<LeaseEventsState>>) -> String {
+    start_server(move |req| {
+        let mut st = state.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/runners/register") => {
+                HttpResponse::json(201, json!({ "data": { "id": "r-lease" } }))
+            }
+            ("POST", "/api/runners/claim") => {
+                let next = st.queue.pop_front().unwrap_or(Value::Null);
+                HttpResponse::json(200, json!({ "data": next }))
+            }
+            ("POST", p) if p.starts_with("/api/checks/") && p.ends_with("/heartbeat") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                assert_eq!(body["leaseToken"], "lease-slow");
+                st.events.push(format!("forge:heartbeat:{p}"));
+                HttpResponse::json(200, json!({ "data": { "ok": true } }))
+            }
+            ("POST", p) if p.starts_with("/api/checks/") && p.ends_with("/report") => {
+                st.events.push(format!("forge:report:{p}"));
+                HttpResponse::json(200, json!({ "data": { "ok": true } }))
+            }
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn check_lease_heartbeats_during_slow_pod_ready_and_stops_before_report() {
+    let img = "sha256:4444444444444444444444444444444444444444444444444444444444444444";
+    let task_file = json!({
+        "version": 2,
+        "tasks": {
+            "lint": {
+                "run": ["echo", "ok"],
+                "hermetic": true,
+                "image": img,
+                "platform": "linux/amd64"
+            }
+        }
+    });
+    let task_file_bytes = serde_json::to_vec(&task_file).unwrap();
+    let sha = "abcdef0123456789abcdef0123456789abcdef01";
+
+    let shared = Arc::new(Mutex::new(LeaseEventsState::default()));
+    shared.lock().unwrap().queue.push_back(json!({
+        "check": { "id": "chk-slow-ready", "name": "lint", "pipelineRunId": "run-lease", "sha": sha },
+        "repository": "acme/lease-test",
+        "gitCloneUrl": "https://example.invalid/repo.git",
+        "sha": sha,
+        "imageDigest": img,
+        "platform": "linux/amd64",
+        "uses": [],
+        "cores": 1,
+        "memoryGb": 1,
+        "timeoutSeconds": 60,
+        "leaseToken": "lease-slow"
+    }));
+
+    let pods_url = start_slow_ready_pods_server(
+        Arc::clone(&shared),
+        Duration::from_millis(140),
+        task_file_bytes,
+    )
+    .await;
+    let forge_url = start_lease_forge_server(Arc::clone(&shared)).await;
+
+    let store_dir = TempDir::new("lease-store");
+    let cfg = RunnerConfig {
+        forge_url: forge_url.clone(),
+        forge_token: None,
+        pods_url: pods_url.clone(),
+        pods_token: None,
+        pods_template_id: Some("tpl-lease".into()),
+        pods_base_id: None,
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        cache_mounts: Vec::new(),
+        name: "lease-runner".into(),
+        trust_class: "untrusted-ci".into(),
+        platform: "linux/amd64".into(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: Some(img.into()),
+        output_store: store_dir.path().to_path_buf(),
+        output_store_url: None,
+        inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
+        workspace_dir: "/workspace".into(),
+        image_map: BTreeMap::new(),
+        cores: 2,
+        memory_gb: 4,
+        max_concurrency: 1,
+        labels: vec![],
+        poll_interval_ms: 5,
+        git_mode: GitMode::Clone,
+        pod_ready_timeout_secs: 30,
+        once: true,
+    };
+
+    let forge = ForgeClient::new(&forge_url, None).unwrap();
+    let pods = PodsClient::new(&pods_url, None)
+        .unwrap()
+        .with_poll_interval(Duration::from_millis(10));
+    let mut runner =
+        Runner::with_clients(cfg, forge, pods).with_lease_renew_interval(Duration::from_millis(25));
+    let processed = runner.run().await.expect("runner completes check");
+    assert_eq!(processed, 1);
+
+    // Give any stray background task time to fire if cancellation failed.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let events = shared.lock().unwrap().events.clone();
+    let first_exec_idx = events
+        .iter()
+        .position(|e| e == "pod:exec:1")
+        .expect("pod execution started");
+    let report_idx = events
+        .iter()
+        .position(|e| e == "forge:report:/api/checks/chk-slow-ready/report")
+        .expect("check reported");
+
+    let heartbeats_before_exec = events[..first_exec_idx]
+        .iter()
+        .filter(|e| *e == "forge:heartbeat:/api/checks/chk-slow-ready/heartbeat")
+        .count();
+    assert!(
+        heartbeats_before_exec >= 2,
+        "expected >= 2 check lease heartbeats during slow pod readiness before first execution, got {heartbeats_before_exec} in events={events:?}"
+    );
+
+    let heartbeats_after_report = events[report_idx + 1..]
+        .iter()
+        .filter(|e| e.starts_with("forge:heartbeat:"))
+        .count();
+    assert_eq!(
+        heartbeats_after_report, 0,
+        "expected zero check lease heartbeats after report, got {heartbeats_after_report} in events={events:?}"
     );
 }
