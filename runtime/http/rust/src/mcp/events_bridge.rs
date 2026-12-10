@@ -39,7 +39,9 @@ use super::events::{
     event_row_id, EventDefinition, EventOccurrence, EventSubscriber, WebhookBody,
     EVENT_DELIVERY_WEBHOOK,
 };
-use super::events_sql::{EventSubjectAuthorizer, LogRow, SqlEventSet, Statements};
+use super::events_sql::{
+    current_tenant_id, EventSubjectAuthorizer, LogRow, SqlEventSet, Statements,
+};
 use super::tasks::rfc3339_ms;
 use super::tasks_sql::narrow_task_permissions;
 use crate::orm::notify::{Notifier, RecipientRef, RoutedEvent, RoutedEvents, RoutedHost};
@@ -324,6 +326,7 @@ impl McpEventBridge {
     /// Enqueues a delivery of `occurrence` to each live subscription to
     /// `def`'s event whose subscriber may see it and reads its row, and
     /// whose filter its data matches.
+    #[allow(clippy::too_many_arguments)]
     async fn fan_out(
         &self,
         host: &RoutedHost<'_, '_>,
@@ -332,9 +335,10 @@ impl McpEventBridge {
         row: &LogRow,
         occurrence: &EventOccurrence,
         now_ms: u64,
+        tenant: Option<&str>,
     ) -> Result<(), BoxError> {
         for (id, recorded, filter) in
-            live_subscriptions(host.db(), &self.sql, &def.name, now_ms).await?
+            live_subscriptions(host.db(), &self.sql, &def.name, now_ms, tenant).await?
         {
             let subscriber = EventSubscriber::parse(&recorded);
             if !self.permits(host, def, &subscriber).await? {
@@ -368,6 +372,8 @@ impl McpEventBridge {
                 payload_json: serde_json::to_value(&body)?,
                 cursor: occurrence.cursor.clone(),
             };
+            // A tenant's deliveries queue stamps the delivery with the
+            // task's tenant, the occurrence's (#923).
             host.db()
                 .enqueue(deliveries, &message, Duration::ZERO)
                 .await
@@ -382,7 +388,10 @@ impl RoutedEvents for McpEventBridge {
     /// Appends the event to the log as each MCP event of its table and
     /// kind, in the route's transaction, and fans each out to its webhook
     /// subscriptions. An event of no MCP event's, or whose row is gone, is
-    /// none.
+    /// none. On a tenant's log or subscriptions (#1166) the occurrence is
+    /// the tenant's the route runs as, the worker's of the event's
+    /// dispatch message, which its statements name and, on Postgres, the
+    /// transaction's row-level security reads until they are done.
     async fn routed(&self, host: &RoutedHost<'_, '_>, event: &RoutedEvent) -> Result<(), BoxError> {
         let (Some(table), Some(key)) = (event.table.as_deref(), event.key.as_deref()) else {
             return Ok(());
@@ -396,6 +405,35 @@ impl RoutedEvents for McpEventBridge {
         let Some(record) = host.record(table, key).await? else {
             return Ok(());
         };
+        let tenant =
+            if self.sql.log_tenant.is_some() || self.sql.subscription_tenant.is_some() {
+                Some(current_tenant_id().ok_or(
+                    "mcp: bridge an event: no tenant context: the event log is a tenant's",
+                )?)
+            } else {
+                None
+            };
+        let previous = enter_tenant(host.db(), tenant.as_deref()).await?;
+        self.append(host, event, table, key, sources, &record, tenant.as_deref())
+            .await?;
+        leave_tenant(host.db(), previous).await
+    }
+}
+
+impl McpEventBridge {
+    /// [`RoutedEvents::routed`]'s appends and fan-outs, of the event's row
+    /// `record`, in `tenant`.
+    #[allow(clippy::too_many_arguments)]
+    async fn append(
+        &self,
+        host: &RoutedHost<'_, '_>,
+        event: &RoutedEvent,
+        table: &str,
+        key: &str,
+        sources: &[EventSource],
+        record: &Values,
+        tenant: Option<&str>,
+    ) -> Result<(), BoxError> {
         let now = self.set.now_ms();
         let at = u64::try_from(event.at_ms)
             .ok()
@@ -403,7 +441,7 @@ impl RoutedEvents for McpEventBridge {
             .unwrap_or(now);
         for source in sources {
             let data = source
-                .data_of(&record)
+                .data_of(record)
                 .map_err(|err| format!("mcp: the data of event {}: {err}", source.name))?;
             // One occurrence of each MCP event per database event, whose id
             // names both.
@@ -417,7 +455,7 @@ impl RoutedEvents for McpEventBridge {
                 created_at_ms: at,
             };
             let append = self.set.append_of(&source.name, now);
-            let (seq, appended) = append_on(host.db(), &self.sql, &row, &append).await?;
+            let (seq, appended) = append_on(host.db(), &self.sql, &row, &append, tenant).await?;
             if !appended {
                 continue;
             }
@@ -440,7 +478,7 @@ impl RoutedEvents for McpEventBridge {
                 ..row.occurrence()
             };
             debug_assert_eq!(occurrence.timestamp, rfc3339_ms(at));
-            self.fan_out(host, deliveries, def, &row, &occurrence, now)
+            self.fan_out(host, deliveries, def, &row, &occurrence, now, tenant)
                 .await?;
         }
         Ok(())
@@ -460,47 +498,106 @@ fn recipient_of(subscriber: &EventSubscriber) -> Option<RecipientRef> {
     Some(recipient)
 }
 
-/// Appends `row` to the log through `db`, in its transaction.
+/// Sets the transaction's tenant for row-level security to `tenant`, on
+/// Postgres: the value it held before, which [`leave_tenant`] sets again;
+/// `None` when there is nothing to set again.
+#[cfg_attr(not(feature = "postgres"), allow(clippy::unused_async))]
+async fn enter_tenant(
+    db: Db<'_, PoolTransaction<'_>>,
+    tenant: Option<&str>,
+) -> Result<Option<String>, BoxError> {
+    #[cfg(feature = "postgres")]
+    if let (Some(client), Some(tenant)) = (db.postgres_client(), tenant) {
+        use crate::postgres::deadpool_postgres::GenericClient as _;
+        let failed = |err: tokio_postgres::Error| format!("mcp: set the event's tenant: {err}");
+        let previous: Option<String> = client
+            .query_one("SELECT current_setting('app.tenant_id', true)", &[])
+            .await
+            .map_err(failed)?
+            .get(0);
+        super::events_sql::pg::set_tenant(client, Some(tenant))
+            .await
+            .map_err(failed)?;
+        return Ok(Some(previous.unwrap_or_default()));
+    }
+    let _ = (db, tenant);
+    Ok(None)
+}
+
+/// Sets the transaction's tenant back to what [`enter_tenant`] found.
+#[cfg_attr(not(feature = "postgres"), allow(clippy::unused_async))]
+async fn leave_tenant(
+    db: Db<'_, PoolTransaction<'_>>,
+    previous: Option<String>,
+) -> Result<(), BoxError> {
+    #[cfg(feature = "postgres")]
+    if let (Some(client), Some(previous)) = (db.postgres_client(), previous.as_deref()) {
+        use crate::postgres::deadpool_postgres::GenericClient as _;
+        client
+            .execute("SELECT set_config('app.tenant_id', $1, true)", &[&previous])
+            .await
+            .map_err(|err| format!("mcp: set the route's tenant again: {err}"))?;
+        return Ok(());
+    }
+    let _ = (db, previous);
+    Ok(())
+}
+
+/// Appends `row` to the log through `db`, in its transaction, `tenant`'s
+/// on a tenant's log.
 async fn append_on(
     db: Db<'_, PoolTransaction<'_>>,
     sql: &Statements,
     row: &LogRow,
     append: &super::events_sql::Append,
+    tenant: Option<&str>,
 ) -> Result<(u64, bool), BoxError> {
     #[cfg(feature = "postgres")]
     if let Some(client) = db.postgres_client() {
-        return super::events_sql::pg::append_in(client, sql, row, append)
+        return super::events_sql::pg::append_in(client, sql, row, append, tenant)
             .await
             .map_err(|err| format!("mcp: append to the event log: {err}").into());
     }
     #[cfg(feature = "sqlite")]
-    if let Some(appended) = db
-        .sqlite_write(|connection| super::events_sql::lite::append_in(connection, sql, row, append))
-    {
+    if let Some(appended) = db.sqlite_write(|connection| {
+        super::events_sql::lite::append_in(connection, sql, row, append, tenant)
+    }) {
         return appended.map_err(|super::events_sql::lite::Failed(err)| {
             format!("mcp: append to the event log: {err}").into()
         });
     }
-    let _ = (db, sql, row, append);
+    let _ = (db, sql, row, append, tenant);
     Err("mcp: the event log has no database".into())
 }
 
-/// The live subscriptions to `name` at `now_ms` through `db`: each one's
-/// id, hyphenated, its `callerSubject` and its filter's JSON.
+/// The live subscriptions to `name` at `now_ms` through `db`, `tenant`'s on
+/// a tenant's subscriptions: each one's id, hyphenated, its
+/// `callerSubject` and its filter's JSON.
 async fn live_subscriptions(
     db: Db<'_, PoolTransaction<'_>>,
     sql: &Statements,
     name: &str,
     now_ms: u64,
+    tenant: Option<&str>,
 ) -> Result<Vec<(String, String, Option<String>)>, BoxError> {
     let Some(live) = sql.live.as_deref() else {
         return Ok(Vec::new());
     };
+    if sql.subscription_tenant.is_some() && tenant.is_none() {
+        return Err(
+            "mcp: read the webhook subscriptions: no tenant context: they are a tenant's".into(),
+        );
+    }
+    let tenant = sql.subscription_tenant.and(tenant);
     #[cfg(feature = "postgres")]
     if let Some(client) = db.postgres_client() {
         use crate::postgres::deadpool_postgres::GenericClient as _;
+        let now = super::events_sql::pg::ms(now_ms);
         let rows = client
-            .query(live, &[&name, &super::events_sql::pg::ms(now_ms)])
+            .query(
+                live,
+                &super::events_sql::pg::with_tenant(vec![&name, &now], &tenant),
+            )
             .await
             .map_err(|err| format!("mcp: read the webhook subscriptions: {err}"))?;
         return Ok(rows
@@ -513,8 +610,10 @@ async fn live_subscriptions(
         let mut statement = connection
             .prepare(live)
             .map_err(|err| super::events_sql::lite::Failed(err.to_string()))?;
+        let now = rfc3339_ms(now_ms);
+        let params = super::events_sql::lite::with_tenant(vec![&name, &now], &tenant);
         let found = statement
-            .query_map(rusqlite::params![name, rfc3339_ms(now_ms)], |row| {
+            .query_map(rusqlite::params_from_iter(params), |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .map_err(|err| super::events_sql::lite::Failed(err.to_string()))?;
@@ -526,7 +625,7 @@ async fn live_subscriptions(
             format!("mcp: read the webhook subscriptions: {err}").into()
         });
     }
-    let _ = (db, name, now_ms, live);
+    let _ = (db, name, now_ms, live, tenant);
     Err("mcp: the webhook subscriptions have no database".into())
 }
 
@@ -631,5 +730,227 @@ mod tests {
         assert_eq!(data["codes"], json!([]));
         assert_eq!(data["notes"][0]["text"], json!("hello"));
         assert_eq!(data["byName"]["a"]["text"], json!("hi"));
+    }
+}
+
+/// The bridge's statements on a tenant's log and subscriptions (#1166): an
+/// occurrence takes its tenant's next seq, a fan-out reads its tenant's
+/// subscriptions alone, and one of no tenant is refused; on Postgres the
+/// route's transaction reads them under row-level security, and holds the
+/// tenant it held before when the bridge is done.
+#[cfg(all(test, feature = "sqlite"))]
+mod tenant_tests {
+    use std::sync::Arc;
+
+    use serde_json::{json, Map};
+
+    use super::super::events::{EventDefinition, EventSet as _, EventSubscribeRequest};
+    use super::super::events_sql::{McpEventLogTable, McpEventSubscriptionTable, SqlEventSet};
+    use super::{append_on, enter_tenant, leave_tenant, live_subscriptions, LogRow};
+    use crate::orm::store::StoreClient;
+    use crate::orm::FieldKeyring;
+    use crate::tenancy::{scope_tenant, TenantContext};
+
+    const A: &str = "0a7c3d4e-1b2f-4c5d-8e9f-0a1b2c3d4e5f";
+    const B: &str = "1b8d4e5f-2c3a-4d6e-9f0a-1b2c3d4e5f60";
+    const LOG: McpEventLogTable = McpEventLogTable {
+        tenant: Some("tenant_id"),
+        ..McpEventLogTable::DEFAULT
+    };
+    const SUBSCRIPTIONS: McpEventSubscriptionTable = McpEventSubscriptionTable {
+        tenant: Some("tenant_id"),
+        ..McpEventSubscriptionTable::DEFAULT
+    };
+
+    fn defs() -> Vec<EventDefinition> {
+        serde_json::from_value(json!([{"name": "item.changed", "inputSchema": {},
+            "payloadSchema": {}, "deliveryModes": ["poll", "webhook"]}]))
+        .unwrap()
+    }
+
+    fn keys() -> Arc<FieldKeyring> {
+        use base64::Engine as _;
+        let secret = base64::engine::general_purpose::STANDARD.encode([7_u8; 32]);
+        Arc::new(FieldKeyring::parse(&secret).unwrap())
+    }
+
+    /// A subscription to the event at `tenant`, by its row's id.
+    async fn subscribe(set: &SqlEventSet, tenant: &str) -> String {
+        let req = EventSubscribeRequest {
+            name: "item.changed".to_owned(),
+            arguments: Map::new(),
+            callback_url: "https://hooks.example.com/items".to_owned(),
+            secret: "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw".to_owned(),
+            ttl_seconds: None,
+        };
+        let made = scope_tenant(
+            TenantContext::for_test(tenant, None),
+            set.subscribe("user:dana", req),
+        )
+        .await
+        .unwrap();
+        let hex = made.subscription_id.strip_prefix("sub_").unwrap();
+        uuid::Uuid::parse_str(hex).unwrap().to_string()
+    }
+
+    fn row(name: &str) -> LogRow {
+        LogRow {
+            seq: 0,
+            event_id: uuid::Uuid::new_v4().to_string(),
+            name: name.to_owned(),
+            subject_table: "Item".to_owned(),
+            subject_key: "i1".to_owned(),
+            payload: Some("{}".to_owned()),
+            created_at_ms: 1_785_196_800_000,
+        }
+    }
+
+    /// The bridge's appends and fan-out reads in one transaction of
+    /// `client`, whose set is `set`.
+    async fn bridged(set: &SqlEventSet, mut client: StoreClient) {
+        let (at_a, at_b) = (subscribe(set, A).await, subscribe(set, B).await);
+        let sql = set.statements();
+        let now = set.now_ms();
+        let append = set.append_of("item.changed", now);
+        let tx = client.transaction().await.unwrap();
+        for (tenant, seq, subscription) in [(A, 1, &at_a), (B, 1, &at_b), (A, 2, &at_a)] {
+            let previous = enter_tenant(tx.db(), Some(tenant)).await.unwrap();
+            let appended = append_on(tx.db(), &sql, &row("item.changed"), &append, Some(tenant))
+                .await
+                .unwrap();
+            assert_eq!(appended, (seq, true), "{tenant}'s seq");
+            let live = live_subscriptions(tx.db(), &sql, "item.changed", now, Some(tenant))
+                .await
+                .unwrap();
+            let ids: Vec<&str> = live.iter().map(|(id, _, _)| id.as_str()).collect();
+            assert_eq!(ids, [subscription.as_str()], "{tenant}'s subscriptions");
+            leave_tenant(tx.db(), previous).await.unwrap();
+        }
+        let refused = append_on(tx.db(), &sql, &row("item.changed"), &append, None)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("no tenant context"),
+            "{refused}"
+        );
+        assert!(live_subscriptions(tx.db(), &sql, "item.changed", now, None)
+            .await
+            .is_err());
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tenants_occurrence_fans_out_to_its_own_subscriptions_on_sqlite() {
+        let dir = std::env::temp_dir().join(format!(
+            "mcp-bridge-tenants-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mcp.sqlite");
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(include_str!(
+                "../../tests/testdata/mcp/sql_create_sqlite.sql"
+            ))
+            .unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE mcp_event_log ADD COLUMN tenant_id TEXT;
+                 ALTER TABLE mcp_event_subscription ADD COLUMN tenant_id TEXT;",
+            )
+            .unwrap();
+        drop(connection);
+        let db = Arc::new(crate::orm::sqlite::Database::open(&path).unwrap());
+        let set = SqlEventSet::sqlite(Arc::clone(&db), &LOG, defs())
+            .with_subscriptions(&SUBSCRIPTIONS, keys());
+        bridged(&set, StoreClient::Sqlite(db)).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tenants_occurrence_fans_out_to_its_own_subscriptions_under_row_level_security() {
+        use crate::stackconfig::Database;
+        let Some(url) = std::env::var("SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL")
+            .ok()
+            .filter(|url| !url.is_empty())
+        else {
+            eprintln!("skipped: SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL is unset");
+            return;
+        };
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let (schema, role) = (
+            format!("mcp_bridge_{suffix}"),
+            format!("mcp_bridge_{suffix}"),
+        );
+        let admin = crate::postgres::connect(&Database::Url(url.clone())).unwrap();
+        let policy = "current_setting('app.tenant_bypass', true) = 'on' OR \"tenant_id\" = NULLIF(current_setting('app.tenant_id', true), '')::uuid";
+        let mut ddl = format!(
+            "CREATE SCHEMA {schema}; SET search_path TO {schema}, public;\n{}\n\
+             CREATE ROLE {role} LOGIN PASSWORD '{suffix}'; GRANT USAGE ON SCHEMA {schema} TO {role};\n",
+            include_str!("../../tests/testdata/mcp/sql_create.sql")
+                .lines()
+                .filter(|line| !line.starts_with("CREATE EXTENSION"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        for table in ["mcp_event_log", "mcp_event_subscription"] {
+            ddl.push_str(&format!(
+                "ALTER TABLE {table} ADD COLUMN tenant_id UUID NOT NULL;
+                 ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
+                 ALTER TABLE {table} FORCE ROW LEVEL SECURITY;
+                 CREATE POLICY {table}_tenant_isolation ON {table} USING ({policy}) WITH CHECK ({policy});\n"
+            ));
+        }
+        ddl.push_str(&format!(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role};"
+        ));
+        admin
+            .get()
+            .await
+            .unwrap()
+            .batch_execute(&ddl)
+            .await
+            .unwrap();
+        let (scheme, rest) = url.split_once("://").unwrap();
+        let host = &rest[rest.rfind('@').map_or(0, |at| at + 1)..];
+        let separator = if host.contains('?') { '&' } else { '?' };
+        let scoped = format!(
+            "{scheme}://{role}:{suffix}@{host}{separator}options=-csearch_path%3D{schema}%2Cpublic"
+        );
+        let pool = crate::postgres::connect(&Database::Url(scoped)).unwrap();
+        let set = SqlEventSet::postgres(pool.clone(), &LOG, defs())
+            .with_subscriptions(&SUBSCRIPTIONS, keys());
+        {
+            let mut client = StoreClient::Postgres(pool.get().await.unwrap());
+            // The bridge sets the tenant back to the route's.
+            let tx = client.transaction().await.unwrap();
+            if let crate::orm::store::StoreTx::Postgres(pg) = &tx {
+                pg.execute("SELECT set_config('app.tenant_id', $1, true)", &[&B])
+                    .await
+                    .unwrap();
+            }
+            let previous = enter_tenant(tx.db(), Some(A)).await.unwrap();
+            assert_eq!(previous.as_deref(), Some(B));
+            leave_tenant(tx.db(), previous).await.unwrap();
+            if let crate::orm::store::StoreTx::Postgres(pg) = &tx {
+                let now: String = pg
+                    .query_one("SELECT current_setting('app.tenant_id', true)", &[])
+                    .await
+                    .unwrap()
+                    .get(0);
+                assert_eq!(now, B);
+            }
+            tx.commit().await.unwrap();
+        }
+        bridged(&set, StoreClient::Postgres(pool.get().await.unwrap())).await;
+        pool.close();
+        admin
+            .get()
+            .await
+            .unwrap()
+            .batch_execute(&format!("DROP SCHEMA {schema} CASCADE; DROP ROLE {role};"))
+            .await
+            .unwrap();
     }
 }

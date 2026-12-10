@@ -1371,9 +1371,56 @@ impl Notifier {
             .with_grants(grants))
     }
 
+    /// [`Self::reader_of`] with the teams it is a member of now, on a
+    /// database with `@teamMembers` (#735, #1167): read on `client`, in
+    /// its transaction when it is one, as [`crate::access::TeamAuthenticator`]
+    /// reads a caller's on every call, so a row whose audience names a
+    /// team is read by its members, and no longer by one removed from it.
+    async fn reader_in<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        recipient: &RecipientRef,
+    ) -> Result<Principal> {
+        let mut principal = self.reader_of(recipient).await?;
+        let definition = self.inner.definition;
+        if crate::access::teams::teams_statement(definition).is_err() {
+            return Ok(principal);
+        }
+        let ids = crate::access::team_subjects(&principal);
+        if ids.is_empty() {
+            return Ok(principal);
+        }
+        let teams = Self::teams_on(client, definition, &ids).await?;
+        if !teams.is_empty() {
+            principal.teams = Some(teams);
+        }
+        Ok(principal)
+    }
+
+    /// The teams `ids` are members of, read on `client`.
+    async fn teams_on<C: PgClient>(
+        client: Db<'_, C>,
+        definition: &Definition,
+        ids: &[uuid::Uuid],
+    ) -> Result<Vec<String>> {
+        #[cfg(feature = "postgres")]
+        if let Some(pg) = client.postgres_client() {
+            return Ok(crate::access::teams_of(pg, definition, ids).await?);
+        }
+        #[cfg(feature = "sqlite")]
+        if let Some(teams) = client.sqlite_read(|connection| {
+            crate::access::teams::sqlite::teams_of(connection, definition, ids)
+        }) {
+            return Ok(teams?);
+        }
+        let _ = (client, definition, ids);
+        Ok(Vec::new())
+    }
+
     /// Whether `reader` reads the row `key` of `table` through its table's
-    /// repository (#1106): a user by its id, a party or an agent through
-    /// the grants it holds now, and the anonymous caller, `None`, as one.
+    /// repository (#1106): a user by its id and the teams it is a member
+    /// of now, a party or an agent through the grants it holds now, and
+    /// the anonymous caller, `None`, as one.
     pub async fn reads_row(
         &self,
         reader: Option<&RecipientRef>,
@@ -1396,7 +1443,7 @@ impl Notifier {
         };
         let repositories = match reader {
             Some(reader) => {
-                let principal = self.reader_of(reader).await?;
+                let principal = self.reader_in(client, reader).await?;
                 self.as_reader(client, &principal)?
             }
             None => {
@@ -4938,6 +4985,164 @@ mod tests {
             "unexpected warnings: {:?}",
             events.lock().unwrap()
         );
+    }
+
+    /// A table of the test definition, its statements the repositories'
+    /// own over `columns`, each `(field, column, json)`.
+    fn team_table(name: &str, table: &str, columns: &[(&str, &str, bool)], extra: Value) -> Value {
+        let quoted: Vec<String> = columns.iter().map(|(_, c, _)| format!("\"{c}\"")).collect();
+        let qualified: Vec<String> = columns
+            .iter()
+            .map(|(_, c, _)| format!("{table}.{c}"))
+            .collect();
+        let quoted = quoted.join(", ");
+        let mut def = json!({
+            "name": name,
+            "table": table,
+            "key": "id",
+            "columns": columns.iter().map(|(field, column, json)| json!({
+                "name": field, "column": column, "field": field,
+                "qualified": format!("{table}.{column}"), "key": *field == "id",
+                "required": *field == "id", "json": json, "filter": ["eq", "in"],
+            })).collect::<Vec<_>>(),
+            "statements": {
+                "columns": quoted,
+                "qualifiedColumns": qualified.join(", "),
+                "getOne": format!("SELECT {quoted} FROM {table} WHERE id = ?1"),
+                "findOne": format!("SELECT %s FROM {table}%s%s LIMIT 1"),
+                "findMany": format!("SELECT %s FROM {table}%s%s%s"),
+                "count": format!("SELECT COUNT(*) FROM {table}%s"),
+                "insert": format!("INSERT INTO {table} (%s) VALUES (%s) RETURNING %s"),
+                "update": format!("UPDATE {table} SET %s WHERE id = ?%d"),
+                "returning": format!(" RETURNING {quoted}"),
+                "updateMany": format!("UPDATE {table} SET %s%s"),
+                "updatedAt": "",
+                "updatedBy": "",
+                "delete": format!("DELETE FROM {table} WHERE id = ?1"),
+            }
+        });
+        if let (Value::Object(def), Value::Object(extra)) = (&mut def, extra) {
+            def.extend(extra);
+        }
+        def
+    }
+
+    /// The test definition with teams (#735): `Team`, its `@teamMembers`
+    /// `TeamMember`, and `Memo`, whose rows' audience may name a team.
+    fn teams_definition() -> &'static Definition {
+        static DEF: OnceLock<Definition> = OnceLock::new();
+        DEF.get_or_init(|| {
+            let mut def: Value = serde_json::from_str(SQLITE_TEST_DEF).expect("the test definition");
+            let tables = def["tables"].as_array_mut().expect("its tables");
+            tables.push(team_table("Team", "team", &[("id", "id", false)], json!({})));
+            tables.push(team_table(
+                "TeamMember",
+                "team_member",
+                &[("id", "id", false), ("team", "team", false), ("member", "member", false)],
+                json!({
+                    "access": "teamMembers",
+                    "teams": "WITH RECURSIVE teams(id) AS (SELECT m.\"team\" FROM \"team_member\" AS m WHERE m.\"member\" IN (SELECT value FROM json_each(?1)) UNION SELECT m.\"team\" FROM \"team_member\" AS m JOIN teams ON m.\"member\" = teams.id) SELECT id FROM teams",
+                }),
+            ));
+            tables.push(team_table(
+                "Memo",
+                "memo",
+                &[
+                    ("id", "id", false),
+                    ("title", "title", false),
+                    ("effectiveAudience", "effective_audience", true),
+                    ("agentAccess", "agent_access", false),
+                ],
+                json!({"audience": {"effective": "memo.effective_audience", "agents": "memo.agent_access"}}),
+            ));
+            Definition::parse(&def.to_string()).expect("parse the teams definition")
+        })
+    }
+
+    // A subscriber's teams are read when its read of a row is checked, at
+    // a fan-out in the route's transaction and at a poll (#1167): a member
+    // of a team reads a row whose audience names the team, one outside it
+    // does not, and one removed from it no longer does.
+    #[test]
+    fn a_reader_reads_a_row_named_for_its_team_while_it_is_a_member() {
+        const TEAM: &str = "5c0f7b1e-8d2a-4e3b-9c4d-1a2b3c4d5e6f";
+        const MEMBER: &str = "7e2a9c4b-1f3d-4b5e-8a6c-2b3c4d5e6f70";
+        const OTHER: &str = "8f3b0d5c-2a4e-4c6f-9b7d-3c4d5e6f7081";
+        const MEMO: &str = "9a4c1e6d-3b5f-4d70-8c8e-4d5e6f708192";
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "notify_teams_test_{}_{}.sqlite",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _guard = TempFile(path.clone());
+        {
+            let conn = sqlite::rusqlite::Connection::open(&path).expect("open sqlite file");
+            conn.execute_batch(SQLITE_TEST_DDL).expect("apply ddl");
+            conn.execute_batch(&format!(
+                "CREATE TABLE team (id TEXT PRIMARY KEY);
+                 CREATE TABLE team_member (id TEXT PRIMARY KEY, team TEXT NOT NULL, member TEXT NOT NULL);
+                 CREATE TABLE memo (id TEXT PRIMARY KEY, title TEXT, effective_audience TEXT, agent_access TEXT NOT NULL DEFAULT 'followRole');
+                 INSERT INTO team (id) VALUES ('{TEAM}');
+                 INSERT INTO team_member (id, team, member) VALUES ('m1', '{TEAM}', '{MEMBER}');
+                 INSERT INTO memo (id, title, effective_audience) VALUES ('{MEMO}', 'Plan', '[\"{TEAM}\"]');"
+            ))
+            .expect("the teams");
+        }
+        let db = Arc::new(sqlite::Database::open(&path).expect("open sqlite database"));
+        let store = Store::Sqlite(sqlite::Tables::new(Arc::clone(&db), || {
+            Ok(teams_definition())
+        }));
+        let dispatch = QueueDefinition::parse(TEST_DISPATCH_QUEUE).expect("dispatch queue");
+        let notifier = Notifier::new(store.clone(), dispatch).expect("new notifier");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (member, other) = (RecipientRef::user(MEMBER), RecipientRef::user(OTHER));
+            // A poll's check, on a connection of its own.
+            assert!(
+                notifier
+                    .reads_row(Some(&member), "Memo", MEMO)
+                    .await
+                    .unwrap(),
+                "a member reads the team's row"
+            );
+            assert!(
+                !notifier
+                    .reads_row(Some(&other), "Memo", MEMO)
+                    .await
+                    .unwrap(),
+                "one outside the team does not"
+            );
+            // A fan-out's, in the route's transaction.
+            let mut client = store.client().await.unwrap();
+            let tx = client.transaction().await.unwrap();
+            assert!(notifier
+                .row_read_by(tx.db(), Some(&member), "Memo", MEMO)
+                .await
+                .unwrap());
+            assert!(!notifier
+                .row_read_by(tx.db(), Some(&other), "Memo", MEMO)
+                .await
+                .unwrap());
+            tx.commit().await.unwrap();
+            drop(client);
+            db.write(|connection| {
+                connection
+                    .execute("DELETE FROM team_member WHERE id = 'm1'", [])
+                    .map_err(|err| Error::Database(err.to_string()))
+            })
+            .unwrap();
+            assert!(
+                !notifier
+                    .reads_row(Some(&member), "Memo", MEMO)
+                    .await
+                    .unwrap(),
+                "a member removed from the team no longer reads its row"
+            );
+        });
     }
 
     #[test]

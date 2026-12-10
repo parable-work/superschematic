@@ -106,12 +106,15 @@ type Work struct {
 	Subscription string          `json:"subscription,omitempty"`
 }
 
-// Claim is a claimed message of the dispatch queue.
+// Claim is a claimed message of the dispatch queue: on a queue tenancy
+// scopes, with the tenant it was enqueued in, which the notifier handles
+// it in (#1166).
 type Claim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Work    Work
+	ID       string
+	Token    string
+	Attempt  int
+	Work     Work
+	TenantID string
 }
 
 // Queue is the dispatch queue as the generated ORM claims it (D80).

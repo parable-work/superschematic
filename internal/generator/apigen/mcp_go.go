@@ -102,6 +102,12 @@ type GoMCPEvents struct {
 	Bridge    []GoMCPEventSource
 	UserRoles bool
 	Events    []GoMCPEvent
+	// LogTenant, SubscriptionTenant and DeliveryTenant are the tenant
+	// column of each table tenancy scopes, empty for a table of the
+	// deployment (#1166).
+	LogTenant          string
+	SubscriptionTenant string
+	DeliveryTenant     string
 }
 
 // GoMCPEvent is an event's retention, webhook TTL and access, and
@@ -172,6 +178,11 @@ func (e *GoMCPEvents) Literal() string {
 	}
 	if e.Deliveries != "" {
 		out += ", " + tableMembers("Deliveries", e.Deliveries, "DeliveryColumns", e.DeliveryColumns)
+	}
+	for _, tenant := range []struct{ member, column string }{{"LogTenant", e.LogTenant}, {"SubscriptionTenant", e.SubscriptionTenant}, {"DeliveryTenant", e.DeliveryTenant}} {
+		if tenant.column != "" {
+			out += ", " + tenant.member + ": " + strconv.Quote(tenant.column)
+		}
 	}
 	return out + "}"
 }

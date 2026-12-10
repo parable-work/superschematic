@@ -28,7 +28,9 @@ import (
 // a refused target or a secret it cannot sign with marks it dead at once.
 // A subscription whose deliveries died DisableAfter times since it last
 // took one is disabled: it expires now, so nothing more fans out to it.
-// A delivery whose subscription is gone or expired is dropped.
+// A delivery whose subscription is gone or expired is dropped. On tables
+// tenancy scopes every statement keeps to the delivery's tenant, which
+// the worker restores from the message it claimed (#1166).
 
 // DefaultWebhookTimeout bounds a delivery's POST, connecting included.
 const DefaultWebhookTimeout = 10 * time.Second
@@ -77,6 +79,7 @@ type WebhookDeliveries struct {
 // the outcome: its subscription, and why it failed for good, if it did.
 type handledDelivery struct {
 	subscription string
+	tenant       string
 	permanent    string
 }
 
@@ -107,8 +110,8 @@ func NewWebhookDeliveries(db *sql.DB, opts WebhookDeliveryOptions) (*WebhookDeli
 	}
 	d := &WebhookDeliveries{
 		sqlStore:     sqlStore{db: db, dialect: opts.Dialect, now: now},
-		subs:         newSQLTable(opts.Tables.Subscriptions, opts.Tables.SubscriptionColumns, subscriptionFields...),
-		deliveries:   newSQLTable(opts.Tables.Deliveries, opts.Tables.DeliveryColumns, deliveryFields...),
+		subs:         opts.Tables.subscriptionTable(),
+		deliveries:   opts.Tables.deliveryTable(),
 		open:         opts.OpenSecret,
 		policy:       opts.Policy,
 		timeout:      opts.Timeout,
@@ -136,8 +139,15 @@ func (d *WebhookDeliveries) Deliver(ctx context.Context, id string) error {
 		return nil
 	}
 	q, s := d.deliveries, d.subs
+	tenant, err := d.tenantOf(ctx)
+	if err != nil {
+		return err
+	}
 	var subscription, eventID, payload, cursor any
-	err := d.queryRow(ctx, d.db, "SELECT CAST("+q.c("subscriptionId")+" AS TEXT), CAST("+q.c("eventId")+" AS TEXT), "+q.c("payloadJson")+", "+q.c("cursor")+" FROM "+q.name+" WHERE "+q.c("id")+" = ?", key).Scan(&subscription, &eventID, &payload, &cursor)
+	inTenant, tenantArgs := q.where(tenant)
+	err = d.within(ctx, q.tenant != "", tenant, func(db querier) error {
+		return d.queryRow(ctx, db, "SELECT CAST("+q.c("subscriptionId")+" AS TEXT), CAST("+q.c("eventId")+" AS TEXT), "+q.c("payloadJson")+", "+q.c("cursor")+" FROM "+q.name+" WHERE "+q.c("id")+" = ?"+inTenant, append([]any{key}, tenantArgs...)...).Scan(&subscription, &eventID, &payload, &cursor)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -146,10 +156,13 @@ func (d *WebhookDeliveries) Deliver(ctx context.Context, id string) error {
 	}
 	sub := textOf(subscription)
 	d.mu.Lock()
-	d.handled[key] = handledDelivery{subscription: sub}
+	d.handled[key] = handledDelivery{subscription: sub, tenant: tenant}
 	d.mu.Unlock()
 	var callback, sealed, expires any
-	err = d.queryRow(ctx, d.db, "SELECT "+s.c("callbackUrl")+", "+s.c("secret")+", "+s.c("expiresAt")+" FROM "+s.name+" WHERE "+s.c("id")+" = ?", sub).Scan(&callback, &sealed, &expires)
+	inTenant, tenantArgs = s.where(tenant)
+	err = d.within(ctx, s.tenant != "", tenant, func(db querier) error {
+		return d.queryRow(ctx, db, "SELECT "+s.c("callbackUrl")+", "+s.c("secret")+", "+s.c("expiresAt")+" FROM "+s.name+" WHERE "+s.c("id")+" = ?"+inTenant, append([]any{sub}, tenantArgs...)...).Scan(&callback, &sealed, &expires)
+	})
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !timeOf(expires).After(d.clock())) {
 		// Unsubscribed, expired or disabled: nothing to deliver to.
 		return nil
@@ -194,12 +207,23 @@ func (d *WebhookDeliveries) Deliver(ctx context.Context, id string) error {
 	_ = resp.Body.Close()
 	switch status := resp.StatusCode; {
 	case status >= 200 && status < 300:
-		return d.delivered(ctx, sub, int64Of(cursor))
+		return d.delivered(ctx, tenant, sub, int64Of(cursor))
 	case status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500:
 		return &WebhookDeliveryError{Status: status, Message: "the callback answered " + strconv.Itoa(status)}
 	default:
 		return d.permanent(key, status, "the callback answered "+strconv.Itoa(status))
 	}
+}
+
+// tenantOf is the tenant of ctx when the subscriptions or the deliveries
+// are a tenant's, ErrNoTenant with none; "" when neither is.
+func (d *WebhookDeliveries) tenantOf(ctx context.Context) (string, error) {
+	for _, t := range []sqlTable{d.deliveries, d.subs} {
+		if t.tenant != "" {
+			return t.tenantOf(ctx)
+		}
+	}
+	return "", nil
 }
 
 // deliveryBody is the JSON a delivery POSTs, from its payloadJson cell.
@@ -226,11 +250,14 @@ func (d *WebhookDeliveries) permanent(key string, status int, message string) er
 
 // delivered records that the subscription took the occurrence at seq: its
 // lastSeq, and its updatedAt, which its dead deliveries count from.
-func (d *WebhookDeliveries) delivered(ctx context.Context, subscription string, seq int64) error {
+func (d *WebhookDeliveries) delivered(ctx context.Context, tenant, subscription string, seq int64) error {
 	s := d.subs
-	_, err := d.exec(ctx, d.db, "UPDATE "+s.name+" SET "+s.c("lastSeq")+" = CASE WHEN "+s.c("lastSeq")+" < ? THEN ? ELSE "+s.c("lastSeq")+" END, "+s.c("updatedAt")+" = ? WHERE "+s.c("id")+" = ?",
-		seq, seq, d.at(d.clock()), subscription)
-	return err
+	inTenant, tenantArgs := s.where(tenant)
+	return d.within(ctx, s.tenant != "", tenant, func(db querier) error {
+		_, err := d.exec(ctx, db, "UPDATE "+s.name+" SET "+s.c("lastSeq")+" = CASE WHEN "+s.c("lastSeq")+" < ? THEN ? ELSE "+s.c("lastSeq")+" END, "+s.c("updatedAt")+" = ? WHERE "+s.c("id")+" = ?"+inTenant,
+			append([]any{seq, seq, d.at(d.clock()), subscription}, tenantArgs...)...)
+		return err
+	})
 }
 
 // take is what Deliver recorded of the delivery id, which it forgets.
@@ -261,7 +288,7 @@ func (d *WebhookDeliveries) WorkerQueue(q worker.Queue) worker.Queue {
 		h := d.take(id)
 		dead := false
 		if h.permanent != "" {
-			if err := d.deadLetter(ctx, id, token, cause); err != nil {
+			if err := d.deadLetter(ctx, h.tenant, id, token, cause); err != nil {
 				return false, err
 			}
 			dead = true
@@ -272,7 +299,7 @@ func (d *WebhookDeliveries) WorkerQueue(q worker.Queue) worker.Queue {
 			}
 		}
 		if dead && h.subscription != "" {
-			if err := d.disableIfRepeated(ctx, h.subscription); err != nil {
+			if err := d.disableIfRepeated(ctx, h.tenant, h.subscription); err != nil {
 				return dead, err
 			}
 		}
@@ -281,11 +308,21 @@ func (d *WebhookDeliveries) WorkerQueue(q worker.Queue) worker.Queue {
 	return q
 }
 
-// deadLetter marks the delivery id, which token claims, dead, with cause.
-func (d *WebhookDeliveries) deadLetter(ctx context.Context, id, token, cause string) error {
+// deadLetter marks the delivery id, which token claims, dead, with
+// cause, in tenant, the delivery's, which Deliver recorded.
+func (d *WebhookDeliveries) deadLetter(ctx context.Context, tenant, id, token, cause string) error {
 	q := d.deliveries
-	n, err := d.exec(ctx, d.db, "UPDATE "+q.name+" SET "+q.c("state")+" = 'dead', "+q.c("lastError")+" = ?, "+q.c("claimToken")+" = NULL, "+q.c("claimExpiresAt")+" = NULL, "+q.c("updatedAt")+" = ? WHERE "+q.c("id")+" = ? AND "+q.c("claimToken")+" = ? AND "+q.c("state")+" = 'claimed'",
-		cause, d.at(d.clock()), rowIDOf(id), rowIDOf(token))
+	inTenant, tenantArgs := q.where(tenant)
+	if tenant == "" {
+		inTenant, tenantArgs = "", nil
+	}
+	var n int64
+	err := d.within(ctx, q.tenant != "", tenant, func(db querier) error {
+		var err error
+		n, err = d.exec(ctx, db, "UPDATE "+q.name+" SET "+q.c("state")+" = 'dead', "+q.c("lastError")+" = ?, "+q.c("claimToken")+" = NULL, "+q.c("claimExpiresAt")+" = NULL, "+q.c("updatedAt")+" = ? WHERE "+q.c("id")+" = ? AND "+q.c("claimToken")+" = ? AND "+q.c("state")+" = 'claimed'"+inTenant,
+			append([]any{cause, d.at(d.clock()), rowIDOf(id), rowIDOf(token)}, tenantArgs...)...)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("mcp: mark the webhook delivery %s dead: %w", id, err)
 	}
@@ -296,20 +333,28 @@ func (d *WebhookDeliveries) deadLetter(ctx context.Context, id, token, cause str
 }
 
 // disableIfRepeated expires the subscription when DisableAfter of its
-// deliveries died since it last took one, or since it was made.
-func (d *WebhookDeliveries) disableIfRepeated(ctx context.Context, subscription string) error {
+// deliveries died since it last took one, or since it was made, in
+// tenant, the delivery's.
+func (d *WebhookDeliveries) disableIfRepeated(ctx context.Context, tenant, subscription string) error {
 	q, s := d.deliveries, d.subs
-	var count any
-	if err := d.queryRow(ctx, d.db, "SELECT COUNT(*) FROM "+q.name+" WHERE "+q.c("subscriptionId")+" = ? AND "+q.c("state")+" = 'dead' AND "+q.c("updatedAt")+" >= (SELECT "+s.c("updatedAt")+" FROM "+s.name+" WHERE "+s.c("id")+" = ?)", subscription, subscription).Scan(&count); err != nil {
-		return fmt.Errorf("mcp: count the webhook subscription's dead deliveries: %w", err)
+	inDeliveries, deliveryArgs := q.where(tenant)
+	inSubscriptions, subscriptionArgs := s.where(tenant)
+	if tenant == "" {
+		inDeliveries, deliveryArgs, inSubscriptions, subscriptionArgs = "", nil, "", nil
 	}
-	if int64Of(count) < int64(d.disableAfter) {
+	return d.within(ctx, q.tenant != "" || s.tenant != "", tenant, func(db querier) error {
+		var count any
+		args := append(append(append([]any{subscription}, deliveryArgs...), subscription), subscriptionArgs...)
+		if err := d.queryRow(ctx, db, "SELECT COUNT(*) FROM "+q.name+" WHERE "+q.c("subscriptionId")+" = ? AND "+q.c("state")+" = 'dead'"+inDeliveries+" AND "+q.c("updatedAt")+" >= (SELECT "+s.c("updatedAt")+" FROM "+s.name+" WHERE "+s.c("id")+" = ?"+inSubscriptions+")", args...).Scan(&count); err != nil {
+			return fmt.Errorf("mcp: count the webhook subscription's dead deliveries: %w", err)
+		}
+		if int64Of(count) < int64(d.disableAfter) {
+			return nil
+		}
+		now := d.at(d.clock())
+		if _, err := d.exec(ctx, db, "UPDATE "+s.name+" SET "+s.c("expiresAt")+" = ?, "+s.c("updatedAt")+" = ? WHERE "+s.c("id")+" = ? AND "+s.c("expiresAt")+" > ?"+inSubscriptions, append([]any{now, now, subscription, now}, subscriptionArgs...)...); err != nil {
+			return fmt.Errorf("mcp: disable the webhook subscription: %w", err)
+		}
 		return nil
-	}
-	now := d.at(d.clock())
-	_, err := d.exec(ctx, d.db, "UPDATE "+s.name+" SET "+s.c("expiresAt")+" = ?, "+s.c("updatedAt")+" = ? WHERE "+s.c("id")+" = ? AND "+s.c("expiresAt")+" > ?", now, now, subscription, now)
-	if err != nil {
-		return fmt.Errorf("mcp: disable the webhook subscription: %w", err)
-	}
-	return nil
+	})
 }

@@ -459,6 +459,21 @@ impl<'c, C: PgClient> Db<'c, C> {
         }
     }
 
+    /// Runs `work` on the SQLite connection a read runs on: the held
+    /// write's, in its transaction, or a reading connection of the file;
+    /// `None` on Postgres.
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn sqlite_read<T, E: From<Error>>(
+        self,
+        work: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Option<Result<T, E>> {
+        match self {
+            Db::Sqlite(lite, _) => Some(lite.run(false, work)),
+            #[cfg(feature = "postgres")]
+            Db::Postgres(_) => None,
+        }
+    }
+
     /// Runs `work` on the SQLite connection a write runs on: the held
     /// write's, in its transaction, or the file's writing connection in a
     /// transaction of its own; `None` on Postgres.

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
+	loaderaccess "github.com/parable-work/superschematic/internal/loader/access"
+	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	"github.com/parable-work/superschematic/internal/loader/mcpevents"
 	"github.com/parable-work/superschematic/internal/loader/mcptasks"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
@@ -743,3 +746,152 @@ func runBridgedEventsAndWebhooks(t *testing.T, h bridgeHarness) {
 		t.Errorf("the allowed receiver got %d POSTs, want 1", n)
 	}
 }
+
+// TestGoServerNamesTheTenantOfItsMCPEventTables (#1166): on a database
+// whose @mcpEvents tables tenancy scopes, the generated API hands the
+// event set each table's tenant column, so the runtime's statements name
+// the tenant; the deliveries worker runs a delivery, and the notifier a
+// route, in the tenant its claim was enqueued in; and the notifier's host
+// reads a webhook subscriber's teams in its transaction (#1167). The
+// server builds, on Postgres and SQLite. It skips in -short mode.
+func TestGoServerNamesTheTenantOfItsMCPEventTables(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the build of a Go server with tenant-scoped MCP event tables in -short mode")
+	}
+	repoRoot := testpaths.TempDir(t)
+	outputRoot := buildMCPWiringStackWith(t, repoRoot, func(schemas map[string]*ir.Schema, configs map[string]*schemaconfig.SchemaConfig) {
+		withDurableMCP(schemas, configs)
+		db := schemas[wiringDB]
+		db.Tenancy = &ir.TenancyConfig{}
+		for _, part := range []string{ir.MCPEventsPartLog, ir.MCPEventsPartSubscriptions, ir.MCPEventsPartDeliveries} {
+			db.MCPEventsPart(part).TenantScoped = true
+		}
+		// The notifier's dispatch queue is a tenant's too: its route runs
+		// in the tenant its claim carries.
+		db.NotifierTable(ir.NotifierDispatch).TenantScoped = true
+		// Teams, which the notifier's host reads a webhook subscriber's in
+		// at each fan-out (#1167).
+		db.Types["Squad"] = &ir.TypeDef{Name: "Squad", Kind: ir.TypeKindObject, Role: ir.RoleDBTable, Team: &ir.TeamDef{}, Fields: []*ir.FieldDef{fielddef.Key()}}
+		db.Types["SquadMember"] = &ir.TypeDef{Name: "SquadMember", Kind: ir.TypeKindObject, Role: ir.RoleDBTable, TeamMembers: &ir.TeamMembersDef{}}
+		loaderaccess.Expand(db)
+	}, "postgres", "sqlite")
+	mcpGo, err := os.ReadFile(filepath.Join(APIDir(outputRoot, wiringAPI), "mcp.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `LogTenant: "tenant_id", SubscriptionTenant: "tenant_id", DeliveryTenant: "tenant_id"`; !strings.Contains(string(mcpGo), want) {
+		t.Errorf("mcp.go lacks %s:\n%s", want, mcpGo)
+	}
+	serverDir := servergen.ServerDir(outputRoot, wiringStack, wiringServer)
+	main, err := os.ReadFile(filepath.Join(serverDir, servergen.MainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := strings.Join(strings.Fields(string(main)), " ")
+	if want := "tc, err := tenancy.RestoreForWorker(claim.TenantID) if err != nil { return err } ctx = tenancy.WithContext(ctx, tc) return fixtureAgentRunsGoApiMCPDeliveries.Deliver(ctx, claim.ID)"; !strings.Contains(words, want) {
+		t.Errorf("main.go lacks %s:\n%s", want, main)
+	}
+	notifier, err := os.ReadFile(filepath.Join(ORMDir(outputRoot, wiringDB), "notifications.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"TenantID: claim.TenantID", "func (h notifierHost) Teams(ctx context.Context, ids []string) ([]string, error) {"} {
+		if !strings.Contains(string(notifier), want) {
+			t.Errorf("the ORM's notifications.go lacks %s", want)
+		}
+	}
+	orm := regexp.MustCompile(`"([^"]+/orm/[^"]+)"`).FindStringSubmatch(string(main))
+	if orm == nil {
+		t.Fatalf("main.go imports no ORM:\n%s", main)
+	}
+	probe := strings.ReplaceAll(notifierTeamsProbe, "ORM_PACKAGE", orm[1])
+	if err := os.WriteFile(filepath.Join(ORMDir(outputRoot, wiringDB), "notifier_teams_test.go"), []byte(probe), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t), "TEAMS_DDL=" + filepath.Join(SQLDir(outputRoot, wiringDB), SQLiteSubdir, "create.sql")}
+	goIn(t, serverDir, env, "mod", "tidy")
+	goIn(t, serverDir, env, "vet", ".")
+	goIn(t, serverDir, env, "test", "-count=1", "-run", "TestNotifierHostReadsTeams", orm[1])
+}
+
+// notifierTeamsProbe reads a team's teams, nested, through the ORM's
+// notifier host on SQLite, outside a transaction and in one, as the MCP
+// event bridge does at a fan-out (#1167).
+const notifierTeamsProbe = `package orm_test
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
+	_ "modernc.org/sqlite"
+
+	orm "ORM_PACKAGE"
+)
+
+func TestNotifierHostReadsTeams(t *testing.T) {
+	ctx := context.Background()
+	raw, err := sql.Open("sqlite", orm.SQLiteDSN(filepath.Join(t.TempDir(), "teams.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	ddl, err := os.ReadFile(os.Getenv("TEAMS_DDL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx, string(ddl)); err != nil {
+		t.Fatalf("the SQLite DDL: %v", err)
+	}
+	const (
+		ops   = "00000000-0000-4000-8000-0000000000a1"
+		eng   = "00000000-0000-4000-8000-0000000000b2"
+		org   = "00000000-0000-4000-8000-0000000000c3"
+		other = "00000000-0000-4000-8000-0000000000d4"
+	)
+	for _, team := range []string{ops, eng, org, other} {
+		if _, err := raw.ExecContext(ctx, "INSERT INTO squad (id) VALUES (?)", team); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Ops is in eng, which is in org; other has no one.
+	for i, m := range [][2]string{{eng, ops}, {org, eng}} {
+		id := "00000000-0000-4000-8000-00000000000" + string(rune('a'+i))
+		if _, err := raw.ExecContext(ctx, "INSERT INTO squad_member (id, team, member, created_at) VALUES (?, ?, ?, ?)", id, m[0], m[1], "2026-12-10T00:00:00.000Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := orm.OpenSQLite(ctx, raw, orm.WithFieldKeys("` + durableFieldKeys + `"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{eng, org}
+	host := db.Notifications()
+	teams, err := host.(access.TeamAuthority).Teams(ctx, []string{ops})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(teams)
+	if !slices.Equal(teams, want) {
+		t.Errorf("teams %v, want %v", teams, want)
+	}
+	if err := host.Transaction(ctx, func(h notifications.Host) error {
+		teams, err := h.(access.TeamAuthority).Teams(ctx, []string{ops})
+		if err != nil {
+			return err
+		}
+		slices.Sort(teams)
+		if !slices.Equal(teams, want) {
+			t.Errorf("teams in a transaction %v, want %v", teams, want)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+`
