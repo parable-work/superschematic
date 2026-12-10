@@ -104,3 +104,25 @@ func TestMayWriteUnder(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchExact(t *testing.T) {
+	for _, c := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"services/api", "services/api", true},
+		{"services/api", "services/api/sub", false},
+		{"services/api/**", "services/api", true},
+		{"services/api/**", "services/api/sub", true},
+		{"services/api/**", "services/api/a/b", true},
+		{"services/*", "services/api", true},
+		{"services/*", "services/api/sub", false},
+		{"**/testdata/**", "go/api/testdata/fixture", true},
+		{"**/testdata/**", "testdata/fixture", true},
+		{"**/testdata/**", "go/api/src", false},
+	} {
+		if got := MatchExact(c.pattern, c.name); got != c.want {
+			t.Errorf("MatchExact(%q, %q) = %v, want %v", c.pattern, c.name, got, c.want)
+		}
+	}
+}

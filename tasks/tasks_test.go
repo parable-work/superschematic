@@ -299,6 +299,7 @@ func TestTheSchemasHoldTheTypes(t *testing.T) {
 		{fileSchema, nil, reflect.TypeOf(File{})},
 		{fileSchema, []string{"$defs", "task"}, reflect.TypeOf(Task{})},
 		{fileSchema, []string{"$defs", "family"}, reflect.TypeOf(Family{})},
+		{fileSchema, []string{"$defs", "familyUnitOverride"}, reflect.TypeOf(FamilyUnitOverride{})},
 		{fileSchema, []string{"$defs", "familyOver"}, reflect.TypeOf(FamilyOver{})},
 		{fileSchema, []string{"$defs", "familyAfter"}, reflect.TypeOf(FamilyAfter{})},
 		{fileSchema, []string{"$defs", "input"}, reflect.TypeOf(Input{})},

@@ -60,6 +60,39 @@ func Covers(pattern, name string) bool {
 	return matchSegments(strings.Split(pattern, "/"), strings.Split(name, "/"))
 }
 
+// MatchExact reports whether pattern matches name exactly, segment by
+// segment, with `*`, `?`, and `[...]` within a segment and `**` matching
+// zero or more segments. Unlike Covers, a directory pattern without `/**`
+// does not match paths nested beneath it.
+func MatchExact(pattern, name string) bool {
+	return matchExactSegments(strings.Split(pattern, "/"), strings.Split(name, "/"))
+}
+
+func matchExactSegments(pattern, name []string) bool {
+	for len(pattern) > 0 {
+		if pattern[0] == "**" {
+			rest := pattern[1:]
+			if len(rest) == 0 {
+				return true
+			}
+			for skip := 0; skip <= len(name); skip++ {
+				if matchExactSegments(rest, name[skip:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(name) == 0 {
+			return false
+		}
+		if ok, err := path.Match(pattern[0], name[0]); err != nil || !ok {
+			return false
+		}
+		pattern, name = pattern[1:], name[1:]
+	}
+	return len(name) == 0
+}
+
 // matchSegments matches a pattern's segments against a path's. A pattern
 // that is used up above the path's end matches, the pattern having named
 // a directory.

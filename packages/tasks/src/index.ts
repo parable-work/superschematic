@@ -290,6 +290,22 @@ export type TaskOptions = {
   readonly sections?: Sections<TaskSections>;
 };
 
+/** Per-unit overrides for one expanded member of a task family. */
+export type TaskFamilyUnitOverride = {
+  /** Replacement command for this unit. May use `{unit}`, `{unit.dir}`, and `{unit.file}`. */
+  readonly run?: readonly [string, ...string[]];
+  /** Additional inputs appended for this unit. A string is a path or a glob. */
+  readonly inputs?: readonly Input[];
+  /** Additional outputs of tasks or task families appended for this unit. */
+  readonly uses?: readonly FamilyUse[];
+  /** Additional ordering edges appended for this unit. */
+  readonly after?: readonly FamilyAfter[];
+  /** Environment variables shallow-merged onto the family's `env`. Values may use `{unit}`, `{unit.dir}`, and `{unit.file}`. */
+  readonly env?: { readonly [name: string]: string };
+  /** Section overrides shallow-merged onto the family's `sections`. */
+  readonly sections?: Sections<TaskSections>;
+};
+
 /** A task family: one template expanded over discovered units. */
 export type TaskFamilyOptions = {
   /** The family's name when it is not the class's in kebab case. */
@@ -320,6 +336,8 @@ export type TaskFamilyOptions = {
   readonly sections?: Sections<TaskSections>;
   /** Per-unit section overrides, shallow-merged onto `sections`, keyed by unit name. */
   readonly unitSections?: { readonly [unit: string]: Sections<TaskSections> };
+  /** Per-unit overrides for `run`, `inputs`, `uses`, `after`, `env`, and `sections`, keyed by unit name. */
+  readonly unitOverrides?: { readonly [unit: string]: TaskFamilyUnitOverride };
 };
 
 const noop: ClassDecorator = () => {};

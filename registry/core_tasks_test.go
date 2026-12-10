@@ -720,6 +720,28 @@ func TestVerifyTaskFamilies(t *testing.T) {
 		{"unitSections merged fails schema", func(s *ir.Schema) {
 			fam(s, "BuildFamily").UnitSections = map[string]map[string]map[string]any{"shop-api": {"ci": {"timeout": "slow"}}}
 		}, `unitSections["shop-api"]: section "ci":`},
+		{"unitOverrides invalid unit name", func(s *ir.Schema) {
+			fam(s, "BuildFamily").UnitOverrides = map[string]ir.TaskFamilyUnitOverride{"Bad Unit": {Run: []string{"go", "test"}}}
+		}, `unitOverrides names unit "Bad Unit"`},
+		{"unitOverrides empty run", func(s *ir.Schema) {
+			fam(s, "BuildFamily").UnitOverrides = map[string]ir.TaskFamilyUnitOverride{"shop-api": {Run: []string{}}}
+		}, `unitOverrides["shop-api"]: run is empty`},
+		{"unitOverrides unknown placeholder", func(s *ir.Schema) {
+			fam(s, "BuildFamily").UnitOverrides = map[string]ir.TaskFamilyUnitOverride{"shop-api": {Run: []string{"test", "{nope}"}}}
+		}, `unitOverrides["shop-api"]: run[1]: unknown placeholder`},
+		{"unitOverrides unknown uses target", func(s *ir.Schema) {
+			fam(s, "BuildFamily").UnitOverrides = map[string]ir.TaskFamilyUnitOverride{"shop-api": {Uses: []ir.TaskUse{{Task: "Ghost", Output: "out"}}}}
+		}, `unitOverrides["shop-api"]: uses output out of Ghost`},
+		{"unitOverrides cycle through uses", func(s *ir.Schema) {
+			fam(s, "BuildFamily").UnitOverrides = map[string]ir.TaskFamilyUnitOverride{"shop-api": {After: []ir.TaskFamilyAfter{{Task: "Release"}}}}
+		}, "form a cycle through uses and after"},
+		{"unitOverrides conflicts with unitSections", func(s *ir.Schema) {
+			fam(s, "BuildFamily").UnitSections = map[string]map[string]map[string]any{"shop-api": {"ci": {"timeout": 10}}}
+			fam(s, "BuildFamily").UnitOverrides = map[string]ir.TaskFamilyUnitOverride{"shop-api": {Sections: map[string]map[string]any{"ci": {"timeout": 20}}}}
+		}, `unitOverrides["shop-api"]: sets sections in both unitSections and unitOverrides`},
+		{"unitOverrides merged section fails schema", func(s *ir.Schema) {
+			fam(s, "BuildFamily").UnitOverrides = map[string]ir.TaskFamilyUnitOverride{"shop-api": {Sections: map[string]map[string]any{"ci": {"timeout": "slow"}}}}
+		}, `unitOverrides["shop-api"]: section "ci":`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := valid()

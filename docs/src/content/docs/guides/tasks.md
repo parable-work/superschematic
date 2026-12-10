@@ -540,6 +540,7 @@ fields as `@task` (`run`, `inputs`, `uses`, `after`, `outputs`,
 | `image`, `platform`, `hermetic` | Same as `@task`; `hermetic` defaults to `true` |
 | `sections` | Base section values for every unit of the family |
 | `unitSections` | Per-unit section overrides keyed by normalized unit name, shallow-merged onto `sections` |
+| `unitOverrides` | Per-unit overrides keyed by normalized unit name: `{ run?, inputs?, uses?, after?, env?, sections? }` |
 
 ### Unit discovery
 
@@ -571,8 +572,12 @@ Each expanded member receives its unit's discovered input
 
 - **`include`**: keep only units whose target path matches at least one
   pattern (the unit's directory, or its file path for file-based units
-  such as `image`).
-- **`exclude`**: drop units whose target path matches any pattern.
+  such as `image`). Matching is exact per segment (`a/b` matches only
+  `a/b`, not `a/b/c`; write `a/b/**` to match a directory and nested units
+  beneath it, or `.` to match the root unit alone).
+- **`exclude`**: drop units whose target path matches any pattern, using
+  the same exact segment matching (`a/b` drops only `a/b`; `a/b/**` drops
+  `a/b` and nested units beneath it; `.` drops only the root unit).
 - **`holds`**: a pattern or list of patterns (relative to the unit's
   directory). Keep only units that hold at least one matching tracked
   file among their own files, excluding files inside nested units. For
@@ -638,30 +643,47 @@ uses no generated schema, `go-test-api` is wired only to
 `schema-build-shop-db.generated` (pending on its content digest) and
 `go-test-worker` gets no edge and a ready key.
 
-### Per-unit section overrides
+### Per-unit overrides
 
-`unitSections` overrides forge section settings for individual units,
-keyed by normalized unit name:
+`unitOverrides` specializes individual units without excluding them from
+the family and redeclaring standalone `@task` classes. Keys are
+normalized unit names, and each entry holds optional `run`, `inputs`,
+`uses`, `after`, `env`, and `sections`:
+
+- `run` replaces the family's `run` (supporting `{unit}`, `{unit.dir}`,
+  and `{unit.file}`);
+- `inputs`, `uses`, and `after` append to the family's lists;
+- `env` shallow-merges onto the family's `env` (supporting placeholders);
+- `sections` shallow-merges per section onto the family's `sections`
+  (equivalent to `unitSections`; specifying sections for the same unit in
+  both `unitSections` and `unitOverrides` is refused).
+
+`unitSections` remains supported for section-only overrides:
 
 ```ts
 @taskFamily({
   over: { kind: "go-module", spec: { dir: "go" } },
   run: ["go", "test", "./..."],
   sections: { github: { runsOn: "ubuntu-latest", timeoutMinutes: 15 } },
-  unitSections: {
-    api: { github: { runsOn: "ubuntu-latest-8-cores", timeoutMinutes: 30 } }
+  unitOverrides: {
+    api: {
+      inputs: ["fixtures/catalog"],
+      sections: { github: { runsOn: "ubuntu-latest-8-cores", timeoutMinutes: 30 } }
+    }
   }
 })
 export abstract class GoTest {}
 ```
 
-For each unit and section, `unitSections[unit][section]` is
-shallow-merged onto `sections[section]` (override keys replace base
-keys at the top level of that section object). Schema verification
-validates every merged section object against the section's task JSON
-Schema and passes it to the section's `Verify`. At plan time, any
-`unitSections` key that does not match an expanded unit fails the plan,
+Schema verification validates every override's placeholders, edges,
+cycles, and merged section objects. At plan time, any `unitSections` or
+`unitOverrides` key that does not match an expanded unit fails the plan,
 so stale overrides for removed or renamed units are caught immediately.
+Because GitHub Actions matrix jobs share one command and job-level `needs`
+across all legs, `unitOverrides` entries that vary `run`, `uses`, `after`,
+or `env` are refused when `sections.github` is present (while `inputs` and
+`sections` overrides remain supported on GitHub, and all fields are
+supported in core Tasks schemas and non-GitHub forges).
 
 ### Expansion, keys and inspection
 

@@ -168,6 +168,16 @@ export abstract class SchemaFamily {}
   sections: { forge: { tier: "pr" }, github: { runsOn: "ubuntu-24.04" } },
   unitSections: {
     "shop-api": { forge: { tier: "nightly", timeoutSeconds: 900 }, github: { timeoutMinutes: 30 } }
+  },
+  unitOverrides: {
+    "shop-worker": {
+      run: ["go", "test", "-race", "./{unit.dir}/..."],
+      inputs: ["extra/fixture.txt"],
+      uses: [{ task: SchemaBuild, output: "generated" }],
+      after: [Lint],
+      env: { RACE: "1" },
+      sections: { forge: { tier: "nightly", timeoutSeconds: 900 } }
+    }
   }
 })
 export abstract class GoTestFamily {}
@@ -261,3 +271,11 @@ export abstract class FamilyAfterOptionalWithoutUnit {}
 // @ts-expect-error unitSections checks registered section types
 @taskFamily({ over: { kind: "go-module" }, run: ["true"], unitSections: { "shop-api": { forge: { tier: "weekly" } } } })
 export abstract class FamilyBadUnitSection {}
+
+// @ts-expect-error unitOverrides.run must be non-empty when present
+@taskFamily({ over: { kind: "go-module" }, run: ["true"], unitOverrides: { "shop-api": { run: [] } } })
+export abstract class FamilyBadUnitOverrideRun {}
+
+// @ts-expect-error unitOverrides.sections checks registered section types
+@taskFamily({ over: { kind: "go-module" }, run: ["true"], unitOverrides: { "shop-api": { sections: { forge: { tier: "weekly" } } } } })
+export abstract class FamilyBadUnitOverrideSection {}

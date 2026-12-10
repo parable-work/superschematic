@@ -65,6 +65,47 @@ const taskSectionsSchema = `{"type":"object","additionalProperties":{"type":"obj
 // unit name -> section name -> section object.
 const taskUnitSectionsSchema = `{"type":"object","additionalProperties":` + taskSectionsSchema + `}`
 
+const taskFamilyUsesSchema = `{"type": "array", "items": {"oneOf": [
+	{
+		"type": "object", "required": ["task", "output"], "additionalProperties": false,
+		"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}}
+	},
+	{
+		"type": "object", "required": ["family", "output"], "additionalProperties": false,
+		"properties": {
+			"family": ` + taskClassSchema + `,
+			"output": {"type": "string", "minLength": 1},
+			"by": {"enum": ["unit", "covering"]},
+			"optional": {"type": "boolean"}
+		}
+	}
+]}}`
+
+const taskFamilyAfterSchema = `{"type": "array", "items": {"oneOf": [
+	` + taskClassSchema + `,
+	{
+		"type": "object", "required": ["family"], "additionalProperties": false,
+		"properties": {
+			"family": ` + taskClassSchema + `,
+			"by": {"enum": ["unit"]},
+			"optional": {"type": "boolean"}
+		}
+	}
+]}}`
+
+const taskUnitOverridesSchema = `{"type": "object", "additionalProperties": {
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {
+		"run": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+		"inputs": ` + taskInputsSchema + `,
+		"uses": ` + taskFamilyUsesSchema + `,
+		"after": ` + taskFamilyAfterSchema + `,
+		"env": {"type": "object", "additionalProperties": {"type": "string"}},
+		"sections": ` + taskSectionsSchema + `
+	}
+}}`
+
 const taskInputsSchema = `{"type": "array", "items": {"oneOf": [
 	{"type": "string", "minLength": 1},
 	{"type": "object", "required": ["kind"], "additionalProperties": false, "properties": {"kind": {"type": "string", "minLength": 1}, "spec": {"type": "object"}}}
@@ -148,32 +189,8 @@ var (
 			},
 			"run": {"type": "array", "minItems": 1, "items": {"type": "string"}},
 			"inputs": ` + taskInputsSchema + `,
-			"uses": {"type": "array", "items": {"oneOf": [
-				{
-					"type": "object", "required": ["task", "output"], "additionalProperties": false,
-					"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}}
-				},
-				{
-					"type": "object", "required": ["family", "output"], "additionalProperties": false,
-					"properties": {
-						"family": ` + taskClassSchema + `,
-						"output": {"type": "string", "minLength": 1},
-						"by": {"enum": ["unit", "covering"]},
-						"optional": {"type": "boolean"}
-					}
-				}
-			]}},
-			"after": {"type": "array", "items": {"oneOf": [
-				` + taskClassSchema + `,
-				{
-					"type": "object", "required": ["family"], "additionalProperties": false,
-					"properties": {
-						"family": ` + taskClassSchema + `,
-						"by": {"enum": ["unit"]},
-						"optional": {"type": "boolean"}
-					}
-				}
-			]}},
+			"uses": ` + taskFamilyUsesSchema + `,
+			"after": ` + taskFamilyAfterSchema + `,
 			"outputs": ` + taskOutputsSchema + `,
 			"services": ` + taskServicesSchema + `,
 			"env": {"type": "object", "additionalProperties": {"type": "string"}},
@@ -181,7 +198,8 @@ var (
 			"platform": {"type": "string", "minLength": 1},
 			"hermetic": {"type": "boolean"},
 			"sections": ` + taskSectionsSchema + `,
-			"unitSections": ` + taskUnitSectionsSchema + `
+			"unitSections": ` + taskUnitSectionsSchema + `,
+			"unitOverrides": ` + taskUnitOverridesSchema + `
 		}
 	}`)
 )
@@ -200,7 +218,7 @@ func tasksDecorators() []DecoratorSpec {
 			// A handle in an input, as a schema input's service, only
 			// names its service: the task file holds the name, and the
 			// build of a Tasks schema reads nothing of the service.
-			Identities: []string{"inputs"},
+			Identities: []string{"inputs", "unitOverrides"},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.Tasks != nil || n.Type.Task != nil || n.Type.TaskFamily != nil {
 					return fmt.Errorf("class %s already has a declaration; a class takes one of @tasks, @task and @taskFamily", n.Type.Name)
@@ -339,6 +357,37 @@ func applyTask(td *ir.TypeDef, arg any) error {
 	return nil
 }
 
+type taskFamilyUnitOverrideArg struct {
+	Run      []string                  `json:"run"`
+	Inputs   []any                     `json:"inputs"`
+	Uses     []taskUseArg              `json:"uses"`
+	After    []any                     `json:"after"`
+	Env      map[string]string         `json:"env"`
+	Sections map[string]map[string]any `json:"sections"`
+}
+
+func decodeFamilyAfter(raw []any, label string) ([]ir.TaskFamilyAfter, error) {
+	var after []ir.TaskFamilyAfter
+	for i, v := range raw {
+		if class, err := DecodeClassRef(v); err == nil {
+			after = append(after, ir.TaskFamilyAfter{Task: class})
+			continue
+		}
+		obj, ok := v.(map[string]any)
+		if !ok || obj["family"] == nil {
+			return nil, ArgErrorf(0, "%s after[%d] is a task/family class or { family, by?, optional? }", label, i)
+		}
+		class, err := DecodeClassRef(obj["family"])
+		if err != nil {
+			return nil, ArgErrorf(0, "%s after[%d] family is the class of a task family this one follows: %v", label, i, err)
+		}
+		by, _ := obj["by"].(string)
+		optional, _ := obj["optional"].(bool)
+		after = append(after, ir.TaskFamilyAfter{Family: class, By: by, Optional: optional})
+	}
+	return after, nil
+}
+
 // applyTaskFamily reads @taskFamily's argument. over.holds accepts either a
 // single pattern string or an array of patterns, normalized to a slice. Each
 // bare class reference in after is recorded in Task (which TasksOf resolves
@@ -356,18 +405,19 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 			Name       string         `json:"name"`
 			AllowEmpty bool           `json:"allowEmpty"`
 		} `json:"over"`
-		Run          []string                             `json:"run"`
-		Inputs       []any                                `json:"inputs"`
-		Uses         []taskUseArg                         `json:"uses"`
-		After        []any                                `json:"after"`
-		Outputs      []ir.TaskOutput                      `json:"outputs"`
-		Services     []ir.TaskService                     `json:"services"`
-		Env          map[string]string                    `json:"env"`
-		Image        string                               `json:"image"`
-		Platform     string                               `json:"platform"`
-		Hermetic     *bool                                `json:"hermetic"`
-		Sections     map[string]map[string]any            `json:"sections"`
-		UnitSections map[string]map[string]map[string]any `json:"unitSections"`
+		Run           []string                             `json:"run"`
+		Inputs        []any                                `json:"inputs"`
+		Uses          []taskUseArg                         `json:"uses"`
+		After         []any                                `json:"after"`
+		Outputs       []ir.TaskOutput                      `json:"outputs"`
+		Services      []ir.TaskService                     `json:"services"`
+		Env           map[string]string                    `json:"env"`
+		Image         string                               `json:"image"`
+		Platform      string                               `json:"platform"`
+		Hermetic      *bool                                `json:"hermetic"`
+		Sections      map[string]map[string]any            `json:"sections"`
+		UnitSections  map[string]map[string]map[string]any `json:"unitSections"`
+		UnitOverrides map[string]taskFamilyUnitOverrideArg `json:"unitOverrides"`
 	}
 	if err := DecodeArgs([]any{arg}, &args); err != nil {
 		return err
@@ -399,23 +449,37 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 	if err != nil {
 		return err
 	}
-	var after []ir.TaskFamilyAfter
-	for i, v := range args.After {
-		if class, err := DecodeClassRef(v); err == nil {
-			after = append(after, ir.TaskFamilyAfter{Task: class})
-			continue
+	after, err := decodeFamilyAfter(args.After, "@taskFamily")
+	if err != nil {
+		return err
+	}
+	var unitOverrides map[string]ir.TaskFamilyUnitOverride
+	if len(args.UnitOverrides) > 0 {
+		unitOverrides = make(map[string]ir.TaskFamilyUnitOverride, len(args.UnitOverrides))
+		for _, unit := range keysOf(args.UnitOverrides) {
+			rawOv := args.UnitOverrides[unit]
+			label := fmt.Sprintf("@taskFamily unitOverrides[%q]", unit)
+			ovInputs, err := decodeTaskInputs(rawOv.Inputs, label)
+			if err != nil {
+				return err
+			}
+			ovUses, err := decodeTaskUses(rawOv.Uses, label)
+			if err != nil {
+				return err
+			}
+			ovAfter, err := decodeFamilyAfter(rawOv.After, label)
+			if err != nil {
+				return err
+			}
+			unitOverrides[unit] = ir.TaskFamilyUnitOverride{
+				Run:      rawOv.Run,
+				Inputs:   ovInputs,
+				Uses:     ovUses,
+				After:    ovAfter,
+				Env:      rawOv.Env,
+				Sections: rawOv.Sections,
+			}
 		}
-		obj, ok := v.(map[string]any)
-		if !ok || obj["family"] == nil {
-			return ArgErrorf(0, "@taskFamily after[%d] is a task/family class or { family, by?, optional? }", i)
-		}
-		class, err := DecodeClassRef(obj["family"])
-		if err != nil {
-			return ArgErrorf(0, "@taskFamily after[%d] family is the class of a task family this one follows: %v", i, err)
-		}
-		by, _ := obj["by"].(string)
-		optional, _ := obj["optional"].(bool)
-		after = append(after, ir.TaskFamilyAfter{Family: class, By: by, Optional: optional})
 	}
 	td.TaskFamily = &ir.TaskFamilyDecl{
 		Name: args.Name,
@@ -428,18 +492,19 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 			Name:       args.Over.Name,
 			AllowEmpty: args.Over.AllowEmpty,
 		},
-		Run:          args.Run,
-		Inputs:       inputs,
-		Uses:         uses,
-		After:        after,
-		Outputs:      args.Outputs,
-		Services:     args.Services,
-		Env:          args.Env,
-		Image:        args.Image,
-		Platform:     args.Platform,
-		Hermetic:     args.Hermetic,
-		Sections:     args.Sections,
-		UnitSections: args.UnitSections,
+		Run:           args.Run,
+		Inputs:        inputs,
+		Uses:          uses,
+		After:         after,
+		Outputs:       args.Outputs,
+		Services:      args.Services,
+		Env:           args.Env,
+		Image:         args.Image,
+		Platform:      args.Platform,
+		Hermetic:      args.Hermetic,
+		Sections:      args.Sections,
+		UnitSections:  args.UnitSections,
+		UnitOverrides: unitOverrides,
 	}
 	return nil
 }
@@ -683,6 +748,64 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 				}
 			}
 		}
+		for _, unitName := range keysOf(family.UnitOverrides) {
+			if !taskNamePattern.MatchString(unitName) {
+				errorf("unitOverrides names unit %q; a unit's name is lowercase words joined by hyphens", unitName)
+				continue
+			}
+			ov := family.UnitOverrides[unitName]
+			ovErrorf := func(format string, args ...any) {
+				errorf("unitOverrides[%q]: %s", unitName, fmt.Sprintf(format, args...))
+			}
+			if ov.Run != nil {
+				if len(ov.Run) == 0 || ov.Run[0] == "" {
+					ovErrorf("run is empty; omit run to keep the family's command, or give a non-empty argument list")
+				}
+				for i, arg := range ov.Run {
+					if err := checkFamilyPlaceholders(arg, true); err != nil {
+						ovErrorf("run[%d]: %v", i, err)
+					}
+				}
+			}
+			for i, input := range ov.Inputs {
+				spec, err := rawObject(input.Spec)
+				if err == nil {
+					err = reg.CheckTaskInput(input.Kind, spec)
+				}
+				if err != nil {
+					ovErrorf("inputs[%d]: %v", i, err)
+				}
+			}
+			if len(ov.Uses) > 0 {
+				verifyUsesEdges(family.Name, family.Hermetic, true, ov.Uses, byName, familiesByName, ovErrorf)
+			}
+			if len(ov.After) > 0 {
+				verifyFamilyAfterEdges(family.Name, ov.After, byName, familiesByName, ovErrorf)
+			}
+			for _, envName := range keysOf(ov.Env) {
+				if !taskEnvPattern.MatchString(envName) {
+					ovErrorf("env names the variable %q; a name is letters, digits and underscores, and starts with no digit", envName)
+				}
+				if err := checkFamilyPlaceholders(ov.Env[envName], false); err != nil {
+					ovErrorf("env[%q]: %v", envName, err)
+				}
+			}
+			if len(ov.Sections) > 0 {
+				if len(family.UnitSections[unitName]) > 0 {
+					ovErrorf("sets sections in both unitSections and unitOverrides; use one")
+				}
+				for _, secName := range keysOf(ov.Sections) {
+					merged := mergeSectionMaps(family.Sections[secName], ov.Sections[secName])
+					part, err := rawSectionObject(merged)
+					if err == nil {
+						err = reg.CheckTaskSectionTask(secName, part)
+					}
+					if err != nil {
+						ovErrorf("%v", err)
+					}
+				}
+			}
+		}
 	}
 
 	for _, cycle := range taskCycles(byName, familiesByName) {
@@ -757,6 +880,27 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 				held[secName] = req
 			}
 		}
+		for _, unitName := range keysOf(family.UnitOverrides) {
+			if !taskNamePattern.MatchString(unitName) {
+				continue
+			}
+			for _, secName := range keysOf(family.UnitOverrides[unitName].Sections) {
+				merged := mergeSectionMaps(family.Sections[secName], family.UnitOverrides[unitName].Sections[secName])
+				part, err := rawSectionObject(merged)
+				if err != nil {
+					continue
+				}
+				req := held[secName]
+				if req.UnitSections == nil {
+					req.UnitSections = map[string]map[string]json.RawMessage{}
+				}
+				if req.UnitSections[family.Name] == nil {
+					req.UnitSections[family.Name] = map[string]json.RawMessage{}
+				}
+				req.UnitSections[family.Name][unitName] = part
+				held[secName] = req
+			}
+		}
 	}
 	names := keysOf(byName)
 	familyNames := keysOf(familiesByName)
@@ -787,11 +931,17 @@ func verifyFamilyOver(reg *Registry, over ir.TaskFamilyOver, errorf func(string,
 		errorf("over.name is %q; name is \"dir\" or \"manifest\"", over.Name)
 	}
 	for i, p := range over.Include {
+		if p == "." {
+			continue
+		}
 		if err := tasks.CheckPattern(p); err != nil {
 			errorf("over.include[%d]: %v", i, err)
 		}
 	}
 	for i, p := range over.Exclude {
+		if p == "." {
+			continue
+		}
 		if err := tasks.CheckPattern(p); err != nil {
 			errorf("over.exclude[%d]: %v", i, err)
 		}
@@ -950,8 +1100,12 @@ func verifyTaskEdges(task *ir.Task, byName map[string]*ir.Task, familiesByName m
 // verifyFamilyEdges checks one task family's uses and after.
 func verifyFamilyEdges(family *ir.TaskFamily, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
 	verifyUsesEdges(family.Name, family.Hermetic, true, family.Uses, byName, familiesByName, errorf)
+	verifyFamilyAfterEdges(family.Name, family.After, byName, familiesByName, errorf)
+}
+
+func verifyFamilyAfterEdges(self string, afterList []ir.TaskFamilyAfter, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
 	followed := map[string]bool{}
-	for _, after := range family.After {
+	for _, after := range afterList {
 		switch {
 		case after.Task != "" && after.Family != "":
 			errorf("after sets both task %s and family %s; name one", after.Task, after.Family)
@@ -973,7 +1127,7 @@ func verifyFamilyEdges(family *ir.TaskFamily, byName map[string]*ir.Task, famili
 		}
 		if after.Task != "" {
 			switch {
-			case after.Task == family.Name:
+			case after.Task == self:
 				errorf("comes after itself")
 			case byName[after.Task] == nil:
 				errorf("comes after %s, which is no task or task family of this schema", after.Task)
@@ -984,7 +1138,7 @@ func verifyFamilyEdges(family *ir.TaskFamily, byName map[string]*ir.Task, famili
 			continue
 		}
 		switch {
-		case after.Family == family.Name:
+		case after.Family == self:
 			errorf("comes after itself")
 		case familiesByName[after.Family] == nil:
 			if byName[after.Family] != nil {
@@ -1145,6 +1299,25 @@ func taskCycles(byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFa
 				}
 				if after.Family != "" {
 					next = append(next, after.Family)
+				}
+			}
+			for _, unitName := range keysOf(family.UnitOverrides) {
+				ov := family.UnitOverrides[unitName]
+				for _, use := range ov.Uses {
+					if use.Task != "" {
+						next = append(next, use.Task)
+					}
+					if use.Family != "" {
+						next = append(next, use.Family)
+					}
+				}
+				for _, after := range ov.After {
+					if after.Task != "" {
+						next = append(next, after.Task)
+					}
+					if after.Family != "" {
+						next = append(next, after.Family)
+					}
 				}
 			}
 		}

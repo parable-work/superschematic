@@ -121,6 +121,9 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 		if unitSections := e.unitSectionsLiteral(f.UnitSections); unitSections != "" {
 			parts = append(parts, "unitSections: "+unitSections)
 		}
+		if unitOverrides := e.unitOverridesLiteral(f.UnitOverrides); unitOverrides != "" {
+			parts = append(parts, "unitOverrides: "+unitOverrides)
+		}
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("taskFamily"), objectLiteral(parts))
 	}
 }
@@ -292,6 +295,47 @@ func (e *emitter) unitSectionsLiteral(unitSections map[string]map[string]map[str
 	return valueLiteral(value)
 }
 
+// unitOverridesLiteral renders a family's unitOverrides, "" for none.
+func (e *emitter) unitOverridesLiteral(unitOverrides map[string]ir.TaskFamilyUnitOverride) string {
+	if len(unitOverrides) == 0 {
+		return ""
+	}
+	units := make([]string, 0, len(unitOverrides))
+	for unit := range unitOverrides {
+		units = append(units, unit)
+	}
+	sort.Strings(units)
+	entries := make([]string, len(units))
+	for i, unit := range units {
+		ov := unitOverrides[unit]
+		var fields []string
+		if len(ov.Run) > 0 {
+			fields = append(fields, "run: "+stringListLiteral(ov.Run))
+		}
+		if len(ov.Inputs) > 0 {
+			fields = append(fields, "inputs: "+e.taskInputsLiteral(ov.Inputs))
+		}
+		if len(ov.Uses) > 0 {
+			fields = append(fields, "uses: "+e.taskUsesLiteral(ov.Uses))
+		}
+		if len(ov.After) > 0 {
+			after := make([]string, len(ov.After))
+			for j, item := range ov.After {
+				after[j] = e.taskFamilyAfterLiteral(item)
+			}
+			fields = append(fields, "after: ["+strings.Join(after, ", ")+"]")
+		}
+		if len(ov.Env) > 0 {
+			fields = append(fields, "env: "+taskEnvLiteral(ov.Env))
+		}
+		if sections := e.sectionsLiteral(ov.Sections); sections != "" {
+			fields = append(fields, "sections: "+sections)
+		}
+		entries[i] = propertyName(unit) + ": " + objectLiteral(fields)
+	}
+	return objectLiteral(entries)
+}
+
 // taskClassRefs returns the classes def's @task or @taskFamily names as
 // values: the tasks and task families whose outputs it uses and those it
 // follows.
@@ -323,6 +367,30 @@ func taskClassRefs(def *ir.TypeDef) []string {
 			}
 			if after.Family != "" {
 				refs = append(refs, after.Family)
+			}
+		}
+		units := make([]string, 0, len(def.TaskFamily.UnitOverrides))
+		for u := range def.TaskFamily.UnitOverrides {
+			units = append(units, u)
+		}
+		sort.Strings(units)
+		for _, u := range units {
+			ov := def.TaskFamily.UnitOverrides[u]
+			for _, use := range ov.Uses {
+				if use.Task != "" {
+					refs = append(refs, use.Task)
+				}
+				if use.Family != "" {
+					refs = append(refs, use.Family)
+				}
+			}
+			for _, after := range ov.After {
+				if after.Task != "" {
+					refs = append(refs, after.Task)
+				}
+				if after.Family != "" {
+					refs = append(refs, after.Family)
+				}
 			}
 		}
 	}
