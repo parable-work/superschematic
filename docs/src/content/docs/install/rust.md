@@ -630,7 +630,11 @@ impl Authenticator for Tokens {
 The router answers 401 without a caller, and 403 when the caller holds
 none of the route's permissions, by the nesting the Go and TypeScript
 servers use. Override `permits` for a project with its own permission
-vocabulary, such as a root permission. An `Err` from `authenticate`
+vocabulary, such as a root permission, and have `has_own_matcher` answer
+true: the behaviors' core then holds a caller to the permissions of the
+API's catalog that `permits` grants, by name, as the Go and TypeScript
+servers hold one to their matcher's (D103). A wrapper of an authenticator
+answers what the one it wraps does. An `Err` from `authenticate`
 answers with that error, for a failure that is not the caller's. The
 handler puts the caller on `ctx.principal`, where an `@requireOwnership`
 implementation checks that it owns the resource.

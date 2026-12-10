@@ -643,7 +643,7 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      to_jsonb(OLD) || jsonb_build_object(
+      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1
       )
     );
@@ -652,7 +652,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO cover_history (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -686,7 +686,7 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      to_jsonb(OLD) || jsonb_build_object(
+      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1
       )
     );
@@ -695,7 +695,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO ingredient_history (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -772,7 +772,7 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      to_jsonb(OLD) || jsonb_build_object(
+      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1
       )
     );
@@ -781,7 +781,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO note_history (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -815,7 +815,7 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      to_jsonb(OLD) || jsonb_build_object(
+      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1
       )
     );
@@ -824,7 +824,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO recipe_part_history (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -859,10 +859,10 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      to_jsonb(OLD) || jsonb_build_object(
+      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1,
         'deleted_by', COALESCE(
-          NULLIF(current_setting('superschematic.history_actor_id', true), '')::UUID,
+          NULLIF(pg_catalog.current_setting('superschematic.history_actor_id', true), '')::UUID,
           OLD.deleted_by
         )
       )
@@ -872,7 +872,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO recipe_ref_history (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -907,10 +907,10 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      to_jsonb(OLD) || jsonb_build_object(
+      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1,
         'updated_by', COALESCE(
-          NULLIF(current_setting('superschematic.history_actor_id', true), '')::UUID,
+          NULLIF(pg_catalog.current_setting('superschematic.history_actor_id', true), '')::UUID,
           OLD.updated_by
         )
       )
@@ -920,7 +920,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO recipe_release_history (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -956,10 +956,10 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      (to_jsonb(OLD) - ARRAY['scratch']) || jsonb_build_object(
+      (pg_catalog.to_jsonb(OLD) - ARRAY['scratch']) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1,
         'updated_by', COALESCE(
-          NULLIF(current_setting('superschematic.history_actor_id', true), '')::UUID,
+          NULLIF(pg_catalog.current_setting('superschematic.history_actor_id', true), '')::UUID,
           OLD.updated_by
         )
       )
@@ -969,7 +969,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO step_history (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW) - ARRAY['scratch']);
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW) - ARRAY['scratch']);
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -1046,7 +1046,7 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      to_jsonb(OLD) || jsonb_build_object(
+      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1
       )
     );
@@ -1055,7 +1055,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO tasting_history (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -1089,7 +1089,7 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      to_jsonb(OLD) || jsonb_build_object(
+      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1
       )
     );
@@ -1098,7 +1098,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO utensil_history (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -1169,10 +1169,10 @@ BEGIN
     RAISE EXCEPTION 'recipe_release_enqueue_recipe_published is the trigger function of recipe_release alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF TG_OP = 'UPDATE' AND NOT (OLD.commit_id IS DISTINCT FROM NEW.commit_id) THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' AND NOT (OLD.commit_id IS DISTINCT FROM NEW.commit_id) THEN
     RETURN NULL;
   END IF;
-  INSERT INTO recipe_published_queue (root, "commit", "sequence") VALUES (NEW.root_id, NEW.commit_id, (SELECT "sequence" FROM recipe_commit WHERE id = NEW.commit_id));
+  INSERT INTO recipe_published_queue (root, "commit", "sequence") VALUES (NEW.root_id, NEW.commit_id, (SELECT "sequence" FROM recipe_commit WHERE id OPERATOR(pg_catalog.=) NEW.commit_id));
   RETURN NULL;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';

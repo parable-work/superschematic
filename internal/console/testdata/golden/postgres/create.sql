@@ -1,6 +1,6 @@
 -- Generated PostgreSQL DDL for schema: shop-db
 -- This file is auto-generated. Do not edit manually.
--- It is the migration plan from an empty database to model 888e86ff2fe9b30f11d8ba8e487ae50d374c8cdee00744dafd6d4881db63c09f.
+-- It is the migration plan from an empty database to model a4afc8d3dfacd8bb3f34d2d3d378b91695fb77eab70e19362e863369239a92c0.
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -70,7 +70,7 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      to_jsonb(OLD) || jsonb_build_object(
+      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1
       )
     );
@@ -79,7 +79,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO order_history (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;

@@ -220,17 +220,18 @@ func (w *BehaviorWake) settleFunctionSQL() string {
 	fmt.Fprintf(&b, "  -- Moves the row of one of this schema's behavior queues in\n  -- %s to the earliest time a message of it is due\n", w.QuotedTable)
 	b.WriteString("  -- again, once a worker has drained it (#1095). It answers that time,\n")
 	b.WriteString("  -- or NULL for a row a writer holds or that is not there, which it leaves.\n")
-	fmt.Fprintf(&b, "  IF queue IS NULL OR queue NOT IN (%s) THEN\n    RAISE EXCEPTION '%% is no behavior queue of %%', queue, own USING ERRCODE = 'invalid_parameter_value';\n  END IF;\n", strings.Join(queues, ", "))
+	fmt.Fprintf(&b, "  IF queue IS NULL OR NOT %s THEN\n    RAISE EXCEPTION '%% is no behavior queue of %%', queue, own USING ERRCODE = 'invalid_parameter_value';\n  END IF;\n", pgIn("queue", queues))
 	b.WriteString("  -- It reads the queue after it locks the row, which only a statement of\n  -- its own snapshot sees.\n")
-	b.WriteString("  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN\n    RAISE EXCEPTION 'a settle runs in a read committed transaction' USING ERRCODE = 'feature_not_supported';\n  END IF;\n")
+	fmt.Fprintf(&b, "  IF pg_catalog.current_setting('transaction_isolation') %s 'read committed' THEN\n", pgOp("<>"))
+	b.WriteString("    RAISE EXCEPTION 'a settle runs in a read committed transaction' USING ERRCODE = 'feature_not_supported';\n  END IF;\n")
 	if len(scoped) > 0 {
-		fmt.Fprintf(&b, "  -- A tenant's rows alone would hide the others' messages.\n  IF queue IN (%s) AND pg_catalog.current_setting('app.tenant_bypass', true) IS DISTINCT FROM 'on' THEN\n    RAISE EXCEPTION 'a settle of %% reads every tenant''s messages: set app.tenant_bypass to on', queue USING ERRCODE = 'insufficient_privilege';\n  END IF;\n", strings.Join(scoped, ", "))
+		fmt.Fprintf(&b, "  -- A tenant's rows alone would hide the others' messages.\n  IF %s AND pg_catalog.current_setting('app.tenant_bypass', true) IS DISTINCT FROM 'on' THEN\n    RAISE EXCEPTION 'a settle of %% reads every tenant''s messages: set app.tenant_bypass to on', queue USING ERRCODE = 'insufficient_privilege';\n  END IF;\n", pgIn("queue", scoped))
 	}
-	fmt.Fprintf(&b, "  SELECT w.%s INTO held FROM %s AS w\n    WHERE w.%s = own AND w.%s = queue\n    FOR UPDATE SKIP LOCKED;\n", BehaviorWakeDueColumn, w.QuotedTable, BehaviorWakeSchemaColumn, BehaviorWakeQueueColumn)
+	fmt.Fprintf(&b, "  SELECT w.%s INTO held FROM %s AS w\n    WHERE w.%s %s own AND w.%s %s queue\n    FOR UPDATE SKIP LOCKED;\n", BehaviorWakeDueColumn, w.QuotedTable, BehaviorWakeSchemaColumn, pgOp("="), BehaviorWakeQueueColumn, pgOp("="))
 	b.WriteString("  IF NOT FOUND THEN\n    RETURN NULL;\n  END IF;\n")
-	fmt.Fprintf(&b, "  EXECUTE pg_catalog.format('SELECT pg_catalog.min(m.at) FROM (SELECT pg_catalog.min(%s) AS at FROM %%1$I WHERE %s = ''%s'' UNION ALL SELECT pg_catalog.min(%s) FROM %%1$I WHERE %s = ''%s'') AS m', queue) INTO pending;\n",
-		due, state, ir.QueueStateReady, expires, state, ir.QueueStateClaimed)
-	fmt.Fprintf(&b, "  pending := COALESCE(pending, 'infinity'::pg_catalog.timestamptz);\n  UPDATE %s AS w SET %s = pending, %s = pg_catalog.clock_timestamp()\n    WHERE w.%s = own AND w.%s = queue;\n", w.QuotedTable, BehaviorWakeDueColumn, BehaviorWakeUpdatedColumn, BehaviorWakeSchemaColumn, BehaviorWakeQueueColumn)
+	fmt.Fprintf(&b, "  EXECUTE pg_catalog.format('SELECT pg_catalog.min(m.at) FROM (SELECT pg_catalog.min(%s) AS at FROM %%1$I WHERE %s %s ''%s'' UNION ALL SELECT pg_catalog.min(%s) FROM %%1$I WHERE %s %s ''%s'') AS m', queue) INTO pending;\n",
+		due, state, pgOp("="), ir.QueueStateReady, expires, state, pgOp("="), ir.QueueStateClaimed)
+	fmt.Fprintf(&b, "  pending := COALESCE(pending, 'infinity'::pg_catalog.timestamptz);\n  UPDATE %s AS w SET %s = pending, %s = pg_catalog.clock_timestamp()\n    WHERE w.%s %s own AND w.%s %s queue;\n", w.QuotedTable, BehaviorWakeDueColumn, BehaviorWakeUpdatedColumn, BehaviorWakeSchemaColumn, pgOp("="), BehaviorWakeQueueColumn, pgOp("="))
 	b.WriteString("  RETURN pending;\nEND;\n$$ LANGUAGE plpgsql")
 	return b.String()
 }

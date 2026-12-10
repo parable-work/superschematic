@@ -103,9 +103,9 @@ func TestBehaviorWakeDDL(t *testing.T) {
 		`IF pg_catalog.to_regclass('"coordination"."behavior_wake"') IS NULL THEN`,
 		"PRIMARY KEY (schema_name, queue_name)",
 		`CREATE OR REPLACE FUNCTION "behavior_wake_settle"(queue pg_catalog.text) RETURNS pg_catalog.timestamptz AS $$`,
-		`queue NOT IN ('invoice_change_queue', 'invoice_deadline_queue', 'ticket_change_queue', 'ticket_deadline_queue')`,
+		`queue IS NULL OR NOT (queue OPERATOR(pg_catalog.=) 'invoice_change_queue' OR queue OPERATOR(pg_catalog.=) 'invoice_deadline_queue' OR queue OPERATOR(pg_catalog.=) 'ticket_change_queue' OR queue OPERATOR(pg_catalog.=) 'ticket_deadline_queue')`,
 		"FOR UPDATE SKIP LOCKED;",
-		`SELECT pg_catalog.min("claim_expires_at") FROM %1$I WHERE "state" = ''claimed''`,
+		`SELECT pg_catalog.min("claim_expires_at") FROM %1$I WHERE "state" OPERATOR(pg_catalog.=) ''claimed''`,
 		`SET search_path = $fn$ || path || ', pg_temp';`,
 	} {
 		if !strings.Contains(ensure, want) {
@@ -126,7 +126,7 @@ func TestBehaviorWakeSettleOfATenantsQueue(t *testing.T) {
 		{Table: "audit_change_queue"},
 		{Table: "ticket_deadline_queue", TenantScoped: true},
 	}}
-	want := "IF queue IN ('ticket_deadline_queue') AND pg_catalog.current_setting('app.tenant_bypass', true) IS DISTINCT FROM 'on' THEN"
+	want := "IF (queue OPERATOR(pg_catalog.=) 'ticket_deadline_queue') AND pg_catalog.current_setting('app.tenant_bypass', true) IS DISTINCT FROM 'on' THEN"
 	if ensure := wake.EnsureSQL(); !strings.Contains(ensure, want) {
 		t.Errorf("the settle function lacks %q:\n%s", want, ensure)
 	}

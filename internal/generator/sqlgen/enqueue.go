@@ -133,11 +133,12 @@ type EnqueueThrough struct {
 }
 
 // value is the subquery that reads the related row's column, for the row's
-// key column at col, its identifiers quoted by quote.
-func (v *EnqueueThrough) value(row, col string, quote func(string) string) string {
-	where := quote(v.Key) + " = " + col
+// key column at col, its identifiers quoted by quote and compared by eq,
+// = or on Postgres pg_catalog's (pgOp).
+func (v *EnqueueThrough) value(row, col string, quote func(string) string, eq string) string {
+	where := quote(v.Key) + " " + eq + " " + col
 	if v.TenantScoped {
-		where = quote(tenantIDQuoted) + " = " + row + "." + quote(tenantIDQuoted) + " AND " + where
+		where = quote(tenantIDQuoted) + " " + eq + " " + row + "." + quote(tenantIDQuoted) + " AND " + where
 	}
 	return "(SELECT " + quote(v.Column) + " FROM " + quote(v.Table) + " WHERE " + where + ")"
 }
@@ -625,7 +626,7 @@ func (t EnqueueTrigger) FunctionSQL() string {
 	}
 	b.WriteString(pgOwnTable(t.FunctionName, t.Table, t.QuotedTable))
 	if len(t.Fields) > 0 {
-		fmt.Fprintf(&b, "  IF TG_OP = 'UPDATE' AND NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", t.changed("IS DISTINCT FROM"))
+		fmt.Fprintf(&b, "  IF %s AND NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", pgTGOp("UPDATE"), t.changed("IS DISTINCT FROM"))
 	}
 	written := slices.Contains(t.On, ir.EnqueueOnInsert) || slices.Contains(t.On, ir.EnqueueOnUpdate)
 	if slices.Contains(t.On, ir.EnqueueOnDelete) {
@@ -634,7 +635,7 @@ func (t EnqueueTrigger) FunctionSQL() string {
 			b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
 			return pgDefiner(b.String())
 		}
-		b.WriteString("  IF TG_OP = 'DELETE' THEN\n")
+		fmt.Fprintf(&b, "  IF %s THEN\n", pgTGOp("DELETE"))
 		b.WriteString(t.pgInsert("OLD", "    "))
 		b.WriteString("    RETURN NULL;\n  END IF;\n")
 	}
@@ -652,7 +653,7 @@ func (t EnqueueTrigger) pgInsert(row, indent string) string {
 	}
 	var conds []string
 	for _, w := range t.When {
-		conds = append(conds, w.sql(row+"."+w.Column, "TRUE", "FALSE", "IS DISTINCT FROM"))
+		conds = append(conds, w.pgSQL(row+"."+w.Column))
 	}
 	return indent + "IF " + strings.Join(conds, " AND ") + " THEN\n" + indentLines(insert, indent+"  ") + "\n" + indent + "END IF;\n"
 }
@@ -693,7 +694,11 @@ func (t EnqueueTrigger) columnsAndValues(row string, quote func(string) string, 
 		}
 		values[i] = row + "." + quote(t.Values[i])
 		if i < len(t.Through) && t.Through[i] != nil {
-			values[i] = t.Through[i].value(row, values[i], quote)
+			eq := "="
+			if !sqlite {
+				eq = pgOp("=")
+			}
+			values[i] = t.Through[i].value(row, values[i], quote, eq)
 		}
 	}
 	if t.DelaySeconds > 0 {
@@ -701,7 +706,7 @@ func (t EnqueueTrigger) columnsAndValues(row string, quote func(string) string, 
 		if sqlite {
 			values = append(values, fmt.Sprintf("strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now', '+%d seconds')", t.DelaySeconds))
 		} else {
-			values = append(values, fmt.Sprintf("pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => %d)", t.DelaySeconds))
+			values = append(values, fmt.Sprintf("pg_catalog.clock_timestamp() %s pg_catalog.make_interval(secs => %d)", pgOp("+"), t.DelaySeconds))
 		}
 	}
 	return columns, values
@@ -747,6 +752,40 @@ func (w EnqueueWhen) sql(col, yes, no, distinct string) string {
 		return col + " <= " + enqueueLiteralSQL(w.Lte, yes, no)
 	}
 	return col + " = " + enqueueLiteralSQL(w.Equals, yes, no)
+}
+
+// pgSQL renders the condition on the column expression col as a Postgres
+// queue-writing trigger function applies it: each operator pg_catalog's
+// (pgOp), a list's membership as its equalities, which IN would resolve
+// through the search_path.
+func (w EnqueueWhen) pgSQL(col string) string {
+	oneOf := func(items []any) string {
+		literals := make([]string, len(items))
+		for i, item := range items {
+			literals[i] = enqueueLiteralSQL(item, "TRUE", "FALSE")
+		}
+		return pgIn(col, literals)
+	}
+	compare := func(op string, val any) string {
+		return col + " " + pgOp(op) + " " + enqueueLiteralSQL(val, "TRUE", "FALSE")
+	}
+	switch {
+	case w.IsNull, w.NotNull, w.NotEquals != nil:
+		return w.sql(col, "TRUE", "FALSE", "IS DISTINCT FROM")
+	case len(w.In) > 0:
+		return oneOf(w.In)
+	case len(w.NotIn) > 0:
+		return "(" + col + " IS NULL OR NOT " + oneOf(w.NotIn) + ")"
+	case w.Gt != nil:
+		return compare(">", w.Gt)
+	case w.Gte != nil:
+		return compare(">=", w.Gte)
+	case w.Lt != nil:
+		return compare("<", w.Lt)
+	case w.Lte != nil:
+		return compare("<=", w.Lte)
+	}
+	return compare("=", w.Equals)
 }
 
 func enqueueLiteralSQL(val any, yes, no string) string {

@@ -56,7 +56,7 @@ func TestEnqueueTriggerOfADelete(t *testing.T) {
 	pg := e.FunctionSQL()
 	for _, want := range []string{
 		"CREATE OR REPLACE FUNCTION task_enqueue_task_gone() RETURNS trigger AS $$",
-		"  IF OLD.done = TRUE AND OLD.urgent IS NULL AND OLD.rank = 2.5 AND OLD.title = 'it''s' AND OLD.status = 'open' THEN\n" +
+		"  IF OLD.done OPERATOR(pg_catalog.=) TRUE AND OLD.urgent IS NULL AND OLD.rank OPERATOR(pg_catalog.=) 2.5 AND OLD.title OPERATOR(pg_catalog.=) 'it''s' AND OLD.status OPERATOR(pg_catalog.=) 'open' THEN\n" +
 			"    INSERT INTO task_gone_queue (task_id, title) VALUES (OLD.id, OLD.title);\n  END IF;\n  RETURN NULL;\nEND;\n" + pgDefinerTail,
 	} {
 		if !strings.Contains(pg, want) {
@@ -212,7 +212,7 @@ func TestEnqueueTriggerReadsAFieldThroughARelation(t *testing.T) {
 	}
 	e := out.EnqueueTriggers[0]
 	pg := e.FunctionSQL()
-	if want := "INSERT INTO task_seen_queue (task_id, code) VALUES (NEW.id, (SELECT code FROM project WHERE id = NEW.project_id));"; !strings.Contains(pg, want) {
+	if want := "INSERT INTO task_seen_queue (task_id, code) VALUES (NEW.id, (SELECT code FROM project WHERE id OPERATOR(pg_catalog.=) NEW.project_id));"; !strings.Contains(pg, want) {
 		t.Errorf("the function lacks\n%s\nin\n%s", want, pg)
 	}
 	if !strings.HasSuffix(pg, pgDefinerTail) || !strings.Contains(pg, pgDefinerPath) {
@@ -223,7 +223,7 @@ func TestEnqueueTriggerReadsAFieldThroughARelation(t *testing.T) {
 	if want := `INSERT INTO "task_seen_queue" ("task_id", "code") VALUES (NEW."id", (SELECT "code" FROM "project" WHERE "id" = NEW."project_id"));`; len(sqlite) != 2 || !strings.Contains(sqlite[0].Definition, want) {
 		t.Errorf("the SQLite triggers lack\n%s\nin\n%+v", want, sqlite)
 	}
-	if backfill, want := e.BackfillSQL(), "SELECT src.id, (SELECT code FROM project WHERE id = src.project_id)\nFROM task AS src"; !strings.Contains(backfill, want) {
+	if backfill, want := e.BackfillSQL(), "SELECT src.id, (SELECT code FROM project WHERE id OPERATOR(pg_catalog.=) src.project_id)\nFROM task AS src"; !strings.Contains(backfill, want) {
 		t.Errorf("the backfill lacks\n%s\nin\n%s", want, backfill)
 	}
 
@@ -293,8 +293,8 @@ func TestEnqueueTriggerExtendedWhenAndDelaySeconds(t *testing.T) {
 	}
 	pgFn := e.FunctionSQL()
 	for _, want := range []string{
-		"IF NEW.status IS DISTINCT FROM 'cancelled' AND NEW.tier IN ('pro', 'enterprise') AND (NEW.status IS NULL OR NEW.status NOT IN ('archived', 'deleted')) AND NEW.amount > 10 AND NEW.amount <= 500 THEN",
-		"INSERT INTO order_queued_queue (order_id, due_at) VALUES (NEW.id, pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => 45))",
+		"IF NEW.status IS DISTINCT FROM 'cancelled' AND (NEW.tier OPERATOR(pg_catalog.=) 'pro' OR NEW.tier OPERATOR(pg_catalog.=) 'enterprise') AND (NEW.status IS NULL OR NOT (NEW.status OPERATOR(pg_catalog.=) 'archived' OR NEW.status OPERATOR(pg_catalog.=) 'deleted')) AND NEW.amount OPERATOR(pg_catalog.>) 10 AND NEW.amount OPERATOR(pg_catalog.<=) 500 THEN",
+		"INSERT INTO order_queued_queue (order_id, due_at) VALUES (NEW.id, pg_catalog.clock_timestamp() OPERATOR(pg_catalog.+) pg_catalog.make_interval(secs => 45))",
 	} {
 		if !strings.Contains(pgFn, want) {
 			t.Errorf("FunctionSQL missing %q:\n%s", want, pgFn)
@@ -324,7 +324,7 @@ func TestEnqueueTriggerExtendedWhenAndDelaySeconds(t *testing.T) {
 	backfill := e.BackfillSQL()
 	for _, want := range []string{
 		"INSERT INTO order_queued_queue (order_id, due_at)",
-		"pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => 45)",
+		"pg_catalog.clock_timestamp() OPERATOR(pg_catalog.+) pg_catalog.make_interval(secs => 45)",
 		"src.status IS DISTINCT FROM 'cancelled'",
 		"(src.status IS NULL OR src.status NOT IN ('archived', 'deleted'))",
 	} {

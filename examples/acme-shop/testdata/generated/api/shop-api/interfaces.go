@@ -10,6 +10,7 @@ import (
 	types "example.com/acme/types/go/shop-api"
 	"fmt"
 	"github.com/parable-work/superschematic/runtime/http/go/filterparse"
+	runtimesession "github.com/parable-work/superschematic/runtime/http/go/session"
 )
 
 // ProductImplementation defines the interface for product namespace handlers.
@@ -63,6 +64,13 @@ type ProductListProductsFilter struct {
 // Pass this to RegisterRoutes() to wire up your business logic.
 type Implementations struct {
 	Product ProductImplementation
+	// PermissionMatcher is the project's own permission matcher, when it
+	// has one: a stack's server passes it to RegisterRoutes as
+	// Config.PermissionMatcher, so it decides the routes' permission checks
+	// and the permissions the behaviors' core holds a caller to (D103).
+	// Optional: nil keeps the identity runtime's custom matcher when it has
+	// one, or the default dotted-path matcher.
+	PermissionMatcher runtimesession.Matcher
 }
 
 // ValidateImplementations checks that all required implementations are provided.

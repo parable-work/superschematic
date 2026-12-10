@@ -3219,7 +3219,8 @@ those nested under it (`orders` covers `orders.ship`). A Go or TypeScript
 server whose routes have a matcher of the project's own
 (`permissionMatcher`, which a stack's server takes from the
 implementation's `permissionMatcher` export; `identity.WithMatcher`,
-`session.WithMatcher` or the API's `Config.PermissionMatcher`) has that
+`session.WithMatcher` or the API's `Config.PermissionMatcher`, which a
+stack's server takes from `Implementations.PermissionMatcher`) has that
 matcher decide here too: the
 handler asks it about each permission the API's catalog names and hands
 the core the ones it grants, which the core holds the caller to by name.
@@ -3231,8 +3232,16 @@ matcher was not asked about, and the caller does not hold it. That leaves
 out the `.override` Stock and Calendar derive from their permission, and
 a permission only an Approvals row names; and an Approvals requirement
 still counts its signers, whose permissions the database holds, by the
-default rule. A Rust server has no such matcher. A calling
-service with no end user holds no permission there. The permission catalog
+default rule. A Rust server's matcher is its authenticator's own
+`permits`, which an authenticator that overrides it reports through
+`has_own_matcher`: the behavior handlers then ask it about the catalog's
+permissions in the same way. A calling
+service with no end user holds no permission there. An operation's write
+of its row stamps the row's `updatedAt` from the database's clock, and its
+`updatedBy` when the caller is a user, as an update does, in Go,
+TypeScript and Rust alike. A behavior worker's run of a deadline or of a
+change that writes the row stamps its `updatedAt` too; a worker is no
+user, so it leaves `updatedBy` as it was. The permission catalog
 lists `orders.ship` under the operation, and `@seedRoles`' coverage counts
 it.
 

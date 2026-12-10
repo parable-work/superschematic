@@ -2064,8 +2064,31 @@ async function rowsHolding(host: RulesHost, table: RulesTable, column: RulesColu
   return { rows: found.slice(0, limit).map(row => ({ key: wireKeyOf(table, row.k), row: rowFrom(table, row, dialect) })), more: found.length > limit };
 }
 
-/** The table of a type, or an internal refusal for a type the layout lacks. */
+/** The layouts checkLayout found well formed. */
+const wellFormed = new WeakSet<RulesLayout>();
+
+/**
+ * Refuses a layout the Go and Rust adapters refuse when they read it
+ * (#587), as internal: no types member, a null entry, an entry whose type
+ * is not its key, one that names no table or key column, and one that
+ * composes behaviors and names no version column, which only a table the
+ * layout holds read-only may leave empty (D152). A layout is checked once.
+ */
+export function checkLayout(layout: RulesLayout): void {
+  if (wellFormed.has(layout)) return;
+  if (layout.types === undefined || layout.types === null) throw internal("the behaviors' layout holds no types member");
+  for (const [name, table] of Object.entries(layout.types)) {
+    if (table === undefined || table === null) throw internal(`the behaviors' layout's type ${name} is null`);
+    if (table.type !== name) throw internal(`the behaviors' layout holds type ${table.type} under ${name}`);
+    if (!table.table || !table.key?.column) throw internal(`the behaviors' layout's type ${name} names no table or key column`);
+    if (!table.version && (table.uses?.length ?? 0) > 0) throw internal(`the behaviors' layout's type ${name} composes behaviors and names no version column`);
+  }
+  wellFormed.add(layout);
+}
+
+/** The table of a type, or an internal refusal for a type the layout lacks or a malformed layout (checkLayout). */
 function tableOf(layout: RulesLayout, type: string): RulesTable {
+  checkLayout(layout);
   const table = layout.types[type];
   if (table === undefined) {
     const known = Object.keys(layout.types);

@@ -329,6 +329,51 @@ pub fn run_change(
     ))
 }
 
+/// [`run_change`] with `options`' own and now columns stamped on the write
+/// of the changed row, as an operation's are: a behavior worker hands the
+/// table's `updatedAt` (D103), as the Go and TypeScript workers do.
+pub fn run_change_with(
+    host: &Host<'_>,
+    conn: &Connection,
+    type_name: &str,
+    change: &TableChange,
+    caller: Caller,
+    claim: Option<&Claim>,
+    options: &ExecuteOptions,
+) -> Result<ChangeRun, Error> {
+    finish(run::run_change_with(
+        host,
+        &SqliteStore { conn },
+        type_name,
+        change,
+        caller,
+        claim,
+        options,
+    ))
+}
+
+/// [`run_deadline`] with `options`' own and now columns stamped on the
+/// row's write, as an operation's are (D103).
+pub fn run_deadline_with(
+    host: &Host<'_>,
+    conn: &Connection,
+    type_name: &str,
+    deadline: &Deadline,
+    caller: Caller,
+    claim: Option<&Claim>,
+    options: &ExecuteOptions,
+) -> Result<DeadlineRun, Error> {
+    finish(run::run_deadline_with(
+        host,
+        &SqliteStore { conn },
+        type_name,
+        deadline,
+        caller,
+        claim,
+        options,
+    ))
+}
+
 /// Spends a worker's claim of a message of a type's event queue on `conn`
 /// (D104), in the transaction the project's handler of the event then runs
 /// in, as Postgres's `spend_event` says: a claim lost spends nothing, and

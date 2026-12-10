@@ -1,6 +1,6 @@
 import { isToolAllowed, matchesToolPattern } from './providers/tool-pattern.js';
 import type { Authenticator, GrantReach, PermissionMatcher, Principal } from './auth.js';
-import { covers } from './auth.js';
+import { covers, hasAnyPermission } from './auth.js';
 import { accessLogOf, activeGrants, grantAuthenticator, grantAuthenticatorAdmittingRuns, issueGrant, permissionsOf as rolePermissions, reachesOf, revokeGrant, rolesById, rolesByName } from './access.js';
 import {
   DEFAULT_IFC_UNIVERSE,
@@ -916,7 +916,9 @@ export interface AgentsOptions {
    * each of behaviorPermissions the matcher grants the run, by name alone,
    * so the core admits what the project's matcher admits and no more
    * (D103). Unset, the core checks the run's own permissions by its dotted
-   * rule.
+   * rule. It also decides the administration's checks (agents.pause,
+   * agents.define, an approval's permission and the rest), which the dotted
+   * rule decides when it is unset.
    */
   readonly permissionMatcher?: PermissionMatcher;
   /**
@@ -4222,6 +4224,10 @@ export function createAgents(options: AgentsOptions): Agents {
   // permissions the project's matcher grants it, as a route's caller has.
   const callerMatcher = options.permissionMatcher ? { permissionMatcher: options.permissionMatcher, permissions: options.behaviorPermissions ?? [] } : undefined;
   const callerOf = (principal: Principal): CoreCaller => principalCaller(principal, callerMatcher);
+  // Whether a principal's permissions grant permission, as a route the
+  // project's matcher decides would answer (D103): by that matcher when it
+  // gives one, else by the dotted rule. Every administration check asks it.
+  const holdsPermission = (held: readonly string[], permission: string): boolean => (options.permissionMatcher ?? hasAnyPermission)(held, [permission]);
 
   // ---- autonomy ----
 
@@ -4762,7 +4768,7 @@ export function createAgents(options: AgentsOptions): Agents {
     const approvals = repo(self(db), parts.approvals);
     const approval = await approvals.findOne({ id: { eq: id } });
     if (!approval) throw new AgentsError(404, 'not_found', 'no such approval');
-    if (!principal.permissions.some(p => covers(p, String(approval.permission)))) throw new AgentsError(403, 'forbidden', `approving needs ${approval.permission}`);
+    if (!holdsPermission(principal.permissions, String(approval.permission))) throw new AgentsError(403, 'forbidden', `approving needs ${approval.permission}`);
     if (principal.kind === 'agent') throw new AgentsError(403, 'forbidden', 'an agent run may not decide an approval');
     if (approval.ifcDeclassification) {
       const meta = (
@@ -4770,7 +4776,7 @@ export function createAgents(options: AgentsOptions): Agents {
           ? JSON.parse(approval.ifcDeclassification)
           : approval.ifcDeclassification
       ) as DeclassificationMetadata;
-      const isIfcAdmin = principal.permissions.some(p => covers(p, AGENT_PERMISSIONS.ifcAdmin));
+      const isIfcAdmin = holdsPermission(principal.permissions, AGENT_PERMISSIONS.ifcAdmin);
       if (isReaderSetEmpty(meta.requiredReaders)) {
         if (!isIfcAdmin) {
           throw new AgentsError(
@@ -4868,7 +4874,7 @@ export function createAgents(options: AgentsOptions): Agents {
       throw new AgentsError(400, 'invalid_request', `approval ${approvalId} does not belong to run ${opts.expectedRunId}`);
     }
     // 2. RBAC.
-    if (!principal.permissions.some(p => covers(p, String(approval.permission)))) {
+    if (!holdsPermission(principal.permissions, String(approval.permission))) {
       throw new AgentsError(403, 'forbidden', `confirming this approval requires ${approval.permission}`);
     }
     // 3. Approval state & expiry.
@@ -5081,7 +5087,7 @@ export function createAgents(options: AgentsOptions): Agents {
     if (!['queued', 'running', 'waiting'].includes(String(run.status))) {
       throw new AgentsError(409, 'run_ended', 'cannot steer a run that has already ended');
     }
-    const allowedByPerm = principal.permissions.some(p => covers(p, AGENT_PERMISSIONS.steer) || covers(p, AGENT_PERMISSIONS.approve));
+    const allowedByPerm = holdsPermission(principal.permissions, AGENT_PERMISSIONS.steer) || holdsPermission(principal.permissions, AGENT_PERMISSIONS.approve);
     const allowedByOwner =
       (run.requestedBy && idKey(run.requestedBy) === idKey(principal.subject)) ||
       (run.actingFor && idKey(run.actingFor) === idKey(principal.subject));
@@ -5129,7 +5135,7 @@ export function createAgents(options: AgentsOptions): Agents {
         (run.requestedBy && idKey(run.requestedBy) === idKey(principal.subject)) ||
           (run.actingFor && idKey(run.actingFor) === idKey(principal.subject))
       );
-      const hasApprovePerm = principal.permissions.some(p => covers(p, AGENT_PERMISSIONS.approve));
+      const hasApprovePerm = holdsPermission(principal.permissions, AGENT_PERMISSIONS.approve);
       if (!isOwner && !isParticipant && !hasApprovePerm) {
         throw new AgentsError(403, 'forbidden', `responding to run ${runId} requires run ownership, conversation participation, or ${AGENT_PERMISSIONS.approve}`);
       }
@@ -5296,7 +5302,7 @@ export function createAgents(options: AgentsOptions): Agents {
       permissions: perms,
     };
     const canSteerRun = (r: Values): boolean => {
-      const allowedByPerm = perms.some(p => covers(p, AGENT_PERMISSIONS.steer) || covers(p, AGENT_PERMISSIONS.approve));
+      const allowedByPerm = holdsPermission(perms, AGENT_PERMISSIONS.steer) || holdsPermission(perms, AGENT_PERMISSIONS.approve);
       const allowedByOwner =
         (r.requestedBy && idKey(r.requestedBy) === idKey(principal.subject)) ||
         (r.actingFor && idKey(r.actingFor) === idKey(principal.subject)) ||
@@ -9624,7 +9630,7 @@ export function createAgents(options: AgentsOptions): Agents {
               return refusal(403, 'forbidden', `saving payment card to vault is not allowed for block ${block.id}`);
             }
             const writePerm = block.permission ?? AGENT_PERMISSIONS.credentials;
-            if (who.kind !== 'user' || !who.permissions.some(p => covers(p, writePerm))) {
+            if (who.kind !== 'user' || !holdsPermission(who.permissions, writePerm)) {
               return refusal(403, 'forbidden', `saving payment card to vault requires a user principal holding ${writePerm}`);
             }
           }
@@ -9914,14 +9920,7 @@ export function createAgents(options: AgentsOptions): Agents {
       const runId = decodeURIComponent(harnessIssuesRunMatch[1]!);
       const runRow = await runs().findOne({ id: { eq: runId } });
       if (!runRow) return refusal(404, 'not_found', `run ${runId} not found`);
-      const hasAdminPerm = who.permissions.some(
-        p =>
-          covers(p, AGENT_PERMISSIONS.approve) ||
-          covers(p, AGENT_PERMISSIONS.define) ||
-          covers(p, AGENT_PERMISSIONS.pause) ||
-          covers(p, AGENT_PERMISSIONS.autonomy) ||
-          covers(p, AGENT_PERMISSIONS.budgets)
-      );
+      const hasAdminPerm = [AGENT_PERMISSIONS.approve, AGENT_PERMISSIONS.define, AGENT_PERMISSIONS.pause, AGENT_PERMISSIONS.autonomy, AGENT_PERMISSIONS.budgets].some(permission => holdsPermission(who.permissions, permission));
       const isRequester = Boolean(runRow.requestedBy && String(runRow.requestedBy) === who.subject);
       if (!hasAdminPerm && !isRequester) {
         return refusal(403, 'forbidden', 'insufficient permissions to read harness issues for this run');
@@ -10214,7 +10213,7 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const need = (principal: Principal, permission: string): void => {
     if (principal.kind === 'agent') throw new AgentsError(403, 'forbidden', 'an agent run may not administer agents');
-    if (!principal.permissions.some(p => covers(p, permission))) throw new AgentsError(403, 'forbidden', `this needs ${permission}`);
+    if (!holdsPermission(principal.permissions, permission)) throw new AgentsError(403, 'forbidden', `this needs ${permission}`);
   };
 
   const setPaused = async (agent: string | null, paused: boolean, reason: string | null, by: string | null): Promise<void> => {
@@ -10439,14 +10438,7 @@ export function createAgents(options: AgentsOptions): Agents {
     }
 
     const targets = Array.isArray(run.targets) ? (run.targets as RowRef[]) : [];
-    const hasAdminPerm = principal.permissions.some(
-      p =>
-        covers(p, AGENT_PERMISSIONS.approve) ||
-        covers(p, AGENT_PERMISSIONS.define) ||
-        covers(p, AGENT_PERMISSIONS.pause) ||
-        covers(p, AGENT_PERMISSIONS.autonomy) ||
-        covers(p, AGENT_PERMISSIONS.budgets)
-    );
+    const hasAdminPerm = [AGENT_PERMISSIONS.approve, AGENT_PERMISSIONS.define, AGENT_PERMISSIONS.pause, AGENT_PERMISSIONS.autonomy, AGENT_PERMISSIONS.budgets].some(permission => holdsPermission(principal.permissions, permission));
     const isRequester = run.requestedBy !== undefined && run.requestedBy !== null && String(run.requestedBy) === principal.subject;
     const coord = coordinatorOf(run);
     const isParticipant = Boolean(coord?.participants?.some(p => p.subject === principal.subject));

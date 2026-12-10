@@ -262,18 +262,18 @@ BEGIN
     RAISE EXCEPTION 'invoice_changes is the trigger function of invoice alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF TG_OP = 'UPDATE' AND NOT (OLD."number" IS DISTINCT FROM NEW."number" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at" OR OLD."payment" IS DISTINCT FROM NEW."payment" OR OLD."payment_entered_at" IS DISTINCT FROM NEW."payment_entered_at") THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' AND NOT (OLD."number" IS DISTINCT FROM NEW."number" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at" OR OLD."payment" IS DISTINCT FROM NEW."payment" OR OLD."payment_entered_at" IS DISTINCT FROM NEW."payment_entered_at") THEN
     RETURN NULL;
   END IF;
-  IF TG_OP = 'INSERT' THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'INSERT' THEN
     INSERT INTO "invoice_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, NULL, pg_catalog.jsonb_build_object('number', NEW."number", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at", 'payment', NEW."payment", 'payment_entered_at', NEW."payment_entered_at"), written, written);
-  ELSIF TG_OP = 'UPDATE' THEN
+    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, NULL, pg_catalog.jsonb_build_object('number', NEW."number", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at", 'payment', NEW."payment", 'payment_entered_at', NEW."payment_entered_at"), written, written);
+  ELSIF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' THEN
     INSERT INTO "invoice_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('number', OLD."number", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at", 'payment', OLD."payment", 'payment_entered_at', OLD."payment_entered_at"), pg_catalog.jsonb_build_object('number', NEW."number", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at", 'payment', NEW."payment", 'payment_entered_at', NEW."payment_entered_at"), written, written);
+    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, pg_catalog.jsonb_build_object('number', OLD."number", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at", 'payment', OLD."payment", 'payment_entered_at', OLD."payment_entered_at"), pg_catalog.jsonb_build_object('number', NEW."number", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at", 'payment', NEW."payment", 'payment_entered_at', NEW."payment_entered_at"), written, written);
   ELSE
     INSERT INTO "invoice_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('number', OLD."number", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at", 'payment', OLD."payment", 'payment_entered_at', OLD."payment_entered_at"), NULL, written, written);
+    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, pg_catalog.jsonb_build_object('number', OLD."number", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at", 'payment', OLD."payment", 'payment_entered_at', OLD."payment_entered_at"), NULL, written, written);
   END IF;
   RETURN NULL;
 END;
@@ -308,18 +308,18 @@ BEGIN
     RAISE EXCEPTION 'ticket_changes is the trigger function of ticket alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF TG_OP = 'UPDATE' AND NOT (OLD."title" IS DISTINCT FROM NEW."title" OR OLD."visit_at" IS DISTINCT FROM NEW."visit_at" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' AND NOT (OLD."title" IS DISTINCT FROM NEW."title" OR OLD."visit_at" IS DISTINCT FROM NEW."visit_at" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
-  IF TG_OP = 'INSERT' THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'INSERT' THEN
     INSERT INTO "ticket_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, NULL, pg_catalog.jsonb_build_object('title', NEW."title", 'visit_at', NEW."visit_at", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
-  ELSIF TG_OP = 'UPDATE' THEN
+    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, NULL, pg_catalog.jsonb_build_object('title', NEW."title", 'visit_at', NEW."visit_at", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+  ELSIF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' THEN
     INSERT INTO "ticket_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'visit_at', OLD."visit_at", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), pg_catalog.jsonb_build_object('title', NEW."title", 'visit_at', NEW."visit_at", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'visit_at', OLD."visit_at", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), pg_catalog.jsonb_build_object('title', NEW."title", 'visit_at', NEW."visit_at", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSE
     INSERT INTO "ticket_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'visit_at', OLD."visit_at", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
+    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'visit_at', OLD."visit_at", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
   END IF;
   RETURN NULL;
 END;

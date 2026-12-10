@@ -2497,6 +2497,16 @@ impl Session<'_> {
     }
 }
 
+/// The acting user as an audit column of a row holds it (`updatedBy`): the
+/// hyphenated UUID of `subject`, in either form of one, on Postgres and on
+/// SQLite alike; none for a subject that is no UUID, which no such column
+/// holds, as the repositories' writes stamp none for one. A generated
+/// server's behavior operations stamp it on the row they write as the
+/// repositories' operation does (D103).
+pub fn audit_user(subject: &str) -> Option<String> {
+    crate::uuid62::parse_uuid(subject).map(|uuid| uuid.hyphenated().to_string())
+}
+
 /// A time in RFC 3339, in UTC, to the millisecond: the form a SQLite
 /// column's default writes, so the times a repository stamps order with
 /// the ones the database stamped.
@@ -2772,5 +2782,14 @@ mod tests {
         .into();
         assert_eq!(eq_ord.eq, Some(7));
         assert_eq!(eq_ord.gt, None);
+    }
+
+    #[test]
+    fn an_audit_user_is_a_uuid_subject_hyphenated() {
+        let hyphenated = "123e4567-e89b-12d3-a456-426614174000";
+        assert_eq!(audit_user(hyphenated).as_deref(), Some(hyphenated));
+        let base62 = crate::uuid62::uuid_to_base62(uuid::Uuid::parse_str(hyphenated).unwrap());
+        assert_eq!(audit_user(&base62).as_deref(), Some(hyphenated));
+        assert_eq!(audit_user("sam@example.com"), None);
     }
 }

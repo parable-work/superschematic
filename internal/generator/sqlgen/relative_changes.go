@@ -224,10 +224,10 @@ func (t TargetChangeTrigger) moved(distinct string, quote func(string) string) s
 
 // where keeps the recurring table's live rows whose relation names the
 // target row.
-func (t TargetChangeTrigger) where(quote func(string) string) string {
-	out := hearerRow + "." + quote(t.Via) + " = NEW." + quote(t.TargetKey)
+func (t TargetChangeTrigger) where(quote func(string) string, eq string) string {
+	out := hearerRow + "." + quote(t.Via) + " " + eq + " NEW." + quote(t.TargetKey)
 	if t.SameTenant {
-		out = hearerRow + "." + quote(ir.TenantIDColumn) + " = NEW." + quote(ir.TenantIDColumn) + " AND " + out
+		out = hearerRow + "." + quote(ir.TenantIDColumn) + " " + eq + " NEW." + quote(ir.TenantIDColumn) + " AND " + out
 	}
 	if t.HearerLive != "" {
 		out += " AND " + hearerRow + "." + quote(t.HearerLive) + " IS NULL"
@@ -262,7 +262,7 @@ func (t TargetChangeTrigger) FunctionSQL() string {
 	if t.TenantScoped {
 		tenantSel = hearerRow + "." + pgQuote(ir.TenantIDColumn) + ", "
 	}
-	fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n  SELECT %s%s.%s, '%s', %s, %s, %s, %s, %s\n  FROM %s %s\n  WHERE %s;\n", pgQuote(t.QueueTable), changeColumns(pgQuote, true, t.TenantScoped), tenantSel, hearerRow, pgQuote(t.HearerKey), ir.EnqueueOnUpdate, pgAt, image, image, pgWritten, pgWritten, pgQuote(t.Hearer), hearerRow, t.where(pgQuote))
+	fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n  SELECT %s%s.%s, '%s', %s, %s, %s, %s, %s\n  FROM %s %s\n  WHERE %s;\n", pgQuote(t.QueueTable), changeColumns(pgQuote, true, t.TenantScoped), tenantSel, hearerRow, pgQuote(t.HearerKey), ir.EnqueueOnUpdate, pgAt, image, image, pgWritten, pgWritten, pgQuote(t.Hearer), hearerRow, t.where(pgQuote, pgOp("=")))
 	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
 	return pgDefiner(b.String())
 }
@@ -280,6 +280,6 @@ func (t TargetChangeTrigger) SQLiteTrigger(quote func(string) string) SQLiteTrig
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE TRIGGER %s AFTER UPDATE ON %s FOR EACH ROW\nWHEN %s\n", quote(t.TriggerName), quote(t.Table), t.moved("IS NOT", quote))
-	fmt.Fprintf(&b, "BEGIN\n  INSERT INTO %s (%s)\n  SELECT %s%s.%s, '%s', %s, %s, %s\n  FROM %s %s\n  WHERE %s;\nEND", quote(t.QueueTable), changeColumns(quote, false, t.TenantScoped), tenantSel, hearerRow, quote(t.HearerKey), ir.EnqueueOnUpdate, sqliteAt, image, image, quote(t.Hearer), hearerRow, t.where(quote))
+	fmt.Fprintf(&b, "BEGIN\n  INSERT INTO %s (%s)\n  SELECT %s%s.%s, '%s', %s, %s, %s\n  FROM %s %s\n  WHERE %s;\nEND", quote(t.QueueTable), changeColumns(quote, false, t.TenantScoped), tenantSel, hearerRow, quote(t.HearerKey), ir.EnqueueOnUpdate, sqliteAt, image, image, quote(t.Hearer), hearerRow, t.where(quote, "="))
 	return SQLiteTrigger{Name: t.TriggerName, Table: t.Table, Definition: b.String()}
 }

@@ -391,6 +391,13 @@ impl Authenticator for IdentityAuthenticator {
         self.service.permits(held, required)
     }
 
+    fn has_own_matcher(&self) -> bool {
+        if let Some(outer) = &self.outer {
+            return outer.has_own_matcher();
+        }
+        self.service.has_own_permits()
+    }
+
     async fn called(
         &self,
         principal: Option<&Principal>,

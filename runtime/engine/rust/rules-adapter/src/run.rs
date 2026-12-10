@@ -186,6 +186,29 @@ pub(crate) async fn run_deadline<S: Store>(
     caller: Caller,
     claim: Option<&Claim>,
 ) -> Result<DeadlineRun, Error> {
+    run_deadline_with(
+        host,
+        store,
+        type_name,
+        deadline,
+        caller,
+        claim,
+        &ExecuteOptions::default(),
+    )
+    .await
+}
+
+/// [`run_deadline`] with `options`' own and now columns stamped on the
+/// row's write, as an operation's are: a worker's `updatedAt` (D103).
+pub(crate) async fn run_deadline_with<S: Store>(
+    host: &Host<'_>,
+    store: &S,
+    type_name: &str,
+    deadline: &Deadline,
+    caller: Caller,
+    claim: Option<&Claim>,
+    options: &ExecuteOptions,
+) -> Result<DeadlineRun, Error> {
     let action = Action::Deadline {
         key: deadline.key.clone(),
         use_id: deadline.use_id.clone(),
@@ -201,7 +224,7 @@ pub(crate) async fn run_deadline<S: Store>(
         &store,
         type_name,
         command,
-        &ExecuteOptions::default(),
+        options,
         Spent::Deadline(claim),
     )
     .await
@@ -227,6 +250,30 @@ pub(crate) async fn run_change<S: Store>(
     caller: Caller,
     claim: Option<&Claim>,
 ) -> Result<ChangeRun, Error> {
+    run_change_with(
+        host,
+        store,
+        type_name,
+        change,
+        caller,
+        claim,
+        &ExecuteOptions::default(),
+    )
+    .await
+}
+
+/// [`run_change`] with `options`' own and now columns stamped on the
+/// write of the changed row, as an operation's are: a worker's
+/// `updatedAt` (D103), as the Go and TypeScript adapters stamp it.
+pub(crate) async fn run_change_with<S: Store>(
+    host: &Host<'_>,
+    store: &S,
+    type_name: &str,
+    change: &TableChange,
+    caller: Caller,
+    claim: Option<&Claim>,
+    options: &ExecuteOptions,
+) -> Result<ChangeRun, Error> {
     let table = table_of(host.layout, type_name)?;
     let key = change_key(table, &change.key)?;
     let action = Action::Change {
@@ -238,9 +285,8 @@ pub(crate) async fn run_change<S: Store>(
         Some(claim) => Spent::Change(claim),
         None => Spent::Nothing,
     };
-    let options = ExecuteOptions::default();
     let store = TenantStore::new(store, host);
-    match attempts(host, &store, type_name, command, &options, spent).await? {
+    match attempts(host, &store, type_name, command, options, spent).await? {
         DeadlineRun::Ran(executed) => Ok(ChangeRun::Ran(executed)),
         DeadlineRun::ClaimLost => Ok(ChangeRun::ClaimLost),
         DeadlineRun::Gone(_) | DeadlineRun::Vetoed(_) => Err(internal(format!(

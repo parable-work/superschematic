@@ -46,6 +46,27 @@ impl Authenticator for Bearer {
     }
 }
 
+/// An authenticator whose permission rule is the project's own (D103): a
+/// holder of root holds every permission, and any other permission holds
+/// itself alone, so issues does not cover issues.start, as the dotted rule
+/// would have it. Its callers are Bearer's.
+struct RootWins;
+
+#[async_trait]
+impl Authenticator for RootWins {
+    async fn authenticate(&self, request: &http::request::Parts) -> Result<Option<Principal>, ApiError> {
+        Bearer.authenticate(request).await
+    }
+
+    fn permits(&self, held: &[String], required: &[String]) -> bool {
+        held.iter().any(|permission| permission == "root") || required.iter().any(|permission| held.contains(permission))
+    }
+
+    fn has_own_matcher(&self) -> bool {
+        true
+    }
+}
+
 /// sam holds no permission; kim holds issues.start, the one a move from
 /// todo to in_progress needs.
 const SAM: &str = "sam";
@@ -77,8 +98,8 @@ mod store {
 
     pub type Db = Arc<Database>;
 
-    pub async fn open() -> Db {
-        let dir = std::env::temp_dir().join(format!("workflow-named-sqlite-{}", std::process::id()));
+    pub async fn open(name: &str) -> Db {
+        let dir = std::env::temp_dir().join(format!("workflow-named-sqlite-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the directory");
         let path = dir.join("issues.sqlite");
@@ -123,9 +144,9 @@ mod store {
         schema: String,
     }
 
-    pub async fn open() -> Db {
+    pub async fn open(name: &str) -> Db {
         let url = std::env::var("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL").expect("the database's URL");
-        let schema = format!("workflow_named_rust_{}", std::process::id());
+        let schema = format!("workflow_named_rust_{name}_{}", std::process::id());
         let admin = postgres::connect(&Database::Url(url.clone())).expect("the admin pool");
         let client = admin.get().await.expect("connect");
         client
@@ -251,7 +272,7 @@ fn refusal(keys: &Keys, answer: &Reply) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_answers_a_workflows_named_states() {
-    let db = Arc::new(store::open().await);
+    let db = Arc::new(store::open("states").await);
     let handlers = Handlers {
         authenticator: Arc::new(Bearer),
     };
@@ -420,6 +441,45 @@ async fn a_server_answers_a_workflows_named_states() {
         keys.label(&started.body["data"]),
         shown(&keys, &fixed[0])
     );
+
+    drop(router);
+    if let Ok(db) = Arc::try_unwrap(db) {
+        store::close(db).await;
+    }
+}
+
+/// Under an authenticator whose permission rule is the project's own, the
+/// behaviors' core holds a caller to the permissions the API names that the
+/// rule grants it, by name (D103): root moves an issue to in_progress,
+/// which needs issues.start, and issues, which covers issues.start by the
+/// core's dotted rule, does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_core_holds_a_caller_to_the_authenticators_own_rule() {
+    let db = Arc::new(store::open("matcher").await);
+    let handlers = Handlers {
+        authenticator: Arc::new(RootWins),
+    };
+    #[cfg(feature = "sqlite")]
+    let router = build_router(Implementations::new(handlers, Arc::clone(&*db)));
+    #[cfg(not(feature = "sqlite"))]
+    let router = build_router(Implementations::new(handlers, db.pool.clone()));
+
+    let team = created(&router, "/teams", json!({"name": "core"})).await;
+    let states = format!("/teams/{team}/states");
+    let todo = created(&router, &states, json!({"name": "todo", "category": "todo", "position": 1})).await;
+    let doing = created(&router, &states, json!({"name": "doing", "category": "in_progress", "position": 1})).await;
+    let id = created(&router, &format!("/teams/{team}/issues"), json!({"title": "Match it"})).await;
+    let transition = format!("/issue/{id}/status/transition");
+    let moved = call(&router, Method::POST, &transition, Some(json!({"state": todo})), SAM).await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+
+    let start = json!({"state": doing});
+    let dotted = call(&router, Method::POST, &transition, Some(start.clone()), "lee:issues").await;
+    assert_eq!(dotted.status, StatusCode::FORBIDDEN, "{}", dotted.body);
+    assert_eq!(dotted.body["code"], "forbidden");
+    let root = call(&router, Method::POST, &transition, Some(start), "ray:root").await;
+    assert_eq!(root.status, StatusCode::OK, "{}", root.body);
+    assert_eq!(root.body["data"]["to"], "in_progress");
 
     drop(router);
     if let Ok(db) = Arc::try_unwrap(db) {
