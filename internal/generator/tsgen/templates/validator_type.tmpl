@@ -254,7 +254,7 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
         return;
       }
       row.forEach((item, index) => {
-        const [valid, fieldErrors] = validate{{.ScalarInfo.Symbol}}{{if .Required}}Required{{end}}(item);
+        const [valid, fieldErrors] = validate{{.ScalarInfo.Symbol}}{{if and .Required (not .KeepsNullJSONElements)}}Required{{end}}(item);
         if (!valid && fieldErrors) {
           setFieldErrors(errors, `{{.TSName}}[${rowIndex}][${index}]`, fieldErrors);
         }
@@ -266,7 +266,7 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
   {{else if .IsArray}}
   if (Array.isArray(value.{{.TSName}})) {
     value.{{.TSName}}.forEach((item, index) => {
-      const [valid, fieldErrors] = validate{{.ScalarInfo.Symbol}}{{if .Required}}Required{{end}}(item);
+      const [valid, fieldErrors] = validate{{.ScalarInfo.Symbol}}{{if and .Required (not .KeepsNullJSONElements)}}Required{{end}}(item);
       if (!valid && fieldErrors) {
         setFieldErrors(errors, `{{.TSName}}[${index}]`, fieldErrors);
       }
@@ -722,6 +722,29 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
 {{.}}
   {{- end}}
   {{if and .IsArray (not .IsMap)}}
+  {{- if .KeepsNullJSONElements}}
+  // typescript.json_list_null_elements = "keep": null is a valid JSON element
+  // in a Generic.JSON list; only undefined is missing.
+  if (Array.isArray(value.{{.TSName}})) {
+    {{- if .IsArrayOfArrays}}
+    value.{{.TSName}}.forEach((row, rowIndex) => {
+      if (Array.isArray(row)) {
+        row.forEach((item, index) => {
+          if (item === undefined) {
+            setFieldErrors(errors, `{{.TSName}}[${rowIndex}][${index}]`, [{ validator: "required", message: "required field" }]);
+          }
+        });
+      }
+    });
+    {{- else}}
+    value.{{.TSName}}.forEach((item, index) => {
+      if (item === undefined) {
+        setFieldErrors(errors, `{{.TSName}}[${index}]`, [{ validator: "required", message: "required field" }]);
+      }
+    });
+    {{- end}}
+  }
+  {{- else}}
   // A list element is never null: its one error is "required", in place of
   // whatever the element checks above made of it.
   if (Array.isArray(value.{{.TSName}})) {
@@ -743,6 +766,7 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
     });
     {{- end}}
   }
+  {{- end}}
   {{end}}
   {{end}}
 

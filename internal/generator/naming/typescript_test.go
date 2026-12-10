@@ -16,7 +16,7 @@ func TestTheTypeScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	off := TypeScriptConfig{LimitConstants: TypeScriptOff, UnionValidatorModules: TypeScriptOff, EnumTextConstants: TypeScriptOff, SDKOperationPermissions: TypeScriptOff, SDKDecodeInPlace: TypeScriptOff, YAMLPackage: TypeScriptYAMLPackageJSYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}
+	off := TypeScriptConfig{LimitConstants: TypeScriptOff, UnionValidatorModules: TypeScriptOff, EnumTextConstants: TypeScriptOff, SDKOperationPermissions: TypeScriptOff, SDKDecodeInPlace: TypeScriptOff, YAMLPackage: TypeScriptYAMLPackageJSYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow, JSONListNullElements: TypeScriptJSONListNullRefuse}
 	for name, got := range map[string]Naming{"a parsed file": n, "a zero Naming": (Naming{}).OrDefault(), "Default()": Default()} {
 		if got.TypeScript != off {
 			t.Errorf("%s: [typescript] = %+v, want %+v", name, got.TypeScript, off)
@@ -42,7 +42,7 @@ func TestTheTypeScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (TypeScriptConfig{LimitConstants: TypeScriptOn, UnionValidatorModules: TypeScriptOn, EnumTextConstants: TypeScriptOn, SDKOperationPermissions: TypeScriptOn, SDKDecodeInPlace: TypeScriptOn, HonoVersion: "4.13.22", YAMLPackage: TypeScriptYAMLPackageYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}); n.TypeScript != want {
+	if want := (TypeScriptConfig{LimitConstants: TypeScriptOn, UnionValidatorModules: TypeScriptOn, EnumTextConstants: TypeScriptOn, SDKOperationPermissions: TypeScriptOn, SDKDecodeInPlace: TypeScriptOn, HonoVersion: "4.13.22", YAMLPackage: TypeScriptYAMLPackageYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow, JSONListNullElements: TypeScriptJSONListNullRefuse}); n.TypeScript != want {
 		t.Errorf("[typescript] = %+v, want %+v", n.TypeScript, want)
 	}
 	if ts := n.TypeScript; !ts.WritesLimitConstants() || !ts.WritesUnionValidatorModules() || !ts.WritesEnumTextConstants() || !ts.WritesSDKOperationPermissions() {
@@ -108,7 +108,7 @@ func TestTheDefaultFileWritesTheTypeScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "\n[typescript]\nlimit_constants = \"off\"\nunion_validator_modules = \"off\"\nenum_text_constants = \"off\"\nsdk_operation_permissions = \"off\"\nsdk_decode_in_place = \"off\"\nhono_version = \"\"\nyaml_package = \"js-yaml\"\ntagged_union_decode = \"structural\"\nunknown_union_member = \"throw\"\n") {
+	if !strings.Contains(string(data), "\n[typescript]\nlimit_constants = \"off\"\nunion_validator_modules = \"off\"\nenum_text_constants = \"off\"\nsdk_operation_permissions = \"off\"\nsdk_decode_in_place = \"off\"\nhono_version = \"\"\nyaml_package = \"js-yaml\"\ntagged_union_decode = \"structural\"\nunknown_union_member = \"throw\"\njson_list_null_elements = \"refuse\"\n") {
 		t.Errorf("%s does not write the [typescript] table's keys at their defaults", FileName)
 	}
 	n, err := Parse(data, FileName)
@@ -129,7 +129,7 @@ func TestTheDefaultFileWritesTheTypeScriptTable(t *testing.T) {
 func TestTheTypeScriptUnionKeys(t *testing.T) {
 	for _, file := range []string{
 		"npm_scope = \"@x\"\n",
-		"[typescript]\ntagged_union_decode = \"structural\"\nunknown_union_member = \"throw\"\n",
+		"[typescript]\ntagged_union_decode = \"structural\"\nunknown_union_member = \"throw\"\njson_list_null_elements = \"refuse\"\n",
 	} {
 		n, err := Parse([]byte(file), "test")
 		if err != nil {
@@ -165,6 +165,39 @@ func TestTheTypeScriptUnionKeys(t *testing.T) {
 		{"[typescript]\ntagged_union_decode = \"Tag\"\n", `typescript.tagged_union_decode is "Tag": use "structural" or "tag"`},
 		{"[typescript]\nunknown_union_member = \"pass-through\"\n", `typescript.unknown_union_member is "pass-through": use "throw" or "pass_through"`},
 		{"[typescript]\nunknown_union_member = \"keep\"\n", `typescript.unknown_union_member is "keep": use "throw" or "pass_through"`},
+	} {
+		_, err := Parse([]byte(tc.file), "superschematic.toml")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: err = %v, want it to hold %q", tc.file, err, tc.want)
+		}
+	}
+}
+
+func TestTheTypeScriptJSONListNullElementsKey(t *testing.T) {
+	for _, file := range []string{
+		"npm_scope = \"@x\"\n",
+		"[typescript]\njson_list_null_elements = \"refuse\"\n",
+	} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n.TypeScript != defaultTypeScriptConfig() || n.TypeScript.KeepsNullJSONListElements() {
+			t.Errorf("%q: [typescript] = %+v, want default refuse", file, n.TypeScript)
+		}
+	}
+	n, err := Parse([]byte("[typescript]\njson_list_null_elements = \"keep\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := defaultTypeScriptConfig()
+	want.JSONListNullElements = TypeScriptJSONListNullKeep
+	if n.TypeScript != want || !n.TypeScript.KeepsNullJSONListElements() || n.Go.KeepsNullJSONListElements() {
+		t.Errorf("[typescript] = %+v, go.json_list_null_elements = %q; want typescript alone keep", n.TypeScript, n.Go.JSONListNullElements)
+	}
+	for _, tc := range []struct{ file, want string }{
+		{"[typescript]\njson_list_null_elements = \"on\"\n", `typescript.json_list_null_elements is "on": use "refuse" or "keep"`},
+		{"[typescript]\njson_list_null_elements = \"Keep\"\n", `typescript.json_list_null_elements is "Keep": use "refuse" or "keep"`},
 	} {
 		_, err := Parse([]byte(tc.file), "superschematic.toml")
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

@@ -375,6 +375,8 @@ undeclared_input_keys = "refuse"
 # and validate<Union> pick its member, as [go] reads it. unknown_union_member
 # is what parse<Union>FromJSON does with a value no member reads: "throw",
 # or "pass_through", which returns it as it is for validate<Union> to refuse.
+# json_list_null_elements is what generated validators do with a null element
+# in a Generic.JSON list: "refuse", or "keep", which allows null elements.
 [typescript]
 limit_constants = "off"
 union_validator_modules = "off"
@@ -385,6 +387,7 @@ hono_version = ""
 yaml_package = "js-yaml"
 tagged_union_decode = "structural"
 unknown_union_member = "throw"
+json_list_null_elements = "refuse"
 
 # Shapes of the generated Python types package beyond the core's. A project
 # whose Python code another compiler's output shaped sets them, so that code

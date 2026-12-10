@@ -131,6 +131,12 @@ type FieldInfo struct {
 	// the field is a scalar (`"UTC" as TemporalTimeZone`), else "".
 	DefaultScalarCast string
 
+	// KeepsNullJSONElements marks a list (or list of lists) of an any-JSON
+	// scalar (Generic.JSON) under typescript.json_list_null_elements = "keep":
+	// generated validators accept null elements in the list while still
+	// refusing undefined and still validating non-null elements.
+	KeepsNullJSONElements bool
+
 	// IsUnion marks a field whose type is a union, local or imported:
 	// parse<Type>FromJSON reads each of its values with parse<Union>FromJSON.
 	IsUnion bool
@@ -576,8 +582,9 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 			unionNames[imported.Name] = true
 		}
 	}
-	output.Types = convertTypes(objectTypes, output.Scalars, enumLookup, unionNames)
-	output.Types = append(output.Types, convertTypes(inputTypes, output.Scalars, enumLookup, unionNames)...)
+	keepNullJSONList := opts.Naming.TypeScript.KeepsNullJSONListElements()
+	output.Types = convertTypes(objectTypes, output.Scalars, enumLookup, unionNames, keepNullJSONList)
+	output.Types = append(output.Types, convertTypes(inputTypes, output.Scalars, enumLookup, unionNames, keepNullJSONList)...)
 	if opts.Naming.TypeScript.WritesLimitConstants() {
 		setFieldLimits(output.Types[:len(objectTypes)], objectTypes)
 		setFieldLimits(output.Types[len(objectTypes):], inputTypes)
@@ -634,7 +641,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	if !opts.NoPostgres || opts.SQLite {
 		// A projection's row is the ORM's type alone (D90): its fields'
 		// types are written as a table's are, and no ./types entry holds it.
-		projections := convertTypes(codegen.ExtractTypes(schema, codegenScalars, extraction, ir.RoleProjection), output.Scalars, enumLookup, unionNames)
+		projections := convertTypes(codegen.ExtractTypes(schema, codegenScalars, extraction, ir.RoleProjection), output.Scalars, enumLookup, unionNames, keepNullJSONList)
 		if output.ORM, err = typeScriptORM(schema, opts, output, projections); err != nil {
 			return nil, err
 		}
@@ -814,7 +821,7 @@ func sortedSchemaNames(schemas map[string]*ir.Schema) []string {
 
 // convertTypes converts codegen.TypeInfo to tsgen.TypeInfo. unionNames are
 // the local and imported unions, whose fields are union fields.
-func convertTypes(codegenTypes []codegen.TypeInfo, scalars []ScalarInfo, enumLookup codegen.EnumLookup, unionNames map[string]bool) []TypeInfo {
+func convertTypes(codegenTypes []codegen.TypeInfo, scalars []ScalarInfo, enumLookup codegen.EnumLookup, unionNames map[string]bool, keepNullJSONList bool) []TypeInfo {
 	scalarMap := make(map[string]*ScalarInfo, len(scalars))
 	for i := range scalars {
 		scalarMap[scalars[i].Name] = &scalars[i]
@@ -822,7 +829,7 @@ func convertTypes(codegenTypes []codegen.TypeInfo, scalars []ScalarInfo, enumLoo
 
 	types := make([]TypeInfo, len(codegenTypes))
 	for i, t := range codegenTypes {
-		fields := convertFields(t.Fields, scalarMap, enumLookup, unionNames)
+		fields := convertFields(t.Fields, scalarMap, enumLookup, unionNames, keepNullJSONList)
 		hasDefaults := false
 		for _, f := range fields {
 			if f.HasDefault && f.DefaultLiteral != "" {
@@ -845,7 +852,7 @@ func convertTypes(codegenTypes []codegen.TypeInfo, scalars []ScalarInfo, enumLoo
 }
 
 // convertFields converts codegen.FieldInfo to tsgen.FieldInfo.
-func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*ScalarInfo, enumLookup codegen.EnumLookup, unionNames map[string]bool) []FieldInfo {
+func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*ScalarInfo, enumLookup codegen.EnumLookup, unionNames map[string]bool, keepNullJSONList bool) []FieldInfo {
 	fields := make([]FieldInfo, len(codegenFields))
 	for i, f := range codegenFields {
 		var scalarInfo *ScalarInfo
@@ -854,23 +861,24 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 		}
 
 		field := FieldInfo{
-			Name:             f.Name,
-			TSName:           f.TargetName,
-			Type:             f.Type,
-			TSType:           f.TargetType,
-			Required:         f.Required,
-			RequiredNull:     f.RequiredNull,
-			InternalMetadata: f.InternalMetadata,
-			Secret:           f.Secret,
-			IsArray:          f.IsArray,
-			IsArrayOfArrays:  f.IsArrayOfArrays,
-			IsMap:            f.IsMap,
-			IsScalar:         f.IsScalar,
-			Doc:              f.Doc(),
-			ScalarInfo:       scalarInfo,
-			Validations:      f.Validations,
-			Digits:           f.Digits,
-			IsUnion:          !f.IsScalar && (f.IsUnion || unionNames[f.Type]),
+			Name:                  f.Name,
+			TSName:                f.TargetName,
+			Type:                  f.Type,
+			TSType:                f.TargetType,
+			Required:              f.Required,
+			RequiredNull:          f.RequiredNull,
+			InternalMetadata:      f.InternalMetadata,
+			Secret:                f.Secret,
+			IsArray:               f.IsArray,
+			IsArrayOfArrays:       f.IsArrayOfArrays,
+			IsMap:                 f.IsMap,
+			IsScalar:              f.IsScalar,
+			Doc:                   f.Doc(),
+			ScalarInfo:            scalarInfo,
+			Validations:           f.Validations,
+			Digits:                f.Digits,
+			KeepsNullJSONElements: keepNullJSONList && f.IsArray && !f.IsMap && f.IsScalar && scalarInfo != nil && scalarInfo.IsAnyJSON,
+			IsUnion:               !f.IsScalar && (f.IsUnion || unionNames[f.Type]),
 		}
 
 		if f.Default != nil {
