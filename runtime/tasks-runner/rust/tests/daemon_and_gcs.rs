@@ -10,8 +10,9 @@ use base64::Engine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use superschematic_tasks_runner::{
-    open_output_store_with_auth, parse_args, ForgeClient, GitMode, HealthServer, HttpObjectStore,
-    OutputStore, ParsedArgs, PodsClient, Runner, RunnerConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
+    open_output_store_with_auth, parse_args, ExecutorMode, ForgeClient, GitMode, HealthServer,
+    HttpObjectStore, OutputStore, ParsedArgs, PodsClient, Runner, RunnerConfig,
+    DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -178,6 +179,7 @@ fn hex_sha256(bytes: &[u8]) -> String {
 
 fn base_runner_config(forge_url: String, pods_url: String, store_dir: &Path) -> RunnerConfig {
     RunnerConfig {
+        executor: ExecutorMode::Sandbox,
         forge_url,
         forge_token: None,
         pods_url,
@@ -187,6 +189,9 @@ fn base_runner_config(forge_url: String, pods_url: String, store_dir: &Path) -> 
         pods_image_ref: "local:shell".into(),
         pods_trust_class: "untrusted".into(),
         cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
         name: "daemon-runner".into(),
         trust_class: "untrusted-ci".into(),
         platform: "linux/amd64".into(),

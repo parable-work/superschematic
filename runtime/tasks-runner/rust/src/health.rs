@@ -11,7 +11,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::config::{RunnerConfig, RunnerServiceStatus};
+use crate::config::{ExecutorMode, RunnerConfig, RunnerServiceStatus};
 use crate::error::Error;
 
 /// Thread-safe handle to live runner health, readiness, and status metrics.
@@ -23,14 +23,19 @@ pub struct RunnerStateHandle {
 impl RunnerStateHandle {
     /// Initializes unbootstrapped runner status from `config`.
     pub fn from_config(config: &RunnerConfig) -> Self {
+        let default_profile = match config.executor {
+            ExecutorMode::Sandbox => "default",
+            ExecutorMode::Host => "host",
+        };
         Self {
             inner: Arc::new(RwLock::new(RunnerServiceStatus {
                 runner_id: None,
                 name: config.name.clone(),
                 trust_class: config.trust_class.clone(),
                 platform: config.platform.clone(),
+                executor: config.executor,
                 git_mode: config.git_mode,
-                sandbox_profile_id: Some(String::from("default")),
+                sandbox_profile_id: Some(String::from(default_profile)),
                 template_id: None,
                 healthy: false,
                 draining: false,
@@ -54,16 +59,16 @@ impl RunnerStateHandle {
         guard.healthy && !guard.draining
     }
 
-    /// Records bootstrap completion (`runner_id`, `template_id`, `sandbox_profile`).
+    /// Records bootstrap completion (`runner_id`, optional `template_id`, `sandbox_profile`).
     pub fn set_bootstrapped(
         &self,
         runner_id: String,
-        template_id: String,
+        template_id: Option<String>,
         sandbox_profile: String,
     ) {
         let mut guard = self.inner.write().expect("runner state lock poisoned");
         guard.runner_id = Some(runner_id);
-        guard.template_id = Some(template_id);
+        guard.template_id = template_id;
         guard.sandbox_profile_id = Some(sandbox_profile);
         guard.healthy = true;
     }

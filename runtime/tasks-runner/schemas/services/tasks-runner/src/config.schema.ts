@@ -8,8 +8,14 @@ export enum GitTransferMode {
   Clone = "clone"
 }
 
+export enum ExecutorMode {
+  Sandbox = "sandbox",
+  Host = "host"
+}
+
 @envVars
 export abstract class TasksRunnerEnvConfig {
+  TASKS_RUNNER_EXECUTOR: Default<ExecutorMode, ExecutorMode.Sandbox>;
   TASKS_RUNNER_FORGE_URL: Nullable<string>;
   TASKS_RUNNER_FORGE_TOKEN: Nullable<Secret<string>>;
   TASKS_RUNNER_PODS_URL: Nullable<string>;
@@ -17,6 +23,9 @@ export abstract class TasksRunnerEnvConfig {
   TASKS_RUNNER_PODS_TEMPLATE_ID: Nullable<string>;
   TASKS_RUNNER_PODS_IMAGE_REF: Default<string, "local:shell">;
   TASKS_RUNNER_PODS_TRUST_CLASS: Default<string, "untrusted">;
+  TASKS_RUNNER_TOOLCHAIN_DIGEST: Nullable<string>;
+  TASKS_RUNNER_HOST_WORKDIR: Nullable<string>;
+  TASKS_RUNNER_HOST_ENV_ALLOW: Nullable<string>;
   TASKS_RUNNER_NAME: Default<string, "tasks-runner-1">;
   TASKS_RUNNER_TRUST_CLASS: Default<string, "untrusted-ci">;
   TASKS_RUNNER_PLATFORM: Nullable<string>;
@@ -47,6 +56,7 @@ export abstract class RunnerServiceStatus {
   name: string;
   trustClass: string;
   platform: string;
+  executor: ExecutorMode;
   gitMode: GitTransferMode;
   sandboxProfileId: Nullable<string>;
   templateId: Nullable<string>;
