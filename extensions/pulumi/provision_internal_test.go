@@ -159,3 +159,76 @@ func TestExtraTargetsFromDeployment(t *testing.T) {
 		t.Fatalf("empty deployment returned %v, want empty", empty)
 	}
 }
+
+// TestRepointDefaultProvidersInDeployment covers both single-provider upgrades
+// (renaming `default_6_22_0` -> `default_6_25_0` in place) and interrupted
+// partial-upgrade states where both `default_6_22_0` and `default_6_25_0` exist
+// in the snapshot (merging into `default_6_25_0` and preserving snapshot order
+// so the provider precedes every resource that references it).
+func TestRepointDefaultProvidersInDeployment(t *testing.T) {
+	versions := map[string]string{"cloudflare": "6.25.0"}
+
+	// Case 1: clean upgrade with only the old default provider in state.
+	single := []byte(`{
+		"manifest": {"time": "2026-12-09T00:00:00Z"},
+		"resources": [
+			{"urn": "urn:pulumi:prod::shop::pulumi:pulumi:Stack::shop-prod", "type": "pulumi:pulumi:Stack"},
+			{"urn": "urn:pulumi:prod::shop::pulumi:providers:cloudflare::default_6_22_0", "id": "old-id", "type": "pulumi:providers:cloudflare", "inputs": {"version": "6.22.0"}, "outputs": {"version": "6.22.0"}},
+			{"urn": "urn:pulumi:prod::shop::pulumi:providers:cloudflare::explicit", "id": "exp-id", "type": "pulumi:providers:cloudflare", "inputs": {"version": "6.22.0"}},
+			{"urn": "urn:pulumi:prod::shop::cloudflare:index/worker:Worker::api.worker", "type": "cloudflare:index/worker:Worker", "provider": "urn:pulumi:prod::shop::pulumi:providers:cloudflare::default_6_22_0::old-id"}
+		]
+	}`)
+	got, changed, err := repointDefaultProvidersInDeployment(single, versions, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("expected single-provider deployment to change")
+	}
+	s := string(got)
+	if strings.Contains(s, "default_6_22_0") {
+		t.Fatalf("stale default provider remained:\n%s", s)
+	}
+	if !strings.Contains(s, `"urn":"urn:pulumi:prod::shop::pulumi:providers:cloudflare::default_6_25_0"`) ||
+		!strings.Contains(s, `"provider":"urn:pulumi:prod::shop::pulumi:providers:cloudflare::default_6_25_0::old-id"`) ||
+		!strings.Contains(s, `"version":"6.25.0"`) ||
+		!strings.Contains(s, `"urn":"urn:pulumi:prod::shop::pulumi:providers:cloudflare::explicit"`) {
+		t.Fatalf("unexpected rewritten deployment:\n%s", s)
+	}
+
+	// Re-running on an already-migrated deployment is a no-op.
+	if _, again, err := repointDefaultProvidersInDeployment(got, versions, nil); err != nil || again {
+		t.Fatalf("second pass changed=%v err=%v, want false nil", again, err)
+	}
+
+	// Case 2: interrupted upgrade where the new default provider was appended
+	// after an untargeted resource still referencing the old default provider.
+	split := []byte(`{
+		"resources": [
+			{"urn": "urn:pulumi:prod::shop::pulumi:pulumi:Stack::shop-prod", "type": "pulumi:pulumi:Stack"},
+			{"urn": "urn:pulumi:prod::shop::pulumi:providers:cloudflare::default_6_22_0", "id": "old-id", "type": "pulumi:providers:cloudflare", "inputs": {"version": "6.22.0"}, "outputs": {"version": "6.22.0"}},
+			{"urn": "urn:pulumi:prod::shop::cloudflare:index/workerVersion:WorkerVersion::api.version", "type": "cloudflare:index/workerVersion:WorkerVersion", "provider": "urn:pulumi:prod::shop::pulumi:providers:cloudflare::default_6_22_0::old-id"},
+			{"urn": "urn:pulumi:prod::shop::pulumi:providers:cloudflare::default_6_25_0", "id": "new-id", "type": "pulumi:providers:cloudflare", "inputs": {"version": "6.25.0"}, "outputs": {"version": "6.25.0"}},
+			{"urn": "urn:pulumi:prod::shop::cloudflare:index/worker:Worker::api.worker", "type": "cloudflare:index/worker:Worker", "provider": "urn:pulumi:prod::shop::pulumi:providers:cloudflare::default_6_25_0::new-id"}
+		]
+	}`)
+	merged, changed, err := repointDefaultProvidersInDeployment(split, versions, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("expected split-provider deployment to change")
+	}
+	ms := string(merged)
+	if strings.Contains(ms, "default_6_22_0") || strings.Contains(ms, "old-id") {
+		t.Fatalf("stale provider remained after merge:\n%s", ms)
+	}
+	provIdx := strings.Index(ms, `"urn":"urn:pulumi:prod::shop::pulumi:providers:cloudflare::default_6_25_0"`)
+	verIdx := strings.Index(ms, `"urn":"urn:pulumi:prod::shop::cloudflare:index/workerVersion:WorkerVersion::api.version"`)
+	if provIdx < 0 || verIdx < 0 || provIdx >= verIdx {
+		t.Fatalf("merged target provider must precede dependent resource (provIdx=%d verIdx=%d):\n%s", provIdx, verIdx, ms)
+	}
+	if !strings.Contains(ms, `"provider":"urn:pulumi:prod::shop::pulumi:providers:cloudflare::default_6_25_0::new-id"`) {
+		t.Fatalf("dependent resource not repointed to new provider:\n%s", ms)
+	}
+}
