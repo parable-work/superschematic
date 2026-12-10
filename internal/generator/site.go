@@ -2,13 +2,11 @@ package generator
 
 import (
 	"fmt"
-	"slices"
 
-	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/generator/sitegen"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
-	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -101,12 +99,12 @@ func (r run) siteSDKs(service string) bool {
 	return outputs.SDKEnabled(LangTypeScript)
 }
 
-// siteLiveReads returns the @subscribable operations of an API the site
-// calls, `<namespace>.<operation>` as the live client beside its SDK names
-// them (#698), which a site's scaffold reads it through. It reads the
-// API's schema, and names none when it cannot, so the scaffold reads the
-// API through its SDK alone.
-func (r run) siteLiveReads(service string) []string {
+// siteLiveReads returns the reads of the live client beside the SDK of an
+// API the site calls, `<namespace>.<operation>` as the client names them
+// (#698), each with whether it takes an argument, which a site's scaffold
+// reads it through. It reads the API's schema, and names none when it
+// cannot, so the scaffold reads the API through its SDK alone.
+func (r run) siteLiveReads(service string) []sdkgen.LiveReadSignature {
 	if r.LoadDependency == nil || r.Options.LoadDependency == nil {
 		return nil
 	}
@@ -114,18 +112,5 @@ func (r run) siteLiveReads(service string) []string {
 	if err != nil || schema == nil {
 		return nil
 	}
-	var reads []string
-	for _, set := range schema.OperationSets {
-		if set == nil {
-			continue
-		}
-		namespace := tsutil.ToCamelCase(codegen.OperationNamespace(set.Name))
-		for _, op := range set.Operations {
-			if op != nil && op.Subscribable != nil {
-				reads = append(reads, namespace+"."+op.Name)
-			}
-		}
-	}
-	slices.Sort(reads)
-	return reads
+	return sdkgen.LiveReadSignatures(schema)
 }

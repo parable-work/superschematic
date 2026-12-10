@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/sitegen"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
@@ -23,18 +24,20 @@ func shopWeb() *ir.Schema {
 	}
 }
 
-// liveReads names shop-api's live reads alone.
-func liveReads(service string) []string {
+// liveReads names shop-api's live reads alone: getOrder, which takes the
+// order's id, and listProducts, which takes no argument.
+func liveReads(service string) []sdkgen.LiveReadSignature {
 	if service == "shop-api" {
-		return []string{"order.getOrder", "product.listProducts"}
+		return []sdkgen.LiveReadSignature{{Operation: "order.getOrder"}, {Operation: "product.listProducts", NoArguments: true}}
 	}
 	return nil
 }
 
 // TestTheScaffoldReadsAnAPIThroughItsLiveClient (#698): the scaffold's
 // src/main.ts opens the live client beside the SDK of each API with a
-// @subscribable operation, naming its reads, and lists the rest by their
-// address alone; a scaffold told of no live reads opens none.
+// @subscribable operation, naming its reads, reads the first that takes no
+// argument and shows its state, and lists the rest by their address alone;
+// a scaffold told of no live reads opens none.
 func TestTheScaffoldReadsAnAPIThroughItsLiveClient(t *testing.T) {
 	site, err := sitegen.Of(shopWeb(), naming.Default(), nil, liveReads)
 	if err != nil {
@@ -48,9 +51,10 @@ func TestTheScaffoldReadsAnAPIThroughItsLiveClient(t *testing.T) {
 	for _, want := range []string{
 		"import { ShopApiLive } from '@schemas/shop-api-sdk/live';",
 		"      // shop-api: order.getOrder, product.listProducts\n      shopApi: new ShopApiLive(apis.shopApi.client()),",
-		"//   const query = live.shopApi.order.getOrder(...);",
 		"${name in live ? ', read live' : ''}",
 		"read through the live client\n// beside its SDK (#698)",
+		"    const query = live.shopApi.product.listProducts();\n",
+		"    query.subscribe(show);\n",
 	} {
 		if !strings.Contains(main, want) {
 			t.Errorf("main.ts lacks %q:\n%s", want, main)
@@ -75,10 +79,30 @@ func TestTheScaffoldReadsAnAPIThroughItsLiveClient(t *testing.T) {
 		t.Errorf("a scaffold with no live reads opens a live client:\n%s", main)
 	}
 
+	// An API whose every read takes an argument is opened, its first read
+	// named for the site to call.
+	withArgs, err := sitegen.Of(shopWeb(), naming.Default(), nil, func(service string) []sdkgen.LiveReadSignature {
+		if service == "shop-api" {
+			return []sdkgen.LiveReadSignature{{Operation: "order.getOrder"}}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withArgsDir := filepath.Join(t.TempDir(), "shop-web")
+	if _, err := withArgs.Write(withArgsDir); err != nil {
+		t.Fatal(err)
+	}
+	main = readFile(t, filepath.Join(withArgsDir, "src", "main.ts"))
+	if !strings.Contains(main, "//   const query = live.shopApi.order.getOrder(...);") || strings.Contains(main, "query.subscribe(show)") {
+		t.Errorf("a scaffold whose reads all take an argument should name the first and read none:\n%s", main)
+	}
+
 	// A build of a site already scaffolded writes its config alone, and
 	// reads no API's schema for it.
 	asked := false
-	again, err := sitegen.Of(shopWeb(), naming.Default(), nil, func(string) []string { asked = true; return nil })
+	again, err := sitegen.Of(shopWeb(), naming.Default(), nil, func(string) []sdkgen.LiveReadSignature { asked = true; return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,8 +146,25 @@ export class ` + class + `SDK { constructor(public readonly config: SDKConfig) {
 		if live {
 			files["live.ts"] = `import type { ` + class + `SDK } from './index';
 export class Store {}
+export type QueryState<T> =
+  | { readonly status: 'loading' }
+  | { readonly status: 'success'; readonly data: T; readonly stale?: boolean }
+  | { readonly status: 'error'; readonly error: Error };
+export interface Query<T> {
+  readonly key: string;
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): QueryState<T>;
+  retry(): void;
+}
+export interface Product { readonly id: string; readonly name: string }
+export class ProductLive {
+  listProducts(params?: { filter?: { inStock?: boolean } }): Query<Product[]> {
+    throw new Error(String(params));
+  }
+}
 export class ` + class + `Live {
   public readonly store: Store;
+  public readonly product = new ProductLive();
   constructor(public readonly sdk: ` + class + `SDK, options: object | Store = {}) {
     this.store = options instanceof Store ? options : new Store();
   }

@@ -102,15 +102,23 @@ An API with a `@subscribable` operation has a
 [live client](/superschematic/guides/subscriptions/#the-typescript-live-client-and-react-hooks)
 beside its SDK (#698), and the scaffold's `src/main.ts` reads it through
 that client: it opens one per such API over the API's `client()`, and
-names in a comment the operations it reads, with a read to start from:
+names in a comment the operations it reads. It reads the first that takes
+no argument, one with no path parameter and no required query parameter,
+and shows each state the read reaches, loading, the result as JSON, or
+the error:
 
 ```ts
 import { ShopApiLive } from "@acme/shop-api-sdk/live";
 
 const live = { shopApi: new ShopApiLive(apis.shopApi.client()) };
-const query = live.shopApi.product.listProducts({ filter: { inStock: true } });
-const stop = query.subscribe(() => show(query.getSnapshot()));
+const query = live.shopApi.product.listProducts();
+query.subscribe(show);
 ```
+
+When every read takes an argument, which the scaffold cannot know, it
+names the first in a comment to start from. A read that needs a signed-in
+user shows its `401` until the client carries the user's token,
+`apis.shopApi.client({ auth: { token } })`.
 
 The scaffold reads each API's schema once for this, when it writes the
 package; an API it cannot read, or one with no `@subscribable` operation,
