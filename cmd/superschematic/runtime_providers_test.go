@@ -209,3 +209,58 @@ func TestRuntimeProvidersExampleRefusals(t *testing.T) {
 		})
 	}
 }
+
+// checkRuntimeProviders copies examples/runtime-providers into a project,
+// lets edit change the stack's schema, and runs `check` of its services
+// with the installed binary. It returns the check's output, the project
+// and its error.
+func checkRuntimeProviders(t *testing.T, edit func(stack string) string) (string, string, error) {
+	t.Helper()
+	project, schemasRoot := runtimeProvidersProject(t, edit)
+	t.Chdir(project)
+	buf := new(bytes.Buffer)
+	root := cli.New(cli.Config{Name: "superschematic"}, extensions()...)
+	root.SetOut(buf)
+	root.SetErr(new(bytes.Buffer))
+	root.SetIn(strings.NewReader(""))
+	root.SetArgs([]string{"check", filepath.Join(schemasRoot, "services")})
+	err := root.Execute()
+	return buf.String(), project, err
+}
+
+// TestCheckResolvesTheStacksEnvironments (#1130): check of a stack
+// resolves each of its environments as the build does and writes
+// nothing. With Dev's SMS left unset, notes-api's notifications have no
+// channel adapter, and check fails with the build's no-provider refusal,
+// once, at the file that declares the stack; with it set, check passes.
+func TestCheckResolvesTheStacksEnvironments(t *testing.T) {
+	t.Run("every slot set", func(t *testing.T) {
+		out, project, err := checkRuntimeProviders(t, nil)
+		if err != nil {
+			t.Fatalf("check of the example: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(project, "schemas", "dist")); !os.IsNotExist(err) {
+			t.Errorf("check wrote under dist/: %v", err)
+		}
+	})
+	t.Run("SMS unset", func(t *testing.T) {
+		out, project, err := checkRuntimeProviders(t, func(s string) string {
+			return strings.Replace(s, `        SMS: "sms-relay-a",
+        SMS_URL: "http://127.0.0.1:4310",
+`, "", 1)
+		})
+		if err == nil {
+			t.Fatalf("check passed an environment that leaves SMS unset:\n%s", out)
+		}
+		want := "stack notes-stack environment Dev does not resolve: no-provider: environment Dev runs server notes-api, whose API notes-api uses notifications, which needs a channel adapter, and the environment configures none: set SMS to one of sms-relay-a, sms-relay-b in its env (D159)"
+		if got := strings.Count(out, "no-provider:"); got != 1 || !strings.Contains(out, want) {
+			t.Fatalf("check answered\n%s\nwant one refusal that says %q", out, want)
+		}
+		if !strings.Contains(out, filepath.Join("notes-stack", "src", "stack.schema.ts")+": error: ") {
+			t.Errorf("check did not report the refusal at the stack's file:\n%s", out)
+		}
+		if _, err := os.Stat(filepath.Join(project, "schemas", "dist")); !os.IsNotExist(err) {
+			t.Errorf("check wrote under dist/: %v", err)
+		}
+	})
+}

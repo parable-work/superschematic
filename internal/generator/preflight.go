@@ -3,10 +3,14 @@ package generator
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
+	"github.com/parable-work/superschematic/internal/generator/stackgen"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
+	"github.com/parable-work/superschematic/internal/loader/verify"
+	"github.com/parable-work/superschematic/internal/stack"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -25,7 +29,10 @@ import (
 //     and each called API's outputs.sdk.<lang>;
 //   - the keys of Encrypted<T> fields (D85): a DB service's config names
 //     one, and each API server that opens the DB's ORM holds that secret in
-//     its @envVars (checkEncryptionKeys).
+//     its @envVars (checkEncryptionKeys);
+//   - a Stack service's environments (checkStack, #1130): each resolves as
+//     the stack generator resolves it, a provider of each runtime feature
+//     its APIs use among the checks, with nothing written.
 //
 // Dependencies absent from opts.DependencyConfig are skipped rather than
 // failing.
@@ -86,7 +93,81 @@ func CheckPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Opti
 	if err := r.checkEncryptionKeys(enabled); err != nil {
 		problems = append(problems, err)
 	}
+	if err := r.checkStack(); err != nil {
+		problems = append(problems, err)
+	}
 	return errors.Join(problems...)
+}
+
+// checkStack resolves every environment of the stack a Stack service
+// declares, as the stack generator does before it writes them
+// (stackgen.Resolve), and writes nothing (#1130). Resolution reads the
+// declared stack and the facts of the services it reaches, nothing a
+// generator built, so each refusal it makes is the build's: each is a
+// diagnostic at the file that declares the stack. What reads a built
+// output (an app's extensions, the server entrypoints) stays the build's.
+func (r run) checkStack() error {
+	if r.Schema.Kind != ir.SchemaKindStack {
+		return nil
+	}
+	st := ir.StackOf(r.Schema)
+	if st == nil {
+		return nil
+	}
+	c := r.GenerateContext
+	if c.Options.LoadDependencyConfig == nil && c.Options.DependencyConfig != nil {
+		known := c.Options.DependencyConfig
+		c.Options.LoadDependencyConfig = func(name string) (*schemaconfig.SchemaConfig, error) {
+			if cfg, ok := known(name); ok {
+				return cfg, nil
+			}
+			return nil, fmt.Errorf("schema service %s not found", name)
+		}
+	}
+	services, err := stackgen.Services(c, st)
+	if err != nil {
+		return err
+	}
+	_, err = stackgen.Resolve(c, st, services)
+	if err == nil {
+		return nil
+	}
+	file := stackFile(r.Schema)
+	var problems []error
+	for _, failure := range unjoin(err) {
+		var errs *stack.Errors
+		if !errors.As(failure, &errs) {
+			problems = append(problems, failure)
+			continue
+		}
+		for _, e := range errs.List {
+			problems = append(problems, &verify.Diagnostic{
+				Severity: verify.SeverityError,
+				File:     file,
+				Msg:      fmt.Sprintf("stack %s environment %s does not resolve: %s: %s", errs.Stack, errs.Environment, e.Code, e.Message),
+			})
+		}
+	}
+	return errors.Join(problems...)
+}
+
+// stackFile is the file of schema's class that declares @stack, "" when
+// none does.
+func stackFile(schema *ir.Schema) string {
+	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
+		if td := schema.Types[name]; td != nil && td.Stack != nil {
+			return td.Owner
+		}
+	}
+	return ""
+}
+
+// unjoin is the errors err joins, or err alone.
+func unjoin(err error) []error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return joined.Unwrap()
+	}
+	return []error{err}
 }
 
 // checkEncryptionKeys refuses what a build refuses of the keys of

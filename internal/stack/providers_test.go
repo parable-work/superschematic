@@ -94,6 +94,23 @@ func TestAFeatureNeedsAProviderOfItsInterface(t *testing.T) {
 	}
 }
 
+// TestAFeatureWithNoProviderIsOneRefusal (#1130): an environment that runs
+// shop-api's server and its jobs with SMS unset is refused once for the
+// feature, naming every deployable it holds for, not once per deployable.
+func TestAFeatureWithNoProviderIsOneRefusal(t *testing.T) {
+	s, services := providerShop(true, nil)
+	service(services, "shop-api").Jobs = []ir.Job{{Name: "Digest"}, {Name: "Prune"}}
+	_, errs := resolve(t, assemble(t), s, services, "Staging")
+	got := errs.Of(stack.CodeNoProvider)
+	if len(got) != 1 {
+		t.Fatalf("%d no-provider refusals, want one:\n%v", len(got), errs)
+	}
+	want := "environment Staging runs server shop-api, job shop-api-digest and job shop-api-prune, whose API shop-api uses notices, which needs a channel adapter, and the environment configures none: set SMS to one of relay-a, relay-b in its env (D159)"
+	if got[0].Message != want {
+		t.Errorf("refusal = %q, want %q", got[0].Message, want)
+	}
+}
+
 // TestEmailConfirmationRequiresAnEmailChannelProvider (#815): a feature that
 // names a ChannelKind (email confirmation needing "email") is not satisfied by
 // an SMS-only channel provider or a channel provider with no channelKind, and

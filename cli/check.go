@@ -80,7 +80,9 @@ depends on them, and prints each result as it lands; with --json, one
 document per line. It runs until interrupted and never exits on errors.
 
 Check covers schema verification, query and projection locks,
-cross-service output-language switches, encryption keys, and existing
+cross-service output-language switches, encryption keys, a Stack
+service's environments, each resolved as a build resolves it (a runtime
+provider for each feature its APIs use among the checks), and existing
 scaffold manifests (site and API package.json, Cargo.toml and go.mod, as
 warnings) without writing under dist/. Checks that inspect stack-level
 implementation files, and those that read a generator's built output
@@ -639,9 +641,10 @@ func (l *checkLoad) check(service buildplan.Service) {
 		}
 		// What a build refuses before or while its generators run:
 		// cross-service output-language switches (outputs.types and
-		// outputs.sdk), the keys of Encrypted<T> fields and behaviors a
-		// generator does not render, checked without writing any files
-		// under dist/ (#649).
+		// outputs.sdk), the keys of Encrypted<T> fields, behaviors a
+		// generator does not render (#649) and a Stack's environments
+		// that do not resolve (#1130), checked without writing any files
+		// under dist/.
 		if err := l.checkPreflight(schema, cfg); err != nil {
 			result.failed = true
 			for _, d := range diagnosticsOf(err, service.Dir, result.blockedBy) {
@@ -717,6 +720,7 @@ func (l *checkLoad) checkScaffoldDependencies(schema *ir.Schema, cfg *schemaconf
 func (l *checkLoad) checkPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) error {
 	c := l.checker
 	return generator.CheckPreflight(schema, cfg, generator.Options{
+		SchemasRoot:    c.schemasRoot,
 		Naming:         c.names,
 		Registry:       c.reg,
 		LoadDependency: l.dependency,
