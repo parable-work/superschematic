@@ -75,15 +75,14 @@ var workflowCases = []string{
 
 // workflowPostgresCases are the cases workflow.test.ts runs through the
 // generated repository on Postgres alone, by their whole names: the
-// adapter has no upsert of its own, and on SQLite a table that composes
-// behaviors upserts a row at a time (D182).
+// adapter has no upsert of its own.
 var workflowPostgresCases = []string{
 	"an upsert by a unique key inserts a new row with what the core's create gives it, and updates a held row's own fields, its states kept",
 }
 
 // workflowSQLiteCases are the cases workflow.test.ts runs through the
 // generated repository on SQLite alone (D182), by their whole names: an
-// upsert of one row, and the refusal of one of many.
+// upsert of one row, and of many in one transaction (#663).
 var workflowSQLiteCases = []string{
 	"an upsert by a unique key inserts a new row with what the core's create gives it, and updates a held row's own fields, its states kept, on SQLite",
 }
