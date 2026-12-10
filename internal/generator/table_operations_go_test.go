@@ -66,6 +66,34 @@ var tableOperationCases = []string{
 // search and filters of every kind, a row rule and its override
 // permission (D108), and the one operation the project writes. The test skips without the database and in -short mode.
 func TestTableOperationsGoServerServesItsTables(t *testing.T) {
+	serveTrackerTables(t, nil)
+}
+
+// TestTableOperationsGoServerServesInputBodies runs the same scenario with
+// every body of fixture-tracker-api's table operations an APIInput, as a
+// JSON-declared schema may declare one, not a view: typegen declares each
+// optional member of an input InputField[T], whose Value the handlers read,
+// so an update sets a member present, leaves one absent, and clears a
+// nullable column at an explicit null, as it does from a view.
+func TestTableOperationsGoServerServesInputBodies(t *testing.T) {
+	serveTrackerTables(t, trackerBodiesAsInputs)
+}
+
+// trackerBodiesAsInputs makes every body fixture-tracker-api's table
+// operations take, each a @source class named ...Input, an APIInput.
+func trackerBodiesAsInputs(api *ir.Schema) {
+	for name, def := range api.Types {
+		if def.Source != nil && strings.HasSuffix(name, "Input") {
+			def.Role = ir.RoleAPIInput
+		}
+	}
+}
+
+// serveTrackerTables is TestTableOperationsGoServerServesItsTables, with
+// api, when not nil, changing fixture-tracker-api's schema before the
+// build.
+func serveTrackerTables(t *testing.T, api func(*ir.Schema)) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping the generated Go server's table operations in -short mode")
 	}
@@ -82,6 +110,9 @@ func TestTableOperationsGoServerServesItsTables(t *testing.T) {
 		schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, service))
 		if err != nil {
 			t.Fatalf("load %s: %v", service, err)
+		}
+		if service == "fixture-tracker-api" && api != nil {
+			api(schema)
 		}
 		if _, err := Run(schema, cfg, Options{
 			OutputRoot:     outputRoot,
