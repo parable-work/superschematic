@@ -204,7 +204,7 @@ async fn runtime_providers_in_the_rust_server() {
         // embeds.
         let model = dev.providers.model("MODEL").unwrap();
         let turn = |content: &str, untrusted: bool| ModelTurn {
-            messages: vec![ModelMessage { role: ModelRole::User, content: content.into(), tool_call_id: None, tool_calls: Vec::new(), provider_state: None, untrusted }],
+            messages: vec![ModelMessage { role: ModelRole::User, content: content.into(), blocks: Vec::new(), tool_call_id: None, tool_name: None, tool_calls: Vec::new(), provider_state: None, untrusted }],
             tools: vec![ModelTool { name: "lookup".into(), description: "Looks a note up.".into(), input_schema: serde_json::Map::new() }],
             ..ModelTurn::default()
         };
@@ -225,7 +225,7 @@ async fn runtime_providers_in_the_rust_server() {
         let mut pgm = b"P5\n4 2\n255\n".to_vec();
         pgm.extend_from_slice(&[0, 0, 255, 255, 0, 0, 255, 255]);
         let image = FileInput { media_type: "image/x-portable-graymap".into(), bytes: pgm, name: None };
-        let thumb = files.preview(&image, &PreviewOptions { max_width: Some(2), max_height: Some(1) }).await.unwrap().unwrap();
+        let thumb = files.preview(&image, &PreviewOptions { max_width: Some(2), max_height: Some(1), format: None }).await.unwrap().unwrap();
         assert_eq!((thumb.width, thumb.height, thumb.bytes.ends_with(&[0, 255])), (2, 1, true));
         assert!(files.extract_text(&image).await.unwrap().is_none());
         // The sandbox runs an instance as a local process, and its secrets
@@ -312,9 +312,9 @@ async fn runtime_providers_in_the_rust_server() {
             },
         );
         let vault = dev.providers.credentials("VAULT").unwrap();
-        let listed = vault.list(&CredentialQuery { site: Some("https://reports.test/login".into()) }).await.unwrap();
+        let listed = vault.list(&CredentialQuery { site: Some("https://reports.test/login".into()), kind: None }).await.unwrap();
         assert_eq!(listed.iter().map(|l| (l.reference.as_str(), l.title.as_str())).collect::<Vec<_>>(), [("vault://ops/reports-api/password", "Reports API")]);
-        assert!(vault.list(&CredentialQuery { site: Some("https://elsewhere.test".into()) }).await.unwrap().is_empty());
+        assert!(vault.list(&CredentialQuery { site: Some("https://elsewhere.test".into()), kind: None }).await.unwrap().is_empty());
         let runner = Headers::default();
         let records = Mutex::new(Vec::new());
         let keep = |use_: &api::runtime::providers::CredentialUse| records.lock().unwrap().push(use_.clone());
