@@ -162,9 +162,9 @@ async function main(): Promise<void> {
   // The handlers of its @manualRouteRegistration operations, which its
   // router mounts behind each one's auth gate (D51).
   const tsShopManualRoutes = await construct('ts-shop', 'manual routes', () => tsShopImpl.createManualRoutes(tsShopDeps));
-  app.route('/', tsShopApi.buildRouter(tsShopImplementations, { authenticate: tsShopAuthenticate, manualRoutes: tsShopManualRoutes, ...tsShopApi.matcherOptionsOf(tsShopImpl), rateLimit: { store: memoryStoreRateLimitStore(tsCacheStore, 'ts-shop') } }));
+  app.route('/', tsShopApi.buildRouter(tsShopImplementations, { authenticate: tsShopAuthenticate, manualRoutes: tsShopManualRoutes, ...tsShopApi.matcherOptionsOf(tsShopImpl), rateLimit: { store: memoryStoreRateLimitStore(tsCacheStore, 'ts-shop') }, logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
 
   // A site's browser calls an API here from the site's origin: each API a
   // site calls answers CORS for the origins its CORS field lists, the API a

@@ -79,9 +79,9 @@ async function build(): Promise<Handle> {
     logger: logger.child({ api: 'ts-pricing' }),
   };
   const tsPricingImplementations = await construct('ts-pricing', 'implementation', () => tsPricingImpl.create(tsPricingDeps));
-  app.route('/', tsPricingApi.buildRouter(tsPricingImplementations, { authenticateService: serviceAuthenticator(tsPricingConfig.TS_PRICING_CALLERS) }));
+  app.route('/', tsPricingApi.buildRouter(tsPricingImplementations, { authenticateService: serviceAuthenticator(tsPricingConfig.TS_PRICING_CALLERS), logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
   const dispatch: Handle = (request, ctx) =>
     app.fetch(request, {
       requestIP,

@@ -135,9 +135,9 @@ async function main(): Promise<void> {
     logger: logger.child({ api: 'ts-notes' }),
   };
   const tsNotesImplementations = await construct('ts-notes', 'implementation', () => tsNotesImpl.create(tsNotesDeps));
-  app.route('/', tsNotesApi.buildRouter(tsNotesImplementations));
+  app.route('/', tsNotesApi.buildRouter(tsNotesImplementations, { logger }));
   app.notFound(notFoundHandler());
-  app.onError(errorHandler());
+  app.onError(errorHandler(undefined, { logger }));
 
   const bun = (globalThis as unknown as { Bun: BunRuntime }).Bun;
   let server: BunServer;

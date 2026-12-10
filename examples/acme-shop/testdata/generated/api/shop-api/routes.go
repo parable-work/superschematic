@@ -604,6 +604,7 @@ func createProductListProductsHandler(impl ProductImplementation, sub *subscriba
 				w,
 				r,
 				sub,
+				"listProducts",
 				subscribableProductListProductsHandlerConfig,
 				pathParams,
 				func(subCtx context.Context, subReq *gohttp.Request) (any, error) {
