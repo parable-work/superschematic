@@ -1271,6 +1271,7 @@ export interface TaskDecl {
   run: string[];
   sections?: { [key: string]: { [key: string]: unknown } };
   services?: TaskService[];
+  toolchain?: string;
   uses?: TaskUse[];
 }
 
@@ -1294,6 +1295,7 @@ export interface TaskFamilyDecl {
   run: string[];
   sections?: { [key: string]: { [key: string]: unknown } };
   services?: TaskService[];
+  toolchain?: string;
   unitOverrides?: { [key: string]: TaskFamilyUnitOverride };
   unitSections?: { [key: string]: { [key: string]: { [key: string]: unknown } } };
   uses?: TaskUse[];
@@ -1347,6 +1349,7 @@ export interface TasksDecl {
   image?: string;
   platform?: string;
   sections?: { [key: string]: { [key: string]: unknown } };
+  toolchain?: string;
 }
 
 export interface TeamDef {

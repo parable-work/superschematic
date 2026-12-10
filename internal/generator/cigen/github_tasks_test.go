@@ -2842,3 +2842,42 @@ func TestGitHubTasksFamilyUnitOverrides(t *testing.T) {
 		t.Errorf("expected error for per-unit run override on GitHub, got %v", err)
 	}
 }
+
+func TestGitHubTasksToolchainWithoutContainer(t *testing.T) {
+	file := &tasks.File{
+		Version:  tasks.FileVersion,
+		Image:    "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918",
+		Platform: "linux/amd64",
+		Sections: map[string]json.RawMessage{
+			"github": json.RawMessage(`{"on":{"push":{}},"imageRepository":"ghcr.io/acme/ci","reuse":{}}`),
+		},
+		Tasks: map[string]tasks.Task{
+			"mac-test": {
+				Run:       []string{"swift", "test"},
+				Platform:  "darwin/arm64",
+				Toolchain: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+				Hermetic:  true,
+				Sections:  map[string]json.RawMessage{"github": json.RawMessage(`{"runsOn":"macos-15"}`)},
+			},
+		},
+	}
+	wfBytes, err := renderReuse(t, file, "ci/tasks.json")
+	if err != nil {
+		t.Fatalf("renderReuse: %v", err)
+	}
+	wf := string(wfBytes)
+	if !strings.Contains(wf, "runs-on: macos-15") {
+		t.Errorf("expected macos-15 runner:\n%s", wf)
+	}
+	// mac-test job must not emit a container block, while still reusing its key.
+	_, afterMac, ok := strings.Cut(wf, "\n  mac-test:\n")
+	if !ok {
+		t.Fatalf("missing mac-test job:\n%s", wf)
+	}
+	if strings.Contains(afterMac, "container:") {
+		t.Errorf("toolchain task should not emit container block:\n%s", afterMac)
+	}
+	if !strings.Contains(afterMac, "needs.plan.outputs.mac-test") {
+		t.Errorf("hermetic toolchain task should reuse pass by key:\n%s", afterMac)
+	}
+}

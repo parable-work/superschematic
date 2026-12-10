@@ -115,6 +115,17 @@ export abstract class NamedByString {}
 @task({ run: ["true"], image: "ubuntu:24.04" })
 export abstract class Tagged {}
 
+@task({
+  run: ["swift", "test"],
+  platform: "darwin/arm64",
+  toolchain: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+})
+export abstract class DarwinNativeTask {}
+
+// @ts-expect-error a toolchain is a digest, not a version string
+@task({ run: ["true"], toolchain: "xcode-16" })
+export abstract class TaggedToolchain {}
+
 // @ts-expect-error a service container's image holds its digest
 @task({ run: ["true"], services: [{ name: "postgres", image: "postgres:16" }] })
 export abstract class TaggedService {}

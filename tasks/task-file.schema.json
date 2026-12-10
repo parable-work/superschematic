@@ -16,6 +16,10 @@
       "description": "The digest of the image a task runs from unless it names its own. The plan command ships in it.",
       "$ref": "#/$defs/image"
     },
+    "toolchain": {
+      "description": "The digest of the pinned non-container toolchain environment a task runs with unless it names its own. Mutually exclusive with image.",
+      "$ref": "#/$defs/image"
+    },
     "platform": {
       "description": "The platform a task runs on unless it names its own.",
       "$ref": "#/$defs/platform"
@@ -99,6 +103,10 @@
           "description": "The digest of the image this task runs from, in place of the file's.",
           "$ref": "#/$defs/image"
         },
+        "toolchain": {
+          "description": "The digest of the pinned non-container toolchain environment this task runs with, in place of the file's. Mutually exclusive with image.",
+          "$ref": "#/$defs/image"
+        },
         "platform": {
           "description": "The platform this task runs on, in place of the file's.",
           "$ref": "#/$defs/platform"
@@ -164,6 +172,10 @@
         },
         "image": {
           "description": "The digest of the image this family runs from, in place of the file's.",
+          "$ref": "#/$defs/image"
+        },
+        "toolchain": {
+          "description": "The digest of the pinned non-container toolchain environment this family runs with, in place of the file's. Mutually exclusive with image.",
           "$ref": "#/$defs/image"
         },
         "platform": {

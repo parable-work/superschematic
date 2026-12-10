@@ -79,10 +79,13 @@ type File struct {
 	Version int `json:"version"`
 
 	// Image is the digest of the image a task runs from unless it names
-	// its own, and the image that holds the plan command. Platform is the
-	// platform a task runs on unless it names its own.
-	Image    string `json:"image,omitempty"`
-	Platform string `json:"platform,omitempty"`
+	// its own, and the image that holds the plan command. Toolchain is the
+	// digest of a pinned non-container environment a task runs in unless it
+	// names its own; Image and Toolchain are mutually exclusive. Platform is
+	// the platform a task runs on unless it names its own.
+	Image     string `json:"image,omitempty"`
+	Toolchain string `json:"toolchain,omitempty"`
+	Platform  string `json:"platform,omitempty"`
 
 	// Tasks are the tasks by name.
 	Tasks map[string]Task `json:"tasks"`
@@ -124,9 +127,12 @@ type Task struct {
 	// Env is the environment the command starts with.
 	Env map[string]string `json:"env,omitempty"`
 
-	// Image and Platform replace the file's for this task.
-	Image    string `json:"image,omitempty"`
-	Platform string `json:"platform,omitempty"`
+	// Image, Toolchain, and Platform replace the file's for this task.
+	// Image and Toolchain are mutually exclusive; setting one suppresses the
+	// file's default for the other.
+	Image     string `json:"image,omitempty"`
+	Toolchain string `json:"toolchain,omitempty"`
+	Platform  string `json:"platform,omitempty"`
 
 	// Hermetic is false for a task whose result its inputs do not decide.
 	// It has no key and is never reused, and its outputs are a run's.
@@ -199,6 +205,7 @@ type Family struct {
 	Services      []Service                             `json:"services,omitempty"`
 	Env           map[string]string                     `json:"env,omitempty"`
 	Image         string                                `json:"image,omitempty"`
+	Toolchain     string                                `json:"toolchain,omitempty"`
 	Platform      string                                `json:"platform,omitempty"`
 	Hermetic      bool                                  `json:"hermetic"`
 	Sections      map[string]json.RawMessage            `json:"sections,omitempty"`
@@ -230,27 +237,45 @@ type Service struct {
 	Image string `json:"image"`
 }
 
-// Work is the work fields of a task with the image and the platform in
-// effect: what the work hash covers.
+// Work is the work fields of a task with the image or toolchain and the
+// platform in effect: what the work hash covers.
 type Work struct {
-	Run      []string          `json:"run"`
-	Inputs   []Input           `json:"inputs,omitempty"`
-	Uses     []Use             `json:"uses,omitempty"`
-	Outputs  []Output          `json:"outputs,omitempty"`
-	Services []Service         `json:"services,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
-	Image    string            `json:"image,omitempty"`
-	Platform string            `json:"platform,omitempty"`
-	Hermetic bool              `json:"hermetic"`
+	Run       []string          `json:"run"`
+	Inputs    []Input           `json:"inputs,omitempty"`
+	Uses      []Use             `json:"uses,omitempty"`
+	Outputs   []Output          `json:"outputs,omitempty"`
+	Services  []Service         `json:"services,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Image     string            `json:"image,omitempty"`
+	Toolchain string            `json:"toolchain,omitempty"`
+	Platform  string            `json:"platform,omitempty"`
+	Hermetic  bool              `json:"hermetic"`
 }
 
-// ImageOf is the image the task named name runs from: its own, or the
-// file's.
+// ImageOf is the image the task named name runs from: its own, empty when it
+// names a toolchain, or the file's default.
 func (f *File) ImageOf(name string) string {
-	if image := f.Tasks[name].Image; image != "" {
-		return image
+	t := f.Tasks[name]
+	if t.Image != "" {
+		return t.Image
+	}
+	if t.Toolchain != "" {
+		return ""
 	}
 	return f.Image
+}
+
+// ToolchainOf is the toolchain digest the task named name runs with: its own,
+// empty when it names an image, or the file's default.
+func (f *File) ToolchainOf(name string) string {
+	t := f.Tasks[name]
+	if t.Toolchain != "" {
+		return t.Toolchain
+	}
+	if t.Image != "" {
+		return ""
+	}
+	return f.Toolchain
 }
 
 // PlatformOf is the platform the task named name runs on: its own, or the
@@ -263,12 +288,29 @@ func (f *File) PlatformOf(name string) string {
 }
 
 // ImageOfFamily is the image the task family named name runs from: its own,
-// or the file's.
+// empty when it names a toolchain, or the file's default.
 func (f *File) ImageOfFamily(name string) string {
-	if image := f.Families[name].Image; image != "" {
-		return image
+	fam := f.Families[name]
+	if fam.Image != "" {
+		return fam.Image
+	}
+	if fam.Toolchain != "" {
+		return ""
 	}
 	return f.Image
+}
+
+// ToolchainOfFamily is the toolchain digest the task family named name runs
+// with: its own, empty when it names an image, or the file's default.
+func (f *File) ToolchainOfFamily(name string) string {
+	fam := f.Families[name]
+	if fam.Toolchain != "" {
+		return fam.Toolchain
+	}
+	if fam.Image != "" {
+		return ""
+	}
+	return f.Toolchain
 }
 
 // PlatformOfFamily is the platform the task family named name runs on: its
@@ -284,15 +326,16 @@ func (f *File) PlatformOfFamily(name string) string {
 func (f *File) Work(name string) Work {
 	task := f.Tasks[name]
 	return Work{
-		Run:      task.Run,
-		Inputs:   task.Inputs,
-		Uses:     task.Uses,
-		Outputs:  task.Outputs,
-		Services: task.Services,
-		Env:      task.Env,
-		Image:    f.ImageOf(name),
-		Platform: f.PlatformOf(name),
-		Hermetic: task.Hermetic,
+		Run:       task.Run,
+		Inputs:    task.Inputs,
+		Uses:      task.Uses,
+		Outputs:   task.Outputs,
+		Services:  task.Services,
+		Env:       task.Env,
+		Image:     f.ImageOf(name),
+		Toolchain: f.ToolchainOf(name),
+		Platform:  f.PlatformOf(name),
+		Hermetic:  task.Hermetic,
 	}
 }
 
@@ -350,11 +393,17 @@ func Decode(data []byte) (*File, error) {
 		return nil, fmt.Errorf("task file: %w", err)
 	}
 	if f.Version == 1 {
+		if f.Toolchain != "" {
+			return nil, fmt.Errorf("task file: version 1 does not support toolchain; use version %d", FileVersion)
+		}
 		if f.Families != nil {
 			return nil, fmt.Errorf("task file: version 1 does not support families; use version %d", FileVersion)
 		}
 		for _, name := range f.Names() {
 			task := f.Tasks[name]
+			if task.Toolchain != "" {
+				return nil, fmt.Errorf("task file: version 1 does not support toolchain on task %q; use version %d", name, FileVersion)
+			}
 			for _, out := range task.Outputs {
 				if out.KeyBy != "" {
 					return nil, fmt.Errorf("task file: version 1 does not support keyBy on task %q output %q; use version %d", name, out.Name, FileVersion)
@@ -365,6 +414,21 @@ func Decode(data []byte) (*File, error) {
 					return nil, fmt.Errorf("task file: version 1 does not support family uses on task %q; use version %d", name, FileVersion)
 				}
 			}
+		}
+	}
+	if f.Image != "" && f.Toolchain != "" {
+		return nil, fmt.Errorf("task file: sets both image and toolchain; name one")
+	}
+	for _, name := range f.Names() {
+		t := f.Tasks[name]
+		if t.Image != "" && t.Toolchain != "" {
+			return nil, fmt.Errorf("task file: task %q sets both image and toolchain; name one", name)
+		}
+	}
+	for _, name := range f.FamilyNames() {
+		fam := f.Families[name]
+		if fam.Image != "" && fam.Toolchain != "" {
+			return nil, fmt.Errorf("task file: family %q sets both image and toolchain; name one", name)
 		}
 	}
 	if err := validate(fileSchema, data); err != nil {

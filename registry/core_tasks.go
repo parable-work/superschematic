@@ -132,6 +132,7 @@ var (
 		"additionalProperties": false,
 		"properties": {
 			"image": {"type": "string", "minLength": 1},
+			"toolchain": {"type": "string", "minLength": 1},
 			"platform": {"type": "string", "minLength": 1},
 			"sections": ` + taskSectionsSchema + `
 		}
@@ -159,6 +160,7 @@ var (
 			"services": ` + taskServicesSchema + `,
 			"env": {"type": "object", "additionalProperties": {"type": "string"}},
 			"image": {"type": "string", "minLength": 1},
+			"toolchain": {"type": "string", "minLength": 1},
 			"platform": {"type": "string", "minLength": 1},
 			"hermetic": {"type": "boolean"},
 			"sections": ` + taskSectionsSchema + `
@@ -195,6 +197,7 @@ var (
 			"services": ` + taskServicesSchema + `,
 			"env": {"type": "object", "additionalProperties": {"type": "string"}},
 			"image": {"type": "string", "minLength": 1},
+			"toolchain": {"type": "string", "minLength": 1},
 			"platform": {"type": "string", "minLength": 1},
 			"hermetic": {"type": "boolean"},
 			"sections": ` + taskSectionsSchema + `,
@@ -233,14 +236,15 @@ func tasksDecorators() []DecoratorSpec {
 	return []DecoratorSpec{
 		spec("tasks", tasksArgs, func(td *ir.TypeDef, arg any) error {
 			var args struct {
-				Image    string                    `json:"image"`
-				Platform string                    `json:"platform"`
-				Sections map[string]map[string]any `json:"sections"`
+				Image     string                    `json:"image"`
+				Toolchain string                    `json:"toolchain"`
+				Platform  string                    `json:"platform"`
+				Sections  map[string]map[string]any `json:"sections"`
 			}
 			if err := DecodeArgs([]any{arg}, &args); err != nil {
 				return err
 			}
-			td.Tasks = &ir.TasksDecl{Image: args.Image, Platform: args.Platform, Sections: args.Sections}
+			td.Tasks = &ir.TasksDecl{Image: args.Image, Toolchain: args.Toolchain, Platform: args.Platform, Sections: args.Sections}
 			return nil
 		}),
 		spec("task", taskArgs, applyTask),
@@ -317,18 +321,19 @@ func decodeTaskUses(raw []taskUseArg, decorator string) ([]ir.TaskUse, error) {
 // task or task family named as a value is its class.
 func applyTask(td *ir.TypeDef, arg any) error {
 	var args struct {
-		Name     string                    `json:"name"`
-		Run      []string                  `json:"run"`
-		Inputs   []any                     `json:"inputs"`
-		Uses     []taskUseArg              `json:"uses"`
-		After    []any                     `json:"after"`
-		Outputs  []ir.TaskOutput           `json:"outputs"`
-		Services []ir.TaskService          `json:"services"`
-		Env      map[string]string         `json:"env"`
-		Image    string                    `json:"image"`
-		Platform string                    `json:"platform"`
-		Hermetic *bool                     `json:"hermetic"`
-		Sections map[string]map[string]any `json:"sections"`
+		Name      string                    `json:"name"`
+		Run       []string                  `json:"run"`
+		Inputs    []any                     `json:"inputs"`
+		Uses      []taskUseArg              `json:"uses"`
+		After     []any                     `json:"after"`
+		Outputs   []ir.TaskOutput           `json:"outputs"`
+		Services  []ir.TaskService          `json:"services"`
+		Env       map[string]string         `json:"env"`
+		Image     string                    `json:"image"`
+		Toolchain string                    `json:"toolchain"`
+		Platform  string                    `json:"platform"`
+		Hermetic  *bool                     `json:"hermetic"`
+		Sections  map[string]map[string]any `json:"sections"`
 	}
 	if err := DecodeArgs([]any{arg}, &args); err != nil {
 		return err
@@ -343,7 +348,7 @@ func applyTask(td *ir.TypeDef, arg any) error {
 	}
 	decl := &ir.TaskDecl{
 		Name: args.Name, Run: args.Run, Inputs: inputs, Uses: uses, Outputs: args.Outputs, Services: args.Services,
-		Env: args.Env, Image: args.Image, Platform: args.Platform, Hermetic: args.Hermetic,
+		Env: args.Env, Image: args.Image, Toolchain: args.Toolchain, Platform: args.Platform, Hermetic: args.Hermetic,
 		Sections: args.Sections,
 	}
 	for i, v := range args.After {
@@ -413,6 +418,7 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 		Services      []ir.TaskService                     `json:"services"`
 		Env           map[string]string                    `json:"env"`
 		Image         string                               `json:"image"`
+		Toolchain     string                               `json:"toolchain"`
 		Platform      string                               `json:"platform"`
 		Hermetic      *bool                                `json:"hermetic"`
 		Sections      map[string]map[string]any            `json:"sections"`
@@ -500,6 +506,7 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 		Services:      args.Services,
 		Env:           args.Env,
 		Image:         args.Image,
+		Toolchain:     args.Toolchain,
 		Platform:      args.Platform,
 		Hermetic:      args.Hermetic,
 		Sections:      args.Sections,
@@ -628,8 +635,14 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 	if decl == nil {
 		return
 	}
+	if decl.Image != "" && decl.Toolchain != "" {
+		r.Errorf("", "@tasks sets both image and toolchain; name one")
+	}
 	if decl.Image != "" && !taskImagePattern.MatchString(decl.Image) {
 		r.Errorf("", "@tasks image is %q; an image is named by its digest, sha256:<64 hex>, since a tag names no bytes", decl.Image)
+	}
+	if decl.Toolchain != "" && !taskImagePattern.MatchString(decl.Toolchain) {
+		r.Errorf("", "@tasks toolchain is %q; a toolchain is named by its digest, sha256:<64 hex>, since a tag names no bytes", decl.Toolchain)
 	}
 	if decl.Platform != "" && !taskPlatformPattern.MatchString(decl.Platform) {
 		r.Errorf("", "@tasks platform is %q; a platform is an operating system and an architecture, as linux/amd64", decl.Platform)
@@ -677,16 +690,18 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 			r.Errorf(task.File, "%s: %s", where, fmt.Sprintf(format, args...))
 		}
 		verifyWorkFields(reg, taskWorkFields{
-			run:         task.Run,
-			inputs:      task.Inputs,
-			outputs:     task.Outputs,
-			services:    task.Services,
-			env:         task.Env,
-			image:       task.Image,
-			platform:    task.Platform,
-			hermetic:    task.Hermetic,
-			ownImage:    task.OwnImage,
-			ownPlatform: task.OwnPlatform,
+			run:          task.Run,
+			inputs:       task.Inputs,
+			outputs:      task.Outputs,
+			services:     task.Services,
+			env:          task.Env,
+			image:        task.Image,
+			toolchain:    task.Toolchain,
+			platform:     task.Platform,
+			hermetic:     task.Hermetic,
+			ownImage:     task.OwnImage,
+			ownToolchain: task.OwnToolchain,
+			ownPlatform:  task.OwnPlatform,
 		}, errorf)
 		verifyTaskEdges(task, byName, familiesByName, errorf)
 		for _, name := range keysOf(task.Sections) {
@@ -710,17 +725,19 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 		}
 		verifyFamilyOver(reg, family.Over, errorf)
 		verifyWorkFields(reg, taskWorkFields{
-			run:         family.Run,
-			inputs:      family.Inputs,
-			outputs:     family.Outputs,
-			services:    family.Services,
-			env:         family.Env,
-			image:       family.Image,
-			platform:    family.Platform,
-			hermetic:    family.Hermetic,
-			ownImage:    family.OwnImage,
-			ownPlatform: family.OwnPlatform,
-			isFamily:    true,
+			run:          family.Run,
+			inputs:       family.Inputs,
+			outputs:      family.Outputs,
+			services:     family.Services,
+			env:          family.Env,
+			image:        family.Image,
+			toolchain:    family.Toolchain,
+			platform:     family.Platform,
+			hermetic:     family.Hermetic,
+			ownImage:     family.OwnImage,
+			ownToolchain: family.OwnToolchain,
+			ownPlatform:  family.OwnPlatform,
+			isFamily:     true,
 		}, errorf)
 		verifyFamilyEdges(family, byName, familiesByName, errorf)
 		for _, name := range keysOf(family.Sections) {
@@ -954,17 +971,19 @@ func verifyFamilyOver(reg *Registry, over ir.TaskFamilyOver, errorf func(string,
 }
 
 type taskWorkFields struct {
-	run         []string
-	inputs      []ir.TaskInput
-	outputs     []ir.TaskOutput
-	services    []ir.TaskService
-	env         map[string]string
-	image       string
-	platform    string
-	hermetic    bool
-	ownImage    bool
-	ownPlatform bool
-	isFamily    bool
+	run          []string
+	inputs       []ir.TaskInput
+	outputs      []ir.TaskOutput
+	services     []ir.TaskService
+	env          map[string]string
+	image        string
+	toolchain    string
+	platform     string
+	hermetic     bool
+	ownImage     bool
+	ownToolchain bool
+	ownPlatform  bool
+	isFamily     bool
 }
 
 // verifyWorkFields checks one task's or task family's work fields.
@@ -1064,15 +1083,21 @@ func verifyWorkFields(reg *Registry, work taskWorkFields, errorf func(string, ..
 			}
 		}
 	}
+	if work.ownImage && work.ownToolchain {
+		errorf("sets both image and toolchain; name one")
+	}
 	if work.image != "" && work.ownImage && !taskImagePattern.MatchString(work.image) {
 		errorf("image is %q; an image is named by its digest, sha256:<64 hex>, since a tag names no bytes", work.image)
+	}
+	if work.toolchain != "" && work.ownToolchain && !taskImagePattern.MatchString(work.toolchain) {
+		errorf("toolchain is %q; a toolchain is named by its digest, sha256:<64 hex>, since a tag names no bytes", work.toolchain)
 	}
 	if work.platform != "" && work.ownPlatform && !taskPlatformPattern.MatchString(work.platform) {
 		errorf("platform is %q; a platform is an operating system and an architecture, as linux/amd64", work.platform)
 	}
 	if work.hermetic {
-		if work.image == "" {
-			errorf("is hermetic and has no image; its tools would be a machine's, so its inputs would not decide its result. Give @tasks an image, give the task one, or say hermetic: false")
+		if work.image == "" && work.toolchain == "" {
+			errorf("is hermetic and has no image or toolchain; its tools would be a machine's, so its inputs would not decide its result. Give @tasks an image or toolchain, give the task one, or say hermetic: false")
 		}
 		if work.platform == "" {
 			errorf("is hermetic and has no platform; its key would not say where it ran. Give @tasks a platform, give the task one, or say hermetic: false")

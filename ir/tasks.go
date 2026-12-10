@@ -53,6 +53,11 @@ type TasksDecl struct {
 	// its own, `sha256:<64 hex>`. The plan command ships in it.
 	Image string `json:"image,omitempty" yaml:"image,omitempty"`
 
+	// Toolchain is the digest of a pinned non-container toolchain
+	// environment a task runs with unless it names its own, `sha256:<64 hex>`.
+	// Mutually exclusive with Image.
+	Toolchain string `json:"toolchain,omitempty" yaml:"toolchain,omitempty"`
+
 	// Platform is the platform a task runs on unless it names its own, as
 	// `linux/amd64`.
 	Platform string `json:"platform,omitempty" yaml:"platform,omitempty"`
@@ -96,9 +101,10 @@ type TaskDecl struct {
 	// Env is the environment the command starts with.
 	Env map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
 
-	// Image and Platform replace the file's defaults for this task.
-	Image    string `json:"image,omitempty" yaml:"image,omitempty"`
-	Platform string `json:"platform,omitempty" yaml:"platform,omitempty"`
+	// Image, Toolchain, and Platform replace the file's defaults for this task.
+	Image     string `json:"image,omitempty" yaml:"image,omitempty"`
+	Toolchain string `json:"toolchain,omitempty" yaml:"toolchain,omitempty"`
+	Platform  string `json:"platform,omitempty" yaml:"platform,omitempty"`
 
 	// Hermetic is false for a task whose result its inputs do not decide:
 	// it has no key and is never reused. Unset is true.
@@ -158,6 +164,7 @@ type TaskFamilyDecl struct {
 	Services      []TaskService                        `json:"services,omitempty" yaml:"services,omitempty"`
 	Env           map[string]string                    `json:"env,omitempty" yaml:"env,omitempty"`
 	Image         string                               `json:"image,omitempty" yaml:"image,omitempty"`
+	Toolchain     string                               `json:"toolchain,omitempty" yaml:"toolchain,omitempty"`
 	Platform      string                               `json:"platform,omitempty" yaml:"platform,omitempty"`
 	Hermetic      *bool                                `json:"hermetic,omitempty" yaml:"hermetic,omitempty"`
 	Sections      map[string]map[string]any            `json:"sections,omitempty" yaml:"sections,omitempty"`
@@ -225,9 +232,10 @@ type Tasks struct {
 	// Service is the schema's name.
 	Service string
 
-	// Image and Platform are the defaults `@tasks` gives.
-	Image    string
-	Platform string
+	// Image, Toolchain, and Platform are the defaults `@tasks` gives.
+	Image     string
+	Toolchain string
+	Platform  string
 
 	// Sections is each section's file part.
 	Sections map[string]map[string]any
@@ -249,27 +257,29 @@ type Task struct {
 	Class string
 	File  string
 
-	Run      []string
-	Inputs   []TaskInput
-	Uses     []TaskUse
-	After    []string
-	Outputs  []TaskOutput
-	Services []TaskService
-	Env      map[string]string
-	Image    string
-	Platform string
-	Hermetic bool
-	Sections map[string]map[string]any
+	Run       []string
+	Inputs    []TaskInput
+	Uses      []TaskUse
+	After     []string
+	Outputs   []TaskOutput
+	Services  []TaskService
+	Env       map[string]string
+	Image     string
+	Toolchain string
+	Platform  string
+	Hermetic  bool
+	Sections  map[string]map[string]any
 
-	// OwnImage and OwnPlatform report that the task names its own image
-	// or platform, not the file's default.
-	OwnImage    bool
-	OwnPlatform bool
+	// OwnImage, OwnToolchain, and OwnPlatform report that the task names its
+	// own image, toolchain, or platform, not the file's default.
+	OwnImage     bool
+	OwnToolchain bool
+	OwnPlatform  bool
 }
 
 // TaskFamily is one declared task family with its edges read: Uses and After
-// hold resolved task or family names, and Image, Platform and Hermetic the
-// values in effect.
+// hold resolved task or family names, and Image, Toolchain, Platform and
+// Hermetic the values in effect.
 type TaskFamily struct {
 	Name string
 
@@ -287,16 +297,18 @@ type TaskFamily struct {
 	Services      []TaskService
 	Env           map[string]string
 	Image         string
+	Toolchain     string
 	Platform      string
 	Hermetic      bool
 	Sections      map[string]map[string]any
 	UnitSections  map[string]map[string]map[string]any
 	UnitOverrides map[string]TaskFamilyUnitOverride
 
-	// OwnImage and OwnPlatform report that the family names its own image
-	// or platform, not the file's default.
-	OwnImage    bool
-	OwnPlatform bool
+	// OwnImage, OwnToolchain, and OwnPlatform report that the family names
+	// its own image, toolchain, or platform, not the file's default.
+	OwnImage     bool
+	OwnToolchain bool
+	OwnPlatform  bool
 }
 
 // Task returns the task named name, or nil.
@@ -400,7 +412,7 @@ func TasksOf(schema *Schema) *Tasks {
 		}
 		if td.Tasks != nil && !defaults {
 			defaults, found = true, true
-			out.Image, out.Platform, out.Sections = td.Tasks.Image, td.Tasks.Platform, td.Tasks.Sections
+			out.Image, out.Toolchain, out.Platform, out.Sections = td.Tasks.Image, td.Tasks.Toolchain, td.Tasks.Platform, td.Tasks.Sections
 		}
 		if td.Task != nil {
 			found = true
@@ -471,23 +483,26 @@ func TasksOf(schema *Schema) *Tasks {
 		}
 		if decl := td.Task; decl != nil {
 			task := &Task{
-				Name:        taskNames[class],
-				Class:       class,
-				File:        td.Owner,
-				Run:         decl.Run,
-				Inputs:      decl.Inputs,
-				Outputs:     decl.Outputs,
-				Services:    decl.Services,
-				Env:         decl.Env,
-				Image:       decl.Image,
-				Platform:    decl.Platform,
-				Hermetic:    decl.Hermetic == nil || *decl.Hermetic,
-				Sections:    decl.Sections,
-				OwnImage:    decl.Image != "",
-				OwnPlatform: decl.Platform != "",
+				Name:         taskNames[class],
+				Class:        class,
+				File:         td.Owner,
+				Run:          decl.Run,
+				Inputs:       decl.Inputs,
+				Outputs:      decl.Outputs,
+				Services:     decl.Services,
+				Env:          decl.Env,
+				Image:        decl.Image,
+				Toolchain:    decl.Toolchain,
+				Platform:     decl.Platform,
+				Hermetic:     decl.Hermetic == nil || *decl.Hermetic,
+				Sections:     decl.Sections,
+				OwnImage:     decl.Image != "",
+				OwnToolchain: decl.Toolchain != "",
+				OwnPlatform:  decl.Platform != "",
 			}
-			if task.Image == "" {
+			if !task.OwnImage && !task.OwnToolchain {
 				task.Image = out.Image
+				task.Toolchain = out.Toolchain
 			}
 			if task.Platform == "" {
 				task.Platform = out.Platform
@@ -512,15 +527,18 @@ func TasksOf(schema *Schema) *Tasks {
 				Services:     decl.Services,
 				Env:          decl.Env,
 				Image:        decl.Image,
+				Toolchain:    decl.Toolchain,
 				Platform:     decl.Platform,
 				Hermetic:     decl.Hermetic == nil || *decl.Hermetic,
 				Sections:     decl.Sections,
 				UnitSections: decl.UnitSections,
 				OwnImage:     decl.Image != "",
+				OwnToolchain: decl.Toolchain != "",
 				OwnPlatform:  decl.Platform != "",
 			}
-			if family.Image == "" {
+			if !family.OwnImage && !family.OwnToolchain {
 				family.Image = out.Image
+				family.Toolchain = out.Toolchain
 			}
 			if family.Platform == "" {
 				family.Platform = out.Platform
