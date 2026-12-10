@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,12 +23,13 @@ use crate::forge::{
     AttestationEvidence, CheckClaim, CheckResult, ClaimCheckInput, ForgeClient, OutputKind,
     RegisterRunnerInput, ReportCheckInput, ReportCheckOutputInput, ReportPlanInput, ServiceSpec,
 };
+use crate::health::{HealthServer, RunnerStateHandle};
 use crate::plan::translate_plan;
 use crate::pods::{
     execution_has_attestation, execution_is_terminal, CreatePodInput, CreateTemplateInput,
     ExecutionView, PodResourcesInput, PodsClient, ServiceContainerSpec, StartExecutionInput,
 };
-use crate::store::{open_output_store, LocalFileStore, OutputStore};
+use crate::store::{open_output_store_with_auth, LocalFileStore, OutputStore};
 
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(15);
 const ARCHIVE_SIZE_MARKER: &str = "__TASKS_RUNNER_ARCHIVE_BYTES__=";
@@ -41,6 +43,7 @@ pub struct Runner {
     runner_id: Option<String>,
     template_id: Option<String>,
     sandbox_profile: String,
+    state: RunnerStateHandle,
     lease_renew_interval: Duration,
     templates: Arc<Mutex<BTreeMap<String, String>>>,
     repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
@@ -138,7 +141,13 @@ impl Runner {
     pub fn new(config: RunnerConfig) -> Result<Self, Error> {
         let forge = ForgeClient::new(config.forge_url.clone(), config.forge_token.clone())?;
         let pods = PodsClient::new(config.pods_url.clone(), config.pods_token.clone())?;
-        let store = open_output_store(config.output_store_url.as_deref(), &config.output_store)?;
+        let store = open_output_store_with_auth(
+            config.output_store_url.as_deref(),
+            &config.output_store,
+            config.output_store_token.as_deref(),
+            config.gcs_metadata_url.as_deref(),
+        )?;
+        let state = RunnerStateHandle::from_config(&config);
         Ok(Self {
             config,
             forge,
@@ -147,6 +156,7 @@ impl Runner {
             runner_id: None,
             template_id: None,
             sandbox_profile: String::from("default"),
+            state,
             lease_renew_interval: LEASE_RENEW_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
@@ -155,8 +165,13 @@ impl Runner {
 
     /// Creates a runner with custom clients (useful in tests).
     pub fn with_clients(config: RunnerConfig, forge: ForgeClient, pods: PodsClient) -> Self {
-        let store = open_output_store(config.output_store_url.as_deref(), &config.output_store)
-            .unwrap_or_else(|_| Arc::new(LocalFileStore::new(&config.output_store)));
+        let store = open_output_store_with_auth(
+            config.output_store_url.as_deref(),
+            &config.output_store,
+            config.output_store_token.as_deref(),
+            config.gcs_metadata_url.as_deref(),
+        )
+        .unwrap_or_else(|_| Arc::new(LocalFileStore::new(&config.output_store)));
         Self::with_clients_and_store(config, forge, pods, store)
     }
 
@@ -167,6 +182,7 @@ impl Runner {
         pods: PodsClient,
         store: Arc<dyn OutputStore>,
     ) -> Self {
+        let state = RunnerStateHandle::from_config(&config);
         Self {
             config,
             forge,
@@ -175,6 +191,7 @@ impl Runner {
             runner_id: None,
             template_id: None,
             sandbox_profile: String::from("default"),
+            state,
             lease_renew_interval: LEASE_RENEW_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
@@ -187,18 +204,14 @@ impl Runner {
         self
     }
 
+    /// Returns a thread-safe handle to live runner health and status state.
+    pub fn state_handle(&self) -> RunnerStateHandle {
+        self.state.clone()
+    }
+
     /// Returns a snapshot of this runner's service status.
     pub fn status(&self) -> RunnerServiceStatus {
-        RunnerServiceStatus {
-            runner_id: self.runner_id.clone(),
-            name: self.config.name.clone(),
-            trust_class: self.config.trust_class.clone(),
-            platform: self.config.platform.clone(),
-            git_mode: self.config.git_mode,
-            sandbox_profile_id: Some(self.sandbox_profile.clone()),
-            template_id: self.template_id.clone(),
-            healthy: self.runner_id.is_some() && self.template_id.is_some(),
-        }
+        self.state.snapshot()
     }
 
     /// Queries pod capabilities, ensures a pod template exists, and registers
@@ -236,7 +249,7 @@ impl Runner {
                     .await?
             }
         };
-        self.template_id = Some(template_id);
+        self.template_id = Some(template_id.clone());
 
         let runner_id = self
             .forge
@@ -250,6 +263,8 @@ impl Runner {
             })
             .await?;
         self.runner_id = Some(runner_id.clone());
+        self.state
+            .set_bootstrapped(runner_id.clone(), template_id, self.sandbox_profile.clone());
         Ok(runner_id)
     }
 
@@ -275,6 +290,32 @@ impl Runner {
     /// available checks until `claim` returns `null` and all in-flight checks
     /// finish, returning the count of executed checks.
     pub async fn run(&mut self) -> Result<usize, Error> {
+        self.run_until_shutdown(std::future::pending()).await
+    }
+
+    /// Runs the concurrent claim-and-execute pool until `--once` completes or
+    /// `shutdown` resolves. When `shutdown` resolves, the runner stops claiming
+    /// new checks, flips `/readyz` to `503 Service Unavailable`, waits for all
+    /// in-flight checks to finish and clean up pods, and exits cleanly.
+    pub async fn run_until_shutdown<F>(&mut self, shutdown: F) -> Result<usize, Error>
+    where
+        F: Future<Output = ()> + Send,
+    {
+        let health_server = match self.config.listen_addr.as_deref() {
+            Some(addr) => Some(HealthServer::bind(addr, self.state.clone()).await?),
+            None => None,
+        };
+        let result = self.run_pool(shutdown).await;
+        if let Some(server) = health_server {
+            server.shutdown().await;
+        }
+        result
+    }
+
+    async fn run_pool<F>(&mut self, shutdown: F) -> Result<usize, Error>
+    where
+        F: Future<Output = ()> + Send,
+    {
         if self.runner_id.is_none() {
             self.bootstrap().await?;
         }
@@ -286,6 +327,7 @@ impl Runner {
         let mut in_flight_memory_gb: u32 = 0;
         let mut processed = 0usize;
         let mut first_error: Option<Error> = None;
+        let mut draining = false;
 
         let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(1));
         let mut heartbeat = tokio::time::interval(LEASE_RENEW_INTERVAL);
@@ -293,87 +335,64 @@ impl Runner {
         // Consume the immediate first tick so we heartbeat after one full interval.
         heartbeat.tick().await;
 
+        tokio::pin!(shutdown);
+
         loop {
-            if first_error.is_none() {
-                while join_set.len() < self.config.max_concurrency {
-                    let free_cores = self.config.cores.saturating_sub(in_flight_cores);
-                    let free_memory_gb = self.config.memory_gb.saturating_sub(in_flight_memory_gb);
-                    if free_cores == 0 || free_memory_gb == 0 {
-                        break;
-                    }
-                    let claimed = match self
-                        .forge
-                        .claim(ClaimCheckInput {
-                            runner_id: runner_id.clone(),
-                            labels: self.config.labels.clone(),
-                            free_cores: i64::from(free_cores),
-                            free_memory_gb: i64::from(free_memory_gb),
-                        })
-                        .await
-                    {
-                        Ok(c) => c,
-                        Err(err) => {
-                            first_error = Some(err);
-                            break;
-                        }
-                    };
-                    let Some(claim) = claimed else {
-                        break;
-                    };
-                    let req_cores = claim_resource(claim.cores, free_cores);
-                    let req_mem = claim_resource(claim.memory_gb, free_memory_gb);
-                    in_flight_cores = in_flight_cores.saturating_add(req_cores);
-                    in_flight_memory_gb = in_flight_memory_gb.saturating_add(req_mem);
-                    let worker_ctx = Arc::clone(&ctx);
-                    join_set.spawn(async move {
-                        let res = worker_ctx.execute_claimed_check(&claim).await;
-                        (req_cores, req_mem, res)
-                    });
-                }
+            if !draining && first_error.is_none() {
+                self.claim_available(
+                    &runner_id,
+                    &ctx,
+                    &mut join_set,
+                    &mut in_flight_cores,
+                    &mut in_flight_memory_gb,
+                    &mut first_error,
+                )
+                .await;
+                self.state.set_counts(join_set.len(), processed);
             }
 
             if join_set.is_empty() {
                 if let Some(err) = first_error {
                     return Err(err);
                 }
-                if self.config.once {
+                if self.config.once || draining {
                     return Ok(processed);
                 }
                 tokio::select! {
-                    _ = tokio::time::sleep(poll_interval) => {}
+                    biased;
+                    _ = &mut shutdown => {
+                        draining = true;
+                        self.state.set_draining(true);
+                    }
                     _ = heartbeat.tick() => {
                         let _ = self.forge.heartbeat_runner(&runner_id).await;
                     }
+                    _ = tokio::time::sleep(poll_interval) => {}
                 }
                 continue;
             }
 
-            let can_poll_more = first_error.is_none()
+            let can_poll_more = !draining
+                && first_error.is_none()
                 && join_set.len() < self.config.max_concurrency
                 && self.config.cores.saturating_sub(in_flight_cores) > 0
                 && self.config.memory_gb.saturating_sub(in_flight_memory_gb) > 0;
 
             tokio::select! {
+                biased;
+                _ = &mut shutdown, if !draining => {
+                    draining = true;
+                    self.state.set_draining(true);
+                }
                 Some(joined) = join_set.join_next() => {
-                    match joined {
-                        Ok((req_cores, req_mem, res)) => {
-                            in_flight_cores = in_flight_cores.saturating_sub(req_cores);
-                            in_flight_memory_gb = in_flight_memory_gb.saturating_sub(req_mem);
-                            match res {
-                                Ok(()) => processed += 1,
-                                Err(err) => {
-                                    if first_error.is_none() {
-                                        first_error = Some(err);
-                                    }
-                                }
-                            }
-                        }
-                        Err(join_err) => {
-                            if first_error.is_none() {
-                                first_error = Some(Error::Execution(format!("worker task panicked: {join_err}")));
-                            }
-                        }
-                    }
+                    record_joined_check(
+                        joined,
+                        &mut in_flight_cores,
+                        &mut in_flight_memory_gb,
+                        &mut processed,
+                        &mut first_error,
+                    );
+                    self.state.set_counts(join_set.len(), processed);
                 }
                 _ = heartbeat.tick() => {
                     let _ = self.forge.heartbeat_runner(&runner_id).await;
@@ -383,10 +402,86 @@ impl Runner {
         }
     }
 
+    async fn claim_available(
+        &self,
+        runner_id: &str,
+        ctx: &Arc<WorkerContext>,
+        join_set: &mut JoinSet<(u32, u32, Result<(), Error>)>,
+        in_flight_cores: &mut u32,
+        in_flight_memory_gb: &mut u32,
+        first_error: &mut Option<Error>,
+    ) {
+        while join_set.len() < self.config.max_concurrency {
+            let free_cores = self.config.cores.saturating_sub(*in_flight_cores);
+            let free_memory_gb = self.config.memory_gb.saturating_sub(*in_flight_memory_gb);
+            if free_cores == 0 || free_memory_gb == 0 {
+                break;
+            }
+            let claimed = match self
+                .forge
+                .claim(ClaimCheckInput {
+                    runner_id: runner_id.to_string(),
+                    labels: self.config.labels.clone(),
+                    free_cores: i64::from(free_cores),
+                    free_memory_gb: i64::from(free_memory_gb),
+                })
+                .await
+            {
+                Ok(c) => c,
+                Err(err) => {
+                    *first_error = Some(err);
+                    break;
+                }
+            };
+            let Some(claim) = claimed else {
+                break;
+            };
+            let req_cores = claim_resource(claim.cores, free_cores);
+            let req_mem = claim_resource(claim.memory_gb, free_memory_gb);
+            *in_flight_cores = in_flight_cores.saturating_add(req_cores);
+            *in_flight_memory_gb = in_flight_memory_gb.saturating_add(req_mem);
+            let worker_ctx = Arc::clone(ctx);
+            join_set.spawn(async move {
+                let res = worker_ctx.execute_claimed_check(&claim).await;
+                (req_cores, req_mem, res)
+            });
+        }
+    }
+
     /// Executes one claimed check (either `plan` or a concrete task).
     pub async fn execute_claimed_check(&self, claim: &CheckClaim) -> Result<(), Error> {
         let ctx = self.worker_context()?;
         ctx.execute_claimed_check(claim).await
+    }
+}
+
+fn record_joined_check(
+    joined: Result<(u32, u32, Result<(), Error>), tokio::task::JoinError>,
+    in_flight_cores: &mut u32,
+    in_flight_memory_gb: &mut u32,
+    processed: &mut usize,
+    first_error: &mut Option<Error>,
+) {
+    match joined {
+        Ok((req_cores, req_mem, res)) => {
+            *in_flight_cores = in_flight_cores.saturating_sub(req_cores);
+            *in_flight_memory_gb = in_flight_memory_gb.saturating_sub(req_mem);
+            match res {
+                Ok(()) => *processed += 1,
+                Err(err) => {
+                    if first_error.is_none() {
+                        *first_error = Some(err);
+                    }
+                }
+            }
+        }
+        Err(join_err) => {
+            if first_error.is_none() {
+                *first_error = Some(Error::Execution(format!(
+                    "worker task panicked: {join_err}"
+                )));
+            }
+        }
     }
 }
 

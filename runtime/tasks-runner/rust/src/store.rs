@@ -2,15 +2,24 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Mutex;
 
 use crate::error::Error;
 
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const HTTP_STORE_TIMEOUT: Duration = Duration::from_secs(300);
+const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
+const TOKEN_REFRESH_LEAD: Duration = Duration::from_secs(60);
+
+/// Default GCE/GKE Metadata Server endpoint for Workload Identity / default
+/// service-account OAuth2 access tokens.
+pub const DEFAULT_GCS_METADATA_URL: &str =
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
 
 /// Boxed async result used by [`OutputStore`] trait methods.
 pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
@@ -66,9 +75,25 @@ pub fn open_output_store(
     store_url: Option<&str>,
     fallback_dir: &Path,
 ) -> Result<Arc<dyn OutputStore>, Error> {
+    open_output_store_with_auth(store_url, fallback_dir, None, None)
+}
+
+/// Opens an [`OutputStore`] with optional static Bearer token authentication or
+/// GCE/GKE Metadata Server OAuth2 token fetching (used automatically for
+/// `gs://` URLs when `token` is absent).
+pub fn open_output_store_with_auth(
+    store_url: Option<&str>,
+    fallback_dir: &Path,
+    token: Option<&str>,
+    gcs_metadata_url: Option<&str>,
+) -> Result<Arc<dyn OutputStore>, Error> {
     let Some(raw) = store_url.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(Arc::new(LocalFileStore::new(fallback_dir)));
     };
+    let clean_token = token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     if let Some(rest) = raw.strip_prefix("file://") {
         let path = PathBuf::from(rest);
         if path.as_os_str().is_empty() {
@@ -79,7 +104,7 @@ pub fn open_output_store(
         return Ok(Arc::new(LocalFileStore::new(path)));
     }
     if raw.starts_with("http://") || raw.starts_with("https://") {
-        return Ok(Arc::new(HttpObjectStore::new(raw)?));
+        return Ok(Arc::new(HttpObjectStore::with_token(raw, clean_token)?));
     }
     if let Some(rest) = raw.strip_prefix("gs://") {
         let trimmed = rest.trim_matches('/');
@@ -89,7 +114,20 @@ pub fn open_output_store(
             )));
         }
         let endpoint = format!("https://storage.googleapis.com/{trimmed}");
-        return Ok(Arc::new(HttpObjectStore::new(endpoint)?));
+        if clean_token.is_some() {
+            return Ok(Arc::new(HttpObjectStore::with_token(
+                endpoint,
+                clean_token,
+            )?));
+        }
+        let metadata_url = gcs_metadata_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_GCS_METADATA_URL);
+        return Ok(Arc::new(HttpObjectStore::with_gce_metadata(
+            endpoint,
+            metadata_url,
+        )?));
     }
     Err(Error::Config(format!(
         "unsupported output store URL {raw:?}; expected file://, http://, https://, or gs://"
@@ -188,12 +226,36 @@ impl OutputStore for LocalFileStore {
     }
 }
 
+#[derive(Clone)]
+struct CachedToken {
+    access_token: String,
+    refresh_at: Instant,
+}
+
+#[derive(Clone)]
+enum AuthProvider {
+    None,
+    Static(String),
+    GceMetadata {
+        metadata_url: String,
+        metadata_client: reqwest::Client,
+        cache: Arc<Mutex<Option<CachedToken>>>,
+    },
+}
+
+#[derive(Deserialize)]
+struct MetadataTokenResponse {
+    access_token: String,
+    #[serde(default)]
+    expires_in: u64,
+}
+
 /// HTTP/HTTPS object-store implementation of [`OutputStore`] that streams files
 /// directly to and from remote object endpoints with incremental SHA-256 checks.
 #[derive(Clone)]
 pub struct HttpObjectStore {
     base_url: String,
-    token: Option<String>,
+    auth: AuthProvider,
     client: reqwest::Client,
 }
 
@@ -203,6 +265,35 @@ impl HttpObjectStore {
     }
 
     pub fn with_token(base_url: impl Into<String>, token: Option<String>) -> Result<Self, Error> {
+        let auth = match token.filter(|t| !t.trim().is_empty()) {
+            Some(tok) => AuthProvider::Static(tok),
+            None => AuthProvider::None,
+        };
+        Self::with_auth(base_url, auth)
+    }
+
+    /// Creates an object store that automatically fetches and caches OAuth2
+    /// Bearer tokens from a GCE/GKE Metadata Server endpoint (sending
+    /// `Metadata-Flavor: Google` and refreshing 60 seconds before expiry).
+    pub fn with_gce_metadata(
+        base_url: impl Into<String>,
+        metadata_url: impl Into<String>,
+    ) -> Result<Self, Error> {
+        let metadata_client = reqwest::Client::builder()
+            .timeout(METADATA_TIMEOUT)
+            .build()
+            .map_err(|err| Error::Execution(format!("building metadata HTTP client: {err}")))?;
+        Self::with_auth(
+            base_url,
+            AuthProvider::GceMetadata {
+                metadata_url: metadata_url.into(),
+                metadata_client,
+                cache: Arc::new(Mutex::new(None)),
+            },
+        )
+    }
+
+    fn with_auth(base_url: impl Into<String>, auth: AuthProvider) -> Result<Self, Error> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
         let client = reqwest::Client::builder()
             .timeout(HTTP_STORE_TIMEOUT)
@@ -210,7 +301,7 @@ impl HttpObjectStore {
             .map_err(|err| Error::Execution(format!("building HTTP object store client: {err}")))?;
         Ok(Self {
             base_url,
-            token: token.filter(|t| !t.trim().is_empty()),
+            auth,
             client,
         })
     }
@@ -223,11 +314,76 @@ impl HttpObjectStore {
         format!("{}/plans/{sha}.json", self.base_url)
     }
 
-    fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        if let Some(ref tok) = self.token {
-            req.bearer_auth(tok)
+    async fn resolve_bearer_token(&self) -> Result<Option<String>, Error> {
+        match &self.auth {
+            AuthProvider::None => Ok(None),
+            AuthProvider::Static(tok) => Ok(Some(tok.clone())),
+            AuthProvider::GceMetadata {
+                metadata_url,
+                metadata_client,
+                cache,
+            } => {
+                let mut guard = cache.lock().await;
+                let now = Instant::now();
+                if let Some(ref cached) = *guard {
+                    if now < cached.refresh_at {
+                        return Ok(Some(cached.access_token.clone()));
+                    }
+                }
+                let resp = metadata_client
+                    .get(metadata_url)
+                    .header("Metadata-Flavor", "Google")
+                    .send()
+                    .await
+                    .map_err(|err| {
+                        Error::Execution(format!(
+                            "fetching OAuth2 token from metadata server {metadata_url}: {err}"
+                        ))
+                    })?;
+                if !resp.status().is_success() {
+                    let status = resp.status().as_u16();
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(Error::Http {
+                        status,
+                        url: metadata_url.clone(),
+                        message: body,
+                    });
+                }
+                let raw = resp.text().await.map_err(|err| {
+                    Error::Execution(format!("reading metadata server token response: {err}"))
+                })?;
+                let parsed: MetadataTokenResponse = serde_json::from_str(&raw).map_err(|err| {
+                    Error::Execution(format!("decoding metadata server token JSON: {err}"))
+                })?;
+                if parsed.access_token.trim().is_empty() {
+                    return Err(Error::Execution(
+                        "metadata server returned empty access_token".into(),
+                    ));
+                }
+                let expires_in = Duration::from_secs(parsed.expires_in);
+                let ttl = if expires_in > TOKEN_REFRESH_LEAD {
+                    expires_in - TOKEN_REFRESH_LEAD
+                } else {
+                    expires_in / 2
+                };
+                let token = parsed.access_token;
+                *guard = Some(CachedToken {
+                    access_token: token.clone(),
+                    refresh_at: Instant::now() + ttl,
+                });
+                Ok(Some(token))
+            }
+        }
+    }
+
+    async fn apply_auth(
+        &self,
+        req: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, Error> {
+        if let Some(tok) = self.resolve_bearer_token().await? {
+            Ok(req.bearer_auth(tok))
         } else {
-            req
+            Ok(req)
         }
     }
 }
@@ -249,6 +405,7 @@ impl OutputStore for HttpObjectStore {
             let url = self.blob_url(digest);
             let req = self
                 .apply_auth(self.client.put(&url))
+                .await?
                 .header(reqwest::header::CONTENT_TYPE, "application/gzip")
                 .header(reqwest::header::CONTENT_LENGTH, size)
                 .body(reqwest::Body::from(file));
@@ -278,6 +435,7 @@ impl OutputStore for HttpObjectStore {
             let url = self.blob_url(digest);
             let mut resp = self
                 .apply_auth(self.client.get(&url))
+                .await?
                 .send()
                 .await
                 .map_err(|err| Error::Execution(format!("downloading blob from {url}: {err}")))?;
@@ -323,6 +481,7 @@ impl OutputStore for HttpObjectStore {
             let url = self.plan_url(sha);
             let resp = self
                 .apply_auth(self.client.put(&url))
+                .await?
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(bytes.to_vec())
                 .send()
@@ -346,6 +505,7 @@ impl OutputStore for HttpObjectStore {
             let url = self.plan_url(sha);
             let resp = self
                 .apply_auth(self.client.get(&url))
+                .await?
                 .send()
                 .await
                 .map_err(|err| Error::Execution(format!("downloading plan from {url}: {err}")))?;

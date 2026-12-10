@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
 
 pub use superschematic_tasks_runner_api::config::{load_config, TasksRunnerEnvConfig};
@@ -117,7 +118,7 @@ pub fn parse_cache_mount_list(raw: &str) -> Result<Vec<CacheMountSpec>, Error> {
 }
 
 /// Runtime configuration for `superschematic-tasks-runner`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct RunnerConfig {
     pub forge_url: String,
     pub forge_token: Option<String>,
@@ -137,6 +138,9 @@ pub struct RunnerConfig {
     pub plan_image_digest: Option<String>,
     pub output_store: PathBuf,
     pub output_store_url: Option<String>,
+    pub output_store_token: Option<String>,
+    pub gcs_metadata_url: Option<String>,
+    pub listen_addr: Option<String>,
     pub inline_file_limit_bytes: u64,
     pub workspace_dir: String,
     pub image_map: BTreeMap<String, String>,
@@ -148,6 +152,46 @@ pub struct RunnerConfig {
     pub git_mode: GitMode,
     pub pod_ready_timeout_secs: u64,
     pub once: bool,
+}
+
+impl fmt::Debug for RunnerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redact = |opt: &Option<String>| opt.as_ref().map(|_| "[REDACTED]");
+        f.debug_struct("RunnerConfig")
+            .field("forge_url", &self.forge_url)
+            .field("forge_token", &redact(&self.forge_token))
+            .field("pods_url", &self.pods_url)
+            .field("pods_token", &redact(&self.pods_token))
+            .field("pods_template_id", &self.pods_template_id)
+            .field("pods_base_id", &self.pods_base_id)
+            .field("pods_image_ref", &self.pods_image_ref)
+            .field("pods_trust_class", &self.pods_trust_class)
+            .field("cache_mounts", &self.cache_mounts)
+            .field("name", &self.name)
+            .field("trust_class", &self.trust_class)
+            .field("platform", &self.platform)
+            .field("section", &self.section)
+            .field("task_file", &self.task_file)
+            .field("plan_bin", &self.plan_bin)
+            .field("plan_image_digest", &self.plan_image_digest)
+            .field("output_store", &self.output_store)
+            .field("output_store_url", &self.output_store_url)
+            .field("output_store_token", &redact(&self.output_store_token))
+            .field("gcs_metadata_url", &self.gcs_metadata_url)
+            .field("listen_addr", &self.listen_addr)
+            .field("inline_file_limit_bytes", &self.inline_file_limit_bytes)
+            .field("workspace_dir", &self.workspace_dir)
+            .field("image_map", &self.image_map)
+            .field("cores", &self.cores)
+            .field("memory_gb", &self.memory_gb)
+            .field("max_concurrency", &self.max_concurrency)
+            .field("labels", &self.labels)
+            .field("poll_interval_ms", &self.poll_interval_ms)
+            .field("git_mode", &self.git_mode)
+            .field("pod_ready_timeout_secs", &self.pod_ready_timeout_secs)
+            .field("once", &self.once)
+            .finish()
+    }
 }
 
 /// Outcome of CLI argument parsing.
@@ -201,6 +245,9 @@ pub fn usage() -> String {
         "  --plan-image-digest <DIGEST>  Fallback image digest reported for plan checks",
         "  --output-store <DIR>          Local directory for git mirrors, plans, and blobs [default: <temp>/superschematic-tasks-runner]",
         "  --output-store-url <URL>      Output store URL (file://, http(s)://, gs://; env: TASKS_RUNNER_OUTPUT_STORE_URL)",
+        "  --output-store-token <TOKEN>  Optional Bearer token for HTTP/GCS output store (env: TASKS_RUNNER_OUTPUT_STORE_TOKEN)",
+        "  --gcs-metadata-url <URL>      Optional metadata server token URL override for gs:// stores (env: TASKS_RUNNER_GCS_METADATA_URL)",
+        "  --listen-addr <ADDR>          Optional HTTP listen address for /healthz, /readyz, and /status (env: TASKS_RUNNER_LISTEN_ADDR)",
         "  --inline-file-limit-bytes <N> Max bytes sent inline via /files before streaming /transfers [default: 1048576]",
         "  --workspace-dir <PATH>        Pod working directory (env: TASKS_RUNNER_WORKSPACE_DIR) [default: /workspace]",
         "  --image-map <DIGEST=REF>      Map task imageDigest to pod imageRef (repeatable; env: TASKS_RUNNER_IMAGE_MAP)",
@@ -263,6 +310,9 @@ where
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("superschematic-tasks-runner"));
     let mut output_store_url = non_empty(&env_cfg.tasks_runner_output_store_url);
+    let mut output_store_token = non_empty(&env_cfg.tasks_runner_output_store_token);
+    let mut gcs_metadata_url = non_empty(&env_cfg.tasks_runner_gcs_metadata_url);
+    let mut listen_addr = non_empty(&env_cfg.tasks_runner_listen_addr);
     let mut inline_file_limit_bytes = u64::try_from(env_cfg.tasks_runner_inline_file_limit_bytes)
         .map_err(|_| {
         Error::Config("TASKS_RUNNER_INLINE_FILE_LIMIT_BYTES out of range".into())
@@ -331,6 +381,9 @@ where
             "--plan-image-digest" => plan_image_digest = Some(next_val(&mut i, inline_val)?),
             "--output-store" => output_store = PathBuf::from(next_val(&mut i, inline_val)?),
             "--output-store-url" => output_store_url = Some(next_val(&mut i, inline_val)?),
+            "--output-store-token" => output_store_token = Some(next_val(&mut i, inline_val)?),
+            "--gcs-metadata-url" => gcs_metadata_url = Some(next_val(&mut i, inline_val)?),
+            "--listen-addr" => listen_addr = Some(next_val(&mut i, inline_val)?),
             "--inline-file-limit-bytes" => {
                 let raw = next_val(&mut i, inline_val)?;
                 inline_file_limit_bytes = raw.parse::<u64>().map_err(|_| {
@@ -433,6 +486,9 @@ where
         plan_image_digest,
         output_store,
         output_store_url,
+        output_store_token,
+        gcs_metadata_url,
+        listen_addr,
         inline_file_limit_bytes,
         workspace_dir,
         image_map,
