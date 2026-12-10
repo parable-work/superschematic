@@ -292,7 +292,14 @@ func (b *EventBridge) fanOut(ctx context.Context, h notifications.Host, r logRun
 		if err != nil {
 			return err
 		}
-		if !ok || !b.reads(ctx, h, sub, event.Table, event.Key) {
+		if !ok {
+			continue
+		}
+		reads, err := b.reads(ctx, h, sub, event.Table, event.Key)
+		if err != nil {
+			return err
+		}
+		if !reads {
 			continue
 		}
 		filter, err := jsonOf(row["filter"])
@@ -352,21 +359,35 @@ func (b *EventBridge) permits(ctx context.Context, h notifications.Host, def Eve
 // reads reports whether sub reads the row key of table, through its
 // table's repository as the subscriber: a user by its subject, a party or
 // an agent run through the grants it holds now, the anonymous caller as
-// one.
-func (b *EventBridge) reads(ctx context.Context, h notifications.Host, sub EventSubscriber, table, key string) bool {
+// one; in the teams it is in now, read as a request's team authenticator
+// reads a caller's (session.TeamAuthenticator) at each fan-out, so a
+// fan-out reads a row as the same principal a poll does (#1167). The
+// teams are read in the routing transaction, through h: the generated
+// ORM's host of a database with a @teamMembers table is an
+// access.TeamAuthority.
+func (b *EventBridge) reads(ctx context.Context, h notifications.Host, sub EventSubscriber, table, key string) (bool, error) {
 	principal := access.Principal{Subject: sub.Subject, Kind: access.Kind(sub.Kind)}
 	if sub.Subject != "" && principal.KindOrUser() != access.KindUser {
 		grants, err := h.ActiveGrants(ctx, sub.Subject, b.now())
 		if err != nil {
-			return false
+			return false, nil
 		}
 		if grants == nil {
 			grants = []access.GrantReach{}
 		}
 		principal.Grants = grants
 	}
+	if authority, ok := h.(access.TeamAuthority); ok {
+		if subjects := access.TeamSubjects(principal); len(subjects) > 0 {
+			teams, err := authority.Teams(ctx, subjects)
+			if err != nil {
+				return false, fmt.Errorf("mcp: the teams of a webhook subscriber: %w", err)
+			}
+			principal.Teams = teams
+		}
+	}
 	_, found, err := h.Record(h.As(ctx, principal), table, key)
-	return err == nil && found
+	return err == nil && found, nil
 }
 
 // AuthorizeSubjectsIn is SQLEventStoreOptions.AuthorizeSubject over h, the
