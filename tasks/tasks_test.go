@@ -297,6 +297,7 @@ func TestTheSchemasHoldTheTypes(t *testing.T) {
 		typ    reflect.Type
 	}{
 		{fileSchema, nil, reflect.TypeOf(File{})},
+		{fileSchema, []string{"$defs", "platformProfile"}, reflect.TypeOf(PlatformProfile{})},
 		{fileSchema, []string{"$defs", "task"}, reflect.TypeOf(Task{})},
 		{fileSchema, []string{"$defs", "family"}, reflect.TypeOf(Family{})},
 		{fileSchema, []string{"$defs", "familyUnitOverride"}, reflect.TypeOf(FamilyUnitOverride{})},
@@ -1053,6 +1054,120 @@ func TestToolchainDigestAndWorkHashCompatibility(t *testing.T) {
 	} {
 		if _, err := Decode([]byte(bad)); err == nil {
 			t.Errorf("Decode accepted invalid %s", bad)
+		}
+	}
+}
+
+func TestMultiPlatformProfilesAndPlanFields(t *testing.T) {
+	imgLinux := "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918"
+	imgArm := "sha256:7b2f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2919"
+	tcDarwin := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+	if got := PlatformSlug("darwin/arm64"); got != "darwin-arm64" {
+		t.Fatalf("PlatformSlug = %q", got)
+	}
+	osName, arch := SplitPlatform("linux/amd64")
+	if osName != "linux" || arch != "amd64" {
+		t.Fatalf("SplitPlatform = (%q, %q)", osName, arch)
+	}
+
+	f := &File{
+		Version:  FileVersion,
+		Image:    imgLinux,
+		Platform: "linux/amd64",
+		Platforms: map[string]PlatformProfile{
+			"linux/arm64":  {Image: imgArm},
+			"darwin/arm64": {Toolchain: tcDarwin, Sections: map[string]json.RawMessage{"github": json.RawMessage(`{"runsOn":"macos-15"}`)}},
+		},
+		Tasks: map[string]Task{
+			"build": {
+				Run:       []string{"build", "--target", "{platform}"},
+				Platforms: []string{"darwin/arm64", "linux/amd64", "linux/arm64"},
+				Outputs:   []Output{{Name: "bin", Kind: OutputPaths, Paths: []string{"dist/{platform.os}-{platform.arch}/app"}}},
+				Hermetic:  true,
+			},
+			"package": {
+				Run:      []string{"package"},
+				Uses:     []Use{{Task: "build", Output: "bin", Platform: "darwin/arm64"}},
+				Hermetic: true,
+			},
+			"single-darwin": {
+				Run:      []string{"swift", "test"},
+				Platform: "darwin/arm64",
+				Hermetic: true,
+			},
+		},
+	}
+	encoded, err := f.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	decoded, err := Decode(encoded)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if decoded.ImageOf("single-darwin") != "" || decoded.ToolchainOf("single-darwin") != tcDarwin {
+		t.Fatalf("single-darwin env = (%q, %q), want (\"\", %q)", decoded.ImageOf("single-darwin"), decoded.ToolchainOf("single-darwin"), tcDarwin)
+	}
+	if img, tc := decoded.ResolveEnv("linux/arm64", "", ""); img != imgArm || tc != "" {
+		t.Fatalf("ResolveEnv(linux/arm64) = (%q, %q)", img, tc)
+	}
+	if img, tc := decoded.ResolveEnv("linux/amd64", "", ""); img != imgLinux || tc != "" {
+		t.Fatalf("ResolveEnv(linux/amd64) = (%q, %q)", img, tc)
+	}
+	if got := decoded.Tasks["package"].Uses[0].Platform; got != "darwin/arm64" {
+		t.Fatalf("package use platform = %q", got)
+	}
+
+	// Mutual exclusivity and v1 refusals in Decode.
+	for _, bad := range []string{
+		`{"version":2,"platforms":{"darwin/arm64":{"image":"` + imgLinux + `","toolchain":"` + tcDarwin + `"}},"tasks":{}}`,
+		`{"version":2,"tasks":{"a":{"run":["true"],"hermetic":true,"platform":"linux/amd64","platforms":["linux/amd64"]}}}`,
+		`{"version":1,"platforms":{"darwin/arm64":{"toolchain":"` + tcDarwin + `"}},"tasks":{}}`,
+		`{"version":1,"tasks":{"a":{"run":["true"],"hermetic":true,"platforms":["linux/amd64"]}}}`,
+	} {
+		if _, err := Decode([]byte(bad)); err == nil {
+			t.Errorf("Decode accepted invalid %s", bad)
+		}
+	}
+
+	// Plan encode/decode with multi-platform metadata fields.
+	key := strings.Repeat("ab", 32)
+	plan := &Plan{
+		Version:    PlanVersion,
+		KeyVersion: "3:sha1",
+		Commit:     strings.Repeat("1", 40),
+		Order:      []string{"build-darwin-arm64"},
+		Tasks: map[string]PlanTask{
+			"build-darwin-arm64": {
+				WorkHash:   key,
+				Key:        &key,
+				SourceTask: "build",
+				Platform:   "darwin/arm64",
+				Toolchain:  tcDarwin,
+				Run:        []string{"build", "--target", "darwin/arm64"},
+			},
+		},
+	}
+	pBytes, err := plan.Encode()
+	if err != nil {
+		t.Fatalf("plan.Encode: %v", err)
+	}
+	pDecoded, err := DecodePlan(pBytes)
+	if err != nil {
+		t.Fatalf("DecodePlan: %v", err)
+	}
+	pt := pDecoded.Tasks["build-darwin-arm64"]
+	if pt.SourceTask != "build" || pt.Platform != "darwin/arm64" || pt.Toolchain != tcDarwin {
+		t.Fatalf("decoded PlanTask = %+v", pt)
+	}
+	// Plan refuses both image and toolchain, and refuses v1 sourceTask/platform.
+	for _, bad := range []string{
+		`{"version":2,"keyVersion":"3:sha1","commit":"` + strings.Repeat("1", 40) + `","order":["a"],"tasks":{"a":{"workHash":"` + key + `","key":"` + key + `","image":"` + imgLinux + `","toolchain":"` + tcDarwin + `"}}}`,
+		`{"version":1,"keyVersion":"3:sha1","commit":"` + strings.Repeat("1", 40) + `","order":["a"],"tasks":{"a":{"workHash":"` + key + `","key":"` + key + `","sourceTask":"build"}}}`,
+	} {
+		if _, err := DecodePlan([]byte(bad)); err == nil {
+			t.Errorf("DecodePlan accepted invalid %s", bad)
 		}
 	}
 }

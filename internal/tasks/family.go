@@ -32,10 +32,14 @@ type unitsResult struct {
 }
 
 type memberMeta struct {
-	Family string
-	Unit   string
-	Dir    string
-	File   string
+	Family     string
+	Unit       string
+	Dir        string
+	File       string
+	SourceTask string
+	Platform   string
+	Image      string
+	Toolchain  string
 }
 
 type expandedFile struct {
@@ -371,14 +375,16 @@ func unitHolds(tree registry.TaskTree, u registry.TaskUnit, holds []string) bool
 	return false
 }
 
-// substitutePlaceholders expands {unit}, {unit.dir}, and {unit.file} in s,
+// substitutePlaceholders expands unit ({unit}, {unit.dir}, {unit.file}) and/or
+// platform ({platform}, {platform.os}, {platform.arch}) placeholders in s,
 // leaving ${VAR} shell parameter expansions and non-identifier braces intact,
 // and refusing any unknown {ident} placeholder.
-func substitutePlaceholders(s string, u ExpandedUnit) (string, error) {
+func substitutePlaceholders(s string, u ExpandedUnit, platform string, allowUnit, allowPlatform bool) (string, error) {
 	locs := placeholderIdentPattern.FindAllStringIndex(s, -1)
 	if len(locs) == 0 {
 		return s, nil
 	}
+	osName, arch := tasks.SplitPlatform(platform)
 	var b strings.Builder
 	last := 0
 	for _, loc := range locs {
@@ -388,18 +394,24 @@ func substitutePlaceholders(s string, u ExpandedUnit) (string, error) {
 		}
 		b.WriteString(s[last:start])
 		tok := s[start:end]
-		switch tok {
-		case "{unit}":
+		switch {
+		case allowUnit && tok == "{unit}":
 			b.WriteString(u.Unit)
-		case "{unit.dir}":
+		case allowUnit && tok == "{unit.dir}":
 			b.WriteString(showDir(u.Dir))
-		case "{unit.file}":
+		case allowUnit && tok == "{unit.file}":
 			if u.File == "" {
 				return "", fmt.Errorf("placeholder %q requires a unit file, which unit %q does not have", tok, u.Unit)
 			}
 			b.WriteString(u.File)
+		case allowPlatform && tok == "{platform}":
+			b.WriteString(platform)
+		case allowPlatform && tok == "{platform.os}":
+			b.WriteString(osName)
+		case allowPlatform && tok == "{platform.arch}":
+			b.WriteString(arch)
 		default:
-			return "", fmt.Errorf("unknown placeholder %q; only {unit}, {unit.dir} and {unit.file} are supported", tok)
+			return "", fmt.Errorf("unknown placeholder %q", tok)
 		}
 		last = end
 	}
@@ -407,11 +419,24 @@ func substitutePlaceholders(s string, u ExpandedUnit) (string, error) {
 	return b.String(), nil
 }
 
-// ExpandFile expands all task families in file into concrete tasks, resolves
-// inputs needed for by:"covering" edges, and rewrites all family uses and after
-// edges into concrete task edges. When strict is false (used for BaseFile),
-// families whose unit discovery or expansion fails against the current tree are
-// skipped gracefully rather than aborting the plan.
+func needsExpansion(file *tasks.File) bool {
+	if len(file.Families) > 0 || len(file.Platforms) > 0 {
+		return true
+	}
+	for _, t := range file.Tasks {
+		if len(t.Platforms) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ExpandFile expands all task families and multi-platform tasks in file into
+// concrete tasks, applies per-platform profile defaults, resolves inputs
+// needed for by:"covering" edges, and rewrites all family and multi-platform
+// uses and after edges into concrete task edges. When strict is false (used
+// for BaseFile), families whose unit discovery or expansion fails against the
+// current tree are skipped gracefully rather than aborting the plan.
 func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, error) {
 	if in.resolved == nil {
 		in.resolved = map[string]*resolvedInput{}
@@ -419,7 +444,7 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 	if in.unitsCache == nil {
 		in.unitsCache = map[string]*unitsResult{}
 	}
-	if len(file.Families) == 0 {
+	if !needsExpansion(file) {
 		for _, name := range file.Names() {
 			for _, use := range file.Tasks[name].Uses {
 				if use.Family != "" {
@@ -427,6 +452,9 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 						continue
 					}
 					return nil, fmt.Errorf("task %s uses family %s, which the task file does not hold", name, use.Family)
+				}
+				if use.Platform != "" && strict {
+					return nil, fmt.Errorf("task %s uses task %s with platform %q, which does not declare platforms", name, use.Task, use.Platform)
 				}
 			}
 		}
@@ -470,15 +498,80 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 		Image:     file.Image,
 		Toolchain: file.Toolchain,
 		Platform:  file.Platform,
+		Platforms: file.Platforms,
 		Tasks:     make(map[string]tasks.Task, len(file.Tasks)),
 		Sections:  file.Sections,
-	}
-	for name, t := range file.Tasks {
-		outFile.Tasks[name] = t
 	}
 
 	members := map[string]memberMeta{}
 	memberOwner := map[string]string{}
+	taskPlatformMembers := map[string]map[string]string{}
+	taskPlatformOrder := map[string][]string{}
+	familyConcreteByPlat := map[string]map[string][]string{}
+	familyUnitByPlat := map[string]map[string]map[string]string{}
+	familyAllConcrete := map[string][]string{}
+
+	registerExpanded := func(concreteName, owner string) error {
+		if _, exists := file.Tasks[concreteName]; exists {
+			return fmt.Errorf("%s: expanded task %s collides with task %s", owner, concreteName, concreteName)
+		}
+		if _, exists := file.Families[concreteName]; exists {
+			return fmt.Errorf("%s: expanded task %s collides with task family %s", owner, concreteName, concreteName)
+		}
+		if prevOwner, exists := memberOwner[concreteName]; exists {
+			return fmt.Errorf("%s: expanded task %s collides with expanded task %s from %s", owner, concreteName, concreteName, prevOwner)
+		}
+		memberOwner[concreteName] = owner
+		return nil
+	}
+
+	// Expand plain tasks (single-platform or multi-platform).
+	for _, name := range file.Names() {
+		t := file.Tasks[name]
+		if len(t.Platforms) == 0 {
+			effPlat := file.PlatformOf(name)
+			if prof, ok := file.Platforms[effPlat]; ok && len(prof.Sections) > 0 {
+				merged, err := mergeMemberSections("task "+name, effPlat, prof.Sections, t.Sections)
+				if err != nil {
+					return nil, err
+				}
+				t.Sections = merged
+			}
+			outFile.Tasks[name] = t
+			continue
+		}
+		plats := append([]string(nil), t.Platforms...)
+		sort.Strings(plats)
+		platMap := make(map[string]string, len(plats))
+		var concreteList []string
+		for _, p := range plats {
+			concreteName := name + "-" + tasks.PlatformSlug(p)
+			if err := registerExpanded(concreteName, "task "+name); err != nil {
+				if !strict {
+					continue
+				}
+				return nil, err
+			}
+			concrete, effImg, effTc, err := buildPlatformTask(file, name, t, p)
+			if err != nil {
+				if !strict {
+					continue
+				}
+				return nil, err
+			}
+			platMap[p] = concreteName
+			concreteList = append(concreteList, concreteName)
+			members[concreteName] = memberMeta{
+				SourceTask: name,
+				Platform:   p,
+				Image:      effImg,
+				Toolchain:  effTc,
+			}
+			outFile.Tasks[concreteName] = concrete
+		}
+		taskPlatformMembers[name] = platMap
+		taskPlatformOrder[name] = concreteList
+	}
 
 	for _, famName := range familyNames {
 		if failedFamilies[famName] {
@@ -513,55 +606,71 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 			}
 		}
 
-		for _, u := range units {
-			if _, exists := file.Tasks[u.Member]; exists {
-				if !strict {
-					continue
-				}
-				return nil, fmt.Errorf("family %s: expanded task %s collides with task %s", famName, u.Member, u.Member)
-			}
-			if _, exists := file.Families[u.Member]; exists {
-				if !strict {
-					continue
-				}
-				return nil, fmt.Errorf("family %s: expanded task %s collides with task family %s", famName, u.Member, u.Member)
-			}
-			if otherFam, exists := memberOwner[u.Member]; exists {
-				if !strict {
-					continue
-				}
-				return nil, fmt.Errorf("family %s: expanded task %s collides with expanded task %s from family %s", famName, u.Member, u.Member, otherFam)
-			}
+		var plats []string
+		if len(fam.Platforms) > 0 {
+			plats = append([]string(nil), fam.Platforms...)
+			sort.Strings(plats)
+		} else {
+			plats = []string{""}
+		}
 
-			concrete, err := buildMemberTask(famName, fam, u)
-			if err != nil {
-				if !strict {
-					continue
+		familyConcreteByPlat[famName] = map[string][]string{}
+		familyUnitByPlat[famName] = map[string]map[string]string{}
+
+		for _, u := range units {
+			familyUnitByPlat[famName][u.Unit] = map[string]string{}
+			for _, p := range plats {
+				concreteName := u.Member
+				if p != "" {
+					concreteName = u.Member + "-" + tasks.PlatformSlug(p)
 				}
-				return nil, err
+				if err := registerExpanded(concreteName, "family "+famName); err != nil {
+					if !strict {
+						continue
+					}
+					return nil, err
+				}
+				concrete, effImg, effTc, err := buildMemberTask(file, famName, fam, u, p)
+				if err != nil {
+					if !strict {
+						continue
+					}
+					return nil, err
+				}
+				meta := memberMeta{Family: famName, Unit: u.Unit, Dir: u.Dir, File: u.File}
+				if p != "" {
+					meta.Platform = p
+					meta.Image = effImg
+					meta.Toolchain = effTc
+				}
+				members[concreteName] = meta
+				outFile.Tasks[concreteName] = concrete
+				familyConcreteByPlat[famName][p] = append(familyConcreteByPlat[famName][p], concreteName)
+				familyUnitByPlat[famName][u.Unit][p] = concreteName
+				familyAllConcrete[famName] = append(familyAllConcrete[famName], concreteName)
 			}
-			memberOwner[u.Member] = famName
-			members[u.Member] = memberMeta{Family: famName, Unit: u.Unit, Dir: u.Dir, File: u.File}
-			outFile.Tasks[u.Member] = concrete
 		}
 	}
 
-	// Expand uses and after on every concrete task (regular tasks and family
-	// members). For tasks using a family by "covering", resolve their inputs
-	// first (memoized in in.resolved) so res.generated is available before
-	// WorkHash and Order run.
+	// Expand uses and after on every concrete task (regular tasks, multi-platform
+	// tasks, and family members). For tasks using a family by "covering", resolve
+	// their inputs first (memoized in in.resolved) so res.generated is available
+	// before WorkHash and Order run.
 	allNames := outFile.Names()
 	for _, name := range allNames {
 		task := outFile.Tasks[name]
-		meta, isMember := members[name]
+		meta := members[name]
+		isFamilyMember := meta.Family != ""
 
 		var rawUses []tasks.Use
-		if isMember {
+		if isFamilyMember {
 			fam := file.Families[meta.Family]
 			rawUses = fam.Uses
 			if ov, ok := fam.UnitOverrides[meta.Unit]; ok && len(ov.Uses) > 0 {
 				rawUses = append(append([]tasks.Use(nil), fam.Uses...), ov.Uses...)
 			}
+		} else if meta.SourceTask != "" {
+			rawUses = file.Tasks[meta.SourceTask].Uses
 		} else {
 			rawUses = task.Uses
 		}
@@ -575,22 +684,41 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 			}
 		}
 
-		expandedUses, err := expandTaskUses(file, outFile, name, isMember, meta, rawUses, familyUnits, familyUnitIndex, failedFamilies, generated, strict)
+		expandedUses, err := expandTaskUses(
+			file, outFile, name, isFamilyMember, meta, rawUses,
+			taskPlatformMembers, taskPlatformOrder,
+			familyAllConcrete, familyConcreteByPlat, familyUnitByPlat,
+			failedFamilies, generated, strict,
+		)
 		if err != nil {
 			return nil, err
 		}
 		task.Uses = expandedUses
 
 		var expandedAfter []string
-		if isMember {
+		if isFamilyMember {
 			fam := file.Families[meta.Family]
 			rawAfter := fam.After
 			if ov, ok := fam.UnitOverrides[meta.Unit]; ok && len(ov.After) > 0 {
 				rawAfter = append(append([]tasks.FamilyAfter(nil), fam.After...), ov.After...)
 			}
-			expandedAfter, err = expandFamilyMemberAfter(meta, name, rawAfter, familyUnits, familyUnitIndex, failedFamilies, strict)
+			expandedAfter, err = expandFamilyMemberAfter(
+				file, meta, name, rawAfter,
+				taskPlatformMembers, taskPlatformOrder,
+				familyAllConcrete, familyConcreteByPlat, familyUnitByPlat,
+				failedFamilies, strict,
+			)
 		} else {
-			expandedAfter = expandRegularTaskAfter(task.After, familyUnits, failedFamilies)
+			rawAfter := task.After
+			if meta.SourceTask != "" {
+				rawAfter = file.Tasks[meta.SourceTask].After
+			}
+			expandedAfter, err = expandRegularTaskAfter(
+				file, name, meta.Platform, rawAfter,
+				taskPlatformMembers, taskPlatformOrder,
+				familyAllConcrete, familyConcreteByPlat,
+				failedFamilies, strict,
+			)
 		}
 		if err != nil {
 			return nil, err
@@ -606,7 +734,91 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 	}, nil
 }
 
-func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Task, error) {
+func buildPlatformTask(file *tasks.File, origName string, t tasks.Task, platform string) (tasks.Task, string, string, error) {
+	concreteName := origName + "-" + tasks.PlatformSlug(platform)
+	run := make([]string, len(t.Run))
+	for i, arg := range t.Run {
+		s, err := substitutePlaceholders(arg, ExpandedUnit{}, platform, false, true)
+		if err != nil {
+			return tasks.Task{}, "", "", fmt.Errorf("task %s: member %s: run[%d]: %w", origName, concreteName, i, err)
+		}
+		run[i] = s
+	}
+	var env map[string]string
+	if len(t.Env) > 0 {
+		env = make(map[string]string, len(t.Env))
+		keys := make([]string, 0, len(t.Env))
+		for k := range t.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v, err := substitutePlaceholders(t.Env[k], ExpandedUnit{}, platform, false, true)
+			if err != nil {
+				return tasks.Task{}, "", "", fmt.Errorf("task %s: member %s: env[%q]: %w", origName, concreteName, k, err)
+			}
+			env[k] = v
+		}
+	}
+	var outputs []tasks.Output
+	if len(t.Outputs) > 0 {
+		outputs = make([]tasks.Output, len(t.Outputs))
+		for i, out := range t.Outputs {
+			rendered := tasks.Output{Name: out.Name, Kind: out.Kind, KeyBy: out.KeyBy}
+			if len(out.Paths) > 0 {
+				paths := make([]string, len(out.Paths))
+				for j, p := range out.Paths {
+					subst, err := substitutePlaceholders(p, ExpandedUnit{}, platform, false, true)
+					if err != nil {
+						return tasks.Task{}, "", "", fmt.Errorf("task %s: member %s: output %s: path %q: %w", origName, concreteName, out.Name, p, err)
+					}
+					if strings.Contains(subst, `\`) {
+						return tasks.Task{}, "", "", fmt.Errorf("task %s: member %s: output %s: path %q (from %q): holds a backslash; a path is slash-separated", origName, concreteName, out.Name, subst, p)
+					}
+					cleaned := path.Clean(subst)
+					if err := CheckPattern(cleaned); err != nil {
+						return tasks.Task{}, "", "", fmt.Errorf("task %s: member %s: output %s: path %q (from %q): %w", origName, concreteName, out.Name, cleaned, p, err)
+					}
+					paths[j] = cleaned
+				}
+				sort.Strings(paths)
+				rendered.Paths = paths
+			}
+			outputs[i] = rendered
+		}
+		sort.Slice(outputs, func(i, j int) bool { return outputs[i].Name < outputs[j].Name })
+	}
+
+	effImg, effTc := file.ResolveEnv(platform, t.Image, t.Toolchain)
+	sections := t.Sections
+	if prof, ok := file.Platforms[platform]; ok && len(prof.Sections) > 0 {
+		var err error
+		sections, err = mergeMemberSections("task "+origName, platform, prof.Sections, t.Sections)
+		if err != nil {
+			return tasks.Task{}, "", "", err
+		}
+	}
+
+	return tasks.Task{
+		Run:       run,
+		Inputs:    append([]tasks.Input(nil), t.Inputs...),
+		Outputs:   outputs,
+		Services:  append([]tasks.Service(nil), t.Services...),
+		Env:       env,
+		Image:     effImg,
+		Toolchain: effTc,
+		Platform:  platform,
+		Hermetic:  t.Hermetic,
+		Sections:  sections,
+	}, effImg, effTc, nil
+}
+
+func buildMemberTask(file *tasks.File, famName string, fam tasks.Family, u ExpandedUnit, platform string) (tasks.Task, string, string, error) {
+	allowPlatform := platform != ""
+	memberName := u.Member
+	if allowPlatform {
+		memberName = u.Member + "-" + tasks.PlatformSlug(platform)
+	}
 	ov := fam.UnitOverrides[u.Unit]
 	runTmpl := fam.Run
 	if len(ov.Run) > 0 {
@@ -614,9 +826,9 @@ func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Ta
 	}
 	run := make([]string, len(runTmpl))
 	for i, arg := range runTmpl {
-		s, err := substitutePlaceholders(arg, u)
+		s, err := substitutePlaceholders(arg, u, platform, true, allowPlatform)
 		if err != nil {
-			return tasks.Task{}, fmt.Errorf("family %s: member %s: run[%d]: %w", famName, u.Member, i, err)
+			return tasks.Task{}, "", "", fmt.Errorf("family %s: member %s: run[%d]: %w", famName, memberName, i, err)
 		}
 		run[i] = s
 	}
@@ -637,9 +849,9 @@ func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Ta
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			v, err := substitutePlaceholders(mergedEnv[k], u)
+			v, err := substitutePlaceholders(mergedEnv[k], u, platform, true, allowPlatform)
 			if err != nil {
-				return tasks.Task{}, fmt.Errorf("family %s: member %s: env[%q]: %w", famName, u.Member, k, err)
+				return tasks.Task{}, "", "", fmt.Errorf("family %s: member %s: env[%q]: %w", famName, memberName, k, err)
 			}
 			env[k] = v
 		}
@@ -657,16 +869,16 @@ func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Ta
 			if len(out.Paths) > 0 {
 				paths := make([]string, len(out.Paths))
 				for j, p := range out.Paths {
-					subst, err := substitutePlaceholders(p, u)
+					subst, err := substitutePlaceholders(p, u, platform, true, allowPlatform)
 					if err != nil {
-						return tasks.Task{}, fmt.Errorf("family %s: member %s: output %s: path %q: %w", famName, u.Member, out.Name, p, err)
+						return tasks.Task{}, "", "", fmt.Errorf("family %s: member %s: output %s: path %q: %w", famName, memberName, out.Name, p, err)
 					}
 					if strings.Contains(subst, `\`) {
-						return tasks.Task{}, fmt.Errorf("family %s: member %s: output %s: path %q (from %q): holds a backslash; a path is slash-separated", famName, u.Member, out.Name, subst, p)
+						return tasks.Task{}, "", "", fmt.Errorf("family %s: member %s: output %s: path %q (from %q): holds a backslash; a path is slash-separated", famName, memberName, out.Name, subst, p)
 					}
 					cleaned := path.Clean(subst)
 					if err := CheckPattern(cleaned); err != nil {
-						return tasks.Task{}, fmt.Errorf("family %s: member %s: output %s: path %q (from %q): %w", famName, u.Member, out.Name, cleaned, p, err)
+						return tasks.Task{}, "", "", fmt.Errorf("family %s: member %s: output %s: path %q (from %q): %w", famName, memberName, out.Name, cleaned, p, err)
 					}
 					paths[j] = cleaned
 				}
@@ -683,14 +895,14 @@ func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Ta
 	for i, input := range fam.Inputs {
 		spec, err := canonicalSpec(input.Spec)
 		if err != nil {
-			return tasks.Task{}, fmt.Errorf("family %s: inputs[%d]: %w", famName, i, err)
+			return tasks.Task{}, "", "", fmt.Errorf("family %s: inputs[%d]: %w", famName, i, err)
 		}
 		inputs = append(inputs, tasks.Input{Kind: input.Kind, Spec: spec})
 	}
 	for i, input := range ov.Inputs {
 		spec, err := canonicalSpec(input.Spec)
 		if err != nil {
-			return tasks.Task{}, fmt.Errorf("family %s: unitOverrides[%q].inputs[%d]: %w", famName, u.Unit, i, err)
+			return tasks.Task{}, "", "", fmt.Errorf("family %s: unitOverrides[%q].inputs[%d]: %w", famName, u.Unit, i, err)
 		}
 		inputs = append(inputs, tasks.Input{Kind: input.Kind, Spec: spec})
 	}
@@ -708,16 +920,38 @@ func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Ta
 		sort.Slice(services, func(i, j int) bool { return services[i].Name < services[j].Name })
 	}
 
+	effPlat := platform
+	if effPlat == "" {
+		effPlat = fam.Platform
+		if effPlat == "" {
+			effPlat = file.Platform
+		}
+	}
+	baseSections := fam.Sections
+	if prof, ok := file.Platforms[effPlat]; ok && len(prof.Sections) > 0 {
+		var err error
+		baseSections, err = mergeMemberSections(famName, effPlat, prof.Sections, fam.Sections)
+		if err != nil {
+			return tasks.Task{}, "", "", err
+		}
+	}
+
 	unitSec := fam.UnitSections[u.Unit]
 	if len(ov.Sections) > 0 {
 		if len(unitSec) > 0 {
-			return tasks.Task{}, fmt.Errorf("family %s: unit %q sets sections in both unitSections and unitOverrides; use one", famName, u.Unit)
+			return tasks.Task{}, "", "", fmt.Errorf("family %s: unit %q sets sections in both unitSections and unitOverrides; use one", famName, u.Unit)
 		}
 		unitSec = ov.Sections
 	}
-	sections, err := mergeMemberSections(famName, u.Unit, fam.Sections, unitSec)
+	sections, err := mergeMemberSections(famName, u.Unit, baseSections, unitSec)
 	if err != nil {
-		return tasks.Task{}, err
+		return tasks.Task{}, "", "", err
+	}
+
+	effImg, effTc := file.ResolveEnv(effPlat, fam.Image, fam.Toolchain)
+	taskImg, taskTc, taskPlat := fam.Image, fam.Toolchain, fam.Platform
+	if allowPlatform {
+		taskImg, taskTc, taskPlat = effImg, effTc, platform
 	}
 
 	return tasks.Task{
@@ -726,12 +960,12 @@ func buildMemberTask(famName string, fam tasks.Family, u ExpandedUnit) (tasks.Ta
 		Outputs:   outputs,
 		Services:  services,
 		Env:       env,
-		Image:     fam.Image,
-		Toolchain: fam.Toolchain,
-		Platform:  fam.Platform,
+		Image:     taskImg,
+		Toolchain: taskTc,
+		Platform:  taskPlat,
 		Hermetic:  fam.Hermetic,
 		Sections:  sections,
-	}, nil
+	}, effImg, effTc, nil
 }
 
 func mergeMemberSections(famName, unitName string, base, override map[string]json.RawMessage) (map[string]json.RawMessage, error) {
@@ -828,6 +1062,90 @@ func resolveTaskGenerated(in *PlanInput, name string, task tasks.Task, strict bo
 	return generated, nil
 }
 
+func resolveTaskTargets(
+	consumerName, consumerPlatform, targetTask, explicitPlatform string,
+	taskPlatformMembers map[string]map[string]string,
+	taskPlatformOrder map[string][]string,
+	strict bool,
+) ([]string, error) {
+	platMap, isMulti := taskPlatformMembers[targetTask]
+	if !isMulti {
+		if explicitPlatform != "" && strict {
+			return nil, fmt.Errorf("task %s references task %s with platform %q, which does not declare platforms", consumerName, targetTask, explicitPlatform)
+		}
+		return []string{targetTask}, nil
+	}
+	if explicitPlatform != "" {
+		concrete, ok := platMap[explicitPlatform]
+		if !ok {
+			if !strict {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("task %s references task %s with platform %q, which %s does not declare", consumerName, targetTask, explicitPlatform, targetTask)
+		}
+		return []string{concrete}, nil
+	}
+	if consumerPlatform != "" {
+		concrete, ok := platMap[consumerPlatform]
+		if !ok {
+			if !strict {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("task %s on platform %s references multi-platform task %s, which does not declare platform %s", consumerName, consumerPlatform, targetTask, consumerPlatform)
+		}
+		return []string{concrete}, nil
+	}
+	return taskPlatformOrder[targetTask], nil
+}
+
+func resolveFamilyPlatformFilter(
+	consumerName, consumerPlatform, targetFamily string,
+	targetFam tasks.Family,
+	explicitPlatform string,
+	strict bool,
+) (string, bool, error) {
+	isMulti := len(targetFam.Platforms) > 0
+	if explicitPlatform != "" {
+		if !isMulti {
+			if !strict {
+				return "", false, nil
+			}
+			return "", false, fmt.Errorf("task %s references family %s with platform %q, which does not declare platforms", consumerName, targetFamily, explicitPlatform)
+		}
+		found := false
+		for _, p := range targetFam.Platforms {
+			if p == explicitPlatform {
+				found = true
+				break
+			}
+		}
+		if !found {
+			if !strict {
+				return "", false, nil
+			}
+			return "", false, fmt.Errorf("task %s references family %s with platform %q, which %s does not declare", consumerName, targetFamily, explicitPlatform, targetFamily)
+		}
+		return explicitPlatform, true, nil
+	}
+	if consumerPlatform != "" && isMulti {
+		found := false
+		for _, p := range targetFam.Platforms {
+			if p == consumerPlatform {
+				found = true
+				break
+			}
+		}
+		if !found {
+			if !strict {
+				return "", false, nil
+			}
+			return "", false, fmt.Errorf("task %s on platform %s references multi-platform family %s, which does not declare platform %s", consumerName, consumerPlatform, targetFamily, consumerPlatform)
+		}
+		return consumerPlatform, true, nil
+	}
+	return "", false, nil
+}
+
 func expandTaskUses(
 	origFile *tasks.File,
 	outFile *tasks.File,
@@ -835,8 +1153,11 @@ func expandTaskUses(
 	isMember bool,
 	meta memberMeta,
 	rawUses []tasks.Use,
-	familyUnits map[string][]ExpandedUnit,
-	familyUnitIndex map[string]map[string]ExpandedUnit,
+	taskPlatformMembers map[string]map[string]string,
+	taskPlatformOrder map[string][]string,
+	familyAllConcrete map[string][]string,
+	familyConcreteByPlat map[string]map[string][]string,
+	familyUnitByPlat map[string]map[string]map[string]string,
 	failedFamilies map[string]bool,
 	generated []registry.TaskGeneratedPath,
 	strict bool,
@@ -847,7 +1168,13 @@ func expandTaskUses(
 	var out []tasks.Use
 	for _, use := range rawUses {
 		if use.Task != "" {
-			out = append(out, tasks.Use{Task: use.Task, Output: use.Output})
+			targets, err := resolveTaskTargets(taskName, meta.Platform, use.Task, use.Platform, taskPlatformMembers, taskPlatformOrder, strict)
+			if err != nil {
+				return nil, err
+			}
+			for _, target := range targets {
+				out = append(out, tasks.Use{Task: target, Output: use.Output})
+			}
 			continue
 		}
 		if use.Family == "" {
@@ -864,27 +1191,53 @@ func expandTaskUses(
 		if !hasOut {
 			return nil, fmt.Errorf("task %s uses output %s of family %s, which declares no such output", taskName, use.Output, use.Family)
 		}
-		targetUnits := familyUnits[use.Family]
+		wantPlat, filterPlat, err := resolveFamilyPlatformFilter(taskName, meta.Platform, use.Family, targetFam, use.Platform, strict)
+		if err != nil {
+			return nil, err
+		}
+
+		candidateMembers := familyAllConcrete[use.Family]
+		if filterPlat {
+			candidateMembers = familyConcreteByPlat[use.Family][wantPlat]
+		}
 
 		switch use.By {
 		case "":
-			for _, tu := range targetUnits {
-				out = append(out, tasks.Use{Task: tu.Member, Output: use.Output})
+			for _, member := range candidateMembers {
+				out = append(out, tasks.Use{Task: member, Output: use.Output})
 			}
 		case tasks.EdgeByUnit:
 			if !isMember {
 				return nil, fmt.Errorf("task %s uses family %s with by %q; a task may only use a family with no by or by %q", taskName, use.Family, use.By, tasks.EdgeByCovering)
 			}
-			if tu, ok := familyUnitIndex[use.Family][meta.Unit]; ok {
-				out = append(out, tasks.Use{Task: tu.Member, Output: use.Output})
-			} else if !use.Optional && strict {
-				return nil, fmt.Errorf("family %s: member %s uses output %s of family %s by unit, which has no unit %q (set optional: true if not every unit is present)", meta.Family, taskName, use.Output, use.Family, meta.Unit)
+			byPlat, ok := familyUnitByPlat[use.Family][meta.Unit]
+			if !ok || len(byPlat) == 0 {
+				if !use.Optional && strict {
+					return nil, fmt.Errorf("family %s: member %s uses output %s of family %s by unit, which has no unit %q (set optional: true if not every unit is present)", meta.Family, taskName, use.Output, use.Family, meta.Unit)
+				}
+				continue
+			}
+			if filterPlat {
+				if member, found := byPlat[wantPlat]; found {
+					out = append(out, tasks.Use{Task: member, Output: use.Output})
+				} else if !use.Optional && strict {
+					return nil, fmt.Errorf("family %s: member %s uses output %s of family %s by unit on platform %s, which is missing", meta.Family, taskName, use.Output, use.Family, wantPlat)
+				}
+			} else {
+				plats := make([]string, 0, len(byPlat))
+				for p := range byPlat {
+					plats = append(plats, p)
+				}
+				sort.Strings(plats)
+				for _, p := range plats {
+					out = append(out, tasks.Use{Task: byPlat[p], Output: use.Output})
+				}
 			}
 		case tasks.EdgeByCovering:
 			if targetOut.Kind != tasks.OutputPaths {
 				return nil, fmt.Errorf("task %s uses output %s of family %s with by %q, which requires an output of kind paths (output %s is %s)", taskName, use.Output, use.Family, tasks.EdgeByCovering, use.Output, targetOut.Kind)
 			}
-			covering, err := expandCoveringUses(outFile, taskName, use.Family, use.Output, targetUnits, generated)
+			covering, err := expandCoveringUses(outFile, taskName, use.Family, use.Output, candidateMembers, generated)
 			if err != nil {
 				if !strict {
 					continue
@@ -904,19 +1257,19 @@ func expandCoveringUses(
 	consumer string,
 	targetFamily string,
 	outputName string,
-	targetUnits []ExpandedUnit,
+	targetMembers []string,
 	generated []registry.TaskGeneratedPath,
 ) ([]tasks.Use, error) {
 	var out []tasks.Use
 	for _, gen := range generated {
 		var matched []string
-		for _, tu := range targetUnits {
-			t, ok := outFile.Tasks[tu.Member]
+		for _, member := range targetMembers {
+			t, ok := outFile.Tasks[member]
 			if !ok {
 				continue
 			}
 			if taskOutputCovers(t, outputName, gen.Path) {
-				matched = append(matched, tu.Member)
+				matched = append(matched, member)
 			}
 		}
 		switch len(matched) {
@@ -945,32 +1298,56 @@ func taskOutputCovers(task tasks.Task, outputName, targetPath string) bool {
 	return false
 }
 
-func expandRegularTaskAfter(after []string, familyUnits map[string][]ExpandedUnit, failedFamilies map[string]bool) []string {
+func expandRegularTaskAfter(
+	origFile *tasks.File,
+	taskName, consumerPlatform string,
+	after []string,
+	taskPlatformMembers map[string]map[string]string,
+	taskPlatformOrder map[string][]string,
+	familyAllConcrete map[string][]string,
+	familyConcreteByPlat map[string]map[string][]string,
+	failedFamilies map[string]bool,
+	strict bool,
+) ([]string, error) {
 	if len(after) == 0 {
-		return nil
+		return nil, nil
 	}
 	var out []string
 	for _, ref := range after {
 		if failedFamilies[ref] {
 			continue
 		}
-		if units, ok := familyUnits[ref]; ok {
-			for _, u := range units {
-				out = append(out, u.Member)
+		if targetFam, isFam := origFile.Families[ref]; isFam {
+			wantPlat, filterPlat, err := resolveFamilyPlatformFilter(taskName, consumerPlatform, ref, targetFam, "", strict)
+			if err != nil {
+				return nil, err
+			}
+			if filterPlat {
+				out = append(out, familyConcreteByPlat[ref][wantPlat]...)
+			} else {
+				out = append(out, familyAllConcrete[ref]...)
 			}
 			continue
 		}
-		out = append(out, ref)
+		targets, err := resolveTaskTargets(taskName, consumerPlatform, ref, "", taskPlatformMembers, taskPlatformOrder, strict)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, targets...)
 	}
-	return dedupeAndSortStrings(out)
+	return dedupeAndSortStrings(out), nil
 }
 
 func expandFamilyMemberAfter(
+	origFile *tasks.File,
 	meta memberMeta,
 	memberName string,
 	after []tasks.FamilyAfter,
-	familyUnits map[string][]ExpandedUnit,
-	familyUnitIndex map[string]map[string]ExpandedUnit,
+	taskPlatformMembers map[string]map[string]string,
+	taskPlatformOrder map[string][]string,
+	familyAllConcrete map[string][]string,
+	familyConcreteByPlat map[string]map[string][]string,
+	familyUnitByPlat map[string]map[string]map[string]string,
 	failedFamilies map[string]bool,
 	strict bool,
 ) ([]string, error) {
@@ -980,7 +1357,11 @@ func expandFamilyMemberAfter(
 	var out []string
 	for _, edge := range after {
 		if edge.Task != "" {
-			out = append(out, edge.Task)
+			targets, err := resolveTaskTargets(memberName, meta.Platform, edge.Task, edge.Platform, taskPlatformMembers, taskPlatformOrder, strict)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, targets...)
 			continue
 		}
 		if edge.Family == "" {
@@ -989,20 +1370,44 @@ func expandFamilyMemberAfter(
 		if failedFamilies[edge.Family] {
 			continue
 		}
-		targetUnits, ok := familyUnits[edge.Family]
+		targetFam, ok := origFile.Families[edge.Family]
 		if !ok {
 			return nil, fmt.Errorf("family %s: comes after family %s, which the task file does not hold", meta.Family, edge.Family)
 		}
+		wantPlat, filterPlat, err := resolveFamilyPlatformFilter(memberName, meta.Platform, edge.Family, targetFam, edge.Platform, strict)
+		if err != nil {
+			return nil, err
+		}
 		switch edge.By {
 		case "":
-			for _, tu := range targetUnits {
-				out = append(out, tu.Member)
+			if filterPlat {
+				out = append(out, familyConcreteByPlat[edge.Family][wantPlat]...)
+			} else {
+				out = append(out, familyAllConcrete[edge.Family]...)
 			}
 		case tasks.EdgeByUnit:
-			if tu, found := familyUnitIndex[edge.Family][meta.Unit]; found {
-				out = append(out, tu.Member)
-			} else if !edge.Optional && strict {
-				return nil, fmt.Errorf("family %s: member %s comes after family %s by unit, which has no unit %q (set optional: true if not every unit is present)", meta.Family, memberName, edge.Family, meta.Unit)
+			byPlat, found := familyUnitByPlat[edge.Family][meta.Unit]
+			if !found || len(byPlat) == 0 {
+				if !edge.Optional && strict {
+					return nil, fmt.Errorf("family %s: member %s comes after family %s by unit, which has no unit %q (set optional: true if not every unit is present)", meta.Family, memberName, edge.Family, meta.Unit)
+				}
+				continue
+			}
+			if filterPlat {
+				if member, ok := byPlat[wantPlat]; ok {
+					out = append(out, member)
+				} else if !edge.Optional && strict {
+					return nil, fmt.Errorf("family %s: member %s comes after family %s by unit on platform %s, which is missing", meta.Family, memberName, edge.Family, wantPlat)
+				}
+			} else {
+				plats := make([]string, 0, len(byPlat))
+				for p := range byPlat {
+					plats = append(plats, p)
+				}
+				sort.Strings(plats)
+				for _, p := range plats {
+					out = append(out, byPlat[p])
+				}
 			}
 		default:
 			return nil, fmt.Errorf("family %s: after family %s has unsupported by %q", meta.Family, edge.Family, edge.By)
