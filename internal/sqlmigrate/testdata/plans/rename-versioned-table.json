@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "0634c9b74996620f3aeeb3eab477974ec290db085f6b3676293fffdab2d3a61e",
-  "hash": "f90872dcf03e3c7e8167659aa9065fd5727f8f60bcdf51013c28d137da8fcf89",
+  "from": "cd198a8c18262f68521670445a119908e9cd2f27356abf9d65157969b03c5974",
+  "hash": "2c083366efcc2a08f373b68f8efc9798472c217fe53f0f87cc02cbd2866dd6a2",
   "renames": [
     "order=purchase"
   ],
@@ -282,7 +282,7 @@
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION purchase_capture_history() RETURNS trigger AS $$\nBEGIN\n  IF (TG_WHEN = 'BEFORE') THEN\n    -- BEFORE UPDATE: the stored row takes the next version.\n    NEW._version := OLD._version + 1;\n    RETURN NEW;\n  END IF;\n  IF (TG_OP = 'DELETE') THEN\n    -- Tombstone at OLD._version + 1: keeps (key, _version) strictly monotonic so\n    -- the unique history index holds and the latest history row for a deleted key\n    -- is the DELETE. The data payload is the pre-delete image at the tombstone's\n    -- version.\n    INSERT INTO purchase_history (id, _version, operation, data)\n    VALUES (\n      OLD.id,\n      OLD._version + 1,\n      'DELETE',\n      to_jsonb(OLD) || jsonb_build_object(\n        '_version', OLD._version + 1\n      )\n    );\n    RETURN OLD;\n  END IF;\n  -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON\n  -- CONFLICT DO UPDATE records the one UPDATE it made.\n  INSERT INTO purchase_history (id, _version, operation, data)\n  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION purchase_capture_history() RETURNS trigger AS $$\nBEGIN\n  IF (TG_WHEN = 'BEFORE') THEN\n    -- BEFORE UPDATE: the stored row takes the next version.\n    NEW._version := OLD._version + 1;\n    RETURN NEW;\n  END IF;\n  IF (TG_OP = 'DELETE') THEN\n    -- Tombstone at OLD._version + 1: keeps (key, _version) strictly monotonic so\n    -- the unique history index holds and the latest history row for a deleted key\n    -- is the DELETE. The data payload is the pre-delete image at the tombstone's\n    -- version.\n    INSERT INTO purchase_history (id, _version, operation, data)\n    VALUES (\n      OLD.id,\n      OLD._version + 1,\n      'DELETE',\n      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(\n        '_version', OLD._version + 1\n      )\n    );\n    RETURN OLD;\n  END IF;\n  -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON\n  -- CONFLICT DO UPDATE records the one UPDATE it made.\n  INSERT INTO purchase_history (id, _version, operation, data)\n  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
       ],
       "subject": "function/purchase_capture_history",
       "transactional": true
@@ -318,7 +318,7 @@
       "transactional": true
     }
   ],
-  "to": "2da6ada831c8fb34d049d886feb12afd35d81ae5d5e722a43a5ab4412a82aad7",
+  "to": "f5e24b87b6a676cbffd7aa580a04a09b02251a03da162e9473360e4774f2c05c",
   "toModel": null,
   "version": 1
 }

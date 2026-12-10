@@ -245,19 +245,19 @@ BEGIN
     RAISE EXCEPTION 'order_line_enqueue_order_changed is the trigger function of order_line alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF TG_OP = 'UPDATE' AND NOT (OLD.product_id IS DISTINCT FROM NEW.product_id OR OLD.quantity IS DISTINCT FROM NEW.quantity) THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' AND NOT (OLD.product_id IS DISTINCT FROM NEW.product_id OR OLD.quantity IS DISTINCT FROM NEW.quantity) THEN
     RETURN NULL;
   END IF;
-  IF TG_OP = 'DELETE' THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'DELETE' THEN
     IF OLD.product_id IS NOT NULL THEN
       INSERT INTO order_changed_queue (order_id, line_id, priority) VALUES (OLD.order_id, OLD.id, 'low')
-        ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();
+        ON CONFLICT (order_id) WHERE state OPERATOR(pg_catalog.=) 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();
     END IF;
     RETURN NULL;
   END IF;
   IF NEW.product_id IS NOT NULL THEN
     INSERT INTO order_changed_queue (order_id, line_id, priority) VALUES (NEW.order_id, NEW.id, 'low')
-      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();
+      ON CONFLICT (order_id) WHERE state OPERATOR(pg_catalog.=) 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();
   END IF;
   RETURN NULL;
 END;

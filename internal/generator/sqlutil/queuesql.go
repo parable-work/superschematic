@@ -264,8 +264,14 @@ func queueEffectiveKeys(s QueueSpec) []string {
 // The conflict target names the partial unique index of the queue's ready
 // messages by key, which sqlgen writes.
 func queueConflict(s QueueSpec, now string) string {
+	return queueConflictWith(s, now, "=")
+}
+
+// queueConflictWith is queueConflict with eq the equality its target's
+// predicate applies.
+func queueConflictWith(s QueueSpec, now, eq string) string {
 	keys := queueEffectiveKeys(s)
-	target := fmt.Sprintf("ON CONFLICT (%s) WHERE state = '%s'", strings.Join(keys, ", "), ir.QueueStateReady)
+	target := fmt.Sprintf("ON CONFLICT (%s) WHERE state %s '%s'", strings.Join(keys, ", "), eq, ir.QueueStateReady)
 	if s.OnDuplicate == ir.QueueOnDuplicateSkip {
 		return target + " DO NOTHING"
 	}
@@ -281,13 +287,14 @@ func queueConflict(s QueueSpec, now string) string {
 
 // PostgresQueueTriggerConflict is a dedupe queue's Conflict as a Postgres
 // trigger function that writes the queue holds it, its clock
-// pg_catalog.now(), so the function names no built-in its search_path
-// could shadow (D103, #587); empty for a queue that does not dedupe.
+// pg_catalog.now(), and its target's equality pg_catalog's, so the
+// function names no built-in or operator its search_path could shadow
+// (D103, #587); empty for a queue that does not dedupe.
 func PostgresQueueTriggerConflict(s QueueSpec) string {
 	if !s.Dedupes() {
 		return ""
 	}
-	return queueConflict(s, "pg_catalog.now()")
+	return queueConflictWith(s, "pg_catalog.now()", "OPERATOR(pg_catalog.=)")
 }
 
 // queuePending is true of a message of the table whose key a ready message

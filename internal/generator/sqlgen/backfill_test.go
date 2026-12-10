@@ -43,13 +43,13 @@ func TestBackfillSQL(t *testing.T) {
 			`INSERT INTO "task_gone_queue" ("task_id", "title")` + "\nSELECT src.\"id\", src.\"title\"\nFROM \"task\" AS src\nWHERE src.\"done\" = 1",
 		}},
 		{ir.QueueOnDuplicateReplace, []string{
-			"SELECT DISTINCT ON (src.title) src.id, src.title\nFROM task AS src\n" + where + "\nORDER BY src.title, src.id\nON CONFLICT (title) WHERE state = 'ready' DO UPDATE SET",
+			"SELECT DISTINCT ON (src.title) src.id, src.title\nFROM task AS src\n" + where + "\nORDER BY src.title, src.id\nON CONFLICT (title) WHERE state OPERATOR(pg_catalog.=) 'ready' DO UPDATE SET",
 		}, []string{
 			"SELECT src.\"id\", src.\"title\"\nFROM \"task\" AS src\nWHERE",
 			"ON CONFLICT",
 		}},
 		{ir.QueueOnDuplicateSkip, []string{
-			"SELECT src.id, src.title\nFROM task AS src\n" + where + "\nON CONFLICT (title) WHERE state = 'ready' DO NOTHING",
+			"SELECT src.id, src.title\nFROM task AS src\n" + where + "\nON CONFLICT (title) WHERE state OPERATOR(pg_catalog.=) 'ready' DO NOTHING",
 		}, []string{"DO NOTHING"}},
 	} {
 		out, err := Generate(backfillSchema(tc.onDuplicate), Options{SchemaName: "tasks-db"})

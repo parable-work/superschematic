@@ -77,7 +77,7 @@
       "services": [
         {
           "name": "shop-db",
-          "model": "888e86ff2fe9b30f11d8ba8e487ae50d374c8cdee00744dafd6d4881db63c09f",
+          "model": "a4afc8d3dfacd8bb3f34d2d3d378b91695fb77eab70e19362e863369239a92c0",
           "tables": [
             {
               "name": "order",
