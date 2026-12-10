@@ -370,6 +370,12 @@ func run(logger *zap.Logger) error {
 {{- if .ServiceAuth }}
 		ServiceAuthenticator: {{ .Var }}ServiceAuthenticator,
 {{- end }}
+{{- if .PermissionMatcher }}
+		// The implementation's own permission matcher, when its New sets
+		// one, decides its routes' permissions and the behaviors' core's
+		// (D103).
+		PermissionMatcher: {{ .Var }}Implementations.PermissionMatcher,
+{{- end }}
 {{- if .Encrypted }}
 		PayloadDecryptor: {{ .Var }}Decryptor,
 {{- end }}

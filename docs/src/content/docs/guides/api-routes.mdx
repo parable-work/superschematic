@@ -3218,7 +3218,8 @@ those nested under it (`orders` covers `orders.ship`). A Go or TypeScript
 server whose routes have a matcher of the project's own
 (`permissionMatcher`, which a stack's server takes from the
 implementation's `permissionMatcher` export; `identity.WithMatcher`,
-`session.WithMatcher` or the API's `Config.PermissionMatcher`) has that
+`session.WithMatcher` or the API's `Config.PermissionMatcher`, which a
+stack's server takes from `Implementations.PermissionMatcher`) has that
 matcher decide here too: the
 handler asks it about each permission the API's catalog names and hands
 the core the ones it grants, which the core holds the caller to by name.

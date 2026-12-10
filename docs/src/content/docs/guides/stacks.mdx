@@ -1710,7 +1710,10 @@ credential its endpoint names and forwards the request's end user. It
 calls each implementation's `New` with its `Deps`, and its
 `NewManualRoutes(deps)` where an operation is `@manualRouteRegistration`,
 whose handlers `RegisterRoutes` mounts behind the auth, traffic controls
-and request log of their routes, routes each request to the API that
+and request log of their routes. It passes `RegisterRoutes` the matcher
+`New` sets on `Implementations.PermissionMatcher`, which an API whose
+behavior operations or catalog name a permission has. The server then
+routes each request to the API that
 registers its method and path, answers `GET /healthz` and `GET /readyz`,
 listens on `$PORT` (8080 when unset), logs JSON, and drains on SIGTERM.
 It keeps an idle connection open until the client closes it, so it states

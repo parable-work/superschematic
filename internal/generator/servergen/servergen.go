@@ -606,7 +606,12 @@ type API struct {
 	NotifierPushDevices bool
 	ManualRoutes        bool
 	Behaviors           bool
-	Tables              bool
+	// PermissionMatcher is true when the API's Implementations holds the
+	// project's own PermissionMatcher, which the server passes to
+	// RegisterRoutes (D103): an API whose behavior caller names a
+	// permission (apigen.APIOutput.HasBehaviorPermissions).
+	PermissionMatcher bool
+	Tables            bool
 	// Graphs is true when the API serves a version graph's operations,
 	// which read through the ORM of its database and run through each
 	// graph's facade, GraphsOf its ORM (D138).
@@ -1177,6 +1182,7 @@ func Plan(in Input) (*Server, error) {
 				apis[i].Idempotent = o.HasIdempotent()
 				apis[i].ManualRoutes = o.HasManualRoutes()
 				apis[i].Behaviors = o.HasBehaviorEndpoints()
+				apis[i].PermissionMatcher = o.HasBehaviorPermissions()
 				apis[i].Tables = o.HasTableEndpoints()
 				apis[i].Graphs = o.HasGraphEndpoints()
 				apis[i].RowFeatures = o.HasRowFeatureEndpoints()
