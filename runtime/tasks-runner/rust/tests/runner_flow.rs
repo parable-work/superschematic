@@ -1,0 +1,923 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use serde_json::{json, Value};
+use superschematic_tasks_runner::{
+    parse_args, ForgeClient, ParsedArgs, PodsClient, Runner, RunnerConfig,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "superschematic-tasks-runner-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Debug)]
+struct HttpRequest {
+    method: String,
+    path: String,
+    headers: BTreeMap<String, String>,
+    body: String,
+}
+
+async fn start_mock_server<F>(handler: F) -> String
+where
+    F: Fn(HttpRequest) -> (u16, String, String) + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let handler = Arc::new(handler);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let h = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let Some(req) = read_http_request(&mut stream).await else {
+                    return;
+                };
+                let (status, content_type, body) = h(req);
+                let reason = match status {
+                    200 => "OK",
+                    201 => "Created",
+                    204 => "No Content",
+                    400 => "Bad Request",
+                    404 => "Not Found",
+                    _ => "Error",
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpRequest> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+    }
+    let header_str = String::from_utf8_lossy(&buf[..header_end - 4]).to_string();
+    let mut lines = header_str.lines();
+    let req_line = lines.next()?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+
+    let mut headers = BTreeMap::new();
+    let mut content_len = 0usize;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                content_len = val.parse::<usize>().unwrap_or(0);
+            }
+            headers.insert(key, val);
+        }
+    }
+
+    while buf.len() < header_end + content_len {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let body = String::from_utf8_lossy(&buf[header_end..header_end + content_len]).to_string();
+    Some(HttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[test]
+fn parse_args_supports_all_flags_and_validation() {
+    let parsed = parse_args([
+        "--forge-url",
+        "http://127.0.0.1:4000",
+        "--forge-token",
+        "ftok",
+        "--pods-url",
+        "http://127.0.0.1:5000",
+        "--pods-token",
+        "ptok",
+        "--pods-template-id",
+        "tpl-1",
+        "--pods-image-ref",
+        "local:custom",
+        "--pods-trust-class",
+        "sandbox",
+        "--name",
+        "runner-a",
+        "--trust-class",
+        "trusted-ci",
+        "--platform",
+        "linux/amd64",
+        "--section",
+        "forge",
+        "--task-file",
+        "ops/tasks.json",
+        "--plan-bin",
+        "/usr/local/bin/superschematic",
+        "--plan-image-digest",
+        "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918",
+        "--output-store",
+        "/tmp/out-store",
+        "--cores",
+        "8",
+        "--memory-gb",
+        "16",
+        "--label",
+        "gpu",
+        "--label",
+        "arm64",
+        "--poll-interval-ms",
+        "100",
+        "--once",
+    ])
+    .expect("parse valid args");
+
+    let ParsedArgs::Run(cfg) = parsed else {
+        panic!("expected Run");
+    };
+    assert_eq!(cfg.forge_url, "http://127.0.0.1:4000");
+    assert_eq!(cfg.forge_token.as_deref(), Some("ftok"));
+    assert_eq!(cfg.pods_url, "http://127.0.0.1:5000");
+    assert_eq!(cfg.pods_token.as_deref(), Some("ptok"));
+    assert_eq!(cfg.pods_template_id.as_deref(), Some("tpl-1"));
+    assert_eq!(cfg.pods_image_ref, "local:custom");
+    assert_eq!(cfg.pods_trust_class, "sandbox");
+    assert_eq!(cfg.name, "runner-a");
+    assert_eq!(cfg.trust_class, "trusted-ci");
+    assert_eq!(cfg.platform, "linux/amd64");
+    assert_eq!(cfg.section, "forge");
+    assert_eq!(cfg.task_file, "ops/tasks.json");
+    assert_eq!(cfg.plan_bin, "/usr/local/bin/superschematic");
+    assert_eq!(cfg.cores, 8);
+    assert_eq!(cfg.memory_gb, 16);
+    assert_eq!(cfg.labels, vec!["gpu", "arm64"]);
+    assert_eq!(cfg.poll_interval_ms, 100);
+    assert!(cfg.once);
+
+    assert!(matches!(
+        parse_args(["--help"]).unwrap(),
+        ParsedArgs::Help(_)
+    ));
+    assert!(parse_args(["--forge-url", "http://x"]).is_err());
+    assert!(parse_args([
+        "--forge-url",
+        "http://x",
+        "--pods-url",
+        "http://y",
+        "--cores",
+        "0"
+    ])
+    .is_err());
+    assert!(parse_args([
+        "--forge-url",
+        "http://x",
+        "--pods-url",
+        "http://y",
+        "--bogus"
+    ])
+    .is_err());
+}
+
+#[tokio::test]
+async fn end_to_end_plan_build_test_and_blob_restore_flow() {
+    let sha = "a".repeat(40);
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let work_build = "1".repeat(64);
+    let work_test = "2".repeat(64);
+    let key_build = "3".repeat(64);
+    let pre_test = "4".repeat(64);
+    let inp_digest = "5".repeat(64);
+
+    let task_file_json = json!({
+        "version": 2,
+        "image": img,
+        "platform": "darwin/arm64",
+        "sections": {
+            "runner": { "tier": "pr", "cores": 2, "memoryGb": 4 }
+        },
+        "tasks": {
+            "build": {
+                "run": ["sh", "-c", "mkdir -p dist && echo built > dist/app"],
+                "inputs": [{ "kind": "path", "spec": { "paths": ["src"] } }],
+                "outputs": [{ "name": "bin", "kind": "paths", "paths": ["dist/app"], "keyBy": "content" }],
+                "hermetic": true,
+                "sections": {
+                    "runner": { "runsOn": ["untrusted-ci"], "labels": ["fast"], "timeoutSeconds": 600 }
+                }
+            },
+            "test": {
+                "run": ["sh", "-c", "test -f dist/app"],
+                "uses": [{ "task": "build", "output": "bin" }],
+                "hermetic": true
+            }
+        }
+    })
+    .to_string();
+
+    let plan_json = json!({
+        "version": 2,
+        "keyVersion": "3:sha1",
+        "commit": sha,
+        "order": ["build", "test"],
+        "tasks": {
+            "build": {
+                "workHash": work_build,
+                "key": key_build,
+                "inputs": [{ "kind": "path", "digest": inp_digest, "files": 2 }]
+            },
+            "test": {
+                "workHash": work_test,
+                "preKey": pre_test,
+                "awaits": [{ "task": "build", "output": "bin", "by": "content" }],
+                "uses": [{ "task": "build", "output": "bin" }]
+            }
+        }
+    })
+    .to_string();
+
+    let fake_archive = b"fake-tar-gz-bytes-for-build-bin".to_vec();
+
+    // Shared mock state for assertions.
+    #[derive(Default)]
+    struct ForgeState {
+        registered: Vec<Value>,
+        plan_reports: Vec<(String, Value)>,
+        check_reports: Vec<(String, Value)>,
+        queue: VecDeque<Value>,
+        last_blob_value: Option<String>,
+    }
+    let forge_state = Arc::new(Mutex::new(ForgeState::default()));
+    {
+        let mut st = forge_state.lock().unwrap();
+        st.queue.push_back(json!({
+            "check": { "id": "chk-plan", "name": "plan", "pipelineRunId": "run-1", "sha": sha, "extraField": true },
+            "repository": "demo/repo",
+            "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/repo.git",
+            "sha": sha,
+            "tier": "pr",
+            "imageDigest": img,
+            "platform": "darwin/arm64",
+            "uses": [],
+            "cores": 1,
+            "memoryGb": 1,
+            "timeoutSeconds": 300,
+            "leaseToken": "lease-plan"
+        }));
+        st.queue.push_back(json!({
+            "check": { "id": "chk-build", "name": "build", "pipelineRunId": "run-1", "sha": sha },
+            "repository": "demo/repo",
+            "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/repo.git",
+            "sha": sha,
+            "tier": "pr",
+            "imageDigest": img,
+            "platform": "darwin/arm64",
+            "uses": [],
+            "cores": 2,
+            "memoryGb": 4,
+            "timeoutSeconds": 600,
+            "leaseToken": "lease-build"
+        }));
+    }
+
+    let fs_ref = Arc::clone(&forge_state);
+    let sha_for_forge = sha.clone();
+    let img_for_forge = img.to_string();
+    let forge_url = start_mock_server(move |req| {
+        assert_eq!(
+            req.headers.get("authorization").map(String::as_str),
+            Some("Bearer forge-secret")
+        );
+        let mut st = fs_ref.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/v2/runners/register") => {
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                st.registered.push(body);
+                (200, "application/json".into(), json!({"data": {"id": "runner-uuid-1"}}).to_string())
+            }
+            ("POST", "/v2/runners/claim") => {
+                if let Some(next) = st.queue.pop_front() {
+                    (200, "application/json".into(), json!({"data": next}).to_string())
+                } else {
+                    (200, "application/json".into(), json!({"data": null}).to_string())
+                }
+            }
+            ("POST", p) if p.ends_with("/plan") => {
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                st.plan_reports.push((p.to_string(), body));
+                (200, "application/json".into(), json!({"data": {"ok": true}}).to_string())
+            }
+            ("POST", p) if p.ends_with("/report") => {
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                // After build passes, enqueue the downstream `test` check referencing the reported blob!
+                if p == "/v2/checks/chk-build/report" {
+                    let blob_val = body["outputs"][0]["value"].as_str().unwrap().to_string();
+                    st.last_blob_value = Some(blob_val.clone());
+                    st.queue.push_back(json!({
+                        "check": { "id": "chk-test", "name": "test", "pipelineRunId": "run-1", "sha": sha_for_forge },
+                        "repository": "demo/repo",
+                        "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/repo.git",
+                        "sha": sha_for_forge,
+                        "tier": "pr",
+                        "imageDigest": img_for_forge,
+                        "platform": "darwin/arm64",
+                        "uses": [{ "task": "build", "output": "bin", "value": blob_val }],
+                        "cores": 2,
+                        "memoryGb": 4,
+                        "timeoutSeconds": 600,
+                        "leaseToken": "lease-test"
+                    }));
+                }
+                st.check_reports.push((p.to_string(), body));
+                (200, "application/json".into(), json!({"data": {"ok": true}}).to_string())
+            }
+            ("POST", p) if p.ends_with("/heartbeat") => {
+                (200, "application/json".into(), json!({"data": {"ok": true}}).to_string())
+            }
+            _ => (404, "application/json".into(), json!({"error": "not found"}).to_string()),
+        }
+    })
+    .await;
+
+    #[derive(Default)]
+    struct PodsState {
+        next_pod: u32,
+        next_exec: u32,
+        templates: Vec<Value>,
+        created_pods: Vec<(String, Value)>,
+        deleted_pods: Vec<String>,
+        uploaded_files: Vec<(String, String, Vec<u8>)>,
+        exec_shells: Vec<String>,
+    }
+    let pods_state = Arc::new(Mutex::new(PodsState::default()));
+    let ps_ref = Arc::clone(&pods_state);
+    let plan_bytes_b64 = BASE64.encode(plan_json.as_bytes());
+    let file_bytes_b64 = BASE64.encode(task_file_json.as_bytes());
+    let archive_b64 = BASE64.encode(&fake_archive);
+
+    let pods_url = start_mock_server(move |req| {
+        assert_eq!(
+            req.headers.get("authorization").map(String::as_str),
+            Some("Bearer pods-secret")
+        );
+        let mut st = ps_ref.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/capabilities") => (
+                200,
+                "application/json".into(),
+                json!({"data": {"profiles": [{"profileId": "local-shell-v1"}]}}).to_string(),
+            ),
+            ("POST", "/api/v1/templates") => {
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                st.templates.push(body);
+                (201, "application/json".into(), json!({"data": {"id": "tpl-auto-1"}}).to_string())
+            }
+            ("POST", "/api/v1/pods") => {
+                st.next_pod += 1;
+                let id = format!("pod-{}", st.next_pod);
+                let idem = req.headers.get("idempotency-key").cloned().unwrap_or_default();
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                st.created_pods.push((idem, body));
+                (201, "application/json".into(), json!({"data": {"podId": id}}).to_string())
+            }
+            ("GET", p) if p.starts_with("/api/v1/pods/") && !p.contains("/executions") && !p.contains("/files") => (
+                200,
+                "application/json".into(),
+                json!({"data": {"state": "running", "runtimeEpoch": 7, "readiness": {"commands_ready": true}}}).to_string(),
+            ),
+            ("POST", p) if p.ends_with("/executions") => {
+                st.next_exec += 1;
+                let id = format!("exec-{}", st.next_exec);
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                st.exec_shells.push(body["shell"].as_str().unwrap().to_string());
+                (201, "application/json".into(), json!({"data": {"id": id}}).to_string())
+            }
+            ("GET", p) if p.contains("/executions/") && !p.ends_with("/events?cursor=0") => (
+                200,
+                "application/json".into(),
+                json!({"data": {"state": "exited", "exitCode": 0, "attestation": {"jwt": "eyJ.mock.jwt"}}}).to_string(),
+            ),
+            ("GET", p) if p.ends_with("/events?cursor=0") => (
+                200,
+                "text/event-stream".into(),
+                "data: {\"chunk\":\"step ok\\n\"}\n\n".into(),
+            ),
+            ("PUT", p) if p.ends_with("/files") => {
+                let body: Value = serde_json::from_str(&req.body).unwrap();
+                let path = body["path"].as_str().unwrap().to_string();
+                let raw = BASE64.decode(body["contentBase64"].as_str().unwrap()).unwrap();
+                st.uploaded_files.push((p.to_string(), path, raw));
+                (200, "application/json".into(), json!({"data": {"ok": true}}).to_string())
+            }
+            ("GET", p) if p.contains("/files?path=") => {
+                if p.ends_with("path=plan.json") {
+                    (200, "application/json".into(), json!({"data": {"contentBase64": plan_bytes_b64}}).to_string())
+                } else if p.contains("tasks.json") {
+                    (200, "application/json".into(), json!({"data": {"contentBase64": file_bytes_b64}}).to_string())
+                } else if p.contains(".out-bin.tar.gz") {
+                    (200, "application/json".into(), json!({"data": {"contentBase64": archive_b64}}).to_string())
+                } else {
+                    (404, "application/json".into(), json!({"error": "missing file"}).to_string())
+                }
+            }
+            ("DELETE", p) if p.starts_with("/api/v1/pods/") => {
+                let pod_id = p.trim_start_matches("/api/v1/pods/").to_string();
+                st.deleted_pods.push(pod_id);
+                (200, "application/json".into(), json!({"data": {"terminated": true}}).to_string())
+            }
+            _ => (404, "application/json".into(), json!({"error": format!("unhandled {} {}", req.method, req.path)}).to_string()),
+        }
+    })
+    .await;
+
+    let store = TempDir::new("store");
+    let cfg = RunnerConfig {
+        forge_url: forge_url.clone(),
+        forge_token: Some("forge-secret".into()),
+        pods_url: pods_url.clone(),
+        pods_token: Some("pods-secret".into()),
+        pods_template_id: None,
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        name: "test-runner".into(),
+        trust_class: "untrusted-ci".into(),
+        platform: "darwin/arm64".into(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: Some(img.into()),
+        output_store: store.path().to_path_buf(),
+        cores: 4,
+        memory_gb: 8,
+        labels: vec!["fast".into()],
+        poll_interval_ms: 10,
+        once: true,
+    };
+
+    let forge_client = ForgeClient::new(&forge_url, cfg.forge_token.clone());
+    let pods_client = PodsClient::new(&pods_url, cfg.pods_token.clone())
+        .with_poll_interval(Duration::from_millis(5));
+    let mut runner = Runner::with_clients(cfg, forge_client, pods_client);
+
+    let count = runner.run().await.expect("runner.run");
+    assert_eq!(count, 3, "expected plan + build + test to execute");
+
+    let f_st = forge_state.lock().unwrap();
+    assert_eq!(f_st.registered.len(), 1);
+    assert_eq!(f_st.plan_reports.len(), 1);
+    let (plan_path, plan_body) = &f_st.plan_reports[0];
+    assert_eq!(plan_path, "/v2/checks/chk-plan/plan");
+    assert_eq!(plan_body["evidence"]["fetchedSha"], sha);
+    assert_eq!(plan_body["evidence"]["snapshot"], "pod-1");
+    assert_eq!(plan_body["evidence"]["sandbox"], "local-shell-v1");
+    let tasks = plan_body["plan"]["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0]["name"], "build");
+    assert_eq!(tasks[0]["inputKey"], key_build);
+    assert_eq!(tasks[0]["tier"], "pr");
+    assert_eq!(tasks[0]["cores"], 2);
+    assert_eq!(tasks[0]["memoryGb"], 4);
+    assert_eq!(tasks[0]["timeoutSeconds"], 600);
+    assert_eq!(tasks[0]["labels"], json!(["fast"]));
+    assert_eq!(tasks[1]["name"], "test");
+    assert_eq!(tasks[1]["preKey"], pre_test);
+    assert_eq!(tasks[1]["uses"][0]["keyBy"], "content");
+
+    assert_eq!(f_st.check_reports.len(), 2);
+    assert_eq!(f_st.check_reports[0].0, "/v2/checks/chk-build/report");
+    assert_eq!(f_st.check_reports[0].1["result"], "passed");
+    assert_eq!(f_st.check_reports[0].1["outputs"][0]["name"], "bin");
+    assert_eq!(f_st.check_reports[0].1["outputs"][0]["kind"], "paths");
+    assert!(f_st.check_reports[0].1["outputs"][0]["value"]
+        .as_str()
+        .unwrap()
+        .starts_with("blob:"));
+
+    assert_eq!(f_st.check_reports[1].0, "/v2/checks/chk-test/report");
+    assert_eq!(f_st.check_reports[1].1["result"], "passed");
+    assert!(f_st.check_reports[1].1["summary"]
+        .as_str()
+        .unwrap()
+        .contains("attestation=present"));
+
+    let p_st = pods_state.lock().unwrap();
+    assert_eq!(p_st.templates.len(), 1);
+    assert_eq!(p_st.created_pods.len(), 3);
+    assert_eq!(p_st.created_pods[0].0, "check-chk-plan");
+    assert_eq!(p_st.created_pods[1].0, "check-chk-build");
+    assert_eq!(p_st.created_pods[2].0, "check-chk-test");
+    assert_eq!(p_st.deleted_pods, vec!["pod-1", "pod-2", "pod-3"]);
+    assert_eq!(p_st.uploaded_files.len(), 1);
+    assert_eq!(p_st.uploaded_files[0].1, ".restore-0.tar.gz");
+    assert_eq!(p_st.uploaded_files[0].2, fake_archive);
+}
+
+#[tokio::test]
+async fn failed_task_reports_failed_and_always_terminates_pod() {
+    let sha = "b".repeat(40);
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let task_file_json = json!({
+        "version": 2,
+        "image": img,
+        "platform": "linux/amd64",
+        "tasks": {
+            "lint": {
+                "run": ["false"],
+                "outputs": [{ "name": "report", "kind": "paths", "paths": ["out/report.txt"] }],
+                "hermetic": false
+            }
+        }
+    })
+    .to_string();
+
+    let reports: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let claimed_once = Arc::new(Mutex::new(false));
+    let r_ref = Arc::clone(&reports);
+    let c_ref = Arc::clone(&claimed_once);
+    let sha_c = sha.clone();
+    let forge_url = start_mock_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/v2/runners/register") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"id": "runner-fail-1"}}).to_string(),
+        ),
+        ("POST", "/v2/runners/claim") => {
+            let mut flag = c_ref.lock().unwrap();
+            if !*flag {
+                *flag = true;
+                (
+                    200,
+                    "application/json".into(),
+                    json!({"data": {
+                        "check": { "id": "chk-lint", "name": "lint", "pipelineRunId": "run-2", "sha": sha_c },
+                        "repository": "demo/repo",
+                        "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/repo.git",
+                        "sha": sha_c,
+                        "tier": "pr",
+                        "imageDigest": null,
+                        "platform": "linux/amd64",
+                        "uses": [],
+                        "cores": 1,
+                        "memoryGb": 1,
+                        "timeoutSeconds": 120,
+                        "leaseToken": "lease-lint"
+                    }})
+                    .to_string(),
+                )
+            } else {
+                (200, "application/json".into(), json!({"data": null}).to_string())
+            }
+        }
+        ("POST", "/v2/checks/chk-lint/report") => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            r_ref.lock().unwrap().push(body);
+            (200, "application/json".into(), json!({"data": {"ok": true}}).to_string())
+        }
+        _ => (404, "application/json".into(), json!({"error": "not found"}).to_string()),
+    })
+    .await;
+
+    let deleted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let exec_count = Arc::new(Mutex::new(0u32));
+    let d_ref = Arc::clone(&deleted);
+    let e_ref = Arc::clone(&exec_count);
+    let file_b64 = BASE64.encode(task_file_json.as_bytes());
+    let pods_url = start_mock_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/capabilities") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"profiles": [{"profileId": "sandbox-v1"}]}}).to_string(),
+        ),
+        ("POST", "/api/v1/pods") => (
+            201,
+            "application/json".into(),
+            json!({"data": {"podId": "pod-fail-1"}}).to_string(),
+        ),
+        ("GET", "/api/v1/pods/pod-fail-1") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"state": "running", "runtimeEpoch": 1, "readiness": {"commands_ready": true}}}).to_string(),
+        ),
+        ("POST", "/api/v1/pods/pod-fail-1/executions") => {
+            let mut n = e_ref.lock().unwrap();
+            *n += 1;
+            let id = format!("exec-{}", *n);
+            (201, "application/json".into(), json!({"data": {"id": id}}).to_string())
+        }
+        ("GET", "/api/v1/pods/pod-fail-1/executions/exec-1") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"state": "exited", "exitCode": 0}}).to_string(),
+        ),
+        ("GET", "/api/v1/pods/pod-fail-1/executions/exec-2") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"state": "exited", "exitCode": 2}}).to_string(),
+        ),
+        ("GET", p) if p.ends_with("/events?cursor=0") => (
+            200,
+            "text/event-stream".into(),
+            "data: {\"line\":\"lint error on line 42\"}\n\n".into(),
+        ),
+        ("GET", p) if p.contains("tasks.json") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"contentBase64": file_b64}}).to_string(),
+        ),
+        ("DELETE", "/api/v1/pods/pod-fail-1") => {
+            d_ref.lock().unwrap().push("pod-fail-1".into());
+            (200, "application/json".into(), json!({"data": {"terminated": true}}).to_string())
+        }
+        _ => (404, "application/json".into(), json!({"error": "not found"}).to_string()),
+    })
+    .await;
+
+    let store = TempDir::new("fail-store");
+    let cfg = RunnerConfig {
+        forge_url: forge_url.clone(),
+        forge_token: None,
+        pods_url: pods_url.clone(),
+        pods_token: None,
+        pods_template_id: Some("existing-tpl".into()),
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        name: "fail-runner".into(),
+        trust_class: "untrusted-ci".into(),
+        platform: "linux/amd64".into(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: None,
+        output_store: store.path().to_path_buf(),
+        cores: 2,
+        memory_gb: 4,
+        labels: vec![],
+        poll_interval_ms: 10,
+        once: true,
+    };
+
+    let mut runner = Runner::with_clients(
+        cfg,
+        ForgeClient::new(&forge_url, None),
+        PodsClient::new(&pods_url, None).with_poll_interval(Duration::from_millis(5)),
+    );
+    let count = runner.run().await.expect("runner completes");
+    assert_eq!(count, 1);
+
+    let reps = reports.lock().unwrap();
+    assert_eq!(reps.len(), 1);
+    assert_eq!(reps[0]["result"], "failed");
+    assert!(reps[0]["summary"].as_str().unwrap().contains("exit_code=2"));
+    assert!(reps[0]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("lint error on line 42"));
+    assert_eq!(reps[0]["outputs"].as_array().unwrap().len(), 0);
+    assert_eq!(*deleted.lock().unwrap(), vec!["pod-fail-1"]);
+    // Only clone (exec-1) and run (exec-2) executed; output packing was skipped on failure.
+    assert_eq!(*exec_count.lock().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn template_409_reuses_existing_and_sse_decodes_utf8_and_base64_payloads() {
+    let sha = "c".repeat(40);
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let task_file_json = json!({
+        "version": 2,
+        "image": img,
+        "platform": "darwin/arm64",
+        "tasks": {
+            "hello": {
+                "run": ["echo", "hello"],
+                "hermetic": true
+            }
+        }
+    })
+    .to_string();
+
+    let reports: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let claimed_once = Arc::new(Mutex::new(false));
+    let r_ref = Arc::clone(&reports);
+    let c_ref = Arc::clone(&claimed_once);
+    let sha_c = sha.clone();
+    let forge_url = start_mock_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/v2/runners/register") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"id": "runner-restart-1"}}).to_string(),
+        ),
+        ("POST", "/v2/runners/claim") => {
+            let mut flag = c_ref.lock().unwrap();
+            if !*flag {
+                *flag = true;
+                (
+                    200,
+                    "application/json".into(),
+                    json!({"data": {
+                        "check": { "id": "chk-hello", "name": "hello", "pipelineRunId": "run-3", "sha": sha_c },
+                        "repository": "demo/repo",
+                        "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/repo.git",
+                        "sha": sha_c,
+                        "tier": "pr",
+                        "imageDigest": img,
+                        "platform": "darwin/arm64",
+                        "uses": [],
+                        "cores": 1,
+                        "memoryGb": 1,
+                        "timeoutSeconds": 120,
+                        "leaseToken": "lease-hello"
+                    }})
+                    .to_string(),
+                )
+            } else {
+                (200, "application/json".into(), json!({"data": null}).to_string())
+            }
+        }
+        ("POST", "/v2/checks/chk-hello/report") => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            r_ref.lock().unwrap().push(body);
+            (200, "application/json".into(), json!({"data": {"ok": true}}).to_string())
+        }
+        _ => (404, "application/json".into(), json!({"error": "not found"}).to_string()),
+    })
+    .await;
+
+    let pod_reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let template_idems: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let pr_ref = Arc::clone(&pod_reqs);
+    let ti_ref = Arc::clone(&template_idems);
+    let file_b64 = BASE64.encode(task_file_json.as_bytes());
+    let b64_line = BASE64.encode("base64-decoded-line\n");
+    let sse_stream = format!(
+        "event: stdout\ndata: {{\"payload\":\"utf8-hello-line\\n\",\"encoding\":\"utf8\"}}\n\n\
+         event: stderr\ndata: {{\"payload\":\"{b64_line}\",\"encoding\":\"base64\"}}\n\n"
+    );
+
+    let pods_url = start_mock_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/capabilities") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"profiles": [{"profileId": "local-v1"}]}}).to_string(),
+        ),
+        ("POST", "/api/v1/templates") => {
+            if let Some(idem) = req.headers.get("idempotency-key") {
+                ti_ref.lock().unwrap().push(idem.clone());
+            }
+            (
+                409,
+                "application/json".into(),
+                json!({"error": "already_exists"}).to_string(),
+            )
+        }
+        ("GET", "/api/v1/templates") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"items": [
+                {"id": "tpl-other", "name": "other-runner", "digest": img},
+                {"id": "tpl-existing-42", "name": "tasks-runner-restart-runner", "digest": img}
+            ]}})
+            .to_string(),
+        ),
+        ("POST", "/api/v1/pods") => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            pr_ref.lock().unwrap().push(body);
+            (
+                201,
+                "application/json".into(),
+                json!({"data": {"podId": "pod-restart-1"}}).to_string(),
+            )
+        }
+        ("GET", "/api/v1/pods/pod-restart-1") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"state": "running", "runtimeEpoch": 3, "readiness": {"commands_ready": true}}}).to_string(),
+        ),
+        ("POST", "/api/v1/pods/pod-restart-1/executions") => (
+            201,
+            "application/json".into(),
+            json!({"data": {"id": "exec-r1"}}).to_string(),
+        ),
+        ("GET", "/api/v1/pods/pod-restart-1/executions/exec-r1") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"state": "exited", "exitCode": 0}}).to_string(),
+        ),
+        ("GET", "/api/v1/pods/pod-restart-1/executions/exec-r1/events?cursor=0") => {
+            (200, "text/event-stream".into(), sse_stream.clone())
+        }
+        ("GET", p) if p.contains("tasks.json") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"contentBase64": file_b64}}).to_string(),
+        ),
+        ("DELETE", "/api/v1/pods/pod-restart-1") => (
+            200,
+            "application/json".into(),
+            json!({"data": {"terminated": true}}).to_string(),
+        ),
+        _ => (404, "application/json".into(), json!({"error": "not found"}).to_string()),
+    })
+    .await;
+
+    let store = TempDir::new("restart-store");
+    let cfg = RunnerConfig {
+        forge_url: forge_url.clone(),
+        forge_token: None,
+        pods_url: pods_url.clone(),
+        pods_token: None,
+        pods_template_id: None,
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        name: "restart-runner".into(),
+        trust_class: "untrusted-ci".into(),
+        platform: "darwin/arm64".into(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: Some(img.into()),
+        output_store: store.path().to_path_buf(),
+        cores: 2,
+        memory_gb: 4,
+        labels: vec![],
+        poll_interval_ms: 10,
+        once: true,
+    };
+
+    let mut runner = Runner::with_clients(
+        cfg,
+        ForgeClient::new(&forge_url, None),
+        PodsClient::new(&pods_url, None).with_poll_interval(Duration::from_millis(5)),
+    );
+    let count = runner
+        .run()
+        .await
+        .expect("runner recovers from 409 template");
+    assert_eq!(count, 1);
+
+    // Template Idempotency-Key was sent and existing template ID was reused.
+    assert_eq!(template_idems.lock().unwrap().len(), 1);
+    let preqs = pod_reqs.lock().unwrap();
+    assert_eq!(preqs.len(), 1);
+    assert_eq!(preqs[0]["templateId"], "tpl-existing-42");
+
+    // Both utf8 and base64 SSE payloads were captured in the check summary.
+    let reps = reports.lock().unwrap();
+    assert_eq!(reps.len(), 1);
+    let summary = reps[0]["summary"].as_str().unwrap();
+    assert!(summary.contains("utf8-hello-line"), "summary={summary:?}");
+    assert!(
+        summary.contains("base64-decoded-line"),
+        "summary={summary:?}"
+    );
+}
