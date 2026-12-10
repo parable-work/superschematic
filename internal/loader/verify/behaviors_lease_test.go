@@ -25,7 +25,7 @@ const jobFields = "title, revision, holdMs, caps, note"
 // table's one, each move held to it; escalate needs maxExpiries; each
 // exempt entry names another behavior the table lists; and directOn and
 // sweepMs are refused: the core's words for these, the build's for a
-// maxHoldField a behavior owns, a relation by its name, an audit field, a
+// maxHoldField a behavior owns, an audit field, a
 // list and a field encrypted at rest. The first problem alone is reported,
 // in the core's order.
 func TestLeaseConfigIsHeldToTheTable(t *testing.T) {
@@ -53,7 +53,7 @@ func TestLeaseConfigIsHeldToTheTable(t *testing.T) {
 			person(doc)
 			addField(job(doc), taskField("sponsor", "Person", map[string]any{"relation": map[string]any{"type": "Person"}}))
 			lease(map[string]any{"maxHoldField": "sponsor"})(doc)
-		}, prefix + `maxHoldField "sponsor" is a relation: name the field that holds its key, sponsorId`},
+		}, prefix + `maxHoldField "sponsorId" is not an integer field of Job`},
 		{"a maxHoldField audit field", lease(map[string]any{"maxHoldField": "createdBy"}),
 			prefix + `maxHoldField "createdBy" is an audit field the writes stamp: maxHoldField names the table's own field`},
 		{"a maxHoldField list", func(doc map[string]any) {

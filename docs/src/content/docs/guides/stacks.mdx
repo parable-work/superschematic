@@ -1315,6 +1315,11 @@ stack shop-stack environment Production does not resolve:
   unbound-field: server Orders: required config field FULFILLMENT_REGION of OrdersConfig has no binding and no default
 ```
 
+`superschematic check` of the stack resolves each environment the same
+way and writes nothing, so it refuses what the build refuses here, each
+problem an error at the file that declares `@stack` (#1130). What reads
+a built output, such as the extensions an app names, stays the build's.
+
 The installed `superschematic` links the gcp, cloudflare and embedded
 targets, so a stack with environments on them builds with it. The core
 alone registers only `local`, and a
@@ -1333,7 +1338,7 @@ lowered:
 | `secret-literal` | a literal or a parameter for a `Secret<T>` field |
 | `kind-mismatch` | a handle whose kind is not the kind of the service it names, or a handle in a place that does not take its kind |
 | `provider` | a provider slot whose value names no provider its API lists, one of another interface, or one whose settings the environment leaves unbound ([runtime providers](/superschematic/guides/runtime-providers/#choose-a-provider-per-environment)) |
-| `no-provider` | a deployable whose API uses a feature that needs a runtime provider, notifications a channel adapter, while the environment names none of that interface |
+| `no-provider` | a deployable whose API uses a feature that needs a runtime provider, notifications a channel adapter, while the environment names none of that interface: one line per feature of an API, naming every deployable of the API it holds for (`runs server app-api, worker app-api-mail and job app-api-digest`, #1130) |
 | `unrealizable` | a deployable its platform cannot run, such as a job on a target with no job platform, or a server whose APIs are in two languages |
 | `no-connector` | an edge no connector realizes between the two platforms. Between platforms of two providers, such as a server placed on another target's platform with a settings `platform`, the core's generic connector serves an http or a site edge |
 | `cross-provider-unexposed` | an http edge between deployables of two providers to a server the stack does not expose: the generic connector reaches a server only at its public address |

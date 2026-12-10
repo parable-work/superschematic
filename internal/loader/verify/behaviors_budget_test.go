@@ -24,7 +24,7 @@ func TestBudgetIntegerTypesAreTheCores(t *testing.T) {
 // onExceeded needs Lease; and the Workflow escalate moves is the one its
 // status names, or the table's one, its move held to it: the core's words
 // for these, the build's for a limitField or reserveField a behavior owns,
-// a relation by its name, an audit field, a list and a field encrypted at
+// an audit field, a list and a field encrypted at
 // rest, a to-many scope, and the scope's target and chain. The first
 // problem alone is reported: each meter in the canonical config's order,
 // then onExceeded, then escalate.
@@ -70,7 +70,7 @@ func TestBudgetConfigIsHeldToTheTable(t *testing.T) {
 		{"a limitField Workflow owns", meter("questions", map[string]any{"limitField": "statusEnteredAt"}),
 			prefix + `meter questions: limitField "statusEnteredAt" is a field Workflow owns, which only its operations change: limitField names the table's own field`},
 		{"a limitField relation by its name", meter("questions", map[string]any{"limitField": "workspace"}),
-			prefix + `meter questions: limitField "workspace" is a relation: name the field that holds its key, workspaceId`},
+			prefix + `meter questions: limitField "workspaceId" is not an integer field of Account`},
 		{"a limitField list", func(doc map[string]any) {
 			addField(account(doc), map[string]any{"name": "caps", "typeRef": map[string]any{"name": "Generic.Int64", "isArray": true}})
 			meter("questions", map[string]any{"limitField": "caps"})(doc)

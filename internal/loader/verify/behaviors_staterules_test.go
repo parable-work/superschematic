@@ -14,8 +14,8 @@ import (
 // field of the table; and a state's by, in a state that freezes a field,
 // names own fields that hold a subject, the audit fields createdBy,
 // updatedBy and deletedBy among them, as a Workflow transition's by does:
-// the core's words for these, the build's for a field a behavior owns, a
-// relation by its name, an audit time, and a field the core reads no value
+// the core's words for these, the build's for a field a behavior owns, an
+// audit time, and a field the core reads no value
 // of (encrypted at rest, a list of date-times). The first problem alone is reported: the status,
 // then each state in the canonical config's order, its required, its
 // frozen, its by. The configSchema refuses an empty by, in the registry's
@@ -46,11 +46,6 @@ func TestStateRulesConfigIsHeldToTheTable(t *testing.T) {
 			prefix + "states.planned.frozen: scope is not a field of Task (its fields: " + taskFields + ")"},
 		{"a frozen field Workflow owns", rule("planned", map[string]any{"frozen": []any{"statusEnteredAt"}}),
 			prefix + "states.planned.frozen: statusEnteredAt is a field Workflow owns, which only its operations change: StateRules requires and freezes the table's own fields"},
-		{"a required relation by its name", func(doc, task map[string]any) {
-			person(doc)
-			addField(task, taskField("sponsor", "Person", map[string]any{"relation": map[string]any{"type": "Person"}}))
-			states(task)["proving"] = map[string]any{"required": []any{"sponsor"}}
-		}, prefix + "states.proving.required: sponsor is a relation: name the field that holds its key, sponsorId"},
 		{"an audit field", func(_, task map[string]any) {
 			addField(task, taskField("updatedAt", "Temporal.DateTime", nil))
 			states(task)["planned"] = map[string]any{"frozen": []any{"updatedAt"}}
@@ -75,11 +70,6 @@ func TestStateRulesConfigIsHeldToTheTable(t *testing.T) {
 			prefix + `states.planned.by names "assignee", which is not a field of Task (its fields: ` + taskFields + ")"},
 		{"a by field that holds no subject", rule("planned", map[string]any{"frozen": []any{"plan"}, "by": []any{"urgent"}}),
 			prefix + `states.planned.by names "urgent", a boolean field of Task: by names a field that holds a subject (string, Identity.UUID or Identity.UserID)`},
-		{"a by relation by its name", func(doc, task map[string]any) {
-			person(doc)
-			addField(task, taskField("sponsor", "Person", map[string]any{"relation": map[string]any{"type": "Person"}}))
-			states(task)["planned"] = map[string]any{"frozen": []any{"plan"}, "by": []any{"sponsor"}}
-		}, prefix + `states.planned.by names "sponsor", a relation: name the field that holds its key, sponsorId, when its target's key is a subject (D104)`},
 		{"a by audit time", func(_, task map[string]any) {
 			addField(task, taskField("updatedAt", "Temporal.DateTime", nil))
 			states(task)["planned"] = map[string]any{"frozen": []any{"plan"}, "by": []any{"updatedAt"}}

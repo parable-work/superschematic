@@ -12,7 +12,7 @@ import (
 // state one of its states; and each releaseLeases name is a table of the
 // database that implements Lease with an overridePermission: the core's
 // words for the first three, the build's for a principalField a behavior
-// owns, a relation by its name, an audit field, a list and a field
+// owns, an audit field, a list and a field
 // encrypted at rest, and for releaseLeases. The first problem alone is
 // reported, in the core's order, then releaseLeases.
 func TestPresenceConfigIsHeldToTheTable(t *testing.T) {
@@ -45,11 +45,6 @@ func TestPresenceConfigIsHeldToTheTable(t *testing.T) {
 			prefix + `principalField "seats" is not a string field of Session`},
 		{"a principalField Presence owns", presence(map[string]any{"principalField": "presenceDeadline"}),
 			prefix + `principalField "presenceDeadline" is a field Presence owns, which only its operations change: principalField names the table's own field that holds the principal`},
-		{"a principalField relation by its name", func(doc map[string]any) {
-			person(doc)
-			addField(session(doc), taskField("owner", "Person", map[string]any{"relation": map[string]any{"type": "Person"}}))
-			presence(map[string]any{"principalField": "owner"})(doc)
-		}, prefix + `principalField "owner" is a relation: name the field that holds its key, ownerId`},
 		{"a principalField audit field", func(doc map[string]any) {
 			addField(session(doc), taskField("createdBy", "Identity.UUID", nil))
 			presence(map[string]any{"principalField": "createdBy"})(doc)

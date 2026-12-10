@@ -3886,8 +3886,7 @@ Task <id>'s urgent only turns true: an update may not move it from true to false
   `Generic.Float64` or a `Temporal.DateTime`. The build refuses a field
   in both `fields` and `oneWay`, one of another type (a
   `Generic.Decimal`, which reaches the core as text, a list), one encrypted
-  at rest, a relation by its name (name its `<relation>Id`), an audit field
-  and a field another behavior owns.
+  at rest, an audit field and a field another behavior owns.
 - `fields` may be left out beside `oneWay`: a table whose one rule is a
   field that only moves forward, such as a read mark, implements
   `Constants<Message, { oneWay: { readAt: "up" } }>`. Given, `fields` lists
@@ -3896,17 +3895,19 @@ Task <id>'s urgent only turns true: an update may not move it from true to false
   the type: a field encrypted at rest, or a list or
   a map of date-times, whose values the core never reads (the
   repositories keep an encrypted field's envelope from it, and no adapter
-  converts a list of date-times), a relation by its name, an audit field
-  and a field another behavior owns.
-- A config that reads a value of the row names a to-one relation by the
-  field that holds its key: `authorityId` for `authority:
-  Relation<Authority>`. Its TypeScript types (`FieldOf<T>` from
-  `@superschematic/db`) take that name and refuse the relation's, as the
-  build does, in Constants' `fields` and `oneWay`, StateRules' `required`,
-  `frozen` and `by`, Approvals' `resetOn`, `pinOn`, `excludeSubjectsIn`,
-  a condition's `field` and `requirementsFrom`'s `in`, and the field
-  members of Presence, Lease, Retries, Budget, Seats and Pool. `@enqueueOnChange` and
-  a `link` or `via` name the relation itself.
+  converts a list of date-times), an audit field and a field another
+  behavior owns.
+- A config that reads a value of the row names a to-one relation by its
+  name or by the field that holds its key: `authority` or `authorityId`
+  for `authority: Relation<Authority>`. Either reads the key, not the row
+  it points at: the build reads the name as the key, so both load to the
+  same schema (#1129). Its TypeScript types (`FieldOf<T>` from
+  `@superschematic/db`) take both in Constants' `fields` and `oneWay`,
+  StateRules' `required`, `frozen` and `by`, Approvals' `resetOn`,
+  `pinOn`, `excludeSubjectsIn`, a condition's `field` and
+  `requirementsFrom`'s `in`, and the field members of Presence, Lease,
+  Retries, Budget, Seats, Pool, Moderation and Collaborative.
+  `@enqueueOnChange` and a `link` or `via` name the relation itself.
 
 **StateRules.** `states` gives, by a state of the table's Workflow, its
 rules: `required`, the own fields a row must hold to enter the state and
@@ -3914,8 +3915,8 @@ keep while it is in it; `frozen`, the ones no update changes while the
 row is in it, or `"all"`; and `by`, own fields that hold a subject,
 `createdBy`, `updatedBy` and `deletedBy` among them, and seats, as a
 Workflow transition's `by` takes them
-([above](#who-may-move-a-workflow-fields-row)), but a to-one relation only
-by its key field: the subject one of them holds changes a field the state
+([above](#who-may-move-a-workflow-fields-row)), a to-one relation by its
+name or its key field: the subject one of them holds changes a field the state
 freezes, as a caller with `permission` does. `updatedBy` names the row's
 last writer before the update, and a live row holds no `deletedBy`.
 
@@ -3966,7 +3967,7 @@ one keeps its row, with `consumed_at`, for `listSignOffs`.
   plan's approval for proving survives later edits, and a new proof clears
   the approval for done. A `resetOn` field is an own field whose value the
   core reads: the build refuses one encrypted at rest, a list or a map of
-  date-times, a relation by its name and an audit field.
+  date-times and an audit field.
 - **Pinned.** With `pinned: true`, `signOff` takes `version`, the row's
   `_version` the signer read, and is 400 `invalid_argument` without it; a
   `version` that is not the row's is 409 `stale`, `{ version, current }`,
@@ -4452,7 +4453,7 @@ the claimer, or a caller holding `problems.release`, releases.
 | `onFull` | `"refuse"`, the default: a take of a full seat is 409 `vetoed`, `seat_full`, `{ seat, max, seated }`; `"displace"`: the take unseats the subject seated longest. Needs `max` |
 | `take` | the permission a caller needs to seat itself; any caller may when absent |
 | `assign` | the permission a caller needs to seat or unseat another subject; no caller may when absent. A caller leaves a seat it holds with no permission |
-| `fromField` | an own field that holds a subject (`string`, `Identity.UUID` or `Identity.UserID`): the subject it holds sits in the seat, counts toward `max`, is never displaced, and cannot leave while the field holds it (409 `held_by_field`, `{ seat, subject, field }`) |
+| `fromField` | an own field that holds a subject (`string`, `Identity.UUID` or `Identity.UserID`): the subject it holds sits in the seat, counts toward `max`, is never displaced, and cannot leave while the field holds it (409 `held_by_field`, `{ seat, subject, field }`). A to-one relation whose target's key is a subject is named by its name or by the field that holds its key, `lead` or `leadId` for `lead: Relation<Account>`: either reads the key, and `field` names `leadId` (#1129) |
 
 The build adds the sub-table `problem_seats_occupants`
 (`ProblemSeatsOccupants`), one row per subject seated, keyed by its

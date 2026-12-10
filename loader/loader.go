@@ -1095,6 +1095,10 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	if err := bundles.Expand(schema, reg); err != nil {
 		return nil, err
 	}
+	// A config member that reads a value of a field and names a to-one
+	// relation by its name reads its key (#1129): either form is the same
+	// IR before anything checks or reads the configs.
+	behaviorfields.NameRelationKeys(schema)
 	// A @source view of another service's table reads the fields its
 	// behaviors own as the table's own (D103).
 	behaviorfields.ExpandExternal(vin.ExternalTypes, reg)

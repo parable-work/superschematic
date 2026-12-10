@@ -180,7 +180,11 @@ operations with one handler name; a `@worker` whose queue, or a
 whose config lacks the `outputs.types` or `outputs.sdk` a dependent's
 language needs; a DB with `Encrypted<T>` fields and no
 `outputs.sql.encryption.key`, or a server whose `@envVars` lacks that
-secret; and a behavior no server language renders. A scaffolded
+secret; a behavior no server language renders; and a Stack service's
+environment that does not resolve, each of the resolver's refusals an
+error at the file that declares `@stack`, such as an environment that
+runs an API with notifications and sets no channel adapter (`no-provider`,
+#1130). A scaffolded
 implementation's manifest (`package.json`, `Cargo.toml`, a Go module's
 `replace` directives) that lacks what the generated code needs is a
 warning on that manifest (#866). It writes nothing

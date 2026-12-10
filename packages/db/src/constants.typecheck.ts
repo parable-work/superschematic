@@ -1,8 +1,8 @@
 // Type-level checks of Constants<T, C> (D104). Nothing imports this file:
 // `bun run typecheck`, which `make ts` runs, checks it, and fails on an
 // expected error (@ts-expect-error) that no longer errors.
-import { behavior } from "@superschematic/schema";
-import type { Constants, ConstantsOn, Workflow } from "./index";
+import { behavior, type Nullable } from "@superschematic/schema";
+import type { Constants, ConstantsOn, Relation, Workflow } from "./index";
 
 // The carrier imposes no members: a table implements it with its own
 // fields alone, and its first type argument is the table itself. Its owner
@@ -27,6 +27,22 @@ const windowConstants = { fields: ["title"], oneWay: { closesAt: "down" } } as c
 export abstract class Window implements Constants<Task, typeof windowConstants> {}
 const kept: ConstantsOn<Task> = { fields: ["owner", "title"] };
 
+// A to-one relation is kept by its name or by the field that holds its
+// key: the loader reads board as boardId, so both load to the same IR
+// (#1129).
+export abstract class Board {
+  id: string;
+}
+export abstract class Stage implements Constants<Stage, { fields: ["kind", "board"]; oneWay: { parent: "up" } }> {
+  id: string;
+  kind: string;
+  board: Relation<Board>;
+  parent: Nullable<Relation<Board>>;
+}
+export abstract class KeyedStage implements Constants<Stage, { fields: ["kind", "boardId"]; oneWay: { parentId: "up" } }> {}
+// @ts-expect-error kindId holds no relation's key
+type NoKeyOfAField = Constants<Stage, { fields: ["kindId"] }>;
+
 // Each field is one of the table's, and a field moves up or down.
 // @ts-expect-error a field of fields is the table's
 type NoSuchField = Constants<Task, { fields: ["assignee"] }>;
@@ -50,4 +66,4 @@ export abstract class EngineStep {}
 export abstract class EngineNote {}
 
 export const checked: readonly unknown[] = [kept];
-export type Refused = NoSuchField | NoSuchOneWay | Sideways | NoRule | Empty;
+export type Refused = NoSuchField | NoSuchOneWay | Sideways | NoRule | Empty | NoKeyOfAField;

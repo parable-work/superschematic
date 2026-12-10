@@ -22,9 +22,12 @@ import (
 // resolveProviders reads, for each deployable that runs code, the provider
 // each slot of the APIs it serves names, checks it against the API's
 // providers and the deployable's bindings, and records it on the
-// deployable. It then refuses a deployable whose API uses a feature that
-// needs a runtime interface no slot of the API fills (checkCoverage).
+// deployable. It then refuses the deployables whose API uses a feature
+// that needs a runtime interface no slot of the API fills (checkCoverage):
+// one refusal per feature of an API, listing every deployable it holds
+// for (#1130).
 func (r *resolver) resolveProviders() {
+	gaps := &coverageGaps{}
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		d := r.deployables[name]
 		if !d.res.Kind.RunsCode() || d.res.Kind == ir.DeployableSite {
@@ -49,12 +52,13 @@ func (r *resolver) resolveProviders() {
 				resolved = append(resolved, ir.ResolvedProvider{Slot: slot, Interface: svc.ProviderSlots[slot], Provider: p.Name, Package: p.Package, Service: svc.Name})
 				filled = append(filled, p)
 			}
-			r.checkCoverage(d, svc, filled)
+			gaps.check(d, svc, filled)
 			r.checkWakeChannelTrust(d, svc, filled)
 		}
 		slices.SortFunc(resolved, func(a, b ir.ResolvedProvider) int { return strings.Compare(a.Slot, b.Slot) })
 		d.res.Providers = resolved
 	}
+	r.checkCoverage(gaps)
 }
 
 // slotProvider returns the provider slot of svc names in deployable d's
@@ -173,12 +177,27 @@ func (r *resolver) slotValue(d *deployable, slot string) (string, bool) {
 	return "", true
 }
 
-// checkCoverage refuses deployable d of API svc when the API uses a
-// feature that needs a runtime interface (and, when set, a channel kind,
-// #815) none of the slots d fills provides (D159): notifications with no
-// channel adapter, email confirmation with no email channel adapter,
-// agents with no sandbox, attachments with no file processor.
-func (r *resolver) checkCoverage(d *deployable, svc *Service, filled []*ir.RuntimeProvider) {
+// coverageGap is a feature of an API that needs a runtime interface no
+// slot a deployable of the API fills, with every such deployable, in name
+// order (D159).
+type coverageGap struct {
+	svc         *Service
+	use         ir.RuntimeFeatureUse
+	deployables []*deployable
+}
+
+// coverageGaps are the gaps of an environment, in the order they were
+// found.
+type coverageGaps struct {
+	list []*coverageGap
+}
+
+// check records each feature of API svc that needs a runtime interface
+// (and, when set, a channel kind, #815) none of the slots deployable d
+// fills provides: notifications with no channel adapter, email
+// confirmation with no email channel adapter, agents with no sandbox,
+// attachments with no file processor.
+func (g *coverageGaps) check(d *deployable, svc *Service, filled []*ir.RuntimeProvider) {
 	covered := func(use ir.RuntimeFeatureUse) bool {
 		for _, p := range filled {
 			if p != nil && p.Implements == use.Interface && (use.ChannelKind == "" || p.ChannelKind == use.ChannelKind) {
@@ -191,6 +210,21 @@ func (r *resolver) checkCoverage(d *deployable, svc *Service, filled []*ir.Runti
 		if covered(use) {
 			continue
 		}
+		i := slices.IndexFunc(g.list, func(gap *coverageGap) bool { return gap.svc.Name == svc.Name && gap.use == use })
+		if i < 0 {
+			g.list = append(g.list, &coverageGap{svc: svc, use: use})
+			i = len(g.list) - 1
+		}
+		g.list[i].deployables = append(g.list[i].deployables, d)
+	}
+}
+
+// checkCoverage refuses each gap (D159): one refusal per feature of an API
+// and environment, which names every deployable of the API that fills no
+// slot the feature needs (#1130), and says what to set.
+func (r *resolver) checkCoverage(gaps *coverageGaps) {
+	for _, gap := range gaps.list {
+		svc, use := gap.svc, gap.use
 		contract, _ := ir.RuntimeContractOf(use.Interface)
 		var slots []string
 		for _, slot := range slices.Sorted(maps.Keys(svc.ProviderSlots)) {
@@ -219,9 +253,21 @@ func (r *resolver) checkCoverage(d *deployable, svc *Service, filled []*ir.Runti
 				fix = fmt.Sprintf("set %s to one of %s in its env", strings.Join(slots, " or "), providerNames(svc.Providers, use.Interface))
 			}
 		}
-		r.fail(CodeNoProvider, "environment %s runs %s %s, whose API %s uses %s, which needs a %s, and the environment configures none: %s (D159)",
-			r.envName(), d.res.Kind, d.res.Name, svc.Name, use.Feature, need, fix)
+		runs := make([]string, 0, len(gap.deployables))
+		for _, d := range gap.deployables {
+			runs = append(runs, fmt.Sprintf("%s %s", d.res.Kind, d.res.Name))
+		}
+		r.fail(CodeNoProvider, "environment %s runs %s, whose API %s uses %s, which needs a %s, and the environment configures none: %s (D159)",
+			r.envName(), listed(runs), svc.Name, use.Feature, need, fix)
 	}
+}
+
+// listed joins items as prose: "a", "a and b", "a, b and c".
+func listed(items []string) string {
+	if len(items) < 2 {
+		return strings.Join(items, "")
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }
 
 // checkWakeChannelTrust refuses an environment where a blind wake channel

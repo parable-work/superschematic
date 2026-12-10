@@ -1,9 +1,8 @@
 // Type-level checks of FieldOf<T>: a behavior's config that reads a value
-// of the row names a to-one relation by the field that holds its key, as
-// the loader asks ("authority is a relation: name the field that holds its
-// key, authorityId"). Nothing imports this file: `bun run typecheck`, which
-// `make ts` runs, checks it, and fails on an expected error
-// (@ts-expect-error) that no longer errors.
+// of the row names a to-one relation by the field that holds its key or by
+// its name, which the loader reads as the key (#1129). Nothing imports this
+// file: `bun run typecheck`, which `make ts` runs, checks it, and fails on
+// an expected error (@ts-expect-error) that no longer errors.
 import type { Nullable } from "@superschematic/schema";
 import type { ApprovalsGateOn, AudienceOptions, Constants, ConstantsOn, FieldOf, PresenceOn, Relation, StateRules, StateRulesOn, Workflow } from "./index";
 
@@ -33,7 +32,7 @@ export const ownedByKey: AudienceOptions<AccessRequest> = { owner: "actingForId"
 export const ownedByName: AudienceOptions<AccessRequest> = { owner: "actingFor" };
 // Approvals' gates read values of the row too (D200): each field a gate
 // names, its resetOn, pinOn, excludeSubjectsIn, conditions and the list
-// its rows' keys are in, names a relation by its key.
+// its rows' keys are in, names a relation by its key or its name.
 export const gate: ApprovalsGateOn<AccessRequest> = {
   count: 1,
   permission: "requests.approve",
@@ -43,17 +42,17 @@ export const gate: ApprovalsGateOn<AccessRequest> = {
   when: [{ field: "authorityId", test: "contains", values: ["a"] }],
 };
 export const rowsGate: ApprovalsGateOn<AccessRequest> = { resetOn: ["authorityId"], requirementsFrom: { schema: "Rule", link: "request" } };
-// @ts-expect-error authority is a relation: name authorityId.
 export const pinByName: ApprovalsGateOn<AccessRequest> = { count: 1, permission: "requests.approve", pinOn: ["authority"] };
-// @ts-expect-error authority is a relation: name authorityId.
 export const rowsResetByName: ApprovalsGateOn<AccessRequest> = { resetOn: ["authority"], requirementsFrom: { schema: "Rule", link: "request" } };
 // An untyped config names any field.
 export const untyped: ConstantsOn<any> = { fields: ["anything"] };
 
-// A relation by its own name is refused where a config reads a value, as
-// the loader refuses it.
-// @ts-expect-error authority is a relation: name authorityId.
+// A relation by its own name is its key where a config reads a value: the
+// loader reads authority as authorityId.
 export const byName: ConstantsOn<AccessRequest> = { fields: ["authority"] };
+export const oneWayByName: ConstantsOn<AccessRequest> = { fields: ["title"], oneWay: { authority: "up" } };
+export const requiredByName: StateRulesOn<AccessRequest> = { states: { filed: { required: ["authority"], frozen: ["actingFor"], by: ["actingFor"] } } };
+export const presenceByName: PresenceOn<AccessRequest> = { ttlMs: 60_000, principalField: "actingFor" };
 
 // A field that is no relation has no key field.
 // @ts-expect-error titleId holds no relation's key.

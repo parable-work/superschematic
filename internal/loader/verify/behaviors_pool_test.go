@@ -51,7 +51,7 @@ func pool(config map[string]any) func(doc, task map[string]any) {
 // table, in the core's words for a field the table lacks, and one that
 // holds a number (number, Generic.Int64 or Generic.Float64), in the core's;
 // and the build refuses, in the words Presence's principalField gets, a
-// field a behavior owns, a relation by its name, an audit field, a list and
+// field a behavior owns, an audit field, a list and
 // a field encrypted at rest.
 func TestPoolOrderRefused(t *testing.T) {
 	const prefix = "type Task: behavior Pool config: "
@@ -73,7 +73,7 @@ func TestPoolOrderRefused(t *testing.T) {
 			person(doc)
 			addField(task, taskField("sponsor", "Person", map[string]any{"relation": map[string]any{"type": "Person"}}))
 		}, pool(order("sponsor"))),
-			prefix + `order "sponsor" is a relation: name the field that holds its key, sponsorId`},
+			prefix + `order "sponsorId" is not a number field of Task`},
 		{"an audit field", pool(order("createdBy")),
 			prefix + `order "createdBy" is an audit field the writes stamp: order names the table's own field whose value ranks the members`},
 		{"a list", edits(pool(order("scores")), func(_, task map[string]any) {

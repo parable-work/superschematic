@@ -8,7 +8,7 @@ import "testing"
 // naming the gate's own; each field a gate's resetOn names is an own field
 // of the table; and a gate that excludes the creator is on a table with a
 // createdBy: the core's words for these, the build's for a resetOn field a
-// behavior owns, a relation by its name, an audit field and a field the
+// behavior owns, an audit field and a field the
 // core reads no value of (encrypted at rest, a list of date-times). The first
 // problem alone is reported: the status, then each gate in the canonical
 // config's order. The configSchema refuses a pinned that is no boolean and
@@ -53,11 +53,6 @@ func TestApprovalsConfigIsHeldToTheTable(t *testing.T) {
 			prefix + `gate "done": resetOn names "evidence", which is not a field of Task (its fields: ` + taskFields + ")"},
 		{"a resetOn field Workflow owns", gate("done", map[string]any{"resetOn": []any{"statusEnteredAt"}}),
 			prefix + `gate "done": resetOn names "statusEnteredAt", a field Workflow owns: resetOn names the table's own fields, whose updates the core sees`},
-		{"a resetOn relation by its name", func(doc, task map[string]any) {
-			person(doc)
-			addField(task, taskField("sponsor", "Person", map[string]any{"relation": map[string]any{"type": "Person"}}))
-			gate("done", map[string]any{"resetOn": []any{"sponsor"}})(doc, task)
-		}, prefix + `gate "done": resetOn names "sponsor", a relation: name the field that holds its key, sponsorId`},
 		{"a resetOn audit field", gate("done", map[string]any{"resetOn": []any{"createdBy"}}),
 			prefix + `gate "done": resetOn names "createdBy", an audit field the writes stamp, which no update changes`},
 		{"a resetOn field encrypted at rest", func(doc, task map[string]any) {
