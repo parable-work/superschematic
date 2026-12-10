@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // FileVersion is the version of the task file this package writes and the
@@ -73,6 +74,29 @@ const (
 	FamilyNameManifest = "manifest"
 )
 
+// PlatformSlug converts a platform string such as `darwin/arm64` into a
+// hyphen-joined name segment (`darwin-arm64`) valid under NamePattern.
+func PlatformSlug(platform string) string {
+	return strings.NewReplacer("/", "-", "_", "-").Replace(platform)
+}
+
+// SplitPlatform splits a platform string (`os/arch` or `os/arch/variant`)
+// into its operating system and architecture parts.
+func SplitPlatform(platform string) (osName, arch string) {
+	osName, arch, _ = strings.Cut(platform, "/")
+	return osName, arch
+}
+
+// PlatformProfile holds per-platform defaults declared on `@tasks` (#1142):
+// either a container Image or a non-container Toolchain digest (mutually
+// exclusive), plus default task Sections shallow-merged beneath task/family
+// sections.
+type PlatformProfile struct {
+	Image     string                     `json:"image,omitempty"`
+	Toolchain string                     `json:"toolchain,omitempty"`
+	Sections  map[string]json.RawMessage `json:"sections,omitempty"`
+}
+
 // File is the task file: a repository's tasks at a commit.
 type File struct {
 	// Version is FileVersion.
@@ -82,10 +106,12 @@ type File struct {
 	// its own, and the image that holds the plan command. Toolchain is the
 	// digest of a pinned non-container environment a task runs in unless it
 	// names its own; Image and Toolchain are mutually exclusive. Platform is
-	// the platform a task runs on unless it names its own.
-	Image     string `json:"image,omitempty"`
-	Toolchain string `json:"toolchain,omitempty"`
-	Platform  string `json:"platform,omitempty"`
+	// the platform a task runs on unless it names its own. Platforms holds
+	// per-platform profiles keyed by platform string (#1142).
+	Image     string                     `json:"image,omitempty"`
+	Toolchain string                     `json:"toolchain,omitempty"`
+	Platform  string                     `json:"platform,omitempty"`
+	Platforms map[string]PlatformProfile `json:"platforms,omitempty"`
 
 	// Tasks are the tasks by name.
 	Tasks map[string]Task `json:"tasks"`
@@ -127,12 +153,14 @@ type Task struct {
 	// Env is the environment the command starts with.
 	Env map[string]string `json:"env,omitempty"`
 
-	// Image, Toolchain, and Platform replace the file's for this task.
-	// Image and Toolchain are mutually exclusive; setting one suppresses the
-	// file's default for the other.
-	Image     string `json:"image,omitempty"`
-	Toolchain string `json:"toolchain,omitempty"`
-	Platform  string `json:"platform,omitempty"`
+	// Image, Toolchain, Platform, and Platforms replace the file's for this
+	// task. Image and Toolchain are mutually exclusive; setting one suppresses
+	// the file's default for the other. Platform and Platforms are mutually
+	// exclusive.
+	Image     string   `json:"image,omitempty"`
+	Toolchain string   `json:"toolchain,omitempty"`
+	Platform  string   `json:"platform,omitempty"`
+	Platforms []string `json:"platforms,omitempty"`
 
 	// Hermetic is false for a task whose result its inputs do not decide.
 	// It has no key and is never reused, and its outputs are a run's.
@@ -151,7 +179,7 @@ type Input struct {
 	Spec json.RawMessage `json:"spec,omitempty"`
 }
 
-// Use is one output of another task or of a task family (#936).
+// Use is one output of another task or of a task family (#936, #1142).
 // Concrete plans always hold Task and Output alone.
 type Use struct {
 	Task     string `json:"task,omitempty"`
@@ -159,15 +187,17 @@ type Use struct {
 	Output   string `json:"output"`
 	By       string `json:"by,omitempty"`
 	Optional bool   `json:"optional,omitempty"`
+	Platform string `json:"platform,omitempty"`
 }
 
 // FamilyAfter is one ordering edge of a task family: a task, a whole
-// family, or a family by unit (#936).
+// family, or a family by unit (#936, #1142).
 type FamilyAfter struct {
 	Task     string `json:"task,omitempty"`
 	Family   string `json:"family,omitempty"`
 	By       string `json:"by,omitempty"`
 	Optional bool   `json:"optional,omitempty"`
+	Platform string `json:"platform,omitempty"`
 }
 
 // FamilyOver names the resolver and unit set a family expands over (#936).
@@ -207,6 +237,7 @@ type Family struct {
 	Image         string                                `json:"image,omitempty"`
 	Toolchain     string                                `json:"toolchain,omitempty"`
 	Platform      string                                `json:"platform,omitempty"`
+	Platforms     []string                              `json:"platforms,omitempty"`
 	Hermetic      bool                                  `json:"hermetic"`
 	Sections      map[string]json.RawMessage            `json:"sections,omitempty"`
 	UnitSections  map[string]map[string]json.RawMessage `json:"unitSections,omitempty"`
@@ -252,30 +283,41 @@ type Work struct {
 	Hermetic  bool              `json:"hermetic"`
 }
 
+// ResolveEnv returns the effective (image, toolchain) digests for a task or
+// family on platform: own overrides win, then the matching file platform
+// profile in f.Platforms[platform], then the file's top-level defaults.
+func (f *File) ResolveEnv(platform, ownImage, ownToolchain string) (image, toolchain string) {
+	if ownImage != "" {
+		return ownImage, ""
+	}
+	if ownToolchain != "" {
+		return "", ownToolchain
+	}
+	if platform != "" {
+		if prof, ok := f.Platforms[platform]; ok {
+			if prof.Image != "" || prof.Toolchain != "" {
+				return prof.Image, prof.Toolchain
+			}
+		}
+	}
+	return f.Image, f.Toolchain
+}
+
 // ImageOf is the image the task named name runs from: its own, empty when it
-// names a toolchain, or the file's default.
+// names a toolchain, else its platform profile's image, else the file's default.
 func (f *File) ImageOf(name string) string {
 	t := f.Tasks[name]
-	if t.Image != "" {
-		return t.Image
-	}
-	if t.Toolchain != "" {
-		return ""
-	}
-	return f.Image
+	img, _ := f.ResolveEnv(f.PlatformOf(name), t.Image, t.Toolchain)
+	return img
 }
 
 // ToolchainOf is the toolchain digest the task named name runs with: its own,
-// empty when it names an image, or the file's default.
+// empty when it names an image, else its platform profile's toolchain, else
+// the file's default.
 func (f *File) ToolchainOf(name string) string {
 	t := f.Tasks[name]
-	if t.Toolchain != "" {
-		return t.Toolchain
-	}
-	if t.Image != "" {
-		return ""
-	}
-	return f.Toolchain
+	_, tc := f.ResolveEnv(f.PlatformOf(name), t.Image, t.Toolchain)
+	return tc
 }
 
 // PlatformOf is the platform the task named name runs on: its own, or the
@@ -288,29 +330,21 @@ func (f *File) PlatformOf(name string) string {
 }
 
 // ImageOfFamily is the image the task family named name runs from: its own,
-// empty when it names a toolchain, or the file's default.
+// empty when it names a toolchain, else its platform profile's image, else the
+// file's default.
 func (f *File) ImageOfFamily(name string) string {
 	fam := f.Families[name]
-	if fam.Image != "" {
-		return fam.Image
-	}
-	if fam.Toolchain != "" {
-		return ""
-	}
-	return f.Image
+	img, _ := f.ResolveEnv(f.PlatformOfFamily(name), fam.Image, fam.Toolchain)
+	return img
 }
 
 // ToolchainOfFamily is the toolchain digest the task family named name runs
-// with: its own, empty when it names an image, or the file's default.
+// with: its own, empty when it names an image, else its platform profile's
+// toolchain, else the file's default.
 func (f *File) ToolchainOfFamily(name string) string {
 	fam := f.Families[name]
-	if fam.Toolchain != "" {
-		return fam.Toolchain
-	}
-	if fam.Image != "" {
-		return ""
-	}
-	return f.Toolchain
+	_, tc := f.ResolveEnv(f.PlatformOfFamily(name), fam.Image, fam.Toolchain)
+	return tc
 }
 
 // PlatformOfFamily is the platform the task family named name runs on: its
@@ -396,6 +430,9 @@ func Decode(data []byte) (*File, error) {
 		if f.Toolchain != "" {
 			return nil, fmt.Errorf("task file: version 1 does not support toolchain; use version %d", FileVersion)
 		}
+		if len(f.Platforms) > 0 {
+			return nil, fmt.Errorf("task file: version 1 does not support platforms; use version %d", FileVersion)
+		}
 		if f.Families != nil {
 			return nil, fmt.Errorf("task file: version 1 does not support families; use version %d", FileVersion)
 		}
@@ -404,14 +441,17 @@ func Decode(data []byte) (*File, error) {
 			if task.Toolchain != "" {
 				return nil, fmt.Errorf("task file: version 1 does not support toolchain on task %q; use version %d", name, FileVersion)
 			}
+			if len(task.Platforms) > 0 {
+				return nil, fmt.Errorf("task file: version 1 does not support platforms on task %q; use version %d", name, FileVersion)
+			}
 			for _, out := range task.Outputs {
 				if out.KeyBy != "" {
 					return nil, fmt.Errorf("task file: version 1 does not support keyBy on task %q output %q; use version %d", name, out.Name, FileVersion)
 				}
 			}
 			for _, u := range task.Uses {
-				if u.Family != "" || u.By != "" || u.Optional {
-					return nil, fmt.Errorf("task file: version 1 does not support family uses on task %q; use version %d", name, FileVersion)
+				if u.Family != "" || u.By != "" || u.Optional || u.Platform != "" {
+					return nil, fmt.Errorf("task file: version 1 does not support family or platform uses on task %q; use version %d", name, FileVersion)
 				}
 			}
 		}
@@ -419,16 +459,27 @@ func Decode(data []byte) (*File, error) {
 	if f.Image != "" && f.Toolchain != "" {
 		return nil, fmt.Errorf("task file: sets both image and toolchain; name one")
 	}
+	for plat, prof := range f.Platforms {
+		if prof.Image != "" && prof.Toolchain != "" {
+			return nil, fmt.Errorf("task file: platforms[%q] sets both image and toolchain; name one", plat)
+		}
+	}
 	for _, name := range f.Names() {
 		t := f.Tasks[name]
 		if t.Image != "" && t.Toolchain != "" {
 			return nil, fmt.Errorf("task file: task %q sets both image and toolchain; name one", name)
+		}
+		if t.Platform != "" && len(t.Platforms) > 0 {
+			return nil, fmt.Errorf("task file: task %q sets both platform and platforms; name one", name)
 		}
 	}
 	for _, name := range f.FamilyNames() {
 		fam := f.Families[name]
 		if fam.Image != "" && fam.Toolchain != "" {
 			return nil, fmt.Errorf("task file: family %q sets both image and toolchain; name one", name)
+		}
+		if fam.Platform != "" && len(fam.Platforms) > 0 {
+			return nil, fmt.Errorf("task file: family %q sets both platform and platforms; name one", name)
 		}
 	}
 	if err := validate(fileSchema, data); err != nil {
@@ -501,14 +552,20 @@ type PlanTask struct {
 
 	// Family, Unit, UnitDir, UnitFile, Run, Env, and Outputs are populated
 	// on tasks expanded from a task family (#936), and omitted on regular
-	// hand-written tasks.
-	Family   string            `json:"family,omitempty"`
-	Unit     string            `json:"unit,omitempty"`
-	UnitDir  string            `json:"unitDir,omitempty"`
-	UnitFile string            `json:"unitFile,omitempty"`
-	Run      []string          `json:"run,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
-	Outputs  []Output          `json:"outputs,omitempty"`
+	// single-platform hand-written tasks. SourceTask, Platform, Image, and
+	// Toolchain are populated on tasks expanded from multi-platform tasks or
+	// families (#1142).
+	Family     string            `json:"family,omitempty"`
+	Unit       string            `json:"unit,omitempty"`
+	UnitDir    string            `json:"unitDir,omitempty"`
+	UnitFile   string            `json:"unitFile,omitempty"`
+	SourceTask string            `json:"sourceTask,omitempty"`
+	Platform   string            `json:"platform,omitempty"`
+	Image      string            `json:"image,omitempty"`
+	Toolchain  string            `json:"toolchain,omitempty"`
+	Run        []string          `json:"run,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Outputs    []Output          `json:"outputs,omitempty"`
 
 	// Sections is the task's part of each section.
 	Sections map[string]json.RawMessage `json:"sections,omitempty"`
@@ -567,20 +624,24 @@ func DecodePlan(data []byte) (*Plan, error) {
 	if err := strict(data, &p); err != nil {
 		return nil, fmt.Errorf("plan: %w", err)
 	}
-	if p.Version == 1 {
-		names := make([]string, 0, len(p.Tasks))
-		for name := range p.Tasks {
-			names = append(names, name)
+	names := make([]string, 0, len(p.Tasks))
+	for name := range p.Tasks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		task := p.Tasks[name]
+		if task.Image != "" && task.Toolchain != "" {
+			return nil, fmt.Errorf("plan: task %q sets both image and toolchain; name one", name)
 		}
-		sort.Strings(names)
-		for _, name := range names {
-			task := p.Tasks[name]
+		if p.Version == 1 {
 			if task.PreKey != nil || len(task.Awaits) > 0 {
 				return nil, fmt.Errorf("plan: version 1 does not support preKey or awaits on task %q; use version %d", name, PlanVersion)
 			}
 			if task.Family != "" || task.Unit != "" || task.UnitDir != "" || task.UnitFile != "" ||
+				task.SourceTask != "" || task.Platform != "" || task.Image != "" || task.Toolchain != "" ||
 				task.Run != nil || task.Env != nil || task.Outputs != nil {
-				return nil, fmt.Errorf("plan: version 1 does not support family member fields on task %q; use version %d", name, PlanVersion)
+				return nil, fmt.Errorf("plan: version 1 does not support expanded task fields on task %q; use version %d", name, PlanVersion)
 			}
 		}
 	}

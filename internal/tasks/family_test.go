@@ -1125,3 +1125,148 @@ func TestFamilyUnitOverridesAndKeyEquivalence(t *testing.T) {
 	_, err = Plan(PlanInput{Registry: reg, File: &staleFile, Tree: tree, Format: FormatSHA1, Commit: commitA})
 	require.ErrorContains(t, err, `unitOverrides names unit "ghost"`)
 }
+
+func TestMultiPlatformExpansionAndCrossPlatformWiring(t *testing.T) {
+	f := func(s string) MemoryFile { return MemoryFile{Data: []byte(s)} }
+	reg := familyTestRegistry(t, nil)
+	tree := MemoryTree(FormatSHA1, map[string]MemoryFile{
+		"pkgs/alpha/pkg.json": f(`{"name":"alpha"}`),
+		"pkgs/alpha/a.txt":    f("alpha"),
+		"shared.txt":          f("shared"),
+	})
+
+	imgLinux := "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918"
+	tcDarwin := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+	file := &tasks.File{
+		Version:  tasks.FileVersion,
+		Image:    imgLinux,
+		Platform: "linux/amd64",
+		Platforms: map[string]tasks.PlatformProfile{
+			"darwin/arm64": {
+				Toolchain: tcDarwin,
+				Sections:  map[string]json.RawMessage{"ci": json.RawMessage(`{"runner":"mac","timeout":30}`)},
+			},
+			"linux/amd64": {
+				Image:    imgLinux,
+				Sections: map[string]json.RawMessage{"ci": json.RawMessage(`{"runner":"linux","timeout":20}`)},
+			},
+		},
+		Tasks: map[string]tasks.Task{
+			"build": {
+				Run:       []string{"build", "--target", "{platform}", "--os", "{platform.os}", "--arch", "{platform.arch}"},
+				Inputs:    []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["shared.txt"]}`)}},
+				Outputs:   []tasks.Output{{Name: "bin", Kind: tasks.OutputPaths, Paths: []string{"dist/{platform.os}-{platform.arch}/app"}}},
+				Env:       map[string]string{"TARGET": "{platform}", "SHELL_VAR": "${HOME}"},
+				Platforms: []string{"darwin/arm64", "linux/amd64"},
+				Hermetic:  true,
+				Sections:  map[string]json.RawMessage{"ci": json.RawMessage(`{"timeout":60}`)},
+			},
+			"test": {
+				Run:       []string{"test", "{platform}"},
+				Inputs:    []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["shared.txt"]}`)}},
+				Uses:      []tasks.Use{{Task: "build", Output: "bin"}},
+				Platforms: []string{"darwin/arm64", "linux/amd64"},
+				Hermetic:  true,
+			},
+			"bundle-all": {
+				Run:      []string{"bundle"},
+				Inputs:   []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["shared.txt"]}`)}},
+				Uses:     []tasks.Use{{Task: "build", Output: "bin"}},
+				After:    []string{"test"},
+				Hermetic: true,
+			},
+			"mac-sign": {
+				Run:      []string{"codesign"},
+				Inputs:   []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["shared.txt"]}`)}},
+				Uses:     []tasks.Use{{Task: "build", Output: "bin", Platform: "darwin/arm64"}},
+				Platform: "darwin/arm64",
+				Hermetic: true,
+			},
+		},
+		Families: map[string]tasks.Family{
+			"pkg-build": {
+				Over:      tasks.FamilyOver{Kind: "fake-pkg", Spec: json.RawMessage(`{"root":"pkgs"}`)},
+				Run:       []string{"pkg-build", "{unit}", "{platform}"},
+				Platforms: []string{"darwin/arm64", "linux/amd64"},
+				Hermetic:  true,
+			},
+		},
+	}
+
+	plan, err := Plan(PlanInput{Registry: reg, File: file, Tree: tree, Format: FormatSHA1, Commit: commitA})
+	require.NoError(t, err)
+
+	// Multi-platform @task expansion, placeholders, profile resolution, and section merge.
+	buildMac := plan.Tasks["build-darwin-arm64"]
+	require.Equal(t, "build", buildMac.SourceTask)
+	require.Equal(t, "darwin/arm64", buildMac.Platform)
+	require.Empty(t, buildMac.Image)
+	require.Equal(t, tcDarwin, buildMac.Toolchain)
+	require.Equal(t, []string{"build", "--target", "darwin/arm64", "--os", "darwin", "--arch", "arm64"}, buildMac.Run)
+	require.Equal(t, map[string]string{"TARGET": "darwin/arm64", "SHELL_VAR": "${HOME}"}, buildMac.Env)
+	require.Equal(t, []string{"dist/darwin-arm64/app"}, buildMac.Outputs[0].Paths)
+	require.JSONEq(t, `{"runner":"mac","timeout":60}`, string(buildMac.Sections["ci"]))
+	require.NotNil(t, buildMac.Key)
+
+	buildLinux := plan.Tasks["build-linux-amd64"]
+	require.Equal(t, "build", buildLinux.SourceTask)
+	require.Equal(t, "linux/amd64", buildLinux.Platform)
+	require.Equal(t, imgLinux, buildLinux.Image)
+	require.Empty(t, buildLinux.Toolchain)
+	require.JSONEq(t, `{"runner":"linux","timeout":60}`, string(buildLinux.Sections["ci"]))
+	require.NotNil(t, buildLinux.Key)
+	require.NotEqual(t, *buildMac.Key, *buildLinux.Key)
+
+	// N -> N wiring matches per platform.
+	require.Equal(t, []tasks.Use{{Task: "build-darwin-arm64", Output: "bin"}}, plan.Tasks["test-darwin-arm64"].Uses)
+	require.Equal(t, []tasks.Use{{Task: "build-linux-amd64", Output: "bin"}}, plan.Tasks["test-linux-amd64"].Uses)
+
+	// 1 -> N wiring collects all platforms in sorted order; plain task omits SourceTask/Platform.
+	bundle := plan.Tasks["bundle-all"]
+	require.Empty(t, bundle.SourceTask)
+	require.Empty(t, bundle.Platform)
+	require.Equal(t, []tasks.Use{
+		{Task: "build-darwin-arm64", Output: "bin"},
+		{Task: "build-linux-amd64", Output: "bin"},
+	}, bundle.Uses)
+	require.Equal(t, []string{"test-darwin-arm64", "test-linux-amd64"}, bundle.After)
+
+	// Explicit platform targeting wires only the requested platform.
+	require.Equal(t, []tasks.Use{{Task: "build-darwin-arm64", Output: "bin"}}, plan.Tasks["mac-sign"].Uses)
+
+	// Multi-platform @taskFamily expands to <family>-<unit>-<os>-<arch>.
+	pkgMac := plan.Tasks["pkg-build-alpha-darwin-arm64"]
+	require.Equal(t, "pkg-build", pkgMac.Family)
+	require.Equal(t, "alpha", pkgMac.Unit)
+	require.Equal(t, "darwin/arm64", pkgMac.Platform)
+	require.Equal(t, tcDarwin, pkgMac.Toolchain)
+	require.Equal(t, []string{"pkg-build", "alpha", "darwin/arm64"}, pkgMac.Run)
+
+	pkgLinux := plan.Tasks["pkg-build-alpha-linux-amd64"]
+	require.Equal(t, "linux/amd64", pkgLinux.Platform)
+	require.Equal(t, imgLinux, pkgLinux.Image)
+	require.Equal(t, []string{"pkg-build", "alpha", "linux/amd64"}, pkgLinux.Run)
+
+	// Key equivalence: expanded build-darwin-arm64 matches a hand-written single-platform task.
+	handFile := &tasks.File{
+		Version:  tasks.FileVersion,
+		Image:    imgLinux,
+		Platform: "linux/amd64",
+		Tasks: map[string]tasks.Task{
+			"build-darwin-arm64": {
+				Run:       []string{"build", "--target", "darwin/arm64", "--os", "darwin", "--arch", "arm64"},
+				Inputs:    []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["shared.txt"]}`)}},
+				Outputs:   []tasks.Output{{Name: "bin", Kind: tasks.OutputPaths, Paths: []string{"dist/darwin-arm64/app"}}},
+				Env:       map[string]string{"TARGET": "darwin/arm64", "SHELL_VAR": "${HOME}"},
+				Platform:  "darwin/arm64",
+				Toolchain: tcDarwin,
+				Hermetic:  true,
+			},
+		},
+	}
+	handPlan, err := Plan(PlanInput{Registry: reg, File: handFile, Tree: tree, Format: FormatSHA1, Commit: commitA})
+	require.NoError(t, err)
+	require.Equal(t, handPlan.Tasks["build-darwin-arm64"].WorkHash, buildMac.WorkHash)
+	require.Equal(t, *handPlan.Tasks["build-darwin-arm64"].Key, *buildMac.Key)
+}
