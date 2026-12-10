@@ -134,6 +134,9 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 		opts = append(opts, optup.ProgressStreams(p.Progress))
 	}
 	if !isLastStep(req.Environment, step) {
+		if err := r.repointDefaultProviders(ctx, p.ProviderVersions, p.PluginDownloadURLs); err != nil {
+			return err
+		}
 		var targets []string
 		for _, id := range step.Resources {
 			if r.prog.inherited[id] {
@@ -305,6 +308,277 @@ func extraTargetsFromDeployment(deployment []byte, graphKeys map[string]string, 
 	}
 	sort.Strings(extra)
 	return extra, nil
+}
+
+// repointDefaultProviders migrates stale pinned default providers (for example
+// `default_6_22_0` -> `default_6_25_0`) in stack state before a targeted step.
+// Pulumi's engine rejects `--target` updates when untargeted resources in state
+// still reference an older default provider that the rendered program no longer
+// registers ("this is due to a change of providers mixed with --target").
+// Repointing default provider references in place keeps untargeted resources on
+// the active default provider without touching or deploying them during the
+// targeted step.
+func (r *run) repointDefaultProviders(ctx context.Context, providerVersions, pluginDownloadURLs map[string]string) error {
+	if len(providerVersions) == 0 {
+		return nil
+	}
+	exported, err := r.stack.Export(ctx)
+	if err != nil {
+		return fmt.Errorf("pulumi: read the state of %s: %w", r.name, err)
+	}
+	updated, changed, err := repointDefaultProvidersInDeployment(exported.Deployment, providerVersions, pluginDownloadURLs)
+	if err != nil {
+		return fmt.Errorf("pulumi: migrate default providers of %s: %w", r.name, err)
+	}
+	if !changed {
+		return nil
+	}
+	if err := r.stack.Import(ctx, apitype.UntypedDeployment{
+		Version:    exported.Version,
+		Deployment: updated,
+	}); err != nil {
+		return fmt.Errorf("pulumi: import migrated provider state of %s: %w", r.name, err)
+	}
+	return nil
+}
+
+func defaultProviderName(version string) string {
+	return "default_" + strings.ReplaceAll(strings.TrimPrefix(version, "v"), ".", "_")
+}
+
+func isDefaultProviderName(name string) bool {
+	return name == "default" || strings.HasPrefix(name, "default_")
+}
+
+func replaceURNName(urn, newName string) string {
+	if i := strings.LastIndex(urn, "::"); i >= 0 {
+		return urn[:i+2] + newName
+	}
+	return urn
+}
+
+func repointDefaultProvidersInDeployment(deployment []byte, providerVersions, pluginDownloadURLs map[string]string) ([]byte, bool, error) {
+	if len(deployment) == 0 || len(providerVersions) == 0 {
+		return nil, false, nil
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(deployment, &top); err != nil {
+		return nil, false, err
+	}
+	rawResources, ok := top["resources"]
+	if !ok || len(rawResources) == 0 || string(rawResources) == "null" {
+		return nil, false, nil
+	}
+	var resources []map[string]json.RawMessage
+	if err := json.Unmarshal(rawResources, &resources); err != nil {
+		return nil, false, err
+	}
+
+	type providerEntry struct {
+		index int
+		pkg   string
+		urn   string
+		id    string
+	}
+	readStr := func(m map[string]json.RawMessage, key string) string {
+		raw, ok := m[key]
+		if !ok {
+			return ""
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return ""
+		}
+		return s
+	}
+	writeJSON := func(v any) (json.RawMessage, error) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		return json.RawMessage(b), nil
+	}
+
+	const providerPrefix = "pulumi:providers:"
+	targets := map[string]providerEntry{}
+	var stale []providerEntry
+	for i, res := range resources {
+		typ := readStr(res, "type")
+		if !strings.HasPrefix(typ, providerPrefix) {
+			continue
+		}
+		pkg := strings.TrimPrefix(typ, providerPrefix)
+		wantVer := providerVersions[pkg]
+		if wantVer == "" || pluginDownloadURLs[pkg] != "" {
+			continue
+		}
+		urn := readStr(res, "urn")
+		name := urnName(urn)
+		if !isDefaultProviderName(name) {
+			continue
+		}
+		entry := providerEntry{
+			index: i,
+			pkg:   pkg,
+			urn:   urn,
+			id:    readStr(res, "id"),
+		}
+		if name == defaultProviderName(wantVer) {
+			targets[pkg] = entry
+		} else {
+			stale = append(stale, entry)
+		}
+	}
+	if len(stale) == 0 {
+		return nil, false, nil
+	}
+
+	urnMap := map[string]string{}
+	refMap := map[string]string{}
+	drop := map[int]bool{}
+	earliestIdx := map[string]int{}
+	for pkg, t := range targets {
+		earliestIdx[pkg] = t.index
+	}
+
+	updateVersionField := func(res map[string]json.RawMessage, field, wantVer string) error {
+		obj := map[string]json.RawMessage{}
+		if raw, ok := res[field]; ok && len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &obj); err != nil {
+				return err
+			}
+		}
+		verJSON, err := writeJSON(wantVer)
+		if err != nil {
+			return err
+		}
+		obj["version"] = verJSON
+		encoded, err := writeJSON(obj)
+		if err != nil {
+			return err
+		}
+		res[field] = encoded
+		return nil
+	}
+
+	for _, s := range stale {
+		wantVer := providerVersions[s.pkg]
+		wantName := defaultProviderName(wantVer)
+		oldRef := s.urn + "::" + s.id
+		if target, exists := targets[s.pkg]; exists {
+			urnMap[s.urn] = target.urn
+			refMap[oldRef] = target.urn + "::" + target.id
+			drop[s.index] = true
+			if s.index < earliestIdx[s.pkg] {
+				earliestIdx[s.pkg] = s.index
+			}
+			continue
+		}
+		newURN := replaceURNName(s.urn, wantName)
+		urnJSON, err := writeJSON(newURN)
+		if err != nil {
+			return nil, false, err
+		}
+		resources[s.index]["urn"] = urnJSON
+		if err := updateVersionField(resources[s.index], "inputs", wantVer); err != nil {
+			return nil, false, err
+		}
+		if err := updateVersionField(resources[s.index], "outputs", wantVer); err != nil {
+			return nil, false, err
+		}
+		targets[s.pkg] = providerEntry{index: s.index, pkg: s.pkg, urn: newURN, id: s.id}
+		earliestIdx[s.pkg] = s.index
+		urnMap[s.urn] = newURN
+		refMap[oldRef] = newURN + "::" + s.id
+	}
+
+	// Ensure any pre-existing target default provider that absorbed an earlier
+	// stale provider precedes every resource that referenced the stale one
+	// (Pulumi's snapshot integrity requires providers to appear before their
+	// dependents).
+	moveTo := map[int]int{}
+	movedTarget := map[int]bool{}
+	for pkg, target := range targets {
+		if wantIdx := earliestIdx[pkg]; wantIdx < target.index {
+			moveTo[wantIdx] = target.index
+			movedTarget[target.index] = true
+		}
+	}
+
+	reordered := make([]map[string]json.RawMessage, 0, len(resources)-len(drop))
+	for i, res := range resources {
+		if targetIdx, ok := moveTo[i]; ok {
+			reordered = append(reordered, resources[targetIdx])
+		}
+		if drop[i] || movedTarget[i] {
+			continue
+		}
+		reordered = append(reordered, res)
+	}
+
+	for _, res := range reordered {
+		if prov := readStr(res, "provider"); prov != "" {
+			if replacement, ok := refMap[prov]; ok {
+				enc, err := writeJSON(replacement)
+				if err != nil {
+					return nil, false, err
+				}
+				res["provider"] = enc
+			}
+		}
+		if rawDeps, ok := res["dependencies"]; ok && len(rawDeps) > 0 && string(rawDeps) != "null" {
+			var deps []string
+			if err := json.Unmarshal(rawDeps, &deps); err == nil {
+				dirty := false
+				for i, d := range deps {
+					if repl, ok := urnMap[d]; ok {
+						deps[i] = repl
+						dirty = true
+					}
+				}
+				if dirty {
+					enc, err := writeJSON(deps)
+					if err != nil {
+						return nil, false, err
+					}
+					res["dependencies"] = enc
+				}
+			}
+		}
+		if rawPropDeps, ok := res["propertyDependencies"]; ok && len(rawPropDeps) > 0 && string(rawPropDeps) != "null" {
+			var propDeps map[string][]string
+			if err := json.Unmarshal(rawPropDeps, &propDeps); err == nil {
+				dirty := false
+				for k, deps := range propDeps {
+					for i, d := range deps {
+						if repl, ok := urnMap[d]; ok {
+							deps[i] = repl
+							dirty = true
+						}
+					}
+					propDeps[k] = deps
+				}
+				if dirty {
+					enc, err := writeJSON(propDeps)
+					if err != nil {
+						return nil, false, err
+					}
+					res["propertyDependencies"] = enc
+				}
+			}
+		}
+	}
+
+	encodedResources, err := writeJSON(reordered)
+	if err != nil {
+		return nil, false, err
+	}
+	top["resources"] = encodedResources
+	out, err := json.Marshal(top)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
 // isLastStep reports whether step is the last step of env's deploy order
