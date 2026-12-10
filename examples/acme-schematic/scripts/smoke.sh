@@ -151,7 +151,12 @@ grep -q '^documents: catalog.config (catalog.config.yaml)$' "$OUT/describe.txt"
 grep -q '^auth providers: apikey, session (selected: apikey)$' "$OUT/describe.txt"
 grep -q '^checks: acmeIcons (every kind), acmeDocsAudience (every kind), acmeToolsClassified (API), acmeProjectionScope (DB)$' "$OUT/describe.txt"
 grep -q '^tool invocation policy: confirm (never, always; default never)$' "$OUT/describe.txt"
-grep -q '^behaviors: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Comments, Constants, Dependencies, Derived, Holds, Lease, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, StateRules, Stock, Timers, Variants, Workflow, acme.Rating$' "$OUT/describe.txt"
+# Use the core-only binary's authoring schema as the current behavior catalog.
+# The extension must append one behavior and retain the whole core list.
+"$OUT/superschematic" json-schema >"$OUT/core-schema-file.json"
+CORE_BEHAVIORS="$(jq -ce '."$defs".BehaviorRef.properties.name.enum | select(type == "array" and length > 0)' "$OUT/core-schema-file.json")"
+ACME_BEHAVIORS="$(jq -c '. + ["acme.Rating"]' <<<"$CORE_BEHAVIORS")"
+grep -Fxq "behaviors: $(jq -r 'join(", ")' <<<"$ACME_BEHAVIORS")" "$OUT/describe.txt"
 
 echo "==> build-all over the schemas root, every config importing the aliased config package"
 rm -rf "$DIST"
@@ -489,7 +494,7 @@ jq -e '.types.Product.behaviors == [{"name": "acme.Rating", "config": {"maxStars
 "$OUT/acme-schematic" build "$RATINGS-ts" --emit-ir --out "$OUT/ratings-dist" >"$OUT/ratings-ts-ir.json"
 jq -e '.types.Product.behaviors == [{"name": "acme.Rating", "config": {"maxStars": 5}}]' "$OUT/ratings-ts-ir.json" >/dev/null
 "$OUT/acme-schematic" json-schema >"$OUT/acme-schema-file.json"
-jq -e '."$defs".BehaviorRef.properties.name.enum == ["Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Comments", "Constants", "Dependencies", "Derived", "Holds", "Lease", "Numbering", "Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "StateRules", "Stock", "Timers", "Workflow", "acme.Rating"]' "$OUT/acme-schema-file.json" >/dev/null
+jq -e --argjson names "$ACME_BEHAVIORS" '."$defs".BehaviorRef.properties.name.enum == $names' "$OUT/acme-schema-file.json" >/dev/null
 "$OUT/acme-schematic" format --to=yaml --stdout "$RATINGS/src/product.schema.json" >"$OUT/ratings.schema.yaml"
 grep -qx '          maxStars: 5' "$OUT/ratings.schema.yaml"
 "$OUT/acme-schematic" format --to=ts --stdout "$RATINGS/src/product.schema.json" >"$OUT/ratings.schema.ts"
@@ -501,7 +506,8 @@ if "$OUT/superschematic" build "$RATINGS" --emit-ir --naming "$OUT/session.toml"
   echo "ERROR: the core-only binary accepted acme.Rating" >&2
   exit 1
 fi
-grep -q 'behavior "acme.Rating" on type "Product" is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Comments, Constants, Dependencies, Derived, Holds, Lease, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, StateRules, Stock, Timers, Workflow)' "$OUT/core-ratings.log"
+core_behavior_list="$(jq -r 'join(", ")' <<<"$CORE_BEHAVIORS")"
+grep -Fq "behavior \"acme.Rating\" on type \"Product\" is not a registered behavior (registered: $core_behavior_list)" "$OUT/core-ratings.log"
 
 echo "==> version graph: shop-db's Planogram, declared with no core edit"
 # The loader expands the declarations into ordinary types, marked with their
