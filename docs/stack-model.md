@@ -3052,7 +3052,16 @@ export abstract class Backoffice {}
   whatever its pools reach (#654).
 - **Targets.** `local` runs a process with a port, ready once a GET of
   its readiness path answers 200, as a server's `/readyz` does, or,
-  with none, once it accepts a TCP connection. gcp runs a Cloud Run
+  with none, once it accepts a TCP connection. A Rust app whose crate
+  reaches `topcoat` in its Cargo.lock gets the asset bundle its image
+  carries when the Topcoat CLI is on PATH: `stack dev` runs `topcoat
+  asset bundle --release --bin <binary>` over the environment's Cargo
+  target directory into `apps/<app>/assets` under the environment's
+  directory, and runs a copy of the binary beside it, since every Rust
+  deployable shares the target directory's `release/assets`. Without
+  the CLI, or under a Cranelift build or one with features, which the
+  CLI's own build would not reproduce, it says so and runs the app with
+  no bundle (#654). gcp runs a Cloud Run
   service, `gcp.cloudrunapp`, whose startup probe is a GET of the
   readiness path on the server's `/readyz` schedule, or, with none, a
   TCP connection, and whose liveness probe is a TCP connection either

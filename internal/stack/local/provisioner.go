@@ -1283,6 +1283,11 @@ func (p *Provisioner) startNativeServers(ctx context.Context, req registry.Provi
 			if err != nil {
 				return err
 			}
+			if s.Kind == "app" {
+				if binary, err = p.bundleAppAssets(ctx, req, s, binary); err != nil {
+					return err
+				}
+			}
 			builds = append(builds, built{server: s, cmd: Command{Path: binary, Dir: module, Env: env}})
 			continue
 		}
@@ -1381,13 +1386,7 @@ func (j *Job) crate() rustCrate    { return rustCrate{j.ID, "job", j.Deployable,
 // cargo's progress out of a failure, whose diagnostics reach the user in
 // the error, as `go build`'s do.
 func (p *Provisioner) buildRust(ctx context.Context, req registry.ProvisionRequest, c rustCrate, cargo, binary string) (string, error) {
-	p.mu.Lock()
-	rawMode := p.RustCodegen
-	p.mu.Unlock()
-	if rawMode == "" {
-		rawMode = os.Getenv(RustCodegenEnv)
-	}
-	mode, err := ValidateRustCodegen(rawMode)
+	mode, err := p.rustCodegen()
 	if err != nil {
 		return "", err
 	}
@@ -1414,6 +1413,18 @@ func (p *Provisioner) buildRust(ctx context.Context, req registry.ProvisionReque
 		return "", fmt.Errorf("local: build %s %s: %w", c.what, c.deployable, err)
 	}
 	return filepath.Join(target, "release", binary), nil
+}
+
+// rustCodegen is the codegen backend the provisioner builds Rust crates
+// with: Provisioner.RustCodegen, else RustCodegenEnv's, else LLVM's.
+func (p *Provisioner) rustCodegen() (string, error) {
+	p.mu.Lock()
+	rawMode := p.RustCodegen
+	p.mu.Unlock()
+	if rawMode == "" {
+		rawMode = os.Getenv(RustCodegenEnv)
+	}
+	return ValidateRustCodegen(rawMode)
 }
 
 // rustFeaturesOf are the features, comma-separated, a Rust deployable's

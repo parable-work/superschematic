@@ -1203,7 +1203,10 @@ export abstract class Backoffice {}
 
 On `local` the app is a process with a port, built as its API's server
 is, and ready once a GET of its readiness path answers 200, or, with
-none, once it accepts a TCP connection. On gcp it is a Cloud Run
+none, once it accepts a TCP connection. A Rust app whose crate reaches
+`topcoat` gets its asset bundle, as its image does, when the `topcoat`
+CLI is on PATH
+([Run the app in a stack](/superschematic/guides/topcoat/#run-the-app-in-a-stack)). On gcp it is a Cloud Run
 service, `gcp.cloudrunapp`, with its own account, its API's Cloud SQL
 and egress, a startup probe that GETs the readiness path, or, with
 none, connects to its port, and a TCP liveness probe on its port, so a
