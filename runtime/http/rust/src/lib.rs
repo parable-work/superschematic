@@ -138,6 +138,7 @@ pub mod search;
 mod service_auth;
 // The cancellation a stack's job and worker stop on (D65).
 mod shutdown;
+mod sql_text;
 // Singleflight auth/team coalescing cache (#927).
 #[cfg(feature = "server")]
 pub mod singleflight;
