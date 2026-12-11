@@ -38,18 +38,24 @@ pub const EDGE_BY_COVERING: &str = "covering";
 pub const FAMILY_NAME_DIR: &str = "dir";
 pub const FAMILY_NAME_MANIFEST: &str = "manifest";
 
-/// Canonical JSON Schema regex patterns.
-pub const NAME_PATTERN: &str = "^[a-z0-9]+(-[a-z0-9]+)*$";
+/// Canonical JSON Schema regex patterns: the `pattern`s of the
+/// `tasks/task-file.schema.json` and `tasks/task-plan.schema.json` `$defs`
+/// (Go's `tasks.NamePattern`, ...), which `tests/schema_parity.rs` holds
+/// these to.
+pub const NAME_PATTERN: &str = "^[a-z][a-z0-9]*(-[a-z0-9]+)*$";
 pub const IMAGE_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
-pub const PLATFORM_PATTERN: &str = "^[a-z0-9]+/[a-z0-9]+$";
+pub const PLATFORM_PATTERN: &str = "^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$";
 pub const ENV_PATTERN: &str = "^[A-Za-z_][A-Za-z0-9_]*$";
 
-/// Returns the task-name-safe slug of a platform (`"darwin/arm64"` -> `"darwin-arm64"`).
+/// Returns the task-name-safe slug of a platform (`"darwin/arm64"` ->
+/// `"darwin-arm64"`, `"linux/x86_64"` -> `"linux-x86-64"`), as Go's
+/// `tasks.PlatformSlug` writes it.
 pub fn platform_slug(platform: &str) -> String {
-    platform.replace('/', "-")
+    platform.replace(['/', '_'], "-")
 }
 
-/// Splits a platform (`"darwin/arm64"`) into `(os, arch)`.
+/// Splits a platform (`"darwin/arm64"`, or `"linux/arm64/v8"` with a
+/// variant) into `(os, arch)`; a variant stays with the architecture.
 pub fn split_platform(platform: &str) -> (&str, &str) {
     platform.split_once('/').unwrap_or((platform, ""))
 }
@@ -477,6 +483,10 @@ pub enum TaskKeyState<'a> {
 pub struct PlanTask {
     #[serde(rename = "workHash")]
     pub work_hash: String,
+    /// The hash of the task's work fields at the base, when the plan has a
+    /// base and the two differ; the key then covers both.
+    #[serde(default, rename = "baseWorkHash")]
+    pub base_work_hash: Option<String>,
     #[serde(default)]
     pub key: Option<String>,
     #[serde(default, rename = "preKey")]
@@ -537,6 +547,9 @@ impl Serialize for PlanTask {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("workHash", &self.work_hash)?;
+        if let Some(ref base) = self.base_work_hash {
+            map.serialize_entry("baseWorkHash", base)?;
+        }
         if let Some(ref k) = self.key {
             map.serialize_entry("key", k)?;
         } else if self.pre_key.is_some() || !self.awaits.is_empty() {
@@ -1013,6 +1026,13 @@ fn validate_plan(p: &Plan, raw: &Value) -> Result<(), Error> {
                 task.work_hash
             )));
         }
+        if let Some(base) = &task.base_work_hash {
+            if !is_valid_hex_digest(base) {
+                return Err(Error::invalid(format!(
+                    "plan: task {name:?} has invalid baseWorkHash {base:?}"
+                )));
+            }
+        }
         if !task.image.is_empty() && !task.toolchain.is_empty() {
             return Err(Error::invalid(format!(
                 "plan: task {name:?} sets both image and toolchain; name one"
@@ -1450,7 +1470,7 @@ fn is_false(b: &bool) -> bool {
 }
 
 pub(crate) fn is_valid_name(s: &str) -> bool {
-    if s.is_empty() {
+    if !s.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) {
         return false;
     }
     s.split('-').all(|seg| {
@@ -1473,17 +1493,21 @@ pub(crate) fn is_valid_image_digest(s: &str) -> bool {
 }
 
 pub(crate) fn is_valid_platform(s: &str) -> bool {
-    let Some((os, arch)) = s.split_once('/') else {
+    fn word(part: &str, underscore: bool) -> bool {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || (underscore && b == b'_'))
+    }
+    let mut parts = s.split('/');
+    let (Some(os), Some(arch)) = (parts.next(), parts.next()) else {
         return false;
     };
-    !os.is_empty()
-        && !arch.is_empty()
-        && os
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && arch
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    let variant = parts.next();
+    parts.next().is_none()
+        && word(os, false)
+        && word(arch, true)
+        && variant.is_none_or(|v| word(v, false))
 }
 
 fn is_valid_env_name(s: &str) -> bool {
