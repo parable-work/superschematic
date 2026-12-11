@@ -134,11 +134,22 @@ func secretName(stack, secret string) string {
 // A server exposed under a domain, which needs a host and a certificate,
 // is unrealizable here.
 func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
+	return lowerServing(ctx, "server", func(container map[string]any) {
+		container["startupProbe"] = probe(readinessPath, startupPeriod, startupFailures)
+		container["readinessProbe"] = probe(readinessPath, readinessPeriod, readyFailures)
+		container["livenessProbe"] = probe(livenessPath, livenessPeriod, livenessFailures)
+	})
+}
+
+// lowerServing lowers what serves HTTP on containerPort, a server or an
+// app (what names it in an error), as lowerDeployment says, with the
+// probes probes sets on its container.
+func lowerServing(ctx registry.PlatformContext, what string, probes func(container map[string]any)) (registry.Lowered, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
 	v := valuesOf(env)
 	if d.Exposed && env.Domain != "" {
-		return registry.Lowered{}, registry.Unrealizable("server %s is exposed under the domain %s, whose host, certificate and records the kubernetes target does not make yet (#634); expose it without a domain, through its LoadBalancer Service", d.Name, env.Domain)
+		return registry.Lowered{}, registry.Unrealizable("%s %s is exposed under the domain %s, whose host, certificate and records the kubernetes target does not make yet (#634); expose it without a domain, through its LoadBalancer Service", what, d.Name, env.Domain)
 	}
 	out, p, err := lowerPod(ctx, []any{map[string]any{"name": "PORT", "value": fmt.Sprint(containerPort)}})
 	if err != nil {
@@ -146,9 +157,7 @@ func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
 	}
 	add := func(res ...*ir.Resource) { out.Resources = append(out.Resources, res...) }
 	p.container["ports"] = []any{map[string]any{"name": "http", "containerPort": containerPort, "protocol": "TCP"}}
-	p.container["startupProbe"] = probe(readinessPath, startupPeriod, startupFailures)
-	p.container["readinessProbe"] = probe(readinessPath, readinessPeriod, readyFailures)
-	p.container["livenessProbe"] = probe(livenessPath, livenessPeriod, livenessFailures)
+	probes(p.container)
 	replicas := any(defaultReplicas)
 	if n, ok := d.Settings["replicas"]; ok {
 		replicas = n
@@ -187,7 +196,7 @@ func (p pod) template() map[string]any {
 }
 
 // lowerPod lowers what every deployable that runs an image takes, a
-// server, a job, a worker or a deriver alike:
+// server, an app, a job, a worker or a deriver alike:
 //
 //   - a ServiceAccount named after it, the identity its pods run as and
 //     the subject of the projected tokens it sends the servers it calls,
