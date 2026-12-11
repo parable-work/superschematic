@@ -465,8 +465,9 @@ async fn the_mcp_endpoint_lists_and_calls_the_callers_tools() {
     assert_eq!(refused["result"]["structuredContent"]["code"], "conflict");
 }
 
-/// acme.Rating's declaration with `rate`'s invocation policy `ask`.
-fn asking_rating() -> Value {
+/// acme.Rating's declaration, its `rate` asking `always` as acme's policy
+/// spells it, with `rate`'s policy set to `invocation` when given.
+fn rating(invocation: Option<&str>) -> Value {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../testdata/rules/acme-rating.transcript.json"
@@ -474,22 +475,56 @@ fn asking_rating() -> Value {
     .expect("the acme.Rating transcript");
     let transcript: Value = serde_json::from_str(&text).expect("JSON");
     let mut declared = transcript["declarations"][0].clone();
-    declared["operations"][0]["invocationPolicy"] = json!("ask");
+    if let Some(invocation) = invocation {
+        declared["operations"][0]["invocationPolicy"] = json!(invocation);
+    }
     declared
+}
+
+/// acme.Rating's declaration with `rate`'s invocation policy `ask`.
+fn asking_rating() -> Value {
+    rating(Some("ask"))
+}
+
+/// acme's invocation policy, as its extension registers it: `confirm`,
+/// `never` by default, `always` confirmed.
+fn acme_policy() -> superschematic_rules_handler::InvocationPolicy {
+    superschematic_rules_handler::InvocationPolicy {
+        extension: "acme".into(),
+        key: "confirm".into(),
+        values: vec!["never".into(), "always".into()],
+        default: "never".into(),
+        confirm: vec!["always".into()],
+    }
 }
 
 /// A server over a store of Product, rated by acme.Rating, whose
 /// confirmations read `clock` (Unix milliseconds) and the product p1.
 async fn rating_app(clock: Arc<std::sync::atomic::AtomicU64>) -> axum::Router {
+    rating_app_under(asking_rating(), None, clock).await
+}
+
+/// A server over a store of Product, rated by acme.Rating as `declared`
+/// declares it, its tools under `policy` when given, whose confirmations
+/// read `clock` (Unix milliseconds), and the product p1.
+async fn rating_app_under(
+    declared: Value,
+    policy: Option<superschematic_rules_handler::InvocationPolicy>,
+    clock: Arc<std::sync::atomic::AtomicU64>,
+) -> axum::Router {
     use std::sync::atomic::Ordering;
     use superschematic_http_runtime::mcp::Confirmations;
     use superschematic_rules_dev::SqliteStore;
     use superschematic_rules_handler::Declarations;
 
-    let declared = asking_rating();
     let core = superschematic_rules_behaviors::core_declaring(std::slice::from_ref(&declared))
         .expect("the core runs acme.Rating");
-    let declarations = Declarations::ported_with(&[declared]).expect("the files read");
+    let mut declarations = Declarations::ported_with(&[declared]).expect("the files read");
+    if let Some(policy) = policy {
+        declarations = declarations
+            .with_invocation_policy(policy)
+            .expect("the policy is well formed");
+    }
     let store = SqliteStore::memory(&declarations).expect("SQLite opens");
     let dev = Arc::new(Mutex::new(
         Dev::over(core, declarations, store).with_clock(|| 1_767_225_600_000),
@@ -733,4 +768,54 @@ async fn a_client_that_elicits_is_asked_in_band_and_the_call_runs_on_accept() {
         "{accepted}"
     );
     assert_eq!(ratings(&app).await, 1);
+}
+
+/// With acme's policy registered, acme.Rating's own `always` confirms,
+/// every tool carries the policy under acme's key with its default, and a
+/// value acme's policy does not confirm runs as called (the core's policy,
+/// which does not hold `never`, would ask).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extensions_registered_policy_is_honored() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_767_225_600_000));
+    let app = rating_app_under(rating(None), Some(acme_policy()), Arc::clone(&clock)).await;
+    let (_, listed, _) = send(
+        &app,
+        "POST",
+        "/namespaces/default/mcp",
+        &[("accept", "application/json, text/event-stream")],
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})),
+    )
+    .await;
+    let listed = mcp_message(&listed);
+    for tool in listed["result"]["tools"].as_array().expect("tools") {
+        let expected = if tool["name"] == "product_rate" {
+            json!({"confirm": "always"})
+        } else {
+            json!({"confirm": "never"})
+        };
+        assert_eq!(tool["_meta"], expected, "{tool}");
+    }
+    let arguments = json!({"id": "p1", "params": {"stars": 4}});
+    let asked = call_tool(&app, "ann", "product_rate", arguments.clone()).await;
+    assert_eq!(
+        asked["structuredContent"]["code"], "confirmation_required",
+        "{asked}"
+    );
+    assert_eq!(ratings(&app).await, 0);
+    let mut confirmed = arguments;
+    confirmed["confirmationToken"] =
+        asked["structuredContent"]["details"]["confirmationToken"].clone();
+    let rated = call_tool(&app, "ann", "product_rate", confirmed).await;
+    assert_eq!(rated["structuredContent"]["ratingCount"], 1, "{rated}");
+
+    let app = rating_app_under(rating(Some("never")), Some(acme_policy()), clock).await;
+    let rated = call_tool(
+        &app,
+        "ann",
+        "product_rate",
+        json!({"id": "p1", "params": {"stars": 2}}),
+    )
+    .await;
+    assert!(rated["isError"].is_null(), "{rated}");
+    assert_eq!(rated["structuredContent"]["ratingCount"], 1, "{rated}");
 }

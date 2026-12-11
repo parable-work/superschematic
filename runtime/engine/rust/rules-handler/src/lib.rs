@@ -80,7 +80,7 @@ mod view;
 
 pub use access::Policy;
 pub use bridge::{core_row, hearing, image, set_owned, Bridge, Changed, Ran};
-pub use declarations::Declarations;
+pub use declarations::{Declarations, InvocationPolicy};
 pub use describe::describe;
 pub use handler::{
     Context, Done, Handler, HandlerStep, Request, DEFAULT_LIMIT, MAX_LIMIT, VETOED_RETRY_MS,

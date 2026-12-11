@@ -545,11 +545,28 @@ generated server's endpoint runs it
 - a call whose arguments make no request is refused at once, and no one
   is asked.
 
-Development mode has no registry, so it reads the core's policy. A value
-the core's policy does not know, such as an extension's `"always"`, asks
-too: it asks before more calls rather than fewer. None of the core's
-behaviors declares an operation that asks, so with them alone no tool
-asks. `define_schema` and `publish_schema` are `"auto"`.
+Development mode has no registry of its own, so by default it reads the
+core's policy. A host whose project's compiler registers an extension's
+policy hands it over with the declarations, as the registry holds it:
+`Declarations::with_invocation_policy` in Rust, or the second argument of
+`declare` in `@superschematic/rules-handler`:
+
+```json
+{"extension": "acme", "key": "confirm", "values": ["never", "always"],
+ "default": "never", "confirm": ["always"]}
+```
+
+Every tool then carries its value under that key (`_meta: {"confirm":
+"always"}`), a tool whose declaration names none takes the policy's
+default, and a tool asks when its value is one the policy confirms, or,
+with no `confirm` listed, any value but the default. A policy the
+registry would refuse is refused.
+
+A value the policy does not know, such as an extension's `"always"` read
+under the core's policy, asks too: it asks before more calls rather than
+fewer. None of the core's behaviors declares an operation that asks, so
+with them alone no tool asks. `define_schema` and `publish_schema` take
+the policy's default, `"auto"` under the core's.
 
 `superschematic-dev` signs its confirmations with a key of 32 random
 bytes it draws when it starts, and keeps their claims in its process. A
