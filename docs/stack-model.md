@@ -3066,7 +3066,16 @@ export abstract class Backoffice {}
   whatever its pools reach (#654).
 - **Targets.** `local` runs a process with a port, ready once a GET of
   its readiness path answers 200, as a server's `/readyz` does, or,
-  with none, once it accepts a TCP connection. gcp runs a Cloud Run
+  with none, once it accepts a TCP connection. A Rust app whose crate
+  reaches `topcoat` in its Cargo.lock gets the asset bundle its image
+  carries when the Topcoat CLI is on PATH: `stack dev` runs `topcoat
+  asset bundle --release --bin <binary>` over the environment's Cargo
+  target directory into `apps/<app>/assets` under the environment's
+  directory, and runs a copy of the binary beside it, since every Rust
+  deployable shares the target directory's `release/assets`. Without
+  the CLI, or under a Cranelift build or one with features, which the
+  CLI's own build would not reproduce, it says so and runs the app with
+  no bundle (#654). gcp runs a Cloud Run
   service, `gcp.cloudrunapp`, whose startup probe is a GET of the
   readiness path on the server's `/readyz` schedule, or, with none, a
   TCP connection, and whose liveness probe is a TCP connection either
@@ -3077,6 +3086,10 @@ export abstract class Backoffice {}
   readiness path as `CONTAINER_READINESS`; its proxy forwards no request
   until a GET of that path answers 200, or, with none, until `/healthz`
   answers below 500, which any program listening on the port does.
+  kubernetes runs a Deployment behind a Service, `kubernetes.app`, whose
+  startup and readiness probes GET the readiness path, or, with none,
+  connect to its port, and whose liveness probe is a TCP connection
+  either way (section 21.2).
 
 ### 8.7 Jobs
 
@@ -7423,8 +7436,8 @@ A stack may declare one or more private overlay networks with `@network({ member
 `extensions/kubernetes` registers the `kubernetes` target (#634): the
 Kubernetes server platform of section 6.8, which the GKE and hosted
 Kubernetes targets share, its http connector, and the cluster-CA trust
-section 9.9 left open. It places servers, jobs, workers and derivers
-(section 21.2), applied by the `pulumi` provisioner over the operator's
+section 9.9 left open. It places servers, apps, jobs, workers and
+derivers (section 21.2), applied by the `pulumi` provisioner over the operator's
 kubeconfig, every node typed by the Pulumi `kubernetes` provider at
 pulumi-kubernetes 4.35.1, whose
 schemas the extension pins (`extensions/kubernetes/schemas`). The provider
@@ -7449,8 +7462,8 @@ and an enum of strings, so a pinned type's Pulumi `oneOf` is JSON Schema's
 
 - `namespace`, where every resource lands. The cluster's operator creates
   it, with the deployer's RBAC scoped to it.
-- `imageRepository`, the registry path a server's image goes under,
-  `<imageRepository>/<stack>/<server>`, which the deploy pins to a digest
+- `imageRepository`, the registry path a server's or an app's image goes
+  under, `<imageRepository>/<stack>/<deployable>`, which the deploy pins to a digest
   as the gcp target's is (section 11.2).
 - `serviceAccountIssuer`, the `iss` of the cluster's service account
   tokens, its `--service-account-issuer`: `https://kubernetes.default.svc.cluster.local`
@@ -7465,7 +7478,7 @@ A server's settings are `replicas` (1), `cpu` (its request, `500m`),
 `memory` (requested and limited, `512Mi`) and `serviceAccountAnnotations`,
 through which a cloud's workload identity binds its ServiceAccount to a
 cloud account (`iam.gke.io/gcp-service-account`, `eks.amazonaws.com/role-arn`).
-A job's, a worker's and a deriver's are the same but `replicas`: a job
+An app's are a server's. A job's, a worker's and a deriver's are the same but `replicas`: a job
 runs one pod a run, and a worker's or a deriver's `instances` are the
 core's settings (section 8.8).
 
@@ -7489,6 +7502,23 @@ A server is named after its deployable (`shop-api`, `shop-api-pr` and the
   for an exposed server. Its address is `http://<name>.<namespace>.svc.<clusterDomain>`;
 - a NetworkPolicy that admits no peer to its pods, or every peer for an
   exposed server.
+
+An app (`kubernetes.app`, D78) lowers as a server does, named after its
+deployable (`shop-stock-backoffice`), with one difference: its program
+owns every route and answers neither `/readyz` nor `/healthz`, so its
+probes ask what it declares (#654). With `@app({ readiness })`, a GET of
+that path is its startup and readiness probes, so a pod takes traffic
+once its program says it is ready and leaves its Service while it says
+otherwise; with none, each is a TCP connection to its port. Its liveness
+probe is a TCP connection either way: a program may answer its readiness
+path with 503 while a database it reaches is down, and the kubelet would
+restart a pod that only waits for it, as on Cloud Run. An
+app the environment turns off lowers to nothing, as on Cloudflare, and
+has no address; its edges still derive its endpoint and its callee's
+entry, but no NetworkPolicy, since no pod of it runs. Its http edges are
+its API's, through `kubernetes.app-deployment`, so the callee's callers
+field names it by its own ServiceAccount beside its API's server. No
+deployable calls an app, so no edge admits a peer to it.
 
 What serves no HTTP is named after its deployable as a server is, and
 has the server's ServiceAccount and pod template, with its API's config,
@@ -7527,7 +7557,7 @@ The ServiceAccount and the NetworkPolicies are infrastructure, so every
 policy is in place before any rollout. The policy rule
 `public-only-if-exposed` refuses a LoadBalancer or NodePort Service, a
 Service with external IPs, or a NetworkPolicy rule that names no peer, on
-behalf of a server that is not exposed.
+behalf of a server or an app that is not exposed.
 
 ### 21.3 Edges
 
@@ -7612,11 +7642,12 @@ Not taken:
   `serviceAccountAnnotations` setting and the public `jwksUrl` are the
   hooks it starts from.
 - **Other kinds.** Databases (a cloud's managed Postgres or an in-cluster
-  operator, with a connector per cloud), buckets, memory stores, sites and
-  apps. The target refuses each with its reason (`Unplaced`). A worker's
+  operator, with a connector per cloud), buckets, memory stores and
+  sites. The target refuses each with its reason (`Unplaced`). A worker's
   queue and a deriver's tables are in its API's database, so until a
   database platform or a sql connector to another provider comes, a
-  worker or a deriver resolves only beside a database some other
+  worker, a deriver, or an app whose API has a database, resolves only
+  beside a database some other
   extension places with a connector from its platform, as the target's
   tests do; a job with no database resolves as it is.
 - **Job runs.** A run on demand (`stack run`) and a run on every deploy
@@ -7631,8 +7662,8 @@ Not taken:
   public address none, since the load balancer's address is an output
   whose shape differs by cloud, so a site edge or a generic connector's
   edge to it does not resolve. An exposed server under a domain is
-  refused: Ingress or Gateway, TLS certificates and DNS records come with
-  it.
+  refused, as is an exposed app: Ingress or Gateway, TLS certificates and
+  DNS records come with it.
 - **Deploy seams.** The target names none, so an environment resolves,
   checks offline and renders its Pulumi program (the pulumi extension's
   goldens `kubernetes-mesh-preview` and, with jobs, a worker and a
@@ -7647,6 +7678,6 @@ Not taken:
   per cloud, or the cluster's own OIDC issuer for a runner in it.
 - **Mixed placements.** A sql or bucket edge from a Kubernetes server to
   another provider needs a connector that knows both.
-- **Private networks.** A server that joins one is refused.
+- **Private networks.** A server or an app that joins one is refused.
 - **Mesh identity.** A service mesh's mTLS identity remains section 9.9's
   open question.

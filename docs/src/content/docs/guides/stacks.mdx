@@ -42,7 +42,7 @@ binary.
 | the Cloudflare DNS platform, linked in the installed binary; bootstrap stores its API token and deploys read it | |
 | [the cloudflare target](#deploy-to-cloudflare): its values, its state in R2 with a deploy lock per run, its secrets in the Secrets Store, `stack bootstrap` with the CI's account tokens and `--github`, the generated CI's sign-in, [TypeScript servers on Workers](#servers-on-workers), with their bundles in R2 and the CI's bundle check, [calls between Workers](#calls-between-workers) through service bindings, [buckets on R2](#buckets-on-r2), [databases on D1](#databases-on-d1), migrated from the deploying machine, with sqlite-first databases as SQLite files under `stack dev`, [Postgres databases through Hyperdrive](#databases-on-hyperdrive), pgvector included, migrated from the deploying machine on their origin, APIs over the user model on them and on D1, [TypeScript jobs on Cron Triggers](#jobs-on-cron-triggers), run once through a Workflow for `stack run` and on every deploy, [TypeScript queue workers and behavior workers](#queue-workers-on-cron-triggers) that drain their Postgres queues at each firing of a Cron Trigger or over D1, on up to 25 claim loops a firing, and are woken through a Workflow for a message due sooner, [memory stores on Durable Objects](/superschematic/guides/memory-stores/#on-cloudflare), trace export when the environment's `telemetry` names a collector, and [sites on Workers](#sites-on-workers) static assets | a deploy that has reached Cloudflare; a Hyperdrive config the deploy makes itself |
 | [the embedded target](#build-one-binary): an environment that is one binary, with every Rust server and worker of it in one process, each database a SQLite file under one data directory and the site compiled in; `stack build` with the plans a release records (`--release`), which the binary migrates its files with as it starts; calls between its APIs in the process, with the loopback credential; an API over the user model, its identity store on the database's file; memory stores in the process; each bucket a directory under the data directory; `stack dev` and its console | jobs and derivers in the binary; installing, signing and updating it |
-| [the kubernetes target](#deploy-to-kubernetes): its values, Go, TypeScript and Rust servers as Deployments behind Services with a NetworkPolicy each, jobs as CronJobs, workers and derivers as Deployments with no Service, calls to servers over projected service account tokens, resolution, checks and the rendered Pulumi program | `stack plan` and `stack deploy` on it; job runs on demand and on deploy; workers in drain mode or with a range; databases, buckets, memory stores, sites and apps on it; Ingress and DNS |
+| [the kubernetes target](#deploy-to-kubernetes): its values, Go, TypeScript and Rust servers and apps as Deployments behind Services with a NetworkPolicy each, jobs as CronJobs, workers and derivers as Deployments with no Service, calls to servers over projected service account tokens, resolution, checks and the rendered Pulumi program | `stack plan` and `stack deploy` on it; job runs on demand and on deploy; workers in drain mode or with a range; databases, buckets, memory stores and sites on it; Ingress and DNS |
 | [an environment that mixes providers](#mix-providers-in-one-environment): a deployable a setting's `platform` puts on another target's provider, deployed in one program with each provider's credentials, builder, bundle store, site publisher, queue runner, secret store, migration runner, job runner and destroy preparer | a guest provider's own values, bootstrap and CI identity |
 | `@requireService` and `@allowService`, the stack's check that every `calls` edge reaches an operation, and each server's check of its callers' credentials against its API's callers field ([service callers](#service-callers)); two signing keys per edge that the deploy rotates ([Key rotation](#key-rotation)) | a platform credential kind, such as a mesh's mTLS identity |
 | [runtime providers](/superschematic/guides/runtime-providers/): a provider slot per environment in the deployable's `env`, checked against the providers its API lists, each deployable's `providers` in `environment.json`, and the refusal of an environment that runs a feature with no provider of the interface it needs, [notifications](/superschematic/guides/notifications/) and [agent runs](/superschematic/guides/agent-runs/) among them ([Environments](#environments)); a generated TypeScript, Go and Rust server that links the providers and builds them into `Deps` | |
@@ -1203,7 +1203,10 @@ export abstract class Backoffice {}
 
 On `local` the app is a process with a port, built as its API's server
 is, and ready once a GET of its readiness path answers 200, or, with
-none, once it accepts a TCP connection. On gcp it is a Cloud Run
+none, once it accepts a TCP connection. A Rust app whose crate reaches
+`topcoat` gets its asset bundle, as its image does, when the `topcoat`
+CLI is on PATH
+([Run the app in a stack](/superschematic/guides/topcoat/#run-the-app-in-a-stack)). On gcp it is a Cloud Run
 service, `gcp.cloudrunapp`, with its own account, its API's Cloud SQL
 and egress, a startup probe that GETs the readiness path, or, with
 none, connects to its port, and a TCP liveness probe on its port, so a
@@ -1212,7 +1215,11 @@ restarts an instance; one not exposed is internal-only, and no one
 reaches it. cloudflare runs it in a container,
 `cloudflare.container-app`, whose proxy waits for a GET of the readiness
 path to answer 200 before it forwards a request, or, with none, for
-`/healthz` to answer below 500.
+`/healthz` to answer below 500. On kubernetes it is a Deployment behind a
+Service, `kubernetes.app`, with a ServiceAccount of its own: a GET of
+the readiness path is its startup and readiness probes, or, with none, a
+TCP connection to its port, and its liveness probe is TCP on its port
+([Deploy to Kubernetes](#deploy-to-kubernetes)).
 
 ## Static sites
 
@@ -2951,7 +2958,7 @@ in with a cookie on the site's origin, with no `trustedOrigins`, no
 ## Deploy to Kubernetes
 
 The kubernetes target is `extensions/kubernetes`, linked in the
-installed binary (#634). It places servers, jobs, workers and derivers
+installed binary (#634). It places servers, apps, jobs, workers and derivers
 in Go, TypeScript or Rust in one namespace of a cluster you run, each node typed by pulumi-kubernetes
 4.35.1, whose schemas it pins, so an environment resolves and checks
 offline, and the `pulumi` provisioner's program applies over your
@@ -2973,7 +2980,7 @@ export abstract class Staging {}
 | Value | |
 | --- | --- |
 | `namespace` | where every resource lands; the cluster's operator creates it and scopes the deployer's RBAC to it |
-| `imageRepository` | the registry path a server's image goes under, `<imageRepository>/<stack>/<server>` |
+| `imageRepository` | the registry path a server's or an app's image goes under, `<imageRepository>/<stack>/<deployable>` |
 | `serviceAccountIssuer` | the `iss` of the cluster's service account tokens: `https://kubernetes.default.svc.cluster.local` on kubeadm and kind, the cluster's `container.googleapis.com` URL on GKE, its `oidc.eks` URL on EKS. `kubectl get --raw /.well-known/openid-configuration` prints it |
 | `jwksUrl` | optional: a public key set for the issuer, such as GKE's, in place of the API server's |
 | `clusterDomain` | optional: the cluster's DNS domain, `cluster.local` unless set |
@@ -2982,8 +2989,9 @@ A server's settings are `replicas` (1), `cpu`, its request (`500m`),
 `memory`, requested and limited (`512Mi`), and
 `serviceAccountAnnotations`, through which a cloud's workload identity
 binds its ServiceAccount to a cloud account
-(`iam.gke.io/gcp-service-account`, `eks.amazonaws.com/role-arn`). A
-job's, a worker's and a deriver's are the same but `replicas`.
+(`iam.gke.io/gcp-service-account`, `eks.amazonaws.com/role-arn`). An
+app's are a server's. A job's, a worker's and a deriver's are the same
+but `replicas`.
 
 | Stack concept | On kubernetes |
 | --- | --- |
@@ -2994,7 +3002,8 @@ job's, a worker's and a deriver's are the same but `replicas`.
 | job | a CronJob on the job's schedule, in its time zone, or a suspended one that never fires when the environment runs it on no schedule, kept for a run on demand; each run a Job whose `backoffLimit` is the job's retries and whose pods never restart in place, each bounded by the job's timeout; runs may overlap |
 | worker | a Deployment of its instances, none when it is off, with `WORKER_CONCURRENCY` and its grace and ten seconds more to stop in; no Service |
 | deriver | a Deployment of its one instance, none when it is off, with `WORKER_CONCURRENCY` and its models and cost cap; no Service |
-| http edge | a NetworkPolicy, `<caller>.calls.<callee>`, that admits the caller's pods to the callee's on 8080, and a projected service account token in the caller's pod, audience the callee's address, which the callee verifies against the cluster's own keys. A job, a worker or a deriver calls what its API calls, as its server does |
+| app | `kubernetes.app`: a ServiceAccount, Deployment, Service and NetworkPolicy as a server's, internal or exposed alike, but probed as its program answers: with `@app({ readiness })`, a GET of that path as its startup and readiness probes, without it a TCP connection to its port; a TCP liveness probe either way, so a pod whose program answers 503 while a database is down leaves its Service but is not restarted. An app the environment turns off (`enabled: false`) lowers to nothing and has no address |
+| http edge | a NetworkPolicy, `<caller>.calls.<callee>`, that admits the caller's pods to the callee's on 8080, and a projected service account token in the caller's pod, audience the callee's address, which the callee verifies against the cluster's own keys. A job, a worker, a deriver or an app calls what its API calls, as its server does |
 
 The caller reads its token from
 `/var/run/secrets/superschematic.dev/calls/<callee>/token`, which the
@@ -3008,20 +3017,20 @@ trust the CA, from Node.js's fetch, say, fails, and the credential gets
 503, rather than trust the system's roots. With `jwksUrl` set, the fetch
 goes there over the system's roots. The policy rule
 `public-only-if-exposed` refuses a LoadBalancer or NodePort Service, an
-external IP or a NetworkPolicy that admits every peer for a server that
-is not exposed. A job, a worker and a deriver serve no port, so each
+external IP or a NetworkPolicy that admits every peer for a server or
+an app that is not exposed. A job, a worker and a deriver serve no port, so each
 one's NetworkPolicy admits no peer.
 
 Not built yet: `stack plan` and `stack deploy` refuse the target, which
 keeps no deploy state, so you apply the rendered program yourself, with
 each image pinned by `--image`; running a job on demand or on deploy,
 which would start a Job from its CronJob; a worker in drain mode or with
-a range of instances; databases, buckets, memory stores, sites and apps,
+a range of instances; databases, buckets, memory stores and sites,
 which resolution refuses with their reason, so a worker or a deriver,
-whose queue or tables are in its API's database, has no database to
-reach yet; an exposed server under a `domain`,
+whose queue or tables are in its API's database, and an app whose API
+has a database, have no database to reach yet; an exposed server or app under a `domain`,
 which needs Ingress, certificates and DNS; a sql or bucket edge to
-another provider; and a server that joins a
+another provider; and a server or an app that joins a
 [private network](/superschematic/guides/private-networks/).
 
 ## Mix providers in one environment

@@ -1141,9 +1141,18 @@ The image carries the Topcoat asset bundle at `/assets`, beside the
 binary, which `serve` loads with `AssetBundle::load()`, so a deployed
 live list renders a filter's or a page's results in place. `shop-stock`'s
 stock list has no filter or page yet, so it is a table either way.
-`stack dev` runs the app from its build, with no bundle beside the
-binary: `serve` says so, and a live list is a GET form that loads the
-page again. On gcp the app's Cloud
+`stack dev` bundles it the same way when the Topcoat CLI is on PATH:
+it runs `topcoat asset bundle --release --bin <binary>` in the app's
+module, writes the bundle to `apps/<app>/assets` under the environment's
+directory, and runs the app from a copy of its binary beside it, so a
+live list renders in place there too. Install the CLI at the version the
+image pins with `cargo install --locked topcoat-cli --version 0.12.1`.
+Without it, `stack dev` says so and runs the app from its build with no
+bundle beside the binary: `serve` says so too, and a live list is a GET
+form that loads the page again. A Cranelift build
+(`--rust-codegen=cranelift`) and an app built with features, one with a
+bucket in a directory, are not bundled either, since the CLI's own build
+takes neither. On gcp the app's Cloud
 Run service is internal-only unless the stack exposes it, which `stack
 init` does for every app; on `local` it is a process at its port.
 Run it from `examples/acme-shop` with `superschematic-topcoat stack dev

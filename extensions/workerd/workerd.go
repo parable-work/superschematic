@@ -281,7 +281,7 @@ func (e Extension) Register(r *registry.Registry) error {
 		},
 		Unplaced: map[ir.DeployableKind]string{
 			ir.DeployableDeriver: "the workerd target does not place derivers; place the deriver on kubernetes.deriver or gcp.cloudrun in a mixed-provider environment",
-			ir.DeployableApp:     "the workerd target runs Workers bundles only, not custom app binaries; place the app on kubernetes.deployment, gcp.cloudrun, or tailscale.host",
+			ir.DeployableApp:     "the workerd target runs Workers bundles only, not custom app binaries; place the app on kubernetes.app, gcp.cloudrunapp or cloudflare.container-app",
 		},
 		Values:        json.RawMessage(targetValues),
 		Provisioner:   Provisioner,

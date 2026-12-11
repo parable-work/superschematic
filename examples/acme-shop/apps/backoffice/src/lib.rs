@@ -20,9 +20,10 @@
 //! (`AssetBundle::load()`) and serves Topcoat's runtime. A live list
 //! (`pages_live`), one with a filter or a page, then renders a filter's or
 //! a page's results in place. shop-stock's stock list has neither yet, so
-//! it is a table either way. Without a bundle there, as when `stack dev`
-//! runs the app from its build, `serve` says so and serves the pages
-//! without the runtime: a live list is a GET form that loads the page.
+//! it is a table either way. `stack dev` bundles it beside the binary it
+//! runs when the Topcoat CLI is on PATH. Without a bundle there, as when
+//! it is not, `serve` says so and serves the pages without the runtime: a
+//! live list is a GET form that loads the page.
 
 use acme_shop_stock_api::apps::BackofficeParts;
 use acme_shop_stock_topcoat::RouterBuilderShopStockExt;

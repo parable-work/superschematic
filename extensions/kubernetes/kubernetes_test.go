@@ -346,7 +346,7 @@ func TestRefusals(t *testing.T) {
 		services []stack.Service
 		want     string
 	}{
-		{"a database", nil, stacktest.AcmeShop(), "places servers, jobs, workers and derivers only so far"},
+		{"a database", nil, stacktest.AcmeShop(), "places servers, apps, jobs, workers and derivers only so far"},
 		{"a domain", func(s *ir.Stack) { s.Environments[0].Domain = "mesh.acme.dev" }, meshServices(), "is exposed under the domain mesh.acme.dev"},
 		{"no issuer", func(s *ir.Stack) { delete(s.Environments[0].Values, "serviceAccountIssuer") }, meshServices(), "serviceAccountIssuer"},
 	} {

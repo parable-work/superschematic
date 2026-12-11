@@ -396,7 +396,7 @@ func TestBackgroundRefusals(t *testing.T) {
 		}, "a CronJob's name is at most 52"},
 		{"a database on the target", func(s *ir.Stack, _ []stack.Service) {
 			s.Environments[0].Settings = nil
-		}, "places servers, jobs, workers and derivers only so far"},
+		}, "places servers, apps, jobs, workers and derivers only so far"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, services := background(), backgroundServices()

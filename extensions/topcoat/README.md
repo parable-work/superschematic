@@ -341,8 +341,17 @@ its build runs `topcoat asset bundle --release` with the Topcoat CLI
 `tools.env` pins (#654). A `serve` that loads it and gives the router
 the assets, the runtime's layer and a root layout with the runtime's
 script ([Live lists](#live-lists)) serves live lists, as acme's does; one
-that loads none serves each live list as a GET form. `stack dev` runs
-the app from its build, with no bundle beside the binary, so a `serve`
+that loads none serves each live list as a GET form. `stack dev`
+bundles the app's assets the same way when the `topcoat` CLI is on PATH
+(`cargo install --locked topcoat-cli --version 0.12.1`, the version
+`tools.env` pins): it runs `topcoat asset bundle --release --bin
+<binary>` in the app's module over the environment's Cargo target
+directory, into `apps/<app>/assets` under the environment's directory,
+and runs the app from its own copy of the binary there, beside the
+bundle, so live lists render in place under `stack dev` too. Without the
+CLI, or under a Cranelift build or one with features (a bucket in a
+directory), which the CLI's own build would not reproduce, `stack dev`
+says so and runs the app from its build with no bundle, so a `serve`
 that treats a missing bundle as none, as acme's does, serves GET forms
 there. A `serve`
 that answers a path of its own once it is ready names it in
