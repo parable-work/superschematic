@@ -48,9 +48,12 @@ a package the app writes
 these schemas. The same scenario, under the fixture name
 `fixture-notifications-db`, runs end to end against Postgres in
 `TestNotificationsEndToEnd` (`internal/generator/tsgen`), through the two
-relays over stand-in services.
+relays over stand-in services, and over the Go and Rust ORMs and runtimes
+in `TestGoNotificationsEndToEnd` and `TestRustNotificationsEndToEnd`
+(`internal/generator`, D190, D191), the Rust one on a SQLite file too.
 
-The notifier is the TypeScript runtime's. The generated TypeScript server
+The TypeScript, Go and Rust runtimes each have the notifier, and the
+generated server wires it in each language. The generated TypeScript server
 of an API over a Postgres database with a notifier builds it into `Deps`
 with the channel adapters its config's slots name, mounts the relays'
 callbacks at `/webhooks/<slot>/inbound` and `/webhooks/<slot>/status` and

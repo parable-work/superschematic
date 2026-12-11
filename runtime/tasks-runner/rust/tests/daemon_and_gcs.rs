@@ -10,8 +10,8 @@ use base64::Engine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use superschematic_tasks_runner::{
-    open_output_store_with_auth, parse_args, ExecutorMode, ForgeClient, GitMode, HealthServer,
-    HttpObjectStore, OutputStore, ParsedArgs, PodsClient, Runner, RunnerConfig,
+    open_output_store_with_auth, parse_args, sha256_file, ExecutorMode, ForgeClient, GitMode,
+    HealthServer, HttpObjectStore, OutputStore, ParsedArgs, PodsClient, Runner, RunnerConfig,
     DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -125,6 +125,29 @@ async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpReq
         headers,
         body,
     })
+}
+
+async fn write_http_response(stream: &mut tokio::net::TcpStream, resp: HttpResponse) {
+    let reason = match resp.status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        403 => "Forbidden",
+        404 => "Not Found",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        resp.status,
+        reason,
+        resp.content_type,
+        resp.body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(&resp.body).await;
+    let _ = stream.shutdown().await;
 }
 
 async fn start_server<F>(handler: F) -> String
@@ -715,4 +738,277 @@ async fn pods_client_retries_transient_503_on_get_pod_get_execution_and_delete_p
     assert_eq!(final_counts.get_exec, 3);
     assert_eq!(final_counts.delete_pod, 3);
     assert_eq!(final_counts.not_found, 1);
+}
+
+#[tokio::test]
+async fn transfer_upload_retries_transient_503_and_succeeds_with_exact_sha256() {
+    #[derive(Default)]
+    struct UploadState {
+        create_calls: usize,
+        put_calls: usize,
+        complete_calls: usize,
+        uploaded: Vec<u8>,
+        completed_sha: Option<String>,
+    }
+    let state = Arc::new(Mutex::new(UploadState::default()));
+    let st_srv = Arc::clone(&state);
+
+    let pods_url = start_server(move |req| {
+        let mut st = st_srv.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/v1/pods/pod-up/transfers") => {
+                st.create_calls += 1;
+                HttpResponse::json(
+                    201,
+                    json!({
+                        "data": {
+                            "id": "tr-up-1",
+                            "podId": "pod-up",
+                            "direction": "upload",
+                            "workspacePath": ".repo.bundle",
+                            "state": "pending",
+                            "contentPath": "/api/v1/pods/pod-up/transfers/tr-up-1/content"
+                        }
+                    }),
+                )
+            }
+            ("PUT", "/api/v1/pods/pod-up/transfers/tr-up-1/content") => {
+                st.put_calls += 1;
+                if st.put_calls == 1 {
+                    return HttpResponse::json(503, json!({ "error": "upstream overloaded" }));
+                }
+                st.uploaded = req.body;
+                HttpResponse::json(200, json!({ "data": { "ok": true } }))
+            }
+            ("POST", "/api/v1/pods/pod-up/transfers/tr-up-1/complete") => {
+                st.complete_calls += 1;
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                st.completed_sha = parsed["actualSha256"].as_str().map(str::to_string);
+                HttpResponse::json(
+                    200,
+                    json!({
+                        "data": {
+                            "id": "tr-up-1",
+                            "podId": "pod-up",
+                            "direction": "upload",
+                            "workspacePath": ".repo.bundle",
+                            "state": "completed"
+                        }
+                    }),
+                )
+            }
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+        }
+    })
+    .await;
+
+    let dir = TempDir::new("upload-retry");
+    let src = dir.path().join("bundle.bin");
+    let payload: Vec<u8> = (0..8192u32).map(|i| (i % 251) as u8).collect();
+    fs::write(&src, &payload).unwrap();
+    let (expected_sha, _) = sha256_file(&src).await.unwrap();
+
+    let pods = PodsClient::new(&pods_url, None)
+        .unwrap()
+        .with_retry_delays(vec![Duration::from_millis(5), Duration::from_millis(5)]);
+
+    let got_sha = pods
+        .upload_file_from_path("pod-up", ".repo.bundle", &src, Some("0600"), 128)
+        .await
+        .expect("upload succeeds after transient 503");
+    assert_eq!(got_sha, expected_sha);
+
+    let st = state.lock().unwrap();
+    assert_eq!(st.create_calls, 1);
+    assert_eq!(st.put_calls, 2, "expected 1 failed 503 + 1 retried PUT");
+    assert_eq!(st.complete_calls, 1);
+    assert_eq!(st.uploaded, payload);
+    assert_eq!(st.completed_sha.as_deref(), Some(expected_sha.as_str()));
+}
+
+#[tokio::test]
+async fn transfer_download_retries_transient_502_and_midstream_drop_cleanly() {
+    let payload: Vec<u8> = (0..16_384u32).map(|i| ((i * 7) % 251) as u8).collect();
+    let dir = TempDir::new("download-retry");
+    let ref_file = dir.path().join("ref.bin");
+    fs::write(&ref_file, &payload).unwrap();
+    let (expected_sha, expected_len) = sha256_file(&ref_file).await.unwrap();
+
+    // Custom raw TCP server so attempt 1 returns 502, attempt 2 truncates the
+    // TCP connection mid-body, and attempt 3 delivers the complete payload.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    let get_calls = Arc::new(AtomicUsize::new(0));
+    let complete_calls = Arc::new(AtomicUsize::new(0));
+    let get_calls_srv = Arc::clone(&get_calls);
+    let complete_calls_srv = Arc::clone(&complete_calls);
+    let payload_srv = payload.clone();
+    let sha_srv = expected_sha.clone();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let get_c = Arc::clone(&get_calls_srv);
+            let comp_c = Arc::clone(&complete_calls_srv);
+            let body_full = payload_srv.clone();
+            let sha = sha_srv.clone();
+            tokio::spawn(async move {
+                let Some(req) = read_http_request(&mut stream).await else {
+                    return;
+                };
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("POST", "/api/v1/pods/pod-dl/transfers") => {
+                        let resp = HttpResponse::json(
+                            201,
+                            json!({
+                                "data": {
+                                    "id": "tr-dl-1",
+                                    "podId": "pod-dl",
+                                    "direction": "download",
+                                    "workspacePath": "dist/out.tar.gz",
+                                    "state": "pending",
+                                    "expectedSha256": sha
+                                }
+                            }),
+                        );
+                        write_http_response(&mut stream, resp).await;
+                    }
+                    ("GET", "/api/v1/pods/pod-dl/transfers/tr-dl-1/content") => {
+                        let attempt = get_c.fetch_add(1, Ordering::SeqCst) + 1;
+                        if attempt == 1 {
+                            let resp = HttpResponse::json(502, json!({ "error": "bad gateway" }));
+                            write_http_response(&mut stream, resp).await;
+                        } else if attempt == 2 {
+                            // Declare full Content-Length, send only half, then close connection.
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body_full.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&body_full[..body_full.len() / 2]).await;
+                            let _ = stream.shutdown().await;
+                        } else {
+                            let resp =
+                                HttpResponse::bytes(200, "application/octet-stream", body_full);
+                            write_http_response(&mut stream, resp).await;
+                        }
+                    }
+                    ("POST", "/api/v1/pods/pod-dl/transfers/tr-dl-1/complete") => {
+                        comp_c.fetch_add(1, Ordering::SeqCst);
+                        let resp = HttpResponse::json(
+                            200,
+                            json!({
+                                "data": {
+                                    "id": "tr-dl-1",
+                                    "podId": "pod-dl",
+                                    "direction": "download",
+                                    "workspacePath": "dist/out.tar.gz",
+                                    "state": "completed"
+                                }
+                            }),
+                        );
+                        write_http_response(&mut stream, resp).await;
+                    }
+                    _ => {
+                        let resp = HttpResponse::json(404, json!({ "error": "not found" }));
+                        write_http_response(&mut stream, resp).await;
+                    }
+                }
+            });
+        }
+    });
+
+    let pods_url = format!("http://{addr}");
+    let pods = PodsClient::new(&pods_url, None)
+        .unwrap()
+        .with_retry_delays(vec![
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        ]);
+
+    let dest = dir.path().join("downloaded.bin");
+    let (got_sha, got_len) = pods
+        .download_file_to_path("pod-dl", "dist/out.tar.gz", &dest, None, 128)
+        .await
+        .expect("download succeeds after 502 and mid-stream drop");
+    assert_eq!(got_sha, expected_sha);
+    assert_eq!(got_len, expected_len);
+    assert_eq!(fs::read(&dest).unwrap(), payload);
+    assert_eq!(get_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(complete_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn transfer_non_transient_403_fails_immediately_without_retry() {
+    let put_calls = Arc::new(AtomicUsize::new(0));
+    let get_calls = Arc::new(AtomicUsize::new(0));
+    let put_srv = Arc::clone(&put_calls);
+    let get_srv = Arc::clone(&get_calls);
+
+    let pods_url = start_server(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/v1/pods/pod-403/transfers") => {
+            let parsed: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            let dir = parsed["direction"].as_str().unwrap_or("upload");
+            HttpResponse::json(
+                201,
+                json!({
+                    "data": {
+                        "id": format!("tr-403-{dir}"),
+                        "podId": "pod-403",
+                        "direction": dir,
+                        "workspacePath": "file.bin",
+                        "state": "pending"
+                    }
+                }),
+            )
+        }
+        ("PUT", "/api/v1/pods/pod-403/transfers/tr-403-upload/content") => {
+            put_srv.fetch_add(1, Ordering::SeqCst);
+            HttpResponse::json(403, json!({ "error": "forbidden" }))
+        }
+        ("GET", "/api/v1/pods/pod-403/transfers/tr-403-download/content") => {
+            get_srv.fetch_add(1, Ordering::SeqCst);
+            HttpResponse::json(403, json!({ "error": "forbidden" }))
+        }
+        _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+    })
+    .await;
+
+    let dir = TempDir::new("transfer-403");
+    let src = dir.path().join("src.bin");
+    fs::write(&src, vec![42u8; 512]).unwrap();
+    let dst = dir.path().join("dst.bin");
+
+    let pods = PodsClient::new(&pods_url, None)
+        .unwrap()
+        .with_retry_delays(vec![
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        ]);
+
+    let up_err = pods
+        .upload_file_from_path("pod-403", "file.bin", &src, None, 128)
+        .await
+        .unwrap_err();
+    assert!(up_err.to_string().contains("403"), "err={up_err}");
+    assert_eq!(
+        put_calls.load(Ordering::SeqCst),
+        1,
+        "403 upload must not retry"
+    );
+
+    let dl_err = pods
+        .download_file_to_path("pod-403", "file.bin", &dst, None, 128)
+        .await
+        .unwrap_err();
+    assert!(dl_err.to_string().contains("403"), "err={dl_err}");
+    assert_eq!(
+        get_calls.load(Ordering::SeqCst),
+        1,
+        "403 download must not retry"
+    );
 }

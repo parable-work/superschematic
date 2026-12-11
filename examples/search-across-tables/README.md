@@ -37,7 +37,9 @@ requests and notes for its tables (`fixture-search-db`), runs end to end
 against Postgres in `TestSearchTablesEndToEnd`
 (`internal/generator/tsgen`): two users and a party with a grant search the
 same text across six tables, and each gets exactly the rows its list reads
-show.
+show. `TestGoSearchEndToEnd` and `TestRustSearchEndToEnd`
+(`internal/generator`, D187, D188) run it over the Go ORM's `CrossTables`
+and the Rust runtime's `orm::search_tables`.
 
 The example has no API, so `server/server.ts` wires search over the
 repositories by hand. The generated TypeScript server of an API over a
@@ -46,3 +48,6 @@ Postgres database with a `@searchable` table does it itself: it mounts
 tool on its MCP endpoint, and hands each message of a `@worker` of the
 declaration's queue to `indexSearch`, with the options the
 implementation's `createRuntimeOptions` gives (`search: { embeddings }`).
+The generated Go and Rust servers mount the same search route and tool,
+and run the indexing queue's worker, with no method of the
+implementation's.

@@ -2326,7 +2326,7 @@ off and its `@docs` and `@mcp` are yours to write.
 
 ### The servers
 
-The TypeScript and Go servers write the handlers. A TypeScript router
+The TypeScript, Go and Rust servers write the handlers. A TypeScript router
 runs them through the database's repositories, which it takes as
 `RouterOptions.orm`, `createOrm(pool)` from the database's types package
 (`Deps.orm`); `buildRouter` throws without them
@@ -3188,6 +3188,12 @@ the fields a view's [`@computed`](#what-a-view-holds) field names.
 | SDK | `sdk.batch.rollups.view(id)` |
 | MCP tool | `batch_rollups_view`, a read |
 | Handler | generated: it reads the row through the repository's `view` and the behaviors' core, as the caller |
+
+Rollups' `view` reads the rows that point here as its caller too (#1087):
+a linked row the caller may not read counts toward no value, so two
+callers may read different values of one row, while a gate on a move
+counts every live row whoever asks
+([Values a row's children roll up](/superschematic/guides/database-tables/#values-a-rows-children-roll-up-and-blockers-between-rows)).
 
 The route and the tool follow the table, the field and the operation, in
 kebab and snake case (`shipment/{id}/payment-status/transition`,

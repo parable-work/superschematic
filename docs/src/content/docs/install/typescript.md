@@ -686,7 +686,10 @@ cannot express. A stack's server passes the handlers the implementation's
 an auth store.
 `ctx.bearerToken` holds the token of a `Bearer` `Authorization` header;
 any other scheme, such as an API key, reaches `authenticate` untouched in
-`ctx.headers`.
+`ctx.headers`. With `auth_provider = "oidc"`, the API package exports
+helpers that build an `authenticate` over tokens an OpenID Connect issuer
+signs, and its sign-in routes
+([OpenID Connect sign-in](/superschematic/guides/oidc/)).
 
 `authenticateService`, beside `authenticate`, establishes a calling
 service from its `Service-Authorization` credential

@@ -268,7 +268,10 @@ is a caller's, sent with `POST .../instances/{id}/signals/Comments/typing`;
 its `draft` is `appendDraft`'s alone, and a caller's send of one is `403`.
 
 `superschematic-dev` publishes signals to the streams open in its
-process; the TypeScript host does not yet. The example's smoke shows them
+process; the TypeScript host does not yet. (A generated TypeScript
+server does publish its behaviors' signals:
+[Collaborative](/superschematic/guides/collaborative/#streaming-committed-signals-to-subscriptionhub).)
+The example's smoke shows them
 on `superschematic-dev`, over the file the TypeScript host wrote:
 
 <Snippet example="engine-notes" file="test/notes.dev-server.test.ts" from="// A streamed reply reaches a reader as signals" to="['signal', 'typing', 'carol', { thread: 1 }]);" />

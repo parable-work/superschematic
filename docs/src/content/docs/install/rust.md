@@ -637,7 +637,10 @@ servers hold one to their matcher's (D103). A wrapper of an authenticator
 answers what the one it wraps does. An `Err` from `authenticate`
 answers with that error, for a failure that is not the caller's. The
 handler puts the caller on `ctx.principal`, where an `@requireOwnership`
-implementation checks that it owns the resource.
+implementation checks that it owns the resource. With `auth_provider =
+"oidc"`, the crate's `auth_provider` module builds one,
+`OidcAuthenticator`, over tokens an OpenID Connect issuer signs
+([OpenID Connect sign-in](/superschematic/guides/oidc/)).
 
 When an operation declares `@requireService` or `@allowService` (D37),
 the crate also has `Implementations.service_authenticator`, an

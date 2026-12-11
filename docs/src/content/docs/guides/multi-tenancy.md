@@ -365,6 +365,29 @@ and Rust ORMs a merge (`orm.label.mergeInto({ from, into })`, Rust's
 `merge_into`) is held the same way: both rows are the active tenant's, or the
 merge is not found.
 
+The behaviors' core reads and writes through a store of its own, and that
+store keeps to the tenant too, so isolation does not rest on RLS alone
+(#1087): it holds under a role that bypasses RLS, such as a superuser, and
+on SQLite, which has none. The layout the generator writes lists
+`tenantTables`: every `@tenantScoped` table, its behavior sub-tables, the
+shared behavior tables, the behavior queues and the tenant-scoped identity
+tables. The store wraps each statement that touches one of them:
+
+- An insert stamps `tenant_id`, and an update, a delete, a select, a join
+  and a subquery filter by it, a `WHERE` body parenthesized so an `OR` in
+  it cannot widen the filter.
+- On Postgres an advisory lock's key is prefixed with the tenant, so two
+  tenants never wait on each other's locks.
+- With no active tenant the statement fails closed (`NoTenantError` in
+  TypeScript). Under system bypass reads, updates and deletes run unscoped;
+  an insert still needs a tenant.
+
+TypeScript wraps the Postgres and SQLite/D1 stores in `tenantRulesStore`,
+Go uses `NewTenantStore` of `runtime/rules/go/postgres` and `.../sqlite`, and
+the Rust adapter takes the scope through `Host::with_tenant`,
+`with_tenant_bypass` or `with_tenant_scope`. A generated server, worker and
+ORM session pass the request's or the claimed message's tenant.
+
 System bypass (`AsSystem(ctx)` in Go, `orm.asSystem()` / `withSystemBypass` in
 TypeScript) allows cross-tenant reads, updates, and deletes for trusted
 internal jobs or lookups. Inserts into `@tenantScoped` tables still require an

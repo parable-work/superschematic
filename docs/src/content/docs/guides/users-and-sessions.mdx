@@ -13,7 +13,10 @@ The build adds the tables that hold sessions, password hashes and role
 grants. An API serves the routes users sign in and out with, and every
 server, Go, TypeScript or Rust, and the engine, authenticate those sessions
 the same way. [Auth and permissions](/superschematic/guides/auth-and-permissions/)
-covers what a route requires; this page covers who the caller is.
+covers what a route requires; this page covers who the caller is. A
+project whose users sign in at an external OpenID Connect issuer instead
+selects the [`oidc` auth provider](/superschematic/guides/oidc/), which
+turns this model's runtime off.
 [D50](https://github.com/parable-work/superschematic/blob/e8e685a5149a8897001153fb6cca1100ac90d0c0/docs/DECISIONS.md)
 records the design.
 

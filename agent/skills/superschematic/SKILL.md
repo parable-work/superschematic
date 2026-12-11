@@ -15,13 +15,13 @@ Before writing boilerplate, check `superschematic catalog capabilities` or the t
 - Tables, DDL, migrations, `@query` typed SQL reports (`queries verify`), `@projection` read views, and `@seedRows`
 - Scalar validation (`superschematic catalog scalars`) and `Validate<T, {...}>`
 - Request/response DTOs, `@source(Table)` views, and `@tableOperation()` CRUD handlers
-- Routing, argument decoding, `@paginated` / `SortBy` / `SearchQuery` / `FilterBy`, `@subscribable` live feeds, `@idempotent`, `@rateLimit`, webhook signatures
+- Routing, argument decoding, `@paginated` / `SortBy` / `SearchQuery` / `FilterBy`, `@subscribable` live feeds, `@idempotent`, `@rateLimit`, webhook signatures, MCP tasks and events (`@mcp({ task })`, `@mcpEvents`)
 - Auth, `@userSessions` (cookies/API keys/OAuth 2.1), `@requirePermission`, `@audience`, `@tenantScoped` RLS, `@auditChain`, `@erasureRoot`
-- Stateful table behaviors (`Workflow`, `Timers`, `Reactions`, `Approvals`, `Lease`, `Budget`, `Comments`, `Moderation`, etc.)
+- Stateful table behaviors (`Workflow`, `Timers`, `Reactions`, `Approvals`, `Lease`, `Budget`, `Comments`, `Moderation`, `Collaborative`, etc.) and their workers' event sinks
 - `@job`, `@queue`, `@worker`, `@deriver`, `@searchable`, `@notifier`, `@party`, `@agents`, `@mcp` tools, `@envVars`, Dockerfiles, CI, and `@stack` deploys
 
 **Write by hand:**
-- Operation bodies that are not `@tableOperation` (implementing generated `Constructor`, `Implementations`, `Deps` in Go, TypeScript, or Rust)
+- Operation bodies that are not `@tableOperation` or behavior operations (implementing generated `Constructor`, `Implementations`, `Deps` in Go, TypeScript, or Rust)
 - Ownership checks behind `@requireOwnership`
 - `@virtual` view fields, `@job` / `@worker` / `@deriver` / `@manualRouteRegistration` bodies, and tests
 
@@ -36,7 +36,7 @@ A **schemas root** holds `superschematic.toml`, `tsconfig.base.json`, and `servi
 | `API` | DTOs, `@source(Table)` views, operation sets | `+ @superschematic/api` | types, server, OpenAPI, SDKs, MCP tools |
 | `Stack` | `@stack`, servers, DBs, environments | `@superschematic/stack` | entrypoints, `environment.json`, CI, deploys |
 | `MemoryStore` | expiring `@channel` / `@key` (Redis/Valkey) | `@superschematic/memory-store`, `superscalar` | typed store definitions per language |
-| `Tasks` | `@task` / `@tasks` build-graph units (D203) | `@superschematic/tasks` | forge task file (`tasks --check`, `tasks plan`) |
+| `Tasks` | `@task` / `@taskFamily` build-graph units, `@tasks` defaults (D203) | `@superschematic/tasks` | forge task file (`tasks --check`, `tasks plan`, `tasks units`) |
 | `Bucket`, `Site` | config-only file bucket or static front end | `@superschematic/schema-config` | bucket/site bindings and deploy config |
 
 Wire services in `schema.config.ts` via generated **sentinels** (`src/service.generated.ts`, exported from `src/index.ts`; commit both) using `authDb`, `dependencies`, `calls`, `buckets`, `memoryStores`, and `rateLimitStore`.
@@ -44,7 +44,7 @@ Wire services in `schema.config.ts` via generated **sentinels** (`src/service.ge
 ## Verification loop
 
 ```sh
-superschematic check --json                           # fast static check (tens of ms, writes nothing)
+superschematic check --json                           # fast static check (writes nothing; also resolves each Stack environment)
 superschematic check --watch --json schemas/services  # continuous verification while editing
 superschematic queries verify schemas/services/<db>   # whenever @query SQL or its tables change
 superschematic build-all schemas/services             # generate all layers in dependency order
@@ -54,9 +54,10 @@ superschematic migrate plan schemas/services/<db> --from-ref origin/main
 ```
 
 1. **Edit schemas** using scalars first, then wrappers/decorators.
-2. **Check before building.** Compiler diagnostics name the exact field, fix, and decision record (`(D34)`). Fix the schema rather than working around errors in app code. Inspect compiler input with `superschematic build <dir> --emit-ir | jq` when output is unexpected.
-3. **Implement against generated interfaces.** `build --scaffold` (or a stack build) creates starter packages at `{go,typescript,rust}/<service>` without overwriting existing files. Construct branded scalars via `parse<Scalar>Strict` / `normalize<Scalar>Strict`, never type casts.
-4. **Verify end-to-end** against generated SDKs and `stack dev`.
+2. **Check before building.** Compiler diagnostics name the exact field, fix, and decision record (`(D34)`). Fix the schema rather than working around errors in app code; treat `check`'s warnings (MCP tool sprawl, prompt boosters in `@docs`, missing workers) as work to do. Inspect compiler input with `superschematic build <dir> --emit-ir | jq` when output is unexpected.
+3. **Implement against generated interfaces.** `build --scaffold` (or a stack build) creates starter packages at `{go,typescript,rust}/<service>` whose methods answer 501 until you fill them, and never writes a scaffolded package again: when the build warns that its `package.json` or `Cargo.toml` lacks a dependency, add the line it names. Construct branded scalars via `parse<Scalar>Strict` / `normalize<Scalar>Strict`, never type casts.
+4. **Verify end-to-end** against generated SDKs and `stack dev` (its console shows tables, queues, jobs and traces).
+5. **Plan migrations** for any table holding data: `migrate plan` shows expand/contract steps and hazards. Without a checkout, `migrate plan --documents <db .schema.json files> --from <model.json>` plans from `format --to=json` output and the model `superschematic-migrate status --model` prints.
 
 ## Starting a project
 
@@ -67,7 +68,7 @@ superschematic new service shop-api --kind API
 superschematic stack init
 ```
 
-Templates: `empty` (default), `api-db`, `api-auth`, `api-worker`, `full-stack`; `--language go|typescript|rust`. Both `init` and `new service` refuse to overwrite existing files.
+Templates: `empty` (default), `api-db`, `api-auth`, `api-worker`, `full-stack`; `--language go|typescript|rust` (also on `new service --kind API`). `new service` kinds: `DB`, `API`, `General`, `Bucket`, `Site`, `MemoryStore`, `Tasks`. Nothing is published yet, so schemas compile against a superschematic checkout: `init --superschematic <checkout>` names it. Both `init` and `new service` refuse to overwrite existing files.
 
 ## Boundaries — stop and ask the user
 
@@ -86,18 +87,20 @@ Run targeted lookups rather than reading entire catalogs:
 | `superschematic catalog capabilities` | need -> declaration -> generated -> hand-written |
 | `superschematic catalog scalars` | all scalars, checks, SQL & language types |
 | `superschematic catalog decorators` | decorators/wrappers (e.g. `\| grep -A 15 '^### \`@paginated\`'`) |
-| `superschematic catalog behaviors` | behavior configs, requirements, generated fields/ops |
+| `superschematic catalog behaviors` | `@behavior` configs, requirements, generated fields/ops (table-only behaviors such as `Seats` or `Collaborative` are types in `catalog decorators`) |
 | `superschematic json-schema` | JSON/YAML schema-file contract |
+| `superschematic <command> --help` | every command's flags (`reference/cli/` on the docs site) |
 
 ### Topic guides in this skill (read only the area you are working on)
 
 | File | When to read |
 | --- | --- |
-| `references/data-and-storage.md` | DB tables, `@query`, `@projection`, `@stateMachine`, `@fenced`, `@optimistic`, `Encrypted<T>`, `Mergeable`, `Aliased`, `@references`, `@attachments`, `@versionGraph`, SQLite/D1, module boundaries |
-| `references/auth-tenancy-and-compliance.md` | `@userSessions`, API keys, OAuth 2.1, `keyauth`, `@tenantScoped` RLS, `@audience`, `@auditChain`, `@erasureRoot`, conformance tracing, `@envVars` |
-| `references/api-realtime-and-mcp.md` | `@tableOperation`, `@paginated`/`FilterBy`/`SortBy`, `@subscribable` feeds & React hooks, `@idempotent`, `@rateLimit`, `@job`/`@queue`/`@worker`, `@mcp` tools, `@app`/Topcoat, JSON serialization |
-| `references/behaviors.md` | Table behaviors (`Workflow`, `Timers`, `Reactions`, `Constants`, `StateRules`, `Approvals`, `Lease`, `Retries`, `Presence`, `Budget`, `Seats`, `Reconcile`, `Schedules`, `Pool`, `Rollups`, `Dependencies`, `Blueprint`, `Numbering`, `Revisions`, `Comments`, `Moderation`, `Derived`, `Provenance`, commerce, custom `@declaresBehavior`) |
-| `references/orchestration-and-engines.md` | `@searchable`, `Recurrence`/`@calendarSource`, `@notifier`/push wakes, `@party`, `@agents` + IFC + runtime providers, `superschematic-dev` & runtime engine modes |
-| `references/deploy-and-stacks.md` | Stack deploys, hazard acknowledgments, single-origin `origins`, GCP scaling/images, Cloudflare Workers + Hyperdrive |
+| `references/data-and-storage.md` | DB tables, `@query`, `@projection`, `@stateMachine`, `@fenced`, `@optimistic`, soft delete, vectors, `Encrypted<T>`, `Mergeable`, `Aliased`, `@references`, `@attachments`, buckets (S3/Azure/local), `@versionGraph`, memory stores, the lake extension, SQLite/D1, module boundaries |
+| `references/auth-tenancy-and-compliance.md` | `@userSessions`, API keys, OAuth 2.1, `oidc`, `keyauth`, `@tenantScoped` RLS, `@audience`, `@auditChain`, `@erasureRoot`, conformance tracing, `@envVars` |
+| `references/api-realtime-and-mcp.md` | `@tableOperation`, `@paginated`/`FilterBy`/`SortBy`, `@subscribable` feeds, replicas & React hooks, `@idempotent`, `@rateLimit`, `@job`/`@queue`/`@worker`, `@mcp` tools, MCP Tasks/Events, the standalone bundle, `@app`/Topcoat, JSON serialization |
+| `references/behaviors.md` | Table behaviors (`Workflow`, `Timers`, `Reactions`, `Constants`, `StateRules`, `Approvals`, `Lease`, `Retries`, `Presence`, `Budget`, `Seats`, `Reconcile`, `Schedules`, `Pool`, `Rollups`, `Dependencies`, `Blueprint`, `Numbering`, `Revisions`, `Comments`, `Moderation`, `Collaborative`, `Derived`, `Provenance`, commerce, custom `@declaresBehavior`), `@behaviorWorker` event sinks |
+| `references/orchestration-and-engines.md` | `@searchable`, `Recurrence`/`@calendarSource`, `@notifier`/push wakes, `@party`, `@agents` (effort, pacing, harness issues, `audit harness`) + IFC + runtime providers, `superschematic-dev` & runtime engine modes |
+| `references/deploy-and-stacks.md` | `stack dev` (console, `--runtime workerd`), Stack deploys, hazard acknowledgments, single-origin `origins`, GCP scaling/images, Kubernetes, self-hosted workerd, Cloudflare Workers + Hyperdrive, `superschematic-migrate --schema`/`--widen-only` |
+| `references/tasks.md` | `Tasks` services: `@task`/`@taskFamily`, hermetic images and toolchains, covering uses, `tasks` commands, sections and the optional tasks runner |
 
 Full docs: <https://parable-work.github.io/superschematic/>. If your binary predates `superschematic catalog`, consult the docs site and let the user know.

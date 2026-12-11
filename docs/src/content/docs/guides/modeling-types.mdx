@@ -830,7 +830,10 @@ TypeScript API package's `loadEnvConfig()` and the Rust API crate's
   field, set or not, and every other field's value. A config with no
   secret derives `Debug`.
 
-Rust types have no mask helper.
+Rust types have no mask helper. A generated Rust type with a `Secret<T>`
+field writes its `Debug` by hand instead of deriving it (#1211): `{:?}`
+prints `[secret]` for each secret field and every other field's value. A
+type with no secret field derives `Debug`.
 
 `Secret<T>` does not encrypt a value: a DB table's `Secret<T>` field is
 stored as it is, and anyone who reads the database, a backup or a replica

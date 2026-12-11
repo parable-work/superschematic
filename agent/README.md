@@ -5,8 +5,8 @@ it declares types, tables, routes, permissions, row access, jobs,
 queues, behaviors and stacks in schema files, and lets the compiler
 generate the SQL, migrations, validation, servers, OpenAPI, SDKs and
 deploys it would otherwise write by hand (D76). For search, notifications,
-outside parties and agent runs, which a TypeScript server wires by hand,
-it names the declarations and the guide that covers each.
+outside parties and agent runs, which the generated servers wire
+themselves, it names the declarations and the guide that covers each.
 
 ```text
 .claude-plugin/marketplace.json            the marketplace, at the repository root: one plugin, superschematic
@@ -21,6 +21,7 @@ agent/
       behaviors.md
       orchestration-and-engines.md
       deploy-and-stacks.md
+      tasks.md
 ```
 
 `SKILL.md` follows the [Agent Skills](https://agentskills.io/specification)
@@ -67,7 +68,8 @@ stop and ask the user.
   Point at the command instead.
 - A change to a command the skill names (`init`, `new service`, `check`,
   `build`, `build-all`, `catalog`, `queries verify`, `stack`, `migrate
-  plan`) updates `SKILL.md` in the same pull request.
+  plan`, `tasks`, `audit`) updates `SKILL.md`, or the reference file
+  that names it, in the same pull request.
 - Keep `SKILL.md` short (~150–200 lines): it loads whenever the skill
   triggers. Put feature-specific rules and gotchas into the matching
   `references/*.md` file so agents load only the topic they need.

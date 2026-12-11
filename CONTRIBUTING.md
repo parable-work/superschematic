@@ -67,7 +67,7 @@ By making a contribution to this project, I certify that:
 
 | Path | What it is |
 | --- | --- |
-| [`cmd/superschematic/`](cmd/superschematic/) | The installed binary, a Go module of its own: the core with the official extensions (gcp, cloudflare, embedded, resolvers, pulumi, tailscale, keyauth, kubernetes) linked |
+| [`cmd/superschematic/`](cmd/superschematic/) | The installed binary, a Go module of its own: the core with the official extensions (gcp, cloudflare, tailscale, embedded, resolvers, keyauth, lake, oidc, kubernetes, workerd, pulumi) linked |
 | [`internal/cmd/superschematic-core/`](internal/cmd/superschematic-core/) | The core with no extension linked, which `make cli-smoke` and the examples' scripts run; never shipped |
 | [`cli/`](cli/) | `cli.New(Config, ...Extension)` and the commands: `init`, `check`, `build`, `build-all`, `migrate`, `queries`, `json-schema`, `format`, `behaviors`, `env`, `catalog`, `new`, `stack`, `identity`, `tasks`, `conformance`, `erasure`, `audit`, `provider`, `builder` |
 | [`registry/`](registry/), [`generator/`](generator/), [`loader/`](loader/), [`schemadeps/`](schemadeps/) | The public packages an extension imports: the registry, the generators' entry points and the loader |
@@ -82,22 +82,26 @@ By making a contribution to this project, I certify that:
 | [`runtime/engine/`](runtime/engine/) | The Cargo workspace of the behaviors' core (D103) and of the crates of development and runtime mode (D117), and the transcripts every rules host replays |
 | [`runtime/rules/`](runtime/rules/) | The behaviors' core (D103): for Go, a cgo binding and the adapter every Go caller runs it through; for TypeScript, `@superschematic/rules`, the Rust core built for WebAssembly |
 | [`runtime/dataplane/`](runtime/dataplane/) | The Cranelift data-plane JIT (Rust), with a Go cgo binding behind the `dataplane_cgo` build tag and a Python binding; `make dataplane-archive` stages its static archive |
+| [`runtime/tasks/`](runtime/tasks/) | `superschematic-tasks`, a Rust crate of the task file's and the plan's types, their strict decoders, and the work hash and output digests (#1140) |
+| [`runtime/tasks-runner/`](runtime/tasks-runner/) | `superschematic-tasks-runner`, an optional CI runner that claims a forge's checks and runs Tasks in pods or on its host, and the schemas of the HTTP contracts it calls (#1151); no Go module links it, and its [README](runtime/tasks-runner/README.md) says how to build it |
 | [`runtime/rules-handler/`](runtime/rules-handler/) | `@superschematic/rules-handler`: development mode's request handler for a TypeScript server (D117) |
 | [`tasks/`](tasks/) | The shape of the task file and of the plan (D203), with their JSON Schemas: what a Tasks service's build writes and `tasks plan` prints, which a forge reads |
 | [`stack/`](stack/) | The stack model's resolver: the Stack IR, the resource graph, `environment.json`, and the pinned provider schemas the targets check against offline |
-| [`extensions/`](extensions/), [`examples/`](examples/) | The official extensions (`gcp`, `cloudflare`, `embedded`, `resolvers`, `pulumi`, `tailscale`, `keyauth`, `kubernetes`), `topcoat`, and example extensions and projects |
+| [`extensions/`](extensions/), [`examples/`](examples/) | The official extensions (`gcp`, `cloudflare`, `tailscale`, `embedded`, `resolvers`, `keyauth`, `lake`, `oidc`, `kubernetes`, `workerd`, `pulumi`), `topcoat`, and example extensions and projects |
 | [`agent/`](agent/), [`.claude-plugin/`](.claude-plugin/) | The agent skill for building with superschematic, and the marketplace that publishes it (D76) |
 | [`docs/`](docs/) | The docs site and the design documents |
 | [`scripts/`](scripts/) | The build and release scripts: superscalar's and the Rust cores' static archives, release archives and tags, and the scrub check |
 | [`superschematic.toml`](superschematic.toml) | The default naming file, every key written out |
 
-The repository has eighteen Go modules: the root (the compiler), `ir`,
-`runtime/schema/go`, `runtime/http/go`, `runtime/versiongraph/go`,
-`runtime/rules/go` (the behaviors' core's binding and adapter, D103),
-`runtime/migrate/go` (the migration runner), `extensions/gcp`,
-`extensions/cloudflare`, `extensions/embedded`, `extensions/resolvers`,
-`extensions/pulumi`, `extensions/tailscale`, `extensions/keyauth`, `extensions/kubernetes`,
-`extensions/topcoat`, `cmd/superschematic` (the installed binary) and
+The repository has twenty-one Go modules (`GO_MODULES` in the Makefile):
+the root (the compiler), `ir`, `runtime/schema/go`, `runtime/http/go`,
+`runtime/versiongraph/go`, `runtime/rules/go` (the behaviors' core's
+binding and adapter, D103), `runtime/migrate/go` (the migration runner),
+`extensions/gcp`, `extensions/cloudflare`, `extensions/tailscale`,
+`extensions/embedded`, `extensions/resolvers`, `extensions/keyauth`,
+`extensions/lake`, `extensions/oidc`, `extensions/kubernetes`,
+`extensions/workerd`, `extensions/pulumi`, `extensions/topcoat`,
+`cmd/superschematic` (the installed binary) and
 `cmd/superschematic-net-tailscale` (the userspace Tailscale companion a
 private network's sidecar runs). Generated code imports the
 runtimes and the IR, never the compiler, and the root module never imports
@@ -139,7 +143,7 @@ pages.
 | Python        | 3.9 or newer | floor in `runtime/schema/python/pyproject.toml` and `runtime/versiongraph/python/pyproject.toml`; CI tests on `tools.env` (`PYTHON_VERSION`), and the version-graph binding on 3.9 too |
 | uv            | 0.12.9  | `tools.env` (`UV_VERSION`)                         |
 | wasm-pack     | 0.15.0  | `tools.env` (`WASM_PACK_VERSION`); builds superscalar's WebAssembly core for its browser and workerd builds, which a site's bundle and a Worker's take |
-| Rust          | 1.99.0  | `tools.env` (`RUST_VERSION`); builds the superscalar archive, `runtime/http/rust`, `runtime/versiongraph/rust` (with the `wasm32-unknown-unknown` target, for `runtime/versiongraph/typescript` and superscalar's WebAssembly core) and its Python binding `runtime/versiongraph/python` |
+| Rust          | 1.99.0  | `tools.env` (`RUST_VERSION`); builds the superscalar archive, `runtime/http/rust`, `runtime/versiongraph/rust` (with the `wasm32-unknown-unknown` target, for `runtime/versiongraph/typescript` and superscalar's WebAssembly core) and its Python binding `runtime/versiongraph/python`, `runtime/tasks/rust` and the optional runner `runtime/tasks-runner/rust` |
 | Postgres      | 16      | `tools.env` (`POSTGRES_VERSION`); CI's database tests run against it |
 | superscalar   | commit  | `superscalar.pin`; `go.mod` carries the same commit as a pseudo-version |
 
@@ -251,12 +255,28 @@ The Makefile mirrors `.github/workflows/ci.yml`, which runs in two tiers
   `examples/migrations/scripts/check.sh`, the acme example
   (`examples/acme-schematic/scripts/smoke.sh`, `check_second_decorator.sh`
   and `examples/acme-shop/scripts/check.sh`),
+  `examples/deploy-smoke/scripts/smoke.sh Dev`, the tasks runner (its
+  schemas built with the installed binary, then its crate's fmt, clippy and
+  tests),
   `examples/engine-notes/scripts/check.sh`,
   `examples/engine-jobs/scripts/check.sh` and the version-graph scenarios
   (`make versiongraph-scenarios`, `-ts`, `-rust` and `-python`). It runs
   twice a day on `main` as the release candidate (`release-candidate.yml`),
   and before every release. A red candidate opens an issue, "Release
   candidate failing on main", which the next green one closes.
+
+CI's go job runs the Go modules' build, vet and tests in shards, a job
+each, and `scripts/go-test-shard.sh` says what each runs (`--shards` lists
+them): `sqlmigrate`, `loader`, `generator-1` and `generator-2` (the tests
+of `internal/generator`, dealt out between them), `generators-rust`
+(rustgen, rustrestgen and rustsdkgen), `generators` (the rest of
+`internal/generator/...`), `cli`, `modules` (the other modules but `runtime/versiongraph/go` and
+`runtime/rules/go`, which have jobs of their own) and `rest`
+(every module's build and vet, and every root package no other shard
+names). The generator packages and `cli` run in five shards, each on a
+runner and a Cargo target directory of its own, since one shard of them
+outgrew the full tier's limits (#1204). `make go-test` still runs them
+all in one loop.
 
 A full-tier failure first shows on `main`, so before pushing, run the
 full-tier checks your change touches: `make go-test` for a generator change,
@@ -289,7 +309,7 @@ agent or a bot with write access counts.
 | `make example-migrations` | `examples/migrations/scripts/check.sh`: `migrate plan` between the example's two versions for Postgres and SQLite, its hazard gate, and `superschematic-migrate` applying it to SQLite, and to Postgres when `SUPERSCHEMATIC_MIGRATE_TEST_DATABASE_URL` is set; the outputs the docs quote match `testdata/generated/` there |
 | `make ts`             | `packages/`, `runtime/schema/typescript`, `runtime/rules/typescript`, `runtime/rules-handler/typescript`, `runtime/http/typescript` and `runtime/versiongraph/typescript` typecheck, build and test; the rules package builds the behaviors' core for wasm32 and runs its loader's and contract's tests under Bun and a smoke under Node.js, the rules-handler package builds development mode's handler for wasm32 and replays every rules transcript and rules-dev's store session through it on bun:sqlite, tests its routes and event stream, reads SQLite files across it and `superschematic-dev` (which it builds), and runs a smoke over node:sqlite under Node.js, and the http runtime's adapter replays the core's transcript on bun:sqlite (and on Postgres when `SUPERSCHEMATIC_RULES_TEST_DATABASE_URL` names one); the version-graph package builds the version-graph core for wasm32 and runs every vector through the package, and every scenario on SQLite, and the SQLite adapter's tests under Bun and Node.js; the end-to-end tests of `examples/engine-notes` and `examples/engine-jobs` (`scripts/check.sh` in each) run under Node.js and Bun |
 | `make python`         | `runtime/schema/python` pytest; `runtime/versiongraph/python` fmt, clippy `-D warnings`, the PyO3 extension built by uv with maturin, and every core vector and the engine's tests that need no database through the package under the default Python and 3.9 |
-| `make rust`           | `runtime/http/rust`, `runtime/schema/rust`, `runtime/tasks/rust` and `runtime/versiongraph/rust` fmt, clippy `-D warnings` (the core for native and wasm32), test; the schema, tasks and version-graph crates' tests again with the serde_json features superscalar turns on |
+| `make rust`           | `runtime/http/rust` (its features one by one, the bucket providers among them), `runtime/schema/rust`, `runtime/tasks/rust`, `runtime/tasks-runner/rust` (after `make cli` and a `build-all` of `runtime/tasks-runner/schemas/services`), `runtime/dataplane/rust` (and its Python and Go bindings), `runtime/migrate/rust`, `runtime/versiongraph/rust` and `runtime/versiongraph/rust-engine`: fmt, clippy `-D warnings` (the version-graph core for native and wasm32), test; the schema, tasks and version-graph crates' tests again with the serde_json features superscalar turns on |
 | `make versiongraph`   | Builds the version-graph core's static archive the Go binding links (`scripts/versiongraph-archive.sh`) |
 | `make docs`           | Starlight site in `docs/` (`npm ci && npm run build`)                |
 | `make scrub`          | No leftover mentions, identifiers or planning ids from the source tree this repository was extracted from, dot-paths such as `.github/` included |
@@ -503,15 +523,17 @@ and concrete.
 ## Releases
 
 One version for everything: the npm packages (`@superschematic/schema`, `db`,
-`api`, `schema-config`, `stack`, `schema-ir`, `schema-runtime`,
+`api`, `schema-config`, `stack`, `memory-store`, `tasks`, `schema-ir`, `schema-runtime`,
 `http-runtime`, `versiongraph` and `rules`), the
 PyPI distributions (`superschematic-schema-runtime`, and
 `superschematic-versiongraph`, which is not published), the crates
 (`superschematic-schema-runtime`, `superschematic-http-runtime`, and
 `superschematic-versiongraph`,
 `superschematic-versiongraph-engine` and
-`superschematic-versiongraph-python`, which are not published) and the fourteen
-Go modules all carry the SemVer
+`superschematic-versiongraph-python`, which are not published, and
+`superschematic-migrate`, `superschematic-dataplane-jit`,
+`superschematic-tasks` and `superschematic-tasks-runner`, which release.yml
+does not publish) and the twenty-one Go modules all carry the SemVer
 version in `versions.env`, and `scripts/bump_version.py` is the only thing
 that writes it. `bump_version.py check` fails when any site disagrees; CI
 runs it on every pull request and the release workflow runs it before
@@ -521,10 +543,11 @@ The Go modules are versioned by tags, one per module because each is its own
 module: `vX.Y.Z` (root), `ir/vX.Y.Z`, `runtime/schema/go/vX.Y.Z`,
 `runtime/http/go/vX.Y.Z`, `runtime/versiongraph/go/vX.Y.Z`,
 `runtime/rules/go/vX.Y.Z`,
-`runtime/migrate/go/vX.Y.Z`, `extensions/gcp/vX.Y.Z`,
-`extensions/cloudflare/vX.Y.Z`, `extensions/embedded/vX.Y.Z`,
-`extensions/resolvers/vX.Y.Z`, `extensions/pulumi/vX.Y.Z`, `extensions/topcoat/vX.Y.Z` and
-`cmd/superschematic/vX.Y.Z` (`bump_version.py go-modules` lists them, and
+`runtime/migrate/go/vX.Y.Z`, `extensions/<name>/vX.Y.Z` for each of
+`gcp`, `cloudflare`, `tailscale`, `embedded`, `resolvers`, `keyauth`,
+`lake`, `oidc`, `kubernetes`, `workerd`, `pulumi` and `topcoat`,
+`cmd/superschematic/vX.Y.Z` and `cmd/superschematic-net-tailscale/vX.Y.Z`
+(`bump_version.py go-modules` lists them, and
 a test fails when a module is missing). The `require`
 lines between them carry the release version so a consumer at a tag resolves
 the siblings from their tags; the `replace` lines next to them keep local
@@ -657,9 +680,9 @@ registered:
   `superschematic-http-runtime` is published by hand with a personal token
   before the publisher is registered.
 - npm is the same: a trusted publisher is a setting of a package that already
-  exists, so the first version of each of the nineteen packages is published
+  exists, so the first version of each of the twelve packages is published
   by hand too. A new npm trusted publisher entry expires unless it publishes
-  within two days, so register the nineteen entries no more than two days
+  within two days, so register the twelve entries no more than two days
   before the first tag that publishes. The `@superschematic` npm scope is an
   npmjs.com organization that must exist and be owned by the publisher before
   the variable is set.

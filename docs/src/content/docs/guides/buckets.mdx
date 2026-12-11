@@ -26,6 +26,7 @@ and D54 in the [decision log](https://github.com/parable-work/superschematic/blo
 | `stack dev` runs fake-gcs-server with a bucket per Bucket service | |
 | on gcp, a private Cloud Storage bucket per Bucket service, with its grants | |
 | on cloudflare, a private R2 bucket per Bucket service, with a token of its own per edge ([buckets on R2](/superschematic/guides/stacks/#buckets-on-r2)) | |
+| on the [workerd target](/superschematic/guides/stacks/#self-host-on-workerd), and under `stack dev --runtime workerd` when every user of the bucket is a TypeScript deployable, an R2 bucket of `workerd` itself, bound to each Worker that lists it, with no emulator container | a signed URL there: the edge carries no R2 credential, so `signedUrl` rejects |
 | a bucket's [CORS rules](#let-a-page-reach-the-bucket) on gcp and on cloudflare, which a browser's upload to a signed URL needs | CORS rules per bucket on `stack dev`'s emulator, which answers every origin |
 
 ## Declare a bucket

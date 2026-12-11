@@ -59,6 +59,13 @@ The optional texts are non-blank and have no surrounding whitespace when
 given. The guidance keys (`useWhen` through `errors`) are written for a
 caller choosing between operations, a model included.
 
+On an operation with a visible `@mcp` tool, `check` and the build warn,
+without failing, when `description`, `useWhen`, `doNotUseWhen` or
+`success` holds ALL-CAPS emphasis such as `IMPORTANT:` or `YOU MUST`, or a
+reasoning or verification ritual such as "think step by step", and when a
+`replayMode: "read_only"` tool's invocation policy confirms (#1133,
+[`check`](/superschematic/reference/cli/#check-service-dirservices-root)).
+
 The replay keys are declared, never inferred from the operation's name or
 arguments. `read_only` and no mode take no pointers; `idempotent` needs
 `idempotencyKeyPointers` and no revision; `compare_and_swap` needs

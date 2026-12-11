@@ -41,11 +41,16 @@ section covers it in full.
 The same scenario, under the fixture names `fixture-recurrence-db` and
 `fixture-recurrence-api`, runs end to end against Postgres in
 `TestGeneratedRecurrenceEndToEnd` (`internal/generator/tsrestgen`), and the
-feed's access in `TestGeneratedAccessEndToEnd`.
+feed's access in `TestGeneratedAccessEndToEnd`; on the generated Go and
+Rust servers in `TestGoRecurrenceEndToEnd` and `TestRustRecurrenceEndToEnd`
+(`internal/generator`, D187, D188).
 
-The calendar read and its feed are the TypeScript runtime's. The generated
-TypeScript server of an API over a Postgres database with a
+The generated TypeScript server of an API over a Postgres database with a
 `@calendarSource` mounts `calendarRoutes` at `/api/calendar` beside its
 router, serves the `calendar` tool on its MCP endpoint, and puts
 `grantAuthenticator` in front of the implementation's authenticator, so a
-feed's token reads its feed alone.
+feed's token reads its feed alone. The generated Go and Rust servers mount
+the same calendar routes and tool, over their ORM's `CrossTables` and the
+Rust runtime's `orm::calendar`, and on SQLite too
+(`TestAGoServerOnSQLiteBuildsRecurrenceAndTheCalendar`,
+`TestARustServerOnSQLiteServesRecurrenceAndTheCalendar`).

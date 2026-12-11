@@ -906,7 +906,7 @@ const { items, total } = await searchTables(orm, principal, { q: "walnut desk" }
 | hits rank by `bm25`, the title weighed 1, the body 0.4, the conversation 0.2 and the files 0.1, then table and key | Postgres's four weight classes, in FTS5's ranking; the two rank alike in order, not in score |
 | access is checked inside the query: the audience through `json_each` over the index row's copy, a grant's reach by an `EXISTS` back to each table | the same exact totals and pages as on Postgres |
 | `indexSearch` writes an index row with the row's access columns read by the write itself | D1 holds no transaction open, so an audience change between its reads and its write is still copied as it stands |
-| embeddings are refused: a search with `vector` is a 400, and `embeddings` in the options throws | vectors are stored and compared on Postgres alone |
+| embeddings are refused: a search with `vector` is a 400, and `embeddings` in the options throws | the index's embeddings are stored and re-ranked on Postgres alone (D186); a table's own [vector](#vectors) columns are held on SQLite since #1194 |
 | the FTS5 table is a piece of the model's SQL of its own, after every object | the migration model has no form of a virtual table; a plan that adds the index runs it, and a table made `@searchable` with rows needs `reindexSearch` once |
 
 The triggers keep a row's index row whichever ORM writes it, so a
@@ -1530,6 +1530,16 @@ act as another user wherever they run, in an operation too;
 `deps.orm.withUser(null)` acts as no one. A caller whose subject is no
 UUID, as a custom authenticator may give, is no acting user.
 
+A behavior's operation that writes its row (a Workflow `transition`, say)
+stamps `updatedAt` from the database's clock, and `updatedBy` when the
+caller is a user, as an update does, in Go, TypeScript and Rust on
+Postgres and SQLite (Rust's since #1207). A behavior worker's run of a
+deadline or a change stamps `updatedAt` alone: a worker is no user. A row
+a Reactions rule writes other than the one it heard, through `link`, on
+`each` row or a linking row's, gets its `updatedAt` from the database's
+clock and keeps its `updatedBy`
+([A table's reactions](/superschematic/guides/api-routes/#a-tables-reactions-and-its-change-queue)).
+
 `requireUpdatedBy: true` in the DB service's `outputs.sql` makes an update
 of a table with `updatedBy` need an acting user too, so a nullable
 `updatedBy` is never left as it was by a write that forgot to name one.
@@ -1625,8 +1635,8 @@ behavior's operation on a row: a transition or a Comments post the caller
 may not make is the 404 of a row that is not there. A job, a worker and
 `orm.asSystem()` read every row, and an upsert of an `@audience` table in
 an operation is refused. The TypeScript, Go and Rust repositories apply
-the audience on Postgres. On SQLite the TypeScript and Go ones do, a
-behavior's operation on a row among their reads and writes (D201), and
+the audience on Postgres and on SQLite, a behavior's operation on a row
+among their reads and writes (D201; Rust's on SQLite since #1077), and
 TypeScript's on D1
 ([On SQLite and D1](/superschematic/guides/api-routes/#on-sqlite-and-d1)).
 [Per-record access](/superschematic/guides/api-routes/#per-record-access)
@@ -3572,6 +3582,8 @@ or Stock, Calendar, Holds and Payments
 ([Units and time a claim holds, and what it owes](#units-and-time-a-claim-holds-and-what-it-owes)),
 or a bundle of them, Reservation, Barrier, Mailbox or Assignment
 ([Bundles: behaviors with their wiring preset](#bundles-behaviors-with-their-wiring-preset)),
+or Moderation ([Moderation](/superschematic/guides/moderation/)), or
+Collaborative ([Collaborative editing](/superschematic/guides/collaborative/), #697),
 stays a table: the behavior's fields are its
 columns, its sub-tables, its deadline queue, its change queue and its
 event queue are tables beside it, and its operations change them through
@@ -5328,7 +5340,15 @@ this one (`link`), and a function:
   `@computed("rollups.values")` field holds them, and a
   `@behaviorOperations` set serves them at `GET batch/{id}/rollups/view`
   ([What a view holds](/superschematic/guides/api-routes/#what-a-view-holds),
-  #1008). Rollups joins and leaves a table with rows.
+  #1008). The view reads the rows that point here as its caller (#1087):
+  a row of the linked table the caller may not read, by its `@audience`
+  and the grants that reach it ([Who may read a row](#who-may-read-a-row)),
+  counts toward no value, so two callers may read different values of
+  one row. A gate reads as no one in particular: it
+  counts every live row, whoever asks for the move, so whether a move is
+  held never turns on what its caller may read. The TypeScript, Go and
+  Rust hosts keep the view's reads to the caller alike. Rollups joins and
+  leaves a table with rows.
 
 Dependencies keeps a row's edges in a sub-table,
 `<table>_dependencies_blockers`, each keyed by its number on the row, with

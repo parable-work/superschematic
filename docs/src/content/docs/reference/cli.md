@@ -29,9 +29,12 @@ The core has twenty commands: `init`, `check`, `build`, `build-all`,
 `superschematic version 1.2.3`, or `0.0.0` for a binary built from a
 checkout; a generated workflow checks the binary it installs with it. The
 installed `superschematic` links the official extensions (the gcp target, the Cloudflare DNS platform and
-target, the Tailscale private network platform, the kubernetes target, the Pulumi provisioner, the embedded target, which builds an
-environment as one binary (D116), the Tasks service's dependency resolvers, and keypair request signing,
-[`keyauth`](/superschematic/guides/keyauth/)), which add no commands. Each release also
+target, the Tailscale private network platform, the kubernetes target, the
+[workerd target](/superschematic/guides/stacks/#self-host-on-workerd), the Pulumi provisioner, the embedded target, which builds an
+environment as one binary (D116), the Tasks service's dependency resolvers, keypair request signing,
+[`keyauth`](/superschematic/guides/keyauth/), OpenID Connect sign-in,
+[`oidc`](/superschematic/guides/oidc/), and the live data lake,
+[`lake`](/superschematic/guides/lake/)), which add no commands. Each release also
 ships `superschematic-topcoat`, the same binary with the
 [Topcoat](/superschematic/guides/topcoat/) extension linked too, which
 builds a stack whose app needs it. The migration runner,
@@ -187,7 +190,9 @@ runs an API with notifications and sets no channel adapter (`no-provider`,
 #1130). A scaffolded
 implementation's manifest (`package.json`, `Cargo.toml`, a Go module's
 `replace` directives) that lacks what the generated code needs is a
-warning on that manifest (#866). It writes nothing
+warning on that manifest (#866). What reads a stack's implementation
+files, or a generator's built output, such as the check that an MCP
+endpoint's confirmation key is set, still surfaces only in `build`. It writes nothing
 under the output root. Like a build it writes each service's sentinel,
 `src/service.generated.ts`, the handle other services' configs import,
 when it is missing or stale, and beside it the declarations of the tables
@@ -214,12 +219,18 @@ A service whose load fails only because a service it reads failed, such
 as an API whose user model reads its `authDb`, is `blocked` by that
 service rather than reported with the same errors again. A finding in a
 dependency's file is the dependency's. The command exits 1 when any
-finding is an error; warnings—such as a view that omits a
-`@sourceMustProject` field, or MCP/prompt hygiene lints (a `read_only`
-tool with a confirming `invocationPolicy`, more than 25 visible `@mcp`
-tools in one API, ALL-CAPS prompt booster emphasis or legacy reasoning /
-verification scaffolds in `@docs` or `outputs.api.mcpInstructions`, or
-standing `mcpInstructions` over 4,000 characters)—leave it at 0.
+finding is an error; warnings leave it at 0. Among the warnings are a
+view that omits a `@sourceMustProject` field and an API's MCP and prompt
+hygiene lints (#1133), which a build prints too:
+
+- a visible `@mcp` tool whose `@docs` sets `replayMode: "read_only"` and
+  whose invocation policy confirms;
+- more than 25 visible `@mcp` tools in one API;
+- ALL-CAPS emphasis such as `IMPORTANT:` or `YOU MUST`, or a reasoning or
+  verification ritual such as "think step by step" or "always
+  double-check", in an operation's `@docs` (`description`, `useWhen`,
+  `doNotUseWhen`, `success`) or in `outputs.api.mcpInstructions`;
+- `outputs.api.mcpInstructions` longer than 4,000 characters.
 
 `--json` writes one document instead, for a coding agent or an editor to
 read:
@@ -299,6 +310,14 @@ Generated artifacts go to `--out`, which defaults to the `dist/`
 directory two levels above the service directory (`<schemas-root>/dist`
 for services under `<schemas-root>/services/`). Names come from
 `<schemas-root>/superschematic.toml` or `--naming`.
+
+A generated file that records when it was generated, such as a generated
+README's `Generated at` line or `tools/mcp-binding.json`'s `generatedAt`,
+takes the time from `SOURCE_DATE_EPOCH` when that variable holds a base-10
+Unix timestamp, as the Reproducible Builds specification describes, so
+two builds of one schema write the same bytes (#1178). Unset, or not an
+integer, the build uses the current time. Every command that generates
+code reads it.
 
 A config may import a sibling's sentinel (`import { ShopDb } from
 "@acme/shop-db"`). When the target's config imports anything but
@@ -1107,7 +1126,8 @@ design is section 8.3 of
    builds last.
 2. Read the environment the build resolved to
    `<out>/stack/<stack>/<environment>/environment.json`: `--environment`,
-   or the stack's one environment on the local target. When the stack
+   or the stack's one environment on the local target (below for an
+   environment on another target). When the stack
    [adds to an image](/superschematic/guides/stacks/#add-to-an-image),
    print once the packages and the extending Dockerfile each deployable
    names: dev runs each as a process on this machine and installs
@@ -1120,8 +1140,13 @@ design is section 8.3 of
    so each checkout of the repository runs containers of its own, and
    keeps them from run to run. A container of the environment that an
    older superschematic named without a checkout is left as it is, with
-   its data: dev prints the `docker rm` that removes it. A stack with a
-   bucket also gets a fake-gcs-server container, and one with a memory
+   its data: dev prints the `docker rm` that removes it. A DB schema that
+   lists `sqlite` first is a SQLite file instead,
+   `<state directory>/databases/<database>.sqlite`. A stack with a
+   bucket also gets a fake-gcs-server container, a bucket whose settings
+   say `platform: "local.directory"` a directory
+   `<state directory>/buckets/<bucket>` instead
+   ([In a directory](/superschematic/guides/buckets/#in-a-directory)), and one with a memory
    store a Valkey container,
    `superschematic-<stack>-<environment>-<checkout>-memorystore`, with no
    persistence, which every store of the environment shares
@@ -1137,10 +1162,12 @@ design is section 8.3 of
    workspace, which writes `<out>/bun.lock` or brings it up to date, as
    your own install would; the project commits it. Start each server with its resolved config and `PORT`,
    callees first, a TypeScript one as `bun main.ts` in its entrypoint
-   package at the same place, and wait until it answers `/readyz`. Each
+   package at the same place, and wait until it answers `/readyz`. A Rust
+   server's crate at the same place builds with `cargo build --release
+   --locked`, or, with `--rust-codegen cranelift`, in the dev profile with
+   nightly's Cranelift backend. Each
    line a server prints is printed with its name in front. Go servers need
-   `go` on `PATH`, and TypeScript servers `bun`; a Rust server does not
-   run locally yet, and the environment does not resolve. In a project
+   `go` on `PATH`, TypeScript servers `bun`, and Rust servers `cargo`. In a project
    whose naming file names no superscalar checkout (`[paths] scalar_go`),
    a release of superschematic first fetches the static archives it ships
    for this machine's platform, as [`env`](#env-variable) does, and the
@@ -1202,20 +1229,34 @@ over a local environment, reading and changing the binary's SQLite files
 with the migration runner, with the binary's lines as the process
 `binary`; it runs no job, as the binary runs none.
 
-An environment on the `workerd` target runs its generated bundle under
-`workerd serve`, with its D1 databases, R2 buckets and Durable Objects
-under the state directory's `workerd-data`, and migrates each D1
-database through the bundle's admin hook. The console serves over it
-read-only: it reads each D1 database's SQLite file, which workerd keeps
-under `workerd-data/d1/D1Database/` (the bundle's `data/d1/D1Database/`
-in multi-isolate mode), with the migration runner, shows the migration
+`--runtime workerd` runs the local environment's TypeScript servers, jobs
+and workers as Workers in one local `workerd` process, in place of a `bun
+main.ts` each (#1085): the runtime is `--runtime`, else
+`SUPERSCHEMATIC_LOCAL_RUNTIME`, else the environment's `local: { runtime }`,
+else `bun`. `workerd` comes from `SUPERSCHEMATIC_WORKERD`, else `PATH`
+([TypeScript on workerd](/superschematic/guides/stacks/#typescript-on-workerd)).
+
+An environment on the [workerd target](/superschematic/guides/stacks/#self-host-on-workerd)
+runs too: dev bundles it with Bun and serves it with `workerd serve` on
+`127.0.0.1`, applies its D1 databases' migrations through the bundle's
+admin hook, and keeps its data in the state directory's `workerd-data`,
+which `--remove-data` removes. The console serves over it read-only:
+it reads each D1 database's SQLite file, which workerd keeps under
+`workerd-data/d1/D1Database/` (the bundle's `data/d1/D1Database/` in
+multi-isolate mode), with the migration runner, shows the migration
 status as the model dev applied, keeps workerd's lines as the process
 `workerd`, and retries, drops and runs nothing.
 
+With no `--environment`, dev runs the stack's one environment on the
+local target; a stack with none runs its one environment that builds as
+one binary, and a stack with neither its one environment on the workerd
+target.
+
 Without a directory, dev runs the working directory when it is a Stack
 service, else the one Stack service under `./services` when the working
-directory holds `superschematic.toml`, else under `./schemas/services`. It
-needs Docker and Go.
+directory holds `superschematic.toml`, else under `./schemas/services`. A
+local environment needs Docker for its containers, Go, Bun for a
+TypeScript server or site, and cargo for a Rust one.
 
 Dev builds once. A schema edit while it runs reaches the servers only
 through another `stack dev`, which rebuilds the stack's services and
@@ -1231,12 +1272,13 @@ superschematic stack dev ./schemas/services/shop-stack --environment Dev --remov
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--environment`, `-e` | the stack's one local environment | the environment to run; it must be on the `local` target |
+| `--environment`, `-e` | the stack's one local environment, else its one binary environment, else its one workerd environment | the environment to run: on the `local` target, one that builds as one binary, or one on the `workerd` target |
 | `--out` | `<schemas-root>/dist` | output root for generated artifacts; the provisioner renders its program to `<out>/program/<stack>/<environment>` |
 | `--remove-data` | false | on exit, remove the checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files and the buckets' directories, instead of stopping them (a memory store keeps no data either way); `--remove-database` is its earlier name |
 | `--build-sites` | false | build each site once and serve its files, a site with a dev server too, as a deploy does, in place of running its dev server |
 | `--console-port` | a port shifted by the checkout | serve the console, its pages and their API, over the environment on `127.0.0.1` at this port; 0 serves none (below) |
 | `--rust-codegen` | `$SUPERSCHEMATIC_RUST_CODEGEN`, else the naming file's `[rust] dev_codegen_backend`, else `llvm` | the Rust codegen backend of the environment's local Rust builds: `llvm`, or `cranelift` for nightly's cg_clif dev profile, which compiles faster and runs slower |
+| `--runtime` | `$SUPERSCHEMATIC_LOCAL_RUNTIME`, else the environment's `local: { runtime }`, else `bun` | the runtime of a local environment's TypeScript servers, jobs and workers: `bun`, or `workerd` |
 | `--naming` | `<stack-service-dir>/../../superschematic.toml` | naming config |
 
 Dev serves the console over the environment it runs (#700): its pages at
@@ -1295,8 +1337,6 @@ A server writes its request's `trace_id` in each JSON line only while
 traces are on, with the `OTEL_` variables of the [traces
 guide](/superschematic/guides/traces/) in the shell that runs dev.
 
-lt yet.
-
 A local environment sets each container's image and host port with its
 values, Postgres's, the storage emulator's and the memory store's
 (`memoryStoreImage`, `memoryStorePort`), and a server's port with
@@ -1327,12 +1367,19 @@ On the `local` target, run it from another terminal while `stack dev`
 runs the environment. It builds no schema: it reads the environment the
 last build resolved and the program `stack dev` rendered, builds a Go
 job's binary from its entrypoint module, linking the release's static
-archives as `stack dev` does, or installs the workspace for a
+archives as `stack dev` does, or a Rust job's from its crate with cargo,
+or installs the workspace for a
 TypeScript job's `main.ts`, so a change to the job's code is in the run, and runs it with the environment's values, secrets and keys, its
 timeout and its retries, each line it prints with the job's name in front.
 It refuses an environment whose Postgres container or servers do not
 answer, and a job whose scheduled run goes on; `stack dev`'s schedule
 skips the job's runs while this one goes on. Ctrl-C stops the run.
+When the TypeScript runtime is `workerd` (`--runtime`, else
+`SUPERSCHEMATIC_LOCAL_RUNTIME`, else the environment's
+`local: { runtime }`), it runs a TypeScript job inside the `workerd`
+process `stack dev` started, through the control address that process
+records in `<state directory>/workerd/control.json`
+([TypeScript on workerd](/superschematic/guides/stacks/#typescript-on-workerd)).
 
 On a cloud target, it runs the deployed job, with the image the deploy
 manifest records, or the bundle for a job whose artifact is one, through
@@ -1359,6 +1406,7 @@ It takes the flags of the commands below, `--stack`, `--naming`,
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--out` | `<schemas-root>/dist` | the output root the build wrote, `stack dev`'s `--out`: where `run` reads a local environment and the job's entrypoint module |
+| `--runtime` | `$SUPERSCHEMATIC_LOCAL_RUNTIME`, else the environment's `local: { runtime }`, else `bun` | the runtime of a TypeScript job on the local target: `bun`, or `workerd` |
 
 ## `stack queue dead|retry|drop|backfill <environment> <queue>`
 
@@ -1584,6 +1632,10 @@ superschematic stack network revoke <environment> <network> <peer>
 | `status` | Display live connectivity, overlay IP addresses, tags, and last-seen timestamps for external peers and managed members |
 | `revoke` | Remove all registered devices carrying the peer's tag from the network |
 
+Each takes `--stack`, `--naming` and `--program-dir`, as the commands
+[above](#stack-bootstrap-secrets-set-prepare-plan-build-deploy-destroy-outputs-and-unlock)
+do; `join` also takes `--ttl`, how long the key stays valid.
+
 ### `stack host status`, `logs`, `restart` and `uninstall`
 
 Inspect and control managed services deployed onto BYO hosts (such as a Mac Mini
@@ -1604,6 +1656,11 @@ superschematic stack host uninstall <environment> <deployable>
 | `logs` | Fetch the most recent log lines (`--lines`, default `100`) from `launchd` log files or `systemd` `journalctl` |
 | `restart` | Restart the remote `launchd` or `systemd` service |
 | `uninstall` | Stop, unload, and remove the remote unit, wrapper, env file, and release symlink |
+
+Each takes `--stack`, `--naming`, `--program-dir` and `--param`, as the
+commands
+[above](#stack-bootstrap-secrets-set-prepare-plan-build-deploy-destroy-outputs-and-unlock)
+do.
 
 ### `stack secrets set <environment> [Type.FIELD]`
 
@@ -2218,6 +2275,7 @@ superschematic conformance check schemas/services \
 | `--require-actions` | *(empty)* | comma-separated action types that must each appear at least once (fails `Inv_NoCoverageBreach` if missing) |
 | `--allow-empty` | false | allow an empty trace file instead of failing `Inv_NoCoverageBreach` |
 | `--json` | false | emit the check report as structured JSON |
+| `--naming` | `<services-root>/../superschematic.toml` | naming config file |
 
 ## `conformance export-tla <schemas> --out <dir>`
 
@@ -2233,6 +2291,7 @@ superschematic conformance export-tla schemas/services --out spec/
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--out` | *(required)* | directory to write the generated `.tla` and `.cfg` files |
+| `--naming` | `<services-root>/../superschematic.toml` | naming config file |
 
 ## `erasure`
 
@@ -2323,12 +2382,32 @@ read from standard input; bundle objects, raw arrays, JSONL streams,
 `GET <endpoint>/runs/<id>/harness-issues` payloads, and `mcp-audit.json`
 files are auto-detected.
 
-Correlates legacy scaffolds (`limits.errorReflectionHint`, prompt booster
-shouting, thinking/verification rituals, oversized standing instructions),
-runtime bottlenecks (`maxTokens` truncations, `silent_turn_warning`, turn
-and wall-clock limit exhaustion, high human-approval friction, missed
-prompt caching, `usageIntegrity: "poisoned"`), and grouped agent-reported
-harness issues into prioritized findings and recommendations.
+It prints a summary, each agent's run statistics, and its findings, each
+with a severity (`info`, `warn` or `error`), a scope (`mcp:<api>/<tool>`,
+`agent:<name>` or `harness-issue:<category>[/<tool>]`), a code and a
+recommendation (#1134):
+
+| Code | Severity | Raised when |
+| --- | --- | --- |
+| `mcp_read_only_requires_confirmation` | warn | an `mcp-audit.json` tool whose replay mode is `read_only` has `invocationPolicy` `ask` |
+| `mcp_docs_prompt_antipattern` | warn | a tool's description or guidance holds ALL-CAPS emphasis or a reasoning or verification ritual, as [`check`](#check-service-dirservices-root)'s lints describe them |
+| `mcp_tool_sprawl` | warn | an API exposes more than 25 visible tools |
+| `legacy_error_reflection_hint` | warn | a definition sets `limits.errorReflectionHint` |
+| `tight_max_tokens` | warn | a definition sets `limits.maxTokens` below 1,024 |
+| `unbounded_tool_surface` | warn, or info | a definition lists more than 25 tools (warn), or lists none while the manifests hold more than 25 visible tools (info) |
+| `instructions_oversized` | warn | a definition's standing instructions exceed 6,000 characters |
+| `instructions_prompt_antipattern` | warn | a definition's `instructions` or `task` holds those patterns |
+| `unattended_harness_issues_disabled` | info | an inbound or `remote-body` definition sets `limits.reportHarnessIssues` to false |
+| `max_tokens_truncation` | warn; error when a quarter of two or more runs truncated | a run hit `maxTokens` |
+| `silent_turn_warnings` | warn | a run recorded `silent_turn_warning` |
+| `limit_exhaustion_pattern` | warn; error at 30% of two or more runs | a run ran out of turns, time or budget |
+| `high_approval_friction` | warn | an average of three or more approvals per run, or approvals in at least half of two or more runs when any run failed |
+| `usage_integrity_poisoned` | warn | a run recorded `usageIntegrity: "poisoned"` |
+| `low_cache_hit_ratio` | info | a run of two or more turns, with `usageIntegrity: "exact"` and 10,000 or more input tokens, read nothing from the prompt cache |
+| `harness_issues_reported` | warn; error at three or more of one category and tool | runs reported `report_harness_issue` entries, grouped by category and tool |
+
+It exits 0 whatever it finds, unless `--fail-on` names a severity, and any
+other value of `--fail-on` is refused.
 
 ```
 superschematic audit harness runs.jsonl definitions.json
