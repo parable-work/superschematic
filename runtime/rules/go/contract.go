@@ -449,6 +449,9 @@ type Command struct {
 	// its own entry, and refuses any other command that presents one.
 	// Empty for none.
 	Preconditions Preconditions `json:"preconditions,omitempty"`
+	// Namespace is the namespace the command runs in; empty reads as
+	// "default", as an absent one does.
+	Namespace string `json:"namespace,omitempty"`
 }
 
 // Preconditions are a command's preconditions, each use's entry by its use
