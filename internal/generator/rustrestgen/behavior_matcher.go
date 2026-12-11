@@ -2,10 +2,10 @@ package rustrestgen
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/permcatalog"
+	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 )
 
@@ -66,7 +66,7 @@ func (o *APIOutput) BehaviorPermissionsConst() string {
 	perms := o.BehaviorPermissions()
 	quoted := make([]string, len(perms))
 	for i, perm := range perms {
-		quoted[i] = strconv.Quote(perm)
+		quoted[i] = rustutil.Quote(perm)
 	}
 	const head = "const BEHAVIOR_PERMISSIONS: &[&str] = &["
 	if line := head + strings.Join(quoted, ", ") + "];"; len(line) <= 100 {

@@ -19,6 +19,9 @@ func TestEscapers(t *testing.T) {
 		if got, want := Quote(tc.in), "'"+tc.single+"'"; got != want {
 			t.Errorf("Quote(%q) = %s, want %s", tc.in, got, want)
 		}
+		if got, want := QuoteDouble(tc.in), `"`+tc.double+`"`; got != want {
+			t.Errorf("QuoteDouble(%q) = %s, want %s", tc.in, got, want)
+		}
 	}
 	if got, want := EscapeTemplateLiteral("a`b\\c${d}\n"), "a\\`b\\\\c\\${d}\n"; got != want {
 		t.Errorf("EscapeTemplateLiteral = %q, want %q", got, want)

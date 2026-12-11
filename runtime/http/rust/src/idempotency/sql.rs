@@ -35,25 +35,7 @@ pub(super) struct Statements {
     pub(super) tenant: bool,
 }
 
-fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
-
-/// `query`'s `?` placeholders as Postgres numbers them.
-fn numbered(query: &str) -> String {
-    let mut out = String::with_capacity(query.len() + 8);
-    let mut n = 0;
-    for c in query.chars() {
-        if c == '?' {
-            n += 1;
-            out.push('$');
-            out.push_str(&n.to_string());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
+use crate::sql_text::{postgres_placeholders as numbered, quote_identifier as quote};
 
 impl Statements {
     pub(super) fn new(names: &Table, postgres: bool) -> Self {

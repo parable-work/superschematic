@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -1480,7 +1480,7 @@ func fieldNames(names []string) map[string]any {
 // ownField is a node that renders as the TypeScript type of one of the
 // type's own fields, without the absence an optional field allows.
 func ownField(target Target, name string) map[string]any {
-	return ref(fmt.Sprintf("NonNullable<%sFields[%s]>", target.Base, strconv.Quote(name)), "")
+	return ref(fmt.Sprintf("NonNullable<%sFields[%s]>", target.Base, tsutil.QuoteDouble(name)), "")
 }
 
 // Derived: the fields field holds, by derived field of the config, its last
@@ -1576,7 +1576,7 @@ func narrowProvenance(n *Narrowing, config map[string]any, target Target) error 
 	quoted := make([]string, 0, len(names))
 	for _, name := range names {
 		properties[name] = record
-		quoted = append(quoted, strconv.Quote(name))
+		quoted = append(quoted, tsutil.QuoteDouble(name))
 	}
 	picked := "never"
 	if len(quoted) > 0 {

@@ -286,25 +286,7 @@ pub(super) fn time_of(text: &str) -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
-
-/// `query`'s `?` placeholders as Postgres numbers them.
-pub(super) fn numbered(query: &str) -> String {
-    let mut out = String::with_capacity(query.len() + 8);
-    let mut n = 0;
-    for c in query.chars() {
-        if c == '?' {
-            n += 1;
-            out.push('$');
-            out.push_str(&n.to_string());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
+use crate::sql_text::{postgres_placeholders as numbered, quote_identifier as quote};
 
 /// How a dialect reads and writes the columns whose types differ: UUIDs,
 /// JSON and times, which Postgres holds as `UUID`, `JSONB` and

@@ -162,7 +162,7 @@ func fieldHasRustStringCheck(field ConfigField, inCrate bool) bool {
 }
 
 func rustLoaderExprWith(field ConfigField, inCrate bool, patternNames map[string]string, withPatternsParam bool) string {
-	keyLiteral := fmt.Sprintf("%q", field.Key)
+	keyLiteral := rustutil.Quote(field.Key)
 
 	if field.IsEnum {
 		allowed := formatRustStrings(field.EnumValues)
@@ -171,7 +171,7 @@ func rustLoaderExprWith(field ConfigField, inCrate bool, patternNames map[string
 		}
 		defaultLiteral := `""`
 		if field.HasDefault {
-			defaultLiteral = fmt.Sprintf("%q", field.DefaultValue)
+			defaultLiteral = rustutil.Quote(field.DefaultValue)
 		}
 		return fmt.Sprintf("enum_or_default(lookup, %s, &%s, %s)?", keyLiteral, allowed, defaultLiteral)
 	}
@@ -221,14 +221,14 @@ func rustLoaderExprWith(field ConfigField, inCrate bool, patternNames map[string
 		}
 		defaultLiteral := `""`
 		if field.HasDefault {
-			defaultLiteral = fmt.Sprintf("%q", field.DefaultValue)
+			defaultLiteral = rustutil.Quote(field.DefaultValue)
 		}
 		return fmt.Sprintf("string_or_default(lookup, %s, %s)", keyLiteral, defaultLiteral)
 	}
 }
 
 func rustStringCheck(field ConfigField, inCrate bool, patternNames map[string]string, withPatternsParam bool) string {
-	key := fmt.Sprintf("%q", field.Key)
+	key := rustutil.Quote(field.Key)
 	bound := func(value *int) string {
 		if value == nil {
 			return "None"
@@ -263,7 +263,7 @@ func rustStringCheck(field ConfigField, inCrate bool, patternNames map[string]st
 		} else {
 			defaultLiteral := `""`
 			if field.HasDefault {
-				defaultLiteral = fmt.Sprintf("%q", field.DefaultValue)
+				defaultLiteral = rustutil.Quote(field.DefaultValue)
 			}
 			read = fmt.Sprintf("string_or_default(lookup, %s, %s)", key, defaultLiteral)
 		}
@@ -328,7 +328,7 @@ func rustRangeCheck(kind string, field ConfigField, read string, literal func(fl
 		}
 		return "Some(" + literal(*value) + ")"
 	}
-	key, minimum, maximum := fmt.Sprintf("%q", field.Key), bound(field.Minimum), bound(field.Maximum)
+	key, minimum, maximum := rustutil.Quote(field.Key), bound(field.Minimum), bound(field.Maximum)
 	check, args := kind+"_in_range", []string{key, read, minimum, maximum}
 	if !field.Required && !field.HasDefault {
 		check, args = "optional_"+check, []string{"lookup", key, minimum, maximum}
@@ -368,7 +368,7 @@ func formatRustStrings(values []string) string {
 
 	quoted := make([]string, 0, len(values))
 	for _, value := range values {
-		quoted = append(quoted, fmt.Sprintf("%q", value))
+		quoted = append(quoted, rustutil.Quote(value))
 	}
 
 	return fmt.Sprintf("[%s]", strings.Join(quoted, ", "))
@@ -581,7 +581,7 @@ func rustEnvConfigOf(output *ConfigOutput) *rustEnvConfig {
 		env.Fields = append(env.Fields, rustEnvField{
 			Name: toRustFieldName(key),
 			Type: typ,
-			Read: fmt.Sprintf("stackconfig::%s(%q).map_err(problems_of)", reader, key),
+			Read: fmt.Sprintf("stackconfig::%s(%s).map_err(problems_of)", reader, rustutil.Quote(key)),
 			Doc:  wrapRustDoc(doc),
 		})
 	}
@@ -610,7 +610,7 @@ func rustEnvConfigOf(output *ConfigOutput) *rustEnvConfig {
 			env.Fields = append(env.Fields, rustEnvField{
 				Name: toRustFieldName(field.Key),
 				Type: "Option<MemoryStore>",
-				Read: fmt.Sprintf("stackconfig::load_memory_store(%q).map_err(problems_of)", field.Key),
+				Read: fmt.Sprintf("stackconfig::load_memory_store(%s).map_err(problems_of)", rustutil.Quote(field.Key)),
 				Doc:  wrapRustDoc(fmt.Sprintf("How the server reaches %s, a memory store the API uses (D75). It is read from %s_*; None when none of them is set, a disabled store.", field.Service, field.Key)),
 			})
 		default:
@@ -624,7 +624,7 @@ func rustEnvConfigOf(output *ConfigOutput) *rustEnvConfig {
 		env.Fields = append(env.Fields, rustEnvField{
 			Name:    toRustFieldName(output.CallersField),
 			Type:    "ServiceAuthConfig",
-			Read:    fmt.Sprintf("stackconfig::load_callers(%q).map_err(problems_of)", output.CallersField),
+			Read:    fmt.Sprintf("stackconfig::load_callers(%s).map_err(problems_of)", rustutil.Quote(output.CallersField)),
 			Doc:     wrapRustDoc(fmt.Sprintf("What the server verifies a calling service's credential against: the API's callers field, for its service clauses. No issuers means no server calls the API. It is read from %s_*.", output.CallersField)),
 			Callers: true,
 		})
@@ -640,7 +640,7 @@ func rustEnvConfigOf(output *ConfigOutput) *rustEnvConfig {
 		env.Fields = append(env.Fields, rustEnvField{
 			Name: toRustFieldName(output.IdentityField),
 			Type: "identity::Config",
-			Read: fmt.Sprintf("load_identity(%q)", output.IdentityField),
+			Read: fmt.Sprintf("load_identity(%s)", rustutil.Quote(output.IdentityField)),
 			Doc:  wrapRustDoc(fmt.Sprintf("The identity runtime's config (D50), parsed from the JSON in %s: the runtime's defaults when it is unset or empty.", output.IdentityField)),
 		})
 	}

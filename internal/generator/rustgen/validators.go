@@ -908,7 +908,7 @@ func defaultJSON(f codegen.FieldInfo, enumLookup codegen.EnumLookup, enumSets ..
 			return strconv.FormatFloat(v, 'g', -1, 64), true
 		}
 	case codegen.DefaultLiteralString:
-		return strconv.Quote(raw), true
+		return rustutil.Quote(raw), true
 	case codegen.DefaultLiteralEnum:
 		for _, enums := range enumSets {
 			for _, e := range enums {
@@ -917,7 +917,7 @@ func defaultJSON(f codegen.FieldInfo, enumLookup codegen.EnumLookup, enumSets ..
 				}
 				for _, v := range e.Values {
 					if v.Name == raw || v.Value == raw {
-						return strconv.Quote(v.Value), true
+						return rustutil.Quote(v.Value), true
 					}
 				}
 			}

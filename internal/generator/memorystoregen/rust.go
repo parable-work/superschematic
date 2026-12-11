@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
@@ -322,8 +323,8 @@ func (c *rustCrate) manifest() string {
 	}
 	sort.Slice(deps, func(i, j int) bool { return deps[i].name < deps[j].name })
 	var b strings.Builder
-	fmt.Fprintf(&b, "[package]\nname = %q\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.99.0\"\n", c.crate)
-	fmt.Fprintf(&b, "description = %q\nlicense = \"UNLICENSED\"\n\n[dependencies]\n", "Generated Rust definitions of the channels and keys of the "+c.in.Store+" memory store")
+	fmt.Fprintf(&b, "[package]\nname = %s\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.99.0\"\n", codegen.QuoteTOML(c.crate))
+	fmt.Fprintf(&b, "description = %s\nlicense = \"UNLICENSED\"\n\n[dependencies]\n", codegen.QuoteTOML("Generated Rust definitions of the channels and keys of the "+c.in.Store+" memory store"))
 	for _, d := range deps {
 		fmt.Fprintf(&b, "%s = %s\n", d.name, d.spec)
 	}
@@ -448,7 +449,7 @@ func (c *rustCrate) writeDecl(b *strings.Builder, d rustDecl) {
 	fmt.Fprintf(b, "pub const %s: %s = %s;\n\n", d.konst, d.ident, d.ident)
 	fmt.Fprintf(b, "impl %s {\n", d.ident)
 	b.WriteString("    /// The declaration's name, the segment after the store's.\n")
-	fmt.Fprintf(b, "    pub const NAME: &'static str = %q;\n", decl.Name)
+	fmt.Fprintf(b, "    pub const NAME: &'static str = %s;\n", rustutil.Quote(decl.Name))
 	switch {
 	case decl.Kind == ir.MemoryStoreSet:
 		b.WriteString("    /// How long a member lives after the add that wrote it.\n")
@@ -587,7 +588,7 @@ func (c *rustCrate) writeKeep(b *strings.Builder, k rustKeep) {
 	b.WriteString("    let Some(object) = value.as_object_mut() else {\n        return;\n    };\n")
 	quoted := make([]string, len(k.keys))
 	for i, key := range k.keys {
-		quoted[i] = fmt.Sprintf("%q", key)
+		quoted[i] = rustutil.Quote(key)
 	}
 	array := "&[" + strings.Join(quoted, ", ") + "]"
 	if line := "    const KEYS: &[&str] = " + array + ";"; len(line) <= rustWidth && len(array) <= 60 {
@@ -601,7 +602,7 @@ func (c *rustCrate) writeKeep(b *strings.Builder, k rustKeep) {
 	}
 	b.WriteString("    object.retain(|key, _| KEYS.contains(&key.as_str()));\n")
 	for _, n := range k.nested {
-		fmt.Fprintf(b, "    if let Some(value) = object.get_mut(%q) {\n", n.key)
+		fmt.Fprintf(b, "    if let Some(value) = object.get_mut(%s) {\n", rustutil.Quote(n.key))
 		fmt.Fprintf(b, "        memorystore::each_value(value, %d, %t, %s);\n    }\n", n.depth, n.isMap, n.keep)
 	}
 	b.WriteString("}\n")

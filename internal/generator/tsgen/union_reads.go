@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
 )
 
 // UnionReads is the structural predicate every union of the package picks
@@ -45,22 +46,22 @@ func buildUnionReads(model *codegen.ReadModel, scalars []ScalarInfo) *UnionReads
 	var b strings.Builder
 	b.WriteString("{\n")
 	for _, t := range model.Types {
-		b.WriteString("  " + strconv.Quote(t.Name) + ": {\n")
+		b.WriteString("  " + tsutil.QuoteDouble(t.Name) + ": {\n")
 		b.WriteString("    strict: " + strconv.FormatBool(t.Strict) + ",\n")
 		b.WriteString("    fields: [\n")
 		for _, f := range t.Fields {
 			parts := []string{
-				"name: " + strconv.Quote(f.Name),
+				"name: " + tsutil.QuoteDouble(f.Name),
 				"required: " + strconv.FormatBool(f.Required),
 				"depth: " + strconv.Itoa(f.Depth),
 				"map: " + strconv.FormatBool(f.Map),
-				"kind: " + strconv.Quote(f.Kind),
+				"kind: " + tsutil.QuoteDouble(f.Kind),
 			}
 			switch f.Kind {
 			case codegen.ReadEnum:
 				parts = append(parts, "values: "+tsStringArray(f.Values))
 			case codegen.ReadScalar:
-				parts = append(parts, "json: "+strconv.Quote(f.ScalarJSON))
+				parts = append(parts, "json: "+tsutil.QuoteDouble(f.ScalarJSON))
 				if s, ok := byName[f.Scalar]; ok && strings.TrimSpace(s.Symbol()) != "" {
 					symbol := strings.TrimSpace(s.Symbol())
 					if isNormalizableScalar(s) {
@@ -70,7 +71,7 @@ func buildUnionReads(model *codegen.ReadModel, scalars []ScalarInfo) *UnionReads
 					}
 				}
 			case codegen.ReadObject, codegen.ReadUnionKind:
-				parts = append(parts, "ref: "+strconv.Quote(f.Ref))
+				parts = append(parts, "ref: "+tsutil.QuoteDouble(f.Ref))
 			}
 			b.WriteString("      { " + strings.Join(parts, ", ") + " },\n")
 		}
@@ -82,20 +83,20 @@ func buildUnionReads(model *codegen.ReadModel, scalars []ScalarInfo) *UnionReads
 	b.Reset()
 	b.WriteString("{\n")
 	for _, u := range model.Unions {
-		b.WriteString("  " + strconv.Quote(u.Name) + ": {\n")
+		b.WriteString("  " + tsutil.QuoteDouble(u.Name) + ": {\n")
 		if u.IsDiscriminated() {
-			b.WriteString("    discriminator: " + strconv.Quote(u.Discriminator) + ",\n")
+			b.WriteString("    discriminator: " + tsutil.QuoteDouble(u.Discriminator) + ",\n")
 		}
 		b.WriteString("    members: [\n")
 		for _, m := range u.Members {
-			parts := []string{"type: " + strconv.Quote(m.Type)}
+			parts := []string{"type: " + tsutil.QuoteDouble(m.Type)}
 			if u.IsDiscriminated() {
-				parts = append(parts, "tag: "+strconv.Quote(m.Tag))
+				parts = append(parts, "tag: "+tsutil.QuoteDouble(m.Tag))
 			} else {
 				parts = append(parts, "fields: "+tsStringArray(m.Fields))
 				tags := make([]string, len(m.Tags))
 				for i, tag := range m.Tags {
-					tags[i] = "[" + strconv.Quote(tag.Field) + ", " + strconv.Quote(tag.Value) + "]"
+					tags[i] = "[" + tsutil.QuoteDouble(tag.Field) + ", " + tsutil.QuoteDouble(tag.Value) + "]"
 				}
 				parts = append(parts, "tags: ["+strings.Join(tags, ", ")+"]")
 			}
@@ -112,7 +113,7 @@ func buildUnionReads(model *codegen.ReadModel, scalars []ScalarInfo) *UnionReads
 func tsStringArray(values []string) string {
 	quoted := make([]string, len(values))
 	for i, v := range values {
-		quoted[i] = strconv.Quote(v)
+		quoted[i] = tsutil.QuoteDouble(v)
 	}
 	return "[" + strings.Join(quoted, ", ") + "]"
 }

@@ -77,8 +77,10 @@ var sqlOutputSchema = json.RawMessage(`{
 
 // ciOutputSchema is the JSON Schema of outputs.ci: each key a CI
 // renderer's name, each value its options. registry.ParseOutputs checks the
-// names against the registered renderers, the branch and the install
-// directory.
+// names against the registered renderers, the branch, the install
+// directory and the Rust codegen backend (so its refusal names the choices).
+// TestCoreOutputSchemasHoldThePublishedMembers holds its members to
+// schema-config's CiRendererConfig.
 var ciOutputSchema = json.RawMessage(`{
 	"type": "object",
 	"minProperties": 1,
@@ -87,7 +89,8 @@ var ciOutputSchema = json.RawMessage(`{
 		"additionalProperties": false,
 		"properties": {
 			"branch": {"type": "string", "minLength": 1},
-			"install": {"type": "string", "minLength": 1}
+			"install": {"type": "string", "minLength": 1},
+			"rustCodegen": {"type": "string", "minLength": 1}
 		}
 	}
 }`)

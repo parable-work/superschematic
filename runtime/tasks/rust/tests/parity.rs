@@ -306,6 +306,7 @@ fn plan_three_key_states_and_strict_refusals() {
         "build-darwin-arm64".to_string(),
         PlanTask {
             work_hash: key.clone(),
+            base_work_hash: None,
             key: Some(key.clone()),
             pre_key: None,
             awaits: vec![],
@@ -334,6 +335,7 @@ fn plan_three_key_states_and_strict_refusals() {
         "test".to_string(),
         PlanTask {
             work_hash: key.clone(),
+            base_work_hash: None,
             key: None,
             pre_key: Some(pre_key.clone()),
             awaits: vec![Await {
@@ -366,6 +368,7 @@ fn plan_three_key_states_and_strict_refusals() {
         "smoke".to_string(),
         PlanTask {
             work_hash: key.clone(),
+            base_work_hash: None,
             key: None,
             pre_key: None,
             awaits: vec![],
