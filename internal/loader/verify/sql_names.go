@@ -148,11 +148,14 @@ func overrideRefusal(td *ir.TypeDef) string {
 // graphAuditColumns are the audit fields a version graph's storage
 // adapters stamp on a member's row, by the column each has by default:
 // the times of the row's first and last write and their actor.
-var graphAuditColumns = map[string]string{
-	"createdAt": "created_at",
-	"createdBy": "created_by",
-	"updatedAt": "updated_at",
-	"updatedBy": "updated_by",
+var graphAuditColumns = []struct {
+	field  string
+	column string
+}{
+	{"createdAt", "created_at"},
+	{"createdBy", "created_by"},
+	{"updatedAt", "updated_at"},
+	{"updatedBy", "updated_by"},
 }
 
 // columnOverrideRefusal is why fd, a field of td, takes no @column, or "".
@@ -166,12 +169,14 @@ var graphAuditColumns = map[string]string{
 // one of those.
 func columnOverrideRefusal(td *ir.TypeDef, fd *ir.FieldDef) string {
 	if td.GraphMember != nil {
-		if column, audit := graphAuditColumns[fd.Name]; audit && fd.SQLName != column {
-			return "a version graph's storage adapters write a member's " + fd.Name + " in the column " + graphAuditColumns[fd.Name] + " (support follows)"
+		for _, audit := range graphAuditColumns {
+			if fd.Name == audit.field && fd.SQLName != audit.column {
+				return "a version graph's storage adapters write a member's " + fd.Name + " in the column " + audit.column + " (support follows)"
+			}
 		}
-		for field, column := range graphAuditColumns {
-			if fd.SQLName == column && fd.Name != field {
-				return "a version graph's storage adapters write a member's " + field + " in the column " + column + ", and would overwrite " + fd.Name + " there"
+		for _, audit := range graphAuditColumns {
+			if fd.SQLName == audit.column && fd.Name != audit.field {
+				return "a version graph's storage adapters write a member's " + audit.field + " in the column " + audit.column + ", and would overwrite " + fd.Name + " there"
 			}
 		}
 	}

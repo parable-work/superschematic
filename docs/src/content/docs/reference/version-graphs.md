@@ -230,7 +230,7 @@ The loader adds `PartReleased`, table `part_released`:
 | `commit`, `sequence` | The released commit that last wrote the row, and that commit's sequence. |
 
 A member `@table` names keeps its released rows in that name and
-`_released` ([Table names](#table-names)). The member's `@index` and
+`_released` ([Table and column names](#table-and-column-names)). The member's `@index` and
 `@unique` indexes that name content fields alone come too, under the
 released table's name. The table is not `@versioned`,
 and no ref overlays it.
