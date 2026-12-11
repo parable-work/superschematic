@@ -1054,12 +1054,13 @@ async fn output_store_local_and_http_streaming_and_digest_verification() {
         .get_blob_to_file(&"0".repeat(64), &dir.path().join("missing.tar.gz"))
         .await
         .expect("missing returns false"));
+    let plan_sha = "deadbeef00000000000000000000000000000000";
     local_store
-        .put_plan("deadbeef", br#"{"version":2}"#)
+        .put_plan(plan_sha, br#"{"version":2}"#)
         .await
         .expect("put_plan");
     assert_eq!(
-        local_store.get_plan("deadbeef").await.expect("get_plan"),
+        local_store.get_plan(plan_sha).await.expect("get_plan"),
         Some(br#"{"version":2}"#.to_vec())
     );
 
@@ -1122,13 +1123,14 @@ async fn output_store_local_and_http_streaming_and_digest_verification() {
     // Plan caching over HTTP.
     *corrupt_next.lock().unwrap() = false;
     let direct_http = HttpObjectStore::new(&http_url).unwrap();
+    let http_plan_sha = "cafebabe00000000000000000000000000000000";
     direct_http
-        .put_plan("cafebabe", br#"{"order":[]}"#)
+        .put_plan(http_plan_sha, br#"{"order":[]}"#)
         .await
         .expect("http put_plan");
     assert_eq!(
         direct_http
-            .get_plan("cafebabe")
+            .get_plan(http_plan_sha)
             .await
             .expect("http get_plan"),
         Some(br#"{"order":[]}"#.to_vec())

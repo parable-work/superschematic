@@ -191,6 +191,22 @@ func (t TypeInfo) IsVariant(field string) bool {
 	return false
 }
 
+// HasSecret reports whether any field on the type carries Secret<T>.
+func (t TypeInfo) HasSecret() bool {
+	for _, f := range t.Fields {
+		if f.Secret {
+			return true
+		}
+	}
+	return false
+}
+
+// DebugName returns the field label printed by a generated fmt::Debug impl
+// (without any raw-identifier `r#` prefix).
+func (f FieldInfo) DebugName() string {
+	return strings.TrimPrefix(f.RustName, "r#")
+}
+
 // UnionInfo holds information about a union type for Rust generation.
 type UnionInfo struct {
 	Name  string

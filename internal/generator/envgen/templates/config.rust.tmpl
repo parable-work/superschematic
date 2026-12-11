@@ -87,7 +87,7 @@ pub fn load_config() -> Result<{{ .TypeName }}, ConfigError> {
 fn load_config_from(lookup: &Lookup<'_>) -> Result<{{ .TypeName }}, ConfigError> {
     Ok({{ .TypeName }} {
 {{- range .Fields }}
-        {{ toRustFieldName .Key }}: {{ rustLoaderExpr . }},
+        {{ toRustFieldName .Key }}: {{ $.LoaderExpr . }},
 {{- end }}
     })
 }
@@ -228,6 +228,73 @@ fn require_string(lookup: &Lookup<'_>, key: &str) -> Result<String, ConfigError>
 fn string_or_default(lookup: &Lookup<'_>, key: &str, default: &str) -> String {
     lookup(key).unwrap_or_else(|_| default.to_string())
 }
+{{- if .HasStringPatterns }}
+{{- range .Patterns }}
+
+static {{ .Name }}: crate::runtime::schema::Pattern =
+    crate::runtime::schema::Pattern::new({{ rustString .Source }});
+{{- end }}
+{{- end }}
+{{- if .HasStringChecks }}
+
+/// Refuses a string value that violates its scalar or Validate<> length
+/// bounds{{ if .HasStringPatterns }} or pattern rules{{ end }}. Never includes the value in the error
+/// message so Secret<T> fields cannot leak on startup failure.
+#[allow(dead_code)]
+fn string_checked(
+    key: &str,
+    value: String,
+    min_len: Option<usize>,
+    max_len: Option<usize>,
+{{- if .HasStringPatterns }}
+    patterns: &[&crate::runtime::schema::Pattern],
+{{- end }}
+) -> Result<String, ConfigError> {
+    let char_len = value.chars().count();
+    if let Some(min) = min_len.filter(|min| char_len < *min) {
+        return Err(ConfigError::new(format!(
+            "environment variable {key} must be at least {min} characters"
+        )));
+    }
+    if let Some(max) = max_len.filter(|max| char_len > *max) {
+        return Err(ConfigError::new(format!(
+            "environment variable {key} must be at most {max} characters"
+        )));
+    }
+{{- if .HasStringPatterns }}
+    for pattern in patterns {
+        if !pattern.is_match(&value) {
+            return Err(ConfigError::new(format!(
+                "environment variable {key} does not match the required format"
+            )));
+        }
+    }
+{{- end }}
+    Ok(value)
+}
+
+/// Reads an optional string field with no default: empty when unset or empty,
+/// and otherwise validated against its length bounds{{ if .HasStringPatterns }} and patterns{{ end }}.
+#[allow(dead_code)]
+fn optional_string_checked(
+    lookup: &Lookup<'_>,
+    key: &str,
+    min_len: Option<usize>,
+    max_len: Option<usize>,
+{{- if .HasStringPatterns }}
+    patterns: &[&crate::runtime::schema::Pattern],
+{{- end }}
+) -> Result<String, ConfigError> {
+    match lookup(key) {
+        Err(env::VarError::NotPresent) => Ok(String::new()),
+        Ok(value) if value.is_empty() => Ok(String::new()),
+        Ok(value) => string_checked(key, value, min_len, max_len{{ if .HasStringPatterns }}, patterns{{ end }}),
+        Err(err) => Err(ConfigError::new(format!(
+            "failed reading environment variable {key}: {err}"
+        ))),
+    }
+}
+{{- end }}
 
 {{- if usesRustInt .Fields }}
 #[allow(dead_code)]

@@ -140,6 +140,30 @@ pub struct LocalFileStore {
     root: PathBuf,
 }
 
+fn validate_blob_digest(digest: &str) -> Result<(), Error> {
+    if digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(())
+    } else {
+        Err(Error::Execution(format!(
+            "invalid blob digest {digest:?}: expected 64 lowercase hex characters"
+        )))
+    }
+}
+
+fn validate_plan_sha(sha: &str) -> Result<(), Error> {
+    if matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(())
+    } else {
+        Err(Error::Execution(format!(
+            "invalid commit sha {sha:?}: expected 40 or 64 lowercase hex characters"
+        )))
+    }
+}
+
 impl LocalFileStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -165,6 +189,7 @@ impl OutputStore for LocalFileStore {
         src_path: &'a Path,
     ) -> StoreFuture<'a, ()> {
         Box::pin(async move {
+            validate_blob_digest(digest)?;
             let blobs_dir = self.root.join("blobs");
             tokio::fs::create_dir_all(&blobs_dir).await?;
             let dest = self.blob_path(digest);
@@ -187,6 +212,7 @@ impl OutputStore for LocalFileStore {
         dst_path: &'a Path,
     ) -> StoreFuture<'a, bool> {
         Box::pin(async move {
+            validate_blob_digest(digest)?;
             let src = self.blob_path(digest);
             if !tokio::fs::try_exists(&src).await? {
                 return Ok(false);
@@ -207,6 +233,7 @@ impl OutputStore for LocalFileStore {
 
     fn put_plan<'a>(&'a self, sha: &'a str, bytes: &'a [u8]) -> StoreFuture<'a, ()> {
         Box::pin(async move {
+            validate_plan_sha(sha)?;
             let plans_dir = self.root.join("plans");
             tokio::fs::create_dir_all(&plans_dir).await?;
             tokio::fs::write(self.plan_path(sha), bytes).await?;
@@ -216,6 +243,7 @@ impl OutputStore for LocalFileStore {
 
     fn get_plan<'a>(&'a self, sha: &'a str) -> StoreFuture<'a, Option<Vec<u8>>> {
         Box::pin(async move {
+            validate_plan_sha(sha)?;
             let path = self.plan_path(sha);
             if !tokio::fs::try_exists(&path).await? {
                 return Ok(None);
@@ -395,6 +423,7 @@ impl OutputStore for HttpObjectStore {
         src_path: &'a Path,
     ) -> StoreFuture<'a, ()> {
         Box::pin(async move {
+            validate_blob_digest(digest)?;
             let (actual, size) = sha256_file(src_path).await?;
             if actual != digest {
                 return Err(Error::Execution(format!(
@@ -432,6 +461,7 @@ impl OutputStore for HttpObjectStore {
         dst_path: &'a Path,
     ) -> StoreFuture<'a, bool> {
         Box::pin(async move {
+            validate_blob_digest(digest)?;
             let url = self.blob_url(digest);
             let mut resp = self
                 .apply_auth(self.client.get(&url))
@@ -478,6 +508,7 @@ impl OutputStore for HttpObjectStore {
 
     fn put_plan<'a>(&'a self, sha: &'a str, bytes: &'a [u8]) -> StoreFuture<'a, ()> {
         Box::pin(async move {
+            validate_plan_sha(sha)?;
             let url = self.plan_url(sha);
             let resp = self
                 .apply_auth(self.client.put(&url))
@@ -502,6 +533,7 @@ impl OutputStore for HttpObjectStore {
 
     fn get_plan<'a>(&'a self, sha: &'a str) -> StoreFuture<'a, Option<Vec<u8>>> {
         Box::pin(async move {
+            validate_plan_sha(sha)?;
             let url = self.plan_url(sha);
             let resp = self
                 .apply_auth(self.client.get(&url))

@@ -43,8 +43,8 @@ pub use log_stream::{
 };
 pub use plan::translate_plan;
 pub use pods::{
-    CredentialBindingSpec, PodResourcesInput, PodsClient, ServiceContainerSpec, TransferDirection,
-    TransferView,
+    CredentialBindingSpec, CredentialDeliveryMode, CredentialSourceKind, PodResourcesInput,
+    PodsClient, ServiceContainerSpec, TransferDirection, TransferView,
 };
 pub use runner::{
     build_pack_paths_script, build_task_run_script, canonical_paths_digest_from_archive, Runner,

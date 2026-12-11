@@ -32,6 +32,9 @@ func WriteRustConfig(output *ConfigOutput, outputDir string) error {
 	}
 
 	view := rustConfig{ConfigOutput: output, Env: rustEnvConfigOf(output)}
+	if view.InCrate() {
+		view.Patterns, view.patternNames = rustStringPatterns(output.Fields)
+	}
 	if output.Naming.Rust.WritesEnvFragmentMacros() {
 		fragments, err := rustEnvFragments(output.Fields)
 		if err != nil {
@@ -64,7 +67,7 @@ func rustTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
 		"toRustFieldName":   toRustFieldName,
 		"rustType":          rustType,
-		"rustLoaderExpr":    rustLoaderExpr,
+		"rustString":        rustutil.Quote,
 		"formatRustStrings": formatRustStrings,
 		"usesRustInt":       usesRustInt,
 		"usesRustBool":      usesRustBool,
@@ -128,7 +131,37 @@ func loaderPrimitive(field ConfigField) string {
 	return languagePrimitiveLoaderName(field.IRType)
 }
 
-func rustLoaderExpr(field ConfigField) string {
+// LoaderExpr renders the Rust expression that loads and validates field in
+// load_config_from.
+func (c rustConfig) LoaderExpr(field ConfigField) string {
+	return rustLoaderExprWith(field, c.InCrate(), c.patternNames, c.HasStringPatterns())
+}
+
+// HasStringChecks reports whether any string field in the config has a
+// minLength, maxLength, or (inside a generated API crate) regex pattern rule.
+func (c rustConfig) HasStringChecks() bool {
+	for _, field := range c.Fields {
+		if fieldHasRustStringCheck(field, c.InCrate()) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasStringPatterns reports whether the config declares compiled regex
+// patterns for string env vars.
+func (c rustConfig) HasStringPatterns() bool {
+	return len(c.Patterns) > 0
+}
+
+func fieldHasRustStringCheck(field ConfigField, inCrate bool) bool {
+	if field.IsEnum || loaderPrimitive(field) != "String" {
+		return false
+	}
+	return field.MinLength != nil || field.MaxLength != nil || (inCrate && len(field.Patterns) > 0)
+}
+
+func rustLoaderExprWith(field ConfigField, inCrate bool, patternNames map[string]string, withPatternsParam bool) string {
 	keyLiteral := fmt.Sprintf("%q", field.Key)
 
 	if field.IsEnum {
@@ -180,6 +213,9 @@ func rustLoaderExpr(field ConfigField) string {
 		}
 		return rustRangeCheck("f64", field, read, rustF64Literal)
 	default:
+		if fieldHasRustStringCheck(field, inCrate) {
+			return rustStringCheck(field, inCrate, patternNames, withPatternsParam)
+		}
 		if field.Required && !field.HasDefault {
 			return fmt.Sprintf("require_string(lookup, %s)?", keyLiteral)
 		}
@@ -189,6 +225,91 @@ func rustLoaderExpr(field ConfigField) string {
 		}
 		return fmt.Sprintf("string_or_default(lookup, %s, %s)", keyLiteral, defaultLiteral)
 	}
+}
+
+func rustStringCheck(field ConfigField, inCrate bool, patternNames map[string]string, withPatternsParam bool) string {
+	key := fmt.Sprintf("%q", field.Key)
+	bound := func(value *int) string {
+		if value == nil {
+			return "None"
+		}
+		return fmt.Sprintf("Some(%d)", *value)
+	}
+	minLen, maxLen := bound(field.MinLength), bound(field.MaxLength)
+
+	var patternsArg string
+	if withPatternsParam {
+		if inCrate && len(field.Patterns) > 0 {
+			refs := make([]string, 0, len(field.Patterns))
+			for _, pat := range field.Patterns {
+				refs = append(refs, "&"+patternNames[pat])
+			}
+			patternsArg = "&[" + strings.Join(refs, ", ") + "]"
+		} else {
+			patternsArg = "&[]"
+		}
+	}
+
+	const indent = "\n            "
+	var check string
+	var args []string
+	if !field.Required && !field.HasDefault {
+		check = "optional_string_checked"
+		args = []string{"lookup", key, minLen, maxLen}
+	} else {
+		var read string
+		if field.Required && !field.HasDefault {
+			read = fmt.Sprintf("require_string(lookup, %s)?", key)
+		} else {
+			defaultLiteral := `""`
+			if field.HasDefault {
+				defaultLiteral = fmt.Sprintf("%q", field.DefaultValue)
+			}
+			read = fmt.Sprintf("string_or_default(lookup, %s, %s)", key, defaultLiteral)
+		}
+		check = "string_checked"
+		args = []string{key, read, minLen, maxLen}
+	}
+	if withPatternsParam {
+		args = append(args, patternsArg)
+	}
+	return check + "(" + indent + strings.Join(args, ","+indent) + ",\n        )?"
+}
+
+type rustStringPattern struct {
+	Name   string
+	Source string
+}
+
+func rustStringPatterns(fields []ConfigField) ([]rustStringPattern, map[string]string) {
+	var list []rustStringPattern
+	bySource := map[string]string{}
+	usedNames := map[string]bool{}
+	for _, field := range fields {
+		if field.IsEnum || loaderPrimitive(field) != "String" {
+			continue
+		}
+		base := strings.ToUpper(strings.TrimSpace(field.Key)) + "_PATTERN"
+		for _, source := range field.Patterns {
+			if _, ok := bySource[source]; ok {
+				continue
+			}
+			name := base
+			if usedNames[name] {
+				for i := 2; ; i++ {
+					candidate := fmt.Sprintf("%s_%d", base, i)
+					if !usedNames[candidate] {
+						name = candidate
+						break
+					}
+				}
+			}
+			usedNames[name] = true
+			bySource[source] = name
+			list = append(list, rustStringPattern{Name: name, Source: source})
+		}
+	}
+	return list, bySource
 }
 
 // rustRangeCheck wraps read, the expression that reads a number field of
@@ -312,6 +433,11 @@ type rustConfig struct {
 	// with its accessor macro (rust.env_fragment_macros); none with the
 	// key off.
 	Fragments []rustEnvFragment
+	// Patterns are the compiled regex patterns for string env vars (only
+	// emitted inside a generated API crate where crate::runtime::schema::Pattern
+	// is available).
+	Patterns     []rustStringPattern
+	patternNames map[string]string
 }
 
 // InCrate reports whether config.rs is the config module of a generated

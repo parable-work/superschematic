@@ -53,10 +53,32 @@ fn {{.DefaultFnName}}() -> {{.RustType}} {
 {{- with rustDoc .Doc 0}}
 {{.}}
 {{- end}}
+{{- if .HasSecret}}
+#[derive(Clone, PartialEq)]
+{{- else}}
 #[derive(Debug, Clone, PartialEq)]
+{{- end}}
 pub struct {{.Name}} {
 {{- template "structFields" .Fields}}
 }
+{{- if .HasSecret}}
+
+/// Debug writes `[secret]` for each `Secret<T>` field, whether it is set or
+/// not, so a `{:?}` of this type never leaks a secret's value.
+impl std::fmt::Debug for {{.Name}} {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("{{.Name}}")
+{{- range .Fields}}
+{{- if .Secret}}
+            .field("{{.DebugName}}", &format_args!("[secret]"))
+{{- else}}
+            .field("{{.DebugName}}", &self.{{.RustName}})
+{{- end}}
+{{- end}}
+            .finish()
+    }
+}
+{{- end}}
 
 {{emitTypeSerde $ .}}
 {{- if .WireName}}

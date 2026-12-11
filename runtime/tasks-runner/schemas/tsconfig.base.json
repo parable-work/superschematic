@@ -16,6 +16,7 @@
       "@superschematic/api": ["../../../packages/api/src/index.ts"],
       "@superschematic/schema": ["../../../packages/schema/src/index.ts"],
       "@superschematic/schema-config": ["../../../packages/schema-config/src/index.ts"],
+      "@superschematic/tasks-common": ["./services/tasks-common/src/index.ts"],
       "superscalar": ["../../../third_party/superscalar/bindings/typescript/src/index.ts"]
     }
   }
