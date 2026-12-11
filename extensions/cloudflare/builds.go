@@ -63,6 +63,7 @@ func (b containerBuilder) Build(ctx context.Context, req registry.BuildRequest) 
 	}
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, "  "+format+"\n", args...) }
 
+	b.ext = b.ext.forRun(req.Run)
 	cloud, err := b.ext.cloud()
 	if err != nil {
 		return "", err

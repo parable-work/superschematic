@@ -432,7 +432,11 @@ no `Sites` or `Bundles`, an
 environment with a site, or with a deployable that runs a bundle, does not
 deploy. In an environment that mixes providers, a guest's deployables go
 through its own target's seams: its images, bundles, sites, migrations,
-jobs and `stack queue` on its databases (#643).
+jobs, `stack queue` on its databases, and `PreDestroy`, which `stack
+destroy` calls after the environment's target's, once per guest target
+(#643). Each of those calls carries the guest provider's credentials in
+`registry.Run.Env`; a seam reads a variable there before the process's
+environment.
 
 A `StateStore` should also be a `registry.StateLocker`, which keeps a
 deploy lock per run beside its manifest (D46, amended): `Lock(ctx, run,

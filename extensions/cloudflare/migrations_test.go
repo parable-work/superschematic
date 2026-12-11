@@ -315,3 +315,46 @@ func TestPrepareMigrations(t *testing.T) {
 		t.Errorf("PrepareMigrations with no runner = %v", err)
 	}
 }
+
+// TestSeamsReadTheRunsCredentials (D63, issue #643): when the cloudflare
+// target serves a guest of an environment whose target is another
+// provider's, the core hands its token in the run's Env, since the shell
+// signs in to the environment's target. Each seam reads the run's Env
+// before the shell, and the shell for what the run does not hold.
+func TestSeamsReadTheRunsCredentials(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	f := newMigrateFixture(t)
+	delete(f.shell, cloudflare.TokenEnv)
+	steps := registry.MigrationPlan{Service: "reviews-db", Plan: json.RawMessage(plan), Steps: 1}
+	req := f.request(t, "Staging", nil, ir.MigrationExpand, steps)
+	if err := f.runner(t).Migrate(context.Background(), req); err == nil || !strings.Contains(err.Error(), "cloudflare: set CLOUDFLARE_API_TOKEN") {
+		t.Fatalf("Migrate with no token in the shell or the run = %v", err)
+	}
+	preparer := f.runner(t).(registry.MigrationPreparer)
+	if err := preparer.PrepareMigrations(context.Background(), req.Run, nil); err == nil || !strings.Contains(err.Error(), "cloudflare: set CLOUDFLARE_API_TOKEN") {
+		t.Fatalf("PrepareMigrations with no token in the shell or the run = %v", err)
+	}
+
+	req.Run.Env = map[string]string{cloudflare.TokenEnv: "the-guests-token"}
+	if err := preparer.PrepareMigrations(context.Background(), req.Run, nil); err != nil {
+		t.Fatalf("PrepareMigrations with the token in the run: %v", err)
+	}
+	if err := f.runner(t).Migrate(context.Background(), req); err != nil {
+		t.Fatalf("Migrate with the token in the run: %v", err)
+	}
+	if len(f.calls) != 1 || f.calls[0].token != "the-guests-token" || f.calls[0].args[0] != runnerPath {
+		t.Errorf("the runner ran %+v, want once from the shell's %s with the run's token", f.calls, cloudflare.MigrateEnv)
+	}
+
+	f.shell[cloudflare.TokenEnv] = "the-deployers-token"
+	ext := cloudflare.Extension{Getenv: f.shell.getenv}
+	if got := ext.RunGetenv(req.Run, cloudflare.TokenEnv); got != "the-guests-token" {
+		t.Errorf("a seam of a guest's run reads the token %q, want the run's", got)
+	}
+	if got := ext.RunGetenv(req.Run, cloudflare.MigrateEnv); got != runnerPath {
+		t.Errorf("a seam of a guest's run reads %s as %q, want the shell's", cloudflare.MigrateEnv, got)
+	}
+	if got := ext.RunGetenv(registry.Run{Environment: req.Run.Environment}, cloudflare.TokenEnv); got != "the-deployers-token" {
+		t.Errorf("a seam of the target's own run reads the token %q, want the shell's", got)
+	}
+}

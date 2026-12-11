@@ -124,7 +124,7 @@ func (s stateStore) open(run registry.Run) (Cloud, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	cloud, err := s.ext.cloud()
+	cloud, err := s.ext.forRun(run).cloud()
 	return cloud, v.accountID, err
 }
 

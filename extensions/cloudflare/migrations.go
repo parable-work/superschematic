@@ -114,6 +114,7 @@ func (r migrationRunner) PrepareMigrations(_ context.Context, run registry.Run, 
 	if err := run.Check(); err != nil {
 		return err
 	}
+	r.ext = r.ext.forRun(run)
 	if r.ext.getenv(TokenEnv) == "" {
 		return errNoToken
 	}
@@ -217,6 +218,7 @@ func (r migrationRunner) Migrate(ctx context.Context, req registry.MigrationRequ
 	if err := req.Run.Check(); err != nil {
 		return err
 	}
+	r.ext = r.ext.forRun(req.Run)
 	log := req.Log
 	if log == nil {
 		log = io.Discard

@@ -99,7 +99,7 @@ func (r jobRunner) RunJob(ctx context.Context, req registry.JobRunRequest) error
 	if err != nil {
 		return err
 	}
-	cloud, err := r.ext.cloud()
+	cloud, err := r.ext.forRun(req.Run).cloud()
 	if err != nil {
 		return err
 	}

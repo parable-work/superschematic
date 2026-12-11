@@ -435,3 +435,56 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(data)
 }
+
+// TestDestroyReadiesEachGuest: stack destroy of GuestShop's Staging has
+// the fake target's DestroyPreparer ready the run, then the guest
+// target's, with the guest's token in the run, before the one program is
+// destroyed; the guest's failure stops the destroy, as the target's does
+// (D63, issue #643; D64).
+func TestDestroyReadiesEachGuest(t *testing.T) {
+	f := newGuestFixture(t)
+	env := f.guestEnv(t, "Staging")
+	f.ready(t, env)
+	if _, err := stackdeploy.Deploy(context.Background(), stackdeploy.DeployOptions{
+		Options: f.options(t, env, nil), Images: images(1), Bundles: f.publishBundles(t, env), Planner: guestPlanner(1), Now: fixedNow,
+	}); err != nil {
+		t.Fatalf("deploy: %v\n%s", err, f.log)
+	}
+
+	f.guest.PreDestroy.Fail = errors.New("the bucket is not empty")
+	from := len(f.ext.Provisioner.Calls())
+	err := stackdeploy.Destroy(context.Background(), f.options(t, env, nil))
+	if err == nil || err.Error() != "ready Staging for its destroy on guest provider fake-guest (target fake-guest): the bucket is not empty" {
+		t.Fatalf("destroy = %v", err)
+	}
+	if calls := f.calls(from); !slices.Contains(calls, "prepare destroy Staging") || slices.Contains(calls, "destroy Staging") {
+		t.Errorf("the fake target's log after a guest's failed preparation = %v", calls)
+	}
+	if _, err := f.ext.State.ReadManifest(context.Background(), registry.Run{Environment: env}); err != nil {
+		t.Errorf("a guest's failed preparation removed the manifest: %v", err)
+	}
+
+	f.guest.PreDestroy.Fail = nil
+	f.log.Reset()
+	from, guestFrom := len(f.ext.Provisioner.Calls()), len(f.guest.Log.Calls())
+	if err := stackdeploy.Destroy(context.Background(), f.options(t, env, nil)); err != nil {
+		t.Fatalf("destroy: %v\n%s", err, f.log)
+	}
+	calls := f.calls(from)
+	if got := strings.Join(calls[len(calls)-2:], "; "); got != "prepare destroy Staging; destroy Staging" {
+		t.Errorf("the fake target's log ends %s, want its preparation then the destroy", got)
+	}
+	// The destroy fetches the guest's bundles it renders the program with,
+	// then readies the guest.
+	if got := f.guest.Log.Calls()[guestFrom:]; len(got) != 3 || got[2] != "prepare destroy Staging" || !strings.HasPrefix(got[0], "fetch bundle ") {
+		t.Errorf("the guest target's log = %v, want its bundles fetched, then its preparation", got)
+	}
+	if tokens := f.guest.Tokens(); tokens[len(tokens)-1] != "prepare destroy: "+guestToken {
+		t.Errorf("the guest's preparation saw %v, want the guest's token", tokens)
+	}
+	log := f.log.String()
+	home, guest := strings.Index(log, "ready Staging for its destroy\n"), strings.Index(log, "ready Staging for its destroy on guest provider fake-guest (target fake-guest)")
+	if home < 0 || guest < home {
+		t.Errorf("the destroy did not ready the fake target, then the guest's:\n%s", log)
+	}
+}
