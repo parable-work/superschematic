@@ -237,9 +237,12 @@ identity stores all follow those names. A version graph's root and its
 members take `@table`: the graph's descriptor names the table, and a
 member's history and released tables follow it (`@table("recipe_part")`
 keeps a member's released rows in `recipe_part_released`). The tables the
-graph adds itself, such as `recipe_ref`, keep the graph's name, and a
-column of a graph's table takes no `@column`
-([Version graphs](/superschematic/reference/version-graphs/#table-names)).
+graph adds itself, such as `recipe_ref`, keep the graph's name. A field of
+the root or a member takes `@column`: the descriptor names the column in
+each role, and the member's released table copies its root and content
+columns under their names; a member's audit fields keep their default
+columns, which the storage adapters stamp
+([Version graphs](/superschematic/reference/version-graphs/#table-and-column-names)).
 A projection view, which `@projection` names, takes no override, and
 neither does a list relation, whose foreign key is a column of the other
 table. Adding,

@@ -7,8 +7,8 @@ import (
 	"github.com/parable-work/superschematic/registry"
 )
 
-// connectHTTP realizes an http edge to a server from a server, a job, a
-// worker or a deriver that calls it (sections 9.2 and 21.3), at two
+// connectHTTP realizes an http edge to a server from a server, an app, a
+// job, a worker or a deriver that calls it (sections 9.2 and 21.3), at two
 // layers:
 //
 //   - admission: a NetworkPolicy that admits the caller's pods to the
@@ -26,6 +26,10 @@ import (
 // With the environment's jwksUrl set, the callee fetches the keys there
 // with the system's roots and no token: a public key set, such as GKE's
 // for the cluster, needs neither.
+//
+// An app the environment turns off runs no pod, so its edges admit none:
+// they derive its endpoint and its callee's entry alone, as the core
+// requires of every edge, and no NetworkPolicy.
 //
 // A server that calls an API it serves itself reaches it over loopback
 // and needs no policy. The connector gives the call no credential: the
@@ -58,6 +62,16 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 		issuer.JWKSBearerTokenFile = PodTokenFile
 		issuer.JWKSCAFile = ClusterCAFile
 	}
+	endpoint := ir.ServiceEndpoint{
+		URL: to.Address,
+		Credential: &ir.ServiceCredential{
+			Source:    ir.CredentialTokenFile,
+			TokenFile: callsTokenDir + "/" + kebab(to.Name) + "/token",
+		},
+	}
+	if from.App != nil && !from.App.Enabled {
+		return registry.Connected{Value: endpoint, Callee: issuer}, nil
+	}
 	return registry.Connected{
 		Resources: []*ir.Resource{{
 			ID:    from.Name + ".calls." + to.Name,
@@ -79,13 +93,7 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 				},
 			},
 		}},
-		Value: ir.ServiceEndpoint{
-			URL: to.Address,
-			Credential: &ir.ServiceCredential{
-				Source:    ir.CredentialTokenFile,
-				TokenFile: callsTokenDir + "/" + kebab(to.Name) + "/token",
-			},
-		},
+		Value:  endpoint,
 		Callee: issuer,
 	}, nil
 }

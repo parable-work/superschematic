@@ -1,5 +1,6 @@
 // Native workerd R2 + Workflows fixture (#1084): exercises openR2Bucket over
-// workerd's built-in `r2_buckets` binding and WorkflowEntrypoint (`JobRun`)
+// workerd's built-in `r2_buckets` binding, ifAbsent's conditional put among
+// it (D142, #595), and WorkflowEntrypoint (`JobRun`)
 // over workerd's built-in `workflows` binding via wrangler.jsonc.
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { NonRetryableError } from 'cloudflare:workflows';
@@ -71,6 +72,30 @@ export default {
     check(signed.includes('r2.cloudflarestorage.com') && signed.includes('X-Amz-Signature='), `unexpected signedUrl: ${signed}`);
     await bucket.delete('docs/hello.txt');
     check((await bucket.head('docs/hello.txt')) === undefined, 'expected deleted object to be absent');
+
+    // D142's ifAbsent over workerd's own R2 (#595): put sends onlyIf with
+    // If-None-Match: *, which local R2 honours as R2 does: the first put
+    // creates the object, and a second one resolves null, writes nothing,
+    // and answers the object there with created false.
+    const first = await bucket.put('docs/once.txt', 'first', { contentType: 'text/plain', ifAbsent: true });
+    check(first.created && first.size === 5 && first.contentType === 'text/plain', `unexpected first ifAbsent put: ${JSON.stringify(first)}`);
+    const second = await bucket.put('docs/once.txt', 'second put', { contentType: 'application/json', ifAbsent: true });
+    check(!second.created && second.size === 5 && second.contentType === 'text/plain', `expected ifAbsent to leave the object: ${JSON.stringify(second)}`);
+    const onceHead = await bucket.head('docs/once.txt');
+    check(onceHead !== undefined && onceHead.size === 5 && onceHead.contentType === 'text/plain', `unexpected head after ifAbsent: ${JSON.stringify(onceHead)}`);
+    const once = await bucket.get('docs/once.txt');
+    const onceText = await new Response(once.body).text();
+    check(onceText === 'first', `ifAbsent overwrote the object: ${JSON.stringify(onceText)}`);
+    // The binding itself: a failed If-None-Match: * resolves null.
+    const raw = await (r2 as { put(key: string, value: string, options: { onlyIf: Headers }): Promise<unknown> }).put('docs/once.txt', 'raw', {
+      onlyIf: new Headers({ 'If-None-Match': '*' }),
+    });
+    check(raw === null, `expected the binding's conditional put to resolve null: ${JSON.stringify(raw)}`);
+    // Without ifAbsent, put replaces it.
+    const replaced = await bucket.put('docs/once.txt', 'second put');
+    check(replaced.created && replaced.size === 10, `unexpected plain put: ${JSON.stringify(replaced)}`);
+    check((await new Response((await bucket.get('docs/once.txt')).body).text()) === 'second put', 'expected a plain put to replace the object');
+    await bucket.delete('docs/once.txt');
 
     // 2. Native WorkflowEntrypoint execution (success + NonRetryableError).
     const wf = env.JOB_RUN as WorkflowBinding;

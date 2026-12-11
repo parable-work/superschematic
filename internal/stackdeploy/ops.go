@@ -207,8 +207,9 @@ func Plan(ctx context.Context, o PlanOptions) (*PlanResult, error) {
 
 // Destroy removes every resource of the run and its deploy manifest. It
 // renders the program the last deploy applied, with the bundles it ran
-// fetched and placed beside it, and has the target's registry.DestroyPreparer
-// ready the run's resources before the provisioner destroys them (D64). It
+// fetched and placed beside it, and has the registry.DestroyPreparer of its
+// target, and of each guest provider's target, ready the run's resources
+// before the provisioner destroys them (D64; D63, issue #643). It
 // holds the run's deploy lock throughout, as a deploy does (D46, amended).
 func Destroy(ctx context.Context, o Options) (err error) {
 	s, err := open(o)
@@ -228,11 +229,8 @@ func Destroy(ctx context.Context, o Options) (err error) {
 	if err != nil {
 		return err
 	}
-	if s.target.PreDestroy != nil {
-		s.logf("ready %s for its destroy", s.run.Name())
-		if err := s.target.PreDestroy.PrepareDestroy(ctx, s.run, s.log); err != nil {
-			return fmt.Errorf("ready %s for its destroy: %w", s.run.Name(), err)
-		}
+	if err := s.prepareDestroy(ctx); err != nil {
+		return err
 	}
 	for _, dep := range s.env.Deployables {
 		if !dep.HasHost() || dep.Host == nil {
@@ -253,6 +251,44 @@ func Destroy(ctx context.Context, o Options) (err error) {
 	}
 	if err := s.target.State.DeleteManifest(ctx, s.run); err != nil {
 		return fmt.Errorf("delete the deploy manifest of %s: %w", s.run.Name(), err)
+	}
+	return nil
+}
+
+// prepareDestroy has each target that serves the run ready its resources
+// for the provisioner's Destroy (registry.DestroyPreparer, D64): the
+// environment's target first, as before guests, then the target of each
+// guest provider in the order the environment names them, once per target,
+// each called with its provider's credentials in the run's Env (D63, issue
+// #643). The first failure stops the destroy before the provisioner runs.
+func (s *session) prepareDestroy(ctx context.Context) error {
+	if s.target.PreDestroy != nil {
+		s.logf("ready %s for its destroy", s.run.Name())
+		if err := s.target.PreDestroy.PrepareDestroy(ctx, s.run, s.log); err != nil {
+			return fmt.Errorf("ready %s for its destroy: %w", s.run.Name(), err)
+		}
+	}
+	readied := map[string]bool{s.target.Name: true}
+	for _, g := range s.env.Guests {
+		if g == nil || len(g.Deployables) == 0 {
+			continue
+		}
+		target := s.targetOf(g.Deployables[0])
+		if readied[target.Name] {
+			continue
+		}
+		readied[target.Name] = true
+		if target.PreDestroy == nil {
+			continue
+		}
+		run, err := s.runOf(ctx, g.Deployables[0])
+		if err != nil {
+			return err
+		}
+		s.logf("ready %s for its destroy on guest provider %s (target %s)", s.run.Name(), g.Provider, target.Name)
+		if err := target.PreDestroy.PrepareDestroy(ctx, run, s.log); err != nil {
+			return fmt.Errorf("ready %s for its destroy on guest provider %s (target %s): %w", s.run.Name(), g.Provider, target.Name, err)
+		}
 	}
 	return nil
 }

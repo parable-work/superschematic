@@ -1,6 +1,7 @@
 package graphdesc_test
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -360,6 +361,59 @@ func TestATableNamedByTableNamesItsKind(t *testing.T) {
 		if got := [3]string{kind.Table, kind.HistoryTable, kind.ReleasedTable}; got != want {
 			t.Errorf("kind %s: table, history table and released table %q, want %q", kind.Kind, got, want)
 		}
+	}
+}
+
+// columnsFixture is the DB fixture whose version graph's root and member
+// name their columns with @column (#661).
+const columnsFixture = "../../loader/tsreader/testdata/services/fixture-graph-columns-db"
+
+// TestAColumnNamedByColumnPlaysItsRole: @column on a graph root's and a
+// member's fields names the column the descriptor gives each role, the
+// columns the sql generator writes (checkAgainstDDL, which checks the
+// released table too), and the columns of the member's released table:
+// the root's and the content's names follow, and the audit columns keep
+// their default names.
+func TestAColumnNamedByColumnPlaysItsRole(t *testing.T) {
+	schema, err := loader.LoadService(filepath.FromSlash(columnsFixture))
+	if err != nil {
+		t.Fatalf("load %s: %v", columnsFixture, err)
+	}
+	checkAgainstDDL(t, schema)
+	graphs, err := graphdesc.Graphs(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(graphs) != 1 || len(graphs[0].Descriptor.Kinds) != 1 {
+		t.Fatalf("graphs = %+v, want the Shelf graph with one kind", graphs)
+	}
+	d := graphs[0].Descriptor
+	if d.Root != (graphdesc.Root{Table: "shelf", Key: "shelf_uuid"}) {
+		t.Errorf("root = %+v, want shelf keyed by shelf_uuid", d.Root)
+	}
+	kind := d.Kinds[0]
+	got := map[string]string{"id": kind.ID, "root": kind.Root, "parent": kind.Parent.Key, "order": kind.Order, "author": kind.Author, "actor": kind.History.Actor}
+	want := map[string]string{"id": "section_uuid", "root": "owning_shelf", "parent": "parent_section", "order": "sort_key", "author": "updated_by", "actor": "updated_by"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("roles = %v, want %v", got, want)
+	}
+	columns := slices.Sorted(maps.Keys(kind.Columns))
+	wantColumns := []string{"_version", "deleted_on_ref", "entity_key", "heading_text", "owning_shelf", "parent_section", "ref_id", "section_uuid", "sort_key", "updated_at", "updated_by"}
+	if !reflect.DeepEqual(columns, wantColumns) {
+		t.Errorf("columns = %v, want %v", columns, wantColumns)
+	}
+	released := schema.Types["SectionReleased"]
+	if released == nil {
+		t.Fatal("the loader added no SectionReleased")
+	}
+	var releasedColumns []string
+	for _, fd := range released.Fields {
+		releasedColumns = append(releasedColumns, sqlutil.ColumnNameIn(schema, fd))
+	}
+	sort.Strings(releasedColumns)
+	wantReleased := []string{"commit_id", "entity_key", "heading_text", "id", "owning_shelf", "parent_section", "sequence", "sort_key"}
+	if !reflect.DeepEqual(releasedColumns, wantReleased) {
+		t.Errorf("SectionReleased's columns = %v, want %v", releasedColumns, wantReleased)
 	}
 }
 

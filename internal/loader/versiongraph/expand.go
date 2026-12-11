@@ -265,6 +265,14 @@ func (g *graph) addReleased(member *ir.TypeDef) {
 	root := g.relation(rootField, g.root.Name, true)
 	root.Relation.OnDelete = cascade
 	root.Comment = "The root whose released tree holds the row."
+	for _, fd := range member.Fields {
+		if fd.Name == rootField {
+			// The column @column names (D85) on the member's relation to
+			// the root: a storage adapter writes a released row's root
+			// in the member's root column, as the descriptor names it.
+			root.SQLName = fd.SQLName
+		}
+	}
 	entityKey := scalarField("entityKey", g.uuid, true)
 	entityKey.Comment = "The entity's logical identity, as its rows on every ref hold it."
 	fields := []*ir.FieldDef{g.idField(), root, entityKey}

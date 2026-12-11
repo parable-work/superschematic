@@ -64,8 +64,34 @@ export interface HandlerModule {
    * the handler runs. A file the vocabulary does not read, one that names a
    * behavior the core implements, and a second file of a declared name that
    * differs throw a HandlerError of code invalid_input.
+   *
+   * With invocationPolicy, an extension's MCP invocation policy as the
+   * registry of the project's compiler holds it (acme's confirm: never or
+   * always), the tools are read by it from then on in place of the core's
+   * (D93): each tool's _meta carries its value under the policy's key, a
+   * tool whose declaration names none takes the policy's default, and one
+   * whose value the policy confirms is marked confirm. A declare without
+   * one keeps the policy it had; a policy the registry would refuse throws
+   * a HandlerError of code invalid_input.
    */
-  declare(declarations: readonly object[]): string[];
+  declare(declarations: readonly object[], invocationPolicy?: InvocationPolicy): string[];
+}
+
+/**
+ * An MCP invocation policy (D81, D93), the registry's ToolInvocationPolicy:
+ * the key a tool's _meta writes it under, the values it allows, the value a
+ * tool that names none gets, and the values whose tools an MCP endpoint
+ * runs only once the person confirms the call (with none listed, every
+ * value but the default). The core's is invocationPolicy: auto or ask,
+ * auto by default, ask confirmed.
+ */
+export interface InvocationPolicy {
+  /** The registering extension's name; absent for the core's. */
+  extension?: string;
+  key: string;
+  values: string[];
+  default: string;
+  confirm?: string[];
 }
 
 /**
@@ -201,9 +227,10 @@ class Module implements HandlerModule {
   readonly #module: WebAssembly.Module;
   #exports: Exports;
   #layout: Layout | undefined;
-  // The declaration files declared so far, which a fresh instance is handed
-  // again after a trap.
+  // The declaration files declared so far, and the invocation policy last
+  // given, which a fresh instance is handed again after a trap.
   #declared: string[] = [];
+  #policy: string | undefined;
 
   constructor(module: WebAssembly.Module, exports: Exports) {
     this.#module = module;
@@ -218,12 +245,14 @@ class Module implements HandlerModule {
     return JSON.parse(this.call('layout', JSON.stringify({ namespace }))) as Layout;
   }
 
-  declare(declarations: readonly object[]): string[] {
-    const { declared } = JSON.parse(this.call('declare', JSON.stringify({ declarations }))) as { declared: string[] };
+  declare(declarations: readonly object[], invocationPolicy?: InvocationPolicy): string[] {
+    const input = invocationPolicy === undefined ? { declarations } : { declarations, invocationPolicy };
+    const { declared } = JSON.parse(this.call('declare', JSON.stringify(input))) as { declared: string[] };
     for (const declaration of declarations) {
       const text = JSON.stringify(declaration);
       if (!this.#declared.includes(text)) this.#declared.push(text);
     }
+    if (invocationPolicy !== undefined) this.#policy = JSON.stringify(invocationPolicy);
     this.#layout = undefined;
     return declared;
   }
@@ -249,8 +278,12 @@ class Module implements HandlerModule {
       // call is refused as the module's own failure.
       if (error instanceof WebAssembly.RuntimeError) {
         this.#exports = exportsOf(new WebAssembly.Instance(this.#module, {}));
-        // The fresh instance runs the declarative behaviors this one did.
-        if (this.#declared.length > 0) this.#copy('declare', encoder.encode(`{"declarations":[${this.#declared.join(',')}]}`));
+        // The fresh instance runs the declarative behaviors this one did,
+        // its tools read by the same policy.
+        if (this.#declared.length > 0 || this.#policy !== undefined) {
+          const policy = this.#policy === undefined ? '' : `,"invocationPolicy":${this.#policy}`;
+          this.#copy('declare', encoder.encode(`{"declarations":[${this.#declared.join(',')}]${policy}}`));
+        }
         throw new HandlerError('internal', `rules-handler: the module trapped while it ran ${operation} (${error.message}); it runs on a fresh instance from the next call`);
       }
       throw error;

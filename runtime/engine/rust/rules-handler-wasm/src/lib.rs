@@ -65,13 +65,19 @@
 //! - `core`: `{"spec", "command", "answers"?}` to the core's step, as
 //!   `@superschematic/rules`' `run` returns it: what a replay's define and
 //!   publish checks run.
-//! - `declare`: `{"declarations": [declaration file]}`, the declaration
-//!   files of declarative behaviors (D103's step 5), each whole, to
-//!   `{"declared": [name]}`, every declarative behavior the handler runs
-//!   since: every operation runs them after the core's own, and `layout`
-//!   lists them. A file the vocabulary does not read, one that names a
-//!   behavior the core implements, and a second file of a declared name
-//!   that differs are the error document `invalid_input` with the reason.
+//! - `declare`: `{"declarations": [declaration file], "invocationPolicy"?:
+//!   {"extension"?, "key", "values", "default", "confirm"?}}`, the
+//!   declaration files of declarative behaviors (D103's step 5), each
+//!   whole, to `{"declared": [name]}`, every declarative behavior the
+//!   handler runs since: every operation runs them after the core's own,
+//!   and `layout` lists them. An `invocationPolicy`, an extension's as the
+//!   registry holds it (acme's `confirm`: `never` or `always`), is the one
+//!   the tools are read by from then on in place of the core's (D93); a
+//!   declare without one keeps the policy it had. A file the vocabulary
+//!   does not read, one that names a behavior the core implements, a
+//!   second file of a declared name that differs, and a policy the
+//!   registry would refuse are the error document `invalid_input` with the
+//!   reason.
 //! - `layout`: optional `{"namespace"?: text}` (or empty / `null`, defaulting
 //!   to `"default"`), to what a store's tables are made from and the
 //!   bounds of its host loop: `{"namespace", "behaviors": [{"name",
@@ -107,8 +113,8 @@ use superschematic_rules_handler::events::{self, After, EventsQuery};
 use superschematic_rules_handler::http::{self, Answer, HttpRequest, HttpResponse, Routed};
 use superschematic_rules_handler::values::uuid_of;
 use superschematic_rules_handler::{
-    tools, Bridge, Context, Declarations, Done, Handler, HandlerStep, Policy, QueuedEvent, Ran,
-    Reading, Request, StoreAnswers, MAX_ATTEMPTS, MAX_READ_ROUNDS, MAX_RUNS,
+    tools, Bridge, Context, Declarations, Done, Handler, HandlerStep, InvocationPolicy, Policy,
+    QueuedEvent, Ran, Reading, Request, StoreAnswers, MAX_ATTEMPTS, MAX_READ_ROUNDS, MAX_RUNS,
 };
 
 // The core every operation runs on, each behavior ported so far and each
@@ -136,9 +142,13 @@ fn current() -> Arc<State> {
 }
 
 // declare adds the declarative behaviors of declaration files, building
-// the core and the declarations again when one is new.
+// the core and the declarations again when one is new, and reads the tools
+// by the invocation policy it names, when it names one.
 fn declare(state: &RwLock<Arc<State>>, input: DeclareInput) -> Result<Value, Failure> {
     let mut held = state.write().unwrap_or_else(PoisonError::into_inner);
+    let policy = input
+        .invocation_policy
+        .unwrap_or_else(|| held.declarations.invocation_policy().clone());
     let mut files = held.files.clone();
     for file in input.declarations {
         if !files.contains(&file) {
@@ -155,8 +165,9 @@ fn declare(state: &RwLock<Arc<State>>, input: DeclareInput) -> Result<Value, Fai
         .iter()
         .map(|behavior| behavior.document().clone())
         .collect();
-    if files != held.files {
+    if files != held.files || &policy != held.declarations.invocation_policy() {
         let declarations = Declarations::ported_with(&files)
+            .and_then(|declarations| declarations.with_invocation_policy(policy))
             .map_err(|reason| ("invalid_input", format!("declare: {reason}")))?;
         let mut core = superschematic_rules_behaviors::core();
         for behavior in declared {
@@ -174,7 +185,10 @@ fn declare(state: &RwLock<Arc<State>>, input: DeclareInput) -> Result<Value, Fai
 /// `declare`'s input.
 #[derive(Deserialize)]
 struct DeclareInput {
+    #[serde(default)]
     declarations: Vec<Value>,
+    #[serde(default, rename = "invocationPolicy")]
+    invocation_policy: Option<InvocationPolicy>,
 }
 
 /// An operation of the ABI.
@@ -791,6 +805,7 @@ mod tests {
         }));
         let input = || DeclareInput {
             declarations: vec![votes.clone()],
+            invocation_policy: None,
         };
         assert_eq!(
             declare(&state, input()),
@@ -810,10 +825,55 @@ mod tests {
             &state,
             DeclareInput {
                 declarations: vec![json!({"name": "test.Plain"})],
+                invocation_policy: None,
             },
         );
         assert!(matches!(refused, Err(("invalid_input", _))), "{refused:?}");
         assert_eq!(state.read().unwrap().files, [votes]);
+    }
+
+    /// A declare that names an invocation policy reads the tools by it from
+    /// then on, and one that names none keeps it; a policy the registry
+    /// would refuse is refused, leaving the state as it was.
+    #[test]
+    fn declare_takes_an_extensions_invocation_policy() {
+        let state = RwLock::new(Arc::new(State {
+            core: superschematic_rules_behaviors::core(),
+            declarations: Declarations::ported(),
+            files: Vec::new(),
+        }));
+        let acme = json!({"extension": "acme", "key": "confirm", "values": ["never", "always"], "default": "never", "confirm": ["always"]});
+        let input: DeclareInput =
+            serde_json::from_value(json!({"invocationPolicy": acme})).expect("the input reads");
+        assert_eq!(declare(&state, input), Ok(json!({"declared": []})));
+        let policy = state
+            .read()
+            .unwrap()
+            .declarations
+            .invocation_policy()
+            .clone();
+        assert_eq!(
+            (policy.key.as_str(), policy.default.as_str()),
+            ("confirm", "never")
+        );
+        assert!(policy.confirms("always") && !policy.confirms("never"));
+        let input: DeclareInput =
+            serde_json::from_value(json!({"declarations": []})).expect("the input reads");
+        assert_eq!(declare(&state, input), Ok(json!({"declared": []})));
+        assert_eq!(
+            state.read().unwrap().declarations.invocation_policy(),
+            &policy
+        );
+        let mut malformed = acme;
+        malformed["default"] = json!("sometimes");
+        let input: DeclareInput = serde_json::from_value(json!({"invocationPolicy": malformed}))
+            .expect("the input reads");
+        let refused = declare(&state, input);
+        assert!(matches!(refused, Err(("invalid_input", _))), "{refused:?}");
+        assert_eq!(
+            state.read().unwrap().declarations.invocation_policy(),
+            &policy
+        );
     }
 
     #[test]

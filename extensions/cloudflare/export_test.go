@@ -4,6 +4,7 @@ import (
 	"time"
 
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // NewPassphraseCheck writes a passphrase's check over a salt, as bootstrap
@@ -29,3 +30,9 @@ func SetWorkflowDeadline(t interface{ Cleanup(func()) }, every time.Duration, st
 
 // WorkflowDeadline is how long the job runner waits for an instance of job.
 func WorkflowDeadline(job *ir.ResolvedJob) time.Duration { return workflowDeadline(job) }
+
+// RunGetenv reads key as a seam called with run does: run.Env first, then
+// the shell's environment (registry.Run.Env, D63, issue #643).
+func (e Extension) RunGetenv(run registry.Run, key string) string {
+	return e.forRun(run).getenv(key)
+}

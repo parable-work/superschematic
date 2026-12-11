@@ -230,7 +230,7 @@ The loader adds `PartReleased`, table `part_released`:
 | `commit`, `sequence` | The released commit that last wrote the row, and that commit's sequence. |
 
 A member `@table` names keeps its released rows in that name and
-`_released` ([Table names](#table-names)). The member's `@index` and
+`_released` ([Table and column names](#table-and-column-names)). The member's `@index` and
 `@unique` indexes that name content fields alone come too, under the
 released table's name. The table is not `@versioned`,
 and no ref overlays it.
@@ -398,7 +398,7 @@ For a graph named `Recipe`:
 | `RecipeEntityKind`, `RecipePatchOperation` | One value per member (`step`, `ingredient`), and `ADD`, `UPDATE`, `DELETE`. |
 | On each member | `entityKey`, the logical identity, generated on insert; `ref` (`RESTRICT`); `deletedOnRef`, default false; a unique index on `(entityKey, ref)`; and, with `retentionDays`, `pruneKeepReferencedBy` pins on `recipe_patch(entity_id, entity_version)` and `recipe_snapshot_entry(entity_id, entity_version)`, so pruning never deletes a row version a commit or a snapshot names. |
 
-### Table names
+### Table and column names
 
 The root's table and each member's are named as any table's: the class's
 name in snake case, or the name `@table` gives it
@@ -421,11 +421,68 @@ export abstract class Part {
 and its released rows in `recipe_part_released`. The entity kind stays
 `part`, and the tables the graph adds keep the graph's name: `recipe_ref`,
 `recipe_commit` and the rest. A table `@table` names may not take one of
-their names, or a member's history or released table's. A column of a
-graph's table takes no `@column` yet, since the runtimes name the role
-columns themselves. Adding or changing a member's `@table` is a rename to
-the migration planner: it renames the member's table, its history and
-released tables and what is named after them.
+their names, or a member's history or released table's. Adding or
+changing a member's `@table` is a rename to the migration planner: it
+renames the member's table, its history and released tables and what is
+named after them.
+
+A field of the root or of a member takes `@column` as a field of any
+table does (#661). The descriptor names every column a kind's rows hold,
+and the role each plays (its key, its relation to the root, its parent
+key, its order), from the same names the DDL uses, so the Go, TypeScript,
+Rust and Python runtimes read and write the renamed columns, and a member's
+released table copies its content columns and its root column under them:
+
+```ts
+@versionGraph
+export abstract class Shelf {
+  @key
+  @column("shelf_uuid")
+  id: AutoGenerate<Identity.UUID>;
+}
+
+@versioned
+@graphMember({ graph: Shelf, parent: { key: "parentKey", of: Section }, order: "rank", released: true })
+export abstract class Section {
+  @key
+  @column("section_uuid")
+  id: AutoGenerate<Identity.UUID>;
+
+  @column("owning_shelf")
+  shelf: Relation<Shelf>;
+
+  @column("parent_section")
+  parentKey: Nullable<Identity.UUID>;
+
+  @column("sort_key")
+  rank: string;
+
+  @column("heading_text")
+  heading: string;
+}
+```
+
+`Section`'s descriptor names `owning_shelf` its root column,
+`parent_section` its parent key and `sort_key` its order, its history is
+keyed by `section_uuid`, and `section_released` holds `owning_shelf`,
+`parent_section`, `sort_key` and `heading_text`. The generated facades,
+their conflicts and their resolutions still name each column by its field
+(`/heading`), and an epoch step names it by its column. The build refuses:
+
+- `@column` on a member's audit fields (`createdAt`, `createdBy`,
+  `updatedAt`, `updatedBy`), which every runtime's storage adapter stamps
+  by their default names, and a field whose `@column` is one of those
+  names;
+- a column the graph adds to a member (`entity_key`, `ref_id`,
+  `deleted_on_ref`, `_version`), and, on a member with `released: true`, a
+  content column that is one its released table adds (`id`, `entity_key`,
+  `commit_id`, `sequence`, or the member's root column).
+
+Adding or changing a member's `@column` is a column rename to the
+migration planner, and the rename of a content column is a history hazard
+of the graph: raise `schemaEpoch` with a `rename` step
+([Schema epochs](#schema-epochs)), so the history images written before
+read under the new name.
 
 The generated `createdBy`, `updatedBy` and `deletedBy` fields take the
 scalar of the schema's first such audit field in type name order, else the

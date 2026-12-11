@@ -73,7 +73,10 @@ a proxy on the site's port that serves `shop-api` and `shop-stock` under
 its files instead. Staff sign in to the Backoffice at
 `<its address>/stock/sign-in`, which `stack dev` prints, with a user of
 `shop-db` who holds `stock.write`, and book a delivery in at
-`/stock/stock/<product id>`.
+`/stock/stock/<product id>`. With the Topcoat CLI on `PATH` (`cargo
+install --locked topcoat-cli --version 0.12.1`), `stack dev` bundles the
+Backoffice's assets as its image does, and its live lists render in
+place; without it they are GET forms.
 It needs Docker, Go, Bun, cargo and the migration runner,
 `superschematic-migrate`, on `PATH`; it derives every connection string,
 URL, port and service credential, and Ctrl-C stops it. While it runs,

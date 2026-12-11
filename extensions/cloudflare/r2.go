@@ -515,7 +515,7 @@ func (p destroyPreparer) PrepareDestroy(ctx context.Context, run registry.Run, l
 	if err != nil {
 		return err
 	}
-	cloud, err := p.ext.cloud()
+	cloud, err := p.ext.forRun(run).cloud()
 	if err != nil {
 		return err
 	}

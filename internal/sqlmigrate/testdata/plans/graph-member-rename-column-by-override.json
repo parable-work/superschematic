@@ -1,0 +1,115 @@
+{
+  "dialect": "postgres",
+  "from": "49888f02ffb81c5217753ac9e29e00a5fbf03621c8566b97dadb9daac1b46601",
+  "hash": "711fe23a7a0e51b65788bfafe6e2318434450640b65c3b1983d10315bc7f6edc",
+  "service": "fixture-version-graph-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/recipe_part/column/part_heading",
+          "reason": "recipe_part.heading is renamed to recipe_part.part_heading, following Part.heading's @column: servers built from the previous version still use the old name.",
+          "subject": "table/recipe_part/column/part_heading"
+        },
+        {
+          "class": "history",
+          "id": "history:table/recipe_part/column/part_heading",
+          "reason": "recipe_part is versioned: images recorded before this change keep the value under heading, which the history readers no longer read. Part.heading is content of version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch stays 1.",
+          "subject": "table/recipe_part/column/part_heading"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_part RENAME COLUMN heading TO part_heading"
+      ],
+      "subject": "table/recipe_part/column/part_heading",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/recipe_part/column/part_recipe_id",
+          "reason": "recipe_part.recipe_id is renamed to recipe_part.part_recipe_id, following Part.recipe's @column: servers built from the previous version still use the old name.",
+          "subject": "table/recipe_part/column/part_recipe_id"
+        },
+        {
+          "class": "history",
+          "id": "history:table/recipe_part/column/part_recipe_id",
+          "reason": "recipe_part is versioned: images recorded before this change keep the value under recipe_id, which the history readers no longer read.",
+          "subject": "table/recipe_part/column/part_recipe_id"
+        }
+      ],
+      "index": 2,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_part RENAME COLUMN recipe_id TO part_recipe_id"
+      ],
+      "subject": "table/recipe_part/column/part_recipe_id",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/recipe_part_released/column/part_heading",
+          "reason": "recipe_part_released.heading is renamed to recipe_part_released.part_heading, following PartReleased.heading's @column: servers built from the previous version still use the old name.",
+          "subject": "table/recipe_part_released/column/part_heading"
+        }
+      ],
+      "index": 3,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_part_released RENAME COLUMN heading TO part_heading"
+      ],
+      "subject": "table/recipe_part_released/column/part_heading",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/recipe_part_released/column/part_recipe_id",
+          "reason": "recipe_part_released.recipe_id is renamed to recipe_part_released.part_recipe_id, following PartReleased.recipe's @column: servers built from the previous version still use the old name.",
+          "subject": "table/recipe_part_released/column/part_recipe_id"
+        }
+      ],
+      "index": 4,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_part_released RENAME COLUMN recipe_id TO part_recipe_id"
+      ],
+      "subject": "table/recipe_part_released/column/part_recipe_id",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_part RENAME CONSTRAINT fk_recipe_part_recipe_id TO fk_recipe_part_part_recipe_id"
+      ],
+      "subject": "table/recipe_part/constraint/fk_recipe_part_part_recipe_id",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE recipe_part_released RENAME CONSTRAINT fk_recipe_part_released_recipe_id TO fk_recipe_part_released_part_recipe_id"
+      ],
+      "subject": "table/recipe_part_released/constraint/fk_recipe_part_released_part_recipe_id",
+      "transactional": true
+    }
+  ],
+  "to": "ac0e4cc7f8318e22b00b87a683429e7b35f672ee27d71e691658258245037ba6",
+  "toModel": null,
+  "version": 1
+}

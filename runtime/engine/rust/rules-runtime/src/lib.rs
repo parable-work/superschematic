@@ -80,7 +80,8 @@ use superschematic_rules::{Caller, Code, Core, Refusal};
 use superschematic_rules_adapter::Layout;
 use superschematic_rules_handler::access::{is_valid_namespace, DEFAULT_NAMESPACE};
 use superschematic_rules_handler::{
-    run_due, Declarations, Handler, HostSignal, Policy, RanDue, Reading, Request, Store,
+    run_due, Declarations, Handler, HostSignal, InvocationPolicy, Policy, RanDue, Reading, Request,
+    Store,
 };
 
 use crate::conn::{run_binary, Conn, SqliteConn};
@@ -461,7 +462,13 @@ impl Runtime {
         let core = Arc::new(
             superschematic_rules_behaviors::core_declaring(declarations).map_err(refused)?,
         );
-        let declared = Arc::new(Declarations::ported_with(declarations).map_err(refused)?);
+        let declared = Arc::new(
+            Declarations::ported_with(declarations)
+                .and_then(|declared| {
+                    declared.with_invocation_policy(self.declarations.invocation_policy().clone())
+                })
+                .map_err(refused)?,
+        );
         self.store.core = core.clone();
         self.store.declarations = declared.clone();
         for store in self.namespaces.values_mut() {
@@ -469,6 +476,29 @@ impl Runtime {
             store.declarations = declared.clone();
         }
         self.core = core;
+        self.declarations = declared;
+        Ok(self)
+    }
+
+    /// The host whose MCP tools carry an extension's invocation policy in
+    /// place of the core's (D93), as the registry of a project whose
+    /// compiler registers one holds it (acme's `confirm`: `never` or
+    /// `always`): each operation's tool its declared value or the policy's
+    /// default under the policy's key, every other tool the default, and a
+    /// tool whose value the policy confirms runs only once the person
+    /// confirms the call. A later [`Runtime::declaring`] keeps it. A
+    /// policy the registry would refuse is refused as `invalid_argument`.
+    pub fn with_invocation_policy(mut self, policy: InvocationPolicy) -> Result<Self, Refusal> {
+        let declared = Arc::new(
+            (*self.declarations)
+                .clone()
+                .with_invocation_policy(policy)
+                .map_err(Refusal::invalid_argument)?,
+        );
+        self.store.declarations = declared.clone();
+        for store in self.namespaces.values_mut() {
+            store.declarations = declared.clone();
+        }
         self.declarations = declared;
         Ok(self)
     }

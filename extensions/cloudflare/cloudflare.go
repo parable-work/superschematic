@@ -91,7 +91,8 @@ type Extension struct {
 	GitHub GitHub
 
 	// Getenv reads the shell's environment: TokenEnv and PassphraseEnv.
-	// Nil is os.Getenv.
+	// Nil is os.Getenv. A seam handed a run reads the run's Env first
+	// (forRun).
 	Getenv func(string) string
 
 	// Now is the clock a manifest's history copy is named by; nil is
@@ -260,6 +261,27 @@ func (e Extension) getenv(key string) string {
 		return e.Getenv(key)
 	}
 	return os.Getenv(key)
+}
+
+// forRun returns the extension a seam called with run reads its variables
+// through: run.Env first, then the shell's environment (registry.Run.Env,
+// D63, issue #643). When the cloudflare target serves a guest of an
+// environment whose target is another provider's, the core hands its
+// provider's credentials, such as CLOUDFLARE_API_TOKEN, in run.Env, since
+// the shell signs in to the environment's target. A run of the target's
+// own environment carries none, and reads the shell alone.
+func (e Extension) forRun(run registry.Run) Extension {
+	if len(run.Env) == 0 {
+		return e
+	}
+	shell := e.getenv
+	e.Getenv = func(key string) string {
+		if value, ok := run.Env[key]; ok {
+			return value
+		}
+		return shell(key)
+	}
+	return e
 }
 
 // now is the extension's clock.

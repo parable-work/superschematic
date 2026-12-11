@@ -224,6 +224,7 @@ func checkGraphMember(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 				r.errorf(td.Owner, "%s: field %s collides with the field @graphMember released adds to %s", td.Name, name, released)
 			}
 		}
+		checkReleasedColumns(schema, td, root, released, r)
 		for _, fd := range td.Fields {
 			// An Encrypted<T> column's envelope is bound to its table and
 			// its row's key (D85), so the copy a release writes could not
@@ -355,6 +356,29 @@ func checkMemberColumns(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 				r.errorf(parent.Owner, "%s.%s: HasMany<%s> adds the column %s to %s, a @graphMember, and a version graph's descriptor declares a member's own fields alone, so no row of the member could be saved; declare the relation on %s (a Relation<%s> field whose column is %s)", parent.Name, fd.Name, td.Name, column, td.Name, td.Name, parent.Name, column)
 				break
 			}
+		}
+	}
+}
+
+// checkReleasedColumns holds the columns of member's content fields, which
+// its released table copies, to the columns that table adds beside them
+// (D139): its own id, the member's root column, and the entity_key,
+// commit_id and sequence of versiongraph.ReleasedFields. A field of one of those
+// names is refused where checkGraphMember checks the names; a field whose
+// column @column names (D85) is held here.
+func checkReleasedColumns(schema *ir.Schema, member, root *ir.TypeDef, released string, r *Result) {
+	added := map[string]bool{"id": true, graphdesc.EntityKeyColumn: true, "commit_id": true, "sequence": true}
+	for _, fd := range member.Fields {
+		if relatesTo(fd, root.Name) {
+			added[sqlutil.ColumnNameIn(schema, fd)] = true
+		}
+	}
+	for _, fd := range member.Fields {
+		if !versiongraph.ReleasedContent(fd, root.Name) || slices.Contains(versiongraph.ReleasedFields, fd.Name) {
+			continue
+		}
+		if column := sqlutil.ColumnNameIn(schema, fd); added[column] {
+			r.errorf(member.Owner, "%s.%s: its column is %s, a column @graphMember released adds to %s; give it another name with @column", member.Name, fd.Name, column, released)
 		}
 	}
 }

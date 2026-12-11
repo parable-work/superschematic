@@ -14,7 +14,7 @@
 
 export type * from './contract.js';
 export { encode, raw, RawJson, JSON_CODEC, type Codec } from './json.js';
-export { loadHandler, loadHandlerSync, HandlerError, WASM_FILE, type HandlerErrorCode, type HandlerModule, type Operation, type WasmSource } from './wasm.js';
+export { loadHandler, loadHandlerSync, HandlerError, WASM_FILE, type HandlerErrorCode, type HandlerModule, type InvocationPolicy, type Operation, type WasmSource } from './wasm.js';
 export { serve, serveAsync, runDue, runDueAsync, refusalOf, RefusalError, type AsyncStore, type Fresh, type Outcome, type Ran, type ServeOptions, type Store } from './host.js';
 export { MemoryStore, SqliteStore, LAYOUT_VERSION, type SqlValue, type SqliteConnection, type SqliteStatement } from './store.js';
 export {

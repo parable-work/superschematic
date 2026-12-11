@@ -22,9 +22,10 @@
 //! a page's results in place. shop-stock's stock list has both, since
 //! `listStock` pages and filters by `low` (#1201), so with the runtime its
 //! filter, its page links and its page size render the list again in
-//! place. Without a bundle there, as when `stack dev`
-//! runs the app from its build, `serve` says so and serves the pages
-//! without the runtime: a live list is a GET form that loads the page.
+//! place. `stack dev` bundles it beside the binary it runs when the
+//! Topcoat CLI is on PATH. Without a bundle there, as when it is not,
+//! `serve` says so and serves the pages without the runtime: a live list
+//! is a GET form that loads the page.
 
 use acme_shop_stock_api::apps::BackofficeParts;
 use acme_shop_stock_topcoat::RouterBuilderShopStockExt;

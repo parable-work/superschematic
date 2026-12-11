@@ -1240,7 +1240,12 @@ An environment on the [workerd target](/superschematic/guides/stacks/#self-host-
 runs too: dev bundles it with Bun and serves it with `workerd serve` on
 `127.0.0.1`, applies its D1 databases' migrations through the bundle's
 admin hook, and keeps its data in the state directory's `workerd-data`,
-which `--remove-data` removes. It serves no console.
+which `--remove-data` removes. The console serves over it read-only:
+it reads each D1 database's SQLite file, which workerd keeps under
+`workerd-data/d1/D1Database/` (the bundle's `data/d1/D1Database/` in
+multi-isolate mode), with the migration runner, shows the migration
+status as the model dev applied, keeps workerd's lines as the process
+`workerd`, and retries, drops and runs nothing.
 
 With no `--environment`, dev runs the stack's one environment on the
 local target; a stack with none runs its one environment that builds as
@@ -1312,7 +1317,8 @@ drops a queue's dead messages with the document `stack queue retry` and
 output. A write is a `POST` that carries the header
 `X-Superschematic-Console: write`, which a page of another origin cannot
 send, from the console's own origin. In an environment whose values set
-`production` the console changes nothing.
+`production` the console changes nothing, nor over a workerd
+environment, where `writes` is false and a write is refused.
 
 | Request | Answers |
 | --- | --- |
