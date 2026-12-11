@@ -91,7 +91,8 @@ type Deployable struct {
 	// Process is the process whose output holds the deployable's lines
 	// when it runs inside another rather than as a process of its own:
 	// BinaryProcess for a server or a worker of an environment that builds
-	// as one binary (D116). Empty for one whose process is named for it.
+	// as one binary (D116), WorkerdProcess for one that stack dev runs
+	// under workerd. Empty for one whose process is named for it.
 	Process string `json:"process,omitempty"`
 }
 
@@ -99,6 +100,15 @@ type Deployable struct {
 // binary (D116), whose output holds the lines of every server and worker
 // that runs inside it.
 const BinaryProcess = "binary"
+
+// WorkerdProcess names the one workerd process stack dev runs an
+// environment on the workerd target in, whose output holds the lines of
+// every server, worker, job and site of it.
+const WorkerdProcess = "workerd"
+
+// workerdTarget is the target whose environment stack dev runs as one
+// workerd process.
+const workerdTarget = "workerd"
 
 // Database is a database deployable and the DB services it hosts.
 type Database struct {
@@ -267,8 +277,11 @@ func Describe(env *ir.ResolvedEnvironment, services map[string]Service) (*Enviro
 			Dialect:  d.Dialect,
 			Exposed:  d.Exposed,
 		}
-		if d.InBinary() {
+		switch {
+		case d.InBinary():
 			deployable.Process = BinaryProcess
+		case env.Target == workerdTarget && slices.Contains(workerdKinds, d.Kind):
+			deployable.Process = WorkerdProcess
 		}
 		out.Deployables = append(out.Deployables, deployable)
 		switch d.Kind {
@@ -300,6 +313,10 @@ func Describe(env *ir.ResolvedEnvironment, services map[string]Service) (*Enviro
 	})
 	return out, nil
 }
+
+// workerdKinds are the kinds of deployable that run inside the workerd
+// process.
+var workerdKinds = []ir.DeployableKind{ir.DeployableServer, ir.DeployableWorker, ir.DeployableDeriver, ir.DeployableJob, ir.DeployableSite}
 
 // describeDatabase describes database d and the queues of the DB services
 // it hosts.

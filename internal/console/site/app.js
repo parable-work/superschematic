@@ -125,7 +125,7 @@ async function overview() {
     h('td', {}, `${j.timeoutSeconds}s`), h('td', {}, String(j.retries || 0)))));
   show(
     h('h1', {}, `${env.stack} · ${env.environment}`),
-    facts([['Target', env.target], ['Writes', env.writes ? 'retry, drop and run' : 'none: production']]),
+    facts([['Target', env.target], ['Writes', env.writes ? 'retry, drop and run' : (env.production ? 'none: production' : 'none: this console only reads')]]),
     h('h2', {}, 'Deployables'), deployables,
     databases.flat(),
     h('h2', {}, 'Queues'), queues,
@@ -298,7 +298,7 @@ async function jobPage(name) {
   show(h('h1', {}, `Job ${name}`),
     facts([['API', runs.api], ['Job', runs.job], ['Schedule', runs.schedule ? `${runs.schedule} (${runs.timeZone})` : 'on demand'],
       ['Timeout', `${runs.timeoutSeconds}s`], ['Retries', String(runs.retries || 0)], ['Output', link(`#/output/${enc(name)}`, 'its lines')]]),
-    h('div', { class: 'toolbar' }, run, environment.writes ? null : h('span', { class: 'muted' }, 'production: the console runs nothing')), result,
+    h('div', { class: 'toolbar' }, run, environment.writes ? null : h('span', { class: 'muted' }, environment.production ? 'production: the console runs nothing' : 'this console runs nothing')), result,
     h('h2', {}, 'Runs'),
     table(['Started', 'Trigger', 'Outcome', 'Tries', 'Finished', 'Error'], runs.runs.map((r) => h('tr', {},
       h('td', {}, r.startedAt), h('td', {}, r.trigger),

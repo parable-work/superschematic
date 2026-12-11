@@ -30,6 +30,9 @@ import (
 // document, and a job's run, with stack run's. It answers on loopback
 // alone. Over an environment that builds as one binary (D116) it reads and
 // changes the binary's SQLite files (local.SQLiteFiles) and runs no job.
+// Over an environment on the workerd target it reads the SQLite files
+// workerd keeps for each D1 database (workerdConsoleLive) and changes
+// nothing.
 
 // The local provisioner's reads and runs the console makes
 // (local.Provisioner's MigrationStatus, Read, Queue, RunJobFor and
@@ -109,6 +112,13 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 	if err != nil {
 		return nil, err
 	}
+	// A console whose live source changes nothing, as over a workerd
+	// environment's D1 files, only reads, and its pages offer no write.
+	_, queues := live.(console.QueueRunner)
+	_, jobs := live.(console.JobRunner)
+	if !queues && !jobs {
+		described.Writes = false
+	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
@@ -145,8 +155,11 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 // consoleWrites says what the console changes over the environment
 // described, with live: what the command line may, as far as live runs it.
 func consoleWrites(described *console.Environment, live console.Live) string {
-	if !described.Writes {
+	switch {
+	case !described.Writes && described.Production:
 		return "it changes nothing in a production environment"
+	case !described.Writes:
+		return "it changes nothing"
 	}
 	_, queues := live.(console.QueueRunner)
 	_, jobs := live.(console.JobRunner)

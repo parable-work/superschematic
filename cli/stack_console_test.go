@@ -335,7 +335,8 @@ func TestConsoleWrites(t *testing.T) {
 	}{
 		{open, consoleLive{}, "it retries and drops a queue's dead messages and runs a job"},
 		{open, local.SQLiteFiles{}, "it retries and drops a queue's dead messages, and runs no job"},
-		{&console.Environment{}, local.SQLiteFiles{}, "it changes nothing in a production environment"},
+		{&console.Environment{Production: true}, local.SQLiteFiles{}, "it changes nothing in a production environment"},
+		{&console.Environment{}, workerdConsoleLive{}, "it changes nothing"},
 	} {
 		if got := consoleWrites(tc.env, tc.live); got != tc.want {
 			t.Errorf("consoleWrites(%T) = %q; want %q", tc.live, got, tc.want)

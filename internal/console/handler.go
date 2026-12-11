@@ -267,7 +267,11 @@ func Serve(cfg Config) http.Handler {
 				return
 			}
 			if !env.Writes {
-				writeError(w, http.StatusForbidden, "environment %s is production: the console changes nothing in it", env.Environment)
+				if env.Production {
+					writeError(w, http.StatusForbidden, "environment %s is production: the console changes nothing in it", env.Environment)
+				} else {
+					writeError(w, http.StatusForbidden, "this console only reads environment %s: it changes nothing in it", env.Environment)
+				}
 				return
 			}
 		default:

@@ -1639,6 +1639,21 @@ with retry and drop. The output page keeps the binary's lines as one
 process, `binary`, since every server and worker of it writes there. The
 binary runs no job, so the console runs none.
 
+An environment on the workerd target gets the console too, read-only.
+workerd keeps each D1 database as a SQLite file: with the composed
+`wrangler.jsonc` under `workerd-data/d1/D1Database/` in the state
+directory, with the multi-isolate `workerd.capnp` under the bundle's
+`data/d1/D1Database/`, each named for the Durable Object workerd runs the
+database as. The console reads a table's rows and a queue's messages
+from that file with the migration runner, while workerd holds it, since
+`superschematic-migrate read` refuses a D1 database. The migration status
+it shows is the model `stack dev` applied through workerd's admin hook,
+which it records beside the state. It offers no retry, drop or run: a
+write to the file behind workerd's back is not one workerd sees, and
+workerd runs the jobs. The output page keeps workerd's lines as one
+process, `workerd`. A Postgres database the bundle reaches over its URL
+is not shown.
+
 ## What environment.json holds
 
 The resolved environment is what a provisioner reads, and it is stable:
@@ -3126,7 +3141,7 @@ When `workerd.kubernetes` is set, resolution lowers to pinned Pulumi `kubernetes
 ### Migrations, TLS, observability, and boundaries
 
 - **Postgres (`workerd.postgres`)**: Connects over direct TCP (`<FIELD>_URL`, no Hyperdrive required). `stack deploy` runs `superschematic-migrate apply` against `WORKERD_POSTGRES_URL_<SERVICE>` (or `DATABASE_URL`).
-- **D1 (`workerd.d1`)**: Run `superschematic stack dev --env <workerd-env>` to boot the generated bundle locally and automatically diff and apply SQLite D1 migrations over the live admin hook. During `stack deploy`, `extensions/workerd` runs expand and contract phases automatically against `POST <WORKERD_ADMIN_URL>/__superschematic/admin/d1-migrate` authenticated with `WORKERD_MIGRATE_TOKEN`.
+- **D1 (`workerd.d1`)**: Run `superschematic stack dev --env <workerd-env>` to boot the generated bundle locally and automatically diff and apply SQLite D1 migrations over the live admin hook; it serves the read-only [console](#the-console) over the D1 databases' files. During `stack deploy`, `extensions/workerd` runs expand and contract phases automatically against `POST <WORKERD_ADMIN_URL>/__superschematic/admin/d1-migrate` authenticated with `WORKERD_MIGRATE_TOKEN`.
 - **Multi-isolate `.capnp` mode (`isolateMode: "multi-isolate"`)**: Set `workerd: { mode: "single", isolateMode: "multi-isolate" }` to emit a `workerd.capnp` topology with a lightweight edge `router` isolate and separate V8 isolates (`dist/<server>/main.js`) per server — each holding strictly its own bindings and secrets and calling downstream servers over Cap'n Proto service bindings.
 - **Tailscale BYO hosts (`tailscale.host` with `runtime: "workerd"`)**: Place a TypeScript server on `tailscale.host` with `runtime: "workerd"` to ship a deterministic `workerd` bundle tarball over Tailscale SSH under `systemd` or `launchd` with atomic symlink rollout and `/healthz` rollback. Setting `workerd: { clusterBucket: "s3://...", clusterPort: 7000 }` automatically binds `--cluster-addr` / `--cluster-advertise` to each peer's private Tailscale IPv4 (`tailscale ip -4`) and synthesizes least-privilege peer-to-peer ACL grants on the cluster port.
 - **TLS & Observability**: `workerd` does not terminate ACME TLS or emit Workers Logs; terminate TLS at your Ingress, Gateway, Caddy, or Tailscale layer, and configure `workerd.telemetry` to export OTLP traces via `workers-telemetry.ts`.
