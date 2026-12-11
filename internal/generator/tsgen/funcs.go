@@ -267,7 +267,7 @@ func digitRulesCheck(field FieldInfo) string {
 	if field.IsArray {
 		fmt.Fprintf(&b, "  if (Array.isArray(%s)) {\n    %s.forEach((item, index) => check%s(item, `%s[${index}]`));\n  }", value, value, field.TSName, field.Name)
 	} else {
-		fmt.Fprintf(&b, "  check%s(%s, %q);", field.TSName, value, field.Name)
+		fmt.Fprintf(&b, "  check%s(%s, %s);", field.TSName, value, tsutil.QuoteDouble(field.Name))
 	}
 	return b.String()
 }

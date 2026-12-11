@@ -22,6 +22,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -557,7 +558,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		output.CompositeDefaults = append(output.CompositeDefaults, CompositeDefaultInfo{
 			FunctionName: "default" + codegen.ToPascalCase(def.Name),
 			Type:         def.Type,
-			JSONLiteral:  strconv.Quote(def.CanonicalJSON),
+			JSONLiteral:  tsutil.QuoteDouble(def.CanonicalJSON),
 		})
 	}
 

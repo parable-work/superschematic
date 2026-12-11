@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -183,7 +182,7 @@ func (m *MCPInfo) BridgedAuth() string {
 	var names []string
 	for _, b := range m.Bridged {
 		if b.RequiresAuth {
-			names = append(names, strconv.Quote(b.Name))
+			names = append(names, rustutil.Quote(b.Name))
 		}
 	}
 	return strings.Join(names, ", ")

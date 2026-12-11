@@ -15,7 +15,6 @@ import (
 	"embed"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -534,7 +533,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		output.CompositeDefaults = append(output.CompositeDefaults, CompositeDefaultInfo{
 			FunctionName: "default_" + codegen.ToSnakeCase(def.Name),
 			Type:         def.Type,
-			JSONLiteral:  strconv.Quote(def.CanonicalJSON),
+			JSONLiteral:  rustutil.Quote(def.CanonicalJSON),
 		})
 	}
 

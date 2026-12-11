@@ -73,7 +73,7 @@ func rustInnerLiteral(raw string, kind codegen.DefaultLiteralKind, field FieldIn
 			// or a DateTime, cannot carry a raw string literal.
 			return "", false
 		}
-		return strconv.Quote(raw) + ".to_string()", true
+		return rustutil.Quote(raw) + ".to_string()", true
 	case codegen.DefaultLiteralEnum:
 		variant, ok := rustEnumVariantForValue(field.Type, raw, enums)
 		if !ok {

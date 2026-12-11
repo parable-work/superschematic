@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -128,7 +128,7 @@ func (u ORMUse) HasMember() bool {
 func (u ORMUse) ViewFields() string {
 	quoted := make([]string, len(u.View))
 	for i, field := range u.View {
-		quoted[i] = strconv.Quote(field)
+		quoted[i] = tsutil.QuoteDouble(field)
 	}
 	return strings.Join(quoted, " | ")
 }

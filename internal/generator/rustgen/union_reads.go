@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/rustutil"
 )
 
 // rustReadInterpreter is the Rust interpreter of the structural predicate
@@ -192,9 +193,9 @@ func renderRustReads(model *codegen.ReadModel, scalarFns map[string]string, norm
 	b.WriteString("static READ_TYPES: &[ReadType] = &[\n")
 	for _, t := range model.Types {
 		strict := t.Strict || denyUnknown[t.Name]
-		b.WriteString("    ReadType {\n        name: " + strconv.Quote(t.Name) + ",\n        strict: " + strconv.FormatBool(strict) + ",\n        fields: &[\n")
+		b.WriteString("    ReadType {\n        name: " + rustutil.Quote(t.Name) + ",\n        strict: " + strconv.FormatBool(strict) + ",\n        fields: &[\n")
 		for _, f := range t.Fields {
-			b.WriteString("            ReadField { name: " + strconv.Quote(f.Name) + ", required: " + strconv.FormatBool(f.Required) +
+			b.WriteString("            ReadField { name: " + rustutil.Quote(f.Name) + ", required: " + strconv.FormatBool(f.Required) +
 				", depth: " + strconv.Itoa(f.Depth) + ", is_map: " + strconv.FormatBool(f.Map) + ", kind: " + rustReadKind(f, scalarFns, normScalars, hasNormalizers) + " },\n")
 		}
 		b.WriteString("        ],\n    },\n")
@@ -203,15 +204,15 @@ func renderRustReads(model *codegen.ReadModel, scalarFns map[string]string, norm
 	for _, u := range model.Unions {
 		discriminator := "None"
 		if u.IsDiscriminated() {
-			discriminator = "Some(" + strconv.Quote(u.Discriminator) + ")"
+			discriminator = "Some(" + rustutil.Quote(u.Discriminator) + ")"
 		}
-		b.WriteString("    ReadUnion {\n        name: " + strconv.Quote(u.Name) + ",\n        discriminator: " + discriminator + ",\n        members: &[\n")
+		b.WriteString("    ReadUnion {\n        name: " + rustutil.Quote(u.Name) + ",\n        discriminator: " + discriminator + ",\n        members: &[\n")
 		for _, m := range u.Members {
 			tags := make([]string, len(m.Tags))
 			for i, tag := range m.Tags {
-				tags[i] = "(" + strconv.Quote(tag.Field) + ", " + strconv.Quote(tag.Value) + ")"
+				tags[i] = "(" + rustutil.Quote(tag.Field) + ", " + rustutil.Quote(tag.Value) + ")"
 			}
-			b.WriteString("            ReadMember { type_name: " + strconv.Quote(m.Type) + ", tag: " + strconv.Quote(m.Tag) +
+			b.WriteString("            ReadMember { type_name: " + rustutil.Quote(m.Type) + ", tag: " + rustutil.Quote(m.Tag) +
 				", fields: &[" + strings.Join(quoteAll(m.Fields), ", ") + "], tags: &[" + strings.Join(tags, ", ") + "] },\n")
 		}
 		b.WriteString("        ],\n    },\n")
@@ -255,15 +256,15 @@ func rustReadKind(f codegen.ReadField, scalarFns map[string]string, normScalars 
 		if hasNormalizers {
 			norm := "None"
 			if normScalars[f.Scalar] && scalarFns[f.Scalar] != "" {
-				norm = "Some(" + strconv.Quote(f.Scalar) + ")"
+				norm = "Some(" + rustutil.Quote(f.Scalar) + ")"
 			}
-			return "ReadKind::Scalar(" + strconv.Quote(f.ScalarJSON) + ", " + check + ", " + norm + ")"
+			return "ReadKind::Scalar(" + rustutil.Quote(f.ScalarJSON) + ", " + check + ", " + norm + ")"
 		}
-		return "ReadKind::Scalar(" + strconv.Quote(f.ScalarJSON) + ", " + check + ")"
+		return "ReadKind::Scalar(" + rustutil.Quote(f.ScalarJSON) + ", " + check + ")"
 	case codegen.ReadObject:
-		return "ReadKind::Object(" + strconv.Quote(f.Ref) + ")"
+		return "ReadKind::Object(" + rustutil.Quote(f.Ref) + ")"
 	case codegen.ReadUnionKind:
-		return "ReadKind::Union(" + strconv.Quote(f.Ref) + ")"
+		return "ReadKind::Union(" + rustutil.Quote(f.Ref) + ")"
 	case codegen.ReadNull:
 		return "ReadKind::Null"
 	}
@@ -274,7 +275,7 @@ func rustReadKind(f codegen.ReadField, scalarFns map[string]string, normScalars 
 func quoteAll(values []string) []string {
 	quoted := make([]string, len(values))
 	for i, v := range values {
-		quoted[i] = strconv.Quote(v)
+		quoted[i] = rustutil.Quote(v)
 	}
 	return quoted
 }

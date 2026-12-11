@@ -3,7 +3,6 @@ package rustrestgen
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -560,7 +559,7 @@ func (w *DepsWiring) McpTaskTableExpr() string {
 	if w.McpTasks == "mcp_task" {
 		return "&McpTaskTable::DEFAULT"
 	}
-	return "&McpTaskTable {\n            table: " + strconv.Quote(w.McpTasks) + ",\n            ..McpTaskTable::DEFAULT\n        }"
+	return "&McpTaskTable {\n            table: " + rustutil.Quote(w.McpTasks) + ",\n            ..McpTaskTable::DEFAULT\n        }"
 }
 
 // mcpEventsTenant is the tenant column of an @mcpEvents table that is
@@ -581,10 +580,10 @@ func (w *DepsWiring) McpEventLogTableExpr() string {
 	}
 	fields := ""
 	if w.McpEventLog != "mcp_event_log" {
-		fields += "            table: " + strconv.Quote(w.McpEventLog) + ",\n"
+		fields += "            table: " + rustutil.Quote(w.McpEventLog) + ",\n"
 	}
 	if w.McpEventLogTenant != "" {
-		fields += "            tenant: Some(" + strconv.Quote(w.McpEventLogTenant) + "),\n"
+		fields += "            tenant: Some(" + rustutil.Quote(w.McpEventLogTenant) + "),\n"
 	}
 	return "&McpEventLogTable {\n" + fields + "            ..McpEventLogTable::DEFAULT\n        }"
 }
@@ -597,10 +596,10 @@ func (w *DepsWiring) McpEventSubscriptionTableExpr() string {
 	}
 	fields := ""
 	if w.McpEventSubscriptions != "mcp_event_subscription" || w.McpEventSubscription != "McpEventSubscription" {
-		fields += "                type_name: " + strconv.Quote(w.McpEventSubscription) + ",\n                table: " + strconv.Quote(w.McpEventSubscriptions) + ",\n"
+		fields += "                type_name: " + rustutil.Quote(w.McpEventSubscription) + ",\n                table: " + rustutil.Quote(w.McpEventSubscriptions) + ",\n"
 	}
 	if w.McpEventSubscriptionsTenant != "" {
-		fields += "                tenant: Some(" + strconv.Quote(w.McpEventSubscriptionsTenant) + "),\n"
+		fields += "                tenant: Some(" + rustutil.Quote(w.McpEventSubscriptionsTenant) + "),\n"
 	}
 	return "&McpEventSubscriptionTable {\n" + fields + "                ..McpEventSubscriptionTable::DEFAULT\n            }"
 }

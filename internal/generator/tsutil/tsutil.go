@@ -58,6 +58,13 @@ func Quote(s string) string {
 	return "'" + EscapeSingleQuoted(s) + "'"
 }
 
+// QuoteDouble writes s as a double-quoted TypeScript string literal, which
+// is a JSON string too. Go's strconv.Quote is not one: it writes \a, \x7f
+// and \U0001xxxx escapes JavaScript reads otherwise.
+func QuoteDouble(s string) string {
+	return `"` + EscapeString(s) + `"`
+}
+
 // EscapeTemplateLiteral escapes s for a TypeScript template literal, which
 // holds its newlines as they are: a backslash, a backquote and the ${ that
 // would start a substitution are escaped.
