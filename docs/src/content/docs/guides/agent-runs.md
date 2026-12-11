@@ -154,7 +154,9 @@ matcher, with the permission names its API's catalog lists as
 `behaviorPermissions`. A stack's server does this when the implementation
 exports `permissionMatcher`, unless `createAgentOptions` names its own. The run then holds, for the core, each of those
 names the matcher grants it, and no other. Without a matcher the core
-checks the run's own permissions by its dotted rule.
+checks the run's own permissions by its dotted rule. The same matcher
+decides the administration's checks: who may pause, define or budget an
+agent, decide an approval or steer a run.
 
 Only the dispatcher resolves a run's token. `grantAuthenticator`, the
 authenticator of an app's parties, answers it 401: as its grant's holder

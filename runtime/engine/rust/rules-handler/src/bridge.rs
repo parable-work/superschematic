@@ -306,6 +306,7 @@ impl Bridge<'_> {
                 key,
                 use_id,
                 table,
+                ..
             } => {
                 self.check_readable(own, caller, type_name)?;
                 let read = StoreRead::SubRows {

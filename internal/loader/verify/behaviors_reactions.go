@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -448,10 +450,17 @@ func reactionsSet(schema *ir.Schema, reg *registry.Registry, target, heard *ir.T
 		}
 		raw := bytes.TrimSpace(set[name])
 		var read struct {
-			Field *string        `json:"field"`
-			Next  *reactionsNext `json:"next"`
+			Field   *string         `json:"field"`
+			Next    *reactionsNext  `json:"next"`
+			Literal json.RawMessage `json:"literal"`
+			Key     *bool           `json:"key"`
 		}
 		isObject := len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &read) == nil
+		explicit := false
+		if isObject && read.Literal != nil {
+			// { literal } is the value as it is, whatever its type (#818).
+			raw, isObject, explicit = bytes.TrimSpace(read.Literal), false, true
+		}
 		switch {
 		case string(raw) == "null":
 			if field.field != nil && field.field.Required {
@@ -476,11 +485,44 @@ func reactionsSet(schema *ir.Schema, reg *registry.Registry, target, heard *ir.T
 			if why := reactionsCopies(heard, from, field); why != "" {
 				return fmt.Sprintf("then.set.%s reads field %s of %s, %s", name, *read.Field, heard.Name, why)
 			}
+		case isObject && read.Key != nil:
+			if heard == nil {
+				continue
+			}
+			if why := reactionsKeyFits(schema, heard, field); why != "" {
+				return fmt.Sprintf("then.set.%s is { key }, the key of the %s the rule heard, and %s", name, heard.Name, why)
+			}
 		default:
-			if why := reactionsLiteral(schema, field, raw); why != "" {
-				return fmt.Sprintf("then.set.%s is %s, and %s", name, compactJSON(raw), why)
+			if why := reactionsLiteral(schema, field, raw, explicit); why != "" {
+				return fmt.Sprintf("then.set.%s is %s, and %s", name, compactJSON(set[name]), why)
 			}
 		}
+	}
+	return ""
+}
+
+// reactionsKeyFits is why the key of a row of heard does not fit to, the
+// field a then sets to { key } (#818), the reason after "the key of the
+// <heard> the rule heard, and ", or "": to is a to-one relation to heard,
+// or a field of one value of the key's type.
+func reactionsKeyFits(schema *ir.Schema, heard *ir.TypeDef, to *reactionsOwn) string {
+	if to.relation != "" {
+		if to.relation == heard.Name {
+			return ""
+		}
+		return fmt.Sprintf("%s is a relation to %s: { key } fits a relation to %s", to.name, to.relation, heard.Name)
+	}
+	key := keyField(heard)
+	if key == nil {
+		return fmt.Sprintf("%s has no key", heard.Name)
+	}
+	fd := to.field
+	if fd == nil || fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField || fd.TypeRef.Name != key.TypeRef.Name {
+		what := to.column.Type
+		if fd != nil {
+			what = typeName(fd.TypeRef)
+		}
+		return fmt.Sprintf("%s holds %s, where the key is %s: { key } fits a relation to %s or a %s field", to.name, what, typeName(key.TypeRef), heard.Name, typeName(key.TypeRef))
 	}
 	return ""
 }
@@ -617,13 +659,17 @@ func reactionsCopies(heard *ir.TypeDef, from, to *reactionsOwn) string {
 // it, the reason after "then.set.<field> is <literal>, and ", or "" (#818):
 // an enum takes one of its members, a string field a string, a boolean
 // field true or false, a number field a number and a Generic.Int64 a whole
-// one. Any other field, a relation, a list, a map, a UUID or a time among
-// them, takes null or a { field }: its value in the core is not the text a
-// schema writes.
-func reactionsLiteral(schema *ir.Schema, field *reactionsOwn, raw json.RawMessage) string {
+// one. A { literal } (explicit) takes those too, and also gives a
+// date-time field the ISO 8601 text of an instant, with its offset, a wall
+// date-time (Temporal.LocalDateTime) its text, a UUID field a UUID's
+// hyphenated text and a Generic.JSON field any value: the core converts
+// the first three to the values it holds them as. Any other field, a
+// relation, a list, a map or a JSON field of a type among them, takes
+// null, a { field } or, for a relation, a { key }.
+func reactionsLiteral(schema *ir.Schema, field *reactionsOwn, raw json.RawMessage, explicit bool) string {
 	var literal any
 	if json.Unmarshal(raw, &literal) != nil {
-		return fmt.Sprintf("%s takes a string, a number, a boolean, null or { field }", field.name)
+		return fmt.Sprintf("%s takes a string, a number, a boolean, null, { literal } or { field }", field.name)
 	}
 	only := func(what string) string {
 		return fmt.Sprintf("%s is %s: a set gives it null, or a { field } of the instance the rule heard", field.name, what)
@@ -631,7 +677,7 @@ func reactionsLiteral(schema *ir.Schema, field *reactionsOwn, raw json.RawMessag
 	fd := field.field
 	switch {
 	case field.relation != "":
-		return only("a relation to " + field.relation)
+		return fmt.Sprintf("%s is a relation to %s: a set gives it null, a { field } or the { key } of the instance the rule heard, or a { next }", field.name, field.relation)
 	case fd == nil:
 		return only("a " + field.column.Type + " field")
 	case fd.TypeRef.IsArray || fd.TypeRef.IsMap:
@@ -669,13 +715,47 @@ func reactionsLiteral(schema *ir.Schema, field *reactionsOwn, raw json.RawMessag
 		fits = ok && n == float64(int64(n))
 		takes = "a whole number"
 	default:
-		return only("a " + name + " field")
+		convert := behaviorlayout.ConvertOf(name)
+		var form string
+		switch {
+		case convert == behaviorlayout.ConvertEpochMillis:
+			text, ok := literal.(string)
+			_, err := time.Parse(time.RFC3339Nano, text)
+			fits, form = ok && err == nil, "the ISO 8601 text of an instant, with its offset (2026-01-01T09:00:00Z)"
+		case convert == behaviorlayout.ConvertLocalDateTime:
+			text, ok := literal.(string)
+			fits, form = ok && reactionsWallText.MatchString(text), "a wall date-time's text (2026-01-01T09:00:00)"
+		case reactionsUUIDTypes[name]:
+			text, ok := literal.(string)
+			fits, form = ok && reactionsUUIDText.MatchString(text), "a UUID's hyphenated text"
+		case name == "Generic.JSON":
+			fits, form = true, "any JSON value"
+		default:
+			return only("a " + name + " field")
+		}
+		if !explicit {
+			return fmt.Sprintf("%s is a %s field: a set gives it { literal: ... }, %s", field.name, name, form)
+		}
+		takes = form
 	}
 	if fits {
 		return ""
 	}
 	return fmt.Sprintf("%s is a %s field, which takes %s", field.name, name, takes)
 }
+
+// reactionsUUIDTypes are the IR types a { literal } gives a UUID's
+// hyphenated text, which the core holds in base62 (D79).
+var reactionsUUIDTypes = map[string]bool{"Identity.UUID": true, "Identity.UserID": true}
+
+// reactionsUUIDText is a UUID's hyphenated text, of either case.
+var reactionsUUIDText = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
+
+// reactionsWallText is a wall date-time's text as the core's
+// civil::wall_text reads it: a date, T, t or a space, the hours and
+// minutes, then the seconds and a fraction of up to nine digits or none,
+// and no zone or offset.
+var reactionsWallText = regexp.MustCompile(`^\d{4,}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?$`)
 
 // reactionsSelf is a rule on the row itself as the circles its rules make
 // read it (#818): its number; what it hears of the row, a move of the
@@ -730,9 +810,10 @@ func reactionsSelfOf(n int, rule reactionsRule, onStatus bool, own string) react
 // reactionsFires reports whether what one rule on the row itself does can
 // set another off, as superschematic_rules_behaviors::reactions::fires
 // does: a move into the state the other hears, or any state when it names
-// none; a set of the field the other hears, to the value it names, to any
-// value when it names none, or to a { field }. A set of null moves a field
-// to no value, which no to names.
+// none; a set of the field the other hears, to the value it names (a {
+// literal }'s value among them), to any value when it names none, or to a
+// { field }, a { next } or a { key }. A set of null moves a field to no
+// value, which no to names.
 func reactionsFires(from, to reactionsSelf) bool {
 	given := len(bytes.TrimSpace(to.to)) > 0
 	if from.set == nil {
@@ -750,8 +831,14 @@ func reactionsFires(from, to reactionsSelf) bool {
 		return false
 	}
 	raw = bytes.TrimSpace(raw)
+	var literal struct {
+		Literal json.RawMessage `json:"literal"`
+	}
+	if len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &literal) == nil && literal.Literal != nil {
+		raw = bytes.TrimSpace(literal.Literal)
+	}
 	switch {
-	case len(raw) > 0 && raw[0] == '{':
+	case len(raw) > 0 && raw[0] == '{' && literal.Literal == nil:
 		return true
 	case string(raw) == "null":
 		return !given

@@ -111,8 +111,8 @@ pub use namespace::{
 pub use patch::merge_patch;
 pub use permissions::{covers, has_any_permission, DottedPermissions, PermissionMatcher};
 pub use reads::{
-    key_of, Answer, Answered, Answers, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow,
-    SubRow, TableRef, LINKED_PAGE,
+    key_of, Answer, Answered, Answers, Condition, KeyedRow, LinkedRows, LockKey, ReadRequest, Row,
+    SharedRow, SubRow, TableRef, LINKED_PAGE,
 };
 pub use refusal::{
     Code, ConfigIssue, ConfigIssueKind, Refusal, SchemaChange, SchemaIssue, ValidationIssue, Veto,

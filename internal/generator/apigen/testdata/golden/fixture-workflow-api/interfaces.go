@@ -9,6 +9,7 @@ import (
 	"context"
 	types "example.com/schemas/types/go/fixture-workflow-api"
 	"fmt"
+	runtimesession "github.com/parable-work/superschematic/runtime/http/go/session"
 )
 
 // OrderImplementation defines the interface for order namespace handlers.
@@ -22,6 +23,13 @@ type OrderImplementation interface {
 // Pass this to RegisterRoutes() to wire up your business logic.
 type Implementations struct {
 	Order OrderImplementation
+	// PermissionMatcher is the project's own permission matcher, when it
+	// has one: a stack's server passes it to RegisterRoutes as
+	// Config.PermissionMatcher, so it decides the routes' permission checks
+	// and the permissions the behaviors' core holds a caller to (D103).
+	// Optional: nil keeps the identity runtime's custom matcher when it has
+	// one, or the default dotted-path matcher.
+	PermissionMatcher runtimesession.Matcher
 }
 
 // ValidateImplementations checks that all required implementations are provided.

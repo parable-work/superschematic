@@ -1021,17 +1021,30 @@ func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Co
 }
 
 // sameRequest reports whether a and b ask for one read: each member alike,
-// a read across a table's values by their JSON text.
+// a read across a table's values and a sub-table read's condition (#588)
+// by their JSON text.
 func sameRequest(a, b ReadRequest) bool {
 	if a.Kind != b.Kind || a.Type != b.Type || a.Key != b.Key || a.UseID != b.UseID || a.Table != b.Table ||
 		a.Field != b.Field || a.Value != b.Value || a.After != b.After || a.Limit != b.Limit ||
-		len(a.Equal) != len(b.Equal) || !slices.Equal(a.Tables, b.Tables) || !slices.Equal(a.Subjects, b.Subjects) || !slices.Equal(a.Agents, b.Agents) {
+		len(a.Equal) != len(b.Equal) || len(a.Where) != len(b.Where) || !slices.Equal(a.Tables, b.Tables) || !slices.Equal(a.Subjects, b.Subjects) || !slices.Equal(a.Agents, b.Agents) {
 		return false
 	}
 	for name, value := range a.Equal {
 		other, ok := b.Equal[name]
 		if !ok || compactText(value) != compactText(other) {
 			return false
+		}
+	}
+	for field, tests := range a.Where {
+		others, ok := b.Where[field]
+		if !ok || len(tests) != len(others) {
+			return false
+		}
+		for test, operand := range tests {
+			other, ok := others[test]
+			if !ok || compactText(operand) != compactText(other) {
+				return false
+			}
 		}
 	}
 	return true
@@ -1129,7 +1142,7 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 		if table == nil {
 			return Answer{Kind: ReadKindSubRows, SubRows: []SubRow{}}, nil, nil
 		}
-		rows, raw, err := readSubRowsRaw(ctx, host.Store, table, request.Key, request.UseID, request.Table)
+		rows, raw, err := readSubRowsRaw(ctx, host.Store, table, request.Key, request.UseID, request.Table, request.Where)
 		if err != nil {
 			return Answer{}, nil, err
 		}
@@ -1265,7 +1278,7 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 						return nil, err
 					}
 				}
-				subFences, err := subRowFences(dialect, table, sub, read.Request.Key, rawRows)
+				subFences, err := subRowFences(dialect, table, sub, read.Request.Key, rawRows, read.Request.Where)
 				if err != nil {
 					return nil, err
 				}
@@ -1440,7 +1453,7 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 							return nil, err
 						}
 					}
-					subFences, err := subRowFences(dialect, table, sub, keyed.Key, rawRows)
+					subFences, err := subRowFences(dialect, table, sub, keyed.Key, rawRows, nil)
 					if err != nil {
 						return nil, err
 					}
@@ -1574,21 +1587,33 @@ func pageFences(dialect Dialect, table *Table, baseConditions []string, baseValu
 	return fences, nil
 }
 
-func subRowFences(dialect Dialect, table *Table, sub *SubTable, rowKey string, rawRows []rawSubRow) ([]Statement, error) {
+// subRowFences is the checks under a lock of a read of a sub-table's rows
+// of a row a beside-writing use made: that the rows that meet the read's
+// condition (#588), every row without one, are as many as it read, and
+// each as it read it.
+func subRowFences(dialect Dialect, table *Table, sub *SubTable, rowKey string, rawRows []rawSubRow, where Condition) ([]Statement, error) {
 	boundRow, err := keyValue(table, rowKey)
 	if err != nil {
 		return nil, err
 	}
 	if len(rawRows) == 0 {
+		clauses, binds, err := conditionClauses(dialect, table, sub, where, 2)
+		if err != nil {
+			return nil, err
+		}
 		return []Statement{{
-			Text:   fmt.Sprintf("NOT EXISTS (SELECT 1 FROM %s WHERE %s = %s)", quote(sub.Table), quote(sub.Row), placeholder(dialect, 1)),
-			Values: []any{boundRow},
+			Text:   fmt.Sprintf("NOT EXISTS (SELECT 1 FROM %s WHERE %s = %s%s)", quote(sub.Table), quote(sub.Row), placeholder(dialect, 1), andClauses(clauses)),
+			Values: append([]any{boundRow}, binds...),
 			Check:  true,
 		}}, nil
 	}
+	clauses, binds, err := conditionClauses(dialect, table, sub, where, 3)
+	if err != nil {
+		return nil, err
+	}
 	fences := []Statement{{
-		Text:   fmt.Sprintf("(SELECT COUNT(*) FROM %s WHERE %s = %s) = %s", quote(sub.Table), quote(sub.Row), placeholder(dialect, 1), placeholder(dialect, 2)),
-		Values: []any{boundRow, int64(len(rawRows))},
+		Text:   fmt.Sprintf("(SELECT COUNT(*) FROM %s WHERE %s = %s%s) = %s", quote(sub.Table), quote(sub.Row), placeholder(dialect, 1), andClauses(clauses), placeholder(dialect, 2)),
+		Values: append([]any{boundRow, int64(len(rawRows))}, binds...),
 		Check:  true,
 	}}
 	for _, raw := range rawRows {
@@ -1681,7 +1706,8 @@ func live(table *Table) string {
 // is held to change one row; a deleted row's events are written. The
 // command's own row binds its own columns from opts.OwnColumns when the
 // caller encoded them, and an update of it sets opts.NowColumns to the
-// database's clock. A create of a key the table holds is refused as
+// database's clock; an update of another row's columns sets its table's
+// UpdatedAt to that clock (#818). A create of a key the table holds is refused as
 // conflict; an event of a row whose table keeps no event queue, and a kind
 // of write the adapter does not know, refuse the command as internal.
 func statementsOf(ctx context.Context, host Host, typeName string, command Command, changes *ChangeSet, opts *ExecuteOptions, claim *Claim) ([]Statement, error) {
@@ -1776,6 +1802,12 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 					sets = append(sets, quote(column)+" = "+stampNow(dialect))
 					assignedCols[column] = true
 				}
+			} else if table.UpdatedAt != "" && len(write.Own)+len(write.Owned) > 0 && !assignedCols[table.UpdatedAt] {
+				// Another row a rule of the command writes (a Reactions
+				// set or move through a link or on each row, #818) takes
+				// the clock a repository's update stamps.
+				sets = append(sets, quote(table.UpdatedAt)+" = "+stampNow(dialect))
+				assignedCols[table.UpdatedAt] = true
 			}
 			// The version moves on with every write, the core's own: on
 			// Postgres @optimistic's trigger sets it to the same value. A

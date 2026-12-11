@@ -57,6 +57,15 @@ pub struct ArticleSummariesDerivedRederiveArgs {
     pub input: types::ArticleDerivedRederiveInput,
 }
 
+/// The arguments of article-summaries.derivedView (`GET /api/article/{id}/derived/view`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct ArticleSummariesDerivedViewArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
+}
+
 /// The arguments of ticket-triage.derivedFailedDerivations (`POST /api/ticket/derived/failed-derivations`),
 /// decoded and checked by the router. `check` makes the same checks on
 /// arguments a caller builds.
@@ -104,6 +113,15 @@ pub struct TicketTriageDerivedRederiveArgs {
     pub id: types::IdentityUUID,
     /// The request body.
     pub input: types::TicketDerivedRederiveInput,
+}
+
+/// The arguments of ticket-triage.derivedView (`GET /api/ticket/{id}/derived/view`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct TicketTriageDerivedViewArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
 }
 
 /// The arguments of ticket-triage.provenanceAccept (`POST /api/ticket/{id}/provenance/accept`),

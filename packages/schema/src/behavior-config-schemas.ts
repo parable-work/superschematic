@@ -553,6 +553,12 @@ export type ReactionsConfigSchema = {
           /** The field of the relation's schema the instances share. */
           readonly within: string;
         };
+      } | {
+        /** The value as it is: what a date-time, a UUID or a JSON field takes, as well as a string, a number, a boolean or null. A date-time is its ISO 8601 text with an offset, a UUID its hyphenated text. */
+        readonly literal: unknown;
+      } | {
+        /** The key of the instance whose write the rule heard, which a to-one relation to its schema, or a field of its key's type, takes: the instance itself for an enters or a changes rule, the linking instance for an allTerminal or an anyTerminal rule. */
+        readonly key: true;
       } };
       /** The state to move the target to. */
       readonly transition?: string;
@@ -568,6 +574,12 @@ export type ReactionsConfigSchema = {
           /** The field of the relation's schema the instances share. */
           readonly within: string;
         };
+      } | {
+        /** The value as it is: what a date-time, a UUID or a JSON field takes, as well as a string, a number, a boolean or null. A date-time is its ISO 8601 text with an offset, a UUID its hyphenated text. */
+        readonly literal: unknown;
+      } | {
+        /** The key of the instance whose write the rule heard, which a to-one relation to its schema, or a field of its key's type, takes: the instance itself for an enters or a changes rule, the linking instance for an allTerminal or an anyTerminal rule. */
+        readonly key: true;
       } };
     });
     /** What sets the rule off: one of enters, changes, allTerminal, anyTerminal, holds and revised. */

@@ -427,7 +427,7 @@
     "Project": {
       "name": "Project",
       "owner": "src/projects.schema.ts",
-      "comment": "A project (D103): its status is a Workflow, which its tasks move. It is\ndone once every task is done with success, and failed once one fails. The\nrules hear Task's writes through task.project, whoever makes them. Its\nheadline is the title of the task that last started, which that task's\nrule sets (#818).",
+      "comment": "A project (D103): its status is a Workflow, which its tasks move. It is\ndone once every task is done with success, and failed once one fails. The\nrules hear Task's writes through task.project, whoever makes them. Its\nheadline is the title of the task that last started, which that task's\nrule sets (#818), and the set stamps its updatedAt, as a repository's\nupdate would.",
       "role": "DBTable",
       "behaviors": [
         {
@@ -535,6 +535,13 @@
           "typeRef": {
             "name": "string"
           }
+        },
+        {
+          "name": "updatedAt",
+          "typeRef": {
+            "name": "Temporal.DateTime"
+          },
+          "required": true
         },
         {
           "name": "status",

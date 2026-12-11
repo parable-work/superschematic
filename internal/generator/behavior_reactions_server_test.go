@@ -505,6 +505,15 @@ func TestReactions(t *testing.T) {
 		if got := text(t, "project", "headline", pColumn); got != "" {
 			t.Fatalf("the project's headline is %q before a task starts, want none", got)
 		}
+		updatedAt := func() time.Time {
+			t.Helper()
+			var at time.Time
+			if err := pool.QueryRow(ctx, "SELECT updated_at FROM project WHERE id = $1", pColumn).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			return at
+		}
+		before := updatedAt()
 		mu.Lock()
 		woken = nil
 		mu.Unlock()
@@ -512,6 +521,11 @@ func TestReactions(t *testing.T) {
 		drive(t, func() bool { return text(t, "project", "headline", pColumn) == "Kickoff" && drained() })
 		if got := text(t, "project", "headline", pColumn); got != "Kickoff" {
 			t.Fatalf("the project's headline is %q, want the task's title", got)
+		}
+		// The set, the project's one write, stamps its updatedAt with the
+		// database's clock, as a repository's update would.
+		if after := updatedAt(); !after.After(before) {
+			t.Fatalf("the project's updatedAt is %v after the set, want later than %v", after, before)
 		}
 		if got := status(t, "project", pColumn); got != "active" {
 			t.Fatalf("the project is %s, want active still: a set moves no status", got)

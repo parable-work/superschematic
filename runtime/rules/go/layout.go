@@ -118,6 +118,14 @@ type Table struct {
 	// refused as an own field the layout lacks. Absent for a table without
 	// a scalar createdBy.
 	Audit []Column `json:"audit,omitempty"`
+	// UpdatedAt is the updatedAt column an update of a row's own or owned
+	// fields sets to the database's clock when another row's command
+	// writes it (a Reactions set or move through a link, on each row that
+	// points at the row, or on hearing a linking row, #818), as a
+	// repository's update of the row would; the command's own row takes
+	// its caller's ExecuteOptions.NowColumns instead. Empty for a table no
+	// Reactions rule writes, or with no updatedAt.
+	UpdatedAt string `json:"updatedAt,omitempty"`
 	// Uses are the table's uses, each implements use and each field use,
 	// in the type's list order.
 	Uses []Use `json:"uses"`

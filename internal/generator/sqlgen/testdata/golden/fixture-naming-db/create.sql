@@ -139,10 +139,10 @@ BEGIN
       OLD.id,
       OLD._version + 1,
       'DELETE',
-      to_jsonb(OLD) || jsonb_build_object(
+      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1,
         'updatedBy', COALESCE(
-          NULLIF(current_setting('superschematic.history_actor_id', true), '')::UUID,
+          NULLIF(pg_catalog.current_setting('superschematic.history_actor_id', true), '')::UUID,
           OLD."updatedBy"
         )
       )
@@ -152,7 +152,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO "ledgerNote_history" (id, _version, operation, data)
-  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));
+  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -192,12 +192,12 @@ BEGIN
     RAISE EXCEPTION 'lineItem_enqueue_linePosted is the trigger function of lineItem alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF TG_OP = 'UPDATE' AND NOT (OLD."amountCents" IS DISTINCT FROM NEW."amountCents") THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' AND NOT (OLD."amountCents" IS DISTINCT FROM NEW."amountCents") THEN
     RETURN NULL;
   END IF;
   IF NEW."externalId" IS NOT NULL THEN
     INSERT INTO "linePosted" ("lineId", "amountCents") VALUES (NEW.id, NEW."amountCents")
-      ON CONFLICT ("lineId") WHERE state = 'ready' DO UPDATE SET "amountCents" = excluded."amountCents", due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();
+      ON CONFLICT ("lineId") WHERE state OPERATOR(pg_catalog.=) 'ready' DO UPDATE SET "amountCents" = excluded."amountCents", due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();
   END IF;
   RETURN NULL;
 END;

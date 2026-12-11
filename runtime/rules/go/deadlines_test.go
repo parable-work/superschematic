@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -394,6 +395,92 @@ func TestTheCoreReadsARowsSubTableRows(t *testing.T) {
 			if res.Attempts != 2 {
 				t.Errorf("attempts = %d, want 2", res.Attempts)
 			}
+		}
+	})
+}
+
+// TestTheCoreReadsARowsSubTableRowsByACondition: a read of a row's
+// sub-table rows by a condition (#588) selects the rows that meet it alone,
+// in each dialect: a timestamp by its instant, a null, a list of values,
+// the key in code point order, and ne true of a NULL; a field the layout's
+// sub-table lacks is the adapter's own failure. Under a lock, SQLite holds
+// a beside-writing use's read to the rows that meet it: a concurrent write
+// of a row that does not leaves the command as it ran, and one of a row
+// that does runs it again.
+func TestTheCoreReadsARowsSubTableRowsByACondition(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createTickets(t, db)
+		insertTicket(t, db, uuidColumn, "Printer")
+		db.Exec(t, fmt.Sprintf(`INSERT INTO "ticket_timers_deadlines" (ticket_id, name, base_at, armed_from, due_at, fired) VALUES (%s, 'respond', %s, '1000', %s, %s), (%s, 'Idle', %s, 'open', NULL, NULL)`,
+			db.P(1), db.P(2), db.P(3), db.P(4), db.P(1), db.P(2)), uuidColumn, db.Timestamp(time.UnixMilli(1000)), db.Timestamp(time.UnixMilli(2500)), map[rules.Dialect]any{rules.DialectPostgres: false, rules.DialectSQLite: int64(0)}[db.Dialect])
+		layout := ticketLayout(false)
+		where := func(condition string) string {
+			return fmt.Sprintf(`{"kind":"subRows","type":"Ticket","key":%q,"useId":"Timers","table":"deadlines","where":%s}`, uuidKey, condition)
+		}
+		due, undue, armed, named, unfired := where(`{"dueAt":{"gt":2000}}`), where(`{"dueAt":{"isNull":true}}`), where(`{"armedFrom":{"in":["open","x"]}}`), where(`{"name":{"gte":"a"}}`), where(`{"fired":{"ne":true}}`)
+		core := script(t, `{"read":[`+strings.Join([]string{due, undue, armed, named, unfired}, ",")+`]}`, changed(""))
+		err := inTx(t, db, rules.Host{Core: core, Layout: layout}, nil, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.Execute(context.Background(), host, "Ticket", fire(uuidKey), nil)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		respond := `{"key":"respond","values":{"armedFrom":"1000","baseAt":1000,"dueAt":2500,"fired":false}}`
+		idle := `{"key":"Idle","values":{"armedFrom":"open","baseAt":1000}}`
+		wantJSON(t, "the answers", core.answers[1], `{"reads":[
+			{"request":`+due+`,"answer":{"subRows":[`+respond+`]},"held":0},
+			{"request":`+undue+`,"answer":{"subRows":[`+idle+`]},"held":0},
+			{"request":`+armed+`,"answer":{"subRows":[`+idle+`]},"held":0},
+			{"request":`+named+`,"answer":{"subRows":[`+respond+`]},"held":0},
+			{"request":`+unfired+`,"answer":{"subRows":[`+idle+`,`+respond+`]},"held":0}]}`)
+
+		core = script(t, `{"read":[`+where(`{"size":{"eq":1}}`)+`]}`, changed(""))
+		err = inTx(t, db, rules.Host{Core: core, Layout: layout}, nil, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.Execute(context.Background(), host, "Ticket", fire(uuidKey), nil)
+			return err
+		})
+		wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: Ticket's sub-table deadlines has no field size in the behaviors' layout"})
+
+		if db.Dialect != rules.DialectSQLite {
+			return
+		}
+		besideRun := func(write string) *rules.Result {
+			t.Helper()
+			core := script(t,
+				`{"lock":["Ticket/x"]}`, `{"read":[`+undue+`]}`, changed(""),
+				`{"lock":["Ticket/x"]}`, `{"read":[`+undue+`]}`, changed(""),
+			)
+			core.declarations = []rules.Declaration{{
+				Name:       "Timers",
+				Operations: []rules.DeclaredOperation{{Name: "fireTimer", Beside: true}},
+			}}
+			var res *rules.Result
+			err := inTx(t, db, rules.Host{Core: core, Layout: layout}, func(tx *rulestest.Tx, store rules.Store) rules.Store {
+				wrapped, _ := record(store)
+				wrapped.before = func(ctx context.Context, n int) error {
+					if n > 0 {
+						return nil
+					}
+					_, err := tx.Exec(ctx, write, uuidColumn)
+					return err
+				}
+				return wrapped
+			}, func(host rules.Host, _ *rulestest.Tx) error {
+				var err error
+				res, err = rules.Execute(context.Background(), host, "Ticket", fire(uuidKey), nil)
+				return err
+			})
+			if err != nil {
+				t.Fatalf("a beside-writing subRows read by a condition under a lock: %v", err)
+			}
+			return res
+		}
+		if res := besideRun(`UPDATE "ticket_timers_deadlines" SET armed_from = 'moved' WHERE ticket_id = ?1 AND name = 'respond'`); res.Attempts != 1 {
+			t.Errorf("attempts after a write of a row the condition leaves out = %d, want 1", res.Attempts)
+		}
+		if res := besideRun(`UPDATE "ticket_timers_deadlines" SET armed_from = 'moved' WHERE ticket_id = ?1 AND name = 'Idle'`); res.Attempts != 2 {
+			t.Errorf("attempts after a write of a row that meets the condition = %d, want 2", res.Attempts)
 		}
 	})
 }

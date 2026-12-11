@@ -275,14 +275,17 @@ with a fallback arm.
   ```json
   {"kind": "namespaceOperation", "behavior": "Comments", "operation": "inbox", "params": {"limit": 10}}
   ```
-- `Read { key }` (D104's step 4): a read of a row, which runs each use's
-  `read_view` on the row as the host has it, in list order, through the
-  reads it asks for, and runs no guard and writes nothing. Its result is
-  the fields each use computes through reads of other rows, by use id, a
-  use that computes none left out: Rollups' `values` over the rows that
-  point at the row, Dependencies' `blocked` over its blockers. A key no row
-  holds is `not_found`, and it takes no preconditions. The replayer
-  compares a record with it; no adapter serves it yet.
+- `Read { key }` (D104's step 4): a read of a row, which runs no guard
+  and writes nothing. Its result is each use's fields, by use id, a use
+  that computes none left out: for a use whose declaration computes a
+  field at a read, the ones `read_fields_at` computes from the row and its
+  own sub-tables at the command's time, its sub-tables read through the
+  exchange (Revisions' `pendingProposals`, Derived's `fields` and `stale`,
+  #587); and the ones each use's `read_view` computes through reads of
+  other rows, in list order (Rollups' `values` over the rows that point at
+  the row, Dependencies' `blocked` over its blockers), which win a field
+  both give. A key no row holds is `not_found`, and it takes no
+  preconditions. Each adapter serves it as a use's `view`.
 
   ```json
   {"kind": "read", "key": "p1"}
@@ -354,10 +357,14 @@ and field, and its version), `HasRows { type }` (`Answer::HasRows(bool)`),
 `Spec { type }` (`Answer::Spec(Option<TypeSpec>)`, a type's live version,
 which a call on another type's row binds and a behavior that reads another
 type's config reads; the core never asks it of the command's own type) and
-`SubRows { type, key, use_id, table }` (`Answer::SubRows(Vec<SubRow>)`, the
+`SubRows { type, key, use_id, table, where }` (`Answer::SubRows(Vec<SubRow>)`, the
 rows of one sub-table of one use on one row, each its `key` and its
 `values` by declared field, in key order by code point, the key's field
-left out and a NULL column absent) and `Linked { type, field, key, after,
+left out and a NULL column absent; with `where`, a `Condition`, those that
+meet it, #588: by field, the key's among them, each test's operand in the
+ORM's filter grammar, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in` and
+`isNull`, every test holding. A host may answer more rows than meet it,
+never fewer: the core keeps those that do) and `Linked { type, field, key, after,
 limit }` (`Answer::Linked(LinkedRows)`: `rows`, each a `KeyedRow` of its key
 and its `Row`, and `more`, whether rows follow), the rows of a type whose own
 field `field` holds `key`, in its key column's order, after the key `after`
@@ -395,7 +402,11 @@ them), `ctx.sub_rows(table)?` (the use's own rows of one of its sub-tables
 on its row, with the run's own writes so far applied: an insert adds, an
 update merges, a delete removes; a row the run creates has none and reads
 no host; a table the declaration does not declare is a defect),
-`ctx.read_linked(type, field, key, after)?` (one page of a linked read),
+`ctx.sub_rows_where(table, &condition)?` (those of them that meet a
+condition, #588: the host is asked for those alone while the run has
+written none of the table's rows, and for every row once it has; a field
+the table does not declare, a test the grammar lacks or an operand that
+does not fit it is a defect), `ctx.read_linked(type, field, key, after)?` (one page of a linked read),
 `ctx.read_holding(type, use_id, field, &value, after)?` (one page of a
 holding read), `ctx.read_rows(type, &equal, &tables, after)?` (one page of
 a read across a table, D104), `ctx.implementers(type, contract)?` and
@@ -646,8 +657,9 @@ and the hooks it needs, each with a default:
   the use beyond its owned columns, computed from its owned fields and its
   sub-table rows by table (the engine's computed fields: Timers'
   `deadlines`). None by default. `Core::read_fields(spec, use_id, row,
-  tables)` computes them; the replayer compares them, and no adapter serves
-  them yet (D103's Left for later).
+  tables)` computes them; the replayer compares them, and a `Read` gives
+  them, at its time, for a use whose declaration computes a field at a
+  read (#587).
 - `read_view(view)`: the fields a read of the row shows for the use that it
   computes through reads of other rows (D104's step 4), which a `Read`
   runs: Rollups' `values`, read through a linked read of the rows that
@@ -946,7 +958,11 @@ writes. For each command:
 For a `subRows` read it selects the use's sub-table rows of the row by the
 column that holds the row's key, the key's column and then the layout's
 fields, in key order (`COLLATE "C"` on Postgres), each converted as an
-owned column is. On a store whose locks are fenced (SQLite, D1) a
+owned column is. A read's condition (#588) adds a clause per test it maps
+onto a column: `eq`, `ne` and `in` on a string, number, timestamp, UUID or
+boolean column, the orders on a string (by code point), a number or a
+timestamp (by its instant, `strftime` on SQLite), and `isNull` on any. A
+test it cannot map is left out, for the core to apply. On a store whose locks are fenced (SQLite, D1) a
 `subRows` read made while the command holds a lock is held to its row's
 version: a sub-table's rows change only with a write of their row, which
 moves the version, so the check of the row's own read under the lock

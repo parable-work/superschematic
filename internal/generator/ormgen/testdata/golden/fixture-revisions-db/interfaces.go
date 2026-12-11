@@ -4,6 +4,7 @@ package orm
 
 import (
 	"context"
+	"encoding/json"
 
 	types "example.com/schemas/types/go/fixture-revisions-db"
 	"github.com/jackc/pgx/v5"
@@ -337,6 +338,10 @@ func (noOpNoteRevisionsOperations) ListProposals(_ context.Context, _ types.Iden
 	return none, ErrNotFound
 }
 
+func (noOpNoteRevisionsOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
+}
+
 func (db *NoOpDatabase) GetPolicyRepository() PolicyRepositoryInterface {
 	return db.Policy
 }
@@ -453,6 +458,10 @@ func (noOpPolicyRevisionsOperations) Reject(_ context.Context, _ types.IdentityU
 func (noOpPolicyRevisionsOperations) ListProposals(_ context.Context, _ types.IdentityUUID, _ PolicyRevisionsListProposalsParams) (*PolicyRevisionsListProposalsResult, error) {
 	var none *PolicyRevisionsListProposalsResult
 	return none, ErrNotFound
+}
+
+func (noOpPolicyRevisionsOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
 }
 
 var (

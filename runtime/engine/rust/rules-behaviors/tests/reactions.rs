@@ -553,6 +553,18 @@ fn the_config_checks_are_the_config_schema() {
                                                 }},
                                                 "required": ["next"],
                                                 "type": "object"
+                                            },
+                                            {
+                                                "additionalProperties": false,
+                                                "properties": {"literal": {}},
+                                                "required": ["literal"],
+                                                "type": "object"
+                                            },
+                                            {
+                                                "additionalProperties": false,
+                                                "properties": {"key": {"const": true}},
+                                                "required": ["key"],
+                                                "type": "object"
                                             }
                                         ]},
                                         "maxProperties": 64,
@@ -675,23 +687,45 @@ fn the_config_checks_are_the_config_schema() {
         ["/config/rules/0/then/set: must NOT have fewer than 1 properties"]
     );
     assert_eq!(
-        shape(then(
-            json!({"set": {"title": {"literal": "x"}, "priority": ["a"], "note": {"field": ""}}})
-        )),
+        shape(then(json!({"set": {
+            "title": {"value": "x"},
+            "priority": ["a"],
+            "note": {"field": ""},
+            "parent": {"key": false}
+        }}))),
         [
             "/config/rules/0/then/set/note: unknown key \"field\"",
+            "/config/rules/0/then/set/note: unknown key \"field\"",
+            "/config/rules/0/then/set/note: unknown key \"field\"",
             "/config/rules/0/then/set/note: must match exactly one schema in oneOf",
+            "/config/rules/0/then/set/note: must have required property 'key'",
+            "/config/rules/0/then/set/note: must have required property 'literal'",
             "/config/rules/0/then/set/note: must have required property 'next'",
             "/config/rules/0/then/set/note: must be string,number,boolean,null",
             "/config/rules/0/then/set/note/field: must NOT have fewer than 1 characters",
+            "/config/rules/0/then/set/parent: unknown key \"key\"",
+            "/config/rules/0/then/set/parent: unknown key \"key\"",
+            "/config/rules/0/then/set/parent: unknown key \"key\"",
+            "/config/rules/0/then/set/parent: must match exactly one schema in oneOf",
+            "/config/rules/0/then/set/parent: must have required property 'field'",
+            "/config/rules/0/then/set/parent: must have required property 'literal'",
+            "/config/rules/0/then/set/parent: must have required property 'next'",
+            "/config/rules/0/then/set/parent: must be string,number,boolean,null",
+            "/config/rules/0/then/set/parent/key: must be equal to constant",
             "/config/rules/0/then/set/priority: must match exactly one schema in oneOf",
             "/config/rules/0/then/set/priority: must be object",
             "/config/rules/0/then/set/priority: must be object",
+            "/config/rules/0/then/set/priority: must be object",
+            "/config/rules/0/then/set/priority: must be object",
             "/config/rules/0/then/set/priority: must be string,number,boolean,null",
-            "/config/rules/0/then/set/title: unknown key \"literal\"",
-            "/config/rules/0/then/set/title: unknown key \"literal\"",
+            "/config/rules/0/then/set/title: unknown key \"value\"",
+            "/config/rules/0/then/set/title: unknown key \"value\"",
+            "/config/rules/0/then/set/title: unknown key \"value\"",
+            "/config/rules/0/then/set/title: unknown key \"value\"",
             "/config/rules/0/then/set/title: must match exactly one schema in oneOf",
             "/config/rules/0/then/set/title: must have required property 'field'",
+            "/config/rules/0/then/set/title: must have required property 'key'",
+            "/config/rules/0/then/set/title: must have required property 'literal'",
             "/config/rules/0/then/set/title: must have required property 'next'",
             "/config/rules/0/then/set/title: must be string,number,boolean,null"
         ]
@@ -708,8 +742,12 @@ fn the_config_checks_are_the_config_schema() {
             "/config/rules/0/then/each/schema: must match pattern \"^[A-Za-z][A-Za-z0-9_-]{0,127}$\"",
             "/config/rules/0/then/each/unfinished: must be boolean",
             "/config/rules/0/then/set/project: unknown key \"next\"",
+            "/config/rules/0/then/set/project: unknown key \"next\"",
+            "/config/rules/0/then/set/project: unknown key \"next\"",
             "/config/rules/0/then/set/project: must match exactly one schema in oneOf",
             "/config/rules/0/then/set/project: must have required property 'field'",
+            "/config/rules/0/then/set/project: must have required property 'key'",
+            "/config/rules/0/then/set/project: must have required property 'literal'",
             "/config/rules/0/then/set/project: must be string,number,boolean,null",
             "/config/rules/0/then/set/project/next: unknown key \"x\"",
             "/config/rules/0/then/set/project/next: must have required property 'within'",
@@ -1811,6 +1849,72 @@ fn a_set_through_a_link_writes_the_row_it_points_at() {
     host.put("Task", "t2", own.clone(), "doing", 2);
     let none = changed(host.change("Task", "t2", entered(&own, "todo", "doing")));
     assert!(none.rows.is_empty());
+}
+
+/// A `{ literal }` gives a field any value (#818): a date-time's text, which
+/// a field of instants holds as its epoch milliseconds, a wall date-time's
+/// text in its canonical form, a UUID's hyphenated text in base62, and a
+/// JSON value as it is. `{ key: true }` gives the key of the row the rule
+/// heard: the row itself, or the linking row of a terminal rule.
+#[test]
+fn a_set_gives_a_literal_of_any_type_and_the_heard_rows_key() {
+    let typed = |reactions: Value| {
+        card(reactions)
+            .with_field(FieldSpec::date_time("dueAt", "Temporal.DateTime"))
+            .with_field(FieldSpec::new("wakeAt", "Temporal.LocalDateTime"))
+            .with_field(FieldSpec::new("ref", "Identity.UUID"))
+            .with_field(FieldSpec::new("meta", "Generic.JSON"))
+            .with_field(FieldSpec::relation(
+                "parentId",
+                "Identity.UUID",
+                "parent",
+                "Task",
+            ))
+    };
+    let done = rules([(
+        json!({"enters": "done"}),
+        json!({"set": {
+            "dueAt": {"literal": "2026-01-01T01:00:00+01:00"},
+            "wakeAt": {"literal": "2026-10-31 09:00"},
+            "ref": {"literal": "00000000-0000-0000-0000-00000000003e"},
+            "meta": {"literal": {"tags": ["a"], "n": 1}},
+            "note": {"literal": "plain"},
+            "parent": {"key": true}
+        }}),
+    )]);
+    let mut host = Host::new([project(project_rules()), typed(done)]);
+    host.put("Task", "t1", json!({}), "done", 2);
+    let changes = changed(host.change("Task", "t1", entered(&json!({}), "doing", "done")));
+    assert_eq!(
+        set_of(&changes),
+        (
+            "Task t1".to_owned(),
+            json!({
+                "dueAt": 1_767_225_600_000_i64,
+                "wakeAt": "2026-10-31T09:00:00",
+                "ref": "10",
+                "meta": {"tags": ["a"], "n": 1},
+                "note": "plain",
+                "parentId": "t1"
+            })
+        )
+    );
+
+    // A terminal rule's key is the linking row's, which a link to the
+    // linking type takes.
+    let closing = rules([(
+        json!({"anyTerminal": {"schema": "Task", "link": "project", "outcomes": ["failure"]}}),
+        json!({"set": {"lead": {"key": true}}}),
+    )]);
+    let mut host = Host::new([board(closing), card(task_rules())]);
+    host.put("Project", "p1", json!({}), "active", 1);
+    let own = json!({"projectId": "p1"});
+    host.put("Task", "t7", own.clone(), "failed", 2);
+    let changes = changed(host.change("Task", "t7", entered(&own, "doing", "failed")));
+    assert_eq!(
+        set_of(&changes),
+        ("Project p1".to_owned(), json!({"leadId": "t7"}))
+    );
 }
 
 /// A { field } of an allTerminal or an anyTerminal rule reads the linking

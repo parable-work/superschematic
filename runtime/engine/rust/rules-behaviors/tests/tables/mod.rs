@@ -60,6 +60,7 @@ impl Source for Tables {
                 key,
                 use_id,
                 table,
+                ..
             } => Ok(Answer::SubRows(self.table(type_name, key, use_id, table))),
             ReadRequest::Linked {
                 type_name,

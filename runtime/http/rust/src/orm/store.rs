@@ -1381,6 +1381,10 @@ impl crate::auth::Authenticator for StoreGrants {
         on_grants!(self, |g| g.permits(held, required))
     }
 
+    fn has_own_matcher(&self) -> bool {
+        on_grants!(self, |g| g.has_own_matcher())
+    }
+
     async fn called(
         &self,
         principal: Option<&crate::auth::Principal>,

@@ -185,9 +185,9 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 #[cfg(feature = "server")]
 pub use auth::check_route_gate;
 pub use auth::{
-    admit, bearer_token, check_route_gate_bytes, covers, has_any_permission, route_gate_args,
-    ActingFor, Authenticator, Credential, CredentialKind, GrantReach, McpGated, Principal,
-    PrincipalKind, RouteAutonomy, RouteGate, TaskPrincipal,
+    admit, bearer_token, check_route_gate_bytes, covers, has_any_permission, matched_permissions,
+    route_gate_args, ActingFor, Authenticator, Credential, CredentialKind, GrantReach, McpGated,
+    Principal, PrincipalKind, RouteAutonomy, RouteGate, TaskPrincipal,
 };
 #[cfg(feature = "server")]
 pub use body::{json_body, query_values, raw_body_bytes};

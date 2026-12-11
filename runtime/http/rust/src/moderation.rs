@@ -289,6 +289,10 @@ impl Authenticator for ModerationAuthenticator {
         self.inner.permits(held, required)
     }
 
+    fn has_own_matcher(&self) -> bool {
+        self.inner.has_own_matcher()
+    }
+
     async fn called(
         &self,
         principal: Option<&Principal>,

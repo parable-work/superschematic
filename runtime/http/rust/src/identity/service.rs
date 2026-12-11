@@ -91,6 +91,9 @@ pub struct Service {
     config: Config,
     clock: Clock,
     permits: Permits,
+    /// Whether `permits` is a rule of the project's own
+    /// ([`Service::with_permits`]).
+    own_permits: bool,
     prefix: String,
     routes: Vec<Route>,
     params: Argon2Params,
@@ -908,6 +911,7 @@ impl Service {
             permits: Arc::new(|held: &[String], required: &[String]| {
                 has_any_permission(held, required)
             }),
+            own_permits: false,
             prefix: DEFAULT_PERMISSION_PREFIX.to_owned(),
             routes: Vec::new(),
             params,
@@ -1125,7 +1129,14 @@ impl Service {
     #[must_use]
     pub fn with_permits(mut self, permits: Permits) -> Service {
         self.permits = permits;
+        self.own_permits = true;
         self
+    }
+
+    /// Whether the service's permission rule is the project's own, given
+    /// by [`Service::with_permits`], rather than [`has_any_permission`].
+    pub fn has_own_permits(&self) -> bool {
+        self.own_permits
     }
 
     /// The service with `identity_permission_prefix`, the prefix of the

@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UseView, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -211,7 +211,9 @@ export interface NoteUses {
         next: string | null;
       };
     };
-  }, T.IdentityUUID>;
+  }, T.IdentityUUID> & UseView<"pendingProposals", T.IdentityUUID, {
+    readonly pendingProposals?: number;
+  }>;
 }
 
 /** The repository of Note, with no upserts: its behaviors keep sub-tables or arm deadlines, which an upsert's insert would leave unwritten (D103). */
@@ -450,7 +452,9 @@ export interface PolicyUses {
         next: string | null;
       };
     };
-  }, T.IdentityUUID>;
+  }, T.IdentityUUID> & UseView<"pendingProposals", T.IdentityUUID, {
+    readonly pendingProposals?: number;
+  }>;
 }
 
 /** The repository of Policy, with no upserts: its behaviors keep sub-tables or arm deadlines, which an upsert's insert would leave unwritten (D103). */
@@ -714,6 +718,9 @@ export const fixtureRevisionsDbRules: RulesLayout = {
                 }
               ]
             }
+          ],
+          "view": [
+            "pendingProposals"
           ]
         }
       ],
@@ -913,6 +920,9 @@ export const fixtureRevisionsDbRules: RulesLayout = {
                 }
               ]
             }
+          ],
+          "view": [
+            "pendingProposals"
           ]
         }
       ],

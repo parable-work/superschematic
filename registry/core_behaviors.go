@@ -247,20 +247,25 @@ const (
 	commentsAnchors    = "moving a code block's anchor (moveAnchor and anchorPermission) waits for code anchors on the core (D77's step 5, D103's step 4)"
 )
 
-// readComputes are the fields of the core's behaviors that the core's read
-// of a row computes (Behavior::read_view, the core's read command, D104's
+// readComputes are the fields of the core's behaviors that a use's view
+// serves from the core's read of a row (the core's read command, D104's
 // step 4), beside each per-reader field, which a read computes by
-// definition (BehaviorField.PerReader: Comments' unread): Rollups' values
-// over the rows that point at the row, Dependencies' blocked over its
-// blockers' statuses, and Blueprint's children. A volatile field the core
-// computes from the row and its sub-tables instead (Lease's active,
-// Comments' messages, Budget's meters) is no field of the read, so no
-// view holds it. Per-behavior code, as tableLeavesOut is, until step 5
-// derives it from the behavior's class (D103).
+// definition (BehaviorField.PerReader: Comments' unread): the ones it
+// computes through reads (Behavior::read_view): Rollups' values over the
+// rows that point at the row, Dependencies' blocked over its blockers'
+// statuses, and Blueprint's children; and the ones it computes from the
+// row and its own sub-tables (Behavior::read_fields_at, #587): Revisions'
+// pendingProposals and Derived's fields and stale. The read gives a
+// volatile field it computes from the row and its sub-tables too (Lease's
+// active, Comments' messages, Budget's meters), and no view serves it yet.
+// Per-behavior code, as tableLeavesOut is, until step 5 derives it from
+// the behavior's class (D103).
 var readComputes = map[string][]string{
 	"Rollups":      {"values"},
 	"Dependencies": {"blocked"},
 	"Blueprint":    {"children"},
+	"Revisions":    {"pendingProposals"},
+	"Derived":      {"fields", "stale"},
 }
 
 // ComputedAtRead reports whether the core's read of a row (the core's read

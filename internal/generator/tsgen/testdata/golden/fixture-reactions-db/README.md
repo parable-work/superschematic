@@ -124,7 +124,8 @@ an outcome, and stays in its cycle when the cycle completes.
 done once every task is done with success, and failed once one fails. The
 rules hear Task's writes through task.project, whoever makes them. Its
 headline is the title of the task that last started, which that task's
-rule sets (#818).
+rule sets (#818), and the set stamps its updatedAt, as a repository's
+update would.
 
 - **ProjectChange** - The writes of Project's rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).
 

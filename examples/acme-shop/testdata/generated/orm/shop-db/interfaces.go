@@ -2661,6 +2661,10 @@ func (noOpTicketDerivedOperations) Rederive(_ context.Context, _ types.IdentityU
 	return none, ErrNotFound
 }
 
+func (noOpTicketDerivedOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
+}
+
 // Provenance returns operations of Ticket's provenance that find no row.
 func (r *NoOpTicketRepository) Provenance() TicketProvenanceOperations {
 	return noOpTicketProvenanceOperations{}

@@ -92,6 +92,22 @@ pub const ARTICLE_SUMMARIES_DERIVED_REDERIVE: OperationInfo = OperationInfo {
     service: None,
 };
 
+/// article-summaries.derivedView (`GET /api/article/{id}/derived/view`), which the behaviors'
+/// core runs: Article's Derived view, a Derived (D103).
+pub const ARTICLE_SUMMARIES_DERIVED_VIEW: OperationInfo = OperationInfo {
+    namespace: "article-summaries",
+    name: "derivedView",
+    method: "GET",
+    path: "/api/article/{id}/derived/view",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    body_limit: None,
+    service: None,
+};
+
 /// ticket-triage.derivedFailedDerivations (`POST /api/ticket/derived/failed-derivations`), which the behaviors'
 /// core runs: Ticket's Derived failedDerivations, a Derived, on the table as a
 /// whole (D104).
@@ -175,6 +191,22 @@ pub const TICKET_TRIAGE_DERIVED_REDERIVE: OperationInfo = OperationInfo {
     service: None,
 };
 
+/// ticket-triage.derivedView (`GET /api/ticket/{id}/derived/view`), which the behaviors'
+/// core runs: Ticket's Derived view, a Derived (D103).
+pub const TICKET_TRIAGE_DERIVED_VIEW: OperationInfo = OperationInfo {
+    namespace: "ticket-triage",
+    name: "derivedView",
+    method: "GET",
+    path: "/api/ticket/{id}/derived/view",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    body_limit: None,
+    service: None,
+};
+
 /// ticket-triage.provenanceAccept (`POST /api/ticket/{id}/provenance/accept`), which the behaviors'
 /// core runs: Ticket's Provenance accept, a Provenance (D103).
 pub const TICKET_TRIAGE_PROVENANCE_ACCEPT: OperationInfo = OperationInfo {
@@ -230,11 +262,13 @@ pub const ALL: &[OperationInfo] = &[
     ARTICLE_SUMMARIES_DERIVED_STALE_DERIVATIONS,
     ARTICLE_SUMMARIES_DERIVED_APPLY_DERIVED,
     ARTICLE_SUMMARIES_DERIVED_REDERIVE,
+    ARTICLE_SUMMARIES_DERIVED_VIEW,
     TICKET_TRIAGE_DERIVED_FAILED_DERIVATIONS,
     TICKET_TRIAGE_DERIVED_SETTLE_DERIVATIONS,
     TICKET_TRIAGE_DERIVED_STALE_DERIVATIONS,
     TICKET_TRIAGE_DERIVED_APPLY_DERIVED,
     TICKET_TRIAGE_DERIVED_REDERIVE,
+    TICKET_TRIAGE_DERIVED_VIEW,
     TICKET_TRIAGE_PROVENANCE_ACCEPT,
     TICKET_TRIAGE_PROVENANCE_REJECT,
     TICKET_TRIAGE_STATUS_TRANSITION,

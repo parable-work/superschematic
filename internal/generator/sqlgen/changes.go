@@ -292,10 +292,37 @@ const pgWritten = "written"
 // stands in for one (D103, #587).
 const pgWrittenType = "pg_catalog.timestamptz := pg_catalog.clock_timestamp()"
 
+// pgOp is the operator op as a queue-writing trigger function applies it,
+// pg_catalog's (#587): an operator resolves through the search_path as a
+// function does, so one a schema of it holds, searched before pg_catalog
+// when the DDL's session names pg_catalog after it, or a closer match for
+// the operands' types, would stand in for the built-in. IS DISTINCT FROM
+// names no operator, and compares two values of one type.
+func pgOp(op string) string {
+	return "OPERATOR(pg_catalog." + op + ")"
+}
+
+// pgIn is col IN (values) with pg_catalog's equality: each comparison,
+// joined by OR, in parentheses.
+func pgIn(col string, values []string) string {
+	parts := make([]string, len(values))
+	for i, v := range values {
+		parts[i] = col + " " + pgOp("=") + " " + v
+	}
+	return "(" + strings.Join(parts, " OR ") + ")"
+}
+
+// pgTGOp is the condition that the trigger fires for the write op,
+// INSERT, UPDATE or DELETE, its equality pg_catalog's.
+func pgTGOp(op string) string {
+	return "TG_OP " + pgOp("=") + " '" + op + "'"
+}
+
 // pgAt is the database's clock in epoch milliseconds on Postgres: the
 // statement's clock when the write was made, so a later write of one row
-// in one transaction is later.
-const pgAt = "pg_catalog.floor(extract(epoch FROM " + pgWritten + ") * 1000)::bigint"
+// in one transaction is later. Its multiplication is pg_catalog's, as
+// every operator a queue-writing function applies is (pgOp).
+const pgAt = "pg_catalog.floor(extract(epoch FROM " + pgWritten + ") OPERATOR(pg_catalog.*) 1000)::bigint"
 
 // sqliteAt is the database's clock in epoch milliseconds on SQLite.
 const sqliteAt = "(CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))"
@@ -324,9 +351,9 @@ func (t ChangeTrigger) FunctionSQL() string {
 	fmt.Fprintf(&b, "  -- Writes a message of %s for each write of a row of %s\n  -- its behaviors hear, whoever makes it (D103).\n", t.Queue, t.Table)
 	b.WriteString(pgOwnTable(t.FunctionName, t.Table, pgQuote(t.Table)))
 	if len(t.guarded()) == 0 {
-		b.WriteString("  IF TG_OP = 'UPDATE' THEN\n    RETURN NULL;\n  END IF;\n")
+		fmt.Fprintf(&b, "  IF %s THEN\n    RETURN NULL;\n  END IF;\n", pgTGOp("UPDATE"))
 	} else {
-		fmt.Fprintf(&b, "  IF TG_OP = 'UPDATE' AND NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", t.moved("IS DISTINCT FROM", pgQuote))
+		fmt.Fprintf(&b, "  IF %s AND NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", pgTGOp("UPDATE"), t.moved("IS DISTINCT FROM", pgQuote))
 	}
 	key := pgQuote(t.unquoteKey())
 	columns := changeColumns(pgQuote, true, t.TenantScoped)
@@ -337,9 +364,9 @@ func (t ChangeTrigger) FunctionSQL() string {
 		}
 		return fmt.Sprintf("    INSERT INTO %s (%s)\n    VALUES (%s%s.%s, '%s', %s, %s, %s, %s, %s);\n", pgQuote(t.QueueTable), columns, tenantVal, row, key, write, pgAt, before, after, pgWritten, pgWritten)
 	}
-	b.WriteString("  IF TG_OP = 'INSERT' THEN\n")
+	fmt.Fprintf(&b, "  IF %s THEN\n", pgTGOp("INSERT"))
 	b.WriteString(insert("NEW", ir.EnqueueOnInsert, "NULL", t.pgImage("NEW")))
-	b.WriteString("  ELSIF TG_OP = 'UPDATE' THEN\n")
+	fmt.Fprintf(&b, "  ELSIF %s THEN\n", pgTGOp("UPDATE"))
 	b.WriteString(insert("NEW", ir.EnqueueOnUpdate, t.pgImage("OLD"), t.pgImage("NEW")))
 	b.WriteString("  ELSE\n")
 	b.WriteString(insert("OLD", ir.EnqueueOnDelete, t.pgImage("OLD"), "NULL"))

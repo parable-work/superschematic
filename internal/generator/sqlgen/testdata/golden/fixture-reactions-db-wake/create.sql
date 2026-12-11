@@ -42,6 +42,7 @@ CREATE TABLE project (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   "name" TEXT NOT NULL,
   headline TEXT,
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   status TEXT NOT NULL,
   status_entered_at TIMESTAMPTZ,
   _version BIGINT DEFAULT 1 NOT NULL
@@ -51,7 +52,8 @@ COMMENT ON TABLE project IS 'A project (D103): its status is a Workflow, which i
 done once every task is done with success, and failed once one fails. The
 rules hear Task''s writes through task.project, whoever makes them. Its
 headline is the title of the task that last started, which that task''s
-rule sets (#818).';
+rule sets (#818), and the set stamps its updatedAt, as a repository''s
+update would.';
 
 CREATE TABLE task (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
@@ -284,18 +286,18 @@ BEGIN
     RAISE EXCEPTION 'cycle_changes is the trigger function of cycle alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF TG_OP = 'UPDATE' AND NOT (OLD."name" IS DISTINCT FROM NEW."name" OR OLD."team" IS DISTINCT FROM NEW."team" OR OLD."starts_at" IS DISTINCT FROM NEW."starts_at" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' AND NOT (OLD."name" IS DISTINCT FROM NEW."name" OR OLD."team" IS DISTINCT FROM NEW."team" OR OLD."starts_at" IS DISTINCT FROM NEW."starts_at" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
-  IF TG_OP = 'INSERT' THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'INSERT' THEN
     INSERT INTO "cycle_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, NULL, pg_catalog.jsonb_build_object('name', NEW."name", 'team', NEW."team", 'starts_at', NEW."starts_at", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
-  ELSIF TG_OP = 'UPDATE' THEN
+    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, NULL, pg_catalog.jsonb_build_object('name', NEW."name", 'team', NEW."team", 'starts_at', NEW."starts_at", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+  ELSIF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' THEN
     INSERT INTO "cycle_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('name', OLD."name", 'team', OLD."team", 'starts_at', OLD."starts_at", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), pg_catalog.jsonb_build_object('name', NEW."name", 'team', NEW."team", 'starts_at', NEW."starts_at", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, pg_catalog.jsonb_build_object('name', OLD."name", 'team', OLD."team", 'starts_at', OLD."starts_at", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), pg_catalog.jsonb_build_object('name', NEW."name", 'team', NEW."team", 'starts_at', NEW."starts_at", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSE
     INSERT INTO "cycle_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('name', OLD."name", 'team', OLD."team", 'starts_at', OLD."starts_at", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
+    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, pg_catalog.jsonb_build_object('name', OLD."name", 'team', OLD."team", 'starts_at', OLD."starts_at", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
   END IF;
   RETURN NULL;
 END;
@@ -330,18 +332,18 @@ BEGIN
     RAISE EXCEPTION 'project_changes is the trigger function of project alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF TG_OP = 'UPDATE' AND NOT (OLD."name" IS DISTINCT FROM NEW."name" OR OLD."headline" IS DISTINCT FROM NEW."headline" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' AND NOT (OLD."name" IS DISTINCT FROM NEW."name" OR OLD."headline" IS DISTINCT FROM NEW."headline" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
-  IF TG_OP = 'INSERT' THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'INSERT' THEN
     INSERT INTO "project_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, NULL, pg_catalog.jsonb_build_object('name', NEW."name", 'headline', NEW."headline", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
-  ELSIF TG_OP = 'UPDATE' THEN
+    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, NULL, pg_catalog.jsonb_build_object('name', NEW."name", 'headline', NEW."headline", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+  ELSIF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' THEN
     INSERT INTO "project_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('name', OLD."name", 'headline', OLD."headline", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), pg_catalog.jsonb_build_object('name', NEW."name", 'headline', NEW."headline", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, pg_catalog.jsonb_build_object('name', OLD."name", 'headline', OLD."headline", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), pg_catalog.jsonb_build_object('name', NEW."name", 'headline', NEW."headline", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSE
     INSERT INTO "project_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('name', OLD."name", 'headline', OLD."headline", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
+    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, pg_catalog.jsonb_build_object('name', OLD."name", 'headline', OLD."headline", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
   END IF;
   RETURN NULL;
 END;
@@ -376,18 +378,18 @@ BEGIN
     RAISE EXCEPTION 'task_changes is the trigger function of task alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF TG_OP = 'UPDATE' AND NOT (OLD."title" IS DISTINCT FROM NEW."title" OR OLD."priority" IS DISTINCT FROM NEW."priority" OR OLD."project_id" IS DISTINCT FROM NEW."project_id" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' AND NOT (OLD."title" IS DISTINCT FROM NEW."title" OR OLD."priority" IS DISTINCT FROM NEW."priority" OR OLD."project_id" IS DISTINCT FROM NEW."project_id" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
-  IF TG_OP = 'INSERT' THEN
+  IF TG_OP OPERATOR(pg_catalog.=) 'INSERT' THEN
     INSERT INTO "task_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, NULL, pg_catalog.jsonb_build_object('title', NEW."title", 'priority', NEW."priority", 'project_id', NEW."project_id", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
-  ELSIF TG_OP = 'UPDATE' THEN
+    VALUES (NEW."id", 'insert', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, NULL, pg_catalog.jsonb_build_object('title', NEW."title", 'priority', NEW."priority", 'project_id', NEW."project_id", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+  ELSIF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' THEN
     INSERT INTO "task_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'priority', OLD."priority", 'project_id', OLD."project_id", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), pg_catalog.jsonb_build_object('title', NEW."title", 'priority', NEW."priority", 'project_id', NEW."project_id", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'update', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'priority', OLD."priority", 'project_id', OLD."project_id", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), pg_catalog.jsonb_build_object('title', NEW."title", 'priority', NEW."priority", 'project_id', NEW."project_id", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSE
     INSERT INTO "task_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) * 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'priority', OLD."priority", 'project_id', OLD."project_id", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
+    VALUES (OLD."id", 'delete', pg_catalog.floor(extract(epoch FROM written) OPERATOR(pg_catalog.*) 1000)::bigint, pg_catalog.jsonb_build_object('title', OLD."title", 'priority', OLD."priority", 'project_id', OLD."project_id", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
   END IF;
   RETURN NULL;
 END;
@@ -442,24 +444,24 @@ BEGIN
   -- "coordination"."behavior_wake" to the earliest time a message of it is due
   -- again, once a worker has drained it (#1095). It answers that time,
   -- or NULL for a row a writer holds or that is not there, which it leaves.
-  IF queue IS NULL OR queue NOT IN ('cycle_change_queue', 'cycle_deadline_queue', 'project_change_queue', 'task_change_queue') THEN
+  IF queue IS NULL OR NOT (queue OPERATOR(pg_catalog.=) 'cycle_change_queue' OR queue OPERATOR(pg_catalog.=) 'cycle_deadline_queue' OR queue OPERATOR(pg_catalog.=) 'project_change_queue' OR queue OPERATOR(pg_catalog.=) 'task_change_queue') THEN
     RAISE EXCEPTION '% is no behavior queue of %', queue, own USING ERRCODE = 'invalid_parameter_value';
   END IF;
   -- It reads the queue after it locks the row, which only a statement of
   -- its own snapshot sees.
-  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+  IF pg_catalog.current_setting('transaction_isolation') OPERATOR(pg_catalog.<>) 'read committed' THEN
     RAISE EXCEPTION 'a settle runs in a read committed transaction' USING ERRCODE = 'feature_not_supported';
   END IF;
   SELECT w.next_due_at INTO held FROM "coordination"."behavior_wake" AS w
-    WHERE w.schema_name = own AND w.queue_name = queue
+    WHERE w.schema_name OPERATOR(pg_catalog.=) own AND w.queue_name OPERATOR(pg_catalog.=) queue
     FOR UPDATE SKIP LOCKED;
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
-  EXECUTE pg_catalog.format('SELECT pg_catalog.min(m.at) FROM (SELECT pg_catalog.min("due_at") AS at FROM %1$I WHERE "state" = ''ready'' UNION ALL SELECT pg_catalog.min("claim_expires_at") FROM %1$I WHERE "state" = ''claimed'') AS m', queue) INTO pending;
+  EXECUTE pg_catalog.format('SELECT pg_catalog.min(m.at) FROM (SELECT pg_catalog.min("due_at") AS at FROM %1$I WHERE "state" OPERATOR(pg_catalog.=) ''ready'' UNION ALL SELECT pg_catalog.min("claim_expires_at") FROM %1$I WHERE "state" OPERATOR(pg_catalog.=) ''claimed'') AS m', queue) INTO pending;
   pending := COALESCE(pending, 'infinity'::pg_catalog.timestamptz);
   UPDATE "coordination"."behavior_wake" AS w SET next_due_at = pending, updated_at = pg_catalog.clock_timestamp()
-    WHERE w.schema_name = own AND w.queue_name = queue;
+    WHERE w.schema_name OPERATOR(pg_catalog.=) own AND w.queue_name OPERATOR(pg_catalog.=) queue;
   RETURN pending;
 END;
 $$ LANGUAGE plpgsql SET search_path = $fn$ || path || ', pg_temp';

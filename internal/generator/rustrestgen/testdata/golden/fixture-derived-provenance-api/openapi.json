@@ -490,6 +490,116 @@
         ],
         "type": "object"
       },
+      "ArticleDerivedViewResult": {
+        "description": "What Article's derived view returns.",
+        "properties": {
+          "fields": {
+            "$ref": "#/components/schemas/ArticleDerivedViewResultFields",
+            "description": "The last value settled for each derived field, by field: { sourceHash, model, settledAt, settledBy, confidence? }, and overridden: { by, at } once a caller or another behavior's operation wrote it. A field with neither is absent."
+          },
+          "stale": {
+            "description": "The derived fields whose inputs, instruction, model or type moved since their last value, or that rederive asked for, and that no write overrode, in the config's order.",
+            "items": {
+              "$ref": "#/components/schemas/ArticleDerivedViewResultStale"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "fields",
+          "stale"
+        ],
+        "type": "object"
+      },
+      "ArticleDerivedViewResultFields": {
+        "description": "The last value settled for each derived field, by field: { sourceHash, model, settledAt, settledBy, confidence? }, and overridden: { by, at } once a caller or another behavior's operation wrote it. A field with neither is absent.",
+        "properties": {
+          "summary": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArticleDerivedViewResultFieldsSummary"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ArticleDerivedViewResultFieldsSummary": {
+        "properties": {
+          "confidence": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "overridden": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArticleDerivedViewResultFieldsSummaryOverridden"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          },
+          "settledAt": {
+            "description": "Signed 64-bit integer; range bounded by JavaScript's safe-integer ceiling.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "nullable": true,
+            "type": "integer"
+          },
+          "settledBy": {
+            "nullable": true,
+            "type": "string"
+          },
+          "sourceHash": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ArticleDerivedViewResultFieldsSummaryOverridden": {
+        "properties": {
+          "at": {
+            "description": "Signed 64-bit integer; range bounded by JavaScript's safe-integer ceiling.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "by"
+        ],
+        "type": "object"
+      },
+      "ArticleDerivedViewResultStale": {
+        "enum": [
+          "summary"
+        ],
+        "type": "string"
+      },
       "ProblemDetails": {
         "description": "An error response in the Problem Details format (RFC 9457).",
         "properties": {
@@ -1077,6 +1187,194 @@
           "sourceHash"
         ],
         "type": "object"
+      },
+      "TicketDerivedViewResult": {
+        "description": "What Ticket's derived view returns.",
+        "properties": {
+          "fields": {
+            "$ref": "#/components/schemas/TicketDerivedViewResultFields",
+            "description": "The last value settled for each derived field, by field: { sourceHash, model, settledAt, settledBy, confidence? }, and overridden: { by, at } once a caller or another behavior's operation wrote it. A field with neither is absent."
+          },
+          "stale": {
+            "description": "The derived fields whose inputs, instruction, model or type moved since their last value, or that rederive asked for, and that no write overrode, in the config's order.",
+            "items": {
+              "$ref": "#/components/schemas/TicketDerivedViewResultStale"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "fields",
+          "stale"
+        ],
+        "type": "object"
+      },
+      "TicketDerivedViewResultFields": {
+        "description": "The last value settled for each derived field, by field: { sourceHash, model, settledAt, settledBy, confidence? }, and overridden: { by, at } once a caller or another behavior's operation wrote it. A field with neither is absent.",
+        "properties": {
+          "category": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TicketDerivedViewResultFieldsCategory"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TicketDerivedViewResultFieldsPriority"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TicketDerivedViewResultFieldsCategory": {
+        "properties": {
+          "confidence": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "overridden": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TicketDerivedViewResultFieldsCategoryOverridden"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          },
+          "settledAt": {
+            "description": "Signed 64-bit integer; range bounded by JavaScript's safe-integer ceiling.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "nullable": true,
+            "type": "integer"
+          },
+          "settledBy": {
+            "nullable": true,
+            "type": "string"
+          },
+          "sourceHash": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TicketDerivedViewResultFieldsCategoryOverridden": {
+        "properties": {
+          "at": {
+            "description": "Signed 64-bit integer; range bounded by JavaScript's safe-integer ceiling.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "by"
+        ],
+        "type": "object"
+      },
+      "TicketDerivedViewResultFieldsPriority": {
+        "properties": {
+          "confidence": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "overridden": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TicketDerivedViewResultFieldsPriorityOverridden"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          },
+          "settledAt": {
+            "description": "Signed 64-bit integer; range bounded by JavaScript's safe-integer ceiling.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "nullable": true,
+            "type": "integer"
+          },
+          "settledBy": {
+            "nullable": true,
+            "type": "string"
+          },
+          "sourceHash": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TicketDerivedViewResultFieldsPriorityOverridden": {
+        "properties": {
+          "at": {
+            "description": "Signed 64-bit integer; range bounded by JavaScript's safe-integer ceiling.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "by"
+        ],
+        "type": "object"
+      },
+      "TicketDerivedViewResultStale": {
+        "enum": [
+          "category",
+          "priority"
+        ],
+        "type": "string"
       },
       "TicketProvenanceAcceptInput": {
         "description": "The parameters of Ticket's provenance accept.",
@@ -1931,6 +2229,140 @@
         }
       }
     },
+    "/api/article/{id}/derived/view": {
+      "get": {
+        "description": "Reads what derived computes at a read of the Article row, as the caller.",
+        "operationId": "ArticleSummariesDerivedViewHandler",
+        "parameters": [
+          {
+            "description": "id parameter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ArticleDerivedViewResult"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "forbidden: the caller lacks a permission the behavior's config names, which the core checks."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no row holds the key."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "vetoed: a behavior's guard or handler refuses the change; details.vetoCode names the rule. conflict: a row the operation would write collides with one that exists."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "invalid_instance: a behavior's validation refuses the fields the operation would store."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "busy: the row kept changing while the operation ran again, and it gave up; try again."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Article derived: view",
+        "tags": [
+          "article-summaries"
+        ],
+        "x-superschematic-docs": {
+          "capability": "article.derived.view",
+          "description": "Reads what derived computes at a read of the Article row, as the caller.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "title": "Article derived: view",
+          "visibility": "public"
+        }
+      }
+    },
     "/api/ticket/derived/failed-derivations": {
       "post": {
         "description": "Lists the derived fields out of attempts, oldest first, with each one's last failure. Needs the config's permission.",
@@ -2596,6 +3028,140 @@
           "lifecycle": "active",
           "mappingStatus": "mapped",
           "title": "Ticket derived: rederive",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/ticket/{id}/derived/view": {
+      "get": {
+        "description": "Reads what derived computes at a read of the Ticket row, as the caller.",
+        "operationId": "TicketTriageDerivedViewHandler",
+        "parameters": [
+          {
+            "description": "id parameter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/TicketDerivedViewResult"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "forbidden: the caller lacks a permission the behavior's config names, which the core checks."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no row holds the key."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "vetoed: a behavior's guard or handler refuses the change; details.vetoCode names the rule. conflict: a row the operation would write collides with one that exists."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "invalid_instance: a behavior's validation refuses the fields the operation would store."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "busy: the row kept changing while the operation ran again, and it gave up; try again."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Ticket derived: view",
+        "tags": [
+          "ticket-triage"
+        ],
+        "x-superschematic-docs": {
+          "capability": "ticket.derived.view",
+          "description": "Reads what derived computes at a read of the Ticket row, as the caller.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "title": "Ticket derived: view",
           "visibility": "public"
         }
       }

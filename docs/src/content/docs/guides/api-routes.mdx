@@ -3177,7 +3177,8 @@ its fields, in field order:
 A use whose behavior computes a value at a read gets one more
 operation, `view`, a `GET` that takes the row's key alone and answers
 those values as the caller reads them (#713, #1008): Comments' `unread`,
-Rollups' `values`, Dependencies' `blocked` and Blueprint's `children`,
+Rollups' `values`, Dependencies' `blocked`, Blueprint's `children`,
+Revisions' `pendingProposals` and Derived's `fields` and `stale` (#587),
 the fields a view's [`@computed`](#what-a-view-holds) field names.
 
 | | `Batch`'s `rollups`, `view` |
@@ -3218,7 +3219,8 @@ those nested under it (`orders` covers `orders.ship`). A Go or TypeScript
 server whose routes have a matcher of the project's own
 (`permissionMatcher`, which a stack's server takes from the
 implementation's `permissionMatcher` export; `identity.WithMatcher`,
-`session.WithMatcher` or the API's `Config.PermissionMatcher`) has that
+`session.WithMatcher` or the API's `Config.PermissionMatcher`, which a
+stack's server takes from `Implementations.PermissionMatcher`) has that
 matcher decide here too: the
 handler asks it about each permission the API's catalog names and hands
 the core the ones it grants, which the core holds the caller to by name.
@@ -3230,8 +3232,16 @@ matcher was not asked about, and the caller does not hold it. That leaves
 out the `.override` Stock and Calendar derive from their permission, and
 a permission only an Approvals row names; and an Approvals requirement
 still counts its signers, whose permissions the database holds, by the
-default rule. A Rust server has no such matcher. A calling
-service with no end user holds no permission there. The permission catalog
+default rule. A Rust server's matcher is its authenticator's own
+`permits`, which an authenticator that overrides it reports through
+`has_own_matcher`: the behavior handlers then ask it about the catalog's
+permissions in the same way. A calling
+service with no end user holds no permission there. An operation's write
+of its row stamps the row's `updatedAt` from the database's clock, and its
+`updatedBy` when the caller is a user, as an update does, in Go,
+TypeScript and Rust alike. A behavior worker's run of a deadline or of a
+change that writes the row stamps its `updatedAt` too; a worker is no
+user, so it leaves `updatedBy` as it was. The permission catalog
 lists `orders.ship` under the operation, and `@seedRoles`' coverage counts
 it.
 
@@ -3898,9 +3908,13 @@ one of:
 | `null` | no value: the field must be optional |
 | `{ field: "title" }` | the value an own field of the row whose write the rule heard holds when the rule runs, a to-one relation giving its key: the row itself for `enters` and `changes`, the row of `schema` for `allTerminal` and `anyTerminal`. The two fields hold one type, or are relations to one table, and a field that may be empty sets only an optional one |
 | `{ next: { by: "startsAt", within: "team" } }` | for an optional to-one relation: the row that follows the one it points at now, among the rows of the table it points to whose `within` field holds the same value, ordered by `by`, ties by key; no value when none follows ([Each row that points here](#each-row-that-points-here)) |
+| `{ literal: "2026-01-01T09:00:00Z" }` | the value as written. A date-time field takes an instant's ISO 8601 text with its offset, a `Temporal.LocalDateTime` its text with no offset, a UUID field a UUID's hyphenated text, and a `Generic.JSON` field any JSON value. A string, a number, a boolean or `null` works too |
+| `{ key: true }` | the key of the row whose write the rule heard, for a to-one relation to its table or a field of its key's type: the row itself for `enters` and `changes`, the row of `schema` for `allTerminal` and `anyTerminal` |
 
-A field whose value is not the text a schema writes (a relation, a time, a
-UUID, a list, a JSON field) takes `null` or a `{ field }`, not a literal.
+A time, a UUID or a `Generic.JSON` value takes `{ literal }`, not a bare
+string. A relation takes `null`, a `{ field }`, a `{ key }` or a `{ next }`.
+A list, a map and a JSON field of a declared type take `null` or a
+`{ field }`.
 The set is one update of its target through the core, as a caller's update
 is: the target's validation and every behavior's guard meet it, Revisions
 records it, and the target's change queue carries it, so the target's own
@@ -3911,7 +3925,11 @@ field a StateRules state freezes, say), and a `{ field }` of a linking row
 that is gone; an update the target's validation refuses fails the change's
 message, as a forbidden move does.
 A rule that sets another table's row writes it in the change of the row it
-heard, as the worker of that row's table. The build refuses a set of a
+heard, as the worker of that row's table. A row a rule writes other than
+the command's own (through `link`, on `each` row, or on a linking row's
+write for `allTerminal` and `anyTerminal`, a move or a set) gets its
+`updatedAt` set to the database's clock, as a repository's update would;
+its `updatedBy` is left as it was. The build refuses a set of a
 field its target lacks, the key, an audit field (`createdAt`), a field a
 behavior owns (a Workflow's status, its named state, any column a behavior
 adds) and a field encrypted at rest, on the table and on the table `link`
@@ -3988,8 +4006,8 @@ table lacks or of a value that does not fit. It refuses a `{ next }` on a
 field that is not a to-one relation, on a required relation (no row may
 follow), with a `by` or `within` the related table lacks, and with a `by`
 that is not a number, a string, a date or a date-time. A `then` that
-moves and sets in one, a literal time, UUID or JSON value, and rules of
-several tables that set one another off in a circle are not built yet.
+moves and sets in one, and rules of several tables that set one another
+off in a circle, are not built yet.
 
 `status` names the Workflow field the rules read and move when the table
 has several (`status: "payment"`);

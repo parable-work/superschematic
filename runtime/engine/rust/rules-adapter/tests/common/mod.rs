@@ -362,6 +362,7 @@ pub fn order_table(type_name: &str, table: &str) -> Table {
         live: None,
         own: vec![Column::new("title", "title", "string")],
         audit: Vec::new(),
+        updated_at: None,
         uses: vec![Use {
             id: "status".into(),
             behavior: "Workflow".into(),
@@ -408,6 +409,7 @@ pub fn question_table() -> Table {
             Column::new("askedOf", "asked_of", "Identity.UUID"),
         ],
         audit: vec![Column::new("createdBy", "created_by", "Identity.UUID")],
+        updated_at: None,
         changes: Some(Changes {
             queue: "QuestionChange".into(),
             table: "question_change_queue".into(),
@@ -567,6 +569,7 @@ pub fn task_table() -> Table {
             .chain([Column::new("due", "due", "Temporal.DateTime").converted(Convert::EpochMillis)])
             .collect(),
         audit: vec![Column::new("createdBy", "created_by", "string")],
+        updated_at: None,
         uses: vec![
             implemented("Constants"),
             implemented("StateRules"),
@@ -794,6 +797,7 @@ pub fn job_table() -> Table {
             Column::new("revision", "revision", "Generic.Int64"),
         ],
         audit: Vec::new(),
+        updated_at: None,
         uses: vec![lease, retries, finder, workflow],
         deadlines: Some(deadlines_of("Job", "job")),
         changes: None,
@@ -960,6 +964,7 @@ pub fn store_layout_in(room: &str) -> Layout {
         live: None,
         own: Vec::new(),
         audit: Vec::new(),
+        updated_at: None,
         uses: Vec::new(),
         deadlines: None,
         changes: None,
@@ -1064,6 +1069,7 @@ pub fn probe_table() -> Table {
             Column::new("data", "data", "Generic.JSON"),
         ],
         audit: Vec::new(),
+        updated_at: None,
         uses: vec![
             Use {
                 id: "Echo".into(),

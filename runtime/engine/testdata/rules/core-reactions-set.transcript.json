@@ -6388,7 +6388,7 @@
               "code": "invalid_schema",
               "status": 422,
               "class": "SchemaDocumentError",
-              "message": "type Task: behavior Reactions config: /rules/0/then/set/note: must match exactly one schema in oneOf; type Task: behavior Reactions config: /rules/0/then/set/note: must be object; type Task: behavior Reactions config: /rules/0/then/set/note: must be object; type Task: behavior Reactions config: /rules/0/then/set/note: must be string,number,boolean,null",
+              "message": "type Task: behavior Reactions config: /rules/0/then/set/note: must match exactly one schema in oneOf; type Task: behavior Reactions config: /rules/0/then/set/note: must be object; type Task: behavior Reactions config: /rules/0/then/set/note: must be object; type Task: behavior Reactions config: /rules/0/then/set/note: must be object; type Task: behavior Reactions config: /rules/0/then/set/note: must be object; type Task: behavior Reactions config: /rules/0/then/set/note: must be string,number,boolean,null",
               "details": {
                 "issues": [
                   {
@@ -6398,6 +6398,22 @@
                     "kind": "schema",
                     "path": "/config/rules/0/then/set/note",
                     "message": "must match exactly one schema in oneOf"
+                  },
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "schema",
+                    "path": "/config/rules/0/then/set/note",
+                    "message": "must be object"
+                  },
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "schema",
+                    "path": "/config/rules/0/then/set/note",
+                    "message": "must be object"
                   },
                   {
                     "use": "Reactions",

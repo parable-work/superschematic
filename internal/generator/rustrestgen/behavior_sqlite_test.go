@@ -92,7 +92,7 @@ func TestWriteRustAPIGoldenTimersOnSQLite(t *testing.T) {
 		"src/behaviors.rs": {
 			"use superschematic_http_runtime::worker::{Claimed, SqliteWorker, Unit};",
 			"use crate::database_types::{\n    TicketChange, TicketDeadline, TICKET_CHANGE_QUEUE, TICKET_DEADLINE_QUEUE,\n};",
-			"pub struct Behaviors {\n    db: Arc<Database>,\n}",
+			"pub struct Behaviors {\n    db: Arc<Database>,\n",
 			".write_async(move |connection| {",
 			"sqlite::run_operation(",
 			"Err(Failure::File(err @ orm::Error::Busy(_))) => Err(err.into()),",

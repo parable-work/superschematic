@@ -218,8 +218,9 @@ func workflowByProblem(schema *ir.Schema, td *ir.TypeDef, fields []behaviorlayou
 // stateRulesByProblem extends byProblem for a StateRules state's by
 // (D104, #588): beside own subject fields, createdBy and seat:<name>, it
 // takes updatedBy and deletedBy, as a Workflow transition's by does
-// (auditByProblem). A to-one relation by its name is Workflow's alone: the
-// core's StateRules reads a by field by the name the entry gives.
+// (auditByProblem). A to-one relation by its name reaches it as its key
+// field, <name>Id, which the loader writes in its place (#1129), and the
+// core's StateRules reads a by field by that name.
 func stateRulesByProblem(schema *ir.Schema, td *ir.TypeDef, fields []behaviorlayout.Column, entry string) string {
 	if fd := sqlutil.FieldNamed(td, entry); fd != nil && sqlutil.AuditField(entry) {
 		return auditByProblem(schema, td, fields, fd, entry)

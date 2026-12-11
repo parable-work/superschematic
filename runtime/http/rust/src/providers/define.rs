@@ -676,6 +676,12 @@ impl Authenticator for ExtensionAuthenticator {
         }
     }
 
+    fn has_own_matcher(&self) -> bool {
+        self.next
+            .as_ref()
+            .is_some_and(|next| next.has_own_matcher())
+    }
+
     async fn called(
         &self,
         principal: Option<&Principal>,

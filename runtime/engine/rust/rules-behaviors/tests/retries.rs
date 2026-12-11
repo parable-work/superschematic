@@ -1068,6 +1068,31 @@ fn the_window_throttles_the_next_start() {
     changed(transition(&mut host, START + 11_000, "running"));
 }
 
+/// The window reads the attempts it holds by a condition (#588): a start's
+/// check asks for those recorded after the window's start alone, and counts
+/// the ones that meet it whatever else the host answers.
+#[test]
+fn the_window_reads_its_attempts_by_a_condition() {
+    let config = base(
+        json!({"classes": {"timeout": {"attempts": 9}}, "totalAttempts": 9, "retryInto": ["running"], "window": {"attempts": 2, "ms": 10000}}),
+    );
+    let mut host = hosting(job(config), json!({"title": "Build"}));
+    for at in [START, START + 1000, START + 2000] {
+        result(attempt(&mut host, at, json!({})));
+    }
+    host.memory.conditions.clear();
+    // Two of the three are in the window at START + 10_500: it is full.
+    let error = refused(transition(&mut host, START + 10_500, "running"));
+    assert_eq!(
+        error["details"]["vetoDetails"],
+        json!({"until": START + 11_000})
+    );
+    assert_eq!(
+        host.memory.conditions,
+        [("attempts".to_owned(), json!({"at": {"gt": START + 500}}))]
+    );
+}
+
 /// keyField keys the counts: a row whose field holds another value than its
 /// counts were made under reads as fresh, as after a raw write of it, and
 /// its next attempt writes them anew; an update through the core resets

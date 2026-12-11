@@ -22,10 +22,10 @@ use serde_json::{json, Map, Value};
 
 use superschematic_rules::{
     Action, Anchor, Answer, Answered, Answers, Assurance, Caller, ChangeSet, Code, Command,
-    DeadlineChange, DecisionReceiptRecord, FieldSpec, KeyedRow, LinkedRows, ListOp, LockKey,
-    OutboxEvent, Outcome, ReadRequest, Refusal, RelationSpec, Row, RowChange, RowImage, RowRef,
-    RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Signal, Step, SubRow, SubRowChange,
-    SubRowWrite, TableRef, TypeSpec, UseSpec, WriteKind,
+    Condition, DeadlineChange, DecisionReceiptRecord, FieldSpec, KeyedRow, LinkedRows, ListOp,
+    LockKey, OutboxEvent, Outcome, ReadRequest, Refusal, RelationSpec, Row, RowChange, RowImage,
+    RowRef, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Signal, Step, SubRow,
+    SubRowChange, SubRowWrite, TableRef, TypeSpec, UseSpec, WriteKind,
 };
 
 fn object(value: Value) -> Map<String, Value> {
@@ -214,6 +214,10 @@ fn read_requests() -> Vec<ReadRequest> {
             key: "o1".to_owned(),
             use_id: "Approvals".to_owned(),
             table: "signOffs".to_owned(),
+            condition: Some(Condition(BTreeMap::from([(
+                "signedAt".to_owned(),
+                object(json!({"gt": 1000})),
+            )]))),
         },
         ReadRequest::Linked {
             type_name: "Task".to_owned(),

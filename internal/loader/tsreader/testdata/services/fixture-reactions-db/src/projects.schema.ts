@@ -6,7 +6,8 @@ import { cycleFlow, issueFlow, projectFlow, taskFlow } from "./flows";
 // done once every task is done with success, and failed once one fails. The
 // rules hear Task's writes through task.project, whoever makes them. Its
 // headline is the title of the task that last started, which that task's
-// rule sets (#818).
+// rule sets (#818), and the set stamps its updatedAt, as a repository's
+// update would.
 export abstract class Project implements Reactions<Project, {
   rules: [
     { when: { allTerminal: { schema: "Task"; link: "project"; outcomes: ["success"] } }; then: { transition: "done" } },
@@ -17,6 +18,7 @@ export abstract class Project implements Reactions<Project, {
   id: AutoGenerate<Identity.UUID>;
   name: string;
   headline?: string;
+  updatedAt: Temporal.DateTime;
   status: Workflow<typeof projectFlow>;
 }
 

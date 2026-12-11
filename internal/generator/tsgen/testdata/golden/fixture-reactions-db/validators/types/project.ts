@@ -42,6 +42,13 @@ export function validateProject(value: Project | null | undefined): ValidationRe
 
   expectString(errors, "headline", value.headline);
 
+  {
+    const [valid, fieldErrors] = validateTemporalDateTimeRequired(value.updatedAt);
+    if (!valid && fieldErrors) {
+      setFieldErrors(errors, "updatedAt", fieldErrors);
+    }
+  }
+
   if (value.status === null || value.status === undefined) {
     addFieldError(errors, "status", "required", "required field");
   }
@@ -77,6 +84,7 @@ const ProjectKnownFields = new Set<string>([
   'id',
   'name',
   'headline',
+  'updatedAt',
   'status',
   'statusEnteredAt',
   '_version',
@@ -189,6 +197,10 @@ export function parseProjectFromJSON(input: unknown): Project {
   const obj = input as Record<string, unknown>;
   return {
     ...(obj as unknown as Project),
+
+    updatedAt: obj.updatedAt != null
+      ? (parseTemporalDateTimeFromLib(obj.updatedAt as string) as JSDate)
+      : (obj.updatedAt as unknown as JSDate),
 
     statusEnteredAt: obj.statusEnteredAt != null
       ? (parseTemporalDateTimeFromLib(obj.statusEnteredAt as string) as JSDate)

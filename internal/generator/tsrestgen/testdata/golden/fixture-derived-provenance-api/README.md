@@ -56,11 +56,13 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `POST` | `/api/article/derived/stale-derivations` | `article-summaries.derivedStaleDerivations` (behavior: Article.Derived, a Derived) | authenticated |
 | `POST` | `/api/article/{id}/derived/apply-derived` | `article-summaries.derivedApplyDerived` (behavior: Article.Derived, a Derived) | authenticated |
 | `POST` | `/api/article/{id}/derived/rederive` | `article-summaries.derivedRederive` (behavior: Article.Derived, a Derived) | authenticated |
+| `GET` | `/api/article/{id}/derived/view` | `article-summaries.derivedView` (behavior: Article.Derived, a Derived) | authenticated |
 | `POST` | `/api/ticket/derived/failed-derivations` | `ticket-triage.derivedFailedDerivations` (behavior: Ticket.Derived, a Derived) | authenticated |
 | `POST` | `/api/ticket/derived/settle-derivations` | `ticket-triage.derivedSettleDerivations` (behavior: Ticket.Derived, a Derived) | authenticated |
 | `POST` | `/api/ticket/derived/stale-derivations` | `ticket-triage.derivedStaleDerivations` (behavior: Ticket.Derived, a Derived) | authenticated |
 | `POST` | `/api/ticket/{id}/derived/apply-derived` | `ticket-triage.derivedApplyDerived` (behavior: Ticket.Derived, a Derived) | authenticated |
 | `POST` | `/api/ticket/{id}/derived/rederive` | `ticket-triage.derivedRederive` (behavior: Ticket.Derived, a Derived) | authenticated |
+| `GET` | `/api/ticket/{id}/derived/view` | `ticket-triage.derivedView` (behavior: Ticket.Derived, a Derived) | authenticated |
 | `POST` | `/api/ticket/{id}/provenance/accept` | `ticket-triage.provenanceAccept` (behavior: Ticket.Provenance, a Provenance) | authenticated |
 | `POST` | `/api/ticket/{id}/provenance/reject` | `ticket-triage.provenanceReject` (behavior: Ticket.Provenance, a Provenance) | authenticated |
 | `POST` | `/api/ticket/{id}/status/transition` | `ticket-triage.statusTransition` (behavior: Ticket.status, a Workflow) | authenticated |

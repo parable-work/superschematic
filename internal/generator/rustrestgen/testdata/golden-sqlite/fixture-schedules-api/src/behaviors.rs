@@ -38,7 +38,9 @@ use superschematic_http_runtime::orm::sqlite::rusqlite::Connection;
 use superschematic_http_runtime::orm::sqlite::Database;
 use superschematic_http_runtime::queue::QueueDefinition;
 use superschematic_http_runtime::worker::{Claimed, SqliteWorker, Unit};
-use superschematic_http_runtime::{block_on, ApiError, BoxError, RequestContext};
+use superschematic_http_runtime::{
+    block_on, matched_permissions, ApiError, Authenticator, BoxError, RequestContext,
+};
 use superschematic_rules_adapter::{
     sqlite, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal,
     TableChange,
@@ -348,14 +350,35 @@ pub const RULES_LAYOUT: &str = r#"{
 #[derive(Clone)]
 pub struct Behaviors {
     db: Arc<Database>,
+    /// The router's authenticator, when its permission rule is the
+    /// project's own (`matched_by`).
+    matcher: Option<Arc<dyn Authenticator>>,
 }
 
 impl Behaviors {
     /// The behavior operations' runner on `db`, fixture-schedules-db's file.
     pub fn new(db: Arc<Database>) -> Self {
-        Self { db }
+        Self { db, matcher: None }
+    }
+
+    /// The runner whose callers hold, for the core, each of
+    /// BEHAVIOR_PERMISSIONS that `authenticator.permits` grants them, by
+    /// name, when that rule is the project's own
+    /// (`Authenticator::has_own_matcher`), so the core admits what the
+    /// routes would and no more (D103); with the default rule the core
+    /// checks a caller's own permissions by its dotted rule. The router
+    /// hands it its authenticator.
+    #[must_use]
+    pub fn matched_by(mut self, authenticator: Arc<dyn Authenticator>) -> Self {
+        self.matcher = authenticator.has_own_matcher().then_some(authenticator);
+        self
     }
 }
+
+/// The permissions the API's catalog and its behavior operations name: the
+/// ones a caller's permissions are matched against under an authenticator
+/// with a rule of its own (`Behaviors::matched_by`).
+const BEHAVIOR_PERMISSIONS: &[&str] = &["problems.schedule"];
 
 /// The core with the behaviors superschematic-rules-behaviors registers,
 /// built once per process: a `Core` is `Send` and `Sync`, so one serves
@@ -384,15 +407,32 @@ fn layout() -> &'static Layout {
 /// each left out for a user, its run's Agent and its assurance (D200);
 /// else a calling service standing in for an end user, which holds none
 /// (D37); else no one.
-fn caller(ctx: &RequestContext) -> Caller {
+///
+/// Under an authenticator whose rule is the project's own
+/// (`Behaviors::matched_by`), the principal holds each of
+/// BEHAVIOR_PERMISSIONS that rule grants it, by name alone (D103).
+fn caller(behaviors: &Behaviors, ctx: &RequestContext) -> Caller {
     if let Some(principal) = &ctx.principal {
-        let mut permissions: Vec<&str> = Vec::new();
-        for permission in &principal.permissions {
-            if !permissions.contains(&permission.as_str()) {
-                permissions.push(permission);
+        let mut caller = match &behaviors.matcher {
+            Some(authenticator) => Caller::new(
+                principal.subject.clone(),
+                matched_permissions(
+                    authenticator.as_ref(),
+                    &principal.permissions,
+                    BEHAVIOR_PERMISSIONS,
+                ),
+            )
+            .with_exact_permissions(),
+            None => {
+                let mut permissions: Vec<&str> = Vec::new();
+                for permission in &principal.permissions {
+                    if !permissions.contains(&permission.as_str()) {
+                        permissions.push(permission);
+                    }
+                }
+                Caller::new(principal.subject.clone(), permissions)
             }
-        }
-        let mut caller = Caller::new(principal.subject.clone(), permissions);
+        };
         let named = |kind: &str| (kind != "user").then(|| kind.to_owned());
         caller.kind = named(principal.kind.as_str());
         caller.acting_for = principal.acting_for.as_ref().map(|a| a.subject.clone());
@@ -457,7 +497,7 @@ where
         other => other.to_string(),
     };
     let params = serde_json::to_value(params).map_err(internal)?;
-    let caller = caller(ctx);
+    let caller = caller(behaviors, ctx);
     let (type_name, use_id, operation) = (
         type_name.to_owned(),
         use_id.to_owned(),

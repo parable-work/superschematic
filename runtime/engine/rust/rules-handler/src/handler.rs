@@ -32,7 +32,7 @@ use crate::store::{
 };
 use crate::validate::{self, Mode};
 use crate::values::{base62, uuid_of};
-use crate::view::{with_view, Scope};
+use crate::view::with_view;
 
 /// How long a fire a guard vetoed waits before it falls due again (D103's
 /// release): a minute.
@@ -912,7 +912,7 @@ impl<'a> Handler<'a> {
         };
         let model = live.model(type_name)?;
         let row = row.ok_or_else(|| not_found(type_name, id))?;
-        let Some(views) = self.views(&live, model, &[row], Scope::Row, context, reads)? else {
+        let Some(views) = self.views(&live, model, &[row], context, reads)? else {
             return Ok(take(reads).wait());
         };
         let view = views.into_iter().next().unwrap_or_default();
@@ -1426,7 +1426,7 @@ impl<'a> Handler<'a> {
         } else {
             None
         };
-        let Some(views) = self.views(&live, model, &kept, Scope::Table, context, reads)? else {
+        let Some(views) = self.views(&live, model, &kept, context, reads)? else {
             return Ok(take(reads).wait());
         };
         let items: Vec<Value> = kept

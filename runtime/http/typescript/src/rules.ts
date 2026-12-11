@@ -273,12 +273,24 @@ export interface CoreCommand {
   readonly preconditions?: Readonly<Record<string, unknown>>;
 }
 
+/**
+ * A sub-table read's condition (#588): by field, the key's among them, each
+ * test's operand in the ORM's filter grammar (eq, ne, gt, gte, lt, lte, in,
+ * isNull), every test of every field holding.
+ */
+export type CoreCondition = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+
 /** What the core asks the host to read, tagged by kind. Open. */
 export type CoreReadRequest =
   | { readonly kind: 'row'; readonly type: string; readonly key: string; readonly asCaller?: boolean }
   | { readonly kind: 'hasRows'; readonly type: string }
   | { readonly kind: 'spec'; readonly type: string }
-  | { readonly kind: 'subRows'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string }
+  /**
+   * The rows of one sub-table of one use on one row, in key order by code
+   * point: those that meet where alone when given (#588), of which the host
+   * may answer more, since the core keeps those that meet it.
+   */
+  | { readonly kind: 'subRows'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string; readonly where?: CoreCondition }
   /** The rows of a type whose own field holds a key, in its key column's order, at most limit, after the key after when given (D103). */
   | { readonly kind: 'linked'; readonly type: string; readonly field: string; readonly key: string; readonly after?: string; readonly limit: number; readonly asCaller?: boolean }
   /** The rows of a type whose use's owned field holds a value, in its key column's order, at most limit, after the key after when given (D104), answered as a linked read is. */
@@ -746,6 +758,15 @@ export interface RulesTable {
    * image leaves it out. Absent for none.
    */
   readonly audit?: readonly RulesColumn[];
+  /**
+   * The updatedAt column an update of a row's own or owned fields sets to
+   * the database's clock when another row's command writes it (a Reactions
+   * set or move through a link, on each row that points at the row, or on
+   * hearing a linking row, #818), as a repository's update of the row
+   * would; the command's own row takes its caller's nowColumns instead.
+   * Absent for a table no Reactions rule writes, or with no updatedAt.
+   */
+  readonly updatedAt?: string;
   /** The uses, in the type's list order: each one the table implements, then each field's. */
   readonly uses: readonly RulesUse[];
   /** The queue the table's armed deadlines are messages of; absent when no behavior of it arms any. */
@@ -2052,8 +2073,31 @@ async function rowsHolding(host: RulesHost, table: RulesTable, column: RulesColu
   return { rows: found.slice(0, limit).map(row => ({ key: wireKeyOf(table, row.k), row: rowFrom(table, row, dialect) })), more: found.length > limit };
 }
 
-/** The table of a type, or an internal refusal for a type the layout lacks. */
+/** The layouts checkLayout found well formed. */
+const wellFormed = new WeakSet<RulesLayout>();
+
+/**
+ * Refuses a layout the Go and Rust adapters refuse when they read it
+ * (#587), as internal: no types member, a null entry, an entry whose type
+ * is not its key, one that names no table or key column, and one that
+ * composes behaviors and names no version column, which only a table the
+ * layout holds read-only may leave empty (D152). A layout is checked once.
+ */
+export function checkLayout(layout: RulesLayout): void {
+  if (wellFormed.has(layout)) return;
+  if (layout.types === undefined || layout.types === null) throw internal("the behaviors' layout holds no types member");
+  for (const [name, table] of Object.entries(layout.types)) {
+    if (table === undefined || table === null) throw internal(`the behaviors' layout's type ${name} is null`);
+    if (table.type !== name) throw internal(`the behaviors' layout holds type ${table.type} under ${name}`);
+    if (!table.table || !table.key?.column) throw internal(`the behaviors' layout's type ${name} names no table or key column`);
+    if (!table.version && (table.uses?.length ?? 0) > 0) throw internal(`the behaviors' layout's type ${name} composes behaviors and names no version column`);
+  }
+  wellFormed.add(layout);
+}
+
+/** The table of a type, or an internal refusal for a type the layout lacks or a malformed layout (checkLayout). */
 function tableOf(layout: RulesLayout, type: string): RulesTable {
+  checkLayout(layout);
   const table = layout.types[type];
   if (table === undefined) {
     const known = Object.keys(layout.types);
@@ -2334,7 +2378,7 @@ async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: str
       // the database's all the same, with no use (#1037).
       return { answer: { spec: host.layout.types[request.type]?.spec ?? (host.layout.members?.[request.type] === undefined ? null : { name: request.type, uses: [] }) } };
     case 'subRows': {
-      const { rows, raw } = await readSubRowsWithRaw(host, request.type, request.key, request.useId, request.table);
+      const { rows, raw } = await readSubRowsWithRaw(host, request.type, request.key, request.useId, request.table, request.where);
       return { answer: { subRows: rows }, capture: { kind: 'subRows', rows: raw } };
     }
     case 'linked':
@@ -2468,13 +2512,15 @@ export async function readSubRows(host: RulesHost, type: string, key: string, us
   return (await readSubRowsWithRaw(host, type, key, useId, name)).rows;
 }
 
-async function readSubRowsWithRaw(host: RulesHost, type: string, key: string, useId: string, name: string): Promise<{ readonly rows: CoreSubRow[]; readonly raw: readonly RawSubRow[] }> {
+/** readSubRows of the rows that meet a condition when one is given (#588), with each row's cells as the store gave them. */
+async function readSubRowsWithRaw(host: RulesHost, type: string, key: string, useId: string, name: string, where?: CoreCondition): Promise<{ readonly rows: CoreSubRow[]; readonly raw: readonly RawSubRow[] }> {
   const table = tableOf(host.layout, type);
   const sub = subTableOf(table, useId, name);
   const dialect = host.store.dialect;
   const list = [`${quote(sub.key.column)} AS k`, ...sub.fields.map((field, i) => `${quote(field.column)} AS c${i}`)].join(', ');
   const order = dialect === 'postgres' ? `${quote(sub.key.column)} COLLATE "C"` : quote(sub.key.column);
-  const rows = await host.store.query(`SELECT ${list} FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)} ORDER BY ${order}`, [keyValue(table, key)]);
+  const { clauses, binds } = conditionClauses(dialect, table, sub, where, 2);
+  const rows = await host.store.query(`SELECT ${list} FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)}${andClauses(clauses)} ORDER BY ${order}`, [keyValue(table, key), ...binds]);
   const raw: RawSubRow[] = [];
   const out = rows.map(row => {
     const values: Record<string, unknown> = {};
@@ -2610,7 +2656,7 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
         const sub = subTableOf(table, request.useId, request.table);
         const capture = captures?.get(entry);
         const rawRows = capture?.kind === 'subRows' ? capture.rows : rawSubRowsFromAnswer(table, sub, dialect, answer.subRows);
-        fences.push(...subRowFences(dialect, table, sub, request.key, rawRows));
+        fences.push(...subRowFences(dialect, table, sub, request.key, rawRows, request.where));
       } else {
         // A sub-table's rows change only with a write of their row, which
         // moves its version, so the check of the row's own read under the
@@ -2746,16 +2792,22 @@ function pageFences(dialect: RulesDialect, table: RulesTable, baseConditions: re
   return fences;
 }
 
-/** Fence checks for one row's sub-table rows of a beside-writing behavior under a lock (D103). */
-function subRowFences(dialect: RulesDialect, table: RulesTable, sub: RulesSubTable, rowKey: string, rawRows: readonly RawSubRow[]): RulesStatement[] {
+/**
+ * Fence checks for one row's sub-table rows of a beside-writing behavior
+ * under a lock (D103): that the rows that meet the read's condition (#588),
+ * every row without one, are as many as it read, and each as it read it.
+ */
+function subRowFences(dialect: RulesDialect, table: RulesTable, sub: RulesSubTable, rowKey: string, rawRows: readonly RawSubRow[], where?: CoreCondition): RulesStatement[] {
   const boundRow = keyValue(table, rowKey);
   if (rawRows.length === 0) {
-    return [{ text: `NOT EXISTS (SELECT 1 FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)})`, values: [boundRow], check: true }];
+    const { clauses, binds } = conditionClauses(dialect, table, sub, where, 2);
+    return [{ text: `NOT EXISTS (SELECT 1 FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)}${andClauses(clauses)})`, values: [boundRow, ...binds], check: true }];
   }
+  const { clauses, binds } = conditionClauses(dialect, table, sub, where, 3);
   const fences: RulesStatement[] = [
     {
-      text: `(SELECT COUNT(*) FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)}) = ${placeholder(dialect, 2)}`,
-      values: [boundRow, rawRows.length],
+      text: `(SELECT COUNT(*) FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)}${andClauses(clauses)}) = ${placeholder(dialect, 2)}`,
+      values: [boundRow, rawRows.length, ...binds],
       check: true,
     },
   ];
@@ -2774,6 +2826,126 @@ function subRowFences(dialect: RulesDialect, table: RulesTable, sub: RulesSubTab
     fences.push({ text: `EXISTS (SELECT 1 FROM ${quote(sub.table)} WHERE ${conds.join(' AND ')})`, values, check: true });
   }
   return fences;
+}
+
+/**
+ * A sub-table read's condition as SQL (#588): the tests the adapter maps
+ * onto a sub-table's columns, each an SQL clause the read and its check
+ * under a lock add to the row's key, their placeholders numbered from
+ * first, and their binds in order. The core applies the whole condition to
+ * the rows it is answered, so a test this cannot map is left out: the read
+ * answers more rows, never fewer. The Go and Rust adapters map the same
+ * tests the same way.
+ *
+ * A test maps when its column holds a string, a number, a timestamp, a
+ * UUID or a boolean and its operand is a value of that kind: eq, ne and in
+ * on each, and gt, gte, lt and lte on a string (in code point order:
+ * COLLATE "C" on Postgres, SQLite's binary order), a number and a timestamp
+ * (SQLite's text of one normalized by strftime, so a row another writer
+ * stamped in another form compares by its instant). isNull maps on any
+ * column. A list, a JSON value, a wall date-time and a whole-number
+ * column's operand that is no whole number map nothing. A field the
+ * layout's sub-table does not hold is the adapter's own failure.
+ */
+export function conditionClauses(
+  dialect: RulesDialect,
+  table: RulesTable,
+  sub: RulesSubTable,
+  where: CoreCondition | undefined,
+  first: number
+): { readonly clauses: string[]; readonly binds: unknown[] } {
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+  if (where === undefined) return { clauses, binds };
+  for (const field of Object.keys(where).sort()) {
+    const column = sub.key.name === field ? sub.key : sub.fields.find(owned => owned.name === field);
+    if (column === undefined) throw internal(`${table.type}'s sub-table ${sub.name} has no field ${field} in the behaviors' layout`);
+    const kind = conditionKindOf(column);
+    const name = quote(column.column);
+    const expression = (ordered: boolean): string => {
+      if (kind === 'moment' && dialect === 'sqlite') return `strftime('%Y-%m-%dT%H:%M:%fZ', ${name})`;
+      if (kind === 'text' && dialect === 'postgres' && ordered) return `${name} COLLATE "C"`;
+      return name;
+    };
+    const bind = (operand: unknown): string | undefined => {
+      if (!fitsKind(kind, operand)) return undefined;
+      binds.push(toColumn(operand, column, table, dialect));
+      return placeholder(dialect, first + binds.length - 1);
+    };
+    const tests = where[field] ?? {};
+    for (const test of Object.keys(tests).sort()) {
+      const operand = tests[test];
+      if (test === 'isNull') {
+        if (operand === true) clauses.push(`${name} IS NULL`);
+        else if (operand === false) clauses.push(`${name} IS NOT NULL`);
+        continue;
+      }
+      const ordered = test === 'gt' || test === 'gte' || test === 'lt' || test === 'lte';
+      if (ordered && (kind === 'uuid' || kind === 'boolean')) continue;
+      if (test === 'in') {
+        if (!Array.isArray(operand) || operand.length === 0 || !operand.every(item => fitsKind(kind, item))) continue;
+        const held = operand.map(item => bind(item));
+        clauses.push(`${expression(false)} IN (${held.join(', ')})`);
+        continue;
+      }
+      const op = CONDITION_OPERATORS[test];
+      if (op === undefined) continue;
+      const placeheld = bind(operand);
+      if (placeheld === undefined) continue;
+      clauses.push(`${expression(ordered)} ${test === 'ne' ? (dialect === 'postgres' ? 'IS DISTINCT FROM' : 'IS NOT') : op} ${placeheld}`);
+    }
+  }
+  return { clauses, binds };
+}
+
+const CONDITION_OPERATORS: Readonly<Record<string, string>> = { eq: '=', ne: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' };
+
+/** What a column's condition tests compare as. */
+type ConditionKind = 'text' | 'integer' | 'number' | 'moment' | 'uuid' | 'boolean' | 'other';
+
+function conditionKindOf(column: RulesColumn): ConditionKind {
+  if (column.list === true || column.type === JSON_TYPE) return 'other';
+  if (column.convert === 'epochMillis') return 'moment';
+  if (column.convert === 'localDateTime') return 'other';
+  if (UUID_TYPES.has(column.type)) return 'uuid';
+  switch (column.type) {
+    case 'string':
+      return 'text';
+    case 'boolean':
+      return 'boolean';
+    case 'Generic.Int64':
+    case 'Generic.Int32':
+      return 'integer';
+    case 'number':
+    case 'Generic.Float64':
+    case 'Generic.Float32':
+      return 'number';
+    default:
+      return 'other';
+  }
+}
+
+/** Whether an operand is a value of the kind a column compares as. */
+function fitsKind(kind: ConditionKind, operand: unknown): boolean {
+  switch (kind) {
+    case 'text':
+    case 'uuid':
+      return typeof operand === 'string';
+    case 'boolean':
+      return typeof operand === 'boolean';
+    case 'integer':
+      return typeof operand === 'number' && Number.isSafeInteger(operand);
+    case 'number':
+    case 'moment':
+      return typeof operand === 'number' && Number.isFinite(operand);
+    default:
+      return false;
+  }
+}
+
+/** The clauses of a condition as an SQL suffix: " AND <clause>" each. */
+function andClauses(clauses: readonly string[]): string {
+  return clauses.map(clause => ` AND ${clause}`).join('');
 }
 
 /**
@@ -2814,7 +2986,8 @@ function live(table: RulesTable): string {
  *     each unless a row of the key is back, with no fence. The command's
  *     own row binds its own columns from options.ownColumns when the caller
  *     encoded them, and an update of it sets options.nowColumns to the
- *     database's clock;
+ *     database's clock; an update of another row's columns sets its
+ *     table's updatedAt to that clock (#818);
  *  2. a deadline command's spend of its arming, or a claimed change's of
  *     its message (spend), which must delete one message;
  *  3. each sub-table row write, an insert that must add one row, an update
@@ -2879,6 +3052,12 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
             sets.push(`${quote(column)} = ${stampNow(dialect)}`);
             assignedCols.add(column);
           }
+        } else if (table.updatedAt !== undefined && assigned.length > 0 && !assignedCols.has(table.updatedAt)) {
+          // Another row a rule of the command writes (a Reactions set or
+          // move through a link or on each row, #818) takes the clock a
+          // repository's update stamps.
+          sets.push(`${quote(table.updatedAt)} = ${stampNow(dialect)}`);
+          assignedCols.add(table.updatedAt);
         }
         // The version moves on with every write, the core's own: on
         // Postgres @optimistic's trigger sets it to the same value.

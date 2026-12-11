@@ -1,8 +1,8 @@
 {
   "dialect": "postgres",
-  "expanded": "a8eeb16967e66ed0982d729288fba3ba792044c8183f8dc43b3e14101135ba52",
+  "expanded": "6338fdf82a8dfaa8184b7a8956e90bae329e7ba519ada379995c0b52e034315a",
   "from": "cc9393ae4491fb19af16a7ffe5305bbb52f84326d0a3d59b567f3bc81fc5ecaa",
-  "hash": "85a4c72ffbbf1d2a9a36c7e24c7e59349db319a89510a44c9ea9585ba2d9147e",
+  "hash": "6db23696cf9251394d74b5885c325a1235dd8f5ff6be75064962a77062ae8aed",
   "service": "shop-db",
   "steps": [
     {
@@ -41,7 +41,7 @@
       "op": "createFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION product_capture_history() RETURNS trigger AS $$\nBEGIN\n  IF (TG_WHEN = 'BEFORE') THEN\n    -- BEFORE UPDATE: the stored row takes the next version.\n    NEW._version := OLD._version + 1;\n    RETURN NEW;\n  END IF;\n  IF (TG_OP = 'DELETE') THEN\n    -- Tombstone at OLD._version + 1: keeps (key, _version) strictly monotonic so\n    -- the unique history index holds and the latest history row for a deleted key\n    -- is the DELETE. The data payload is the pre-delete image at the tombstone's\n    -- version.\n    INSERT INTO product_history (id, _version, operation, data)\n    VALUES (\n      OLD.id,\n      OLD._version + 1,\n      'DELETE',\n      to_jsonb(OLD) || jsonb_build_object(\n        '_version', OLD._version + 1\n      )\n    );\n    RETURN OLD;\n  END IF;\n  -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON\n  -- CONFLICT DO UPDATE records the one UPDATE it made.\n  INSERT INTO product_history (id, _version, operation, data)\n  VALUES (NEW.id, NEW._version, TG_OP, to_jsonb(NEW));\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION product_capture_history() RETURNS trigger AS $$\nBEGIN\n  IF (TG_WHEN = 'BEFORE') THEN\n    -- BEFORE UPDATE: the stored row takes the next version.\n    NEW._version := OLD._version + 1;\n    RETURN NEW;\n  END IF;\n  IF (TG_OP = 'DELETE') THEN\n    -- Tombstone at OLD._version + 1: keeps (key, _version) strictly monotonic so\n    -- the unique history index holds and the latest history row for a deleted key\n    -- is the DELETE. The data payload is the pre-delete image at the tombstone's\n    -- version.\n    INSERT INTO product_history (id, _version, operation, data)\n    VALUES (\n      OLD.id,\n      OLD._version + 1,\n      'DELETE',\n      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(\n        '_version', OLD._version + 1\n      )\n    );\n    RETURN OLD;\n  END IF;\n  -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON\n  -- CONFLICT DO UPDATE records the one UPDATE it made.\n  INSERT INTO product_history (id, _version, operation, data)\n  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
       ],
       "subject": "function/product_capture_history",
       "transactional": true
@@ -79,7 +79,7 @@
       "transactional": true
     }
   ],
-  "to": "e2e2e4638ce85e46ec6816e2541f2fe76c90b92c7fa310f78e6306e040cce3f8",
+  "to": "56a9c1b17b924a3c98d3d61de057f3e37b1e8616fa9c78cef5b1f8311bb35e2b",
   "toModel": null,
   "version": 1
 }

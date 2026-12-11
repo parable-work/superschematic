@@ -263,3 +263,44 @@ func TestGoServerOfBehaviorOperationsNeedsTheRulesCheckout(t *testing.T) {
 		t.Errorf("a release's Dockerfile builds a rules stage, or says nothing of the core's archive in the tarball:\n%s", docker)
 	}
 }
+
+// TestGoServerHandsTheImplementationsMatcherOn: the Go server of an API
+// whose behavior operations name a permission passes the matcher its
+// implementation's New sets on Implementations.PermissionMatcher to
+// RegisterRoutes, as a TypeScript server passes its implementation's
+// permissionMatcher export (D103, #587): it decides the routes' permission
+// checks and the permissions the behaviors' core holds a caller to. An API
+// that names no permission has no such field, and its server passes none.
+func TestGoServerHandsTheImplementationsMatcherOn(t *testing.T) {
+	repoRoot := testpaths.TempDir(t)
+	paths := naming.LocalPaths{
+		ScalarGo:      filepath.Join(repoRoot, "third_party", "superscalar", "go"),
+		HTTPRuntimeGo: filepath.Join(repoRoot, "runtime", "http", "go"),
+		RulesGo:       filepath.Join(repoRoot, "runtime", "rules", "go"),
+	}
+	const passed = "PermissionMatcher: fixtureWorkflowApiImplementations.PermissionMatcher,"
+	for _, tc := range []struct {
+		name        string
+		permissions []string
+	}{
+		{"names a permission", []string{"orders.ship"}},
+		{"names none", nil},
+	} {
+		in := goBehaviorInput(repoRoot, paths)
+		in.APIs[0].Output.Endpoints[0].Operation.BehaviorOperation.Permissions = tc.permissions
+		s, err := servergen.Plan(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := servergen.Write(s, in.Dir); err != nil {
+			t.Fatal(err)
+		}
+		main, err := os.ReadFile(filepath.Join(in.Dir, servergen.MainFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := strings.Contains(string(main), passed), tc.permissions != nil; got != want {
+			t.Errorf("an API that %s: main.go passes the implementation's matcher = %v, want %v:\n%s", tc.name, got, want, main)
+		}
+	}
+}

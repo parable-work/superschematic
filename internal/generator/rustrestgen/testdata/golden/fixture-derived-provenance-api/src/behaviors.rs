@@ -8,8 +8,11 @@
 //! router's handler of each calls `run_operation`.
 //! An operation of a table as a whole (D104), routed with no key, calls
 //! `run_table_operation`, which the core runs as a command without a row.
+//! A use's view (#713, #1008), routed with the row's key alone, calls
+//! `run_view`, which reads what the use computes at a read through the
+//! core's read, as the caller.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use http::StatusCode;
@@ -17,7 +20,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 use superschematic_http_runtime::postgres::Pool;
-use superschematic_http_runtime::{wake, ApiError, RequestContext};
+use superschematic_http_runtime::{
+    matched_permissions, wake, ApiError, Authenticator, RequestContext,
+};
 use superschematic_rules_adapter::{
     postgres, Assurance, Caller, Core, Error, ExecuteOptions, Host, Layout, Refusal,
 };
@@ -182,6 +187,10 @@ pub const RULES_LAYOUT: &str = r#"{
                 }
               ]
             }
+          ],
+          "view": [
+            "fields",
+            "stale"
           ]
         }
       ],
@@ -385,6 +394,10 @@ pub const RULES_LAYOUT: &str = r#"{
                 }
               ]
             }
+          ],
+          "view": [
+            "fields",
+            "stale"
           ]
         },
         {
@@ -640,14 +653,38 @@ pub const RULES_LAYOUT: &str = r#"{
 #[derive(Clone)]
 pub struct Behaviors {
     pool: Pool,
+    /// The router's authenticator, when its permission rule is the
+    /// project's own (`matched_by`).
+    matcher: Option<Arc<dyn Authenticator>>,
 }
 
 impl Behaviors {
     /// The behavior operations' runner on `pool`, a pool of fixture-derived-provenance-db.
     pub fn new(pool: Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            matcher: None,
+        }
+    }
+
+    /// The runner whose callers hold, for the core, each of
+    /// BEHAVIOR_PERMISSIONS that `authenticator.permits` grants them, by
+    /// name, when that rule is the project's own
+    /// (`Authenticator::has_own_matcher`), so the core admits what the
+    /// routes would and no more (D103); with the default rule the core
+    /// checks a caller's own permissions by its dotted rule. The router
+    /// hands it its authenticator.
+    #[must_use]
+    pub fn matched_by(mut self, authenticator: Arc<dyn Authenticator>) -> Self {
+        self.matcher = authenticator.has_own_matcher().then_some(authenticator);
+        self
     }
 }
+
+/// The permissions the API's catalog and its behavior operations name: the
+/// ones a caller's permissions are matched against under an authenticator
+/// with a rule of its own (`Behaviors::matched_by`).
+const BEHAVIOR_PERMISSIONS: &[&str] = &["articles.derive", "tickets.derive", "tickets.review"];
 
 /// The core with the behaviors superschematic-rules-behaviors registers,
 /// built once per process: a `Core` is `Send` and `Sync`, so one serves
@@ -684,15 +721,32 @@ fn host() -> Host<'static> {
 /// each left out for a user, its run's Agent and its assurance (D200);
 /// else a calling service standing in for an end user, which holds none
 /// (D37); else no one.
-fn caller(ctx: &RequestContext) -> Caller {
+///
+/// Under an authenticator whose rule is the project's own
+/// (`Behaviors::matched_by`), the principal holds each of
+/// BEHAVIOR_PERMISSIONS that rule grants it, by name alone (D103).
+fn caller(behaviors: &Behaviors, ctx: &RequestContext) -> Caller {
     if let Some(principal) = &ctx.principal {
-        let mut permissions: Vec<&str> = Vec::new();
-        for permission in &principal.permissions {
-            if !permissions.contains(&permission.as_str()) {
-                permissions.push(permission);
+        let mut caller = match &behaviors.matcher {
+            Some(authenticator) => Caller::new(
+                principal.subject.clone(),
+                matched_permissions(
+                    authenticator.as_ref(),
+                    &principal.permissions,
+                    BEHAVIOR_PERMISSIONS,
+                ),
+            )
+            .with_exact_permissions(),
+            None => {
+                let mut permissions: Vec<&str> = Vec::new();
+                for permission in &principal.permissions {
+                    if !permissions.contains(&permission.as_str()) {
+                        permissions.push(permission);
+                    }
+                }
+                Caller::new(principal.subject.clone(), permissions)
             }
-        }
-        let mut caller = Caller::new(principal.subject.clone(), permissions);
+        };
         let named = |kind: &str| (kind != "user").then(|| kind.to_owned());
         caller.kind = named(principal.kind.as_str());
         caller.acting_for = principal.acting_for.as_ref().map(|a| a.subject.clone());
@@ -753,13 +807,51 @@ where
         use_id,
         operation,
         params,
-        caller(ctx),
+        caller(behaviors, ctx),
     )
     .await;
     match ran {
         Ok(result) => {
             tx.commit().await.map_err(internal)?;
             serde_json::from_value(result).map_err(internal)
+        }
+        // Dropping the transaction rolls it back.
+        Err(Error::Refused(refusal)) if is_problem(refusal.status) => Err(problem(*refusal)),
+        Err(err) => Err(internal(err)),
+    }
+}
+
+/// Reads the fields the use `use_id` computes at a read of the row of
+/// `type_name` whose key is `key` (#713, #1008), in a transaction of the pool, as
+/// the request's caller, through the core's read action. Its refusals and
+/// failures are answered as `run_operation`'s.
+pub(crate) async fn run_view<K, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: &K,
+    use_id: &str,
+) -> Result<R, ApiError>
+where
+    K: Serialize + ?Sized,
+    R: DeserializeOwned,
+{
+    let key = match serde_json::to_value(key).map_err(internal)? {
+        Value::String(key) => key,
+        other => other.to_string(),
+    };
+    let mut client = behaviors.pool.get().await.map_err(internal)?;
+    let tx = client.transaction().await.map_err(internal)?;
+    let host = host();
+    let ran = postgres::run_read(&host, &*tx, type_name, &key, caller(behaviors, ctx)).await;
+    match ran {
+        Ok(mut read) => {
+            tx.commit().await.map_err(internal)?;
+            let view = read
+                .remove(use_id)
+                .filter(Value::is_object)
+                .unwrap_or_else(|| Value::Object(Default::default()));
+            serde_json::from_value(view).map_err(internal)
         }
         // Dropping the transaction rolls it back.
         Err(Error::Refused(refusal)) if is_problem(refusal.status) => Err(problem(*refusal)),
@@ -796,7 +888,7 @@ where
         use_id,
         operation,
         params,
-        caller(ctx),
+        caller(behaviors, ctx),
         &ExecuteOptions::default(),
     )
     .await;

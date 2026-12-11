@@ -138,6 +138,18 @@ const clock: RulesCore = {
   },
 };
 
+/** Clock whose peek reads the row's rings by the condition its params give (#588), and answers what the host answered. */
+const peeking: RulesCore = {
+  run(spec, command, answers = {}) {
+    const action = command.action;
+    if (action.kind !== 'operation' || action.operation !== 'peek') return clock.run(spec, command, answers);
+    const where = (action.params as { where: Record<string, Record<string, unknown>> }).where;
+    const rings = (answers.reads ?? []).find(answered => answered.request.kind === 'subRows');
+    if (rings === undefined) return { read: [{ kind: 'subRows', type: 'Alarm', key: action.key, useId: 'Clock', table: 'rings', where }] };
+    return changed({ result: 'subRows' in rings.answer ? rings.answer.subRows.map(row => row.key) : null });
+  },
+};
+
 /** The refusal a guard of a behavior Hold makes of a fire, as the core gives a veto. */
 const held: CoreRefusal = {
   code: 'vetoed',
@@ -249,6 +261,21 @@ for (const dialect of dialects) {
       } finally {
         setProcessQueueWaker(undefined);
       }
+    });
+
+    test('a read of sub-table rows by a condition answers the rows that meet it, and a field the sub-table lacks is internal (#588)', async () => {
+      await inTransaction(host => runCreate(host, 'Alarm', { title: 'Where' }, alice, { id: 'a-where' }));
+      await db.exec(`INSERT INTO alarm_clock_rings (alarm_id, name, fired) VALUES (${p(1)}, ${p(2)}, ${p(3)})`, ['a-where', 'early', db.dialect === 'postgres' ? true : 1]);
+      const peek = (where: Record<string, Record<string, unknown>>) => inTransaction(host => runOperation(host, 'Alarm', 'a-where', 'Clock', 'peek', { where }, alice), s => s, peeking);
+      expect(await peek({ dueAt: { gt: 0 } })).toEqual(['ring']);
+      expect(await peek({ dueAt: { isNull: true } })).toEqual(['early']);
+      expect(await peek({ fired: { ne: true } })).toEqual(['ring']);
+      expect(await peek({ name: { in: ['early', 'x'] } })).toEqual(['early']);
+      expect(await peek({ name: { lt: 'f' }, fired: { eq: true } })).toEqual(['early']);
+      // A test it cannot map is left for the core: a UUID's order, a kind
+      // the column does not hold.
+      expect(await peek({ fired: { gt: true }, dueAt: { lt: 'soon' } })).toEqual(['early', 'ring']);
+      await expect(peek({ size: { eq: 1 } })).rejects.toThrow("Alarm's sub-table rings has no field size in the behaviors' layout");
     });
 
     test('a read of sub-table rows answers them in key order, each value converted and a NULL absent', async () => {

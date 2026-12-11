@@ -104,9 +104,33 @@ impl Layout {
         }
     }
 
-    /// The document as the generator writes it.
+    /// The document as the generator writes it. One the Go and TypeScript
+    /// adapters refuse is refused (#587): an entry whose type is not its
+    /// key, one that names no table or key column, and one that composes
+    /// behaviors and names no version column, which only a table the
+    /// layout holds read-only may leave empty (D152).
     pub fn from_json(text: &str) -> Result<Layout, serde_json::Error> {
-        serde_json::from_str(text)
+        use serde::de::Error as _;
+        let layout: Layout = serde_json::from_str(text)?;
+        for (name, table) in &layout.types {
+            if table.type_name != *name {
+                return Err(serde_json::Error::custom(format!(
+                    "rules: the behaviors' layout holds type {} under {name}",
+                    table.type_name
+                )));
+            }
+            if table.table.is_empty() || table.key.column.is_empty() {
+                return Err(serde_json::Error::custom(format!(
+                    "rules: the behaviors' layout's type {name} names no table or key column"
+                )));
+            }
+            if table.version.is_empty() && !table.uses.is_empty() {
+                return Err(serde_json::Error::custom(format!(
+                    "rules: the behaviors' layout's type {name} composes behaviors and names no version column"
+                )));
+            }
+        }
+        Ok(layout)
     }
 
     /// A type's table.
@@ -176,6 +200,15 @@ pub struct Table {
     /// for a table without one, and in a document written before it was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audit: Vec<Column>,
+    /// The `updatedAt` column an update of a row's own or owned fields sets
+    /// to the database's clock when another row's command writes it (a
+    /// Reactions set or move through a link, on each row that points at the
+    /// row, or on hearing a linking row, #818), as a repository's update of
+    /// the row would; the command's own row takes its caller's
+    /// [`crate::ExecuteOptions::now_columns`] instead. `None` for a table no
+    /// Reactions rule writes, or with no `updatedAt`.
+    #[serde(rename = "updatedAt", default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
     /// The uses on the table, field-anchored and implemented, in the
     /// type's list order.
     #[serde(default)]
@@ -603,6 +636,57 @@ pub struct Permissions {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A document is refused where Go's ParseLayout refuses it (#587): an
+    /// entry whose type is not its key, one that names no table or key
+    /// column, and one that composes behaviors and names no version
+    /// column. A table the layout holds read-only names none.
+    #[test]
+    fn a_malformed_document_is_refused_as_every_adapter_refuses_it() {
+        let table = || {
+            json!({
+                "type": "Order",
+                "table": "order",
+                "key": {"field": "id", "column": "id", "type": "Identity.UUID"},
+                "version": "_version",
+                "uses": [{"id": "status", "behavior": "Workflow", "member": "status", "fields": [], "operations": []}],
+                "spec": {"name": "Order", "uses": []}
+            })
+        };
+        let read = |name: &str, table: serde_json::Value| {
+            Layout::from_json(&json!({ "types": { name: table } }).to_string()).map(|_| ())
+        };
+        assert!(read("Order", table()).is_ok());
+        for (name, change, want) in [
+            ("Invoice", json!({}), "holds type Order under Invoice"),
+            (
+                "Order",
+                json!({"table": ""}),
+                "Order names no table or key column",
+            ),
+            (
+                "Order",
+                json!({"key": {"field": "id", "column": "", "type": "Identity.UUID"}}),
+                "Order names no table or key column",
+            ),
+            (
+                "Order",
+                json!({"version": ""}),
+                "Order composes behaviors and names no version column",
+            ),
+        ] {
+            let mut entry = table();
+            for (member, value) in change.as_object().unwrap() {
+                entry[member] = value.clone();
+            }
+            let err = read(name, entry).expect_err(want);
+            assert!(err.to_string().contains(want), "{err}");
+        }
+        let mut read_only = table();
+        read_only["version"] = json!("");
+        read_only["uses"] = json!([]);
+        assert!(read("Order", read_only).is_ok());
+    }
 
     /// The document reads as behaviorlayout writes it, and writes back so.
     #[test]

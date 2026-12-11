@@ -34,11 +34,13 @@ import type {
   ArticleDerivedRederiveResult,
   ArticleDerivedSettleDerivationsResult,
   ArticleDerivedStaleDerivationsResult,
+  ArticleDerivedViewResult,
   TicketDerivedApplyDerivedResult,
   TicketDerivedFailedDerivationsResult,
   TicketDerivedRederiveResult,
   TicketDerivedSettleDerivationsResult,
   TicketDerivedStaleDerivationsResult,
+  TicketDerivedViewResult,
   TicketProvenanceAcceptResult,
   TicketProvenanceRejectResult,
   TicketStatusTransitionResult,
@@ -82,11 +84,13 @@ export type OperationName =
   | 'articleSummariesDerivedStaleDerivations'
   | 'articleSummariesDerivedApplyDerived'
   | 'articleSummariesDerivedRederive'
+  | 'articleSummariesDerivedView'
   | 'ticketTriageDerivedFailedDerivations'
   | 'ticketTriageDerivedSettleDerivations'
   | 'ticketTriageDerivedStaleDerivations'
   | 'ticketTriageDerivedApplyDerived'
   | 'ticketTriageDerivedRederive'
+  | 'ticketTriageDerivedView'
   | 'provenanceAccept'
   | 'provenanceReject'
   | 'statusTransition';
@@ -153,6 +157,17 @@ export const operationSpecs = {
     auth: { public: false, required: true, permissions: [] },
     manual: false,
   },
+  articleSummariesDerivedView: {
+    name: 'derivedView',
+    namespace: 'article-summaries',
+    method: 'GET',
+    path: '/api/article/{id}/derived/view',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
   ticketTriageDerivedFailedDerivations: {
     name: 'derivedFailedDerivations',
     namespace: 'ticket-triage',
@@ -210,6 +225,17 @@ export const operationSpecs = {
     queryParams: [],
     bodyParams: [],
     input: { parse: (value: unknown) => parseTicketDerivedRederiveInputFromJSON(parseTicketDerivedRederiveInputJson(value)), required: true },
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  ticketTriageDerivedView: {
+    name: 'derivedView',
+    namespace: 'ticket-triage',
+    method: 'GET',
+    path: '/api/ticket/{id}/derived/view',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
     auth: { public: false, required: true, permissions: [] },
     manual: false,
   },
@@ -429,6 +455,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       timeoutSeconds: timeouts.articleSummariesDerivedRederive,
     }
   );
+  // Article's Derived view, a Derived (#713, #1008): the
+  // repository reads what the use computes at a read through the behaviors'
+  // core as the request's caller, and a refusal of the core's is the
+  // problem of its status, code and message.
+  mountOperation(
+    router,
+    operationSpecs.articleSummariesDerivedView,
+    (ctx, request) =>
+      behaviorOperation(() =>
+        requestOrm(ctx, options).article.derived.view(
+          request.path['id'] as IdentityUUID,
+          { caller: behaviorCaller(ctx) }
+        )
+      ) as Promise<ArticleDerivedViewResult>,
+    runtime,
+    {
+      bodyLimitBytes: bodyLimits.articleSummariesDerivedView,
+      rateLimitPerMinute: rateLimits.articleSummariesDerivedView,
+      timeoutSeconds: timeouts.articleSummariesDerivedView,
+    }
+  );
   // Ticket's Derived failedDerivations, a Derived's operation of the table as a
   // whole (D104): the repository runs it through the behaviors' core as a
   // command without a row, as the request's caller, and a refusal of the
@@ -542,6 +589,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.ticketTriageDerivedRederive,
       rateLimitPerMinute: rateLimits.ticketTriageDerivedRederive,
       timeoutSeconds: timeouts.ticketTriageDerivedRederive,
+    }
+  );
+  // Ticket's Derived view, a Derived (#713, #1008): the
+  // repository reads what the use computes at a read through the behaviors'
+  // core as the request's caller, and a refusal of the core's is the
+  // problem of its status, code and message.
+  mountOperation(
+    router,
+    operationSpecs.ticketTriageDerivedView,
+    (ctx, request) =>
+      behaviorOperation(() =>
+        requestOrm(ctx, options).ticket.derived.view(
+          request.path['id'] as IdentityUUID,
+          { caller: behaviorCaller(ctx) }
+        )
+      ) as Promise<TicketDerivedViewResult>,
+    runtime,
+    {
+      bodyLimitBytes: bodyLimits.ticketTriageDerivedView,
+      rateLimitPerMinute: rateLimits.ticketTriageDerivedView,
+      timeoutSeconds: timeouts.ticketTriageDerivedView,
     }
   );
   // Ticket's Provenance accept, a Provenance (D103): the

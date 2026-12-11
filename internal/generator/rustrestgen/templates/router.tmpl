@@ -513,6 +513,9 @@ fn mount(
         panic!("{message}");
     }
 {{- end }}
+{{- if .BehaviorMatcher }}
+    let implementations = matched_by_authenticator(implementations);
+{{- end }}
 {{- $authenticator := "Arc::clone(&state.implementations.authenticator)" }}
 {{- if .HasRateLimits }}
     let limits = options.rate_limits.clone();
@@ -1774,6 +1777,19 @@ pub(super) async fn handle_routes(
     response
 }
 
+{{- if .BehaviorMatcher }}
+
+/// `implementations` whose behavior operations hold a caller, for the
+/// behaviors' core, to what its authenticator's permission rule grants
+/// when that rule is the project's own (D103, `Behaviors::matched_by`), as
+/// `build_router` and `Api` serve them.
+fn matched_by_authenticator(mut implementations: Implementations) -> Implementations {
+    let authenticator: Arc<dyn Authenticator> = implementations.authenticator.clone();
+    implementations.behaviors = implementations.behaviors.matched_by(authenticator);
+    implementations
+}
+{{- end }}
+
 /// The API with no transport under it (D116): a request in and a response
 /// out, for a host that has no HTTP server of its own to mount a router
 /// on, or wants none between itself and the API. `handle` does what the
@@ -1837,6 +1853,9 @@ impl Api {
         if let Err(message) = implementations.validate_implementations() {
             panic!("{message}");
         }
+{{- end }}
+{{- if .BehaviorMatcher }}
+        let implementations = matched_by_authenticator(implementations);
 {{- end }}
         let options = RouterOptions {
             transport: false,

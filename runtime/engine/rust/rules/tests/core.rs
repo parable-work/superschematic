@@ -25,13 +25,13 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use superschematic_rules::{
-    Action, Answer, Answers, Behavior, Caller, Change, Code, Command, ConfigCx, ConfigError,
-    ConfigIssueKind, ConfigTarget, ContractQuery, Cx, DeadlineChange, Declaration, FieldSpec,
-    GuardRequest, Heard, Hook, KeyedRow, LinkedRows, Listen, LockKey, NamespaceCx, OutboxEvent,
-    Outcome, PermissionMatcher, ReadRequest, Refusal, Row, RowChange, RowImage, RowRef, RowWrite,
-    SchemaIssue, SharedRow, SharedRowChange, SignalAccess, Source, Step, Stop, SubRow,
-    SubRowChange, TableDecl, TableRef, TypeSpec, UseSpec, ValidationIssue, ValidationRequest, Veto,
-    View, WriteKind, LINKED_PAGE,
+    Action, Answer, Answers, Behavior, Caller, Change, Code, Command, Condition, ConfigCx,
+    ConfigError, ConfigIssueKind, ConfigTarget, ContractQuery, Cx, DeadlineChange, Declaration,
+    FieldSpec, GuardRequest, Heard, Hook, KeyedRow, LinkedRows, Listen, LockKey, NamespaceCx,
+    OutboxEvent, Outcome, PermissionMatcher, ReadRequest, Refusal, Row, RowChange, RowImage,
+    RowRef, RowWrite, SchemaIssue, SharedRow, SharedRowChange, SignalAccess, Source, Step, Stop,
+    SubRow, SubRowChange, TableDecl, TableRef, TypeSpec, UseSpec, ValidationIssue,
+    ValidationRequest, Veto, View, WriteKind, LINKED_PAGE,
 };
 
 const NOW: i64 = 1_000_000;
@@ -1779,9 +1779,19 @@ impl Source for Memory {
                 key,
                 use_id,
                 table,
+                condition,
             } => {
-                self.log
-                    .push(format!("subRows {type_name} {key} {use_id} {table}"));
+                // The memory answers every row whatever the condition, as a
+                // host may, so the core's own filter is what a test sees.
+                match condition {
+                    Some(condition) => self.log.push(format!(
+                        "subRows {type_name} {key} {use_id} {table} where {}",
+                        serde_json::to_string(condition).unwrap_or_default()
+                    )),
+                    None => self
+                        .log
+                        .push(format!("subRows {type_name} {key} {use_id} {table}")),
+                }
                 let at = (
                     type_name.clone(),
                     key.clone(),
@@ -5062,6 +5072,197 @@ fn a_read_computes_each_uses_fields_through_its_reads_and_writes_nothing() {
     assert_eq!(
         refused(core.drive(&spec, &fenced, &mut memory)).code,
         Code::InvalidArgument
+    );
+}
+
+// Meter: computes at a read, from its row and its entries, a total and the
+// read's time (read_fields_at), and through its reads a field that, with
+// the config's override, replaces the total (#587).
+struct Meter;
+
+impl Behavior for Meter {
+    type Config = Value;
+
+    fn declaration(&self) -> Declaration {
+        Declaration::new("Meter")
+            .sub_table(TableDecl::new("entries", "name", ["amount"]))
+            .computed("total")
+            .computed("at")
+    }
+
+    fn parse_config(&self, raw: &Value, _target: &ConfigTarget<'_>) -> Result<Value, ConfigError> {
+        Ok(raw.clone())
+    }
+
+    fn read_fields_at(
+        &self,
+        _config: &Value,
+        row: &Row,
+        tables: &BTreeMap<String, Vec<SubRow>>,
+        now: i64,
+    ) -> Map<String, Value> {
+        let total: i64 = tables
+            .get("entries")
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.value("amount").and_then(Value::as_i64))
+            .sum();
+        object(json!({"total": total, "at": now, "title": row.own.get("title")}))
+    }
+
+    fn read_view(&self, view: &View<'_, Value>) -> Hook<Map<String, Value>> {
+        if view.config().get("override") == Some(&Value::Bool(true)) {
+            return Ok(object(json!({"total": -1})));
+        }
+        Ok(Map::new())
+    }
+}
+
+/// A read gives each use's fields computed from its row and its sub-tables
+/// at the command's time (read_fields_at), reading its sub-tables through
+/// the read exchange, beside the ones it computes through reads, which win
+/// a field both give; a use whose declaration computes nothing reads no
+/// sub-table (#587).
+#[test]
+fn a_read_gives_the_fields_a_use_computes_from_its_row_and_sub_tables() {
+    let core = core().with(Meter);
+    let spec = TypeSpec::new("Order")
+        .with(UseSpec::on_type("Ledger", json!({})))
+        .with(UseSpec::on_type("Meter", json!({})));
+    let mut memory = Memory::default()
+        .with("Order", "o1", row(json!({"title": "Desk"}), json!({}), 3))
+        .with_sub_rows(
+            ["Order", "o1", "Meter", "entries"],
+            json!([
+                {"key": "a", "values": {"amount": 2}},
+                {"key": "b", "values": {"amount": 5}}
+            ]),
+        );
+    let read = command(alice(), Action::Read { key: "o1".into() });
+    let changes = changed(core.drive(&spec, &read, &mut memory));
+    assert_eq!(
+        changes.result,
+        json!({"Meter": {"total": 7, "at": NOW, "title": "Desk"}})
+    );
+    assert!(changes.rows.is_empty() && changes.sub_rows.is_empty());
+    assert_eq!(
+        memory.log,
+        ["row Order o1", "subRows Order o1 Meter entries"]
+    );
+
+    let overridden =
+        TypeSpec::new("Order").with(UseSpec::on_type("Meter", json!({"override": true})));
+    let changes = changed(core.drive(&overridden, &read, &mut memory));
+    assert_eq!(
+        changes.result,
+        json!({"Meter": {"total": -1, "at": NOW, "title": "Desk"}})
+    );
+}
+
+// Tries: keeps attempts in a sub-table, each at a time and of a kind, and
+// reads the ones a condition names (#588): `since` those after a time,
+// `record` one more and then those of its kind, `bad` a condition the
+// table does not fit.
+struct Tries;
+
+impl Behavior for Tries {
+    type Config = ();
+
+    fn declaration(&self) -> Declaration {
+        Declaration::new("Tries")
+            .sub_table(TableDecl::new("attempts", "number", ["at", "kind"]))
+            .operation("since", false)
+            .operation("record", true)
+            .operation("bad", false)
+    }
+
+    fn parse_config(&self, _raw: &Value, _target: &ConfigTarget<'_>) -> Result<(), ConfigError> {
+        Ok(())
+    }
+
+    fn operation(&self, cx: &Cx<'_, ()>, name: &str, params: &Value) -> Hook<Value> {
+        let keys =
+            |rows: Vec<SubRow>| json!(rows.into_iter().map(|row| row.key).collect::<Vec<_>>());
+        match name {
+            "since" => {
+                let at = params.get("at").cloned().unwrap_or(Value::Null);
+                let condition = Condition::new().test("at", "gt", at);
+                Ok(keys(cx.sub_rows_where("attempts", &condition)?))
+            }
+            "record" => {
+                cx.insert_row("attempts", "3", object(json!({"at": 30, "kind": "late"})))?;
+                let condition = Condition::new().test("kind", "in", json!(["late"]));
+                Ok(keys(cx.sub_rows_where("attempts", &condition)?))
+            }
+            _ => {
+                let condition = Condition::new().test("size", "eq", json!(1));
+                Ok(keys(cx.sub_rows_where("attempts", &condition)?))
+            }
+        }
+    }
+}
+
+/// A read of a sub-table's rows by a condition (#588) asks the host for the
+/// rows that meet it, and the core keeps those alone whatever the host
+/// answers; once the run has written the table's rows it asks for every
+/// row and keeps the ones that meet it with its writes applied; and a
+/// condition on a field the table does not declare is the behavior's
+/// defect.
+#[test]
+fn a_sub_rows_read_by_a_condition_keeps_the_rows_that_meet_it() {
+    let core = core().with(Tries);
+    let spec = TypeSpec::new("Order").with(UseSpec::on_type("Tries", None));
+    let memory = || {
+        Memory::default()
+            .with("Order", "o1", row(json!({}), json!({}), 1))
+            .with_sub_rows(
+                ["Order", "o1", "Tries", "attempts"],
+                json!([
+                    {"key": "1", "values": {"at": 10, "kind": "early"}},
+                    {"key": "2", "values": {"at": 20}}
+                ]),
+            )
+    };
+    let invoke = |operation: &str, params: Value| {
+        command(
+            alice(),
+            Action::Operation {
+                key: "o1".into(),
+                use_id: "Tries".into(),
+                operation: operation.into(),
+                params,
+            },
+        )
+    };
+
+    let mut held = memory();
+    let changes = changed(core.drive(&spec, &invoke("since", json!({"at": 15})), &mut held));
+    assert_eq!(changes.result, json!(["2"]));
+    assert_eq!(
+        held.log,
+        [
+            "row Order o1",
+            r#"subRows Order o1 Tries attempts where {"at":{"gt":15}}"#
+        ]
+    );
+
+    let mut held = memory();
+    let changes = changed(core.drive(&spec, &invoke("record", json!({})), &mut held));
+    assert_eq!(changes.result, json!(["3"]));
+    assert_eq!(
+        held.log,
+        ["row Order o1", "subRows Order o1 Tries attempts"]
+    );
+
+    let mut held = memory();
+    let refusal = refused(core.drive(&spec, &invoke("bad", json!({})), &mut held));
+    assert_eq!(refusal.code, Code::BehaviorError);
+    assert!(
+        refusal
+            .message
+            .contains("sub_rows_where(attempts): size is not a field of the table"),
+        "{}",
+        refusal.message
     );
 }
 

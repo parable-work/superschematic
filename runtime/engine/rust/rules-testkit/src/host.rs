@@ -604,6 +604,7 @@ impl Store {
                 key,
                 use_id,
                 table,
+                ..
             } => Some(Answer::SubRows(
                 self.sub_table(type_name, key, use_id, table),
             )),

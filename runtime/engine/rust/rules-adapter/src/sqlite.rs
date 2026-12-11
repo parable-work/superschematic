@@ -329,6 +329,51 @@ pub fn run_change(
     ))
 }
 
+/// [`run_change`] with `options`' own and now columns stamped on the write
+/// of the changed row, as an operation's are: a behavior worker hands the
+/// table's `updatedAt` (D103), as the Go and TypeScript workers do.
+pub fn run_change_with(
+    host: &Host<'_>,
+    conn: &Connection,
+    type_name: &str,
+    change: &TableChange,
+    caller: Caller,
+    claim: Option<&Claim>,
+    options: &ExecuteOptions,
+) -> Result<ChangeRun, Error> {
+    finish(run::run_change_with(
+        host,
+        &SqliteStore { conn },
+        type_name,
+        change,
+        caller,
+        claim,
+        options,
+    ))
+}
+
+/// [`run_deadline`] with `options`' own and now columns stamped on the
+/// row's write, as an operation's are (D103).
+pub fn run_deadline_with(
+    host: &Host<'_>,
+    conn: &Connection,
+    type_name: &str,
+    deadline: &Deadline,
+    caller: Caller,
+    claim: Option<&Claim>,
+    options: &ExecuteOptions,
+) -> Result<DeadlineRun, Error> {
+    finish(run::run_deadline_with(
+        host,
+        &SqliteStore { conn },
+        type_name,
+        deadline,
+        caller,
+        claim,
+        options,
+    ))
+}
+
 /// Spends a worker's claim of a message of a type's event queue on `conn`
 /// (D104), in the transaction the project's handler of the event then runs
 /// in, as Postgres's `spend_event` says: a claim lost spends nothing, and
@@ -1358,5 +1403,136 @@ mod tests {
         let none = refs("nobody").expect("a page of no rows is checked");
         assert_eq!(none.attempts, 1);
         assert_eq!(none.result, json!({"keys": []}));
+    }
+
+    /// A sub-table read by a condition (#588) selects the rows that meet it
+    /// alone, a timestamp compared by its instant whatever form its text
+    /// takes; under a lock a beside-writing use's read is held to the rows
+    /// that meet it, so a concurrent insert of one that does not leaves the
+    /// command as it ran, and one of a row that does runs it again.
+    #[test]
+    fn sqlite_sub_rows_read_by_a_condition_answers_and_holds_the_rows_that_meet_it() {
+        use superschematic_rules::{
+            Behavior, Condition, ConfigError, ConfigTarget, Core, Cx, Declaration, Hook, TableDecl,
+        };
+
+        struct Windowed;
+        impl Behavior for Windowed {
+            type Config = Value;
+
+            fn declaration(&self) -> Declaration {
+                Declaration::new("Windowed")
+                    .sub_table(TableDecl::new("notes", "name", ["body", "at"]))
+                    .beside_operation("recent")
+            }
+
+            fn parse_config(
+                &self,
+                raw: &Value,
+                _target: &ConfigTarget<'_>,
+            ) -> Result<Value, ConfigError> {
+                Ok(raw.clone())
+            }
+
+            fn operation(&self, cx: &Cx<'_, Value>, _name: &str, params: &Value) -> Hook<Value> {
+                cx.lock("Windowed/fence")?;
+                let condition = Condition::new()
+                    .test("at", "gt", params["since"].clone())
+                    .test("body", "ne", json!("skip"));
+                let rows = cx.sub_rows_where("notes", &condition)?;
+                Ok(json!(rows
+                    .iter()
+                    .map(|row| row.key.as_str())
+                    .collect::<Vec<_>>()))
+            }
+        }
+
+        let core = Core::new().with(Windowed);
+        let layout = crate::Layout::from_json(
+            r#"{
+                "types": {
+                    "Item": {
+                        "type": "Item",
+                        "table": "item",
+                        "key": {"field": "id", "column": "id", "type": "string"},
+                        "version": "_version",
+                        "uses": [{
+                            "id": "Windowed",
+                            "behavior": "Windowed",
+                            "member": "windowed",
+                            "fields": [],
+                            "operations": [{"name": "recent", "writes": true}],
+                            "tables": [{
+                                "name": "notes",
+                                "table": "item_windowed_notes",
+                                "row": "item_id",
+                                "key": {"name": "name", "field": "name", "column": "name", "type": "string"},
+                                "fields": [
+                                    {"name": "body", "field": "body", "column": "body", "type": "string"},
+                                    {"name": "at", "field": "at", "column": "at", "type": "Temporal.DateTime", "convert": "epochMillis"}
+                                ]
+                            }]
+                        }],
+                        "spec": {"name": "Item", "uses": [{"behavior": "Windowed", "config": {}}]}
+                    }
+                }
+            }"#,
+        )
+        .expect("layout parses");
+        let conn = Connection::open_in_memory().expect("SQLite opens");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE "item" (id TEXT PRIMARY KEY, _version INTEGER NOT NULL DEFAULT 1);
+            CREATE TABLE "item_windowed_notes" (item_id TEXT NOT NULL, name TEXT NOT NULL, body TEXT, at TEXT, PRIMARY KEY (item_id, name));
+            INSERT INTO "item" (id, _version) VALUES ('i1', 1);
+            INSERT INTO "item_windowed_notes" (item_id, name, body, at) VALUES
+                ('i1', 'n1', 'old', '1970-01-01T00:00:01.000Z'),
+                ('i1', 'n2', NULL, '1970-01-01T00:00:05.000Z'),
+                ('i1', 'n3', 'skip', '1970-01-01T00:00:06.000Z'),
+                ('i1', 'n4', 'late', '1970-01-01T00:00:09Z');
+            "#,
+        )
+        .expect("seed");
+        let host = Host::new(&core, &layout);
+        let recent = |store: &Moving<'_>| {
+            finish(run::execute(
+                &host,
+                store,
+                "Item",
+                Command::new(
+                    alice(),
+                    10_000,
+                    Action::Operation {
+                        key: "i1".into(),
+                        use_id: "Windowed".into(),
+                        operation: "recent".into(),
+                        params: json!({"since": 4000}),
+                    },
+                ),
+                &ExecuteOptions::default(),
+            ))
+            .expect("recent runs")
+        };
+
+        // A row inserted under the lock that does not meet the condition
+        // leaves the check as it was.
+        let early = Moving::new(
+            &conn,
+            r#"INSERT INTO "item_windowed_notes" (item_id, name, body, at) VALUES ('i1', 'n5', 'early', '1970-01-01T00:00:02.000Z')"#,
+            Vec::new(),
+            1,
+        );
+        let ran = recent(&early);
+        assert_eq!((ran.attempts, ran.result), (1, json!(["n2", "n4"])));
+
+        // One that meets it runs the command again, which reads it.
+        let late = Moving::new(
+            &conn,
+            r#"INSERT INTO "item_windowed_notes" (item_id, name, body, at) VALUES ('i1', 'n6', 'new', '1970-01-01T00:00:07.000Z')"#,
+            Vec::new(),
+            1,
+        );
+        let ran = recent(&late);
+        assert_eq!((ran.attempts, ran.result), (2, json!(["n2", "n4", "n6"])));
     }
 }

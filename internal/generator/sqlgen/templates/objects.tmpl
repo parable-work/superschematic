@@ -32,11 +32,11 @@ BEGIN
       OLD.{{ $history.QuotedKeyColumn }},
       OLD._version + 1,
       'DELETE',
-      {{ if $history.ExcludeArray }}(to_jsonb(OLD) - {{ $history.ExcludeArray }}){{ else }}to_jsonb(OLD){{ end }} || jsonb_build_object(
+      {{ if $history.ExcludeArray }}(pg_catalog.to_jsonb(OLD) - {{ $history.ExcludeArray }}){{ else }}pg_catalog.to_jsonb(OLD){{ end }} || pg_catalog.jsonb_build_object(
         '_version', OLD._version + 1
 {{- if $history.ActorColumn }},
         '{{ $history.ActorColumn }}', COALESCE(
-          NULLIF(current_setting('{{ $history.ActorSetting }}', true), '')::{{ $history.ActorColumnType }},
+          NULLIF(pg_catalog.current_setting('{{ $history.ActorSetting }}', true), '')::{{ $history.ActorColumnType }},
           OLD.{{ $history.QuotedActorColumn }}
         )
 {{- end }}
@@ -47,7 +47,7 @@ BEGIN
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
   INSERT INTO {{ $history.QuotedName }} ({{ if $history.TenantScoped }}"tenant_id", {{ end }}{{ $history.QuotedKeyColumn }}, _version, operation, data)
-  VALUES ({{ if $history.TenantScoped }}NEW."tenant_id", {{ end }}NEW.{{ $history.QuotedKeyColumn }}, NEW._version, TG_OP, to_jsonb(NEW){{ if $history.ExcludeArray }} - {{ $history.ExcludeArray }}{{ end }});
+  VALUES ({{ if $history.TenantScoped }}NEW."tenant_id", {{ end }}NEW.{{ $history.QuotedKeyColumn }}, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW){{ if $history.ExcludeArray }} - {{ $history.ExcludeArray }}{{ end }});
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql

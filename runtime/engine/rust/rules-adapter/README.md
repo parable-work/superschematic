@@ -141,12 +141,15 @@ brief:
    for a row the change set deletes, hard or soft, every message of the
    row, and on a hard delete its sub-table rows. A `subRows` read is
    answered from the layout's columns in key order (`COLLATE "C"` on
-   Postgres); on SQLite one made while the command holds a lock is held to
+   Postgres), with a clause for each test of its condition (#588) that
+   maps onto a column (`condition.rs`; a test that does not is left for
+   the core to apply); on SQLite one made while the command holds a lock is held to
    its row's version for non-beside behaviors (which the check of the row's
    own read under the lock holds; one whose row the run read under no lock
    is `internal`), and for a use whose behavior writes beside its rows (or
    writes through an operation of the namespace) is fenced directly on the
-   sub-table's exact row count and raw column values. A `linked` read is
+   sub-table's exact row count and raw column values, of the rows that meet
+   the read's condition when it has one. A `linked` read is
    answered from the layout's own column of the field, the key column
    first, live rows alone, after a key when given, in key order, `LIMIT
    limit + 1`, `more` set when the extra row comes back; a type the layout

@@ -5510,7 +5510,7 @@ pub struct TicketRevisions {
     /// The number of the instance's latest revision.
     pub revision: Option<i64>,
     /// With review in the config, how many of the instance's proposals are pending; absent without review.
-    pub pending_proposals: Option<serde_json::Value>,
+    pub pending_proposals: i64,
 }
 
 impl Serialize for TicketRevisions {
@@ -5519,20 +5519,15 @@ impl Serialize for TicketRevisions {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut len = 0_usize;
+        let mut len = 1_usize;
         if self.revision.is_some() {
-            len += 1;
-        }
-        if self.pending_proposals.is_some() {
             len += 1;
         }
         let mut state = serializer.serialize_struct("TicketRevisions", len)?;
         if let Some(ref value) = self.revision {
             state.serialize_field("revision", value)?;
         }
-        if let Some(ref value) = self.pending_proposals {
-            state.serialize_field("pendingProposals", value)?;
-        }
+        state.serialize_field("pendingProposals", &self.pending_proposals)?;
         state.end()
     }
 }
@@ -5594,7 +5589,7 @@ impl<'de> Deserialize<'de> for TicketRevisions {
                 A: serde::de::MapAccess<'de>,
             {
                 let mut f_0: Option<Option<i64>> = None;
-                let mut f_1: Option<Option<serde_json::Value>> = None;
+                let mut f_1: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -5615,7 +5610,7 @@ impl<'de> Deserialize<'de> for TicketRevisions {
                     }
                 }
                 let f_0 = f_0.unwrap_or_default();
-                let f_1 = f_1.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("pendingProposals"))?;
                 Ok(TicketRevisions {
                     revision: f_0,
                     pending_proposals: f_1,

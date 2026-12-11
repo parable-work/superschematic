@@ -38,6 +38,9 @@ const (
 // the tables of its database, a fixture of the TypeScript reader's.
 type behaviorFixture struct {
 	api, db string
+	// adjust, when set, changes the database as load loads it: a fixture
+	// of the same services with a field more.
+	adjust func(db *ir.Schema)
 }
 
 // workflowFixture is fixture-workflow-api over fixture-workflow-db.
@@ -64,6 +67,9 @@ func (f behaviorFixture) load(t *testing.T) (api, db *ir.Schema, reg *registry.R
 	api, err = loader.LoadService(filepath.Join(fixturesDir, f.api), loader.WithRegistry(reg))
 	if err != nil {
 		t.Fatalf("load %s: %v", f.api, err)
+	}
+	if f.adjust != nil {
+		f.adjust(db)
 	}
 	return api, db, reg
 }

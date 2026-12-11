@@ -222,7 +222,7 @@ export interface TicketBehaviors {
     /** The number of the instance's latest revision. */
     readonly revision?: number;
     /** With review in the config, how many of the instance's proposals are pending; absent without review. */
-    readonly pendingProposals?: unknown;
+    readonly pendingProposals: number;
   };
   readonly Dependencies: {
     /** Whether a blocker is not finished: its status is not a terminal state of its schema's Workflow whose outcome the config accepts. */

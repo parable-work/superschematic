@@ -89,6 +89,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `Config`'s.
 #[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
+    let implementations = matched_by_authenticator(implementations);
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
     let transport = options.transport;
@@ -3865,6 +3866,16 @@ pub(super) async fn handle_routes(
     response
 }
 
+/// `implementations` whose behavior operations hold a caller, for the
+/// behaviors' core, to what its authenticator's permission rule grants
+/// when that rule is the project's own (D103, `Behaviors::matched_by`), as
+/// `build_router` and `Api` serve them.
+fn matched_by_authenticator(mut implementations: Implementations) -> Implementations {
+    let authenticator: Arc<dyn Authenticator> = implementations.authenticator.clone();
+    implementations.behaviors = implementations.behaviors.matched_by(authenticator);
+    implementations
+}
+
 /// The API with no transport under it (D116): a request in and a response
 /// out, for a host that has no HTTP server of its own to mount a router
 /// on, or wants none between itself and the API. `handle` does what the
@@ -3905,6 +3916,7 @@ impl Api {
     /// `new` with `options`, but for its `transport`, which an `Api` has
     /// none of.
     pub fn with(implementations: Implementations, options: RouterOptions) -> Self {
+        let implementations = matched_by_authenticator(implementations);
         let options = RouterOptions {
             transport: false,
             ..options

@@ -548,7 +548,7 @@ func TestTenancyTriggersFromFixtures(t *testing.T) {
 		if !strings.Contains(pgTC, `("tenant_id", "row_key",`) {
 			t.Errorf("Postgres TargetChangeTrigger missing tenant_id column:\n%s", pgTC)
 		}
-		if !strings.Contains(pgTC, `WHERE h."tenant_id" = NEW."tenant_id" AND h."contract_id" = NEW."id";`) {
+		if !strings.Contains(pgTC, `WHERE h."tenant_id" OPERATOR(pg_catalog.=) NEW."tenant_id" AND h."contract_id" OPERATOR(pg_catalog.=) NEW."id";`) {
 			t.Errorf("Postgres TargetChangeTrigger missing tenant_id WHERE clause:\n%s", pgTC)
 		}
 		sqTC := tc.SQLiteTrigger(sqliteQuote).Definition

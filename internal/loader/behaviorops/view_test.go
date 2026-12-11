@@ -12,7 +12,8 @@ import (
 
 // A @behaviorOperations set serves view for every use whose behavior
 // computes a field at a read (#1008): the behaviors whose repositories hold
-// a view (registry.ComputedAtRead), a per-reader field or not, and no
+// a view (registry.ComputedAtRead), a per-reader field or not, Revisions'
+// pendingProposals and Derived's fields and stale among them (#587), and no
 // other, a behavior whose volatile fields the core computes from the row
 // and its sub-tables among them (Lease's active, Budget's meters).
 func TestHasViewIsEveryBehaviorThatComputesAtARead(t *testing.T) {
@@ -22,6 +23,8 @@ func TestHasViewIsEveryBehaviorThatComputesAtARead(t *testing.T) {
 		"Rollups":      true,
 		"Dependencies": true,
 		"Blueprint":    true,
+		"Revisions":    true,
+		"Derived":      true,
 		"Workflow":     false,
 		"Lease":        false,
 		"Budget":       false,
@@ -131,5 +134,83 @@ func TestExpandServesTheViewOfAUseThatComputesAtARead(t *testing.T) {
 	}
 	if got, want := members("TaskDependenciesViewResult"), []string{"blocked:boolean"}; !slices.Equal(got, want) {
 		t.Errorf("TaskDependenciesViewResult = %v, want %v", got, want)
+	}
+}
+
+// The views of Revisions and Derived (#587): the core's read gives what
+// each computes from its row and its sub-tables, so a set serves
+// Revisions' pendingProposals, a count present only with review, and
+// Derived's fields, each derived field's settled record, and stale, the
+// derived fields to settle again.
+func TestExpandServesTheViewsOfRevisionsAndDerived(t *testing.T) {
+	reg := registry.New(naming.Naming{})
+	uuid := ir.TypeRef{Name: "Identity.UUID"}
+	db := ir.NewSchema("policy-db", ir.SchemaKindDB)
+	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", TypeMappings: map[string]string{"go": "string", "json_schema": "string"}}
+	db.Types["Policy"] = &ir.TypeDef{
+		Name: "Policy",
+		Role: ir.RoleDBTable,
+		Behaviors: []ir.BehaviorRef{
+			{Name: "Revisions", Implements: true, Config: []byte(`{"review":{"permission":"policies.review"}}`)},
+			{Name: "Derived", Implements: true, Config: []byte(`{"fields":{"summary":{"from":["body"],"instruction":"Summarize it.","model":"simple"}},"permission":"policies.derive"}`)},
+		},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Key: true, Required: true, TypeRef: uuid},
+			{Name: "body", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+			{Name: "summary", TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	api := ir.NewSchema("policy-api", ir.SchemaKindAPI)
+	api.Dependencies = []ir.ServiceRef{{Name: "policy-db", Kind: ir.SchemaKindDB}}
+	api.OperationSets = []*ir.OperationSet{
+		{Name: "PolicyActions", Auth: true, BehaviorOperations: &ir.BehaviorOperationsConfig{Type: "Policy"}},
+	}
+	if _, err := behaviorops.Expand(api, db, reg); err != nil {
+		t.Fatal(err)
+	}
+	views := map[string]*ir.FieldDef{}
+	for _, set := range api.OperationSets {
+		for _, op := range set.Operations {
+			if op.BehaviorOperation != nil && op.BehaviorOperation.View {
+				views[op.Name] = op
+			}
+		}
+	}
+	for name, path := range map[string]string{
+		"revisionsView": "policy/{id}/revisions/view",
+		"derivedView":   "policy/{id}/derived/view",
+	} {
+		op := views[name]
+		if op == nil {
+			t.Fatalf("the expansion adds no %s: %v", name, views)
+		}
+		if op.HTTPMethod != "GET" || op.RestPath != path {
+			t.Errorf("%s = %s %s, want GET %s", name, op.HTTPMethod, op.RestPath, path)
+		}
+	}
+	members := func(typeName string) []string {
+		td := api.Types[typeName]
+		if td == nil {
+			t.Fatalf("the expansion adds no type %s", typeName)
+		}
+		var out []string
+		for _, fd := range td.Fields {
+			required := "?"
+			if fd.Required {
+				required = ""
+			}
+			list := ""
+			if fd.TypeRef.IsArray {
+				list = "[]"
+			}
+			out = append(out, fd.Name+required+":"+fd.TypeRef.Name+list)
+		}
+		return out
+	}
+	if got, want := members(views["revisionsView"].TypeRef.Name), []string{"pendingProposals:Generic.Int64"}; !slices.Equal(got, want) {
+		t.Errorf("the Revisions view = %v, want %v", got, want)
+	}
+	if got, want := members(views["derivedView"].TypeRef.Name), []string{"fields:PolicyDerivedViewResultFields", "stale:PolicyDerivedViewResultStale[]"}; !slices.Equal(got, want) {
+		t.Errorf("the Derived view = %v, want %v", got, want)
 	}
 }

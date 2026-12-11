@@ -20,6 +20,7 @@ import {
 } from './agents.js';
 import { Injection, SecretValue, runAgentInstance, type CredentialProvider } from './providers/index.js';
 import type { QueueDefinition } from './queue.js';
+import type { Principal } from './auth.js';
 
 // The agent orchestration's pure parts and the sandbox-side runner (D158).
 // The dispatcher, the run's token, autonomy, budgets and stop switches run
@@ -326,6 +327,26 @@ describe('autonomy', () => {
     expect((await unnamed.toolSet.call('comments.post', { body: 'Running late' })).problem).toBeUndefined();
     expect(unnamed.toolCaller()).toMatchObject({ permissions: [], exactPermissions: true });
   });
+
+  test("administering agents asks the project's matcher, not the dotted rule (D103)", async () => {
+    const admin = (permissions: string[]): Principal => ({ subject: 'ops-1', permissions });
+
+    // Without a matcher of the project's own, agents covers agents.pause
+    // and a root permission covers nothing.
+    const plain = await inboundRun();
+    await expect(plain.agents.pause(admin(['root']), 'agent-1')).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+    await plain.agents.pause(admin(['agents']), 'agent-1');
+
+    // A matcher that admits root to everything and holds every other
+    // permission to its own name: root pauses, agents does not, as a
+    // route the matcher decides would answer.
+    const permissionMatcher = (held: readonly string[], required: readonly string[]): boolean => held.includes('root') || required.some(r => held.includes(r));
+    const matched = await inboundRun({ permissionMatcher });
+    await matched.agents.pause(admin(['root']), 'agent-1');
+    await matched.agents.resume(admin(['root']), 'agent-1');
+    await expect(matched.agents.pause(admin(['agents']), 'agent-1')).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+    await matched.agents.pause(admin(['agents.pause']), 'agent-1');
+  });
 });
 
 /**
@@ -520,7 +541,7 @@ async function inboundRun(extra: Partial<AgentsOptions> = {}) {
   expect(principal).not.toBeNull();
   capturedCallers.length = 0;
   const toolSet = await agents.mcpTools(principal!, req);
-  return { run, principal: principal!, toolSet, capturedCallers, toolCaller: () => toolCaller };
+  return { agents, run, principal: principal!, toolSet, capturedCallers, toolCaller: () => toolCaller };
 }
 
 /** An endpoint that answers as the agent routes do: two turns, a tool call held for an approval once, and a record of what it was told. */

@@ -636,6 +636,7 @@ mod tests {
             live: None,
             own: Vec::new(),
             audit: Vec::new(),
+            updated_at: None,
             uses: Vec::new(),
             deadlines: None,
             changes: None,

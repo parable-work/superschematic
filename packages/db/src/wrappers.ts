@@ -263,11 +263,22 @@ export type ReactionSetOn<R, Heard extends string = string> = {
 
 /**
  * What a then sets a field to (#818): a string, a number or a boolean; null,
- * which clears it; or `{ field }`, the value an own field of the row the rule
+ * which clears it; `{ field }`, the value an own field of the row the rule
  * heard holds when the rule runs, a to-one relation by its name giving its
- * key. A to-one relation may also take `{ next }` (ReactionNextOn).
+ * key; `{ literal }`, any value, which a date-time (its ISO 8601 text with an
+ * offset), a UUID (its hyphenated text) and a JSON field take; or
+ * `{ key: true }`, the key of the row the rule heard, which a to-one relation
+ * to its table takes. A to-one relation may also take `{ next }`
+ * (ReactionNextOn). The build holds each value to the field it sets.
  */
-export type ReactionValueOn<Heard extends string = string> = string | number | boolean | null | { readonly field: Heard };
+export type ReactionValueOn<Heard extends string = string> =
+  | string
+  | number
+  | boolean
+  | null
+  | { readonly field: Heard }
+  | { readonly literal: unknown }
+  | { readonly key: true };
 
 /**
  * The row of the table R a to-one relation points at that follows the one it
