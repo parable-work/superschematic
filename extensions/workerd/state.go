@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/parable-work/superschematic/fsutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -94,11 +95,7 @@ func (s stateStore) WriteManifest(_ context.Context, run registry.Run, manifest 
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, manifest, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return fsutil.WriteFileAtomic(p, manifest, 0o600)
 }
 
 func (s stateStore) DeleteManifest(_ context.Context, run registry.Run) error {
