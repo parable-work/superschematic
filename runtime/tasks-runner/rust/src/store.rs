@@ -12,7 +12,10 @@ use tokio::sync::Mutex;
 use crate::error::Error;
 
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
-const HTTP_STORE_TIMEOUT: Duration = Duration::from_secs(300);
+const HTTP_STORE_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const HTTP_STORE_READ_TIMEOUT: Duration = Duration::from_secs(120);
+const HTTP_STORE_TIMEOUT: Duration = Duration::from_secs(1800);
+const DEFAULT_STORE_RETRY_DELAYS_MS: [u64; 3] = [500, 1_500, 3_000];
 const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
 const TOKEN_REFRESH_LEAD: Duration = Duration::from_secs(60);
 
@@ -285,6 +288,7 @@ pub struct HttpObjectStore {
     base_url: String,
     auth: AuthProvider,
     client: reqwest::Client,
+    retry_delays: Vec<Duration>,
 }
 
 impl HttpObjectStore {
@@ -324,6 +328,8 @@ impl HttpObjectStore {
     fn with_auth(base_url: impl Into<String>, auth: AuthProvider) -> Result<Self, Error> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
         let client = reqwest::Client::builder()
+            .connect_timeout(HTTP_STORE_CONNECT_TIMEOUT)
+            .read_timeout(HTTP_STORE_READ_TIMEOUT)
             .timeout(HTTP_STORE_TIMEOUT)
             .build()
             .map_err(|err| Error::Execution(format!("building HTTP object store client: {err}")))?;
@@ -331,7 +337,17 @@ impl HttpObjectStore {
             base_url,
             auth,
             client,
+            retry_delays: DEFAULT_STORE_RETRY_DELAYS_MS
+                .iter()
+                .map(|&ms| Duration::from_millis(ms))
+                .collect(),
         })
+    }
+
+    /// Overrides transient retry backoff delays for object store transfers (useful in tests).
+    pub fn with_retry_delays(mut self, delays: Vec<Duration>) -> Self {
+        self.retry_delays = delays;
+        self
     }
 
     fn blob_url(&self, digest: &str) -> String {
@@ -414,6 +430,121 @@ impl HttpObjectStore {
             Ok(req)
         }
     }
+    async fn put_blob_once(
+        &self,
+        url: &str,
+        src_path: &Path,
+        size: u64,
+    ) -> Result<(), (Error, bool)> {
+        let file = tokio::fs::File::open(src_path)
+            .await
+            .map_err(|err| (Error::Io(err), false))?;
+        let req = self
+            .apply_auth(self.client.put(url))
+            .await
+            .map_err(|err| (err, false))?
+            .header(reqwest::header::CONTENT_TYPE, "application/gzip")
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(reqwest::Body::from(file));
+        let resp = req.send().await.map_err(|err| {
+            (
+                Error::Execution(format!("uploading blob to {url}: {err}")),
+                true,
+            )
+        })?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return Err((
+                Error::Http {
+                    status,
+                    url: url.to_string(),
+                    message: body,
+                },
+                is_transient_store_status(status),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn get_blob_once(
+        &self,
+        url: &str,
+        digest: &str,
+        dst_path: &Path,
+    ) -> Result<bool, (Error, bool)> {
+        let mut resp = self
+            .apply_auth(self.client.get(url))
+            .await
+            .map_err(|err| (err, false))?
+            .send()
+            .await
+            .map_err(|err| {
+                (
+                    Error::Execution(format!("downloading blob from {url}: {err}")),
+                    true,
+                )
+            })?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return Err((
+                Error::Http {
+                    status,
+                    url: url.to_string(),
+                    message: body,
+                },
+                is_transient_store_status(status),
+            ));
+        }
+        if let Some(parent) = dst_path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|err| (Error::Io(err), false))?;
+        }
+        let mut out = tokio::fs::File::create(dst_path)
+            .await
+            .map_err(|err| (Error::Io(err), false))?;
+        let mut hasher = Sha256::new();
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    hasher.update(&chunk);
+                    out.write_all(&chunk)
+                        .await
+                        .map_err(|err| (Error::Io(err), false))?;
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    drop(out);
+                    let _ = tokio::fs::remove_file(dst_path).await;
+                    return Err((
+                        Error::Execution(format!("reading blob stream from {url}: {err}")),
+                        true,
+                    ));
+                }
+            }
+        }
+        out.flush().await.map_err(|err| (Error::Io(err), false))?;
+        let actual = hex_encode(&hasher.finalize());
+        if actual != digest {
+            let _ = tokio::fs::remove_file(dst_path).await;
+            return Err((
+                Error::Execution(format!(
+                    "blob digest mismatch from {url}: expected {digest}, got {actual}"
+                )),
+                false,
+            ));
+        }
+        Ok(true)
+    }
+}
+
+fn is_transient_store_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500..=599)
 }
 
 impl OutputStore for HttpObjectStore {
@@ -430,28 +561,23 @@ impl OutputStore for HttpObjectStore {
                     "blob digest mismatch before HTTP upload: expected {digest}, got {actual}"
                 )));
             }
-            let file = tokio::fs::File::open(src_path).await?;
             let url = self.blob_url(digest);
-            let req = self
-                .apply_auth(self.client.put(&url))
-                .await?
-                .header(reqwest::header::CONTENT_TYPE, "application/gzip")
-                .header(reqwest::header::CONTENT_LENGTH, size)
-                .body(reqwest::Body::from(file));
-            let resp = req
-                .send()
-                .await
-                .map_err(|err| Error::Execution(format!("uploading blob to {url}: {err}")))?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let body = resp.text().await.unwrap_or_default();
-                return Err(Error::Http {
-                    status,
-                    url,
-                    message: body,
-                });
+            let mut attempt = 0usize;
+            loop {
+                match self.put_blob_once(&url, src_path, size).await {
+                    Ok(()) => return Ok(()),
+                    Err((err, true)) if attempt < self.retry_delays.len() => {
+                        eprintln!(
+                            "warning: transient output store upload failure (attempt {}/{}): {err}; retrying",
+                            attempt + 1,
+                            self.retry_delays.len() + 1
+                        );
+                        tokio::time::sleep(self.retry_delays[attempt]).await;
+                        attempt += 1;
+                    }
+                    Err((err, _)) => return Err(err),
+                }
             }
-            Ok(())
         })
     }
 
@@ -463,46 +589,22 @@ impl OutputStore for HttpObjectStore {
         Box::pin(async move {
             validate_blob_digest(digest)?;
             let url = self.blob_url(digest);
-            let mut resp = self
-                .apply_auth(self.client.get(&url))
-                .await?
-                .send()
-                .await
-                .map_err(|err| Error::Execution(format!("downloading blob from {url}: {err}")))?;
-            if resp.status() == reqwest::StatusCode::NOT_FOUND {
-                return Ok(false);
+            let mut attempt = 0usize;
+            loop {
+                match self.get_blob_once(&url, digest, dst_path).await {
+                    Ok(found) => return Ok(found),
+                    Err((err, true)) if attempt < self.retry_delays.len() => {
+                        eprintln!(
+                            "warning: transient output store download failure (attempt {}/{}): {err}; retrying",
+                            attempt + 1,
+                            self.retry_delays.len() + 1
+                        );
+                        tokio::time::sleep(self.retry_delays[attempt]).await;
+                        attempt += 1;
+                    }
+                    Err((err, _)) => return Err(err),
+                }
             }
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let body = resp.text().await.unwrap_or_default();
-                return Err(Error::Http {
-                    status,
-                    url,
-                    message: body,
-                });
-            }
-            if let Some(parent) = dst_path.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            let mut out = tokio::fs::File::create(dst_path).await?;
-            let mut hasher = Sha256::new();
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(|err| Error::Execution(format!("reading blob stream from {url}: {err}")))?
-            {
-                hasher.update(&chunk);
-                out.write_all(&chunk).await?;
-            }
-            out.flush().await?;
-            let actual = hex_encode(&hasher.finalize());
-            if actual != digest {
-                let _ = tokio::fs::remove_file(dst_path).await;
-                return Err(Error::Execution(format!(
-                    "blob digest mismatch from {url}: expected {digest}, got {actual}"
-                )));
-            }
-            Ok(true)
         })
     }
 
