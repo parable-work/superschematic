@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
+	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 )
 
@@ -180,8 +180,16 @@ func (n *Notifier) serveNotifications(w http.ResponseWriter, r *http.Request, re
 			routeProblem(w, http.StatusMethodNotAllowed, "Method Not Allowed", "registering a push device is a POST")
 			return
 		}
+		data, err := requestctx.ReadBody(r, 1<<20)
+		if errors.Is(err, requestctx.ErrBodyTooLarge) {
+			routeProblem(w, http.StatusRequestEntityTooLarge, "Payload Too Large", err.Error())
+			return
+		}
 		var input RegisterPushDeviceInput
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err != nil {
+		if err == nil {
+			err = json.Unmarshal(data, &input)
+		}
+		if err != nil {
 			routeProblem(w, http.StatusBadRequest, "Bad Request", "request body must be valid JSON")
 			return
 		}
@@ -284,7 +292,11 @@ func (n *Notifier) serveRelay(w http.ResponseWriter, r *http.Request, rest strin
 		routeProblem(w, http.StatusNotFound, "Not Found", "no channel slot "+parts[0]+" in this environment")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	body, err := requestctx.ReadBody(r, 4<<20)
+	if errors.Is(err, requestctx.ErrBodyTooLarge) {
+		routeProblem(w, http.StatusRequestEntityTooLarge, "Payload Too Large", err.Error())
+		return
+	}
 	if err != nil {
 		routeProblem(w, http.StatusBadRequest, "Bad Request", "the body could not be read")
 		return

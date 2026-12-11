@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
+	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
@@ -1075,7 +1076,11 @@ func (a *Agents) ActionRoutes(opts ActionRoutesOptions) http.Handler {
 			writeJSON(w, 200, map[string]any{"id": id, "state": ActionCancelled})
 			return
 		case sub == "submit" && r.Method == http.MethodPost:
-			data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			data, err := requestctx.ReadBody(r, 1<<20)
+			if errors.Is(err, requestctx.ErrBodyTooLarge) {
+				refusal(w, 413, "payload_too_large", err.Error())
+				return
+			}
 			if err != nil {
 				refusal(w, 400, "invalid_body", "could not read submission body")
 				return

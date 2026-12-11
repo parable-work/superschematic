@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/mcp"
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
+	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
 )
@@ -1029,7 +1029,11 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 				return
 			}
 			runID, _ := url.PathUnescape(parts[1])
-			data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			data, err := requestctx.ReadBody(r, 1<<20)
+			if errors.Is(err, requestctx.ErrBodyTooLarge) {
+				refusal(w, 413, "payload_too_large", err.Error())
+				return
+			}
 			if err != nil {
 				refusal(w, 400, "invalid_body", "the body could not be read")
 				return
@@ -1091,7 +1095,11 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 			writeJSON(w, status, answer)
 			return
 		}
-		data, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		data, err := requestctx.ReadBody(r, 4<<20)
+		if errors.Is(err, requestctx.ErrBodyTooLarge) {
+			refusal(w, 413, "payload_too_large", err.Error())
+			return
+		}
 		if err != nil {
 			refusal(w, 400, "invalid_body", "the body could not be read")
 			return

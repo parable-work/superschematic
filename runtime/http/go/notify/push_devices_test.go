@@ -847,6 +847,16 @@ func TestWakeRevokedVisibilityEscalationDeviceCapAndRoutes(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/notifications/devices status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	// A body over the route's 1 MiB is refused, not read as its first MiB
+	// (which here would be a whole device registration).
+	oversized := `{"platform":"apns","deviceToken":"http-tok-big"}` + strings.Repeat(" ", 1<<20)
+	bigReq := withAda(httptest.NewRequest(http.MethodPost, "/api/notifications/devices", strings.NewReader(oversized)))
+	bigReq.ContentLength = -1
+	bigRec := httptest.NewRecorder()
+	handler.ServeHTTP(bigRec, bigReq)
+	if bigRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST /api/notifications/devices over 1 MiB status=%d body=%s", bigRec.Code, bigRec.Body.String())
+	}
 	var regEnv struct {
 		Data struct {
 			ID             string `json:"id"`
