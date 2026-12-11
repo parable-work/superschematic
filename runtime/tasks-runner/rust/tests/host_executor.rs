@@ -1173,13 +1173,13 @@ async fn host_executor_interleaves_stdout_and_stderr_chronologically_in_summary(
     let store_dir = root.path().join("store");
     let work_dir = root.path().join("work");
 
-    // Emit more than 20 early progress lines to stderr, then failure details
+    // Emit more than 60 early progress lines to stderr, then failure details
     // to stdout, then a final error line to stderr (matching `cargo test`
-    // output). The 20-line summary tail must retain the late stdout failure
-    // lines in chronological order rather than burying them behind early
-    // stderr lines.
+    // output). The 60-line failure summary tail must retain the late stdout
+    // failure lines in chronological order rather than burying them behind
+    // early stderr lines.
     let script = concat!(
-        "i=1; while [ \"$i\" -le 25 ]; do printf 'compiling-step-%02d\\n' \"$i\" >&2; i=$((i + 1)); done; ",
+        "i=1; while [ \"$i\" -le 65 ]; do printf 'compiling-step-%02d\\n' \"$i\" >&2; i=$((i + 1)); done; ",
         "echo 'failures:'; ",
         "echo 'test my_failing_case ... FAILED'; ",
         "echo 'assertion left == right failed'; ",
@@ -1268,10 +1268,10 @@ async fn host_executor_interleaves_stdout_and_stderr_chronologically_in_summary(
     assert!(summary.contains("exit_code=101"), "summary: {summary}");
     assert!(
         !summary.contains("compiling-step-01"),
-        "early stderr should be trimmed from 20-line summary tail: {summary}"
+        "early stderr should be trimmed from 60-line failure summary tail: {summary}"
     );
     let pos_stderr_early = summary
-        .find("compiling-step-25")
+        .find("compiling-step-65")
         .unwrap_or_else(|| panic!("expected late stderr progress line in summary: {summary}"));
     let pos_stdout_fail = summary
         .find("test my_failing_case ... FAILED")

@@ -14,6 +14,7 @@ pub mod error;
 pub mod forge;
 pub mod health;
 pub mod host_exec;
+pub mod log_stream;
 pub mod plan;
 pub mod pods;
 pub mod runner;
@@ -27,11 +28,18 @@ pub use config::{
     DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
 pub use error::Error;
-pub use forge::{EphemeralMountSpec, ForgeClient, ServiceResourcesSpec, ServiceSpec};
+pub use forge::{
+    AppendCheckLogInput, AppendCheckLogResult, CheckLogView, EphemeralMountSpec, ForgeClient,
+    ServiceResourcesSpec, ServiceSpec,
+};
 pub use health::{health_router, shutdown_signal, HealthServer, RunnerStateHandle};
 pub use host_exec::{
     build_host_env, collect_matching_paths, validate_claim_for_host, DEFAULT_HOST_ENV_ALLOWLIST,
     HOST_SANDBOX_LABEL,
+};
+pub use log_stream::{
+    tail_lines_capped, DEFAULT_LIVE_LOG_FLUSH_INTERVAL, FAILURE_SUMMARY_MAX_BYTES,
+    FAILURE_SUMMARY_MAX_LINES,
 };
 pub use plan::translate_plan;
 pub use pods::{

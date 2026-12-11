@@ -1,11 +1,12 @@
+use superschematic_tasks_forge_api_sdk::namespaces::checks::ReadCheckLogQueryParams;
 use superschematic_tasks_forge_api_sdk::{ClientConfig, SDKError, TasksForgeApiSdk};
 pub use superschematic_tasks_forge_api_types::{
-    AttestationEvidence, CheckClaim, CheckHeartbeatInput, CheckHeartbeatResult,
-    CheckOutputListView, CheckOutputView, CheckResult, CheckView, ClaimCheckInput, ClaimedCheck,
-    ClaimedUsedOutput, EphemeralMountSpec, InputDigest, OutputKeyBy, OutputKind, PlannedTask,
-    PlannedTaskUse, RegisterRunnerInput, ReportCheckInput, ReportCheckOutputInput, ReportPlanInput,
-    ReportPlanResult, RunnerListView, RunnerStatus, RunnerView, ServiceResourcesSpec, ServiceSpec,
-    SubmittedPlan,
+    AppendCheckLogInput, AppendCheckLogResult, AttestationEvidence, CheckClaim,
+    CheckHeartbeatInput, CheckHeartbeatResult, CheckLogView, CheckOutputListView, CheckOutputView,
+    CheckResult, CheckView, ClaimCheckInput, ClaimedCheck, ClaimedUsedOutput, EphemeralMountSpec,
+    InputDigest, OutputKeyBy, OutputKind, PlannedTask, PlannedTaskUse, RegisterRunnerInput,
+    ReportCheckInput, ReportCheckOutputInput, ReportPlanInput, ReportPlanResult, RunnerListView,
+    RunnerStatus, RunnerView, ServiceResourcesSpec, ServiceSpec, SubmittedPlan,
 };
 
 use crate::error::{format_api_error, Error};
@@ -110,6 +111,45 @@ impl ForgeClient {
             .report_check(check_id.to_string(), req, None)
             .await
             .map_err(|err| map_sdk_error("checks.report_check", err))
+    }
+
+    /// Appends a live log chunk for a running check (`POST /api/checks/{id}/log`).
+    ///
+    /// Returns `Ok(None)` when the forge returns `404`, `405`, or `501` so
+    /// older forges without the check-log endpoint degrade gracefully.
+    pub async fn append_check_log(
+        &self,
+        check_id: &str,
+        req: AppendCheckLogInput,
+    ) -> Result<Option<AppendCheckLogResult>, Error> {
+        match self
+            .sdk
+            .checks
+            .append_check_log(check_id.to_string(), req, None)
+            .await
+        {
+            Ok(res) => Ok(Some(res)),
+            Err(SDKError::Api {
+                status_code: 404 | 405 | 501,
+                ..
+            }) => Ok(None),
+            Err(err) => Err(map_sdk_error("checks.append_check_log", err)),
+        }
+    }
+
+    /// Reads stored check logs starting at an optional byte offset (`GET /api/checks/{id}/log`).
+    pub async fn read_check_log(
+        &self,
+        check_id: &str,
+        offset: Option<i64>,
+        limit: Option<i64>,
+    ) -> Result<CheckLogView, Error> {
+        let query = ReadCheckLogQueryParams { offset, limit };
+        self.sdk
+            .checks
+            .read_check_log(check_id.to_string(), Some(&query), None)
+            .await
+            .map_err(|err| map_sdk_error("checks.read_check_log", err))
     }
 }
 

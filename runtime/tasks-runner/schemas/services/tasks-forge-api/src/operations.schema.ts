@@ -1,9 +1,13 @@
+import { Generic } from "superscalar";
 import { Nullable } from "@superschematic/schema";
-import { HttpMethod, publicRoute, rest } from "@superschematic/api";
+import { HttpMethod, QueryParam, publicRoute, rest } from "@superschematic/api";
 import {
+  AppendCheckLogInput,
+  AppendCheckLogResult,
   CheckClaim,
   CheckHeartbeatInput,
   CheckHeartbeatResult,
+  CheckLogView,
   CheckOutputListView,
   CheckView,
   ClaimCheckInput,
@@ -69,6 +73,22 @@ export class Checks {
   @rest(HttpMethod.GET, "checks/{id}/outputs")
   @publicRoute
   listCheckOutputs(id: string): CheckOutputListView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.POST, "checks/{id}/log")
+  @publicRoute
+  appendCheckLog(id: string, input: AppendCheckLogInput): AppendCheckLogResult {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.GET, "checks/{id}/log")
+  @publicRoute
+  readCheckLog(
+    id: string,
+    offset: QueryParam<Nullable<Generic.Int64>>,
+    limit: QueryParam<Nullable<Generic.Int64>>
+  ): CheckLogView {
     throw new Error("schema declaration only");
   }
 }
