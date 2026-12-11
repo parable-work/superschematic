@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
@@ -81,6 +83,10 @@ func (a *Agents) Authenticator(authority access.GrantAuthority, inner func(http.
 			if !gatedElsewhere(r) {
 				operation, gate := a.operationOf(r, opts)
 				args, err := argsOf(r)
+				if errors.Is(err, requestctx.ErrBodyTooLarge) {
+					refusal(w, 413, "payload_too_large", err.Error())
+					return
+				}
 				if err != nil {
 					refusal(w, 400, "invalid_body", "the body is no JSON object")
 					return
@@ -131,7 +137,7 @@ func argsOf(r *http.Request) (map[string]any, error) {
 		}
 	}
 	if r.Body != nil {
-		data, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		data, err := requestctx.ReadBody(r, 4<<20)
 		if err != nil {
 			return nil, err
 		}

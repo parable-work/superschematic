@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -483,19 +482,15 @@ func readModelFile(path, service string, dialect sqlmigrate.Dialect) (*sqlmigrat
 	if err != nil {
 		return nil, fmt.Errorf("--from: %w", err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	var model sqlmigrate.Model
-	if err := decoder.Decode(&model); err != nil {
-		return nil, fmt.Errorf("--from %s: not a model (%w)", path, err)
+	model, err := sqlmigrate.DecodeModel(data)
+	if err != nil {
+		return nil, fmt.Errorf("--from %s: %w", path, err)
 	}
 	switch {
-	case model.Version != sqlmigrate.ModelVersion:
-		return nil, fmt.Errorf("--from %s: model version %d; this compiler reads version %d", path, model.Version, sqlmigrate.ModelVersion)
 	case model.Service != service:
 		return nil, fmt.Errorf("--from %s: the model is %s's, not %s's", path, model.Service, service)
 	case model.Dialect != dialect:
 		return nil, fmt.Errorf("--from %s: the model is for %s, not --dialect %s", path, model.Dialect, dialect)
 	}
-	return &model, nil
+	return model, nil
 }

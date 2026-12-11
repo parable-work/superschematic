@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -249,10 +248,9 @@ func devMigrate(ctx context.Context, out io.Writer, service, file string, to *sq
 	status.Stdout, status.Stderr = &stdout, &stderr
 	switch err := status.Run(); {
 	case err == nil:
-		from = &sqlmigrate.Model{}
-		decoder := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(from); err != nil {
+		// As the local target's migrate does: a model of another version
+		// may mean other SQL by the same members.
+		if from, err = sqlmigrate.DecodeModel(stdout.Bytes()); err != nil {
 			return fmt.Errorf("migrate %s: the model %s recorded: %w", service, file, err)
 		}
 	case strings.Contains(strings.ToLower(stderr.String()), noAppliedModel):

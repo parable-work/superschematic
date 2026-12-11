@@ -13,12 +13,13 @@ package schemadeps
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/parable-work/superschematic/fsutil"
 )
 
 const (
@@ -170,24 +171,8 @@ func DepsPath(distRoot string) string {
 
 // WriteFileAtomic writes data to a temp file beside path and renames it in,
 // so a reader never sees a partial file. Write uses it for .deps.json; pin
-// tooling that rewrites consumer manifests uses it for the same reason.
+// tooling that rewrites consumer manifests uses it for the same reason. It
+// is [fsutil.WriteFileAtomic].
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
-	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tempName := temp.Name()
-	defer func() {
-		_ = os.Remove(tempName)
-	}()
-	if err := temp.Chmod(mode); err != nil {
-		return errors.Join(err, temp.Close())
-	}
-	if _, err := temp.Write(data); err != nil {
-		return errors.Join(err, temp.Close())
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tempName, path)
+	return fsutil.WriteFileAtomic(path, data, mode)
 }

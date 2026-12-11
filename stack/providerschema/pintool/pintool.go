@@ -51,6 +51,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/parable-work/superschematic/fsutil"
 	"github.com/parable-work/superschematic/stack/providerschema"
 )
 
@@ -562,9 +563,5 @@ func FetchCached(url string) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return nil, err
-	}
-	return data, os.Rename(tmp, path)
+	return data, fsutil.WriteFileAtomic(path, data, 0o644)
 }
