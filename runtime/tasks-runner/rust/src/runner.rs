@@ -25,6 +25,7 @@ use crate::forge::{
 };
 use crate::health::{HealthServer, RunnerStateHandle};
 use crate::host_exec::{host_work_root, HostContext, HOST_SANDBOX_LABEL};
+use crate::log_stream::{format_log_tail, CheckLogStreamer, DEFAULT_LIVE_LOG_FLUSH_INTERVAL};
 use crate::plan::translate_plan;
 use crate::pods::{
     execution_has_attestation, execution_is_terminal, CreatePodInput, CreateTemplateInput,
@@ -51,6 +52,7 @@ pub struct Runner {
     sandbox_profile: String,
     state: RunnerStateHandle,
     lease_renew_interval: Duration,
+    log_flush_interval: Duration,
     templates: Arc<Mutex<BTreeMap<String, String>>>,
     repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
 }
@@ -65,6 +67,7 @@ struct WorkerContext {
     default_template_id: Option<String>,
     sandbox_profile: String,
     lease_renew_interval: Duration,
+    log_flush_interval: Duration,
     templates: Arc<Mutex<BTreeMap<String, String>>>,
     repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
 }
@@ -181,6 +184,7 @@ impl Runner {
             sandbox_profile,
             state,
             lease_renew_interval: LEASE_RENEW_INTERVAL,
+            log_flush_interval: DEFAULT_LIVE_LOG_FLUSH_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
         })
@@ -220,6 +224,7 @@ impl Runner {
             sandbox_profile,
             state,
             lease_renew_interval: LEASE_RENEW_INTERVAL,
+            log_flush_interval: DEFAULT_LIVE_LOG_FLUSH_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
         }
@@ -247,6 +252,7 @@ impl Runner {
             sandbox_profile,
             state,
             lease_renew_interval: LEASE_RENEW_INTERVAL,
+            log_flush_interval: DEFAULT_LIVE_LOG_FLUSH_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
         }
@@ -255,6 +261,12 @@ impl Runner {
     /// Overrides the interval between background check lease heartbeats (useful in tests).
     pub fn with_lease_renew_interval(mut self, interval: Duration) -> Self {
         self.lease_renew_interval = interval;
+        self
+    }
+
+    /// Overrides the interval between live check-log flushes (useful in tests).
+    pub fn with_log_flush_interval(mut self, interval: Duration) -> Self {
+        self.log_flush_interval = interval;
         self
     }
 
@@ -356,6 +368,7 @@ impl Runner {
             default_template_id: self.template_id.clone(),
             sandbox_profile: self.sandbox_profile.clone(),
             lease_renew_interval: self.lease_renew_interval,
+            log_flush_interval: self.log_flush_interval,
             templates: Arc::clone(&self.templates),
             repo_locks: Arc::clone(&self.repo_locks),
         }))
@@ -579,6 +592,7 @@ impl WorkerContext {
                 forge: self.forge.clone(),
                 store: Arc::clone(&self.store),
                 lease_renew_interval: self.lease_renew_interval,
+                log_flush_interval: self.log_flush_interval,
                 repo_locks: Arc::clone(&self.repo_locks),
             };
             return crate::host_exec::execute_claimed_check(&host_ctx, claim).await;
@@ -917,15 +931,18 @@ impl WorkerContext {
         self.restore_uses(pod_id, claim, timeout_secs, runtime_epoch)
             .await?;
 
-        // Run the task command with its declared environment inside repo.
+        // Run the task command with its declared environment inside repo,
+        // streaming incremental log chunks to the forge while it executes.
         let run_script = build_task_run_script(&spec.run, &spec.env);
         let (exec_status, logs) = self
-            .exec_and_wait(
+            .exec_and_wait_streaming(
                 pod_id,
                 &run_script,
                 &self.config.workspace_dir,
                 timeout_secs,
                 runtime_epoch,
+                &claim.check.id,
+                &claim.lease_token,
             )
             .await?;
 
@@ -1256,6 +1273,80 @@ impl WorkerContext {
             .await
             .unwrap_or_default();
         Ok((status, logs))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_and_wait_streaming(
+        &self,
+        pod_id: &str,
+        shell: &str,
+        cwd: &str,
+        timeout_seconds: i64,
+        expected_runtime_epoch: Option<i64>,
+        check_id: &str,
+        lease_token: &str,
+    ) -> Result<(ExecutionView, String), Error> {
+        let pods = self.pods()?;
+        let exec_id = pods
+            .start_execution(
+                pod_id,
+                StartExecutionInput {
+                    argv: None,
+                    shell: Some(shell.to_string()),
+                    cwd: Some(cwd.to_string()),
+                    environment: None,
+                    timeout_seconds: Some(timeout_seconds),
+                    expected_runtime_epoch,
+                },
+            )
+            .await?;
+
+        let mut streamer = CheckLogStreamer::new(
+            self.forge.clone(),
+            check_id.to_string(),
+            lease_token.to_string(),
+        );
+        let mut event_cursor: i64 = 0;
+        let mut full_logs = String::new();
+        let mut last_stream_poll: Option<Instant> = None;
+
+        let status = loop {
+            let st = pods.get_execution(pod_id, &exec_id).await?;
+            if execution_is_terminal(&st) {
+                break st;
+            }
+            if streamer.is_supported()
+                && last_stream_poll.is_none_or(|t| t.elapsed() >= self.log_flush_interval)
+            {
+                if let Ok((chunk, next_cursor)) = pods
+                    .read_execution_events_since(pod_id, &exec_id, event_cursor)
+                    .await
+                {
+                    event_cursor = next_cursor;
+                    if !chunk.is_empty() {
+                        full_logs.push_str(&chunk);
+                        streamer.push(&chunk);
+                    }
+                }
+                if streamer.pending_len() > 0 {
+                    streamer.flush().await;
+                }
+                last_stream_poll = Some(Instant::now());
+            }
+            tokio::time::sleep(pods.poll_interval()).await;
+        };
+
+        if let Ok((tail, _)) = pods
+            .read_execution_events_since(pod_id, &exec_id, event_cursor)
+            .await
+        {
+            if !tail.is_empty() {
+                full_logs.push_str(&tail);
+                streamer.push(&tail);
+            }
+        }
+        streamer.finish().await;
+        Ok((status, full_logs))
     }
 
     async fn stage_repo_in_pod(&self, pod_id: &str, claim: &CheckClaim) -> Result<String, Error> {
@@ -2090,7 +2181,8 @@ fn format_summary(status: &ExecutionView, logs: &str) -> String {
             .unwrap_or_else(|| "none".to_string()),
         att_note
     );
-    let tail = tail_lines(logs, 20);
+    let succeeded = status.state == "exited" && status.exit_code == Some(0);
+    let tail = format_log_tail(succeeded, logs);
     if tail.is_empty() {
         head
     } else {

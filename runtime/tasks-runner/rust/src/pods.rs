@@ -255,14 +255,17 @@ impl PodsClient {
         .map_err(|err| map_sdk_error("executions.get_execution", err))
     }
 
-    /// Reads SSE execution log events (`GET /api/v1/pods/{pod_id}/executions/{exec_id}/events?cursor=0`).
-    pub async fn read_execution_events(
+    /// Reads SSE execution log events from `cursor` (`GET /api/v1/pods/{pod_id}/executions/{exec_id}/events?cursor=<cursor>`),
+    /// returning `(new_log_text, next_cursor)` where `next_cursor` advances to the
+    /// highest SSE `id:` or `X-Last-Event-Seq` header observed.
+    pub async fn read_execution_events_since(
         &self,
         pod_id: &str,
         exec_id: &str,
-    ) -> Result<String, Error> {
+        cursor: i64,
+    ) -> Result<(String, i64), Error> {
         let query = StreamExecutionEventsQueryParams {
-            cursor: Some(0),
+            cursor: Some(cursor),
             follow: None,
         };
         let stream = self
@@ -271,12 +274,30 @@ impl PodsClient {
             .stream_execution_events(pod_id.to_string(), exec_id.to_string(), Some(&query), None)
             .await
             .map_err(|err| map_sdk_error("executions.stream_execution_events", err))?;
+        let header_cursor = stream
+            .response
+            .headers()
+            .get("x-last-event-seq")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<i64>().ok());
         let body = stream
             .response
             .text()
             .await
             .map_err(|err| Error::Pods(format!("reading execution events stream: {err}")))?;
-        Ok(parse_sse_output(&body))
+        let (text, parsed_cursor) = parse_sse_output_with_cursor(&body, cursor);
+        let next_cursor = header_cursor.map_or(parsed_cursor, |h| parsed_cursor.max(h));
+        Ok((text, next_cursor))
+    }
+
+    /// Reads SSE execution log events (`GET /api/v1/pods/{pod_id}/executions/{exec_id}/events?cursor=0`).
+    pub async fn read_execution_events(
+        &self,
+        pod_id: &str,
+        exec_id: &str,
+    ) -> Result<String, Error> {
+        let (text, _) = self.read_execution_events_since(pod_id, exec_id, 0).await?;
+        Ok(text)
     }
 
     /// Uploads file bytes into the pod workspace (`PUT /api/v1/pods/{pod_id}/files`).
@@ -703,15 +724,42 @@ fn map_sdk_error(op: &str, err: SDKError) -> Error {
     }
 }
 
-/// Extracts log text from an SSE stream (`data:` frames) or plain-text payload.
-pub(crate) fn parse_sse_output(raw: &str) -> String {
+/// Extracts log text and the highest SSE `id:` sequence number from an SSE
+/// payload, skipping frames whose `id:` is `<= initial_cursor` when
+/// `initial_cursor > 0` so repeated polls never duplicate lines.
+pub(crate) fn parse_sse_output_with_cursor(raw: &str, initial_cursor: i64) -> (String, i64) {
     let mut out = String::new();
-    let mut saw_sse_data = false;
+    let mut saw_sse_syntax = false;
+    let mut max_cursor = initial_cursor;
+    let mut current_id: Option<i64> = None;
+
     for line in raw.lines() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            current_id = None;
+            continue;
+        }
+        if line.starts_with(':') || line.starts_with("event:") || line.starts_with("retry:") {
+            saw_sse_syntax = true;
+            continue;
+        }
+        if let Some(id_raw) = line.strip_prefix("id:") {
+            saw_sse_syntax = true;
+            if let Ok(seq) = id_raw.trim().parse::<i64>() {
+                current_id = Some(seq);
+                if seq > max_cursor {
+                    max_cursor = seq;
+                }
+            }
+            continue;
+        }
         let Some(payload) = line.strip_prefix("data:") else {
             continue;
         };
-        saw_sse_data = true;
+        saw_sse_syntax = true;
+        if initial_cursor > 0 && current_id.is_some_and(|seq| seq <= initial_cursor) {
+            continue;
+        }
         let trimmed = payload.trim();
         if trimmed.is_empty() {
             continue;
@@ -728,10 +776,13 @@ pub(crate) fn parse_sse_output(raw: &str) -> String {
             out.push('\n');
         }
     }
-    if saw_sse_data {
-        out
+
+    if saw_sse_syntax {
+        (out, max_cursor)
+    } else if initial_cursor == 0 {
+        (raw.to_string(), max_cursor)
     } else {
-        raw.to_string()
+        (String::new(), max_cursor)
     }
 }
 

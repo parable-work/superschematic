@@ -231,3 +231,24 @@ export abstract class CheckOutputView {
 export abstract class CheckOutputListView {
   outputs: CheckOutputView[];
 }
+
+export abstract class AppendCheckLogInput {
+  leaseToken: Validate<string, { minLength: 1 }>;
+  offset: Validate<Generic.Int64, { min: 0 }>;
+  chunk: Validate<string, { minLength: 0 }>;
+  final: Nullable<boolean>;
+}
+
+export abstract class AppendCheckLogResult {
+  nextOffset: Generic.Int64;
+  bytesStored: Generic.Int64;
+}
+
+export abstract class CheckLogView {
+  checkId: string;
+  offset: Generic.Int64;
+  nextOffset: Generic.Int64;
+  content: Validate<string, { minLength: 0 }>;
+  complete: boolean;
+  totalBytes: Generic.Int64;
+}

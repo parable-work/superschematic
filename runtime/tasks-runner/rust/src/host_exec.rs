@@ -18,14 +18,18 @@ use superschematic_tasks::{
     literal_prefix, Output, Plan, OUTPUT_IMAGE, OUTPUT_PATHS, OUTPUT_VALUE,
 };
 use tokio::io::AsyncReadExt;
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinSet;
+use tokio::time::MissedTickBehavior;
 
 use crate::config::RunnerConfig;
 use crate::error::Error;
 use crate::forge::{
     AttestationEvidence, CheckClaim, CheckResult, ForgeClient, OutputKind, ReportCheckInput,
     ReportCheckOutputInput, ReportPlanInput,
+};
+use crate::log_stream::{
+    format_log_tail, CheckLogStreamer, Utf8StreamDecoder, LIVE_LOG_FLUSH_THRESHOLD_BYTES,
 };
 use crate::plan::translate_plan;
 use crate::runner::{
@@ -96,6 +100,7 @@ pub(crate) struct HostContext {
     pub(crate) forge: ForgeClient,
     pub(crate) store: Arc<dyn OutputStore>,
     pub(crate) lease_renew_interval: Duration,
+    pub(crate) log_flush_interval: Duration,
     pub(crate) repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
 }
 
@@ -616,11 +621,17 @@ async fn run_task_on_host(
     restore_uses_on_host(ctx, ws, claim).await?;
 
     let env = build_host_env(&ws.root, &ctx.config.host_env_allow, &spec.env);
+    let streamer = CheckLogStreamer::new(
+        ctx.forge.clone(),
+        claim.check.id.clone(),
+        claim.lease_token.clone(),
+    );
     let exec = run_host_command_combined_logs(
         &spec.run,
         &ws.repo,
         &env,
         Duration::from_secs(timeout_secs),
+        Some((streamer, ctx.log_flush_interval)),
     )
     .await?;
 
@@ -1158,12 +1169,13 @@ async fn run_host_command_combined_logs(
     cwd: &Path,
     env: &BTreeMap<String, String>,
     timeout: Duration,
+    live_log: Option<(CheckLogStreamer, Duration)>,
 ) -> Result<TaskCommandResult, Error> {
     // Route both stdout and stderr into one shared OS pipe so lines are
     // captured in exact chronological write order (matching `2>&1` and
     // container log streams). Otherwise noisy early stderr progress lines
     // appended after stdout can push late stdout failure output out of the
-    // 20-line check summary tail.
+    // check summary tail.
     let (reader, writer) = std::io::pipe()?;
     let stderr_writer = writer.try_clone()?;
 
@@ -1177,11 +1189,24 @@ async fn run_host_command_combined_logs(
     // observes EOF as soon as the child process group exits.
     drop(cmd);
 
-    let log_task =
-        tokio::task::spawn_blocking(move || read_bounded_tail_sync(reader, MAX_CAPTURED_LOG_BYTES));
+    let (live_tx, flusher_task) = match live_log {
+        Some((streamer, flush_interval)) => {
+            let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+            let handle = tokio::spawn(run_host_log_flusher(rx, streamer, flush_interval));
+            (Some(tx), Some(handle))
+        }
+        None => (None, None),
+    };
+
+    let log_task = tokio::task::spawn_blocking(move || {
+        read_bounded_tail_and_forward_sync(reader, MAX_CAPTURED_LOG_BYTES, live_tx)
+    });
 
     let (state, exit_code) = wait_with_timeout(&mut child, timeout).await?;
     let log_bytes = log_task.await.unwrap_or_default();
+    if let Some(handle) = flusher_task {
+        let _ = handle.await;
+    }
     let logs = String::from_utf8_lossy(&log_bytes).into_owned();
 
     Ok(TaskCommandResult {
@@ -1191,13 +1216,67 @@ async fn run_host_command_combined_logs(
     })
 }
 
-fn read_bounded_tail_sync<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+async fn run_host_log_flusher(
+    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut streamer: CheckLogStreamer,
+    flush_interval: Duration,
+) {
+    let mut decoder = Utf8StreamDecoder::default();
+    let mut ticker = tokio::time::interval(flush_interval.max(Duration::from_millis(1)));
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // Consume the immediate first tick so periodic flushes happen after each interval.
+    ticker.tick().await;
+
+    loop {
+        tokio::select! {
+            maybe_bytes = rx.recv() => {
+                match maybe_bytes {
+                    Some(bytes) => {
+                        if streamer.is_supported() {
+                            let text = decoder.push_bytes(&bytes);
+                            streamer.push(&text);
+                            if streamer.pending_len() >= LIVE_LOG_FLUSH_THRESHOLD_BYTES {
+                                streamer.flush().await;
+                            }
+                        }
+                    }
+                    None => break,
+                }
+            }
+            _ = ticker.tick() => {
+                if streamer.pending_len() > 0 {
+                    streamer.flush().await;
+                }
+            }
+        }
+    }
+
+    if streamer.is_supported() {
+        let tail = decoder.finish();
+        streamer.push(&tail);
+        streamer.finish().await;
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn read_bounded_tail_sync<R: std::io::Read>(reader: R, max_bytes: usize) -> Vec<u8> {
+    read_bounded_tail_and_forward_sync(reader, max_bytes, None)
+}
+
+fn read_bounded_tail_and_forward_sync<R: std::io::Read>(
+    mut reader: R,
+    max_bytes: usize,
+    live_tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+) -> Vec<u8> {
     let mut buf = VecDeque::with_capacity(max_bytes.min(8192));
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
+                if let Some(ref tx) = live_tx {
+                    let _ = tx.send(chunk[..n].to_vec());
+                }
                 if n >= max_bytes {
                     buf.clear();
                     buf.extend(&chunk[n - max_bytes..n]);
@@ -1295,7 +1374,8 @@ fn format_host_summary(state: &str, exit_code: Option<i64>, logs: &str) -> Strin
             .map(|c| c.to_string())
             .unwrap_or_else(|| "none".to_string()),
     );
-    let tail = tail_lines(logs, 20);
+    let succeeded = state == "exited" && exit_code == Some(0);
+    let tail = format_log_tail(succeeded, logs);
     if tail.is_empty() {
         head
     } else {
