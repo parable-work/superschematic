@@ -20,11 +20,12 @@ pub use superschematic_tasks_sandbox_api_types::{
 };
 use tokio::io::AsyncWriteExt;
 
-use crate::error::{format_api_error, Error};
+use crate::error::{format_api_error, format_reqwest_error, Error};
 use crate::store::{hex_encode, sha256_file};
 
 const DEFAULT_PODS_TIMEOUT_MS: u64 = 120_000;
 const STREAM_TRANSFER_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const STREAM_TRANSFER_TCP_KEEPALIVE: Duration = Duration::from_secs(60);
 const STREAM_TRANSFER_READ_TIMEOUT: Duration = Duration::from_secs(120);
 const STREAM_TRANSFER_TIMEOUT: Duration = Duration::from_secs(1800);
 const DEFAULT_TRANSIENT_RETRY_DELAYS_MS: [u64; 3] = [500, 1_500, 3_000];
@@ -35,9 +36,33 @@ pub struct PodsClient {
     base_url: String,
     token: Option<String>,
     sdk: TasksSandboxApiSdk,
-    http: reqwest::Client,
+    /// Streaming upload client: no `read_timeout` because HTTP/1.1 streaming
+    /// `PUT` requests send zero response bytes until the full body finishes.
+    http_upload: reqwest::Client,
+    /// Streaming download client: includes an idle `read_timeout` to detect
+    /// stalled download streams promptly.
+    http_download: reqwest::Client,
     poll_interval: Duration,
     retry_delays: Vec<Duration>,
+}
+
+fn build_upload_http_client() -> Result<reqwest::Client, Error> {
+    reqwest::Client::builder()
+        .connect_timeout(STREAM_TRANSFER_CONNECT_TIMEOUT)
+        .tcp_keepalive(Some(STREAM_TRANSFER_TCP_KEEPALIVE))
+        .timeout(STREAM_TRANSFER_TIMEOUT)
+        .build()
+        .map_err(|err| Error::Pods(format!("building streaming upload HTTP client: {err}")))
+}
+
+fn build_download_http_client(read_timeout: Duration) -> Result<reqwest::Client, Error> {
+    reqwest::Client::builder()
+        .connect_timeout(STREAM_TRANSFER_CONNECT_TIMEOUT)
+        .tcp_keepalive(Some(STREAM_TRANSFER_TCP_KEEPALIVE))
+        .read_timeout(read_timeout)
+        .timeout(STREAM_TRANSFER_TIMEOUT)
+        .build()
+        .map_err(|err| Error::Pods(format!("building streaming download HTTP client: {err}")))
 }
 
 impl PodsClient {
@@ -51,17 +76,14 @@ impl PodsClient {
             Some(DEFAULT_PODS_TIMEOUT_MS),
         );
         let sdk = TasksSandboxApiSdk::new(config).map_err(|err| map_sdk_error("pods.init", err))?;
-        let http = reqwest::Client::builder()
-            .connect_timeout(STREAM_TRANSFER_CONNECT_TIMEOUT)
-            .read_timeout(STREAM_TRANSFER_READ_TIMEOUT)
-            .timeout(STREAM_TRANSFER_TIMEOUT)
-            .build()
-            .map_err(|err| Error::Pods(format!("building streaming HTTP client: {err}")))?;
+        let http_upload = build_upload_http_client()?;
+        let http_download = build_download_http_client(STREAM_TRANSFER_READ_TIMEOUT)?;
         Ok(Self {
             base_url,
             token,
             sdk,
-            http,
+            http_upload,
+            http_download,
             poll_interval: Duration::from_millis(150),
             retry_delays: DEFAULT_TRANSIENT_RETRY_DELAYS_MS
                 .iter()
@@ -75,10 +97,17 @@ impl PodsClient {
         self
     }
 
-    /// Overrides transient retry backoff delays for polling/cleanup calls (useful in tests).
+    /// Overrides transient retry backoff delays for polling/cleanup/transfer calls (useful in tests).
     pub fn with_retry_delays(mut self, delays: Vec<Duration>) -> Self {
         self.retry_delays = delays;
         self
+    }
+
+    /// Overrides the idle read timeout on streaming download requests without
+    /// arming a read timeout on streaming uploads (useful in tests).
+    pub fn with_download_read_timeout(mut self, read_timeout: Duration) -> Result<Self, Error> {
+        self.http_download = build_download_http_client(read_timeout)?;
+        Ok(self)
     }
 
     async fn retry_transient<T, F, Fut>(&self, mut op: F) -> Result<T, SDKError>
@@ -284,11 +313,12 @@ impl PodsClient {
             .get("x-last-event-seq")
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<i64>().ok());
-        let body = stream
-            .response
-            .text()
-            .await
-            .map_err(|err| Error::Pods(format!("reading execution events stream: {err}")))?;
+        let body = stream.response.text().await.map_err(|err| {
+            Error::Pods(format!(
+                "reading execution events stream: {}",
+                format_reqwest_error(&err)
+            ))
+        })?;
         let (text, parsed_cursor) = parse_sse_output_with_cursor(&body, cursor);
         let next_cursor = header_cursor.map_or(parsed_cursor, |h| parsed_cursor.max(h));
         Ok((text, next_cursor))
@@ -510,7 +540,7 @@ impl PodsClient {
             .await
             .map_err(|err| (Error::Io(err), false))?;
         let mut req = self
-            .http
+            .http_upload
             .put(target_url)
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .header(reqwest::header::CONTENT_LENGTH, size_bytes)
@@ -522,7 +552,10 @@ impl PodsClient {
         }
         let resp = req.send().await.map_err(|err| {
             (
-                Error::Pods(format!("uploading transfer content to {target_url}: {err}")),
+                Error::Pods(format!(
+                    "uploading transfer content to {target_url}: {}",
+                    format_reqwest_error(&err)
+                )),
                 true,
             )
         })?;
@@ -653,7 +686,7 @@ impl PodsClient {
         download_url: &str,
         dest_path: &Path,
     ) -> Result<(String, u64), (Error, bool)> {
-        let mut req = self.http.get(download_url);
+        let mut req = self.http_download.get(download_url);
         if same_origin(&self.base_url, download_url) {
             if let Some(ref tok) = self.token {
                 req = req.bearer_auth(tok);
@@ -662,7 +695,8 @@ impl PodsClient {
         let mut response = req.send().await.map_err(|err| {
             (
                 Error::Pods(format!(
-                    "downloading transfer content from {download_url}: {err}"
+                    "downloading transfer content from {download_url}: {}",
+                    format_reqwest_error(&err)
                 )),
                 true,
             )
@@ -704,7 +738,10 @@ impl PodsClient {
                     drop(out);
                     let _ = tokio::fs::remove_file(dest_path).await;
                     return Err((
-                        Error::Pods(format!("reading transfer download stream: {err}")),
+                        Error::Pods(format!(
+                            "reading transfer download stream: {}",
+                            format_reqwest_error(&err)
+                        )),
                         true,
                     ));
                 }

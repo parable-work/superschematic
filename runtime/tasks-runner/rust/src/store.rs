@@ -9,10 +9,11 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
-use crate::error::Error;
+use crate::error::{format_reqwest_error, Error};
 
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const HTTP_STORE_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const HTTP_STORE_TCP_KEEPALIVE: Duration = Duration::from_secs(60);
 const HTTP_STORE_READ_TIMEOUT: Duration = Duration::from_secs(120);
 const HTTP_STORE_TIMEOUT: Duration = Duration::from_secs(1800);
 const DEFAULT_STORE_RETRY_DELAYS_MS: [u64; 3] = [500, 1_500, 3_000];
@@ -287,7 +288,12 @@ struct MetadataTokenResponse {
 pub struct HttpObjectStore {
     base_url: String,
     auth: AuthProvider,
-    client: reqwest::Client,
+    /// Streaming upload client: no `read_timeout` so long streaming `PUT`
+    /// uploads do not abort while waiting for final response headers.
+    http_upload: reqwest::Client,
+    /// Streaming download client: arms an idle `read_timeout` to detect
+    /// stalled downloads promptly.
+    http_download: reqwest::Client,
     retry_delays: Vec<Duration>,
 }
 
@@ -327,16 +333,28 @@ impl HttpObjectStore {
 
     fn with_auth(base_url: impl Into<String>, auth: AuthProvider) -> Result<Self, Error> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
-        let client = reqwest::Client::builder()
+        let http_upload = reqwest::Client::builder()
             .connect_timeout(HTTP_STORE_CONNECT_TIMEOUT)
+            .tcp_keepalive(Some(HTTP_STORE_TCP_KEEPALIVE))
+            .timeout(HTTP_STORE_TIMEOUT)
+            .build()
+            .map_err(|err| {
+                Error::Execution(format!("building HTTP object store upload client: {err}"))
+            })?;
+        let http_download = reqwest::Client::builder()
+            .connect_timeout(HTTP_STORE_CONNECT_TIMEOUT)
+            .tcp_keepalive(Some(HTTP_STORE_TCP_KEEPALIVE))
             .read_timeout(HTTP_STORE_READ_TIMEOUT)
             .timeout(HTTP_STORE_TIMEOUT)
             .build()
-            .map_err(|err| Error::Execution(format!("building HTTP object store client: {err}")))?;
+            .map_err(|err| {
+                Error::Execution(format!("building HTTP object store download client: {err}"))
+            })?;
         Ok(Self {
             base_url,
             auth,
-            client,
+            http_upload,
+            http_download,
             retry_delays: DEFAULT_STORE_RETRY_DELAYS_MS
                 .iter()
                 .map(|&ms| Duration::from_millis(ms))
@@ -440,7 +458,7 @@ impl HttpObjectStore {
             .await
             .map_err(|err| (Error::Io(err), false))?;
         let req = self
-            .apply_auth(self.client.put(url))
+            .apply_auth(self.http_upload.put(url))
             .await
             .map_err(|err| (err, false))?
             .header(reqwest::header::CONTENT_TYPE, "application/gzip")
@@ -448,7 +466,10 @@ impl HttpObjectStore {
             .body(reqwest::Body::from(file));
         let resp = req.send().await.map_err(|err| {
             (
-                Error::Execution(format!("uploading blob to {url}: {err}")),
+                Error::Execution(format!(
+                    "uploading blob to {url}: {}",
+                    format_reqwest_error(&err)
+                )),
                 true,
             )
         })?;
@@ -474,14 +495,17 @@ impl HttpObjectStore {
         dst_path: &Path,
     ) -> Result<bool, (Error, bool)> {
         let mut resp = self
-            .apply_auth(self.client.get(url))
+            .apply_auth(self.http_download.get(url))
             .await
             .map_err(|err| (err, false))?
             .send()
             .await
             .map_err(|err| {
                 (
-                    Error::Execution(format!("downloading blob from {url}: {err}")),
+                    Error::Execution(format!(
+                        "downloading blob from {url}: {}",
+                        format_reqwest_error(&err)
+                    )),
                     true,
                 )
             })?;
@@ -522,7 +546,10 @@ impl HttpObjectStore {
                     drop(out);
                     let _ = tokio::fs::remove_file(dst_path).await;
                     return Err((
-                        Error::Execution(format!("reading blob stream from {url}: {err}")),
+                        Error::Execution(format!(
+                            "reading blob stream from {url}: {}",
+                            format_reqwest_error(&err)
+                        )),
                         true,
                     ));
                 }
@@ -613,13 +640,18 @@ impl OutputStore for HttpObjectStore {
             validate_plan_sha(sha)?;
             let url = self.plan_url(sha);
             let resp = self
-                .apply_auth(self.client.put(&url))
+                .apply_auth(self.http_upload.put(&url))
                 .await?
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(bytes.to_vec())
                 .send()
                 .await
-                .map_err(|err| Error::Execution(format!("uploading plan to {url}: {err}")))?;
+                .map_err(|err| {
+                    Error::Execution(format!(
+                        "uploading plan to {url}: {}",
+                        format_reqwest_error(&err)
+                    ))
+                })?;
             if !resp.status().is_success() {
                 let status = resp.status().as_u16();
                 let body = resp.text().await.unwrap_or_default();
@@ -638,11 +670,16 @@ impl OutputStore for HttpObjectStore {
             validate_plan_sha(sha)?;
             let url = self.plan_url(sha);
             let resp = self
-                .apply_auth(self.client.get(&url))
+                .apply_auth(self.http_download.get(&url))
                 .await?
                 .send()
                 .await
-                .map_err(|err| Error::Execution(format!("downloading plan from {url}: {err}")))?;
+                .map_err(|err| {
+                    Error::Execution(format!(
+                        "downloading plan from {url}: {}",
+                        format_reqwest_error(&err)
+                    ))
+                })?;
             if resp.status() == reqwest::StatusCode::NOT_FOUND {
                 return Ok(None);
             }
