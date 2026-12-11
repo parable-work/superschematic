@@ -178,4 +178,18 @@ func TestBuilderMCPGitStatusInspectsFeatureBranch(t *testing.T) {
 	if !strings.Contains(sc["diff"].(string), "+v2") {
 		t.Fatalf("expected diff to include +v2, got %q", sc["diff"])
 	}
+
+	// A baseRef from the MCP client that reads as an option is no ref: the
+	// tool diffs against HEAD, and git writes no file it names.
+	written := filepath.Join(t.TempDir(), "written")
+	resps = sendBuilderRPC(t, root,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"builder.git_status","arguments":{"baseRef":"--output=`+written+`"}}}`,
+	)
+	sc = resps[0].Result.(map[string]any)["structuredContent"].(map[string]any)
+	if !strings.Contains(sc["diff"].(string), "+v2") {
+		t.Fatalf("an option-shaped baseRef: expected the HEAD diff, got %q", sc["diff"])
+	}
+	if _, err := os.Stat(written); !os.IsNotExist(err) {
+		t.Fatalf("an option-shaped baseRef reached git as an option: %s exists (%v)", written, err)
+	}
 }

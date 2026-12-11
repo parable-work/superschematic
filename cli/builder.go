@@ -604,13 +604,17 @@ func (s *builderMCPServer) inspectGitStatus(ctx context.Context, baseRef string,
 	if res.ChangedFiles == nil {
 		res.ChangedFiles = []string{}
 	}
-	// Diff against baseRef if it exists in this repository, otherwise fall back to HEAD diff.
-	diffArgs := []string{"diff", "--no-color", baseRef}
-	statArgs := []string{"diff", "--stat", baseRef}
-	if _, err := gitOutput(ctx, s.root, "rev-parse", "--verify", "--quiet", baseRef); err != nil {
-		diffArgs = []string{"diff", "--no-color", "HEAD"}
-		statArgs = []string{"diff", "--stat", "HEAD"}
+	// Diff against baseRef if it is a commit of this repository, otherwise
+	// against HEAD. baseRef comes from the MCP client: it is read past
+	// --end-of-options and resolved to its commit's id, so git diff is given
+	// a hex id, never text it could take for an option (--output=<path>
+	// writes a file).
+	base := "HEAD"
+	if commit, err := gitOutput(ctx, s.root, "rev-parse", "--verify", "--quiet", "--end-of-options", baseRef+"^{commit}"); err == nil && commit != "" {
+		base = commit
 	}
+	diffArgs := []string{"diff", "--no-color", base}
+	statArgs := []string{"diff", "--stat", base}
 	if stat, err := gitOutput(ctx, s.root, statArgs...); err == nil {
 		res.DiffStat = stat
 	}
