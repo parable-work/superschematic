@@ -14,9 +14,11 @@
 package sqlmigrate
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 
@@ -28,6 +30,23 @@ import (
 
 // ModelVersion is the version of the Model JSON form.
 const ModelVersion = 1
+
+// DecodeModel reads a model's JSON, as superschematic-migrate status --model
+// prints it, refusing an unknown member and a version other than
+// [ModelVersion]: a model of another version may mean other SQL by the same
+// members, so a plan from it is not one this compiler can stand behind.
+func DecodeModel(data []byte) (*Model, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var model Model
+	if err := decoder.Decode(&model); err != nil {
+		return nil, fmt.Errorf("not a model: %w", err)
+	}
+	if model.Version != ModelVersion {
+		return nil, fmt.Errorf("model version %d; this compiler reads version %d", model.Version, ModelVersion)
+	}
+	return &model, nil
+}
 
 // Dialect names the database a model and a plan are for.
 type Dialect string

@@ -1,9 +1,7 @@
 package local
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,7 +41,7 @@ func targetModel(req registry.ProvisionRequest, m *Migration) (*sqlmigrate.Model
 	if err != nil {
 		return nil, fmt.Errorf("local: migrate %s: no model to migrate to (the deploy writes it before it applies): %w", m.Service, err)
 	}
-	model, err := decodeModel(data)
+	model, err := sqlmigrate.DecodeModel(data)
 	if err != nil {
 		return nil, fmt.Errorf("local: migrate %s: %s: %w", m.Service, path, err)
 	}
@@ -70,19 +68,6 @@ func databaseURL(req registry.ProvisionRequest, m *Migration) (string, error) {
 	return SQLiteURL(filepath.Join(dir, filepath.FromSlash(m.File))), nil
 }
 
-func decodeModel(data []byte) (*sqlmigrate.Model, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	var model sqlmigrate.Model
-	if err := decoder.Decode(&model); err != nil {
-		return nil, fmt.Errorf("not a model: %w", err)
-	}
-	if model.Version != sqlmigrate.ModelVersion {
-		return nil, fmt.Errorf("model version %d; this compiler reads version %d", model.Version, sqlmigrate.ModelVersion)
-	}
-	return &model, nil
-}
-
 // appliedModel asks the runner for the model the database recorded; nil is
 // none, an empty database.
 func (p *Provisioner) appliedModel(ctx context.Context, runner, url string, m *Migration) (*sqlmigrate.Model, error) {
@@ -93,7 +78,7 @@ func (p *Provisioner) appliedModel(ctx context.Context, runner, url string, m *M
 		}
 		return nil, fmt.Errorf("local: migrate %s: read the applied model: %w", m.Service, err)
 	}
-	model, err := decodeModel(out)
+	model, err := sqlmigrate.DecodeModel(out)
 	if err != nil {
 		return nil, fmt.Errorf("local: migrate %s: the applied model: %w", m.Service, err)
 	}
