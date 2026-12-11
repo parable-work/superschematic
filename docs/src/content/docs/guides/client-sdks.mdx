@@ -270,6 +270,19 @@ column says what bounds it in Python and Rust.
 | Python | `BinaryStream`: `content_type`, `status_code`, `headers`, and `read(size)` or iteration for the body | `with stream:` then `for chunk in stream`, `stream.headers["X-Export-Id"]`; another media type raises `SDKError`. The timeout bounds each read, not the whole body |
 | Rust | `Result<runtime::BinaryStream, SDKError>`: `content_type` and `response`, the `reqwest::Response` | `stream.response.chunk().await` until `None`, `stream.response.headers()`, drop it to end the request; another media type is `SDKError::Contract`. The client's timeout, or `RequestOptions::timeout_ms`, bounds the whole exchange, the body included |
 
+## Live subscriptions
+
+Each SDK has a subscribe method for each
+[`@subscribable`](/superschematic/guides/subscriptions/) operation:
+`subscribeListOrders` in TypeScript, `SubscribeListOrders` in Go and
+`subscribe_list_orders` in Python and Rust. It reads the operation's
+stream, resumes from its cursor and reconnects with backoff, and with the
+API's `multiplexWebSocket` set, each SDK's `subscriptions()`
+(`Subscriptions()` in Go) holds one socket for many subscriptions. Beside
+the TypeScript SDK, the build writes a live client and React hooks over
+them. [Subscribe from an SDK](/superschematic/guides/subscriptions/#subscribe-from-an-sdk)
+covers each.
+
 ## Errors
 
 A response outside 2xx is an error that carries the status, the problem's

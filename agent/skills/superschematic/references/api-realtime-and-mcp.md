@@ -16,10 +16,12 @@ Read this when authoring API operations, pagination/filters, subscriptions, queu
 
 ## Realtime subscriptions (#696, #927, `guides/subscriptions/`)
 
-- Put `@notifyChanges({ by? })` on watched DB tables and `@subscribable({ mode?, cursorField?, maxBackfillRows?, retentionWindowSeconds?, watches?, rerunIntervalSeconds? })` on `GET` operations.
+- Put `@notifyChanges({ by? })` on watched DB tables and `@subscribable({ mode?, cursorField?, watches?, rerunIntervalSeconds?, ... })` on `GET` operations (`catalog decorators` lists the rest: backfill, retention, per-caller stream cap, interval, lifetime).
 - Default `mode: "snapshot"` streams deduplicated views; `mode: "delta"` requires a monotonic `cursorField` and runs overlap-safe Buffering -> Backfill + `eose` -> Drain (`item`/`gone`) -> Live.
-- Narrow hand-written `watches` with `{ table, key?, by? }` (#1052), and use `rerunIntervalSeconds` for clock-dependent reads (#1053).
-- Enable single-socket WebSocket multiplexing, jittered `SIGTERM` drain, and singleflight auth coalescing via `outputs.api.subscriptions` (TS, Go, Rust). React UIs consume the generated TS SDK's `./live` and `./react` hooks (`optimistic` updates, auto-invalidation on `@tableOperation` writes, `use<Op>Pages`).
+- Narrow hand-written `watches` with `{ table, key?, by? }` (#1052), or every open stream reruns on any write to the table. Use `rerunIntervalSeconds` for clock-dependent reads (#1053), not a short `maxLifetimeSeconds`.
+- `outputs.api.subscriptions` (TS, Go, Rust): `sse`, `multiplexWebSocket` (one socket for every read), `maxSubsPerConnection`, `drainJitterMs`, `singleflightAuthCacheMs`, and the slow-consumer bounds `maxQueueFrames` / `maxQueueBytes` (default 256 frames, 1 MiB; past either the stream ends `closed("slow_consumer")`, #1201).
+- **Several replicas:** list a MemoryStore on the API (`rateLimitStore`, or else the first of `memoryStores`) and the server shares its change notices through it, so a write on one replica wakes streams on the others (#1201). Without one, each replica hears only its own writes. Don't declare the core's `subscription-changes` channel yourself.
+- React UIs consume the generated TS SDK's `./live` and `./react` hooks (`optimistic` updates, auto-invalidation on `@tableOperation` writes, `use<Op>Pages`), not a store of your own. `outputs.sdk.typescript.ui: true` also writes a `<sdk>-ui` package beside the SDK: form and record models typed from the schema, React components over them, and the sign-in, account, users and roles pages of the user model (#699).
 
 ## Reliability, background work, and serialization
 
@@ -31,7 +33,8 @@ Read this when authoring API operations, pagination/filters, subscriptions, queu
   - `mode: "drain"` runs GCP workers on demand when enqueued (D145).
   - `@deriver` runs `Derived` table loops as a stack deployable (D146).
 - **External payloads & canonical JSON:** `@webhook` drops undeclared keys; mark open payloads `@allowUnknownFields`; use `RequiredNull` for fields that must be present and null (D130). For cross-language byte-identical JSON, use `@writeNull`, `@omitEmpty`, and `@orderedKeys` from `@superschematic/schema` (not on table/view/envVars fields; `guides/modeling-types/`).
-- **Compatibility naming tables:** set `[sql]`, `[go]`, `[rust]`, `[go_api]`, `[rust_api]`, and `[typescript]` in `superschematic.toml` (`reference/naming/`) instead of editing generated files.
+- **Compatibility naming tables:** set `[sql]`, `[go]`, `[rust]`, `[go_api]`, `[rust_api]`, and `[typescript]` in `superschematic.toml` (`reference/naming/`) instead of editing generated files. For example, `json_list_null_elements = "keep"` under `[go]` (types and ORM, #1126) or `[typescript]` (#1156) keeps a `null` element of a `Generic.JSON` list; the default `"refuse"` rejects it.
+- **Response headers (TypeScript):** headers every answer carries come from `responseHeaders` on the implementation `create(deps)` returns, per request from `ctx.responseHeaders` (#1058), not from middleware.
 
 ## MCP tools (`reference/mcp-tools/`)
 
@@ -39,6 +42,15 @@ Read this when authoring API operations, pagination/filters, subscriptions, queu
 - `@tableOperation`s document and publish themselves automatically (snake_case handle); put `@mcp({ reads: "auto", writes: "ask" })` on the class to set defaults for the set.
 - Mark high-impact writes (money movement, bulk edits) `@mcp({ invocationPolicy: "ask" })` with `outputs.api.mcpConfirmationKey`; mark append-only writes `@mcp({ additive: true })` (D123); hide non-tool operations with `@mcp({ hidden: true, reason })`.
 - Never pass a `confirmationToken` the user has not confirmed. Validation/auth refusals return 400/401/403 immediately without consuming tokens.
+- **Tool hygiene (#1133):** `check` warns (it does not fail) on more than 25 visible tools in one API, ALL-CAPS boosters (`IMPORTANT:`, `YOU MUST`) or legacy chain-of-thought scaffolds in `@docs` text or `outputs.api.mcpInstructions`, instructions over 4000 characters, and a read-only tool that asks for confirmation. Hide internal operations or write plain descriptions rather than ignoring them. Each tool's limits and boundaries (`@rateLimit`, `@timeout`, `@bodyLimit`, `@autonomy`, `ask`, permissions) reach clients in its `_meta` without further declaration (#1132).
+
+### MCP Tasks and Events (SEP-2663, SEP-3415; TS, Go, Rust on Postgres and SQLite)
+
+- **Long-running tools:** `@mcp({ handle, task: { mode?: "optional" | "required", pollIntervalMs?, ttl?, cancellable? } })`. The API's database must declare `@mcpTasks("tasks")` and `@queue() @mcpTasks("work")` (empty classes the build fills). A generated worker runs the call through the tool's own route as the original caller, with no more permissions than the caller still holds (#1125); write no task store or worker.
+- **Events agents subscribe to:** an API class `@mcpEvents(Table)` whose methods each carry `@mcpEvent({ name, event, modes?, retention?, webhookMaxTtl? })` (no `@rest`, no `@mcp`) and return a `@source(Table)` view; `event` names one of the table's `@event` kinds. Put `@auth` / `@requirePermission` on the class: a caller it would refuse cannot list, poll or subscribe to the event (#1125).
+  - DB parts: `@mcpEvents("log")` for `poll`/`webhook` modes; `webhook` also needs `@mcpEvents("subscriptions")`, `@queue() @mcpEvents("deliveries")` and `outputs.sql.encryption`. Database `@event`s reach the log and webhooks when the DB also has the notifier's `@queue() @notifier("dispatch")` (#1135); `Secret` and encrypted fields are masked.
+  - Webhook targets must be public `https` hosts; widen this per environment only with `MCP_WEBHOOK_ALLOW_HOSTS`, `MCP_WEBHOOK_ALLOW_CIDRS`, `MCP_WEBHOOK_ALLOW_HTTP`, never in code.
+- **Standalone package (#1103):** `outputs.api.standalone: true` on a TypeScript API (not over a `sqlite`-first DB) writes `<out>/standalone/<service>/` with `openapi.json` and `mcp-manifest.json`; `bun bundle.ts <dir>` there produces `bundle.mjs` and `artifacts.json` with byte-identical output per schema (`reference/standalone-bundle/`).
 
 ## Apps and Topcoat
 

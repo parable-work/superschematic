@@ -45,7 +45,9 @@ edit (`schemas/services/shop-db/src/planogram.schema.ts`): a `Planogram`
 root, its `Bay` members ordered by position with a `keyed` conflict unit
 on `shelfHeights`, and `Facing` members under each bay. The loader adds
 `PlanogramRef`, `PlanogramCommit`, `PlanogramPatch`, `PlanogramRelease` and
-`PlanogramSnapshotEntry`; the Go types write
+`PlanogramSnapshotEntry`, and the build writes them, with the graph's
+entity kinds, to `src/tables.generated.ts` beside the sentinels, so an
+API's view can name one in `@source`; the Go types write
 the graph's descriptor and the ORM `db.PlanogramGraph()`. The ORM, and
 `shop-api` through it, link the version-graph core's static archive,
 which `make setup` builds (`scripts/versiongraph-archive.sh`).

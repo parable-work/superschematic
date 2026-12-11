@@ -127,7 +127,13 @@ list of `T[][]` alike:
   element of a `T[]` and each innermost element of a `T[][]`.
 - **An inner list is never null.** An empty inner list is valid.
 - **A list element is never null,** in a required and an optional list
-  alike.
+  alike. A project whose readers keep positional nulls in a
+  `Generic.JSON[]` or `Generic.JSON[][]` relaxes this for those lists
+  alone: [`go.json_list_null_elements`](/superschematic/reference/naming/#gojson_list_null_elements)
+  and [`typescript.json_list_null_elements`](/superschematic/reference/naming/#typescriptjson_list_null_elements)
+  `= "keep"` (#1126, #1156) keep a null element in the Go decoder and the
+  TypeScript validators. A null inner list is still refused, and neither
+  key changes a list of any other type.
 
 ## Error paths
 

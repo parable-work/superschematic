@@ -584,9 +584,10 @@ walks through a sale.
 
 ## The back office
 
-The Topcoat extension renders no panel of a table's behaviors yet, and
-refuses an API whose operations import a table that implements one, so
-the acme shop serves its staff's commerce from APIs it builds no Topcoat
+The Topcoat extension renders no panel of a table's behaviors yet but a
+Comments conversation ([Pages with Topcoat](/superschematic/guides/topcoat/)),
+and its crate makes no in-process call of a behavior's operation, so the
+acme shop serves its staff's commerce from APIs it builds no Topcoat
 crate for, and from Topcoat pages of its own operations: staff book a
 delivery in on a product's stock page in `shop-stock`'s Backoffice
 (`/stock/stock/<product id>`), whose form `receiveStock`'s `@docs`

@@ -40,11 +40,14 @@ docs/
     start/                prerequisites, getting started, how it works,
                           the capability map, examples
     first-project/        the tutorial over examples/acme-shop
-    guides/               one guide per area: types, tables, routes, auth, users and sessions, SDKs,
-                          stacks, queues, buckets, memory stores, static sites, traces, tasks, runtime
-                          providers, events and notifications, outside parties, agent runs, the
-                          engine and its behaviors, work queues, commerce, development and runtime
-                          modes, and Topcoat
+    guides/               one guide per area: types, tables, routes, auth, users and sessions,
+                          keypair auth, OpenID Connect sign-in, multi-tenancy, SDKs, live
+                          subscriptions, collaborative editing, stacks, private networks, queues,
+                          buckets, memory stores, static sites, traces, tasks, runtime providers,
+                          events and notifications, outside parties, agent runs, agent IFC, the agent
+                          virtual filesystem, moderation, audit chains, cross-store erasure, runtime
+                          conformance, the live data lake, the engine and its behaviors, work
+                          queues, commerce, development and runtime modes, and Topcoat
     install/              per-language pages (the "Languages" group)
     extending/            write an extension, stack targets
     reference/            naming file, CLI, one page per feature

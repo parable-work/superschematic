@@ -112,6 +112,11 @@ shop-cache:product-changed:<productId>
 shop-cache@pr123:product-changed:<productId>   in a member of a parameterized environment
 ```
 
+In a schema with tenancy, a name scoped to a tenant is
+`{store}@{tenant}:<name>` in Go, TypeScript and Rust alike, through a
+tenant's view of the store or a definition's tenant helper
+([Multi-tenancy](/superschematic/guides/multi-tenancy/#memorystore-namespacing)).
+
 A part's wire form is the string its value takes in the API's JSON: a
 UUID's compact base62 form, an integer in base 10, `true` or `false`, an
 enum's wire value. So a name built from a value read off the wire in any
@@ -450,8 +455,8 @@ send such signals today. The store is the API's
 `rateLimitStore`, or else the first it lists. The notices travel on the
 reserved `subscription-changes` channel, one per database:
 `shop-cache:subscription-changes:shop-db`. Each message is the notice a
-hub hears, with the table, the row's key and its `by` members, never the
-row. While the store is unavailable, each replica wakes only its own
+hub hears, with the table, the row's key, its `by` members and, for a
+behavior's signal, the signal's name and data; never the row. While the store is unavailable, each replica wakes only its own
 streams. See
 [Subscriptions](/superschematic/guides/subscriptions/#share-notices-between-replicas).
 

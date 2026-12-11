@@ -997,6 +997,14 @@ message. A repository's write past the core, `UpdateMany`, `DeleteMany`
 or `HardDeleteOne`, wakes the change queue too. A raw SQL write and a
 deadline due later are found by the tick.
 
+A worker of your own that drains the behavior queues of many schemas of
+one Postgres database reads which queues are due from one table, the DB
+service's `outputs.sql.behaviorWake`, which a trigger lowers in each
+writer's transaction, and the TypeScript repositories' `onBehaviorWake`
+hook hints it after each commit
+([One worker for many schemas](/superschematic/guides/api-routes/#one-worker-for-many-schemas-the-wake-table),
+#1095). The generated `@behaviorWorker` reads no such table.
+
 ## On Cloudflare
 
 A Worker runs per request or per firing, not until it is stopped, so the

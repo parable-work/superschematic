@@ -88,6 +88,10 @@ fixture name `fixture-agent-runs-db`, runs end to end against Postgres in
 `TestAgentRunsEndToEnd` (`internal/generator/tsgen`): the dispatcher starts
 each instance in the local-process sandbox, which runs the runtime's
 `runAgentInstance` under Bun, completing its turns through the model stub.
+`TestGoAgentRunsEndToEnd` and `TestRustAgentRunsEndToEnd`
+(`internal/generator`) run it over the Go and Rust runtimes' dispatchers,
+each run's instance in the test's process, the Rust one on a SQLite file
+too.
 
 The dispatcher here is the TypeScript runtime's, on Postgres; the Go and
 Rust runtimes have the same dispatcher, which their generated servers wire

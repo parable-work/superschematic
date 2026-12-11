@@ -105,8 +105,9 @@ the forms.
 | `after` | The tasks that must pass before this one starts. | no |
 | `sections` | The task's part of each section. | no |
 
-The first nine are the **work fields**. They say what the work is, so
-they are what the key covers. `after` orders the plan and `sections`
+The fields above `after` are the **work fields**. They say what the work
+is, so they are what the key covers; `platforms` enters as the `platform`
+of each task it expands to. `after` orders the plan and `sections`
 belongs to a forge, so a change to either changes no key.
 
 An image is named by its digest, never by a tag: a tag names no bytes.
@@ -315,25 +316,43 @@ may read of the commit:
 
 - the service's own directory;
 - the directory of every service of its schemas root that it names, and
-  of every service those name in turn. A service names another by the
-  other's directory name or package name, in its config, its schema
-  files or a sidecar document. Before scanning for service names, the
-  resolver strips comments so prose mentioning another service does not
-  pull that service into the set: `//` and `/* */` comments in
-  TypeScript, JavaScript, JSONC and `tsconfig*.json` files (keeping
-  strings, template literals, regex literals and start-of-line `///`
-  triple-slash directives), and `#` comments in YAML and TOML files
-  outside quoted strings and YAML block scalars. Markdown files (`.md`
-  and `.mdx`) name no service when scanning, while staying in their
-  owning service's own paths;
+  of every service those name in turn. Comments are stripped before
+  anything is read: `//` and `/* */` in TypeScript, JavaScript, JSONC and
+  `tsconfig*.json` files (keeping strings, template literals, regex
+  literals and start-of-line `///` triple-slash directives), and `#` in
+  YAML files outside quoted strings and block scalars. A service then
+  names another in two ways:
+  - in a TypeScript or JavaScript file, by a module specifier: an
+    `import ... from`, a side-effect `import`, an `export ... from`, a
+    dynamic `import()`, a `require()` or `require.resolve()`, or a
+    `/// <reference path|types="..." />` directive. A specifier names a
+    service when it is that service's `package.json` name, or
+    `<npm_scope>/<service>` with the naming file's `npm_scope`, or a path
+    under one of them; when it is a relative path that resolves into the
+    service's directory; or when a `compilerOptions.paths` alias maps it
+    there. An inline `service({ name: "..." })` call names that service
+    too. A string literal anywhere else, such as an enum value `"api"` or
+    an `outputs: { api: ... }` key, names nothing;
+  - in a manifest or a data-form schema file (`package.json`,
+    `tsconfig*.json`, `schema.config.{json,yaml,yml}`,
+    `*.schema.{json,yaml,yml}` and `*.behavior.{json,yaml,yml}`), by the
+    other's directory name or package name as a whole word.
+
+  TypeScript and JavaScript test files (`*.test.*`, `*.spec.*`), Markdown
+  (`.md`, `.mdx`) and every other file, such as a `fixtures/*.json`, name
+  no service, and stay in their owning service's own paths;
 - root-level workspace configuration files of the schemas root
-  (`package.json`, lockfiles, `tsconfig*.json`, and any file a root
-  `tsconfig*.json` extends), project `behaviors` and `[tasks.sections]`
-  schema files declared in `superschematic.toml`, plus any non-service
-  file under the schemas root that a reached service (or a referenced
-  shared file) imports by relative path, `tsconfig` `paths` alias, or
-  package name. Unreferenced sibling directories (such as seed data,
-  fixtures, or docs) and unrelated root files are not included;
+  (`package.json`, lockfiles, `pnpm-workspace.yaml`, `.npmrc`,
+  `tsconfig*.json`, and any file a root `tsconfig*.json` extends),
+  project `behaviors` and `[tasks.sections]` schema files declared in
+  `superschematic.toml`, plus any non-service file under the schemas root
+  that a reached service (or a referenced shared file) imports by
+  relative path, `tsconfig` `paths` alias, or package name. Unreferenced
+  sibling directories (such as seed data, fixtures, or docs) and
+  unrelated root files are not included. A relative reference that
+  resolves to the schemas root itself, such as `../..` from a service's
+  directory, takes in nothing: it does not stand for every file under
+  the root;
 - what the naming file says, and not its bytes: the keys a build of
   the service reads, or the whole file;
 - each file the naming file's `[cache] inputs` lists.
@@ -458,6 +477,12 @@ inputs: [
 Each follows a unit to the units it names, and those in turn. Each
 parses manifests and runs nothing: no `go list`, no `cargo metadata`, no
 install.
+
+`rust-crate` reads a workspace's `Cargo.lock`, its `[patch]` and
+`[replace]` tables and its other members' manifests for the crate's own
+workspace alone. A path dependency that lies in another workspace brings
+that workspace's `Cargo.toml`, for what the dependency inherits from it,
+and none of that workspace's members.
 
 A manifest often names something a build writes: a `replace` to a
 generated Go module, a path dependency on a generated crate, a `COPY` of
@@ -600,8 +625,8 @@ A family's name is its class's in kebab case (`go-test` above) unless
 `name` sets it. Tasks and task families share one namespace, so a task
 and a family cannot take the same name. A family takes the same work
 fields as `@task` (`run`, `inputs`, `uses`, `after`, `outputs`,
-`services`, `env`, `image`, `platform`, `hermetic`), plus `over` and
-`unitSections`:
+`services`, `env`, `image`, `toolchain`, `platform`, `platforms`,
+`hermetic`), plus `over`, `unitSections` and `unitOverrides`:
 
 | Field | What it is |
 | --- | --- |
@@ -613,7 +638,7 @@ fields as `@task` (`run`, `inputs`, `uses`, `after`, `outputs`,
 | `outputs` | Named results each unit declares (`paths`, `image` or `value`, with optional `keyBy`). `paths` patterns support `{unit}`, `{unit.dir}` and `{unit.file}` |
 | `services` | Service containers each unit runs beside, by image digest |
 | `env` | Environment variables each unit starts with. Values support `{unit}`, `{unit.dir}` and `{unit.file}` |
-| `image`, `platform`, `hermetic` | Same as `@task`; `hermetic` defaults to `true` |
+| `image`, `toolchain`, `platform`, `platforms`, `hermetic` | Same as `@task`; `hermetic` defaults to `true`. A family with `platforms` expands to `<family>-<unit>-<os>-<arch>` |
 | `sections` | Base section values for every unit of the family |
 | `unitSections` | Per-unit section overrides keyed by normalized unit name, shallow-merged onto `sections` |
 | `unitOverrides` | Per-unit overrides keyed by normalized unit name: `{ run?, inputs?, uses?, after?, env?, sections? }` |
@@ -1153,6 +1178,8 @@ What the workflow does with each part of a task:
 | a paths output | a tar archive, uploaded as the artifact `<task>.<output>`. Each job that uses it downloads it and unpacks it at the repository root before its command starts. A declared output that matches no file fails the job |
 | a value or an image output | a job output. The command writes it, one line, to the file `$TASK_OUTPUTS/<output>`. A job that uses it reads the file `$TASK_USES/<task>/<output>` |
 | `image` | the job's `container`, as `<imageRepository>@<digest>` |
+| `toolchain` | no `container`: the job runs on the machine `runsOn` names, and needs no `imageRepository`. The workflow does not compare the digest with that machine |
+| `platforms` | one job per platform, named `<task>-<os>-<arch>`, each with that platform's image or toolchain and its `@tasks.platforms` sections beneath the task's |
 | `services` | the job's service containers, each by its image |
 | `env` | the environment of the step that runs the command |
 
@@ -1167,7 +1194,8 @@ Three things to know:
 - **Every run runs every task, unless the section asks for reuse.**
 - **The file does not say how a command hands a runner a value.** The
   two directories above are this renderer's rule. Another runner may
-  have another.
+  have another; the [tasks runner](#run-the-tasks-on-your-own-forge)
+  follows the same one.
 - **A paths output needs `tar` in the image, and `bash` to expand its
   patterns.** With `reuse` and any `keyBy: "content"` output, the image
   also needs `sha256sum` (and standard core utilities) to digest
@@ -1312,13 +1340,14 @@ What the workflow does for each task family:
   complete `TASK_KEY` from `${{ matrix.preKey }}` before
   `actions/cache/restore`.
 
-GitHub Actions matrix jobs share one job-level `outputs` map, evaluate
-job-level `if` before matrix expansion, cannot download a dynamic set of
-artifacts per leg, and cap matrices at 256 jobs. Because of those
-platform limits, the following six features are refused **only** when
-`sections.github` is present (the first five at both `superschematic
-check` and workflow generation; the sixth at plan time). Core Tasks
-schemas and non-GitHub forges accept all of them without restriction:
+GitHub Actions matrix jobs share one job-level `outputs` map and one
+container, evaluate job-level `if` before matrix expansion, cannot
+download a dynamic set of artifacts per leg, and cap matrices at 256
+jobs. Because of those platform limits, the following seven features are
+refused **only** when `sections.github` is present (the first six at
+both `superschematic check` and workflow generation; the seventh at plan
+time). Core Tasks schemas and non-GitHub forges accept all of them
+without restriction:
 
 1. **Family `keyBy: "content"` outputs under `sections.github.reuse`**:
    a matrix job cannot publish per-member `_digest_<output>` job
@@ -1334,8 +1363,54 @@ schemas and non-GitHub forges accept all of them without restriction:
    evaluates job-level `if` before matrix expansion, so `matrix.*`
    cannot be referenced there. Set `if` on the family's
    `sections.github` instead.
-6. **Matrices over 256 units**: enforced by `--max-matrix 256` in the
+6. **`platforms` on a task family**: the legs of one matrix job cannot
+   run on different platforms' images or toolchains. Declare one family
+   per platform instead.
+7. **Matrices over 256 units**: enforced by `--max-matrix 256` in the
    generated `plan` job.
+
+## Run the tasks on your own forge
+
+`runtime/tasks-runner` holds an optional runner service,
+`superschematic-tasks-runner`, for a forge other than GitHub. It is a
+Rust binary of its own; the `superschematic` binary does not link it.
+The repository ships no forge: the runner calls two HTTP contracts
+written as superschematic schemas, `tasks-forge-api` (register, claim,
+heartbeat, report a plan or a check, append to a check's log) and
+`tasks-sandbox-api` (templates, pods, executions, files), and a forge or
+compute backend that serves them is yours.
+
+What it does with the task file:
+
+- A check named `plan` stages the commit and runs
+  `superschematic tasks plan <sha> --file <task file>` (the binary is
+  `--plan-bin`), then reports each task to the forge with its work hash,
+  its key or `preKey`, its image or toolchain, its platform, and its
+  `uses` with each output's `keyBy`.
+- Any other check runs that task's command in an isolated workspace,
+  after unpacking the paths outputs it uses and writing its value and
+  image uses under `$TASK_USES`, as the GitHub workflow does. On a pass
+  it stores each paths output in an output store (a directory,
+  `http(s)://` or `gs://`) and reports each output with its content
+  digest, computed with the official `superschematic-tasks` crate.
+- Runner metadata (`runsOn`, `labels`, `cores`, `memoryGb`,
+  `timeoutSeconds`, `tier`, sidecar `services`) comes from a section,
+  `runner` unless `--section` names another. Register it as any
+  [section](#sections-what-a-forge-owns) is registered.
+
+It has two executors. `--executor sandbox`, the default, runs each check
+in a pod of the compute backend. By default it fetches the commit on its
+own machine and hands the pod a git bundle, so the pod needs no network.
+`--executor host` runs each check directly on the machine in a workspace
+of its own, with a cleared environment, for native platforms such as
+`darwin/arm64` whose tasks name a `toolchain`. It refuses a check that
+names an image, sidecars, credential bindings, another platform, or a
+toolchain other than its own `--toolchain-digest`.
+
+The runner's
+[README](https://github.com/parable-work/superschematic/blob/main/runtime/tasks-runner/README.md)
+covers building it, its flags and `TASKS_RUNNER_*` variables, the output
+store, live check logs, the health routes and graceful drain.
 
 ## Measure a schema input's reach
 
@@ -1416,10 +1491,10 @@ Tasks service never runs it, so a build changes for no one else.
   reads one key of `[go]` holds the whole table, and the DB, General,
   MemoryStore, API and Stack kinds read every key but a few, so an edit
   to most keys still changes their schema inputs and build cache keys.
-- Exact-reference schema resolution. A `schema` input strips comments
-  and skips Markdown when scanning for named services, but still matches
-  whole-word service names in tracked text rather than resolving
-  semantic imports and references.
+- Exact-reference schema resolution outside TypeScript and JavaScript.
+  A `schema` input reads module specifiers in TypeScript and JavaScript
+  files, but still matches whole-word service names in manifests and
+  data-form schema files rather than resolving what they reference.
 - `exclude` patterns on `paths` outputs (for example, to omit
   `.build-stamps` from a directory output rather than targeting clean
   subtrees).

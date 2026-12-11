@@ -43,17 +43,23 @@ generator, auth provider or command that only one deployment needs lives in
 an extension: a Go package you pass to `cli.New`. The `superschematic`
 binary you install (`cmd/superschematic`) is the core with the official
 extensions linked: the gcp target, the Cloudflare DNS platform and
-target, the kubernetes target, the Tailscale private network platform,
-the embedded target, the resolvers of a task's common inputs, keypair
-request signing (`keyauth`), and the Pulumi provisioner. The core with none, `internal/cmd/superschematic-core`,
+target, the kubernetes target, the workerd target, the Tailscale private
+network platform, the embedded target, the resolvers of a task's common
+inputs, keypair request signing (`keyauth`), OpenID Connect sign-in
+(`oidc`), the live data lake (`lake`), and the Pulumi provisioner. The core with none, `internal/cmd/superschematic-core`,
 is what the repository's checks build to prove the core works alone.
 
 `examples/acme-schematic` is a complete downstream example. The
 [write an extension](/superschematic/extending/write-an-extension/) guide walks
 the same surfaces. The official extensions, `extensions/gcp`,
-`extensions/cloudflare`, `extensions/kubernetes`, `extensions/embedded` and `extensions/pulumi`,
-are the worked examples of a deploy target, a DNS platform and a
-provisioner; see [stack targets](/superschematic/extending/stack-targets/).
+`extensions/cloudflare`, `extensions/kubernetes`, `extensions/workerd`,
+`extensions/embedded` and `extensions/pulumi`, are the worked examples of
+a deploy target, a DNS platform and a provisioner; see
+[stack targets](/superschematic/extending/stack-targets/).
+`extensions/keyauth` and `extensions/oidc` are auth providers
+([keypair auth](/superschematic/guides/keyauth/),
+[OpenID Connect sign-in](/superschematic/guides/oidc/)), and
+`extensions/lake` a generator ([live data lake](/superschematic/guides/lake/)).
 `extensions/resolvers` is the worked example of a task's input
 resolvers; see [Tasks](/superschematic/guides/tasks/#a-go-module-a-rust-crate-a-js-package-an-image).
 
@@ -74,7 +80,8 @@ A Stack service declares which services run where, in which
 environments. `superschematic stack dev` runs an environment on your
 machine, `stack deploy` applies one to Google Cloud or Cloudflare, or
 to a mix of providers, the kubernetes target renders a cluster's servers,
-jobs and workers for you to apply, and
+jobs and workers for you to apply, the workerd target builds a
+TypeScript stack for workerd you host, and
 `stack build` makes an environment on the embedded target one binary
 ([stacks and deploys](/superschematic/guides/stacks/)).
 
@@ -109,6 +116,7 @@ composed behaviors on development mode.
    [pages with Topcoat](/superschematic/guides/topcoat/), which call a Rust
    API in-process. [Live subscriptions](/superschematic/guides/subscriptions/),
    [multi-tenancy](/superschematic/guides/multi-tenancy/),
+   [collaborative editing](/superschematic/guides/collaborative/),
    [tamper-evident audit logs](/superschematic/guides/audit-chain/) and
    [cross-store erasure](/superschematic/guides/cross-store-erasure/) are
    declared on tables and routes too.

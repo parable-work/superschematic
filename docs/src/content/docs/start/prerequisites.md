@@ -51,9 +51,10 @@ make build
 
 `make build` writes the CLI to `bin/superschematic`: the core with the
 official extensions linked: the gcp target, the Cloudflare DNS platform
-and target, the kubernetes target, the Tailscale private network
-platform, the embedded target, the Tasks resolvers, keypair request
-signing (`keyauth`), and the Pulumi provisioner.
+and target, the kubernetes target, the workerd target, the Tailscale
+private network platform, the embedded target, the Tasks resolvers,
+keypair request signing (`keyauth`), OpenID Connect sign-in (`oidc`), the
+live data lake (`lake`), and the Pulumi provisioner.
 
 ### Without Rust
 

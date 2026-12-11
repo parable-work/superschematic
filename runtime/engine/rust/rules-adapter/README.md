@@ -45,7 +45,9 @@ of the table as a whole, a command without a row, D104), `run_create`,
 (a create run to its change set and applied nowhere, for an upsert's
 insert), `read_row`, `read_sub_rows` (a use's sub-table rows of a row, in
 key order), `run_deadline` (a due deadline, below) and `run_change` (a write
-from the table's change queue, below).
+from the table's change queue, below), and `run_deadline_with` and
+`run_change_with`, which also set the given columns, the row's `updatedAt`
+among them, on the row's write (#1207).
 
 ```rust
 use axum::{extract::{Path, State}, Json};
@@ -282,6 +284,29 @@ message in a transaction of the pool and hands the event to the API's
 Workers method of its use and kind with an `EventRun` of that transaction,
 so the method's writes and the completion commit together.
 
+## A tenant, and a caller's reads
+
+Over a `@tenantScoped` schema the layout lists `tenantTables`, and the
+adapter wraps its store so every statement that touches one of them keeps
+to the host's tenant (#923, #1087), whether or not Postgres's row level
+security applies to the connection: an insert stamps `"tenant_id"`, an
+update, a delete, a select, a join and a subquery filter by it, and on
+Postgres an advisory lock's key is prefixed with the tenant.
+`Host::with_tenant(id)` scopes the host to a tenant,
+`with_tenant_bypass()` lets reads, updates and deletes run unscoped (an
+insert still needs a tenant), and `with_tenant_scope(scope)` sets either,
+or `None`. With no scope a statement on a tenant table is refused as
+`internal`, nothing written. The TypeScript adapter's `tenantRulesStore`
+and Go's `NewTenantStore` do the same.
+
+`Host::with_read_filter(f)` keeps a read the core makes as the command's
+caller (`ReadRequest::Row` or `Linked` with `as_caller`: a Comments ref
+block's row, Rollups' view, #1037, #1087) to the rows the caller may
+read: `f(type, offset)` answers the conditions to add to the read's
+`WHERE`, their placeholders numbered from `offset + 1`, and their values.
+A generated server hands it the ORM's `access_read_filter`. Without one,
+such a read is answered as any other.
+
 ## Wakes
 
 `Host::with_wake(f)` wakes a behavior worker's queues (D145, D151): once
@@ -339,7 +364,11 @@ the caller's preconditions, a body member by use id, with
 `postgres::run_operation_with`, the member taken out of its parameters
 and handed to the core in `ExecuteOptions`, D104), and each due deadline of
 a `@behaviorWorker` with `postgres::run_deadline` and each change of its
-table's change queue with `postgres::run_change`. The naming file's
+table's change queue with `postgres::run_change` (`run_deadline_with` and
+`run_change_with` when the write stamps the row's `updatedAt`, #1207). Over
+a database that lists `sqlite` first it calls the `sqlite` module's
+functions alike on the file's writing connection (D116), checking the
+caller's reach of the row there too (#1077). The naming file's
 `[paths] rules_adapter_rust` and `rules_behaviors_rust` name the two
 crates, and the build refuses such an API while either is unset.
 

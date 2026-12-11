@@ -33,9 +33,14 @@ section covers it in full.
 `TestAccessRecordsExampleLoads` (`internal/loader/access`) loads these
 schemas. The same scenario, with folders, documents and contracts in
 place of workspaces, pages and agreements (`fixture-access-db` and
-`fixture-access-api`), runs end to end against Postgres in
-`TestGeneratedAccessEndToEnd` (`internal/generator/tsrestgen`).
+`fixture-access-api`), runs end to end against Postgres on each generated
+server: TypeScript in `TestGeneratedAccessEndToEnd`
+(`internal/generator/tsrestgen`), Go in `TestGoAccessEndToEnd` and Rust in
+`TestRustAccessEndToEnd` (`internal/generator`).
 
-Per-record access is the TypeScript server's, on Postgres: the Go and
-Rust servers do not apply audiences, row rules through relations, grants
-or reveal yet, and an audience needs Postgres.
+The generated TypeScript, Go and Rust servers all apply audiences, row
+rules through relations, grants and reveal, and put the grants'
+authenticator in front of the implementation's (D180, D181). On SQLite,
+`TestRustAccessOnSQLite` runs the Rust repositories' audiences, grants and
+reveal over a file, and `TestGoAccessRevealOnSQLite` a Go server's reveal
+and its access-log row.

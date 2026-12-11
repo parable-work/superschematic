@@ -169,7 +169,9 @@ the read-only `problem_schedules_list_schedules`, `setSchedule` taking
 only the kinds the config's `kinds` name and `reportRun`'s `outcome` an
 enum of its `outcomes`. The events a schedule's runs emit reach no tool:
 the API's behavior worker hands them to your `Workers` method (D104,
-[A table's schedules and their events](/superschematic/guides/api-routes/#a-tables-schedules-and-their-events)).
+[A table's schedules and their events](/superschematic/guides/api-routes/#a-tables-schedules-and-their-events)),
+or to the sinks its `@behaviorWorker` declares
+([Event sinks](/superschematic/reference/event-sinks/), #1096).
 Pool's are `account_pool_pick`, an operation of the table as a whole
 whose input takes no `id`, only `match`, `prefer` and `exclude`, and
 `account_pool_mark_out` and `account_pool_report_room`, which take the
@@ -283,6 +285,12 @@ then fails the build when two visible tools of the API:
 
 Hidden operations take no part in either check. Tools of different APIs
 are the consumer's to reconcile.
+
+`check` also warns, without failing, of a visible `read_only` tool whose
+policy asks the person, of an API with more than 25 visible tools, of
+all-caps emphasis or forced-reasoning phrases in `@docs` or
+`outputs.api.mcpInstructions`, and of `mcpInstructions` over 4,000
+characters (#1133, [`check`](/superschematic/reference/cli/#check-service-dirservices-root)).
 
 A visible tool's `annotations` are the hints an MCP host reads (D123).
 Safety is never inferred from the HTTP method or the operation's name:
@@ -693,7 +701,10 @@ which went with the engine, D103, #587): on the 2025 revisions `initialize`, `pi
 `tools/call`, alone or in a batch, each request answered as one `message`
 event of a `text/event-stream` body and a notification with 202; on
 2026-07-28, `server/discover`, `ping`, `tools/list` and `tools/call`, each
-answered as one JSON body; `GET` and `DELETE` answer 405. The runtime's
+answered as one JSON body, and, when the endpoint has a task set or an
+event set, the methods of [MCP Tasks](#mcp-tasks-iomodelcontextprotocoltasks-sep-2663)
+and [MCP Events](#mcp-events-iomodelcontextprotocolevents-sep-3415)
+(`events/stream` answers a `text/event-stream`); `GET` and `DELETE` answer 405. The runtime's
 tests replay the MCP corpus the engine recorded
 (`runtime/engine/testdata/http/mcp.json`) through it.
 
@@ -774,12 +785,15 @@ document states (`openAPIVersion`, `1.0.0` unless set). The router's
 | `RouterOptions.mcp` | What it sets |
 | --- | --- |
 | `serverInfo` | the `{ name, version }` `initialize` reports |
-| `instructions` | the instructions `initialize` gives the client |
+| `instructions` | the instructions `initialize` gives the client; the config's `outputs.api.mcpInstructions` unless set |
 | `rateLimitPerMinute`, `timeoutSeconds` | the endpoint's own rate limit and timeout; each call keeps its route's |
 | `confirmationKey` | the key the endpoint signs its confirmations with: required when a tool asks, at least 32 bytes, the same on every replica; the generated entrypoint passes the secret `outputs.api.mcpConfirmationKey` names |
 | `confirmationTtlSeconds` | how long a confirmation is good for, 600 unless set |
 | `confirmationStore` | where a confirmation is claimed so it redeems once: an `McpConfirmationStore`, in process memory unless given |
 | `callGate` | a check of every call before its route runs, after the person's confirmation: the problem the call answers instead, or none to run it. `createAgents`'s `mcpGate` holds an agent run's calls to its autonomy policy, answering `428 approval_required` until the call's approval is approved (D158, [Autonomy](/superschematic/guides/agent-runs/#autonomy)) |
+| `tools` | tools served beside the routes': the generated server passes the calendar's and search's for a database that declares them |
+| `challenge` | the `WWW-Authenticate` value of the endpoint's 401, for an API that is its own OAuth authorization server |
+| `tasks`, `events` | the [MCP Tasks](#mcp-tasks-iomodelcontextprotocoltasks-sep-2663) and [MCP Events](#mcp-events-iomodelcontextprotocolevents-sep-3415) backends, which a generated server passes when the API's database declares their tables |
 
 ### Confirming a tool that asks
 
@@ -1001,11 +1015,13 @@ asked.
 | `RouterOptions.mcp` | What it sets |
 | --- | --- |
 | `server_info` | the name and version `initialize` reports |
-| `instructions` | the instructions `initialize` gives the client |
+| `instructions` | the instructions `initialize` gives the client; the config's `outputs.api.mcpInstructions` unless set |
 | `rate_limit_per_minute`, `timeout_seconds` | the endpoint's own rate limit and timeout; each call keeps its route's |
 | `confirmation_key` | the key the endpoint signs its confirmations with: required when a tool asks, at least 32 bytes, the same on every instance |
 | `confirmation_ttl_seconds` | how long a confirmation is good for, 600 unless set |
 | `confirmation_store` | where a confirmation is claimed so it redeems once: an `mcp::ConfirmationStore`, in the process's memory unless given |
+| `call_gate`, `tools`, `challenge` | as `callGate`, `tools` and `challenge` above |
+| `tasks`, `events`, `task_runner` | the MCP Tasks and MCP Events backends, and the runner that calls a task's route ([below](#who-runs-a-task)) |
 
 `build_router_with` panics when a tool asks and `confirmation_key` is
 absent or short, as it panics without a webhook verifier, so
@@ -1023,7 +1039,9 @@ let orders_router_options = orders_api::RouterOptions {
 
 One process keeps its claims in memory. A server of several instances
 passes a `confirmation_store` they share, as a TypeScript deployment
-does; the generated entrypoint passes none.
+does. The generated server passes one over a memory store when the API
+uses one, as [above](#confirming-a-tool-that-asks): its rate limits' store,
+else its first.
 
 Where a Rust endpoint differs from a TypeScript one:
 
@@ -1034,9 +1052,12 @@ Where a Rust endpoint differs from a TypeScript one:
 - With no transport under the router (`Api::handle`), the endpoint's own
   `rate_limit_per_minute` and `timeout_seconds`, like each route's
   `@rateLimit`, `@bodyLimit` and `@timeout`, are the host's to hold.
-- A Rust app's program builds its API's router itself, and the build
-  hands it no confirmation key yet, so the stack's build refuses an app
-  whose API serves a tool that asks.
+- A Rust app's program builds its API's router itself. Its entrypoint
+  hands it the key in its parts, `mcp_confirmation_key`, `Some` of the
+  secret `outputs.api.mcpConfirmationKey` names, for the program to pass to
+  `with_confirmation_key`. It hands it no confirmation store. The stack's
+  build refuses an app whose API serves a tool that asks and whose config
+  names no key, as it refuses a server.
 
 ## Rules an extension adds
 
@@ -1180,8 +1201,8 @@ augmentation in `packages/schema/src/mcp.ts`.
 
 ## MCP Tasks (`io.modelcontextprotocol/tasks`, SEP-2663)
 
-Long-running operations can opt into durable asynchronous execution using the
-`task` option on `@mcp`:
+A long-running tool can run as a durable task, with the `task` option of
+`@mcp` (#1028):
 
 ```ts
 import { HttpMethod, docs, mcp, rest } from "@superschematic/api";
@@ -1210,6 +1231,24 @@ export class ReportOperations {
 }
 ```
 
+| `task` member | What it sets |
+| --- | --- |
+| `mode` | `"optional"`, the default: a client that advertises the tasks extension gets a task, and any other client's call runs synchronously. `"required"`: a client that does not advertise it is refused |
+| `pollIntervalMs` | the polling interval the task's results suggest, 2000 unless set |
+| `ttlSeconds` | how long the task is kept after it is created, 86400 (24 hours) unless set |
+| `cancellable` | whether `tasks/cancel` cancels it, `true` unless set |
+
+A declared `ttlSeconds` and `pollIntervalMs` also reach the tool's `_meta`
+under `superschematic/limits`, as `taskTtlSeconds` and `taskPollIntervalMs`
+([An API's MCP endpoint](#an-apis-mcp-endpoint)).
+
+### Protocol behavior
+
+- `server/discover` advertises `capabilities.extensions["io.modelcontextprotocol/tasks"] = {}` whenever a `TaskSet` is wired on the MCP endpoint (`options.mcp.tasks` in TypeScript, `Config.MCP.Tasks` in Go, `RouterOptions.mcp.tasks` in Rust).
+- When a `2026-07-28` client advertises `io.modelcontextprotocol/tasks`, `tools/call` runs pre-flight route checks first, creates a task, and returns `resultType: "task"` with `taskId`, `status: "working"`, `pollIntervalMs`, and `ttlMs`.
+- When `mode: "required"` and the client does not advertise `io.modelcontextprotocol/tasks`, the endpoint refuses the call with a tool error (`code: "task_extension_required"`). When `mode: "optional"`, the tool runs synchronously as usual.
+- Clients poll via `tasks/get`, answer mid-flight `input_required` prompts via `tasks/update`, and cooperatively cancel via `tasks/cancel`. All task methods enforce caller isolation and TTL expiration.
+
 ### Database backing (required)
 
 Durable MCP tasks require two database classes in the API's database schema
@@ -1228,15 +1267,19 @@ export class McpTaskWork {}
 
 The loader expands `McpTask` (task state, caller binding, idempotency key,
 status message, `input_requests`, terminal result/error, and TTL expiry) and
-`McpTaskWork` (transactional work queue) automatically so `sqlgen`, `ormgen`,
-and workers persist and resume tasks across restarts and replicas.
+`McpTaskWork` (transactional work queue), so `sqlgen`, `ormgen` and the
+workers persist and resume tasks across restarts and replicas. A generated TypeScript, Go or Rust server builds
+its task set over them, on Postgres or SQLite (#1125). A task survives a
+restart, and every replica sees it. A repeat of a `tools/call` with the same
+`idempotencyKey` answers the same task.
 
-In TypeScript the tasks are durable now. A server whose database declares both
-classes, and whose endpoint serves a task tool, builds the runtime's
-`SqlMcpTaskStore` over them (`mcpTaskStore` in the API package's `mcp.ts`), on
-Postgres or SQLite. `tools/call` writes the task and its first work message in
-one transaction. A repeat with the same `idempotencyKey` answers the same task.
-Declare a `@worker` of the work queue to run the tasks:
+### Who runs a task
+
+In TypeScript, a server whose database declares both classes, and whose
+endpoint serves a task tool, builds the runtime's `SqlMcpTaskStore` over
+them (`mcpTaskStore` in the API package's `mcp.ts`). `tools/call` writes the
+task and its first work message in one transaction. Declare a `@worker` of
+the work queue to run the tasks:
 
 ```ts
 @worker({ queue: McpTaskWork })
@@ -1244,84 +1287,66 @@ export abstract class RunMcpTasks {}
 ```
 
 Its entrypoint runs each task's tool call through the API's router, as the
-task's caller, and records the result, a tool error, a failure, or nothing for
-a task cancelled meanwhile.
+task's caller, and records the result, a tool error, a failure, or nothing
+for a task cancelled meanwhile. A Workers drain does not run tasks yet: the
+stack's build refuses a worker of the work queue that would run in one, and
+says to run it in a container.
 
-A task never runs with more than its caller could do. `tools/call` records the
-caller's principal in the task's `callerJson`: its subject, the calling
-service, and the permissions it was granted, an API key's narrowed ones among
-them. The worker runs the call with exactly those. When the API uses the
-identity runtime, the worker also looks the user up and keeps only the
-permissions the user's roles still grant, so a role revoked since takes
-effect. A user since disabled fails the task. An implementation may export
-`mcpTaskPrincipal(deps)`, which answers a function from the task's caller to
-the principal, to look the caller up instead. Its answer is narrowed the same
-way. A task whose row has no `callerJson` fails and runs nothing. A Workers
-drain does not run tasks yet.
+In a generated Go server, the API package's `MCPTaskStore` builds the task
+set, and `main.go` sets it as `Config.MCP.Tasks`. Every replica runs the
+work queue's worker in process. The replica that accepts a task-enabled
+call runs it through the tool's route as the caller. It writes the result,
+the failure, or the progress (`mcp.TaskOf(ctx).Progress`) to the task row,
+and stamps the row while the call runs. The worker fails a task whose
+replica stopped before its call ended, with code `-32603` and a message that
+asks the client to call the tool again. A completed, failed, or cancelled
+task reads the same on any replica and after a restart, until its TTL ends.
+A call that was cut off is not run again.
 
-In a generated Go server, the API package's `MCPTaskStore` builds the task set
-over these tables on Postgres or SQLite, and `main.go` sets it as
-`Config.MCP.Tasks`. The replica that accepts a task-enabled call runs it
-through the tool's route as the caller. It writes the result, the failure, or
-the progress (`mcp.TaskOf(ctx).Progress`) to the task row, and stamps the row
-while the call runs. Every replica runs the work queue's worker in process.
-The worker fails a task whose replica stopped before its call ended, with code
-`-32603` and a message that asks the client to call the tool again. A
-completed, failed, or cancelled task reads the same on any replica and after
-a restart, until its TTL ends. A call that was cut off is not run again.
+In a generated Rust server, the crate's `Wired` builds a `SqlTaskSet` on
+Postgres or on the SQLite file, and the server passes it to the endpoint.
+The `@queue() @mcpTasks("work")` queue gets a message for each start,
+resume and cancel. The server runs that queue in its own process, with
+`Wired::run_mcp_tasks`, and stops it when it stops. Each task runs through
+the generated runner, `McpRouteTaskRunner`, which the server mounts on the
+endpoint. The runner calls the tool's own route with the task's arguments,
+as the synchronous `tools/call` does. The route's auth and permission
+checks see the task's caller, not the server. The runner records the
+result, or the failure, in the task's row; a cancelled or expired task
+stops. `Wire::mcp_task_runner` takes the generated runner and may return
+another. An API may declare a `@worker` of the work queue instead. That
+worker runs the queue through `Wired`, and the server does not. The worker
+mounts no endpoint, so its tasks fail unless `Wire::mcp_task_runner`
+returns a runner of the implementation's.
 
-The task row's `callerJson` records the creating caller: the subject, the
-deployable, and the permissions the caller held, with an API key's narrowing.
-The call runs with those permissions only. With the identity runtime, the call
-also loses any of them that the subject no longer holds. A task whose row has
-no `callerJson` fails without running.
+### A task runs as its caller
 
-### Protocol behavior
+A task never runs with more than its caller could do. `tools/call` records
+the caller's principal in the task row's `callerJson`: its subject, the
+calling service, and the permissions it was granted, an API key's narrowed
+ones among them. The task's call runs with those permissions only. A task
+whose row has no `callerJson` fails and runs nothing.
 
-- `server/discover` advertises `capabilities.extensions["io.modelcontextprotocol/tasks"] = {}` whenever a `TaskSet` is wired on the MCP endpoint (`options.mcp.tasks` in TypeScript, `Config.MCP.Tasks` in Go, `RouterOptions.mcp.tasks` in Rust).
-- When a `2026-07-28` client advertises `io.modelcontextprotocol/tasks`, `tools/call` runs pre-flight route checks first, creates a task, and returns `resultType: "task"` with `taskId`, `status: "working"`, `pollIntervalMs`, and `ttlMs`.
-- When `mode: "required"` and the client does not advertise `io.modelcontextprotocol/tasks`, the endpoint refuses the call with a tool error (`code: "task_extension_required"`). When `mode: "optional"`, the tool runs synchronously as usual.
-- Clients poll via `tasks/get`, answer mid-flight `input_required` prompts via `tasks/update`, and cooperatively cancel via `tasks/cancel`. All task methods enforce caller isolation and TTL expiration.
-
-In Rust, a generated server keeps its tasks in the database when the API's
-database declares `@mcpTasks("tasks")`. The crate's `Wired` builds a
-`SqlTaskSet` on Postgres or on the SQLite file, and the server passes it to
-the endpoint. A task survives a restart, and every replica sees it. The
-`@queue() @mcpTasks("work")` queue gets a message for each start, resume and
-cancel.
-
-The server runs that queue in its own process, with `Wired::run_mcp_tasks`,
-and stops it when it stops. Each task runs through the generated runner,
-`McpRouteTaskRunner`, which the server mounts on the endpoint. The runner
-calls the tool's own route with the task's arguments, as the synchronous
-`tools/call` does. The route's auth and permission checks see the task's
-caller, not the server. The runner records the result, or the failure, in
-the task's row; a cancelled or expired task stops. `Wire::mcp_task_runner`
-takes the generated runner and may return another.
-
-An API may declare a `@worker` of the work queue instead. That worker runs
-the queue through `Wired`, and the server does not. The worker mounts no
-endpoint, so its tasks fail unless `Wire::mcp_task_runner` returns a runner
-of the implementation's.
-
-A Rust task runs as the call that created it. The row's `callerJson` holds
-the caller's subject, its service and the permissions the call held, an API
-key's narrowing among them. The task never runs with more permissions than
-the call held. A server whose API signs its users in with the identity
-runtime also drops the permissions the user no longer holds, such as those
-of a revoked role: it narrows each task to the roles the identity store
-grants the user now (`IdentityTaskPermissions`). A server without the
-identity runtime keeps the permissions the call held, unless
-`Wire::mcp_task_permissions` returns a lookup. A row with no `callerJson`
-fails and does not run.
+When the API signs its users in with the identity runtime, the call also
+loses each permission the user's roles no longer grant, so a role revoked
+since takes effect: TypeScript looks the user up, Go reads the user's roles
+from the identity store (`IdentityPermissions`), and Rust narrows each task
+to the roles the identity store grants the user now
+(`IdentityTaskPermissions`). In TypeScript a user since disabled fails the
+task, and in Go a user who is gone does. Without the identity runtime the
+recorded permissions stand, unless the implementation looks the caller up
+itself: in TypeScript it may export `mcpTaskPrincipal(deps)`, which answers
+a function from the task's caller to the principal, and in Rust
+`Wire::mcp_task_permissions` may return a lookup. Their answer is narrowed
+the same way.
 
 ## MCP Events (`io.modelcontextprotocol/events`, SEP-3415)
 
-APIs can expose typed asynchronous event feeds over MCP in two ways:
+APIs can expose typed asynchronous event feeds over MCP in two ways (#1028):
 
 1. **Domain event sets** via `@mcpEvents(Table)` + `@mcpEvent({...})` from
    `@superschematic/api`, projecting database `@event` declarations through a
-   typed filter and `@source` view (these classes do not generate REST routes):
+   typed filter and `@source` view:
 
 ```ts
 import { auth, mcpEvent, mcpEvents } from "@superschematic/api";
@@ -1345,13 +1370,170 @@ export class OrderEvents {
 
 2. **Subscribable projections** via `@subscribable({ mode: "delta", cursorField: "updatedAt", mcpEvent: { name: "orders.changed" } })` on a GET read operation (`poll` and `push` modes).
 
+An `@mcpEvents(Table)` class generates no REST routes. Every method carries
+`@mcpEvent` and neither `@rest` nor `@mcp`; the loader reads such a method
+without `@rest` (#1111). Its return type is a `@source(Table)` view, so a raw
+row's columns never reach a reader, and an `event` it names is an `@event`
+the table declares. Two events of an API may not share a name.
+
 ### Database backing and opt-in webhooks
 
 - `@mcpEvents("log")` backs cursor-resumable `events/poll` and `events/stream` backfill in the API's database schema.
 - Delivery modes default to `["poll", "push"]`.
 - `"webhook"` (Standard Webhooks) is **opt-in**: enabling `"webhook"` requires `@mcpEvents("subscriptions")`, `@queue() @mcpEvents("deliveries")`, and `outputs.sql.encryption` so client webhook signing secrets are encrypted at rest.
-- `events/subscribe` checks every `callbackUrl` against the webhook target policy (below) and clamps `ttlSeconds` to `webhookMaxTtlSeconds`.
+- `events/subscribe` checks every `callbackUrl` against the [webhook target policy](#webhook-targets) and clamps `ttlSeconds` to `webhookMaxTtlSeconds`.
 - Outbound deliveries are signed per the Standard Webhooks specification (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64(HMAC-SHA256)>`).
+
+### Runtime endpoints
+
+Wire an `EventSet` (`options.mcp.events` in TypeScript, `Config.MCP.Events` in Go, `RouterOptions.mcp.events` in Rust) to advertise `capabilities.extensions["io.modelcontextprotocol/events"] = { deliveryModes }` in `server/discover` and serve `events/list`, `events/poll`, `events/stream` (SSE), `events/subscribe`, and `events/unsubscribe`.
+
+An event is read only by a caller its operation's route would admit
+(#1125). In TypeScript and Go, an event whose operation needs a signed-in
+caller, or names permissions, is left out of `events/list` for any other
+caller, and `events/poll`, `events/stream` and `events/subscribe` answer it
+as an unknown event. The check is the route's: in TypeScript the
+implementation's `permissionMatcher` when it exports one. In Rust, an event
+whose operation names permissions is hidden the same way from a caller who
+lacks them; the endpoint checks them as it checks a tool's, through the
+authenticator's `permits`.
+
+### The event log
+
+A generated TypeScript, Go or Rust server whose API's database declares
+`@mcpEvents("log")` keeps its events' occurrences there, on Postgres or
+SQLite, and wires the event set itself (#1125). Every replica answers the
+same cursors. Each event's occurrences are kept for its `retentionSeconds`,
+and a poll from a cursor older than the oldest kept occurrence is answered
+`truncated: true`. With `@mcpEvents("subscriptions")`, `events/subscribe`
+keeps each subscription there with its signing secret sealed by the
+database's field keys.
+
+- **TypeScript.** The server builds the runtime's `SqlMcpEventStore`
+  (`mcpEventStore` in `mcp.ts`). A stream wakes on the database's change
+  notices (Postgres `LISTEN` on `superschematic_changes`, a SQLite file's
+  commits in the process), and looks again every 30 seconds. While it waits
+  it sends an SSE comment every 5 seconds, so an idle timeout does not close
+  it. `events/subscribe` refuses a callback the webhook target policy
+  refuses (`loadWebhookPolicy()` unless the server passes `webhookPolicy`).
+- **Go.** The API package's `MCPEventStore` builds the event set over
+  `@mcpEvents("log")` and `@mcpEvents("subscriptions")`, and `main.go` sets
+  it as `Config.MCP.Events`. Each occurrence in the log has the next `seq`,
+  which is its cursor, and the log always keeps an event's last occurrence.
+  On Postgres, a write to the log sends `NOTIFY superschematic_mcp_events`
+  with the `seq` as the payload, and each replica's LISTEN wakes its
+  `events/stream` readers. On SQLite, the file's commit hook wakes them.
+- **Rust.** The crate's `Wired` builds a `SqlEventSet` with the API's event
+  definitions. The app appends an occurrence with `SqlEventSet::publish`.
+  `events/stream` waits up to 25 seconds for the next occurrence when none
+  is past its cursor. On Postgres, a publish sends a notice on
+  `superschematic_changes`, so the streams of every replica wake. On SQLite,
+  a commit to the file wakes them.
+
+### Database events in the log
+
+The notifier bridges the database's `@event` into the log, in TypeScript,
+Go and Rust (#1135). Each `@mcpEvent({ event })` of an `@mcpEvents(Table)`
+set whose payload is an object type of the API is bridged, when the
+database has the notifier. When a write raises the event, the notifier's
+worker routes it from its dispatch queue. In the route's transaction, it
+reads the row as the system and projects it into the payload type with
+secrets masked: Rust clears the type's `Secret<T>` and `Encrypted<T>`
+fields, as the Go and TypeScript mask helpers do, so neither the log nor a
+webhook carries their values. It then appends one occurrence whose subject
+is the row. A route that runs again appends nothing twice. A reader sees
+the occurrence only while it reads the row: in TypeScript through the
+table's repository, so a reader the repositories cannot act as, one whose
+subject is no user's UUID, sees none; in Rust through
+`NotifierSubjectAuthorizer`. In Rust, `Wired` hands the notifier a
+`McpEventBridge`, and an occurrence's `eventId` is named by the event's id
+and the MCP event's name.
+
+`@subscribable({ mcpEvent })` row changes are not bridged yet, in any of
+the three.
+
+### Webhook subscriptions and deliveries
+
+`events/subscribe` records the subscriber in `callerSubject` as JSON: the
+caller, the principal's subject and kind, and its permissions.
+`events/unsubscribe` matches the caller; in Rust it still matches a row that
+holds the caller alone.
+
+An event that offers `"webhook"` fans out in the same transaction as its
+occurrence, when the database has `@queue() @mcpEvents("deliveries")`. Each
+subscription that has not expired gets a delivery on that queue when three
+things hold:
+
+- its subscriber's recorded permissions, narrowed to what it holds now, pass
+  the event's check;
+- the subscriber reads the row;
+- its filter matches.
+
+A user's permissions are narrowed to the roles the identity store says the
+user holds now. In TypeScript, a disabled user gets no delivery, a party or
+an agent run reads the row through the grants it holds now, and an
+implementation that exports `mcpEventSubscriberPrincipal(deps)` answers who
+a subscriber is now instead. Without either, the recorded permissions
+stand.
+
+On a database with `@teamMembers`, the subscriber reads the row with the
+teams it is in when the event fans out, in TypeScript, Go and Rust. They are
+read as each runtime reads a caller's teams (TypeScript's
+`teamAuthenticator`), in the fan-out's transaction, so a webhook and a poll
+read a row as the same principal. A row whose audience names a team goes to
+the team's members, and a member removed before the event gets none. An
+implementation's `mcpEventSubscriberPrincipal` gets the teams too, unless it
+answers `teams` itself (#1167).
+
+Each delivery is a POST of the occurrence and its `subscriptionId`, signed
+with the subscription's secret (`webhook-id` is the `eventId`), sent under
+the webhook target policy with a 10 second timeout. A 2xx delivers it. A
+network error, 408, 429 or 5xx is retried with the queue's backoff until its
+retries are spent. Any other answer, a refused target, or a secret that
+cannot sign makes the delivery dead at once. Three dead deliveries since a
+subscription last took one disable it: it expires.
+
+| | Who runs the deliveries queue | Sends through |
+| --- | --- | --- |
+| TypeScript | a `@worker` of the queue the API declares, which runs the generated `mcpEventDeliverer`, in a container: the stack's build refuses one in a Workers drain | `postWebhook` under `loadWebhookPolicy()` |
+| Go | `main.go`, in process on every replica | `NewWebhookHTTPClient` under `LoadWebhookPolicy()` |
+| Rust | the server, in process, with `Wired::run_mcp_webhook_deliveries`, unless the API declares a `@worker` of the queue | `webhook_http_client` under `WebhookPolicy::from_env()`, read once at start |
+
+The subscriptions' secrets are opened with the database's field keys, which
+the server reads from the API's config. A Rust API whose events go over a
+database with `@mcpEvents("subscriptions")` reads them as one with table
+operations does, and the build refuses an API that offers a webhook and has
+no such secret. The stack's build refuses a TypeScript worker of the
+deliveries queue whose config holds no field keys.
+
+### Events on a tenant-scoped database
+
+On a tenant-scoped database (`tenancy: { defaultScoped: true }`), the
+log, the subscriptions and the deliveries queue are tenant-scoped like any
+other table, and the TypeScript, Go and Rust stores name the tenant in every
+statement on them. On Postgres each sets `app.tenant_id` for each one, so
+row-level security admits it.
+
+- An occurrence is written in the tenant of its publish: the request's, or
+  the tenant the notifier routes the event in, which is its row's.
+- A subscription is kept in its subscriber's tenant, the request's, and
+  `events/unsubscribe` finds it only there.
+- `events/poll` and `events/stream` read the caller's tenant's occurrences
+  alone.
+- A fan-out reaches the subscriptions of the occurrence's tenant alone, and
+  the deliverer reads a subscription in its delivery's tenant.
+- Each tenant's log numbers its occurrences from 1, so a cursor belongs to
+  one tenant and says nothing of another's events. Retention, and
+  `maxRetainedEvents`, keep each tenant's newest occurrence.
+- A publish, a read or a subscription with no tenant is refused
+  (`NoTenantError` in TypeScript, `ErrNoTenant` in Go), as a repository
+  refuses a write.
+
+Marking the three tables `@tenantGlobal()` instead makes them the
+deployment's. Every reader still sees only the events of rows it reads, but
+a person who is a member of two tenants and subscribes at one host is also
+sent the events of the rows they read in the other, and one sequence numbers
+every tenant's occurrences (#1166).
 
 ### Webhook targets
 
@@ -1407,196 +1589,6 @@ resolves the name again on its own, after any check.
 
 The event stores take the policy as an option: `webhookPolicy` in
 TypeScript, `WebhookPolicy` in Go and `with_webhook_policy` in Rust. The
-older `allowInsecureLocalhost` option still allows `http://` and
+older `allowInsecureLocalhost` option (`AllowInsecureLocalhost` in Go,
+`with_allow_insecure_localhost` in Rust) still allows `http://` and
 `https://` to `localhost`, `127.0.0.1` and `::1`, for local tests.
-
-### Runtime endpoints
-
-Wire an `EventSet` (`options.mcp.events` in TypeScript, `Config.MCP.Events` in Go, `RouterOptions.mcp.events` in Rust) to advertise `capabilities.extensions["io.modelcontextprotocol/events"] = { deliveryModes }` in `server/discover` and serve `events/list`, `events/poll`, `events/stream` (SSE), `events/subscribe`, and `events/unsubscribe`.
-
-In TypeScript a server whose database declares `@mcpEvents("log")` builds the
-runtime's `SqlMcpEventStore` over it (`mcpEventStore` in `mcp.ts`) and wires it
-for you. `events/poll` and `events/stream` read the log, so every replica
-answers the same cursors. A stream wakes on the database's change notices
-(Postgres `LISTEN` on `superschematic_changes`, a SQLite file's commits in the
-process), and looks again every 30 seconds. While it waits it sends an SSE
-comment every 5 seconds, so an idle timeout does not close it. Each event's occurrences are kept
-for its `retentionSeconds`. A cursor older than that is answered
-`truncated: true`. `events/subscribe` keeps a subscription in
-`@mcpEvents("subscriptions")` with its secret encrypted. It refuses a
-callback the webhook target policy refuses (`loadWebhookPolicy()` unless the
-server passes `webhookPolicy`).
-
-In TypeScript, the notifier bridges the database's `@event` into the log, as
-the Go server does. Each `@mcpEvent({ event })` of an `@mcpEvents(Table)` set
-whose payload is an object type is bridged, when the database has a notifier.
-In the routing transaction, the notifier reads the row as the system and
-projects it into the payload type, with secrets masked. It then writes one
-occurrence whose subject is the row. A route that runs again writes nothing
-twice. A reader sees the occurrence only while it reads the row through the
-table's repository. A reader the repositories cannot act as, one whose
-subject is no user's UUID, sees none. `@subscribable({ mcpEvent })` row
-changes are not bridged in TypeScript yet.
-
-`events/subscribe` records the subscriber in `callerSubject` as JSON: the
-caller, the principal's subject and kind, and its permissions.
-`events/unsubscribe` matches the caller. An event that offers `"webhook"` fans
-out in the same transaction. Each subscription that has not expired gets a
-delivery on `@queue() @mcpEvents("deliveries")` when three things hold:
-
-- its subscriber's recorded permissions, narrowed to what it holds now, pass
-  the event's check;
-- the subscriber reads the row;
-- its filter matches.
-
-A user's permissions are narrowed to the roles the identity store says the
-user holds now, and a disabled user gets no delivery. A party or an agent
-run reads the row through the grants it holds now. An implementation that
-exports `mcpEventSubscriberPrincipal(deps)` answers who a subscriber is now
-instead. Without either, the recorded permissions stand.
-
-On a database with `@teamMembers`, the subscriber reads the row with the
-teams it is in when the event fans out, in TypeScript, Go and Rust. They are
-read as each runtime reads a caller's teams (TypeScript's
-`teamAuthenticator`), in the fan-out's transaction, so a webhook and a poll
-read a row as the same principal. A row whose audience names a team goes to
-the team's members, and a member removed before the event gets none. An
-implementation's `mcpEventSubscriberPrincipal` gets the teams too, unless it
-answers `teams` itself (#1167).
-
-On a tenant-scoped database (`tenancy: { defaultScoped: true }`), the
-log, the subscriptions and the deliveries queue are tenant-scoped like any
-other table, and the TypeScript, Go and Rust stores name the tenant in every
-statement on them. On Postgres each sets `app.tenant_id` for each one, so
-row-level security admits it.
-
-- An occurrence is written in the tenant of its publish: the request's, or
-  the tenant the notifier routes the event in, which is its row's.
-- A subscription is kept in its subscriber's tenant, the request's, and
-  `events/unsubscribe` finds it only there.
-- `events/poll` and `events/stream` read the caller's tenant's occurrences
-  alone.
-- A fan-out reaches the subscriptions of the occurrence's tenant alone, and
-  the deliverer reads a subscription in its delivery's tenant.
-- Each tenant's log numbers its occurrences from 1, so a cursor belongs to
-  one tenant and says nothing of another's events. Retention, and
-  `maxRetainedEvents`, keep each tenant's newest occurrence.
-- A publish, a read or a subscription with no tenant is refused
-  (`NoTenantError` in TypeScript, `ErrNoTenant` in Go), as a repository
-  refuses a write.
-
-Marking the three tables `@tenantGlobal()` instead makes them the
-deployment's. Every reader still sees only the events of rows it reads, but
-a person who is a member of two tenants and subscribes at one host is also
-sent the events of the rows they read in the other, and one sequence numbers
-every tenant's occurrences (#1166).
-
-A `@worker` of that queue runs the generated `mcpEventDeliverer`, in a
-container, not in a Workers drain. It POSTs the same body as the Go server:
-the occurrence and the `subscriptionId`. It signs with the subscription's
-secret (`webhook-id` is the `eventId`), and sends through `postWebhook` under
-`loadWebhookPolicy()`, with a 10 second timeout. The rules are the Go
-server's. A 2xx delivers it. A network error, 408, 429 or 5xx is retried with
-the queue's backoff until its retries are spent. Any other answer, a refused
-target, or a secret that cannot sign makes the delivery dead at once. Three
-dead deliveries since a subscription last took one disable it: it expires.
-
-An event is read only by a caller its operation's route would admit. An event
-whose operation needs a signed-in caller, or names permissions, is left out of
-`events/list` for any other caller, and `events/poll`, `events/stream` and
-`events/subscribe` answer it as an unknown event. The check is the route's:
-the implementation's `permissionMatcher` when it exports one.
-
-In a generated Go server, the API package's `MCPEventStore` builds the event
-set over `@mcpEvents("log")` and `@mcpEvents("subscriptions")` on Postgres or
-SQLite, and `main.go` sets it as `Config.MCP.Events`. Each occurrence in the
-log has the next `seq`, which is its cursor. The log keeps an event's
-occurrences for its `retentionSeconds`, and always keeps the last one. A poll
-from a cursor older than the oldest kept occurrence is `truncated`. On
-Postgres, a write to the log sends `NOTIFY superschematic_mcp_events` with the
-`seq` as the payload, and each replica's LISTEN wakes its `events/stream`
-readers. On SQLite, the file's commit hook wakes them. `events/subscribe` stores
-the caller's subscription with its signing secret sealed by the database's
-field keys. An event whose operation names permissions is listed and served
-only to a caller who passes the same permission check as a route with those
-permissions.
-
-In Go, the notifier's worker bridges the database's `@event` into the log. Each
-`@mcpEvent({ event })` of an `@mcpEvents(Table)` set whose payload is an object
-type is bridged, when the database has the notifier's dispatch queue. When a
-write raises the event, the worker routes it from that queue. In the route's
-transaction, it reads the row and projects it into the payload type, with
-secrets masked. It then appends one occurrence whose subject is the row. A
-caller sees the occurrence only while it reads the row. A route that runs
-again appends nothing twice.
-
-An event that offers `"webhook"` fans out in the same transaction. Each
-subscription that has not expired gets a delivery on `@mcpEvents("deliveries")`
-when three things hold:
-
-- its subscriber's permissions, narrowed to the roles a user holds now, pass the
-  event's check;
-- the subscriber reads the row;
-- its filter matches.
-
-`main.go` runs the deliveries worker. It POSTs the occurrence and the
-`subscriptionId`, signed with the subscription's secret (`webhook-id` is the
-`eventId`), through `NewWebhookHTTPClient` under `LoadWebhookPolicy()`, with a
-10 second timeout. A 2xx delivers it. A network error, 408, 429 or 5xx is
-retried with the queue's backoff until its retries are spent. Any other
-answer, or a refused target, makes the delivery dead at once. Three dead
-deliveries since a subscription last took one disable it: it expires.
-`@subscribable({ mcpEvent })` row changes are not bridged yet.
-
-In Rust, a generated server keeps its events' occurrences in the database
-when the API's database declares `@mcpEvents("log")`. The crate's `Wired`
-builds a `SqlEventSet` with the API's event definitions. With
-`@mcpEvents("subscriptions")` it also keeps webhook subscriptions there, with
-each secret sealed by the field keys. The app appends an occurrence with
-`SqlEventSet::publish`. `events/stream` waits up to 25 seconds for the next
-occurrence when none is past its cursor. On Postgres, a publish sends a
-notice on `superschematic_changes`, so the streams of every replica wake. On
-SQLite, a commit to the file wakes them.
-
-A Rust event with required permissions is hidden from a caller who lacks
-them. `events/list` leaves it out, and `events/poll`, `events/stream` and
-`events/subscribe` answer that the event is unknown. The endpoint checks
-them as it checks a tool's, through the authenticator's `permits`.
-
-In Rust, the notifier bridges the database's `@event` into the log, when
-the database has the notifier and the API declares an `@mcpEvents(Table)`
-set. `Wired` hands the notifier a `McpEventBridge`. When a write raises
-the event, the notifier's worker routes it from the dispatch queue. In the
-route's transaction, the bridge reads the row as the system and projects it
-into the event's payload type. It clears that type's `Secret<T>` and
-`Encrypted<T>` fields, as the Go and TypeScript mask helpers do, so neither
-the log nor a webhook carries their values. An event whose payload is no
-object type of the API is not bridged. It appends one occurrence of each `@mcpEvent({ event })`
-whose subject is the row, and whose `eventId` is named by the event's id and
-the MCP event's name. A route that runs again appends nothing twice. A
-caller sees the occurrence only while it reads the row
-(`NotifierSubjectAuthorizer`).
-
-`subscribe` records the subscriber in `callerSubject` as JSON: its caller,
-subject, kind and permissions. `unsubscribe` matches the caller, and still
-matches a row that holds the caller alone.
-
-An event that offers `"webhook"` fans out in the same transaction, when the
-database has `@queue() @mcpEvents("deliveries")`. Each subscription that has
-not expired gets a delivery when its subscriber's permissions, narrowed to
-the roles a user holds now, pass the event's check, the subscriber reads the
-row, and its filter matches. The server runs
-`Wired::run_mcp_webhook_deliveries` in process, unless the API declares a
-`@worker` of the deliveries' queue. It POSTs the occurrence and its
-`subscriptionId`, signed with the subscription's secret (`webhook-id` is the
-`eventId`), through `webhook_http_client` under `WebhookPolicy::from_env()`,
-read once at start, with a 10 second timeout. A 2xx delivers it. A network
-error, 408, 429 or 5xx is retried with the queue's backoff until its retries
-are spent. Any other answer, a refused target or a bad secret makes the
-delivery dead at once. Three dead deliveries since a subscription last took
-one disable it: it expires. An API whose events go over a database with
-`@mcpEvents("subscriptions")` reads the field keys from its config, as one
-with table operations does. The build refuses an API that offers a webhook
-and has no such secret. `@subscribable({ mcpEvent })` row changes are not
-bridged yet.
-

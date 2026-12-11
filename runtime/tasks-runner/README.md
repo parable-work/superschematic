@@ -1,0 +1,421 @@
+# Tasks runner
+
+`superschematic-tasks-runner` is an optional CI runner service for
+[Tasks](../../docs/src/content/docs/guides/tasks.md). It claims checks from a
+forge, runs `tasks plan` and the planned tasks, restores and captures task
+outputs, and reports plans and results back to the forge.
+
+It is a standalone Rust crate and binary. The `superschematic` binary does
+not link it, and nothing in the compiler depends on it. This repository
+holds no forge and no pod backend: both sides are HTTP contracts the runner
+calls, defined as superschematic schemas under [`schemas/`](schemas/). A
+forge or a compute backend that serves those contracts is yours to run.
+
+| Path | What it is |
+| --- | --- |
+| [`rust/`](rust/) | The crate `superschematic-tasks-runner`: a library and the `superschematic-tasks-runner` binary |
+| [`rust/Dockerfile`](rust/Dockerfile) | A multi-stage image of the binary |
+| [`schemas/services/tasks-forge-api/`](schemas/services/tasks-forge-api/) | The forge contract: runner registration, claims, leases, plans, reports, outputs and check logs |
+| [`schemas/services/tasks-sandbox-api/`](schemas/services/tasks-sandbox-api/) | The compute backend contract: capabilities, templates, pods, executions, files and streaming transfers |
+| [`schemas/services/tasks-runner/`](schemas/services/tasks-runner/) | The runner's own environment variables (`TASKS_RUNNER_*`) and its status document |
+| [`schemas/services/tasks-common/`](schemas/services/tasks-common/) | Sidecar mount and resource types both contracts share |
+
+## Where it sits
+
+A Tasks service's build writes a task file, committed at
+`outputs.tasks.install`, and `superschematic tasks plan` keys each task of
+a commit. The core leaves who runs a task, where and when to the forge. The
+`github` renderer (`outputs.tasks.ci.github`) answers that with a GitHub
+Actions workflow. This runner answers it for a forge that serves
+`tasks-forge-api`. The two are independent: the runner reads no workflow and
+the renderer knows nothing of the runner.
+
+The runner reads the committed task file (`--task-file`, `ci/tasks.json`
+unless given) and runs the plan command itself:
+
+```sh
+<plan-bin> tasks plan <sha> --file <task-file>
+```
+
+`--plan-bin` is `superschematic` unless given. It must be a binary that
+links the resolvers the task file's inputs name, and it must be present
+where the plan runs: in the pod's image under `--executor sandbox`, on the
+host under `--executor host`. The runner passes no `--base`.
+
+The runner decodes the task file and the plan with the
+[`superschematic-tasks`](../tasks/rust/) crate and computes output digests
+with its `digest_paths`, `digest_value` and `digest_image`, so its digests
+are the ones the guide's [Outputs](../../docs/src/content/docs/guides/tasks.md#outputs)
+section defines.
+
+A task command hands values over the way the GitHub workflow does:
+`$TASK_OUTPUTS/<output>` for a value or image output it writes, and
+`$TASK_USES/<task>/<output>` for one it reads.
+
+## Build
+
+The crate depends on SDK and type crates generated from `schemas/`. They are
+written to `schemas/dist/`, which is not committed, so generate them first
+from a checkout with `third_party/superscalar`:
+
+```sh
+make cli
+./bin/superschematic build-all runtime/tasks-runner/schemas/services
+cd runtime/tasks-runner/rust
+cargo build --release --bin superschematic-tasks-runner
+```
+
+The crate pins Rust `1.99.0` and has a `[workspace]` of its own. CI runs
+`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
+`cargo test` after the same `build-all`, in `make rust` and in the `acme`
+job of `.github/workflows/ci.yml`. The tests run the runner
+against mock forge, pod and object-store servers, and the host executor
+against real local git repositories.
+
+The image builds from the repository root, after `build-all`:
+
+```sh
+docker build -f runtime/tasks-runner/rust/Dockerfile -t superschematic-tasks-runner:local .
+```
+
+It is `debian:bookworm-slim` with `git`, `tar`, `gzip`, `ca-certificates`
+and `libssl3`, runs as UID and GID `65532`, and sets
+`TASKS_RUNNER_OUTPUT_STORE=/var/lib/tasks-runner` and
+`TASKS_RUNNER_LISTEN_ADDR=0.0.0.0:8080`. It holds no plan binary, which
+`--executor sandbox` does not need on the runner: there the plan runs in
+a pod.
+
+## Run
+
+```sh
+# Pods from a sandbox backend (the default executor)
+superschematic-tasks-runner \
+  --forge-url https://forge.internal --forge-token "$FORGE_TOKEN" \
+  --pods-url https://pods.internal --pods-token "$PODS_TOKEN" \
+  --output-store-url gs://acme-ci-outputs/tasks \
+  --listen-addr 0.0.0.0:8080
+
+# Native host workspaces, for a darwin/arm64 machine with a pinned toolchain
+superschematic-tasks-runner --executor host \
+  --forge-url https://forge.internal \
+  --platform darwin/arm64 \
+  --toolchain-digest sha256:<64 hex> \
+  --host-workdir /var/tmp/tasks-runner
+
+# Drain what is claimable now, then exit
+superschematic-tasks-runner --forge-url ... --pods-url ... --once
+```
+
+`superschematic-tasks-runner --help` prints every flag.
+
+| Exit status | When |
+| --- | --- |
+| `0` | `--once` drained the queue, or a `SIGINT` or `SIGTERM` drain finished |
+| `1` | Bootstrap or a claim failed, or a check failed for a reason of the runner's own (below), after the checks in flight finished |
+| `2` | A flag or an environment variable is invalid, or the configuration is incomplete |
+
+## A check's life
+
+**Bootstrap.** The runner creates `blobs`, `plans`, `git` and `tmp` under
+`--output-store`. Under `--executor sandbox` it reads the backend's
+capabilities (the first profile's ID becomes the sandbox name it reports)
+and uses `--pods-template-id`, or creates a template named
+`tasks-runner-<name>` from `--pods-image-ref`, reusing an existing one when
+the backend answers `409`. Under `--executor host` it creates the host work
+root. It then registers with the forge, sending its name, trust class,
+labels, platform, cores and memory.
+
+**Claiming.** The runner claims checks until it holds `--max-concurrency`
+of them or has no free cores or memory left, sending its labels and its free
+`cores` and `memoryGb` with each claim. A claim's `cores` and `memoryGb`
+(1 each when absent, capped at what is free) are held until the check
+finishes. It polls every `--poll-interval-ms` while idle and heartbeats the
+runner to the forge every 15 seconds. Each check's lease is renewed every
+15 seconds from the claim until just before its report, through pod
+provisioning, readiness, staging, the command and output capture.
+
+**The plan check.** A claimed check named `plan` stages the commit, runs the
+plan command, and stores the raw plan JSON in the output store under the
+commit's SHA. It translates the plan into the forge's `SubmittedPlan`, in
+`order`, with each task's work hash, key state (`inputKey`, or `preKey` for
+a pending task, or neither for a non-hermetic one), input digests, image or
+toolchain, platform, `uses` with each output's `keyBy`, and the runner
+section's fields (below). It then reports the plan.
+
+**A task check.** Any other check stages the commit, decodes the task file,
+and takes the task's `run`, `env` and `outputs` from the plan stored for the
+commit when it has the task (expanded family and multi-platform members),
+and from the task file otherwise. It restores the claim's `uses`, runs the
+command with `SOURCE_DATE_EPOCH=0` and the task's `env`, streams its log to
+the forge, and on a pass captures every declared output. The result is
+`passed` for exit status 0, `failed` for another exit status, and `errored`
+when the command did not exit (a timeout, a cancellation, a lost pod). The
+timeout is the claim's `timeoutSeconds`, 1800 seconds when absent.
+
+**Errors.** When staging, restoring, capturing or reporting fails, the
+runner removes the pod or workspace and reports the check `errored` with
+`runner error: <message>` as its summary. A pod the backend would not create
+is not reported: the check's lease is left to expire. Either way the runner
+then stops claiming, waits for the checks in flight, and exits with status
+`1`. A task command that fails is not such an error: the check is reported
+`failed` and the runner goes on.
+
+**Drain.** On `SIGINT` or `SIGTERM` the runner stops claiming, turns
+`/readyz` to `503`, finishes the checks in flight, removes their pods, and
+exits `0`.
+
+## Executors
+
+### `--executor sandbox` (the default)
+
+Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
+
+- **Template.** A claim whose `imageDigest` has an `--image-map` entry runs
+  from a template made for that digest (named
+  `tasks-runner-<name>-<12 hex>`, created once and cached). Any other claim
+  runs from the default template.
+- **The pod.** The runner creates it with an `Idempotency-Key` of
+  `check-<id>`, the template, `--pods-trust-class`, `--workspace-dir` as its
+  working directory, and `context` and `labels` naming the repository, check
+  and task. It adds `baseId` (`--pods-base-id`), `cacheMounts`
+  (`--cache-mount`), the claim's `services`, `resources` when the claim asks
+  for more than 1 core or 2 GB (`vcpuMillis`, `memoryMib`), and
+  `credentialBindings`: each policy reference the claim names becomes a
+  binding with `deliveryMode: "proxy"` and `sourceKind: "identity_ref"`.
+  When the backend answers `400` naming unknown fields, the runner drops the
+  fields it names (or every optional field, when it names none) and tries
+  again with another idempotency key, up to three more times.
+- **Readiness.** The runner waits until the pod's `state` is `running` and
+  its `readiness.commands_ready` is true, for up to
+  `--pod-ready-timeout-secs`, and fails on `failed`, `terminated`, `errored`
+  or `lost`.
+- **Commands.** Checkout, restore, the task and output packing are separate
+  shell executions in the workspace directory. `get_pod`, `get_execution`
+  and `delete_pod` are retried after 500 ms, 1.5 s and 3 s on `500`, `502`,
+  `503`, `504` and transport errors.
+- **Files.** A file up to `--inline-file-limit-bytes` (1 MiB unless given)
+  goes through `/files` as base64. A larger one streams through
+  `/transfers` with a SHA-256 check, and falls back to `/files` when the
+  backend answers `404`, `405` or `501`. The sandbox token is sent only to
+  transfer URLs of the backend's own origin.
+- **Warm bases.** With `--pods-base-id` the checkout keeps an existing
+  `repo` directory and checks the commit out in it, so unchanged files keep
+  their mtimes.
+- **Cleanup.** The pod is deleted after every check, passed or not.
+
+The pod's image needs `sh`, `git`, `tar` and `gzip`, `bash` for a paths
+output that names a glob, and the plan binary for a plan check.
+
+### `--executor host`
+
+Each check runs directly on the runner's machine, for native platforms
+such as `darwin/arm64` whose tasks name a `toolchain` digest rather than an
+image. `--pods-url` is not needed.
+
+- **What it refuses.** Before staging anything, the runner reports the check
+  `errored` when the claim names an image, sidecar `services`, credential
+  bindings, a `platform` other than `--platform`, or a `toolchain` other
+  than `--toolchain-digest` (or any toolchain when no digest is
+  configured). A refusal is a runner error, as above: the runner then stops
+  claiming and exits with status `1`.
+- **Workspace.** Each check gets its own directory under `--host-workdir`
+  (`<output-store>/work` unless given) holding `repo`, `.task-outputs`,
+  `.task-uses` and `tmp`, removed when the check ends.
+- **Environment.** The command starts with the runner's environment cleared,
+  then the variables of a fixed allow list (`PATH`, `HOME`, locale, Xcode,
+  Rust, Go, proxy and certificate variables among them; see
+  `DEFAULT_HOST_ENV_ALLOWLIST` in [`host_exec.rs`](rust/src/host_exec.rs))
+  and those `--host-env-allow` names, then `TMPDIR`, `SOURCE_DATE_EPOCH=0`,
+  `TASK_OUTPUTS`, `TASK_USES` and git's `safe.directory`, then the task's
+  `env`. `TASKS_RUNNER_*` tokens are not passed.
+- **Processes.** The command runs as its argument list, with no shell, in
+  `repo`, in a process group of its own. On timeout the group gets
+  `SIGTERM` and, 2 seconds later, `SIGKILL`. Standard output and standard
+  error are read through one pipe, so the log keeps their order, and the
+  last 256 KiB are kept for the summary.
+- **Outputs.** A paths output's files are found in Rust with the same rules
+  as `digest_paths` and archived with `tar --null -T` and
+  `COPYFILE_DISABLE=1`.
+
+The host needs `git`, `tar` and the plan binary on the `PATH` the command
+gets.
+
+## Getting the commit into the workspace
+
+`--git-mode bundle` (the default) fetches on the runner's machine. The
+runner keeps a bare mirror per repository at
+`<output-store>/git/<repository>.git` and fetches the claim's `sha` from
+`gitCloneUrl`, falling back to all branches and tags when the server will
+not serve a commit by its SHA. The forge token goes on those fetches as an
+`Authorization: Bearer` header and is redacted from errors. Under
+`--executor sandbox` the runner writes a git bundle of the commit (and the
+base, below), uploads it, and checks the commit out in the pod with no
+network access from the pod. Under `--executor host` it fetches from the
+mirror into the check's workspace. Mirror operations are serialized per
+repository.
+
+`--git-mode clone` has the pod clone `gitCloneUrl` itself, with no
+credentials, so the pod needs network access to a URL it can read.
+
+Either way the checkout ends by checking that `HEAD` is the claim's `sha`.
+When the claim names `baseSha` or `baseRef`, the base commit is put at
+`refs/remotes/origin/<baseRef>` (`main` when only `baseSha` is given), so a
+task can run `git diff origin/<baseRef>...HEAD` without the network.
+
+## Outputs and the output store
+
+On a pass the runner captures each output the task declares:
+
+| Output | Captured from | Reported `value` | Reported `contentDigest` |
+| --- | --- | --- | --- |
+| paths | the matching files under `repo`, as a `.tar.gz`. A pattern that matches nothing is skipped; none matching fails the check | `blob:<sha256 of the archive>` | `digest_paths` over the unpacked files |
+| value | the file `$TASK_OUTPUTS/<output>`, trailing newlines trimmed | the value | `digest_value` |
+| image | the file `$TASK_OUTPUTS/<output>` | the canonical `sha256:` digest | the same digest |
+
+A paths archive is stored in the output store as `blobs/<sha256>.tar.gz`.
+A plan is stored as `plans/<sha>.json`. Before a task's command, each
+`blob:` value in the claim's `uses` is fetched (each distinct blob once, up
+to 8 at a time) and unpacked into `repo`. Any other value is written to
+`$TASK_USES/<task>/<output>` with a trailing newline.
+
+| `--output-store-url` | Store |
+| --- | --- |
+| none | the local directory `--output-store` |
+| `file://<path>` | a local directory |
+| `http://` or `https://` | `PUT` and `GET` under the URL, with `--output-store-token` as a Bearer token when given |
+| `gs://<bucket>[/<prefix>]` | `https://storage.googleapis.com/<bucket>[/<prefix>]`, with `--output-store-token` when given, and otherwise an OAuth token from the GCE metadata server (`--gcs-metadata-url` overrides its URL), cached until 60 seconds before it expires |
+
+Blobs are streamed to and from the store and checked against their
+SHA-256 both ways. The mirrors and temporary files stay under
+`--output-store` whatever the URL says.
+
+A task check reads its upstream blobs, and an expanded member's command,
+from the store. Runners that share a forge need a shared store
+(`http(s)://` or `gs://`) unless one runner does all the work.
+
+## The runner section
+
+The runner reads one section of the task file and plan, `runner` unless
+`--section` names another, and sends its fields with each planned task. The
+core refuses a section no extension and no `[tasks.sections.<name>]` of the
+naming file registers, so register one
+([Sections](../../docs/src/content/docs/guides/tasks.md#sections-what-a-forge-owns))
+before using it. Values merge in this order, a later one replacing an
+earlier field: the file's section, the plan's, the task's in the file, the
+task's in the plan (which carries a family member's merged sections).
+
+| Field | Default | Meaning to the forge |
+| --- | --- | --- |
+| `runsOn` | `[--trust-class]` | the runner trust classes the task may run on; a string or a list |
+| `labels` | `[]` | the labels the task needs |
+| `cores` | `1` | cores the task claims |
+| `memoryGb` | `1` | memory the task claims |
+| `timeoutSeconds` | `1800` | the task's timeout |
+| `tier` | `ci` | the task's tier |
+| `services` | none | sidecar containers: `name`, `image`, and optional `env`, `ports`, `tmpfsMount`, `rootlessBuilder`, `runAsUser`, `runAsGroup`, `ephemeralMounts` (`mountPath`, `sizeLimitGib`) and `resources` |
+
+Sidecars come from this section. The task's own `services` work field is
+not sent to the forge.
+
+## Logs and summaries
+
+While a task's command runs, the runner appends its output to the check's
+log with `POST /api/checks/{id}/log`: every second, and under
+`--executor host` also when 16 KiB are waiting, in chunks of at most
+64 KiB, with a byte offset so a retry does not duplicate text, and a last
+`final: true` append before the report. A forge that answers `404`, `405`
+or `501` gets no further appends, and an append that fails otherwise logs a
+warning and does not fail the check. The plan command's output is not
+streamed.
+
+The report's summary is `state=<state> exit_code=<code>` followed by
+`attestation=present|none` under `--executor sandbox` (whether the
+execution carries a `jwt` or `pqc_jwt` attestation) or `executor=host`, then
+the log's tail: 20 lines on a pass, and on a failure 60 lines within
+8 KiB, starting `... (truncated; full log: <N> bytes)` when cut.
+
+## Health and status
+
+With `--listen-addr` the runner serves:
+
+| Route | Answer |
+| --- | --- |
+| `GET /healthz` | `200` `{"status":"ok"}` |
+| `GET /readyz` | `200` once registered and not draining; `503` before registration and while draining |
+| `GET /status` | `RunnerServiceStatus`: runner ID, name, trust class, platform, executor, git mode, sandbox profile, template ID, `healthy`, `draining`, `inFlightChecks`, `processedChecks` |
+
+## Configuration
+
+Every option but `--label` and `--once` also reads a `TASKS_RUNNER_*`
+environment variable, and a flag overrides it. The list options
+(`--cache-mount`, `--image-map`, `--host-env-allow`) add to the
+comma-separated list in the environment. Environment values are checked
+against the bounds and patterns of
+[`config.schema.ts`](schemas/services/tasks-runner/src/config.schema.ts);
+flags are checked as the table says. Tokens are redacted from the
+configuration's `Debug` output.
+
+| Flag | Environment | Default | Meaning |
+| --- | --- | --- | --- |
+| `--executor` | `TASKS_RUNNER_EXECUTOR` | `sandbox` | `sandbox` or `host` |
+| `--forge-url` | `TASKS_RUNNER_FORGE_URL` | required | the forge's base URL |
+| `--forge-token` | `TASKS_RUNNER_FORGE_TOKEN` | none | Bearer token for the forge and for host git fetches |
+| `--pods-url` | `TASKS_RUNNER_PODS_URL` | required for `sandbox` | the compute backend's base URL |
+| `--pods-token` | `TASKS_RUNNER_PODS_TOKEN` | none | Bearer token for the backend |
+| `--pods-template-id` | `TASKS_RUNNER_PODS_TEMPLATE_ID` | created | an existing template |
+| `--pods-base-id` | `TASKS_RUNNER_PODS_BASE_ID` | none | a warm copy-on-write base for every pod |
+| `--pods-image-ref` | `TASKS_RUNNER_PODS_IMAGE_REF` | `local:shell` | the image of a created default template |
+| `--pods-trust-class` | `TASKS_RUNNER_PODS_TRUST_CLASS` | `untrusted` | the pods' `trustClass` |
+| `--cache-mount` | `TASKS_RUNNER_CACHE_MOUNTS` | none | `<name>=<source>:<mountPath>[:ro\|rw]`, read-only unless `:rw`; repeatable |
+| `--image-map` | `TASKS_RUNNER_IMAGE_MAP` | none | `<digest>=<imageRef>`; repeatable |
+| `--workspace-dir` | `TASKS_RUNNER_WORKSPACE_DIR` | `/workspace` | the pod's working directory |
+| `--pod-ready-timeout-secs` | `TASKS_RUNNER_POD_READY_TIMEOUT_SECS` | `240` | how long to wait for a pod |
+| `--inline-file-limit-bytes` | `TASKS_RUNNER_INLINE_FILE_LIMIT_BYTES` | `1048576` | the largest file sent through `/files` |
+| `--toolchain-digest` | `TASKS_RUNNER_TOOLCHAIN_DIGEST` | none | the host's toolchain, `sha256:<64 hex>` |
+| `--host-workdir` | `TASKS_RUNNER_HOST_WORKDIR` | `<output-store>/work` | the root of host workspaces |
+| `--host-env-allow` | `TASKS_RUNNER_HOST_ENV_ALLOW` | none | another variable passed to host commands; repeatable |
+| `--name` | `TASKS_RUNNER_NAME` | `tasks-runner-1` | the runner's name |
+| `--trust-class` | `TASKS_RUNNER_TRUST_CLASS` | `untrusted-ci` | the trust class registered with the forge |
+| `--platform` | `TASKS_RUNNER_PLATFORM` | this machine's, as `linux/amd64` or `darwin/arm64` | the platform registered with the forge |
+| `--label` | none | none | a label registered and claimed with; repeatable |
+| `--section` | `TASKS_RUNNER_SECTION` | `runner` | the task-file section read for runner metadata |
+| `--task-file` | `TASKS_RUNNER_TASK_FILE` | `ci/tasks.json` | the task file, from the repository root |
+| `--plan-bin` | `TASKS_RUNNER_PLAN_BIN` | `superschematic` | the plan command's binary |
+| `--plan-image-digest` | `TASKS_RUNNER_PLAN_IMAGE_DIGEST` | none | the image digest reported for plan checks, and the digest of a created default template |
+| `--output-store` | `TASKS_RUNNER_OUTPUT_STORE` | `<temp>/superschematic-tasks-runner` | the local directory for mirrors, temporary files and the local store |
+| `--output-store-url` | `TASKS_RUNNER_OUTPUT_STORE_URL` | none | `file://`, `http(s)://` or `gs://` |
+| `--output-store-token` | `TASKS_RUNNER_OUTPUT_STORE_TOKEN` | none | Bearer token for the store |
+| `--gcs-metadata-url` | `TASKS_RUNNER_GCS_METADATA_URL` | the GCE metadata server | where `gs://` stores get a token |
+| `--listen-addr` | `TASKS_RUNNER_LISTEN_ADDR` | none | address for the health routes |
+| `--cores` | `TASKS_RUNNER_CORES` | `4` | cores advertised and shared among checks |
+| `--memory-gb` | `TASKS_RUNNER_MEMORY_GB` | `8` | memory advertised and shared among checks |
+| `--max-concurrency` | `TASKS_RUNNER_MAX_CONCURRENCY` | `4` | checks run at once |
+| `--poll-interval-ms` | `TASKS_RUNNER_POLL_INTERVAL_MS` | `500` | the idle claim interval |
+| `--git-mode` | `TASKS_RUNNER_GIT_MODE` | `bundle` | `bundle` or `clone` |
+| `--once` | none | off | exit `0` when a claim returns nothing and no check is in flight |
+
+`--cores`, `--memory-gb`, `--max-concurrency`, `--inline-file-limit-bytes`
+and `--pod-ready-timeout-secs` must be at least 1, and `--toolchain-digest`
+must be a canonical `sha256:` digest.
+
+## The contracts
+
+Both clients are SDKs generated from `schemas/`, so they call routes under
+`/api/` and read the response envelope superschematic's generated servers
+write. The runner calls these routes of the forge:
+
+| Route | When |
+| --- | --- |
+| `POST /api/runners/register` | at bootstrap |
+| `POST /api/runners/{id}/heartbeat` | every 15 seconds |
+| `POST /api/runners/claim` | to claim a check; `null` when none |
+| `POST /api/checks/{id}/heartbeat` | every 15 seconds while a check runs |
+| `POST /api/checks/{id}/plan` | to report a plan check |
+| `POST /api/checks/{id}/report` | to report a task check, or any check that errored |
+| `POST /api/checks/{id}/log` | to append to a running check's log |
+
+`tasks-forge-api` also declares `GET /api/runners`,
+`POST /api/runners/{id}/retire`, `GET /api/checks/{id}/outputs` and
+`GET /api/checks/{id}/log` for a forge's other clients; the runner does not
+call them. The sandbox contract's routes are under `/api/v1/` and are listed
+in [`operations.schema.ts`](schemas/services/tasks-sandbox-api/src/operations.schema.ts).

@@ -9,8 +9,9 @@ An extension is a Go package that implements `registry.Extension` and,
 optionally, `cli.CommandProvider`. You pass it to `cli.New`. The installed
 binary (`cmd/superschematic`) passes the official ones (the gcp target, the
 Cloudflare DNS platform and target, the managed Tailscale network, the
-`embedded` and `kubernetes` targets, the task resolvers, the `keyauth`
-auth provider and the Pulumi provisioner), and the core alone
+`embedded`, `kubernetes` and `workerd` targets, the task resolvers, the
+`keyauth` and `oidc` auth providers, the `lake` generator and the Pulumi
+provisioner), and the core alone
 (`internal/cmd/superschematic-core`) passes none. Everything project-specific
 registers here: kinds, decorators, scalar catalogs, documents, generators
 and their package directories, build-all hooks, auth providers and
@@ -704,6 +705,16 @@ variable. `callerImports` and `callerPrincipal` give `caller.go` its
 imports and the principal `WithCaller` binds to the ORM's context, so a
 provider that does not build on the core's session runtime still
 compiles; an empty principal leaves the context as it is.
+
+A provider that serves TypeScript or Rust APIs too implements
+`registry.TypeScriptAuthProvider`, whose `TypeScriptFiles(out)` returns
+files for the generated TypeScript package and the specifiers its
+`index.ts` re-exports, and `registry.RustAuthProvider`, whose
+`RustFiles(out)` returns files for the Rust crate and the modules its
+`lib.rs` declares. The official `keyauth` and `oidc` extensions write
+`auth-provider.ts` and `src/auth_provider.rs` this way
+([keyauth](/superschematic/guides/keyauth/),
+[OpenID Connect](/superschematic/guides/oidc/)).
 
 An extension's own word for what its Go routers count a `@rateLimit` per,
 such as an organization, registers with `RegisterRateLimitKey` (D131): a
@@ -1446,8 +1457,10 @@ connectors and Cloud DNS platform, `extensions/cloudflare` the
 `cloudflare` target with its platforms and connectors and a DNS platform,
 `extensions/embedded` the `embedded` target, which builds an environment
 as one binary, `extensions/kubernetes` the `kubernetes` target, whose
-provider schemas are native Pulumi ones, and `extensions/pulumi` the
-provisioner. Six registrations
+provider schemas are native Pulumi ones, `extensions/workerd` the
+`workerd` target, which registers closed schemas of its own and, for an
+environment that sets `kubernetes`, the pinned pulumi-kubernetes ones,
+and `extensions/pulumi` the provisioner. Six registrations
 make up the surface, each spec carrying the extension's `Name()`:
 
 | Registration | Adds |

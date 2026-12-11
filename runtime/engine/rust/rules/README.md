@@ -351,9 +351,12 @@ more than the rules it sets off.
 
 ## The read exchange
 
-A `ReadRequest` names logical targets: `Row { type, key }` (answered
+A `ReadRequest` names logical targets: `Row { type, key, as_caller }` (answered
 `Answer::Row(Option<Row>)`, a row's own fields, its owned fields by use id
-and field, and its version), `HasRows { type }` (`Answer::HasRows(bool)`),
+and field, and its version; with `as_caller`, a row the command's caller
+names, a Comments ref block's (#1037), the row only when the caller may
+read it by its table's `@audience` and grants, and none otherwise, as for a
+key no row holds), `HasRows { type }` (`Answer::HasRows(bool)`),
 `Spec { type }` (`Answer::Spec(Option<TypeSpec>)`, a type's live version,
 which a call on another type's row binds and a behavior that reads another
 type's config reads; the core never asks it of the command's own type) and
@@ -365,13 +368,17 @@ meet it, #588: by field, the key's among them, each test's operand in the
 ORM's filter grammar, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in` and
 `isNull`, every test holding. A host may answer more rows than meet it,
 never fewer: the core keeps those that do) and `Linked { type, field, key, after,
-limit }` (`Answer::Linked(LinkedRows)`: `rows`, each a `KeyedRow` of its key
+limit, as_caller }` (`Answer::Linked(LinkedRows)`: `rows`, each a `KeyedRow` of its key
 and its `Row`, and `more`, whether rows follow), the rows of a type whose own
 field `field` holds `key`, in its key column's order, after the key `after`
 when given, at most `limit` (`LINKED_PAGE`, 500, Links' page), a
 soft-deletable table's live rows alone, and none for a type the host does
 not have: what a rule over the rows that link to a row reads (Reactions'
-allTerminal); and `Holding { type, use_id, field, value, after, limit }`
+allTerminal). With `as_caller` (#1087), a caller-facing read, Rollups'
+`read_view`, the host keeps the rows to those the command's caller may read
+by the linked table's `@audience` and grants; without it, a guard's or a
+Reaction's read, every live row, so a rule's outcome never turns on who
+asks; and `Holding { type, use_id, field, value, after, limit }`
 (`Answer::Linked(LinkedRows)` too), the rows of a type whose use's owned
 field holds `value`, compared as the column holds it, converted as a
 command's value of the field is, in its key column's order, paged as a
@@ -388,8 +395,9 @@ What a rule over a table's rows reads (Pool's pick): equality over own
 columns is the one rule a host learns of it, and the core applies every
 other (a behavior's predicate, its order, the contracts it asks) to the
 rows it is answered. A field that is no own column of the type, or a
-sub-table the layout does not give its use, is refused as `internal`, and
-so is the read under a lock on SQLite or D1. `Composing { behavior }` (`Answer::Specs(Vec<TypeSpec>)`, D77's primitive 3) is the live versions of the types that compose a behavior and that the command's caller may read, in name order: what an operation of the namespace runs over. A host asks its access policy whether the caller may read each type and leaves out one it may not; an adapter of one database, whose API authorizes, answers every type of its layout that composes it. The enum is open: sub-table rows by a condition and counts
+sub-table the layout does not give its use, is refused as `internal`; on
+SQLite or D1 a page read under a lock is checked when the command writes,
+as a `linked` read's is (below). `Composing { behavior }` (`Answer::Specs(Vec<TypeSpec>)`, D77's primitive 3) is the live versions of the types that compose a behavior and that the command's caller may read, in name order: what an operation of the namespace runs over. A host asks its access policy whether the caller may read each type and leaves out one it may not; an adapter of one database, whose API authorizes, answers every type of its layout that composes it. The enum is open: sub-table rows by a condition and counts
 join it as behaviors need them, so a host matches it with a fallback arm,
 which refuses the command as `internal`. An answer of
 another kind than its request asks for is refused as `invalid_argument`.
@@ -406,7 +414,8 @@ no host; a table the declaration does not declare is a defect),
 condition, #588: the host is asked for those alone while the run has
 written none of the table's rows, and for every row once it has; a field
 the table does not declare, a test the grammar lacks or an operand that
-does not fit it is a defect), `ctx.read_linked(type, field, key, after)?` (one page of a linked read),
+does not fit it is a defect), `ctx.read_linked(type, field, key, after)?` (one page of a linked read;
+`read_linked_as_caller` the same as the command's caller, #1087),
 `ctx.read_holding(type, use_id, field, &value, after)?` (one page of a
 holding read), `ctx.read_rows(type, &equal, &tables, after)?` (one page of
 a read across a table, D104), `ctx.implementers(type, contract)?` and
@@ -663,7 +672,7 @@ and the hooks it needs, each with a default:
 - `read_view(view)`: the fields a read of the row shows for the use that it
   computes through reads of other rows (D104's step 4), which a `Read`
   runs: Rollups' `values`, read through a linked read of the rows that
-  point at the row, and Dependencies' `blocked`, read through its blockers'
+  point at the row as the command's caller (#1087), and Dependencies' `blocked`, read through its blockers'
   rows and their types' specs. It reads through a view, as a guard does,
   and writes nothing. None by default.
 - `read_fields_at(config, row, tables, now)`: `read_fields` at the time the
@@ -901,7 +910,9 @@ writes. For each command:
    D1 take none (the store's locks are `fenced`): their reads run outside
    the batch that writes, so the batch begins with a check of each read the
    command made under a lock, a row still at the version read or still
-   absent, a table that still has rows or still none, and a check that
+   absent, a table that still has rows or still none, a page of a `linked`,
+   `holding` or `rows` read still the rows it was, each at the version
+   read, with none inserted before its end (#893), and a check that
    fails moves the command as a fenced write does. It records the key and
    runs again, and the core asks again for the reads made before it.
 4. A refusal it throws whole: class, code, status, message and details.
@@ -968,9 +979,11 @@ version: a sub-table's rows change only with a write of their row, which
 moves the version, so the check of the row's own read under the lock
 holds them too (Stock's records and Calendar's bookings, D103's step 4).
 A run that read the sub-table under the lock and not its row is refused
-as `internal`, and so is one of a use whose behavior writes beside its
-rows (Comments'), or writes through an operation of the namespace, which
-moves no version.
+as `internal`. A use whose behavior writes beside its rows (Comments'), or
+writes through an operation of the namespace, moves no version, so its
+read is checked on the sub-table itself: the exact rows read and their
+values, those that meet the read's condition when it has one (#893,
+#1207).
 
 For a `linked` read it selects the type's rows whose own column for `field`
 holds the key (bound as that column binds a value, a UUID hyphenated), the
@@ -980,14 +993,19 @@ row converts as a row read converts it, and `more` is whether the extra row
 came back. A type the layout lacks answers no rows; a field that is no own
 field of it is refused as `internal` (`rules: <Type> has no own field
 <field> in the behaviors' layout`). On SQLite and D1 one made under a lock is
-refused as `internal`, as a `subRows` read is.
+checked when the command writes: each row of the page still at the version
+read, the page still that many rows, and no row inserted before its end
+(#893). A page of a table with no version column, one the layout holds
+read-only (D152), has nothing to check a row by, and is refused as
+`internal` (#1019).
 
 A `holding` read is a linked read by a use's owned column: the layout's
 `uses[id].fields[name].column` for `useId` and `field`, `WHERE <column> =
 $1 [AND <key> > $2] ORDER BY <key> LIMIT limit + 1`, the value bound as a
 command's value of that field binds, live rows alone. A type the layout
 lacks answers no rows; a use or a field the layout lacks is refused as
-`internal`, and so is one made under a lock on SQLite and D1.
+`internal`. On SQLite and D1 one made under a lock is checked as a linked
+read's page is.
 
 A command's `preconditions` pass through the adapter as the command's
 member, from the repository's option to the core: the adapter maps no

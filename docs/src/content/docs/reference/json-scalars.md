@@ -125,7 +125,10 @@ object or array the text holds.
 `Generic.JSON` takes any JSON value but null: an object, an array, a
 string, a number or a boolean, with no type check. A null or missing
 required one is `required`, and a null list element is `required` at its
-index.
+index, unless the naming file's
+[`go.json_list_null_elements`](/superschematic/reference/naming/#gojson_list_null_elements)
+or [`typescript.json_list_null_elements`](/superschematic/reference/naming/#typescriptjson_list_null_elements)
+is `"keep"`, which keeps it in that language's types (#1126, #1156).
 
 ## Null in an optional Generic.JSON
 

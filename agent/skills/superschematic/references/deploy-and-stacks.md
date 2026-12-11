@@ -1,12 +1,20 @@
 # Stacks, environments, and deployment guardrails
 
-Read this before editing `@stack` definitions, deploying to GCP/Cloudflare/Kubernetes, or acknowledging migration hazards.
+Read this before editing `@stack` definitions, running `stack dev`, deploying to GCP/Cloudflare/Kubernetes/workerd, or acknowledging migration hazards.
 
 ## Human-approval boundaries
 
 - `superschematic stack dev` runs locally only.
 - `stack bootstrap`, `stack secrets set`, `stack deploy`, and `stack destroy` act on cloud accounts and incur cost. Run `superschematic stack plan <environment>`, show the plan to the user, and execute cloud commands only when the user explicitly requests that environment.
+- `superschematic check` resolves every environment of a Stack service, as a plan would, and reports one that does not resolve (no provider, a refused policy) at the `@stack` file without touching any account (#1149). Fix those before `stack plan`.
 - **Migration hazards:** generated CI deploys refuse hazardous migrations until the Stack service's `acknowledgments/<environment>.json` names the service, hazard ID, target model hash, and reason. Show all hazards from `superschematic migrate plan` or `superschematic migrate analyze <db> --from-ref origin/main` (`safe` | `warn` | `blocked`) to the user and write an acknowledgment only after they agree.
+
+## Running locally (`stack dev`)
+
+- Runs the stack's local environment with Docker Postgres and migrations applied, and serves a console (tables with masked secret/encrypted fields, queues with retry and drop, jobs with run, output and traces) on 127.0.0.1 at the port it prints; `--console-port N` moves it, `--console-port 0` turns it off.
+- `-e/--environment <env>` picks the environment. It also runs an `embedded` environment as its one binary, or a `workerd` environment under a local `workerd serve` (needs Bun and `workerd`), each with its data in the environment's state directory.
+- `--runtime workerd` (or `SUPERSCHEMATIC_LOCAL_RUNTIME`, or the local environment's `local: { runtime: "workerd" }`) runs the TypeScript servers, jobs and workers in one local `workerd` process instead of Bun, SQLite databases as D1 and buckets as R2 (`guides/stacks/#typescript-on-workerd`, #1100).
+- A bucket setting `{ of: Bucket, platform: "local.directory" }` keeps its objects on disk under the state directory (#1088); `--runtime workerd` refuses it.
 
 ## Site & single-origin routing
 
@@ -19,6 +27,9 @@ Read this before editing `@stack` definitions, deploying to GCP/Cloudflare/Kuber
 - **GCP:**
   - Workers with `maxInstances` > `instances` autoscale with queue depth; do not write a custom scaler.
   - Long generated resource names (e.g. job service accounts > 30 chars) are automatically shortened with a prefix + hash and full-name label; do not rename schema classes to fit (explicitly named deployables still enforce target limits).
+- **Kubernetes:** a `@job` runs as a `kubernetes.cronjob` (one with no schedule is a suspended CronJob), a `@worker` or `@behaviorWorker` as `kubernetes.worker`, and a `@deriver` as `kubernetes.deriver` (#1069); drain-mode workers are refused there.
+- **Self-hosted workerd (`guides/stacks/#self-host-on-workerd`, #1101):** `@environment({ target: "workerd", workerd: { mode: "single" | "cluster", isolateMode?, port?, cluster?, telemetry?, kubernetes? } })` runs a TypeScript stack (servers, D1 or direct-TCP Postgres, R2, memory stores, jobs, workers, one site) on `workerd` without a Cloudflare account. `mode: "cluster"` needs `experimentalCluster: true` and an `s3://` or `gs://` `cluster.bucket`. Derivers, apps, Cloudflare KV/Queues and untrusted agent sandboxes are refused. `tailscale.host` servers may set `runtime: "workerd"`. A deploy migrates Postgres with `superschematic-migrate` against `WORKERD_POSTGRES_URL_<SERVICE>` and D1 through the bundle's admin hook (`WORKERD_ADMIN_URL`, `WORKERD_MIGRATE_TOKEN`); each `Secret<T>` is read from `WORKERD_SECRET_<NAME>`.
+- **Migration runner in a shared database:** `superschematic-migrate apply|status|adopt|record --schema <name>` works in one Postgres schema under its own lock (refusing a schema that does not exist), `--extension-schema <name>` adds schemas holding extensions to its search_path, and `--widen-only` refuses any plan with a contract step or a hazard other than blocking (#1102, #1108).
 - **Cloudflare Workers + Postgres (Hyperdrive):**
   - A `postgres`-first DB on Cloudflare reaches external Postgres (Neon, Supabase, Cloud SQL) through a user-created Hyperdrive config named in environment `settings` (`{ of: Db, hyperdrive: "<id>" }` or `hyperdriveByAPI` for multiple APIs).
   - Keep the direct connection string in `HYPERDRIVE_ORIGIN_<DB>` for migrations and `stack queue dead|retry|drop|backfill` (verified against the Hyperdrive host/port/db). Do not create Hyperdrive configs or handle the connection string in app code.

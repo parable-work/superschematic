@@ -69,7 +69,7 @@ describe('image-media reference FileProcessor (#933)', () => {
     await imageMediaProcessor.create(new ProviderSettings('image-media', new Map()), {
       slot: 'MEDIA',
       provider: 'image-media',
-      principal: extensionPrincipal('image-media'),
+      principal: extensionPrincipal(imageMediaProcessor),
       log: createLogger({ component: 'test' }),
     });
 

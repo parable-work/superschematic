@@ -35,6 +35,10 @@ the caller is.
 - `FilterBy<ProductView, ["inStock"]>` gives the list its filter: a caller
   asks for `?filter[inStock]=true`, and the implementation takes the
   filter typed ([Filters](/superschematic/guides/api-routes/#filters)).
+- `@subscribable()` lets a caller subscribe to the list: the Go server
+  runs it again on each change to the `Product` table, which `@source`
+  makes `ProductView` a view of, and streams each new result
+  ([Live subscriptions](/superschematic/guides/subscriptions/)).
 
 ## Configure it
 
@@ -203,7 +207,10 @@ dependencies, then:
   ([The worker](/superschematic/guides/api-routes/#the-worker));
 - builds `shop-stock`'s app `Backoffice` and starts it after
   `shop-stock`'s server: the stock pages under `/stock`
-  ([Apps](/superschematic/guides/stacks/#apps)).
+  ([Apps](/superschematic/guides/stacks/#apps));
+- serves the console over the environment, its tables, queues, jobs and
+  output, at the address it prints
+  ([The console](/superschematic/guides/stacks/#the-console)).
 
 The checkouts pay through acmepay, a fake payment provider in
 `go/acmepay`, which `stack dev` reaches at the address `shop-orders`'

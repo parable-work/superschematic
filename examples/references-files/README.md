@@ -54,10 +54,13 @@ checks and builds the example. The same scenario runs end to end against
 Postgres through the generated routes, under the fixture names
 `fixture-references-db` and `fixture-references-api`: in TypeScript in
 `TestGeneratedRowFeaturesEndToEnd` (`internal/generator/tsrestgen`), over
-a bucket on an R2 binding whose S3 API a stand-in serves, and in Go in
-`TestRowFeaturesGoServerEndToEnd` (`internal/generator`). The HTTP
-runtime's workerd fixture `uploads` signs, sends and checks a direct
-upload to R2 inside workerd.
+a bucket on an R2 binding whose S3 API a stand-in serves, in Go in
+`TestRowFeaturesGoServerEndToEnd` and in Rust in
+`TestRustRowFeaturesServerEndToEnd` (`internal/generator`), each with an
+`...OnSQLite` variant over a SQLite file. The HTTP runtime's workerd
+fixture `uploads` signs, sends and checks a direct upload to R2 inside
+workerd.
 
-A Rust server keeps each of these operations a method of the
-implementation's trait for now (#723).
+The generated Rust server serves these operations as the TypeScript and Go
+servers do, with no method of the implementation's trait (#723): its
+`src/rowfeatures.rs` runs each through the database's Rust repositories.
