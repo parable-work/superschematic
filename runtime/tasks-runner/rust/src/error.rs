@@ -104,3 +104,34 @@ pub(crate) fn format_api_error(
     }
     parts.join("; ")
 }
+
+/// Formats a `reqwest::Error` with transport classification tags (timeout,
+/// connect, body) and its full `std::error::Error::source()` cause chain so
+/// streaming transfer failures report the underlying root cause clearly.
+pub(crate) fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut tags = Vec::new();
+    if err.is_timeout() {
+        tags.push("timeout");
+    }
+    if err.is_connect() {
+        tags.push("connect");
+    }
+    if err.is_body() {
+        tags.push("body");
+    }
+    let mut out = if tags.is_empty() {
+        err.to_string()
+    } else {
+        format!("[{}] {err}", tags.join(","))
+    };
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    while let Some(cause) = cur {
+        let cause_str = cause.to_string();
+        if !cause_str.is_empty() && !out.contains(&cause_str) {
+            out.push_str(": ");
+            out.push_str(&cause_str);
+        }
+        cur = cause.source();
+    }
+    out
+}
