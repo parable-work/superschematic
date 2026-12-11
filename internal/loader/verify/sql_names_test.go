@@ -96,7 +96,7 @@ func TestJoinTableNames(t *testing.T) {
 
 // TestSQLNamesLoad: @table on a table and @column on its fields, a
 // relation's foreign key among them, load, as they do on a queue, and
-// @table on a version graph's root and on its member (D85).
+// @table and @column on a version graph's root and on its member (D85).
 func TestSQLNamesLoad(t *testing.T) {
 	if errs := namingErrors(namingSchema(nil)); len(errs) != 0 {
 		t.Fatalf("errors = %v", errs)
@@ -110,6 +110,22 @@ func TestSQLNamesLoad(t *testing.T) {
 	})
 	if errs := namingErrors(graph); len(errs) != 0 {
 		t.Fatalf("a version graph's root and member: errors = %v", errs)
+	}
+	// @column on a graph root's fields, its key among them, and on a
+	// member's content, its key and its relation to the root (#661); an
+	// audit field may name the column it has by default.
+	columns := namingSchema(func(s *ir.Schema) {
+		graphEntries(s)
+		s.Types["Category"].Fields[0].SQLName = "category_code"
+		s.Types["Category"].Fields[1].SQLName = "label_text"
+		entry := s.Types["Entry"]
+		entry.Fields[0].SQLName = "entry_code"
+		entry.Fields[1].SQLName = "note_text"
+		entry.Fields[2].SQLName = "owning_category"
+		entry.Fields = append(entry.Fields, &ir.FieldDef{Name: "createdAt", TypeRef: ir.TypeRef{Name: "string"}, SQLName: "created_at"})
+	})
+	if errs := namingErrors(columns); len(errs) != 0 {
+		t.Fatalf("@column on a version graph's root and member: errors = %v", errs)
 	}
 	aliased := namingSchema(func(s *ir.Schema) { s.Types["LineItem"].Fields[1].ProjectedFrom = "base.memo" })
 	if errs := namingErrors(aliased); !slices.ContainsFunc(errs, func(e string) bool {
@@ -157,14 +173,14 @@ func TestSQLNamesRefusals(t *testing.T) {
 			postedQueue(s)
 			s.Types["Posted"].Fields = append(s.Types["Posted"].Fields, &ir.FieldDef{Name: "line_id", TypeRef: ir.TypeRef{Name: "string"}, SQLName: "lineId"})
 		}, "queue Posted field line_id is the column lineId, the column of its field lineId; give one of them another name with @column"},
-		{"a version graph root's column", func(s *ir.Schema) {
-			s.Types["Category"].VersionGraph = &ir.VersionGraphConfig{}
-			s.Types["Category"].Fields[1].SQLName = "labelText"
-		}, "Category.label: @column names a column the ORMs keep, and Category: a version graph's runtimes name its columns themselves (support follows)"},
-		{"a graph member's column", func(s *ir.Schema) {
+		{"a graph member's audit column", func(s *ir.Schema) {
 			graphEntries(s)
-			s.Types["Entry"].Fields[1].SQLName = "noteText"
-		}, "Entry.note: @column names a column the ORMs keep, and Entry: a version graph's runtimes name its columns themselves (support follows)"},
+			s.Types["Entry"].Fields = append(s.Types["Entry"].Fields, &ir.FieldDef{Name: "updatedBy", TypeRef: str, SQLName: "editor"})
+		}, "Entry.updatedBy: @column names a column the ORMs keep, and Entry: a version graph's storage adapters write a member's updatedBy in the column updated_by (support follows)"},
+		{"a graph member's field in an audit column", func(s *ir.Schema) {
+			graphEntries(s)
+			s.Types["Entry"].Fields[1].SQLName = "created_at"
+		}, "Entry.note: @column names a column the ORMs keep, and Entry: a version graph's storage adapters write a member's createdAt in the column created_at, and would overwrite note there"},
 		{"a table the graph adds", func(s *ir.Schema) {
 			graphEntries(s)
 			s.Types["LineItem"].SQLName = "category_commit"

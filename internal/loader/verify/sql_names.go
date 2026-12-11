@@ -9,11 +9,11 @@ import (
 // checkSQLNames holds @table and @column (D85) to the tables the
 // generators name through sqlutil: a DB table the ORMs keep, and a field
 // of one that is a column, a to-one relation's foreign key among them, and
-// a queue's table and its message's columns. A column of a version graph's
-// table, and a name a projection view gives itself, take no override, and
-// two tables, or two columns of one table, may not take one name, a column
-// or a table the generator adds among them; checkQueues holds a queue's table and columns
-// to the same. The join table a @manyToMany list is kept in, which sqlgen
+// a queue's table and its message's columns. A version graph member's
+// audit columns, and a name a projection view gives itself, take no
+// override, and two tables, or two columns of one table, may not take one
+// name, a column or a table the generator adds among them; checkQueues
+// holds a queue's table and columns to the same. The join table a @manyToMany list is kept in, which sqlgen
 // names after the two tables it joins, is held to the same: it is no
 // declared table's and no other list's.
 func checkSQLNames(schema *ir.Schema, r *Result) {
@@ -145,10 +145,35 @@ func overrideRefusal(td *ir.TypeDef) string {
 	return ""
 }
 
-// columnOverrideRefusal is why td's fields take no @column, or "".
-func columnOverrideRefusal(td *ir.TypeDef) string {
-	if td.VersionGraph != nil || td.GraphMember != nil {
-		return "a version graph's runtimes name its columns themselves (support follows)"
+// graphAuditColumns are the audit fields a version graph's storage
+// adapters stamp on a member's row, by the column each has by default:
+// the times of the row's first and last write and their actor.
+var graphAuditColumns = map[string]string{
+	"createdAt": "created_at",
+	"createdBy": "created_by",
+	"updatedAt": "updated_at",
+	"updatedBy": "updated_by",
+}
+
+// columnOverrideRefusal is why fd, a field of td, takes no @column, or "".
+// A version graph's root and members take one (#661): graphdesc writes
+// every column into the descriptor the version-graph runtimes read rows
+// by, and a member's released table copies its content columns and its
+// root column. A member's audit fields are the exception: the storage
+// adapters of every runtime stamp created_at, created_by, updated_at and
+// updated_by by those names, which the descriptor does not carry, so
+// neither may an audit field take another name nor another field take
+// one of those.
+func columnOverrideRefusal(td *ir.TypeDef, fd *ir.FieldDef) string {
+	if td.GraphMember != nil {
+		if column, audit := graphAuditColumns[fd.Name]; audit && fd.SQLName != column {
+			return "a version graph's storage adapters write a member's " + fd.Name + " in the column " + graphAuditColumns[fd.Name] + " (support follows)"
+		}
+		for field, column := range graphAuditColumns {
+			if fd.SQLName == column && fd.Name != field {
+				return "a version graph's storage adapters write a member's " + field + " in the column " + column + ", and would overwrite " + fd.Name + " there"
+			}
+		}
 	}
 	return overrideRefusal(td)
 }
@@ -180,8 +205,8 @@ func checkColumnName(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, bases m
 	case isQueryType(schema, td.Name):
 		// A query's row field reads the result column @column names
 		// (D86); checkQueries refuses one on a params field.
-	case columnOverrideRefusal(td) != "":
-		r.errorf(td.Owner, "%s: @column names a column the ORMs keep, and %s: %s", owner, td.Name, columnOverrideRefusal(td))
+	case columnOverrideRefusal(td, fd) != "":
+		r.errorf(td.Owner, "%s: @column names a column the ORMs keep, and %s: %s", owner, td.Name, columnOverrideRefusal(td, fd))
 	case !hasTable(td, bases) && !bases[td.Name]:
 		r.errorf(td.Owner, "%s: @column names a table's column, and %s is no table", owner, td.Name)
 	case sqlutil.IsTableRelation(schema, fd) && fd.TypeRef.IsArray:

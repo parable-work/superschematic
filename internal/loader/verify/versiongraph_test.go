@@ -437,6 +437,38 @@ func TestVersionGraphDeclarations(t *testing.T) {
 			want: `Step: field sequence collides with the field @graphMember released adds to StepReleased`,
 		},
 		{
+			name: "a released member whose columns @column names",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].GraphMember.Released = true
+				s.Types["Step"].Fields[1].SQLName = "owning_recipe"
+				s.Types["Step"].Fields[2].SQLName = "step_position"
+			},
+		},
+		{
+			name: "a member field whose @column is a column the graph adds",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].Fields[3].SQLName = "entity_key"
+			},
+			want: "Step: column entity_key collides with the column @graphMember adds for entityKey",
+		},
+		{
+			name: "a released member with a content column its table adds",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].GraphMember.Released = true
+				s.Types["Step"].Fields[2].SQLName = "commit_id"
+			},
+			want: "Step.position: its column is commit_id, a column @graphMember released adds to StepReleased; give it another name with @column",
+		},
+		{
+			name: "a released member with a content column its root column takes",
+			mutate: func(s *ir.Schema) {
+				s.Types["Step"].GraphMember.Released = true
+				s.Types["Step"].Fields[1].SQLName = "owner"
+				s.Types["Step"].Fields[3].SQLName = "owner"
+			},
+			want: "Step.timings: its column is owner, a column @graphMember released adds to StepReleased",
+		},
+		{
 			name: "a released member with an encrypted content field",
 			mutate: func(s *ir.Schema) {
 				s.Types["Step"].GraphMember.Released = true
