@@ -68,8 +68,8 @@ for each product a sale runs low, its Rust job `OrderRestocks`,
 `shop-stock`'s app `Backoffice`, a Topcoat app on its generated Rust
 entrypoint over `apps/backoffice` (D78), and the site `shop-web`'s dev
 server, Bun's, which reloads the page as you edit `web/shop-web`, behind
-a proxy on the site's port that serves `shop-api` under `/api/shop-api`
-on the same origin (D82); `--build-sites` builds the site once and serves
+a proxy on the site's port that serves `shop-api` and `shop-stock` under
+`/api/shop-api` and `/api/shop-stock` on the same origin (D82); `--build-sites` builds the site once and serves
 its files instead. Staff sign in to the Backoffice at
 `<its address>/stock/sign-in`, which `stack dev` prints, with a user of
 `shop-db` who holds `stock.write`, and book a delivery in at
@@ -266,7 +266,7 @@ browser without JavaScript. For live lists, install Topcoat's CLI and
 bundle the app's assets before starting it:
 
 ```sh
-cargo install topcoat-cli --version 0.10.0
+cargo install topcoat-cli --version 0.12.1
 cd topcoat && topcoat asset bundle --bin acme-shop-topcoat && cargo run
 ```
 
@@ -444,8 +444,9 @@ support ticket the deriver triages and `TicketReactions` assigns, and a
 refund two members of staff sign off through `shop-api` made by
 `SettlePayments` with `stack run`,
 signs a shopper in with a cookie session through `shop-web`'s origin,
-where the dev server's proxy serves `shop-api`, with no CORS set, and
-opens the page's hot-reload socket through it (D82),
+where the dev server's proxy serves `shop-api` and `shop-stock`, with no
+CORS set, lists the stock the page lists live, a page at a time, through
+it, and opens the page's hot-reload socket through it (D82),
 signs two shoppers in, each of whom lists and pages their own orders
 alone and gets 404 for the other's, while staff list everyone's,
 sees `shop-stock`'s Rust worker file the product's restock request and

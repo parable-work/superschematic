@@ -686,14 +686,26 @@ and what a trigger enqueues add these (D80):
 | a queue serializes its keys | the partial unique index of its claimed messages by key, which fails while two claims hold one key (`data-dependent`) |
 | a table gains, changes or loses an [`@enqueueOnChange`](/superschematic/guides/queues/#enqueue-on-a-change) | on Postgres its function is created or replaced in `expand`, and its trigger created, or replaced when `on` changes; both are dropped in `contract`. On SQLite each trigger is created, replaced (dropped and created) or dropped, and a rebuild of the table creates its triggers again |
 | a table gains, changes or loses a behavior's change queue (D103: it implements `Timers` or `Reactions`, or another table's `Reactions` hears it) | the queue's table, its D80 indexes (its key, `row_key`, serialized), and its trigger: on Postgres the function `<table>_changes` created after the queue's table and replaced in place when the columns its image holds change, and the trigger `trg_<table>_changes` (`AFTER INSERT OR UPDATE OR DELETE`); on SQLite the triggers `trg_<table>_changes_insert`, `_update` and `_delete`, replaced by a drop and a create, and created again by a rebuild of the table. All go with the last behavior that hears the table. The trigger writes no message for the rows already there: their deadlines reconcile at their next write |
+| a DB service sets, keeps or drops `outputs.sql.behaviorWake` (#1095) | on Postgres the function `behavior_wake_settle`, whose statement creates the coordination schema and its `behavior_wake` table when they are missing, the function the triggers run, and a deferred constraint trigger on each deadline, change and event queue table, each created, replaced and dropped as any function and trigger is. The table is the database's, not the service's, so no plan drops it ([The wake table](/superschematic/guides/api-routes/#one-worker-for-many-schemas-the-wake-table)) |
 | a table the previous version has gains an `@enqueueOnChange` with `backfill: true` | the step that creates the trigger then inserts a message for each row that meets `when`, under the queue's `onDuplicate`, in the same transaction (`blocking`: the trigger's lock keeps writes out while it runs). On SQLite the first of its triggers' steps does, or the table's rebuild, after the triggers. Changing an existing trigger backfills nothing ([Backfill](/superschematic/guides/queues/#backfill)) |
 | an existing `@enqueueOnChange` with `backfillOnWhenChange: true` changes its `when` | on Postgres one step locks the table (`SHARE ROW EXCLUSIVE`), replaces the function and inserts a message for each row that meets the new `when`; on SQLite the trigger's replacement, or the table's rebuild, does (`blocking`, #667). A `when` that reads the same backfills nothing |
 
 On Postgres the function each enqueuing trigger runs, an
-`@enqueueOnChange`'s and a change queue's, is `SECURITY DEFINER SET
-search_path FROM CURRENT` (#587): it writes its queue with the rights of
-the role that created it, whichever role wrote the row, and reads names
-in the `search_path` it was created under.
+`@enqueueOnChange`'s, a change queue's and a relative recurrence's, is
+`SECURITY DEFINER` (#587): it writes its queue with the rights of the role
+that created it, whichever role wrote the row. It is created by a `DO`
+statement that reads the schemas the step is applied with, leaves the
+temporary one out, and sets them as the function's `search_path` with
+`pg_temp` last (#1019), so it finds its queue in those schemas and never
+in a writer's temporary table. It refuses to run as any table's trigger
+but its own, and names each built-in and operator it uses as
+`pg_catalog`'s (`pg_catalog.clock_timestamp()`, `OPERATOR(pg_catalog.=)`,
+#1072, #1207), so a function or operator of the same name in one of those
+schemas is never the one it runs. Apply a plan with a `search_path` of
+schemas only trusted roles may create in. A plan from a model an older
+build wrote, whose functions ran as the writer or were `SET search_path
+FROM CURRENT`, replaces each of them
+([Enqueue on a change](/superschematic/guides/queues/#enqueue-on-a-change)).
 
 ## Audiences, references and search
 
@@ -1075,9 +1087,10 @@ the feature and the dialect:
   over a list, a JSON or an `LTREE` column picks, an operator class
   (`ops`), and a unique index whose nulls collide (`nullsNotDistinct`,
   D125);
-- the types SQLite has no storage for: `LTREE`, the PostGIS types
-  (`POINT`, `GEOGRAPHY`, `GEOMETRY`), and pgvector's `vector(n)`, whose
-  error names the fix, `outputs.sql.dialects: ["postgres"]`.
+- the types SQLite has no storage for: `LTREE` and the PostGIS types
+  (`POINT`, `GEOGRAPHY`, `GEOMETRY`), whose error names the fix,
+  `outputs.sql.dialects: ["postgres"]`. A pgvector `vector(n)` is held
+  since #1194 ([What SQLite does not keep](#what-sqlite-does-not-keep)).
 
 A declared query runs on SQLite too, verified there by
 `queries verify` ([On SQLite and D1](/superschematic/reference/declared-queries/#on-sqlite-and-d1)).
@@ -1108,6 +1121,13 @@ would read the rows without it, naming the fix:
   the column and both kinds: text is not a JSON array, and Postgres
   converts no list to or from anything else. Change the column by hand
   and adopt the new model.
+- A `vector(n)` or `halfvec(n)` column is `TEXT` holding the vector's
+  JSON array, with a `CHECK` that `json_array_length` is `n`; a list of
+  vectors is a JSON array of them, with no `CHECK` (#1194). An `hnsw` or
+  `ivfflat` index is left out. A change of dimensions changes the
+  `CHECK`, which rebuilds the table, and the copy fails on a stored vector
+  of the old length, as the cast does on Postgres. A change between
+  `vector` and `halfvec` is no step.
 - A `@searchField`'s trigram index is an FTS5 trigram table,
   `<table>_search_fts`, with triggers that keep it in step (#642). A plan
   that drops it is not destructive, since it holds only what the table

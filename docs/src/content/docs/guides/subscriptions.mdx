@@ -25,7 +25,7 @@ stream. #696 records the decision, and #927 the delta protocol.
 | the TypeScript, Go and Rust servers: snapshot and delta streams, the limits, the caller checked on each run, the drain on shutdown, and a hub shared between replicas through a [memory store](#share-notices-between-replicas) | |
 | the multiplexed WebSocket on the TypeScript, Go and Rust servers | |
 | the TypeScript, Go, Python and Rust SDKs: `subscribe` with cursor resume and backoff, and a multiplexed client | |
-| the [TypeScript live client and React hooks](#the-typescript-live-client-and-react-hooks), its reads over one socket | the live client in other languages; stale marks narrowed by a write's key |
+| the [TypeScript live client and React hooks](#the-typescript-live-client-and-react-hooks), its reads over one socket | the live client in other languages; stale marks narrowed by a write's key; a live query of a `mode: "delta"` subscription whose result is a page, a map or a list of lists |
 | SQLite under `stack dev` and in the [embedded binary](/superschematic/guides/stacks/#build-one-binary) | |
 | Cloud Run's timeout and concurrency for a server that holds streams | a carrier on Cloudflare Workers (#652), which refuses a subscribable API |
 
@@ -378,6 +378,15 @@ same `subId` replaces it. A client that falls behind gets
 `1008`. The Rust server reads the caller from the upgrade request's
 credentials, and reads them again before each `SUB` and each run.
 
+In an API with a tenancy block, the TypeScript, Go and Rust servers
+resolve the socket's tenant at its upgrade, as a route's is resolved: an
+unknown tenant's upgrade is the routes' `404`, and the caller is checked
+in that tenant, its `@tenantMembers` membership among it. A
+`"path-prefix"` API's socket resolves no tenant at its upgrade in
+TypeScript and Rust, so each run resolves the tenant its route's path
+names and checks the caller there
+([Multi-tenancy](/superschematic/guides/multi-tenancy/)).
+
 The generated OpenAPI document declares `text/event-stream` beside
 `application/json` on the `200` answer, an optional `Last-Event-ID`
 header, and `x-superschematic-subscribable` with the mode and the limits.
@@ -434,8 +443,8 @@ for order, err := range sdk.OrdersNamespace.SubscribeListOrders(ctx, &sdk.Subscr
 With `multiplexWebSocket` set, each SDK also has `subscriptions()`
 (`Subscriptions()` in Go), a client that holds one socket for many
 subscriptions, each with its own cursor. Its events are the frames above,
-the row data undecoded. The TypeScript and Go clients keep every frame
-for a subscription that reads them slowly, and its ending error after
+the row data undecoded. The TypeScript, Go and Python clients keep every
+frame for a subscription that reads them slowly, and its ending error after
 them; the server bounds what it holds for a slow socket.
 
 The Rust SDK's client speaks TLS to an `https` base URL, checks the
@@ -586,6 +595,11 @@ function Order({ id }: { id: string }) {
 
 A `mode: "delta"` subscription whose result is a page, a map or a list of
 lists has no live query yet: its frames do not address the result's rows.
+
+The `-ui` package's lists read a `@subscribable` list through the live
+client when they are given one, with the search, sort, filters and page
+the view holds
+([Resource views](/superschematic/guides/static-sites/#resource-views)).
 
 `examples/acme-shop`'s site `shop-web` reads `shop-api`'s `listProducts`,
 which is `@subscribable` over `shop-db`'s `@notifyChanges` `Product`

@@ -98,12 +98,14 @@ token names:
 |---|---|---|---|
 | `operator-token` | operator | `schemas`, `jobs`, `workers`, `batches` | define schemas, queue jobs and batches, override a lease and send its holder a directive (`jobs.override`) |
 | `worker-1-token`, `worker-2-token` | worker-1, worker-2 | `jobs.read`, `jobs.work`, `workers.read`, `workers.work` | read jobs; acquire, renew, report, finish and release them; beat its own Worker row |
-| none | runner | `jobs.override` | in the host's process: expire lapsed leases, miss silent workers and release their leases, and settle batches |
+| none | system | `jobs.override` | in the host's process: expire lapsed leases, miss silent workers and release their leases, and settle batches |
 
 The policy is data (`devPolicy`): it asks `jobs.work` for the operations
 that do the work, so a worker creates, edits and deletes nothing, and
-`workers.work` for a beat. A request with no token, or one the example
-does not know, is 401. `openJobsDev` registers a Worker row for each
+`workers.work` for a beat. The runner's background requests run as the
+`system` principal (`devRunner`), which a rule of the policy admits to
+read and write `Job`, `Worker` and `Batch`. A request with no token, or
+one the example does not know, is 401. `openJobsDev` registers a Worker row for each
 worker, with its subject as its id, when it opens; only that principal
 may beat it.
 
@@ -113,7 +115,8 @@ The host's runner runs the change queue the writes filled, Reactions
 among them, and the deadlines due by the host's clock: Lease's expiries
 and Presence's misses, as `devRunner`. The test opens the host with a
 clock it moves and drains only when asked, so it calls `dev.runDue()`
-itself, and a worker's 15 seconds pass at once.
+itself, and a worker's 15 seconds pass at once; it asserts that the drain
+refused no change or deadline.
 
 ## Until the packages are published
 

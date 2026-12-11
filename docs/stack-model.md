@@ -5891,13 +5891,20 @@ one (`git show e8e685a51:docs/stack-model.md` has the list as it was).
   pulumi-kubernetes schemas. The binary links it and pins
   its provider (`kubernetes.ProviderVersion`); it names no deploy seam
   yet.
+- **`extensions/workerd`**, a Go module of its own: the workerd target
+  (section 22, #1086), its platforms, connectors, policy rules, closed
+  resource schemas, state store and migration runner. It imports
+  `extensions/kubernetes` for the pinned pulumi-kubernetes schemas an
+  environment that sets `kubernetes` lowers to.
+- **`extensions/oidc`** and **`extensions/lake`**, Go modules of their
+  own: the `oidc` auth provider (#1195) and the `lake` generator (#1200).
 - **`cmd/superschematic`**, a Go module of its own: the installed binary.
-  Built: it is a distribution of the core and the official extensions, by
-  `cli.New(cli.Config{Name: "superschematic"}, gcp.Extension{},
-  cloudflare.Extension{}, embedded.Extension{}, pulumi.Extension{ProviderVersions:
-  map[string]string{"gcp": gcp.ProviderVersion, cloudflare.Package:
-  cloudflare.ProviderVersion, stack.GenericKeyPackage:
-  stack.GenericKeyProviderVersion}})`, so the provisioner installs each
+  Built: it is a distribution of the core and the official extensions,
+  `official.Extensions()` in `cmd/superschematic/official`: gcp,
+  cloudflare, tailscale, embedded, resolvers, keyauth, lake, oidc,
+  kubernetes, workerd, and pulumi with the provider versions of gcp,
+  cloudflare, tailscale, kubernetes and the generic connector's key and
+  rotation nodes, so the provisioner installs each
   provider at the release whose schemas the target, the DNS platform or
   the generic connector checks against. An engineer installs one binary and gets every official
   target. `extensions/topcoat` is not linked (D44); its own binary links
@@ -7636,3 +7643,47 @@ Not taken:
 - **Private networks.** A server that joins one is refused.
 - **Mesh identity.** A service mesh's mTLS identity remains section 9.9's
   open question.
+
+## 22. The workerd target
+
+`extensions/workerd` (#1086) runs a TypeScript stack on self-hosted
+[workerd](https://workerd.dev/) with no Cloudflare account. Its platforms
+are `workerd.server`, `workerd.d1` (sqlite-first databases),
+`workerd.postgres` (postgres-first databases, reached over direct TCP
+with `workersPostgresPool`, #1084), `workerd.r2`, `workerd.memorystore`
+(the `MemoryStoreObject` SQLite Durable Object), `workerd.cron` (jobs),
+`workerd.drainer` (workers) and `workerd.site`; servers, jobs and workers
+are TypeScript only. Derivers and apps are `Unplaced`, each with the
+platform to place it on in a mixed-provider environment.
+
+The core's stack build writes the environment's bundle under
+`<output-root>/workerd/<stack>/<environment>/`
+(`internal/generator/servergen/workerd.go`): a composed `wrangler.jsonc`
+Worker, or, with `isolateMode: "multi-isolate"`, a `workerd.capnp` with a
+router isolate and one isolate per server
+(`workerd_capnp.go`), each with `bundle.ts` and a Dockerfile over
+`docker.io/cloudflare/workerd`. A `Secret<T>` is a Secrets Store binding
+`workerd` reads from `WORKERD_SECRET_<NAME>`.
+
+Without `kubernetes` values, resolution emits the provider's own closed
+node types (`workerd:runtime/worker:Worker`, `workerd:storage/d1:Database`
+and the rest), which describe the bundle. With them, it lowers to pinned
+pulumi-kubernetes nodes: a Deployment, Services, a ServiceAccount and
+NetworkPolicies, and in cluster mode a headless Service and a peer
+NetworkPolicy on the cluster port.
+
+Policy rules: `workerd-cluster-opt-in` (cluster mode needs
+`experimentalCluster`, an `s3://` or `gs://` bucket and the composed
+bundle), `workerd-no-kv-or-cf-queues`, `public-only-if-exposed`,
+`workerd-no-untrusted-sandbox` (no `SANDBOX` provider of workerd's own,
+since workerd is no boundary for untrusted code) and `workerd-one-site`.
+
+Migrations run from the deploying machine: Postgres through
+`superschematic-migrate` over `WORKERD_POSTGRES_URL_<SERVICE>` or
+`DATABASE_URL`, and D1 through the bundle's authenticated
+`POST /__superschematic/admin/d1-migrate` hook. `stack dev` runs a workerd
+environment's bundle under a local `workerd` (`cli/stack_workerd_dev.go`),
+and the local target's `runtime: "workerd"` runs a local environment's
+TypeScript deployables in one local `workerd` process
+(`internal/stack/local/workerd.go`, #1085). `tailscale.host` with
+`runtime: "workerd"` ships a server's bundle to a BYO host (#1105).

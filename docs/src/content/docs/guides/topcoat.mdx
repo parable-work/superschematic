@@ -1140,7 +1140,8 @@ of its own:
 The image carries the Topcoat asset bundle at `/assets`, beside the
 binary, which `serve` loads with `AssetBundle::load()`, so a deployed
 live list renders a filter's or a page's results in place. `shop-stock`'s
-stock list has no filter or page yet, so it is a table either way.
+stock list, `listStock`, pages and filters by `low` (#654), so it is a
+live list.
 `stack dev` runs the app from its build, with no bundle beside the
 binary: `serve` says so, and a live list is a GET form that loads the
 page again. On gcp the app's Cloud

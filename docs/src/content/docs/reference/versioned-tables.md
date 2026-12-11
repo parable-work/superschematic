@@ -83,7 +83,11 @@ transaction-local Postgres setting the naming key
 names (default `superschematic.history_actor_id`), falling back to the
 row's own value. The ORM's hard deletes set that setting to the context
 user for their statement and clear it after. A statement of your own sets
-it with `SELECT set_config('<setting>', '<user id>', true)`.
+it with `SELECT set_config('<setting>', '<user id>', true)`. The capture
+function names the built-ins it calls as `pg_catalog`'s
+(`pg_catalog.to_jsonb`, `pg_catalog.jsonb_build_object`,
+`pg_catalog.current_setting`, #1207), so a function of the same name in
+another schema of the `search_path` is never the one it runs.
 
 ### Excluded fields
 

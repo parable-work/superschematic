@@ -61,6 +61,9 @@ Then the catalog:
 `Default<boolean, true>` is a default for decoders, not for the database:
 when a JSON or YAML payload leaves `inStock` out, the generated Go and
 TypeScript decoders fill in `true`. The column itself has no SQL default.
+`@notifyChanges()` has each write of a product wake the servers that serve
+a subscription over it, `shop-api`'s product list among them
+([Live subscriptions](/superschematic/guides/subscriptions/)).
 
 A product's restock requests, which `shop-stock` files and orders:
 

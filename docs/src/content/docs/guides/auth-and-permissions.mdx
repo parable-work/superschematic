@@ -107,6 +107,11 @@ can register another provider, which brings its own middleware, route
 steps and `Config` fields; `examples/acme-schematic` registers one for
 its own keys. See
 [Write an extension](/superschematic/extending/write-an-extension/#an-auth-provider).
+The installed binary links two official providers:
+[`keyauth`](/superschematic/guides/keyauth/), per-request keypair
+signatures, and [`oidc`](/superschematic/guides/oidc/), ES256 access
+tokens from an external OpenID Connect issuer with backend-for-frontend
+sign-in routes, for TypeScript and Rust servers.
 
 A program that calls as a user, an agent over MCP among them, takes an
 API key in place of a session: a named, long-lived, revocable token the

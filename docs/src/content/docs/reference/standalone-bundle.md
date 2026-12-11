@@ -256,6 +256,7 @@ descriptions, annotations, `_meta` and argument schemas.
       "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false },
       "_meta": {
         "invocationPolicy": "ask",
+        "superschematic/boundaries": { "confirmationRequired": true, "requiredPermissions": ["orders.write"] },
         "superschematic/operation-guidance": { "useWhen": "", "doNotUseWhen": "", "success": "", "errors": [] }
       },
       "operation": {
@@ -271,6 +272,7 @@ descriptions, annotations, `_meta` and argument schemas.
         "requiresAuth": true,
         "requiredPermissions": ["orders.write"]
       },
+      "boundaries": { "confirmationRequired": true, "requiredPermissions": ["orders.write"] },
       "confirmation": {
         "required": true,
         "argument": "confirmationToken",
@@ -334,13 +336,15 @@ orders them for reading.
 | `name` | the tool's handle |
 | `title`, `description` | the `@docs` title and description |
 | `annotations` | `readOnlyHint`, `destructiveHint`, `idempotentHint` |
-| `_meta` | what `tools/list` answers: the declared `_meta`, the guidance, the invocation policy under its key, and what a tool hook added |
+| `_meta` | what `tools/list` answers: the declared `_meta`, the guidance, the invocation policy under its key, `superschematic/limits` and `superschematic/boundaries` when the tool has them, and what a tool hook added |
 | `operation` | the route a call runs through ([below](#the-operation-binding)) |
 | `confirmation` | whether the endpoint runs the tool only once the person confirms the call ([Confirming a tool that asks](/superschematic/reference/mcp-tools/#confirming-a-tool-that-asks)): `required`; `argument`, the argument the confirmation token comes back in, present when it is required; and `policy`, the invocation policy's key and the tool's value |
 | `idempotency` | the operation's `@idempotent` ([A key for a call that runs once](/superschematic/reference/mcp-tools/#a-key-for-a-call-that-runs-once)); absent without one. `header` is the header a request carries the key in; `argument` the argument the endpoint takes it in, absent when an argument of the operation's own has the name; `required` whether a call needs a key; `ttlSeconds` how long a key's answer is kept. |
 | `replay` | the `@docs` replay contract: `mode` (`read_only`, `idempotent`, `compare_and_swap`, or empty for an operation that declares none), `idempotencyKeyPointers` and `expectedRevisionPointers`, JSON pointers into the arguments |
 | `autonomy` | the operation's `@autonomy`: its class and its mode; absent without one |
 | `task` | the operation's `@mcp({ task })`; absent without one |
+| `limits` | the limits the schema declares for the tool (#1132): `rateLimitPerMinute` and `rateLimitKey` from `@rateLimit`, `timeoutSeconds` from `@timeout`, `maxBodyBytes` from `@bodyLimit`, and `taskTtlSeconds` and `taskPollIntervalMs` from a declared `@mcp({ task })`; absent when it declares none. The same object is the tool's `_meta` `superschematic/limits` unless the declared `_meta` holds that key. |
+| `boundaries` | why the tool may refuse or wait (#1132): `autonomyClass` and `autonomyMode` from `@autonomy`, `confirmationRequired` when the endpoint runs it only once the person confirms, `requireOwnership` from `@requireOwnership`, and `requiredPermissions` from `@requirePermission`; absent when none applies. It is also the `_meta` `superschematic/boundaries` unless the declared `_meta` holds that key. |
 | `inputSchema` | the full JSON Schema of the tool's arguments: the contract a call is validated against, with the vendor keys (`x-superschematic-scalar`, a reference, a search or sort mark) |
 | `inputSchemaDigest` | the digest `tools/schema.json` states for the tool's parameters |
 | `modelInputSchema` | the concise schema a model is shown: a shape used twice written once under `$defs`, no description that only restates a name, and no vendor key |

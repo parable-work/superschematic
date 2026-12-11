@@ -112,7 +112,7 @@ A generated TypeScript server does this for you. When a database has a subscript
 What a generated server does not do yet:
 
 - **Other processes.** Only the server's own repositories publish. A behavior worker, its drain on Workers, a job or a worker opens its repositories without a hub, so a signal sent there reaches no stream. No deadline sends a signal today, so this matters only when an implementation's worker or job calls an operation such as `applyUpdate`. The row's change notice still reaches the streams, which get the new draft as `event: data`. The server's Postgres listener already reads a signal carried in a change notice, but nothing sends one yet.
-- **Replicas.** The hook publishes to the hub of the process that ran the write. A stream held by another replica of the server is not sent the signal.
+- **Replicas.** The hook publishes to the hub of the process that ran the write. When the API lists a memory store, the server attaches that same hub to the store (the API's `rateLimitStore`, or else the first store it lists), which carries each signal to the server's other replicas (#1201), so a stream another replica holds gets it too. With no memory store, or while the store is down, a stream on another replica is not sent the signal ([Share notices between replicas](/superschematic/guides/subscriptions/#share-notices-between-replicas)).
 - **Workers.** A server on Cloudflare Workers has no subscription hub, so its repositories publish no signals.
 - **Go and Rust.** The generated Go and Rust servers drop the signals the behaviors' core sends. Their draft streams get `event: data` only.
 

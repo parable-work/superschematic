@@ -243,6 +243,20 @@ Managed BYO host deployables:
   `environment.json`, `Pulumi.yaml`, and logs), flip the current symlink
   atomically, reload `launchd` (macOS) or `systemd` (Linux), verify `/healthz`,
   and roll back automatically on failure.
+- Run a TypeScript server under `workerd` in place of a Bun executable
+  when its settings say `runtime: 'workerd'` (#1105). The deploy ships a
+  `.tar.gz` of `wrangler.jsonc` and `dist/`, bundled from the
+  environment's composed [workerd bundle](/superschematic/guides/stacks/#self-host-on-workerd)
+  when the build wrote one, else from the server's own entrypoint, and
+  the wrapper script runs `workerd serve` with the host's `workerd`
+  (`workerd.workerdBin`, `workerd` by default) and its data in
+  `workerd.dataDir` (`<installDir>/data/<server>` by default).
+  `workerd.clusterBucket`, an `s3://` or `gs://` URL, clusters the hosts
+  that share it: each binds `--cluster-addr` and `--cluster-advertise` to
+  its Tailscale IPv4 on `workerd.clusterPort` (7000), and the ACL grants
+  those hosts that port to one another. A `workerd` block without
+  `runtime: 'workerd'`, or `runtime: 'workerd'` on a Go or Rust server, is
+  refused.
 - Are inspected and controlled from any machine on the tailnet via:
 
   ```sh

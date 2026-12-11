@@ -48,9 +48,12 @@ results of the mail it received.
 schemas. The same scenario, under the fixture name `fixture-parties-db`,
 runs end to end against Postgres in `TestPartiesEndToEnd`
 (`internal/generator/tsgen`), through the two relays over stand-in
-services.
+services, and over the Go and Rust ORMs and runtimes in
+`TestGoPartiesEndToEnd` and `TestRustPartiesEndToEnd`
+(`internal/generator`, D192, D193), the Rust one on a SQLite file too.
 
-The inbound path is the TypeScript runtime's. The generated TypeScript
+The TypeScript, Go and Rust runtimes each have the inbound path, and the
+generated server wires it in each language. The generated TypeScript
 server of an API over a Postgres database with conversations and a run
 requests queue builds it into `Deps` beside the notifier, and mounts each
 channel slot's relay callback at `/webhooks/<slot>/inbound`, which hands

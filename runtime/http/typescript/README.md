@@ -321,10 +321,33 @@ Its entry points:
   the path a `sqlite:` URL names. It runs under Bun alone.
 - `@superschematic/http-runtime/r2`, a `Bucket` over a Worker's R2
   binding, which presigns S3 URLs with WebCrypto.
+- `@superschematic/http-runtime/hyperdrive`, the request-scoped `pg` pool
+  of a Worker over Postgres: `hyperdrivePool(binding)` over a Hyperdrive
+  binding, and `workersPostgresPool(connectionString)` over a direct
+  connection string, for a Worker under self-hosted or local `workerd`
+  (#1084). Each opens a pool per `withHyperdrive` scope and ends it when
+  the scope settles, so no socket crosses requests.
+- `@superschematic/http-runtime/oidc`, the `oidc` auth provider's runtime
+  (#1195): `OidcTokenVerifier`, which verifies ES256 access and ID tokens
+  against the issuer's JWKS; `createOidcAuthenticator`, an `Authenticator`
+  over a Bearer token or the encrypted session cookie;
+  `createOidcAuthRoutes`, the `/login`, `/callback`, `/refresh`, `/logout`
+  and `/me` routes as a Hono app; `OidcSessionCipher`, AES-256-GCM over
+  WebCrypto; and `extractOidcAccessToken`
+  ([OpenID Connect sign-in](https://parable-work.github.io/superschematic/guides/oidc/)).
+- `@superschematic/http-runtime/perceptions`, `PerceptionsClient`, a
+  read-only client of a Perceptions API over `fetch`, with `list`,
+  `schema`, `query`, `searchOptions` and `hydrateByIds` (#1199).
+- `@superschematic/http-runtime/lake`, the live data lake routes
+  (#1200): `createLakeRoutes`, which serves the manifest and the query
+  route behind a reader Bearer token, `compileLakeSelectSql`, and the
+  executors `sqlDatabaseLakeExecutor` and `pgPoolLakeExecutor`
+  ([Live data lake](https://parable-work.github.io/superschematic/guides/lake/)).
 
-The main entry, `./hono`, `./openapi`, `./mcp`, `./workers`, `./d1` and
-`./r2` import nothing from `node:` and read no Bun global, so a Worker
-bundles them with no
+The main entry, `./hono`, `./openapi`, `./mcp`, `./workers`, `./d1`,
+`./r2`, `./workers-telemetry`, `./providers`, `./builder`, `./keysig`,
+`./oidc`, `./perceptions` and `./lake` import nothing from `node:` and
+read no Bun global, so a Worker bundles them with no
 `nodejs_compat`; `scripts/workers-check.mjs` holds them to it (below).
 
 ## Authentication and permissions
@@ -1130,8 +1153,7 @@ with WebCrypto's HMAC, for at most seven days. Its access key is the
 edge's token id and its secret the hex SHA-256 of the token's value, which
 it computes once. `presignV4` signs AWS's published example as AWS does.
 
-`scripts/workers-check.mjs` bundles the main entry, `./hono`,
-`./openapi`, `./mcp`, `./workers`, `./d1` and `./r2` from `dist/` as a
+`scripts/workers-check.mjs` bundles the entries above from `dist/` as a
 Worker's `bundle.ts`
 does, `bun build --target=browser --conditions=workerd` with `.wasm`
 modules external, and fails on an import from `node:` (read from the

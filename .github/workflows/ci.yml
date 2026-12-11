@@ -1,10 +1,10 @@
 name: ci
 
-# Gates for the superschematic repository: DCO sign-off, ten Go modules (the
-# compiler, the IR, the schema and http runtimes, the migration runner, the
-# gcp target extension, the Cloudflare extension, the Pulumi provisioner
-# extension, the Topcoat extension and the installed binary,
-# cmd/superschematic: build, vet, test
+# Gates for the superschematic repository: DCO sign-off, twenty-one Go
+# modules (Makefile's GO_MODULES: the compiler, the IR, the schema, http,
+# rules and version graph runtimes, the migration runner, the twelve official
+# extensions, the installed binary, cmd/superschematic, and
+# cmd/superschematic-net-tailscale: build, vet, test
 # with the database tests against a Postgres container and the provisioner's
 # against the pulumi CLI,
 # gofmt, golangci-lint, scalar catalog, schema-file types and core behavior
@@ -168,7 +168,7 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
   go:
-    # The eleven modules' build, vet and tests in shards, a job each:
+    # The Go modules' build, vet and tests in shards, a job each:
     # scripts/go-test-shard.sh says what a shard runs, and why. Every shard
     # sets up the same tools and databases, so a test finds what it found
     # when one job ran them all.

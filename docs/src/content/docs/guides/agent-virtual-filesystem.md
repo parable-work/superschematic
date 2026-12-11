@@ -70,20 +70,26 @@ const completion = await model.complete({
 ```
 
 When the model invokes `bash`, execute `await vfs.exec(command)` and return the
-result (`{ exitCode, stdout, stderr, truncated, durationMs }`) as the tool
-message.
+result (`{ exitCode, stdout, stderr, truncated, durationMs, untrusted }`) as the
+tool message. `untrusted` is `true` when anything the command ran read
+untrusted content ([below](#untrusted-output)); pass the result to the model
+marked untrusted then.
 
 ## Workspace layout
 
-Every `VfsSession` mounts four top-level areas:
+Every `VfsSession` mounts `/README.md`, `/skills/`, `/ops/` and `/tmp/`; the
+other areas appear when their option is given:
 
 | Path | Mode | Contents |
 | --- | --- | --- |
-| `/README.md` | read-only | Workspace summary, authorized operation count, CLI cheatsheet, and `/data` index. |
+| `/README.md` | read-only | Workspace summary, authorized operation count, CLI cheatsheet, extra commands, and `/data` index. |
+| `/context/` | read-only | With `context`: the run's task, targets, run metadata, budget and app documents ([below](#context-and-artifacts)). |
+| `/artifacts/` | read-only, lazy | With `artifacts`: the run's attachments and their extracted text, always untrusted ([below](#context-and-artifacts)). |
 | `/skills/` | read-only | `INDEX.md`, optional `instructions.md` (populated from `toolSet.instructions`), and any caller-supplied skill documents. |
 | `/ops/` | read-only | Auto-generated catalog of the caller's authorized operations: `INDEX.tsv`, `<area>/INDEX.md`, and `<area>/<handle>.md`. |
-| `/data/` | read-only, lazy | Optional live JSON and JSONL snapshots backed by `toolSet.call(...)`, fetched on first read and cached per session. |
-| `/tmp/` | read-write | Per-session in-memory scratchpad for intermediate scripts or filtered outputs. |
+| `/data/` | read-only, lazy | In `full` mode: live JSON and JSONL snapshots backed by `toolSet.call(...)`, fetched on first read and cached per session. |
+| `/memory/` | read-only, lazy | With `memory`: the agent's durable memory ([below](#a-checklist-memory-and-prompt-style)). |
+| `/tmp/` | read-write | Per-session in-memory scratchpad for intermediate scripts, filtered outputs and spill files. |
 
 ### `/ops/` projection and response shapes
 
@@ -98,7 +104,13 @@ current caller:
   UUID descriptions, flattens `FilterBy` operator unions, and includes a
   `**Returns:**` response shape summary whenever `tool.outputSchema` or the
   API's OpenAPI document (`toolSet.openAPI`, attached automatically by a
-  generated TypeScript router's `mcpBridge`) is available.
+  generated TypeScript router's `mcpBridge`) is available. When the tool's
+  `_meta` carries `superschematic/limits` or `superschematic/boundaries`
+  ([MCP tools](/superschematic/reference/mcp-tools/)), the page adds a
+  `**Limits:**` line (rate limit per minute and its key, timeout, max body
+  bytes, task TTL and poll interval) and a `**Boundaries:**` line (autonomy
+  class and mode, whether a person confirms, the ownership check, and the
+  required permissions).
 
 Operations are grouped by `_meta['superschematic/namespace']` or the router's
 operation namespace (`orders.listOrders` -> `/ops/orders/`), falling back to
@@ -171,8 +183,97 @@ echo '{"id":"ord_123"}' | api get_order           # JSON on stdin
   with **exit code 2** and prints the structured RFC 9457 problem JSON
   (including `confirmationToken`) on `stdout` so the agent can ask the user for
   explicit confirmation before re-calling with `--confirmation-token <token>`.
+- `--fields a,b.c` (or `--select`) keeps only those fields, dotted paths
+  included, of an object, of each item of an array, or of each item of a
+  list envelope (`items`, `data`, `results`, `records` or `rows`); `--count`
+  prints `{ "count": n }`, with `total` when the envelope has one; and
+  `--compact` prints an array or envelope as JSONL, one item per line. Each
+  flag is the `api` command's only when the operation has no parameter of
+  that name.
 
-## A checklist, live budget, and prompt style
+## Extra commands
+
+`commands` registers more commands beside `api`, each a
+`VfsVirtualCommand`: a `name` (letters, digits, `_` and `-`, starting with a letter or digit; not `api`,
+not `todo` with a checklist, and not another command's), an optional
+`description` and `usage` that the README, the `bash` tool's description and
+`systemPrompt()` list, and `execute(args, ctx)`, which gets the arguments
+and, in `ctx`, the piped `stdin`, `markUntrusted()`, `spillOutput(...)`, and
+`readFile`, `listTmpFiles` and `writeTmpFile` over the workspace. A command
+declared `untrusted: true`, or one that returns `untrusted: true` or calls
+`markUntrusted()`, marks the `exec()` it runs in untrusted. A command that
+throws exits 1 with its message on `stderr`. `vfs.metrics().commandCalls`
+records each call.
+
+`./vfs` has two ready-made commands, both `untrusted`:
+
+- `createWebSearchCommand({ provider })` (`web-search` unless `name` is
+  set) runs a `SearchProvider`'s `search` and prints the results as JSON, or
+  JSONL with `--compact`. It takes `--limit` (5 unless `defaultLimit`, at
+  most `maxLimit`, 25 unless set), `--domains a,b` (held to
+  `allowedDomains` when given, which is the default domains then) and
+  `--recency day|week|month|year`; `enableInternet: false` refuses it.
+- `createFetchTextCommand()` (`fetch-text`) fetches one or more `http` or
+  `https` URLs, given as arguments or on stdin, and prints the page's
+  readable text (`--raw` for the body as it came, `--json` for
+  `{ url, status, contentType, text, untrusted: true }`). It refuses
+  loopback, private and metadata addresses on the first URL and on every
+  redirect (5 unless `maxRedirects`), reads at most `maxBytes` (128,000
+  unless set; `--max-bytes` may lower it), and gives up after `timeoutMs`
+  (15,000 unless set). `allowedHosts` and `blockedHosts` narrow it, and
+  `enableInternet: false` refuses every fetch.
+
+So one call can search, fetch and filter:
+
+```bash
+web-search "refund policy" | jq -r '.[0].url' | xargs fetch-text | grep -i days
+```
+
+`@superschematic/http-runtime/node-script` adds `createNodeScriptVfsCommand`,
+a `node` command that runs a script in a real `node --permission`
+subprocess ([Agent runs](/superschematic/guides/agent-runs/#isolated-scripts)).
+It uses `node:*` modules, so a Workers bundle cannot hold it.
+
+## Context and artifacts
+
+`context` mounts `/context/`, read-only, with a file for each part given:
+
+| Option | File |
+| --- | --- |
+| `task`, `userRequest` | `/context/task.md`; with both, the task under `# Task` and the request under `## User Request` |
+| `targets` | `/context/targets.json`, the run's target rows (`{ table, key, title? }`) |
+| `run` | `/context/run.json`, the run's metadata (`runId`, `agent`, `channel`, `timezone`, `limits`, and anything else given) |
+| `budget` | `/context/budget.json` |
+| `app` | `/context/app/<name>.json` for each key, its name reduced to letters, digits, `.`, `_` and `-` |
+
+`systemPrompt()` begins with a `[TASK_CONTEXT]` section, the task's first
+280 characters, when there is a task. With `untrustedTask: true`, reading
+`/context/task.md` marks the `exec()` untrusted.
+
+`budget` is a snapshot object, or a function the mount calls on every read
+of `/context/budget.json` (and its `stat`), so `cat /context/budget.json`
+answers the run's live `elapsedSeconds`, `maxSeconds`, `remainingSeconds`,
+`turnsUsed`, `maxTurns`, `remainingTurns`, `inputTokens`, `outputTokens` and
+`pacing`, whatever the function returns. The session's caller supplies it;
+the Pi runner's workspace mounts no budget.
+
+`artifacts: { list, loadText }` mounts `/artifacts/`, read-only and lazy:
+nothing runs when the session starts. `list()` answers the attachments the
+caller may read, and is called once, at the first read; `loadText(id, page?)`
+answers an attachment's extracted text, for an id `list()` answered only,
+and is cached per session.
+
+- `/artifacts/INDEX.tsv`: `id`, `filename`, `media_type`, `page_count`, `bytes`.
+- `/artifacts/<id>/meta.json`: the attachment's metadata, always with
+  `"untrusted": true`.
+- `/artifacts/<id>/text.txt`: its whole extracted text.
+- `/artifacts/<id>/pages/001.txt`: one page, from `loadText`'s `pages` or
+  from `--- Page N ---` markers in its `text`.
+
+Every read under `/artifacts/`, a cached re-read too, marks the `exec()`
+untrusted, and `vfs.metrics().artifactReads` records it.
+
+## A checklist, memory, and prompt style
 
 `checklist: true` adds `/tmp/todo.json` and a `todo` command the model keeps
 its plan in, with the hidden `_Stop` and `_PostCompact` lifecycle hooks
@@ -181,18 +282,50 @@ agent's [durable memory](/superschematic/guides/agent-runs/#durable-memory)
 read-only at `/memory/`: `INDEX.tsv`, `core.md`, and each cold entry as
 `/memory/<slug>.md`, read when first opened (#942).
 
-Pass `context: { budget: () => ({ elapsedSeconds, maxSeconds, remainingSeconds, turnsUsed, maxTurns, pacing }) }`
-(or a static snapshot object) to mount `/context/budget.json` read-only. When
-`budget` is a function, every read (`cat /context/budget.json`) evaluates the
-provider fresh so the agent can check real elapsed time and remaining budget
-before planning parallel work.
-
 For frontier models that need environment facts without prescriptive
 turn-batching rules, pass `promptStyle: 'minimal'` on `createVfsSession` or
 `vfs.systemPrompt({ promptStyle: 'minimal' })`. Minimal mode emits
 `[ENVIRONMENT_NOTES]` (the `just-bash` `jq` caveat, `api` shaping flags,
 HTTP `428` confirmation handling, and grounding) instead of
-`[FAST_EXECUTION_RULES]`.
+`[FAST_EXECUTION_RULES]`. `'standard'` is the default.
+
+## Large output and spill files
+
+`exec()` returns at most `maxOutputChars` characters (24,000 unless set) of
+stdout and stderr together; stderr keeps at most 4,000. A longer stdout is
+cut in the middle (`truncationMode: 'middle'`, the head and the tail) or at
+the end (`'prefix'`), and the whole output is written to `/tmp/_out/<seq>.txt`,
+whose path the cut names, so the model can `grep` what was cut (#940).
+
+With `maxInlineChars` set, a stdout longer than it is written instead to
+`/tmp/out-<seq>.json` when it is JSON, or `/tmp/out-<seq>.txt`, and the
+model gets a preview: the bytes and lines, then the array's length and a
+sample item, the object's keys, or the first lines, with the path and
+`jq`, `grep`, `head` and `wc` hints. `vfs.spillOutput(content)` does the
+same for an app's own large values.
+
+Spill files of both kinds share one ring: at most `maxSpillFiles` (8 unless
+set; `0` turns spilling off), each at most `maxSpillBytes` (2 MiB unless
+set), and at most `maxTmpBytes` (6 MiB unless set) together, the oldest
+removed first.
+
+`vfs.exportTmpSnapshot()` answers the small files of `/tmp/` for a
+checkpoint: each at most 32,768 bytes and 128 KiB in all unless set, never a
+spill file (unless `includeSpills`), a file whose name looks like a secret
+(`token`, `secret`, `password`, `credential`, `key`, `.env` and the like),
+a file under `/tmp/untrusted/` (or `/tmp/_untrusted/`), or a spill file an
+untrusted `exec()` wrote. `vfs.restoreTmpSnapshot(files)` writes them back, and
+refuses a path outside `/tmp/` or one with `..`.
+
+## Untrusted output
+
+An `exec()` is untrusted when anything it ran read untrusted content: an
+`api` call of a tool whose `_meta.untrusted` is `true` or whose result says
+`untrusted: true`, a read under `/artifacts/`, a read of `/context/task.md`
+with `untrustedTask`, or an untrusted command. Its result and its
+`bashCalls` record say `untrusted: true`, and the spill files it wrote are
+kept out of snapshots. Commands run one at a time, so the mark belongs to
+one call. `vfs.markUntrusted()` marks the running call from outside.
 
 ## Security boundaries and limits
 
@@ -200,19 +333,25 @@ HTTP `428` confirmation handling, and grounding) instead of
   backing tool is present in the caller's `toolSet.list()` before mounting.
   Unauthorized files never appear in `ls /data`, `cat` fails with `ENOENT`, and
   `api <handle>` refuses with exit code 1.
-- **Read-only mounts:** Writes to `/`, `/skills`, `/ops`, and `/data` fail with
-  `EROFS`; only `/tmp` is writable during the session.
-- **Resource bounds:** `just-bash` enforces `executionLimits` (command count,
-  loop iterations, call depth, execution time, and input bytes), and `exec()`
-  truncates oversized stdout/stderr cleanly (`maxOutputChars`, default `24_000`)
-  so large payloads cannot exhaust a model's context window. Truncation keeps
-  the head and the tail by default (`truncationMode: 'middle'`, or `'prefix'`),
-  and the full output goes to a spill file, `/tmp/_out/<seq>.txt`, in a ring of
-  `maxSpillFiles` (8 unless set, `0` turns it off) of at most `maxSpillBytes`
-  each (2 MiB unless set), so the model can `grep` what was cut (#940).
-- **Telemetry:** Call `vfs.metrics()` after a turn to inspect every `bashCalls`,
-  `apiCalls`, and `dataReads` record (command, exit code, duration, bytes, and
-  row counts).
+- **Read-only mounts:** Writes anywhere but `/tmp` (`/`, `/skills`, `/ops`,
+  `/data`, `/context`, `/artifacts`, `/memory`) fail with `EROFS`.
+- **Resource bounds:** `just-bash` enforces `executionLimits`:
+  `maxCommandCount` (150 unless set), `maxLoopIterations` (5,000),
+  `maxCallDepth` (25), `maxExecutionTimeMs` (12,000) and `maxInputBytes`
+  (2 MiB).
+- **Telemetry:** Call `vfs.metrics()` after a turn to inspect every
+  `bashCalls`, `apiCalls`, `commandCalls`, `dataReads` and `artifactReads`
+  record (command, exit code, duration, bytes, row counts and whether it was
+  untrusted).
+
+## In an agent run
+
+A TypeScript agent whose `toolSurface` is `vfs` or `hybrid` runs its
+sandbox's model on this workspace: the Pi runner builds the session over
+the run's MCP tools, mounts `/context/` and, when the run may call
+`list_attachments` and `read_attachment`, `/artifacts/`, and adds
+`web-search`, `fetch-text` and `node` as the run allows
+([Agent runs](/superschematic/guides/agent-runs/#the-runs-tool-surface)).
 
 See [MCP tools](/superschematic/reference/mcp-tools/) and
 [Agent runs](/superschematic/guides/agent-runs/) for how schemas declare `@mcp`

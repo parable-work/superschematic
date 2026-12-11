@@ -2243,15 +2243,20 @@ the generated operation table (`@publicRoute`, an authenticated caller, the
 request time.
 
 An `AuthProvider` may optionally also implement `registry.TypeScriptAuthProvider`
-(`RenderTypeScriptFiles(output *APIOutput) ([]RenderedFile, error)`) and/or
-`registry.RustAuthProvider` (`RenderRustFiles(output *APIOutput) ([]RenderedFile, error)`)
+(`TypeScriptFiles(output *APIOutput) (files []RenderedFile, exports []string, err error)`)
+and/or `registry.RustAuthProvider`
+(`RustFiles(output *APIOutput) (files []RenderedFile, modules []string, err error)`)
 to emit provider-specific helper modules into the generated TypeScript package
-(re-exported from `index.ts`) and Rust crate (declared as `pub mod` in `lib.rs`).
+(each specifier in `exports` re-exported from `index.ts`) and Rust crate (each
+name in `modules` declared as `pub mod` in `lib.rs`).
 The official `keyauth` extension (`extensions/keyauth`) uses these hooks to emit
 `auth-provider.ts` and `src/auth_provider.rs` carrying decoded
 `[extension.keyauth]` defaults and authenticator constructors backed by the
 provider-neutral `keysig` runtime modules, while leaving `session`-provider
-projects untouched. D15 records the core/runtime split.
+projects untouched. The official `oidc` extension (`extensions/oidc`) does the
+same over the `oidc` and `perceptions` runtime modules, with
+`[extension.oidc]`'s values, and its `Analyze` turns the identity runtime off.
+D15 records the core/runtime split.
 
 ## 9. What the core registers
 

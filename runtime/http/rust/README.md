@@ -133,6 +133,24 @@ This crate provides:
 - Service credential sources for a calling service, each a `TokenSource`:
   `GoogleIdTokenSource` (Cloud Run), `TokenFileSource` (a Kubernetes
   projected token) and `SignedKeySource` (an edge's Ed25519 key)
+- `oidc`: the `oidc` auth provider's runtime (#1195). `OidcVerifier`
+  verifies ES256 access and ID tokens against the issuer's JWKS;
+  `OidcAuthenticator` is an `Authenticator` over a Bearer token or the
+  encrypted session cookie (`OidcSessionCipher`, AES-256-GCM);
+  `OidcBff` and, with `server`, `oidc_router` serve `/login`,
+  `/callback`, `/refresh`, `/logout` and `/me`, calling the issuer through
+  an `OidcTokenClient`, `ReqwestOidcTokenClient` with `http-client`.
+  `OidcConfig::with_env_overrides` reads the `OIDC_*` variables
+  ([OpenID Connect sign-in](https://parable-work.github.io/superschematic/guides/oidc/))
+- `perceptions`: `PerceptionsClient`, a read-only client of a Perceptions
+  API, over a `PerceptionsTransport`, `ReqwestPerceptionsTransport` with
+  `http-client` (#1199)
+- `lake`: the live data lake protocol (#1200). `compile_lake_select_sql`
+  compiles a `LakeQueryRequest` against a `LakeManifest` for SQLite or
+  Postgres; `LakeHandler` checks the reader token and runs the query on a
+  `LakeQueryExecutor` of the service's; with `server`, `lake_router`
+  serves the manifest and the query route
+  ([Live data lake](https://parable-work.github.io/superschematic/guides/lake/))
 - What a server in a stack reads, opens and logs through, below
 
 Signatures are checked with `ring`. The optional `http-client` feature adds

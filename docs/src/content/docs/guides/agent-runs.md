@@ -285,6 +285,20 @@ rebuild its API's conversation as that API requires. It is the one part of
 the transcript kept unredacted while the run lives; a read of the
 transcript, and the transcript in the bucket, hold it redacted.
 
+When the transcript holds a compaction, a summary of the turns before it,
+a turn sends the summary as `[Compacted earlier conversation summary]`
+and only what came after it. In TypeScript the run's first task comes
+first, as `[Original task]`, so the run keeps its goal past a compaction,
+and a turn's tool results that answer the last completion's tool calls go
+right after it, ahead of anything else the turn brings in (#1007).
+
+In TypeScript an image or document block in a turn's content is kept in
+the dispatcher's `bucket` (or its `transcripts` store when it has no
+bucket) under `agent-runs/<run>/media/<uuid>.<ext>`, and the transcript
+holds a `document_ref` with its `objectKey` in its place (#1111). With
+neither, the `document_ref` names the block's media type and size alone,
+and its bytes are not kept.
+
 ### Effort, pacing, and live resource signals
 
 An `@agents("definitions")` row (or its `limits` object) may declare two
@@ -434,7 +448,78 @@ run's instance on the Pi coding agent SDK, whose packages are optional
 peers of the runtime. Its model turns still go through the agent routes'
 `turn`, so the token is the only secret in the container.
 `@superschematic/http-runtime/sandbox-tools` has a fetch and a browser
-tool that refuse loopback, private and metadata addresses.
+tool that refuse loopback, private and metadata addresses. The read-only
+`fetch` answers an HTML page's readable text, without its scripts, styles
+and markup, unless the call says `raw: true`, and at most 32,768
+characters of it unless `maxResponseBytes` is set (#1007); `http_request`
+answers at most 262,144. The browser tool connects to a remote Chromium
+over CDP when given `cdpUrl` (with `cdpHeaders`), and falls back to a
+local headless Chromium when that fails within `cdpTimeoutMs` (10,000
+unless set) (#1111).
+
+### The run's tool surface
+
+In TypeScript a definition's `limits.toolSurface` (or `createAgents`'s
+`toolSurface`, the default for every agent) says how a Pi runner instance
+hands the API's tools to the model (#1021). Another value is refused
+when the agent is defined (`400 invalid_tool_surface`).
+
+| `toolSurface` | The model sees |
+| --- | --- |
+| `mcp` (the default) | each MCP tool the run may call, as its own tool |
+| `vfs` | no MCP tool of its own: one `bash` tool over an [agent virtual filesystem](/superschematic/guides/agent-virtual-filesystem/), whose `api` command calls them |
+| `hybrid` | the workspace's `bash`, and as their own tools only the run's interactive tools: `propose_approval`, `request_action`, `message_user`, `report_to_coordinator`, `browser` and `await_subagents` unless `limits.vfs.hybridDirectTools` names others |
+
+The sandbox's own tools are offered as before. The workspace's tool is
+`vfs_bash` when the instance also has a real `bash`. Lazy tool discovery
+(`search_tools`) is off for `vfs` and `hybrid`, since `/ops/` lists every
+tool. The runner mounts `/context/` with the run's task, targets and
+metadata, and `/artifacts/` over the targets' attachments when the run may
+call `list_attachments` and `read_attachment`. It adds `web-search` when
+the run may call `web_search` and the internet is not turned off,
+`fetch-text` when `enableInternet` is on and `limits.vfs.enableFetchText`
+is not `false`, and `node` with [isolated scripts](#isolated-scripts).
+`limits.vfs` may also set `mode`, `maxInlineChars`, `maxTmpBytes`,
+`maxOutputChars` and `checklist`, and `runPiAgentInstance` takes `vfs`
+(with its own `commands`, `skills` and `contextApp`) and `toolSurface`
+over the definition's.
+
+The workspace's prompt reaches the turn as a `virtual-workspace` section
+of at most 16,384 characters, after the definition's instructions. Browser
+snapshots and extracted text are also written under `/tmp/browser/`, the
+inline result cut at 12,000 characters, and every assistant turn and tool
+call is appended to `/tmp/history.jsonl` (512 KiB, the oldest lines
+dropped first), so the model can `grep` them after a compaction (#1111).
+A run that suspends keeps its small `/tmp/` files in its checkpoint
+(`vfsTmpFiles`) and a fresh instance restores them. The session's
+`vfs.metrics()` is kept on the run (`input._vfsMetrics`), and the
+[activity feed](#the-activity-feed) shows an `api <handle>` call as the
+same card as the tool's direct call.
+
+### Isolated scripts
+
+`limits.enableNodeScript: true` (or `createAgents`'s `enableNodeScript`)
+gives a TypeScript run on the `readonly` or `coding` profile a
+`run_script` tool and, in a workspace, a `node` command (#1021). Each runs
+a JavaScript or TypeScript script in a fresh `node --permission`
+subprocess (`@superschematic/http-runtime/node-script`):
+
+- it reads only its working directory, a fresh copy of the workspace's
+  `/tmp/` files but those whose names look like secrets (`VFS_TMP_DIR`), and a read-only directory of the `/data/`
+  files it names (`node --data /data/<file>`, `VFS_DATA_DIR`), and writes
+  only the working directory, whose new and changed files go back to
+  `/tmp/`;
+- its environment holds none of the instance's variables, it may start no
+  process, and a preload refuses network calls;
+- it runs for 8 seconds unless set (250 ms to 30 s), with a heap of
+  128 MiB (16 to 512) and 256 KiB of stdout and of stderr each (1 KiB to
+  2 MiB), and its process group is killed at the timeout.
+
+The secret wall holds for it as for `bash`: defining such an agent on
+the `credentialed` or `browser` profile is refused (`400
+bash_secret_wall`), as is a run of one, and so is an agent with script
+execution that holds credentials without an out-of-process broker. A
+`tools` entry `!run_script` takes the tool away.
 
 ## The activity feed
 
@@ -458,8 +543,10 @@ a `report_harness_issue` tool. The agent can report environment or task defects
 and optional `evidence` without blocking on human approval. Reports are
 redacted, capped at 20 per run, persisted on the run, emitted to
 `onHarnessIssue` (`OnHarnessIssue` in Go, `with_on_harness_issue` in Rust),
-and readable via `GET <endpoint>/runs/<id>/harness-issues` (TypeScript, Go and
-Rust; agent principals receive `403`).
+and readable via `GET <endpoint>/runs/<id>/harness-issues` by the run's
+requester or a holder of `agents.approve`, `agents.define`, `agents.pause`,
+`agents.autonomy` or `agents.budgets` (TypeScript, Go and Rust; agent
+principals receive `403`).
 
 ## Product and platform planes
 

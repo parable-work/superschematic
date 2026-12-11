@@ -17,14 +17,15 @@ layout.go            the layout document internal/generator/behaviorlayout write
 store.go             Store, the caller's transaction: Dialect, LockMode, Statement
 adapter.go           Host, Execute, RunOperation, RunTableOperation, RunCreate, RunUpdate, RunDelete, PrepareCreate, ReadRow
 subtables.go         a use's sub-table rows: the subRows read, the change set's writes, ReadSubRows
+condition.go         a subRows read's condition (#588) as SQL clauses over a sub-table's columns
 deadlines.go         a table's deadline queue: arms and clears, the spend, RunDeadline, Deadline, Claim, ReadDeadlines
 changes.go           a table's change queue: RunChange, Change, ChangeRun, the trigger's images converted, the linked and holding reads, a gone row's deletes
 events.go            a table's event queue (D104): a change set's events written, SpendEvent, EventRun, ReadQueuedEvents, QueuedEvent
 rows.go              the read across a table (D104): one page of a type's live rows, each own field equal names held to its value, and each row's rows of the sub-tables it names
 convert.go           core JSON to column values and back, the UUID base62 codec (D79), TimeOfMillis
 refusal.go           Refusal, Code, AsRefusal, IsNotFound, Internal, BusyRefusal
-postgres/            package postgres: a Store over a pgx transaction
-sqlite/              package sqlite: a Store over a database/sql transaction, any driver
+postgres/            package postgres: a Store over a pgx transaction, and NewTenantStore (#923)
+sqlite/              package sqlite: a Store over a database/sql transaction, any driver, and NewTenantStore (#923)
 include/             superschematic_rules.h, the C ABI's header
 internal/rulestest/  the tests' databases: a SQLite file, a Postgres schema, @optimistic's triggers
 ```
@@ -87,7 +88,9 @@ commands with.
   layout's `audit` fields, `createdBy` (D104), among the row's own fields,
   each converted as an own column is, which no write sets),
   `hasRows` from the table, `spec` from the layout, and `subRows` from the
-  use's sub-table in the layout (`Use.Tables`), in key order, each
+  use's sub-table in the layout (`Use.Tables`), in key order, with a
+  clause for each test of the read's condition that maps onto a column
+  (#588, `condition.go`; the core applies the rest), each
   recording the locks held when it was made; it takes each lock once. It
   answers a `linked` read with one page of a type's rows whose own field
   holds a key, in key order, live rows alone, `LIMIT limit + 1` for
@@ -102,9 +105,14 @@ commands with.
   `IS NULL` for a null, a UUID field's value that is no UUID matching no
   row, each row with its rows of each sub-table `tables` names, read by one
   query per sub-table per page, an empty list for a row that has none. On
-  SQLite (fenced locks) a `subRows`, `linked`, `holding` or `rows` read
-  made under a lock is refused as `internal`: the unit has no check of it
-  yet.
+  SQLite (fenced locks) the unit checks each read made under a lock before
+  it writes (#893): a row still at the version read or still absent, a
+  page of a `linked`, `holding` or `rows` read still the rows it was, each
+  at its version, with none inserted before its end, and a `subRows` read
+  held to its row's version, or, for a use that writes beside its rows
+  (Comments'), to the exact sub-table rows and values read. A page of a
+  table with no version column (D152) is refused as `internal`, and so is
+  a `subRows` read under a lock whose row the run did not read under it.
 - It hands the core a command's `Preconditions` (D16, D104), each use's
   entry by its use id (`{"Lease": {"token": 3}}`), as the command presents
   them, or as `ExecuteOptions.Preconditions` gives them to a command that
@@ -263,10 +271,29 @@ the API's Workers method of its use and kind.
 | placeholders | `$n` | `?n` |
 | unit | the savepoint `rules_apply`, rolled back to and released when a row moved, a check failed or a statement failed | the same savepoint |
 | check | `SELECT (<condition>) AS held` | `SELECT CASE WHEN (<condition>) THEN 1 ELSE 0 END` |
-| lock | `pg_advisory_xact_lock(hashtextextended(key, 0))`, held until the transaction ends (`LocksHeld`) | none: the unit begins with a check of each read made under a lock, a row still at its version or still absent, a table that still has rows or none (`LocksFenced`) |
+| lock | `pg_advisory_xact_lock(hashtextextended(key, 0))`, held until the transaction ends (`LocksHeld`) | none: the unit begins with a check of each read made under a lock, a row still at its version or still absent, a table that still has rows or none, a page still the rows it was (`LocksFenced`, [The adapter](#the-adapter)) |
 | date-time | `TIMESTAMPTZ`, a `time.Time` | text, as `Date.prototype.toISOString` writes it |
 | UUID | hyphenated text | hyphenated text |
 | list (the layout's `list`, an `@audience` table's ids, D156) | an array, `uuid[]` or `text[]`, which pgx reads as a `[]any` and is bound as a `[]*string` of each element's text, a UUID hyphenated; a `jsonb` list, its JSON | the JSON text of the list, a UUID hyphenated |
+
+Over a `@tenantScoped` schema, `postgres.NewTenantStore(tx,
+tenantTables, resolve)` and `sqlite.NewTenantStore(...)` wrap the store so
+every statement that touches a table of the layout's `tenantTables` keeps
+to the tenant `resolve` reads from the context (#923, #1087): an insert
+stamps `tenant_id`, an update, a delete, a select, a join and a subquery
+filter by it, a `WHERE` with an `OR` parenthesized, and on Postgres a
+lock's key is prefixed with the tenant. A context with no tenant fails
+closed; under system bypass reads, updates and deletes run unscoped, and
+an insert still needs a tenant. The generated Go ORM opens its behaviors'
+store this way, so isolation holds under a role that bypasses row level
+security and on SQLite.
+
+`Host.ReadFilter` keeps a read the core makes as the command's caller (a
+`row` or `linked` read with `asCaller`: a Comments ref block's row,
+Rollups' view, #1037, #1087) to the rows the context's caller may read:
+it answers the conditions to add to the read's `WHERE` and appends their
+values. The generated ORM sets it from the table's access conditions; nil
+adds none.
 
 A store wraps one transaction and is not shared across goroutines.
 Postgres's version column moves in `@optimistic`'s `BEFORE UPDATE` trigger,

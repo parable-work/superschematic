@@ -491,7 +491,11 @@ Default: `session`
 
 Registered auth provider the api generator renders with. The core
 registers `session`. An extension that registers another provider names
-it here. A value no linked extension registered is a `Finalize` error.
+it here. The installed `superschematic` links two:
+[`keyauth`](/superschematic/guides/keyauth/), keypair request signing, and
+[`oidc`](/superschematic/guides/oidc/), access tokens from an OpenID
+Connect issuer. A value no linked extension registered is a `Finalize`
+error.
 
 ### `authoring_packages`
 
@@ -1284,6 +1288,11 @@ from its zero value. A null inner list of a list of lists is not an
 element: it decodes to a nil list, which `Validate()` reports. A map's
 values are not checked under either value. Any other value fails the
 load.
+
+The Go ORM follows the key too (#1126). Under `keep`, a row read, a
+history read (`GetVersions`), the scan of a native `JSONB[]` column and a
+write keep a null element of a `Generic.JSON` list; under `refuse` each
+fails on it, as the generated types do.
 
 ### `go.list_null_elements`
 
@@ -2875,3 +2884,10 @@ an extension the binary does not link is ignored at load and unused.
 
 acme reads `[extension.acme]` for a region string. See
 [write an extension](/superschematic/extending/write-an-extension/).
+
+Of the official extensions,
+[`keyauth`](/superschematic/guides/keyauth/#1-enable-keyauth-in-superschematictoml),
+[`oidc`](/superschematic/guides/oidc/#1-enable-oidc-in-superschematictoml),
+[`lake`](/superschematic/guides/lake/#1-enable-it) and
+[`topcoat`](/superschematic/guides/topcoat/) read a table here; `keyauth`,
+`oidc` and `lake` refuse a key they do not know.

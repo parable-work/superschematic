@@ -19,8 +19,10 @@
 //! its files, at `/assets`, beside the binary, where `serve` loads it
 //! (`AssetBundle::load()`) and serves Topcoat's runtime. A live list
 //! (`pages_live`), one with a filter or a page, then renders a filter's or
-//! a page's results in place. shop-stock's stock list has neither yet, so
-//! it is a table either way. Without a bundle there, as when `stack dev`
+//! a page's results in place. shop-stock's stock list has both, since
+//! `listStock` pages and filters by `low` (#1201), so with the runtime its
+//! filter, its page links and its page size render the list again in
+//! place. Without a bundle there, as when `stack dev`
 //! runs the app from its build, `serve` says so and serves the pages
 //! without the runtime: a live list is a GET form that loads the page.
 

@@ -25,7 +25,8 @@ balancer and DNS resources, and the cloudflare target to Workers, D1, R2
 and Hyperdrive ones, which the Pulumi provisioner applies. The kubernetes
 target lowers servers to Deployments and Services, jobs to CronJobs, and
 workers and derivers to Deployments, which resolve and render offline. An environment on the embedded target builds as one
-binary.
+binary, and one on the workerd target as a bundle that runs a TypeScript
+stack on self-hosted `workerd`.
 
 ## What is built
 
@@ -43,6 +44,8 @@ binary.
 | [the cloudflare target](#deploy-to-cloudflare): its values, its state in R2 with a deploy lock per run, its secrets in the Secrets Store, `stack bootstrap` with the CI's account tokens and `--github`, the generated CI's sign-in, [TypeScript servers on Workers](#servers-on-workers), with their bundles in R2 and the CI's bundle check, [calls between Workers](#calls-between-workers) through service bindings, [buckets on R2](#buckets-on-r2), [databases on D1](#databases-on-d1), migrated from the deploying machine, with sqlite-first databases as SQLite files under `stack dev`, [Postgres databases through Hyperdrive](#databases-on-hyperdrive), pgvector included, migrated from the deploying machine on their origin, APIs over the user model on them and on D1, [TypeScript jobs on Cron Triggers](#jobs-on-cron-triggers), run once through a Workflow for `stack run` and on every deploy, [TypeScript queue workers and behavior workers](#queue-workers-on-cron-triggers) that drain their Postgres queues at each firing of a Cron Trigger or over D1, on up to 25 claim loops a firing, and are woken through a Workflow for a message due sooner, [memory stores on Durable Objects](/superschematic/guides/memory-stores/#on-cloudflare), trace export when the environment's `telemetry` names a collector, and [sites on Workers](#sites-on-workers) static assets | a deploy that has reached Cloudflare; a Hyperdrive config the deploy makes itself |
 | [the embedded target](#build-one-binary): an environment that is one binary, with every Rust server and worker of it in one process, each database a SQLite file under one data directory and the site compiled in; `stack build` with the plans a release records (`--release`), which the binary migrates its files with as it starts; calls between its APIs in the process, with the loopback credential; an API over the user model, its identity store on the database's file; memory stores in the process; each bucket a directory under the data directory; `stack dev` and its console | jobs and derivers in the binary; installing, signing and updating it |
 | [the kubernetes target](#deploy-to-kubernetes): its values, Go, TypeScript and Rust servers as Deployments behind Services with a NetworkPolicy each, jobs as CronJobs, workers and derivers as Deployments with no Service, calls to servers over projected service account tokens, resolution, checks and the rendered Pulumi program | `stack plan` and `stack deploy` on it; job runs on demand and on deploy; workers in drain mode or with a range; databases, buckets, memory stores, sites and apps on it; Ingress and DNS |
+| [the workerd target](#self-host-on-workerd): a TypeScript stack's servers, jobs, workers, D1 and direct-TCP Postgres databases, R2 buckets, memory stores and one site in a composed `wrangler.jsonc` bundle or a multi-isolate `workerd.capnp` one, with its Dockerfile; clustered replicas over a shared bucket (experimental); lowering to Kubernetes; migrations from the deploying machine; `stack dev` over the bundle; and TypeScript servers on `tailscale.host` under `workerd` | derivers and apps on it; jobs and workers in a multi-isolate bundle; TLS and Workers Logs, which `workerd` does not provide |
+| `stack dev --runtime workerd`: a local environment's TypeScript servers, jobs and workers in one local `workerd` process ([TypeScript on workerd](#typescript-on-workerd)) | |
 | [an environment that mixes providers](#mix-providers-in-one-environment): a deployable a setting's `platform` puts on another target's provider, deployed in one program with each provider's credentials, builder, bundle store, site publisher, queue runner, secret store, migration runner and job runner | a guest provider's own values, bootstrap and CI identity |
 | `@requireService` and `@allowService`, the stack's check that every `calls` edge reaches an operation, and each server's check of its callers' credentials against its API's callers field ([service callers](#service-callers)); two signing keys per edge that the deploy rotates ([Key rotation](#key-rotation)) | a platform credential kind, such as a mesh's mTLS identity |
 | [runtime providers](/superschematic/guides/runtime-providers/): a provider slot per environment in the deployable's `env`, checked against the providers its API lists, each deployable's `providers` in `environment.json`, and the refusal of an environment that runs a feature with no provider of the interface it needs, [notifications](/superschematic/guides/notifications/) and [agent runs](/superschematic/guides/agent-runs/) among them ([Environments](#environments)); a generated TypeScript, Go and Rust server that links the providers and builds them into `Deps` | |
@@ -1320,8 +1323,9 @@ way and writes nothing, so it refuses what the build refuses here, each
 problem an error at the file that declares `@stack` (#1130). What reads
 a built output, such as the extensions an app names, stays the build's.
 
-The installed `superschematic` links the gcp, cloudflare and embedded
-targets, so a stack with environments on them builds with it. The core
+The installed `superschematic` links the gcp, cloudflare, kubernetes,
+workerd and embedded targets, so a stack with environments on them builds
+with it. The core
 alone registers only `local`, and a
 stack on a target the binary does not link fails with `unknown-target`.
 
@@ -1482,9 +1486,10 @@ holds, so neither writes a statement by hand:
 
 ## Run it locally
 
-`stack dev` runs an environment on the core's `local` target, or one that
-builds as [one binary](#build-one-binary) as that one process, and stays in
-the foreground until Ctrl-C. Give each secret a value first; `stack dev`
+`stack dev` runs an environment on the core's `local` target, one that
+builds as [one binary](#build-one-binary) as that one process, or one on
+the [workerd target](#self-host-on-workerd) under a local `workerd`, and
+stays in the foreground until Ctrl-C. Give each secret a value first; `stack dev`
 refuses a secret that has none and names the file it reads:
 
 ```sh
@@ -1564,7 +1569,7 @@ leaves it and its data, and prints the `docker rm` that removes it.
 | worker | a Go process, built from its entrypoint module, a TypeScript one, whose `main.ts` Bun runs, or a Rust one, built from its crate with cargo, with its API's config, no `PORT` and `WORKER_CONCURRENCY`; one whatever its `instances`, none when it is off. Its exit stops the environment, as a server's does |
 | app | a process built as its API's server is, with its API's config and `PORT`, started in the wave after its API's servers; ready once a GET of its `readiness` path answers 200, or, with none, once it accepts a TCP connection on its port; none when it is off ([Apps](#apps)) |
 | database | a database on the checkout's one Postgres container for the environment, `postgres:16-alpine` unless `postgresImage` names another, or `pgvector/pgvector:0.8.7-pg16` when a DB service of the stack has a vector column (D84); for a DB schema that lists `sqlite` first, a SQLite file, `<schemas-root>/.superschematic/local/<stack>/<environment>/databases/<database>.sqlite` |
-| bucket | a bucket on the checkout's one fake-gcs-server container for the environment, `fsouza/fake-gcs-server:1.56.1` unless `storageImage` names another |
+| bucket | a bucket on the checkout's one fake-gcs-server container for the environment, `fsouza/fake-gcs-server:1.56.1` unless `storageImage` names another; with `platform: "local.directory"`, a directory `<state directory>/buckets/<bucket>` ([In a directory](/superschematic/guides/buckets/#in-a-directory)) |
 | bucket edge | `SHOP_MEDIA_BUCKET_NAME=shop-media` and `SHOP_MEDIA_BUCKET_ENDPOINT=http://127.0.0.1:<port>`, the emulator's address |
 | memory store | the checkout's one Valkey container for the environment, `valkey/valkey:8.0.2-alpine` unless `memoryStoreImage` names another, shared by every store, with no persistence |
 | memoryStore edge | `SHOP_CACHE_MEMORY_STORE_STORE=shop-cache`, `SHOP_CACHE_MEMORY_STORE_URL=redis://127.0.0.1:<port>/0` and `SHOP_CACHE_MEMORY_STORE_AUTH=none` |
@@ -1595,6 +1600,38 @@ address, `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`, before
 metrics and logs; without it, none starts an exporter.
 [Traces](/superschematic/guides/traces/) shows a collector to run and what
 each deployable sends.
+
+### TypeScript on workerd
+
+`stack dev --runtime workerd` runs a local environment's TypeScript
+servers, jobs and workers as Workers in one `workerd serve --experimental`
+process, in place of a `bun main.ts` each (#1085). The runtime is the
+flag's, else `SUPERSCHEMATIC_LOCAL_RUNTIME`'s, else the environment's
+`local: { runtime: "workerd" }`, else `bun`; `stack run` takes the same
+flag. With it:
+
+- the build writes each TypeScript deployable's `bundle.ts`, and `stack
+  dev` bundles each with Bun into
+  `<state directory>/workerd/bundles/<deployable>`, again only when its
+  sources or its workspace dependencies changed;
+- a SQLite database is a D1 database of that process, whose file
+  `superschematic-migrate` and the console read and migrate in place;
+- a bucket is an R2 bucket and a memory store a `MemoryStoreObject`
+  Durable Object of the process, with no fake-gcs-server or Valkey
+  container, when every deployable that uses it runs on workerd. A bucket
+  in a directory (`local.directory`) is refused, since a Worker opens no
+  directory;
+- a Postgres database stays in the Postgres container, and the Workers
+  connect to it over TCP;
+- a built site is served by the same process, as static assets;
+- a Go or Rust server, a deriver and an app run as processes, as on Bun.
+
+`stack run` in another terminal runs a TypeScript job inside the live
+process, through the control address the process records in
+`<state directory>/workerd/control.json`. `workerd` comes from
+`SUPERSCHEMATIC_WORKERD`, else `PATH`, else, in a superschematic checkout,
+the one `runtime/http/typescript/test/workerd` installs. State is kept under
+`<state directory>/workerd`.
 
 ### The console
 
@@ -1637,7 +1674,8 @@ the migration runner, as it reads a local one's, while the binary holds
 the file: the migration status, a table's rows, and a queue's messages
 with retry and drop. The output page keeps the binary's lines as one
 process, `binary`, since every server and worker of it writes there. The
-binary runs no job, so the console runs none.
+binary runs no job, so the console runs none. An environment on the
+[workerd target](#self-host-on-workerd) runs with no console.
 
 ## What environment.json holds
 
@@ -3086,6 +3124,25 @@ The `workerd` target (`extensions/workerd`, linked in the installed `superschema
 export abstract class SelfHosted {}
 ```
 
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `single` | `single`, or `cluster` (below) |
+| `isolateMode` | `composed` | `composed`, one `wrangler.jsonc` Worker holding every server, or `multi-isolate` (below) |
+| `experimentalCluster` | `false` | the opt-in `mode: "cluster"` requires |
+| `port` | `8080` | the HTTP port `workerd` serves on |
+| `compatibilityDate` | `2026-09-15`, the cloudflare target's | the Workers compatibility date, `YYYY-MM-DD` |
+| `cluster` | none | `{ bucket, port, keySecret }`: the shared bucket, the peer port (`7000`) and the secret holding the cluster key (`Workerd.CLUSTER_KEY`) |
+| `telemetry` | none | `{ endpoint, sampleRatio, headersSecret }`: an OTLP collector the Workers export traces to |
+| `kubernetes` | none | `{ namespace, imageRepository, replicas, cpu, memory, clusterDomain, serviceAccountAnnotations }`: lower to Kubernetes (below); `replicas` 1, `cpu` `500m`, `memory` `512Mi` and `clusterDomain` `cluster.local` unless set |
+
+A server's setting `routePrefix` mounts it under a path of the shared
+origin, and a Postgres database's `urlSecret` names the secret that holds
+its connection string, `Database.<SERVICE>_URL` unless set. A deriver and
+an app are refused: a deriver goes on `kubernetes.deriver` or
+`gcp.cloudrun`, and an app on `kubernetes.deployment`, `gcp.cloudrun` or
+`tailscale.host`, in a [mixed-provider environment](#mix-providers-in-one-environment).
+An environment holds at most one site (`workerd-one-site`).
+
 Building the stack emits a composed bundle under `<output-root>/workerd/<stack>/<environment>/` containing:
 - `entrypoint.ts` — composes every TypeScript server, `MemoryStoreObject`, per-job `JobRun_*` Workflows, per-worker `QueueWake_*` Workflows, and same-origin static `Site` routing.
 - `bundle.ts` — bundles `entrypoint.ts` into `dist/main.js` (+ adjacent `*.wasm` modules) via `bun bundle.ts ./dist` or verifies cleanly with `bun bundle.ts --check`.
@@ -3125,10 +3182,12 @@ When `workerd.kubernetes` is set, resolution lowers to pinned Pulumi `kubernetes
 
 ### Migrations, TLS, observability, and boundaries
 
-- **Postgres (`workerd.postgres`)**: Connects over direct TCP (`<FIELD>_URL`, no Hyperdrive required). `stack deploy` runs `superschematic-migrate apply` against `WORKERD_POSTGRES_URL_<SERVICE>` (or `DATABASE_URL`).
-- **D1 (`workerd.d1`)**: Run `superschematic stack dev --env <workerd-env>` to boot the generated bundle locally and automatically diff and apply SQLite D1 migrations over the live admin hook. During `stack deploy`, `extensions/workerd` runs expand and contract phases automatically against `POST <WORKERD_ADMIN_URL>/__superschematic/admin/d1-migrate` authenticated with `WORKERD_MIGRATE_TOKEN`.
-- **Multi-isolate `.capnp` mode (`isolateMode: "multi-isolate"`)**: Set `workerd: { mode: "single", isolateMode: "multi-isolate" }` to emit a `workerd.capnp` topology with a lightweight edge `router` isolate and separate V8 isolates (`dist/<server>/main.js`) per server — each holding strictly its own bindings and secrets and calling downstream servers over Cap'n Proto service bindings.
-- **Tailscale BYO hosts (`tailscale.host` with `runtime: "workerd"`)**: Place a TypeScript server on `tailscale.host` with `runtime: "workerd"` to ship a deterministic `workerd` bundle tarball over Tailscale SSH under `systemd` or `launchd` with atomic symlink rollout and `/healthz` rollback. Setting `workerd: { clusterBucket: "s3://...", clusterPort: 7000 }` automatically binds `--cluster-addr` / `--cluster-advertise` to each peer's private Tailscale IPv4 (`tailscale ip -4`) and synthesizes least-privilege peer-to-peer ACL grants on the cluster port.
+- **Postgres (`workerd.postgres`)**: A database whose DB service lists `postgres` first. Its Workers connect over direct TCP with `workersPostgresPool` from the connection string in the database's secret (`<FIELD>_URL`, no Hyperdrive required, #1084). `stack deploy` runs `superschematic-migrate apply`, from the deploying machine, against `WORKERD_POSTGRES_URL_<SERVICE>` (or `DATABASE_URL`), and refuses to start without one of them or the runner.
+- **D1 (`workerd.d1`)**: A database whose DB service lists `sqlite` first. During `stack deploy`, `extensions/workerd` runs the expand and contract phases against `POST <admin URL>/__superschematic/admin/d1-migrate` with `Authorization: Bearer $WORKERD_MIGRATE_TOKEN`. The admin URL is `WORKERD_ADMIN_URL`, else `https://<environment domain>`, else, in single mode without `kubernetes`, `http://127.0.0.1:<port>`. The running bundle answers the hook only when its own `WORKERD_MIGRATE_TOKEN` binding holds the same token, and 404 otherwise.
+- **Run it locally**: `superschematic stack dev --environment <workerd-env>` (or the stack's one workerd environment, when it has no local one and builds no binary) builds the stack, runs `bun bundle.ts ./dist` in the bundle's directory, and starts `workerd serve --experimental` on `127.0.0.1:<port>` with the bundle's `wrangler.jsonc` (or `workerd.capnp`). Its data lives in the environment's state directory, `workerd-data` (a multi-isolate bundle keeps it in the bundle's `data/`). Once `workerd` answers, it applies each D1 database's migrations through the admin hook with a token it makes for the run (or `WORKERD_MIGRATE_TOKEN`). It needs Bun, and `workerd` from `SUPERSCHEMATIC_WORKERD`, `PATH`, or a `node_modules/.bin` above the project or the output root. `--remove-data` removes `workerd-data` on exit. It serves no console.
+- **Multi-isolate `.capnp` mode (`isolateMode: "multi-isolate"`)**: Set `workerd: { mode: "single", isolateMode: "multi-isolate" }` to emit a `workerd.capnp` topology with a lightweight edge `router` isolate and separate V8 isolates (`dist/<server>/main.js`) per server — each holding strictly its own bindings and secrets and calling downstream servers over Cap'n Proto service bindings. The multi-isolate bundle wires the servers, their D1, R2 and memory store bindings and the site; it wires no job or worker. Cluster mode refuses it (`workerd-cluster-opt-in`): bucket-backed clustering runs the composed `wrangler.jsonc`.
+- **Secrets**: each `Secret<T>` a Worker reads is a `secrets_store_secrets` binding that `workerd` reads from the process environment variable `WORKERD_SECRET_<NAME>` at start.
+- **Tailscale BYO hosts (`tailscale.host` with `runtime: "workerd"`)**: Place a TypeScript server on `tailscale.host` with `runtime: "workerd"` to ship a deterministic `workerd` bundle tarball over Tailscale SSH under `systemd` or `launchd` with atomic symlink rollout and `/healthz` rollback. The host runs its own `workerd` (`workerd.workerdBin`, `workerd` on its `PATH` by default) with its data in `workerd.dataDir`, `<installDir>/data/<server>` by default. Setting `workerd: { clusterBucket: "s3://...", clusterPort: 7000 }` automatically binds `--cluster-addr` / `--cluster-advertise` to each peer's private Tailscale IPv4 (`tailscale ip -4`) and synthesizes least-privilege peer-to-peer ACL grants on the cluster port.
 - **TLS & Observability**: `workerd` does not terminate ACME TLS or emit Workers Logs; terminate TLS at your Ingress, Gateway, Caddy, or Tailscale layer, and configure `workerd.telemetry` to export OTLP traces via `workers-telemetry.ts`.
 - **Unsupported primitives & security boundary**: Cloudflare KV and Cloudflare Queues are refused by policy (`workerd-no-kv-or-cf-queues`). Because `workerd` is not a hardened multi-tenant sandbox for untrusted code without a VM/OS boundary, binding an untrusted `agent-runs` sandbox provider on `workerd` is refused (`workerd-no-untrusted-sandbox`).
 
@@ -3589,7 +3648,14 @@ from its parent's stack through a stack reference.
 Each step of the deploy order is one targeted `up` of that program, and
 the last step that holds nodes updates the whole program, which deletes
 what the graph dropped. Migrations, and the jobs that run on every
-deploy, run between steps, outside the graph.
+deploy, run between steps, outside the graph. A targeted step also
+targets what Pulumi would destroy alongside it: the dependents of a node
+the graph dropped, and the old half of a replacement an earlier failed
+run left marked for deletion (#1027). Before a targeted step, the
+provisioner moves the stack state's resources from an old pinned default
+provider to the one the program now pins, as when pulumi-cloudflare went
+from 6.22.0 to 6.25.0, so the step does not fail on a provider the
+program no longer registers (#1147).
 The release pins the `pulumi` CLI at the Go SDK's version,
 `PULUMI_VERSION` in `tools.env`.
 
