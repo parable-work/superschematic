@@ -995,7 +995,15 @@ the manifest. What is a provider's own follows the provider.
   secret store, and plan, deploy, destroy and outputs hand each to the one
   program. A call of a guest target's seam carries its provider's
   credentials in `registry.Run.Env`, since the deploying process signs in
-  to the environment's target.
+  to the environment's target, and the seam reads a variable there before
+  the process's environment: each cloudflare seam that is handed a run
+  (its migration and queue runner, job runner, builder, bundle and site
+  stores, state store and `PreDestroy`) reads `CLOUDFLARE_API_TOKEN` and
+  a Hyperdrive origin's variable so. Bootstrap and the secret store are
+  handed no run; the core calls only the environment's target's
+  bootstrap. gcp's seams sign in through application default
+  credentials, which no variable of a run carries, and its platforms name
+  no credentials.
 - **Builds and pins.** A guest's deployable is built, published and fetched
   through its guest target's seams: its image through that target's
   builder, its bundle through that target's bundle store. Pins are the
@@ -1018,6 +1026,12 @@ the manifest. What is a provider's own follows the provider.
   that serves it, readied once per target (`MigrationPreparer`), so a D1
   database migrates through the cloudflare target's runner beside a Cloud
   SQL one through gcp's. A job runs through its target's job runner.
+- **Destroy.** `stack destroy` has the environment's target's
+  `PreDestroy` ready the run, then each guest target's, once per target
+  in the order `guests` names them, with that provider's credentials in
+  the run, before the one program is destroyed; the first failure stops
+  the destroy. A parameterized member's R2 buckets on a cloudflare guest
+  are emptied so, as they are when cloudflare is the target.
 - **Policy rules.** Each rule sees its own provider's part of the
   environment: the target's rules leave a guest's deployables and the
   nodes they own alone, and each guest target's rules run over its guest's
@@ -1034,7 +1048,9 @@ shop-pricing's SQLite database on its database platform.
 `internal/stackdeploy`'s `TestDeployDrivesEachProvidersSeams` deploys
 GuestShop through both targets' fakes, `TestDeployPublishesAGuestsSite`
 publishes GuestSiteShop's site through the guest's, and
-`TestRunQueueReachesAGuestsDatabase` runs `stack queue` on pricing-db.
+`TestRunQueueReachesAGuestsDatabase` runs `stack queue` on pricing-db,
+and `TestDestroyReadiesEachGuest` has the guest target's `PreDestroy`
+ready Staging after the fake target's.
 
 Not built yet, each refused or left as it was:
 
@@ -1044,10 +1060,8 @@ Not built yet, each refused or left as it was:
 - a guest's bootstrap, which a guest target whose seams need cloud storage
   first, as the cloudflare target's bundle store does, would run beside
   the environment's target's;
-- a guest's `PreDestroy`, and its CI identity in the generated workflow,
-  which signs in to the environment's target alone;
-- reading `Run.Env` in the cloudflare target's seams, which read the
-  process's environment.
+- a guest's CI identity in the generated workflow, which signs in to the
+  environment's target alone.
 
 ### 6.3 Target
 

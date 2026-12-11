@@ -55,6 +55,7 @@ func (r migrationRunner) RunQueue(ctx context.Context, req registry.QueueRequest
 	if err := req.Check(); err != nil {
 		return nil, err
 	}
+	r.ext = r.ext.forRun(req.Run)
 	env := req.Run.Environment
 	d := env.Deployable(req.Database)
 	switch d.Platform {

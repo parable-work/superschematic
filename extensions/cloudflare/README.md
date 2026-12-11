@@ -165,7 +165,12 @@ Every command reads the token from `CLOUDFLARE_API_TOKEN` and the state's
 passphrase from `PULUMI_CONFIG_PASSPHRASE`; `stack bootstrap` also reads
 its own state's passphrase from `SUPERSCHEMATIC_BOOTSTRAP_PASSPHRASE`,
 which no CI job holds. On the cloudflare target the
-DNS platform names no credential: the run's token carries the zone.
+DNS platform names no credential: the run's token carries the zone. A
+seam handed a run (the migration and queue runner, job runner, builder,
+bundle, site and state stores, and `PreDestroy`) reads each variable from
+the run's `Env` before the shell's: when the target serves a guest of an
+environment whose target is another provider's, the deploy hands the
+guest's credentials there (`registry.Run.Env`, #643).
 
 ## Servers on Workers
 

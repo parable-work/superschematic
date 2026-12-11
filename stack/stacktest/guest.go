@@ -64,6 +64,7 @@ type GuestExtension struct {
 	Jobs       *FakeJobs
 	Sites      *FakeSites
 	Queues     *FakeQueues
+	PreDestroy *FakePreDestroy
 
 	mu     sync.Mutex
 	tokens []string
@@ -114,11 +115,15 @@ func (e *GuestExtension) Register(r *registry.Registry) error {
 	if e.Queues == nil {
 		e.Queues = &FakeQueues{}
 	}
+	if e.PreDestroy == nil {
+		e.PreDestroy = &FakePreDestroy{}
+	}
 	e.Migrations.log = e.Log
 	e.Bundles.log = e.Log
 	e.Jobs.log = e.Log
 	e.Sites.log = e.Log
 	e.Queues.log = e.Log
+	e.PreDestroy.log = e.Log
 	credentials := func(ctx registry.PlatformContext) []ir.PlatformCredential {
 		return []ir.PlatformCredential{{
 			Secret:      GuestTokenSecret(ctx.Environment),
@@ -198,6 +203,7 @@ func (e *GuestExtension) Register(r *registry.Registry) error {
 		Jobs:       guestJobs{e},
 		Sites:      guestSites{e},
 		Queues:     guestQueues{e},
+		PreDestroy: guestPreDestroy{e},
 	})
 }
 
@@ -311,6 +317,17 @@ var _ registry.QueueRunner = guestQueues{}
 func (q guestQueues) RunQueue(ctx context.Context, req registry.QueueRequest) ([]byte, error) {
 	q.e.saw("queue "+req.Database, req.Run)
 	return q.e.Queues.RunQueue(ctx, req)
+}
+
+// guestPreDestroy is the guest's destroy preparer: the fake preparer, and
+// the token each call saw.
+type guestPreDestroy struct{ e *GuestExtension }
+
+var _ registry.DestroyPreparer = guestPreDestroy{}
+
+func (p guestPreDestroy) PrepareDestroy(ctx context.Context, run registry.Run, log io.Writer) error {
+	p.e.saw("prepare destroy", run)
+	return p.e.PreDestroy.PrepareDestroy(ctx, run, log)
 }
 
 // PricingDB is the SQLite DB service of GuestShop's shop-pricing.
