@@ -297,6 +297,9 @@ signal stream as server-sent events and the MCP endpoint, whose tools
 are the caller's live types' beside `plan` and `publish`. A tool that
 asks runs only once the person confirms the call, as in
 [development mode](/superschematic/guides/development-mode/#confirming-a-tool-that-asks).
+The tools carry the core's invocation policy, or an extension's that the
+host gives with `Runtime::with_invocation_policy`; `plan` and `publish`
+take its default.
 The server's key is drawn when it starts and its claims kept in its
 process, so servers that share a database pass one key and a shared store
 with `Options::with_confirmations`.

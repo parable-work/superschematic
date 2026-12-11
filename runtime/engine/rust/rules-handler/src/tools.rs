@@ -17,19 +17,24 @@
 //! Each tool comes with its call (`{"kind", "type", "use", "operation"}`),
 //! which [`request_of`] turns into the request a call with arguments makes.
 //!
-//! Each tool's `_meta` carries its MCP invocation policy under the core's
-//! key, `invocationPolicy` (D81, D93): an operation's is what its
-//! behavior's declaration says, and every other tool's the default,
-//! `auto`, as a compiled API's table operations and behavior operations
-//! get it. A tool whose policy [`confirms`] is marked `"confirm": true`
-//! beside its call, and its input schema takes the optional
-//! [`CONFIRMATION_ARGUMENT`]: the host's MCP endpoint runs a call of it
-//! only once the person confirms the call, as a generated server's does.
+//! Each tool's `_meta` carries its MCP invocation policy (D81, D93) under
+//! the key of the policy the declarations are read by
+//! ([`Declarations::invocation_policy`](crate::Declarations::invocation_policy)):
+//! the core's, `invocationPolicy`, unless the host gave an extension's,
+//! as acme's `confirm`. An operation's value is what its behavior's
+//! declaration says, and every other tool's the policy's default (the
+//! core's `auto`), as a compiled API's table operations and behavior
+//! operations get it. A tool whose value the policy confirms is marked
+//! `"confirm": true` beside its call, and its input schema takes the
+//! optional [`CONFIRMATION_ARGUMENT`]: the host's MCP endpoint runs a call
+//! of it only once the person confirms the call, as a generated server's
+//! does.
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Action as CoreAction, Refusal};
 
 use crate::access::{Action, Question};
+use crate::declarations::InvocationPolicy;
 use crate::document::{Kind, Model};
 use crate::handler::{done, take, Context, Handler, HandlerStep, Reads, Request};
 
@@ -52,15 +57,15 @@ pub const INVOCATION_ASK: &str = "ask";
 /// `CONFIRMATION_ARGUMENT`.
 pub const CONFIRMATION_ARGUMENT: &str = "confirmationToken";
 
-/// Whether an MCP endpoint runs a tool whose invocation policy is `value`
-/// only once the person confirms the call (D93). Development mode reads
-/// the core's policy, under which `ask` confirms and `auto` does not; it
-/// has no registry to read an extension's policy from, so a value the
-/// core's does not hold, such as acme's `always`, confirms as well. That
-/// is D93's rule for a policy that lists no `Confirm`: ask before more
-/// calls rather than fewer.
+/// Whether an MCP endpoint runs a tool whose value under the core's
+/// invocation policy is `value` only once the person confirms the call
+/// (D93): `ask` confirms, and `auto` and none do not. A value the core's
+/// policy does not hold, such as acme's `always` when the host gave no
+/// extension's policy, confirms as well: ask before more calls rather
+/// than fewer. [`InvocationPolicy::confirms`] reads a value under an
+/// extension's.
 pub fn confirms(value: &str) -> bool {
-    !value.is_empty() && value != INVOCATION_AUTO
+    InvocationPolicy::core().confirms(value)
 }
 
 /// The input schema of a tool that confirms, with the optional argument a
@@ -182,7 +187,20 @@ pub fn annotations(read_only: bool, additive: bool, idempotent: bool) -> Value {
     })
 }
 
+/// The `_meta` of a tool whose value under `policy` is `value`, or the
+/// policy's default for none: the value under the policy's key.
+pub fn invocation_meta(policy: &InvocationPolicy, value: &str) -> Value {
+    let mut meta = Map::new();
+    meta.insert(
+        policy.key.clone(),
+        Value::from(policy.value_of(value).to_owned()),
+    );
+    Value::Object(meta)
+}
+
+/// A tool whose invocation policy is `policy`'s default.
 fn tool(
+    policy: &InvocationPolicy,
     name: String,
     title: String,
     description: String,
@@ -191,19 +209,23 @@ fn tool(
     call: Value,
 ) -> Value {
     tool_asking(
+        policy,
         name,
         title,
         description,
         input_schema,
         read_only,
-        INVOCATION_AUTO,
+        "",
         call,
     )
 }
 
-/// A tool whose invocation policy is `invocation`; one that [`confirms`]
-/// is marked and takes the confirmation argument.
+/// A tool whose invocation policy is `invocation` under `policy`, the
+/// policy's default for none; one the policy confirms is marked and takes
+/// the confirmation argument.
+#[allow(clippy::too_many_arguments)]
 fn tool_asking(
+    policy: &InvocationPolicy,
     name: String,
     title: String,
     description: String,
@@ -212,12 +234,7 @@ fn tool_asking(
     invocation: &str,
     call: Value,
 ) -> Value {
-    let invocation = if invocation.is_empty() {
-        INVOCATION_AUTO
-    } else {
-        invocation
-    };
-    let confirm = confirms(invocation);
+    let confirm = policy.confirms(invocation);
     let input_schema = if confirm {
         with_confirmation_argument(input_schema)
     } else {
@@ -230,7 +247,7 @@ fn tool_asking(
             "description": description,
             "inputSchema": input_schema,
             "annotations": annotations(read_only, false, false),
-            "_meta": {INVOCATION_KEY: invocation},
+            "_meta": invocation_meta(policy, invocation),
         },
         "call": call,
     });
@@ -365,8 +382,10 @@ impl Handler<'_> {
         let Some(live) = self.live(reads)? else {
             return Ok(take(reads).wait());
         };
+        let policy = self.declarations().invocation_policy();
         let mut tools = vec![
             tool(
+                policy,
                 "list_schemas".into(),
                 "List schemas".into(),
                 "The types with a live version, each with its version.".into(),
@@ -375,6 +394,7 @@ impl Handler<'_> {
                 json!({"kind": "types"}),
             ),
             tool(
+                policy,
                 "describe_schema".into(),
                 "Describe schema".into(),
                 "A type's live version: its key, fields with their filters, owned and computed fields, and each use with its operations.".into(),
@@ -383,6 +403,7 @@ impl Handler<'_> {
                 json!({"kind": "describe"}),
             ),
             tool(
+                policy,
                 "define_schema".into(),
                 "Define schema".into(),
                 "Keeps a schema document as its type's draft; publish_schema makes it live.".into(),
@@ -391,6 +412,7 @@ impl Handler<'_> {
                 json!({"kind": "define"}),
             ),
             tool(
+                policy,
                 "publish_schema".into(),
                 "Publish schema".into(),
                 "Makes a type's draft its next version. With no compatibility rule: stored rows the version no longer describes are refused unless discard deletes them.".into(),
@@ -408,6 +430,7 @@ impl Handler<'_> {
             let call = |kind: &str| json!({"kind": kind, "type": name});
             if self.may(context, Action::Write, name, None) {
                 tools.push(tool(
+                    policy,
                     format!("{snake}_create"),
                     format!("Create {name}"),
                     format!("Creates a {name}: its own fields, and each use's create parameters by its id."),
@@ -421,6 +444,7 @@ impl Handler<'_> {
             }
             if self.may(context, Action::Read, name, None) {
                 tools.push(tool(
+                    policy,
                     format!("{snake}_get"),
                     format!("Get {name}"),
                     format!("Reads one {name} by its key, with its owned and computed fields."),
@@ -429,6 +453,7 @@ impl Handler<'_> {
                     call("get"),
                 ));
                 tools.push(tool(
+                    policy,
                     format!("{snake}_list"),
                     format!("List {name}"),
                     format!("A page of {name} rows a filter keeps, in a sort's order: describe_schema gives each field's filters."),
@@ -447,6 +472,7 @@ impl Handler<'_> {
             }
             if self.may(context, Action::Write, name, None) {
                 tools.push(tool(
+                    policy,
                     format!("{snake}_update"),
                     format!("Update {name}"),
                     format!("A merge patch of a {name}'s own fields."),
@@ -458,6 +484,7 @@ impl Handler<'_> {
                     call("update"),
                 ));
                 tools.push(tool(
+                    policy,
                     format!("{snake}_delete"),
                     format!("Delete {name}"),
                     format!("Deletes a {name}, and what its relations' deletes reach."),
@@ -523,6 +550,7 @@ impl Handler<'_> {
                     operation.description.clone()
                 };
                 tools.push(tool_asking(
+                    policy,
                     handle,
                     format!("{name}: {}", operation.name),
                     description,
@@ -864,9 +892,33 @@ mod tests {
     }
 
     fn product_tools(declared: Value) -> BTreeMap<String, Value> {
+        product_tools_under(declared, None)
+    }
+
+    /// acme's invocation policy, as its extension registers it: `confirm`,
+    /// `never` by default, `always` confirmed.
+    fn acme_policy() -> InvocationPolicy {
+        InvocationPolicy {
+            extension: "acme".into(),
+            key: "confirm".into(),
+            values: vec!["never".into(), "always".into()],
+            default: "never".into(),
+            confirm: vec!["always".into()],
+        }
+    }
+
+    fn product_tools_under(
+        declared: Value,
+        policy: Option<InvocationPolicy>,
+    ) -> BTreeMap<String, Value> {
         let core = superschematic_rules_behaviors::core_declaring(std::slice::from_ref(&declared))
             .expect("the core runs acme.Rating");
-        let declarations = Declarations::ported_with(&[declared]).expect("the files read");
+        let mut declarations = Declarations::ported_with(&[declared]).expect("the files read");
+        if let Some(policy) = policy {
+            declarations = declarations
+                .with_invocation_policy(policy)
+                .expect("the policy is well formed");
+        }
         let handler = Handler::new(&core, &declarations);
         let mut store = MemoryStore::new();
         let context = Context::new(Caller::new("alice", Vec::<String>::new()), 1_000, "r1", 1);
@@ -927,5 +979,73 @@ mod tests {
             );
         }
         assert!(tools.contains_key("product_delete") && tools.contains_key("publish_schema"));
+    }
+
+    #[test]
+    fn an_extensions_policy_is_read_under_its_key_with_its_default() {
+        // acme.Rating's rate says always, which acme's policy confirms.
+        let tools = product_tools_under(rating(None), Some(acme_policy()));
+        let rate = &tools["product_rate"];
+        assert_eq!(rate["confirm"], true, "{rate}");
+        assert_eq!(rate["tool"]["_meta"], json!({"confirm": "always"}));
+        assert_eq!(
+            rate["tool"]["inputSchema"]["properties"][CONFIRMATION_ARGUMENT]["type"],
+            "string"
+        );
+        // Every other tool takes the policy's default under its key.
+        for (name, entry) in tools.iter().filter(|(name, _)| *name != "product_rate") {
+            assert!(entry.get("confirm").is_none(), "{name}");
+            assert_eq!(
+                entry["tool"]["_meta"],
+                json!({"confirm": "never"}),
+                "{name}"
+            );
+        }
+        // never is acme's default, which runs as called; read under the
+        // core's policy, which does not hold it, it would ask.
+        let tools = product_tools_under(rating(Some("never")), Some(acme_policy()));
+        assert!(tools["product_rate"].get("confirm").is_none());
+        assert_eq!(
+            tools["product_rate"]["tool"]["_meta"],
+            json!({"confirm": "never"})
+        );
+        let tools = product_tools(rating(Some("never")));
+        assert_eq!(tools["product_rate"]["confirm"], true);
+        // A policy that lists no confirmed values confirms every value but
+        // its default.
+        let mut policy = acme_policy();
+        policy.values.push("review".into());
+        policy.confirm.clear();
+        assert!(policy.confirms("always") && policy.confirms("review"));
+        assert!(!policy.confirms("never") && !policy.confirms(""));
+        let tools = product_tools_under(rating(Some("review")), Some(policy));
+        assert_eq!(tools["product_rate"]["confirm"], true);
+    }
+
+    #[test]
+    fn a_policy_the_registry_would_refuse_is_refused() {
+        let declarations = Declarations::ported();
+        for (change, message) in [
+            (
+                (|policy: &mut InvocationPolicy| policy.key = "handle".into())
+                    as fn(&mut InvocationPolicy),
+                "a key @mcp already uses",
+            ),
+            (|policy| policy.key = "1st".into(), "must be a letter"),
+            (|policy| policy.values.clear(), "lists no values"),
+            (|policy| policy.values.push("Never".into()), "lowercase"),
+            (|policy| policy.values.push("never".into()), "twice"),
+            (|policy| policy.default = "sometimes".into(), "default"),
+            (|policy| policy.confirm = vec!["ask".into()], "confirms"),
+        ] {
+            let mut policy = acme_policy();
+            change(&mut policy);
+            let refused = declarations
+                .clone()
+                .with_invocation_policy(policy)
+                .expect_err(message);
+            assert!(refused.contains(message), "{refused}");
+        }
+        assert_eq!(declarations.invocation_policy(), &InvocationPolicy::core());
     }
 }

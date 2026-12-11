@@ -507,3 +507,37 @@ test("a tool whose policy asks is the one the transport confirms, and a call tha
   expect(await tools.check('product_rate', { id: 'p1', params: { stars: 4 } })).toBeUndefined();
   expect(await tools.check('product_rate', { params: { stars: 4 } })).toMatchObject({ problem: { status: 400, requestId: 'm2' } });
 });
+
+test("an extension's registered invocation policy is the one the tools are read by", async () => {
+  // acme's policy: confirm, never by default, always confirmed.
+  const acme = { extension: 'acme', key: 'confirm', values: ['never', 'always'], default: 'never', confirm: ['always'] };
+  const transcript = JSON.parse(readFileSync(join(checkout, 'runtime/engine/testdata/rules/acme-rating.transcript.json'), 'utf8')) as { declarations: { operations: { invocationPolicy?: string }[] }[] };
+  const toolsOf = async (rate: string | undefined) => {
+    const handler = loadHandlerSync();
+    const declared = structuredClone(transcript.declarations);
+    if (rate !== undefined) declared[0]!.operations[0]!.invocationPolicy = rate;
+    handler.declare(declared, acme);
+    // A declare without a policy keeps the one given.
+    handler.declare([]);
+    const host = new Dev(handler, new SqliteStore(openSqlite(':memory:'), handler.layout()), { clock: () => 1_767_225_600_000 });
+    const me: Caller = { subject: 'alice', permissions: [] };
+    const product = { name: 'Product', fields: [{ name: 'title', typeRef: { name: 'string' } }], behaviors: [{ name: 'acme.Rating', config: { maxStars: 5 } }] };
+    await host.request(me, { kind: 'define', document: product });
+    await host.request(me, { kind: 'publish', type: 'Product' });
+    return host.tools(me);
+  };
+  const entries = await toolsOf(undefined);
+  for (const entry of entries) {
+    if (entry.tool.name === 'product_rate') {
+      expect(entry.confirm).toBe(true);
+      expect(entry.tool._meta).toEqual({ confirm: 'always' });
+    } else {
+      expect(entry.confirm).toBeUndefined();
+      expect(entry.tool._meta).toEqual({ confirm: 'never' });
+    }
+  }
+  // never, acme's default, runs as called.
+  const never = await toolsOf('never');
+  expect(never.filter(entry => entry.confirm === true)).toEqual([]);
+  expect(() => loadHandlerSync().declare([], { ...acme, default: 'sometimes' })).toThrow(/default/);
+});

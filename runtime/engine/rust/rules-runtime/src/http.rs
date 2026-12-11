@@ -432,8 +432,15 @@ impl Runtime {
             };
         let can_publish = self.may_publish_any_in(namespace, caller);
         if can_publish {
-            for tool in crate::tools() {
-                let kind = tool["name"].as_str().unwrap_or_default();
+            // plan and publish run as called: the invocation policy's
+            // default, under its key, as every tool carries it (D93).
+            let meta = superschematic_rules_handler::tools::invocation_meta(
+                self.declarations.invocation_policy(),
+                "",
+            );
+            for mut tool in crate::tools() {
+                let kind = tool["name"].as_str().unwrap_or_default().to_owned();
+                tool["_meta"] = meta.clone();
                 offered.push(json!({
                     "tool": tool,
                     "call": { "kind": kind },

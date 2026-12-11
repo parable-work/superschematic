@@ -35,7 +35,10 @@ setInterval(() => dev.runDue(), 1000);
   routes (`dev.http`), a typed `dev.request`, the event stream, and the
   tools (`dev.tools`, `dev.callTool`, `dev.mcpTools`). `dev.mcpTools`
   names the tools whose policy asks (`confirms`, D93), whose calls the
-  transport confirms with the `McpConfirmations` the host gives it.
+  transport confirms with the `McpConfirmations` the host gives it. The
+  tools carry the core's invocation policy unless `declare` is given an
+  extension's (`handler.declare(files, invocationPolicy)`), as the
+  registry of the project's compiler holds it.
 - A store's answer carries a column's JSON text into the module as it is,
   so a number wider than a double reaches the handler unrounded. A unit's
   values come back through `JSON.parse`; pass `codec` for a lossless one.
