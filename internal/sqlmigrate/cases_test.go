@@ -1013,6 +1013,16 @@ var planCases = []planCase{
 		typeNamed(s, "Part").SQLName = "recipe_section"
 		typeNamed(s, "PartReleased").SQLName = sqlutil.ReleasedTableName(typeNamed(s, "Part"))
 	}},
+	// A changed @column on a graph member's content field and on its
+	// relation to the root renames the member's columns and the released
+	// table's copies of them, with what is named after them (#661); the
+	// content column's rename is a history hazard of the graph.
+	{name: "graph-member-rename-column-by-override", noSQLite: "the version graph fixture is @versioned", base: filepath.Join(sqlgenFixtures, "fixture-version-graph-db"), after: func(s *ir.Schema) {
+		for _, name := range []string{"Part", "PartReleased"} {
+			fieldNamed(s, name, "heading").SQLName = "part_heading"
+			fieldNamed(s, name, "recipe").SQLName = "part_recipe_id"
+		}
+	}},
 	// A field leaves the content and no column changes: a step with no SQL.
 	{name: "graph-content-exclude", noSQLite: "the version graph fixture is @versioned", base: filepath.Join(sqlgenFixtures, "fixture-version-graph-db"), after: func(s *ir.Schema) {
 		fieldNamed(s, "Note", "body").ConflictUnit = ir.ConflictUnitExcluded
