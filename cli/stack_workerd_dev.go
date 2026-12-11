@@ -20,6 +20,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/parable-work/superschematic/internal/console"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stack/local"
@@ -37,12 +38,27 @@ const (
 // runStackDevWorkerd runs an environment targeting `workerd` directly on this
 // machine using the generated composed (`wrangler.jsonc`) or multi-isolate
 // (`workerd.capnp`) bundle, with local D1/R2/DO state persisted under the
-// environment's state directory until Ctrl-C.
+// environment's state directory until Ctrl-C. It serves the console over
+// the D1 databases' files (workerdConsoleLive) unless --console-port is 0.
 func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvironment, flags *stackDevFlags) error {
 	out := cmd.OutOrStdout()
 	stateDir, err := local.EnsureStateDir(p.schemasRoot, env.Stack, env.Environment)
 	if err != nil {
 		return err
+	}
+	// The console keeps stack dev's lines, and workerd's as the lines of
+	// console.WorkerdProcess.
+	consoleAt, err := consolePort(flags, p.schemasRoot, env)
+	if err != nil {
+		return err
+	}
+	var output *console.OutputLog
+	workerdOut, workerdErr := out, cmd.ErrOrStderr()
+	if consoleAt > 0 {
+		output = console.NewOutputLog(0)
+		out = output.Tee(out)
+		workerdOut = output.TeeProcess(workerdOut, console.WorkerdProcess)
+		workerdErr = output.TeeProcess(workerdErr, console.WorkerdProcess)
 	}
 	dataDir := filepath.Join(stateDir, "workerd-data")
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
@@ -117,8 +133,8 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	run := exec.Command(workerdBin, args...)
 	run.Dir = bundleDir
 	run.Env = append(os.Environ(), workerdDevMigrateEnv+"="+migrateToken)
-	run.Stdout = out
-	run.Stderr = cmd.ErrOrStderr()
+	run.Stdout = workerdOut
+	run.Stderr = workerdErr
 	if err := run.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", workerdBin, err)
 	}
@@ -134,7 +150,8 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 
 	// Apply local D1 SQLite migrations via the live admin hook so the dev
 	// database always matches the current schema.
-	if err := migrateWorkerdDevD1Databases(ctx, out, p, env, stateDir, baseURL, migrateToken); err != nil {
+	hosted, err := migrateWorkerdDevD1Databases(ctx, out, p, env, stateDir, baseURL, migrateToken)
+	if err != nil {
 		_ = run.Process.Signal(syscall.SIGTERM)
 		if waitErr := <-done; waitErr != nil {
 			var exitErr *exec.ExitError
@@ -147,6 +164,20 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 
 	_, _ = fmt.Fprintf(out, "\nStack %s environment %s running on workerd (%s):\n  url     %s\n  data    %s\nPress Ctrl-C to stop.\n",
 		env.Stack, env.Environment, configLabel, baseURL, dataDir)
+	// The console reads the D1 databases' files workerd holds, and
+	// changes nothing.
+	if consoleAt > 0 {
+		files, err := workerdD1Files(env, bundleDir, dataDir, isMultiIsolate)
+		if err != nil {
+			_, _ = fmt.Fprintf(out, "\nConsole: not served (the D1 databases' files: %v); the environment runs without it\n", err)
+		} else {
+			live := workerdConsoleLive{
+				files:  local.SQLiteFiles{Environment: env, Files: files},
+				models: filepath.Join(stateDir, workerdModelsDir),
+			}
+			defer startConsole(ctx, out, consoleAt, workerdConsoleEnvironment(env), hosted, live, output)()
+		}
+	}
 
 	var runErr error
 	select {
@@ -169,7 +200,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 		if err := os.RemoveAll(dataDir); err != nil {
 			runErr = errors.Join(runErr, err)
 		}
-		if err := os.RemoveAll(filepath.Join(stateDir, "workerd-models")); err != nil {
+		if err := os.RemoveAll(filepath.Join(stateDir, workerdModelsDir)); err != nil {
 			runErr = errors.Join(runErr, err)
 		}
 	}
@@ -243,7 +274,8 @@ func migrateWorkerdDevD1Databases(
 	p *stackProject,
 	env *ir.ResolvedEnvironment,
 	stateDir, baseURL, token string,
-) error {
+) (map[string]console.Service, error) {
+	hosted := map[string]console.Service{}
 	var d1Services []struct {
 		deployable string
 		service    string
@@ -284,27 +316,34 @@ func migrateWorkerdDevD1Databases(
 		}
 	}
 	if len(d1Services) == 0 {
-		return nil
+		return hosted, nil
 	}
 
 	version, err := openSchemaVersion(p.servicesRoot, p.names, p.reg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer version.close()
 
-	modelsDir := filepath.Join(stateDir, "workerd-models")
+	modelsDir := filepath.Join(stateDir, workerdModelsDir)
 	client := &http.Client{Timeout: 30 * time.Second}
 	for _, item := range d1Services {
 		to, err := version.model(item.service, sqlmigrate.SQLite)
 		if err != nil {
-			return fmt.Errorf("load SQLite model for %s: %w", item.service, err)
+			return nil, fmt.Errorf("load SQLite model for %s: %w", item.service, err)
 		}
 		if err := applyWorkerdDevD1Migration(ctx, client, out, modelsDir, baseURL, token, item.service, item.binding, to); err != nil {
-			return err
+			return nil, err
 		}
+		// model loaded the schema, so this reads it back; the console
+		// describes each D1 database with both.
+		schema, _, err := version.load(item.service)
+		if err != nil {
+			return nil, err
+		}
+		hosted[item.service] = console.Service{Schema: schema, Model: to}
 	}
-	return nil
+	return hosted, nil
 }
 
 func applyWorkerdDevD1Migration(

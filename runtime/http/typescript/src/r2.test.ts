@@ -17,7 +17,9 @@ import {
 D54's Bucket over an R2 binding (D64, section 18.7): objects through the
 binding, which a fake holds in memory as R2 would, and V4 URLs presigned
 for R2's S3 API with WebCrypto, held to AWS's published example of a
-presigned URL.
+presigned URL. The workerd harness's wrangler-r2-workflows fixture runs
+the same bucket over workerd's own local R2 binding, ifAbsent's
+conditional put among it (D142, #595).
 */
 
 /** An r2_bucket binding over a map, which lists in key order and pages by an opaque cursor, as R2 does. */

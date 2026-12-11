@@ -123,6 +123,15 @@ write, `onlyIf` with `If-None-Match: *`. A put that found an object reads
 it back for its result. If the object is deleted between the two, the put
 fails and says to put it again.
 
+The TypeScript R2 bucket's `ifAbsent` is tested two ways: in unit tests
+over a stand-in binding, and under workerd, the runtime that `stack dev`
+runs a [workerd environment](/superschematic/guides/stacks/#self-host-on-workerd)
+on, against its own local R2 binding (the runtime's workerd harness,
+`runtime/http/typescript/test/workerd`). Local R2 answers `onlyIf` as R2
+does: a second put with `ifAbsent` answers `created: false`, leaves the
+first object's bytes and content type, and the binding's own conditional
+put resolves `null`. No test runs against Cloudflare's R2 itself.
+
 Every `put` answers `created`, in TypeScript beside the object's members,
 in Go as `PutResult{Object, Created}` and in Rust as
 `PutResult { object, created }`: `true` for a put without `ifAbsent`,
