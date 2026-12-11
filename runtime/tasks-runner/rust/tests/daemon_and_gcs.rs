@@ -1012,3 +1012,114 @@ async fn transfer_non_transient_403_fails_immediately_without_retry() {
         "403 download must not retry"
     );
 }
+
+#[tokio::test]
+async fn transfer_upload_does_not_arm_download_read_timeout() {
+    let dir = TempDir::new("upload-no-read-timeout");
+    let src = dir.path().join("slow-upload.bin");
+    let payload = vec![0xABu8; 2048];
+    fs::write(&src, &payload).unwrap();
+    let (expected_sha, _) = sha256_file(&src).await.unwrap();
+
+    // Server delays 450ms before sending response headers on both PUT and GET.
+    // With download read_timeout set to 200ms, streaming PUT must succeed
+    // (proving read_timeout is NOT armed on uploads), while stalled GET must
+    // time out and report the timeout cause clearly.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    let uploaded = Arc::new(Mutex::new(Vec::new()));
+    let uploaded_srv = Arc::clone(&uploaded);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let up = Arc::clone(&uploaded_srv);
+            tokio::spawn(async move {
+                let Some(req) = read_http_request(&mut stream).await else {
+                    return;
+                };
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("POST", "/api/v1/pods/pod-slow/transfers") => {
+                        let parsed: Value =
+                            serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                        let dir = parsed["direction"].as_str().unwrap_or("upload");
+                        let resp = HttpResponse::json(
+                            201,
+                            json!({
+                                "data": {
+                                    "id": format!("tr-slow-{dir}"),
+                                    "podId": "pod-slow",
+                                    "direction": dir,
+                                    "workspacePath": "slow.bin",
+                                    "state": "pending"
+                                }
+                            }),
+                        );
+                        write_http_response(&mut stream, resp).await;
+                    }
+                    ("PUT", "/api/v1/pods/pod-slow/transfers/tr-slow-upload/content") => {
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        *up.lock().unwrap() = req.body;
+                        let resp = HttpResponse::json(200, json!({ "data": { "ok": true } }));
+                        write_http_response(&mut stream, resp).await;
+                    }
+                    ("POST", "/api/v1/pods/pod-slow/transfers/tr-slow-upload/complete") => {
+                        let resp = HttpResponse::json(
+                            200,
+                            json!({
+                                "data": {
+                                    "id": "tr-slow-upload",
+                                    "podId": "pod-slow",
+                                    "direction": "upload",
+                                    "workspacePath": "slow.bin",
+                                    "state": "completed"
+                                }
+                            }),
+                        );
+                        write_http_response(&mut stream, resp).await;
+                    }
+                    ("GET", "/api/v1/pods/pod-slow/transfers/tr-slow-download/content") => {
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        let resp = HttpResponse::bytes(
+                            200,
+                            "application/octet-stream",
+                            b"late-bytes".to_vec(),
+                        );
+                        write_http_response(&mut stream, resp).await;
+                    }
+                    _ => {
+                        let resp = HttpResponse::json(404, json!({ "error": "not found" }));
+                        write_http_response(&mut stream, resp).await;
+                    }
+                }
+            });
+        }
+    });
+
+    let pods_url = format!("http://{addr}");
+    let pods = PodsClient::new(&pods_url, None)
+        .unwrap()
+        .with_download_read_timeout(Duration::from_millis(200))
+        .unwrap()
+        .with_retry_delays(Vec::new());
+
+    let got_sha = pods
+        .upload_file_from_path("pod-slow", "slow.bin", &src, None, 128)
+        .await
+        .expect("streaming PUT must not hit download read_timeout");
+    assert_eq!(got_sha, expected_sha);
+    assert_eq!(*uploaded.lock().unwrap(), payload);
+
+    let dst = dir.path().join("slow-download.bin");
+    let dl_err = pods
+        .download_file_to_path("pod-slow", "slow.bin", &dst, None, 128)
+        .await
+        .unwrap_err();
+    let msg = dl_err.to_string().to_ascii_lowercase();
+    assert!(
+        msg.contains("timeout") || msg.contains("timed out"),
+        "expected timeout diagnostic on stalled download, got: {dl_err}"
+    );
+}
