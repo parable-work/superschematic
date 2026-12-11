@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parable-work/superschematic/runtime/http/go/mcp"
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
@@ -1550,9 +1551,6 @@ func (a *Agents) finishReport(ctx context.Context, principal RunPrincipal, data 
 
 // ---- the run's MCP endpoint ----
 
-// The MCP protocol versions the run's endpoint answers initialize with.
-var mcpVersions = []string{"2025-06-18", "2025-03-26"}
-
 type rpcMessage struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -1620,8 +1618,11 @@ func (a *Agents) dispatchMCP(ctx context.Context, m rpcMessage, tools func() (*T
 			ProtocolVersion string `json:"protocolVersion"`
 		}
 		_ = json.Unmarshal(m.Params, &params)
-		version := mcpVersions[0]
-		if contains(mcpVersions, params.ProtocolVersion) {
+		// The revisions every MCP endpoint negotiates, as TypeScript's
+		// and Rust's run endpoints, which serve through the shared server,
+		// negotiate them.
+		version := mcp.InitializeVersions[0]
+		if contains(mcp.InitializeVersions, params.ProtocolVersion) {
 			version = params.ProtocolVersion
 		}
 		return result(map[string]any{"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{"listChanged": false}}, "serverInfo": map[string]any{"name": "agent-run", "version": "1"}})
