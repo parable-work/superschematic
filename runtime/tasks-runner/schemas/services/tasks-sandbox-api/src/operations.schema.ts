@@ -1,13 +1,15 @@
 import { Generic } from "superscalar";
-import { Nullable } from "@superschematic/schema";
+import { Nullable, Validate } from "@superschematic/schema";
 import {
   HttpMethod,
   QueryParam,
+  bodyLimit,
   httpBinaryStream,
   manualRouteRegistration,
   paginated,
   publicRoute,
-  rest
+  rest,
+  timeout
 } from "@superschematic/api";
 import {
   CapabilitiesView,
@@ -31,6 +33,7 @@ import {
 export class Discovery {
   @rest(HttpMethod.GET, "v1/capabilities")
   @publicRoute
+  @timeout({ seconds: 15 })
   getCapabilities(): CapabilitiesView {
     throw new Error("schema declaration only");
   }
@@ -40,12 +43,15 @@ export class Templates {
   @rest(HttpMethod.GET, "v1/templates")
   @publicRoute
   @paginated()
+  @timeout({ seconds: 30 })
   listTemplates(): TemplateView[] {
     throw new Error("schema declaration only");
   }
 
   @rest(HttpMethod.POST, "v1/templates")
   @publicRoute
+  @bodyLimit({ megabytes: 1 })
+  @timeout({ seconds: 30 })
   createTemplate(input: CreateTemplateInput): TemplateView {
     throw new Error("schema declaration only");
   }
@@ -54,19 +60,27 @@ export class Templates {
 export class Pods {
   @rest(HttpMethod.POST, "v1/pods")
   @publicRoute
+  @bodyLimit({ megabytes: 1 })
+  @timeout({ seconds: 60 })
   createPod(input: CreatePodInput): PodAcceptedView {
     throw new Error("schema declaration only");
   }
 
   @rest(HttpMethod.GET, "v1/pods/{id}")
   @publicRoute
-  getPod(id: string): PodView {
+  @timeout({ seconds: 30 })
+  getPod(
+    id: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>
+  ): PodView {
     throw new Error("schema declaration only");
   }
 
   @rest(HttpMethod.DELETE, "v1/pods/{id}")
   @publicRoute
-  deletePod(id: string): PodTerminationView {
+  @timeout({ seconds: 30 })
+  deletePod(
+    id: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>
+  ): PodTerminationView {
     throw new Error("schema declaration only");
   }
 }
@@ -74,13 +88,22 @@ export class Pods {
 export class Executions {
   @rest(HttpMethod.POST, "v1/pods/{podId}/executions")
   @publicRoute
-  startExecution(podId: string, input: StartExecutionInput): ExecutionView {
+  @bodyLimit({ megabytes: 1 })
+  @timeout({ seconds: 60 })
+  startExecution(
+    podId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
+    input: StartExecutionInput
+  ): ExecutionView {
     throw new Error("schema declaration only");
   }
 
   @rest(HttpMethod.GET, "v1/pods/{podId}/executions/{executionId}")
   @publicRoute
-  getExecution(podId: string, executionId: string): ExecutionView {
+  @timeout({ seconds: 30 })
+  getExecution(
+    podId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
+    executionId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>
+  ): ExecutionView {
     throw new Error("schema declaration only");
   }
 
@@ -89,9 +112,9 @@ export class Executions {
   @manualRouteRegistration
   @httpBinaryStream({ contentType: "text/event-stream", responseHeaders: ["X-Last-Event-Seq"] })
   streamExecutionEvents(
-    podId: string,
-    executionId: string,
-    cursor: QueryParam<Nullable<Generic.Int64>>,
+    podId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
+    executionId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
+    cursor: QueryParam<Nullable<Validate<Generic.Int64, { min: 0 }>>>,
     follow: QueryParam<Nullable<boolean>>
   ): ExecutionStreamSummary {
     throw new Error("schema declaration only");
@@ -101,13 +124,31 @@ export class Executions {
 export class Files {
   @rest(HttpMethod.GET, "v1/pods/{podId}/files")
   @publicRoute
-  readFile(podId: string, path: QueryParam<string>): FileContentView {
+  @timeout({ seconds: 30 })
+  readFile(
+    podId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
+    path: QueryParam<
+      Validate<
+        string,
+        {
+          minLength: 1;
+          maxLength: 1024;
+          pattern: "^(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.[^/\\x00\\r\\n]+))(?:/(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.[^/\\x00\\r\\n]+)))*$";
+        }
+      >
+    >
+  ): FileContentView {
     throw new Error("schema declaration only");
   }
 
   @rest(HttpMethod.PUT, "v1/pods/{podId}/files")
   @publicRoute
-  writeFile(podId: string, input: WriteFileInput): FileContentView {
+  @bodyLimit({ megabytes: 4 })
+  @timeout({ seconds: 60 })
+  writeFile(
+    podId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
+    input: WriteFileInput
+  ): FileContentView {
     throw new Error("schema declaration only");
   }
 }
@@ -115,14 +156,22 @@ export class Files {
 export class Transfers {
   @rest(HttpMethod.POST, "v1/pods/{podId}/transfers")
   @publicRoute
-  createTransfer(podId: string, input: CreateTransferInput): TransferView {
+  @bodyLimit({ megabytes: 1 })
+  @timeout({ seconds: 30 })
+  createTransfer(
+    podId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
+    input: CreateTransferInput
+  ): TransferView {
     throw new Error("schema declaration only");
   }
 
   @rest(HttpMethod.PUT, "v1/pods/{podId}/transfers/{transferId}/content")
   @publicRoute
   @manualRouteRegistration
-  uploadTransferContent(podId: string, transferId: string): TransferContentSummary {
+  uploadTransferContent(
+    podId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
+    transferId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>
+  ): TransferContentSummary {
     throw new Error("schema declaration only");
   }
 
@@ -130,15 +179,20 @@ export class Transfers {
   @publicRoute
   @manualRouteRegistration
   @httpBinaryStream({ contentType: "application/octet-stream" })
-  downloadTransferContent(podId: string, transferId: string): TransferContentSummary {
+  downloadTransferContent(
+    podId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
+    transferId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>
+  ): TransferContentSummary {
     throw new Error("schema declaration only");
   }
 
   @rest(HttpMethod.POST, "v1/pods/{podId}/transfers/{transferId}/complete")
   @publicRoute
+  @bodyLimit({ megabytes: 1 })
+  @timeout({ seconds: 30 })
   completeTransfer(
-    podId: string,
-    transferId: string,
+    podId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
+    transferId: Validate<string, { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }>,
     input: CompleteTransferInput
   ): TransferView {
     throw new Error("schema declaration only");

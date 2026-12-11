@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
 use sha2::{Digest, Sha256};
 use superschematic_tasks::{
     decode_file, decode_plan, digest_image, digest_paths, digest_value, has_wildcard, File, Output,
@@ -29,8 +28,8 @@ use crate::log_stream::{format_log_tail, CheckLogStreamer, DEFAULT_LIVE_LOG_FLUS
 use crate::plan::translate_plan;
 use crate::pods::{
     execution_has_attestation, execution_is_terminal, CreatePodInput, CreateTemplateInput,
-    CredentialBindingSpec, ExecutionView, PodResourcesInput, PodsClient, ServiceContainerSpec,
-    StartExecutionInput,
+    CredentialBindingSpec, CredentialDeliveryMode, CredentialSourceKind, ExecutionView,
+    PodResourcesInput, PodsClient, ServiceContainerSpec, StartExecutionInput,
 };
 use crate::store::{open_output_store_with_auth, LocalFileStore, OutputStore};
 
@@ -696,19 +695,19 @@ impl WorkerContext {
     async fn provision_pod(&self, claim: &CheckClaim) -> Result<String, Error> {
         let template_id = self.resolve_template_for_claim(claim).await?;
         let pipeline_run_id = claim.check.pipeline_run_id.clone().unwrap_or_default();
-        let context = json!({
-            "repository": claim.repository,
-            "check_id": claim.check.id,
-            "pipeline_run_id": pipeline_run_id,
-            "sha": claim.sha,
-            "task": claim.check.name,
-        });
-        let labels = json!({
-            "runner": self.config.name,
-            "check": claim.check.name,
-            "repository": claim.repository,
-            "task": claim.check.name,
-        });
+        let context = HashMap::from([
+            (String::from("repository"), claim.repository.clone()),
+            (String::from("check_id"), claim.check.id.clone()),
+            (String::from("pipeline_run_id"), pipeline_run_id),
+            (String::from("sha"), claim.sha.clone()),
+            (String::from("task"), claim.check.name.clone()),
+        ]);
+        let labels = HashMap::from([
+            (String::from("runner"), self.config.name.clone()),
+            (String::from("check"), claim.check.name.clone()),
+            (String::from("repository"), claim.repository.clone()),
+            (String::from("task"), claim.check.name.clone()),
+        ]);
 
         let cache_mounts = if self.config.cache_mounts.is_empty() {
             None
@@ -1845,27 +1844,6 @@ fn build_bundle_checkout_script(
 }
 
 fn service_spec_to_container(spec: &ServiceSpec) -> ServiceContainerSpec {
-    let ephemeral_mounts = spec.ephemeral_mounts.as_ref().map(|mounts| {
-        mounts
-            .iter()
-            .map(|m| crate::pods::EphemeralMountSpec {
-                mount_path: m.mount_path.clone(),
-                size_limit_gib: m.size_limit_gib,
-            })
-            .collect()
-    });
-    let resources = spec
-        .resources
-        .as_ref()
-        .map(|r| crate::pods::ServiceResourcesSpec {
-            vcpu_millis: r.vcpu_millis,
-            memory_mib: r.memory_mib,
-            cpu_request_millicores: r.cpu_request_millicores,
-            cpu_limit_millicores: r.cpu_limit_millicores,
-            memory_request_mib: r.memory_request_mib,
-            memory_limit_mib: r.memory_limit_mib,
-            disk_gib: r.disk_gib,
-        });
     ServiceContainerSpec {
         name: spec.name.clone(),
         image: spec.image.clone(),
@@ -1875,8 +1853,8 @@ fn service_spec_to_container(spec: &ServiceSpec) -> ServiceContainerSpec {
         rootless_builder: spec.rootless_builder,
         run_as_user: spec.run_as_user,
         run_as_group: spec.run_as_group,
-        ephemeral_mounts,
-        resources,
+        ephemeral_mounts: spec.ephemeral_mounts.clone(),
+        resources: spec.resources.clone(),
     }
 }
 
@@ -1907,8 +1885,8 @@ fn credential_bindings_for_claim(claim: &CheckClaim) -> Option<Vec<CredentialBin
         .filter(|s| !s.is_empty())
         .map(|policy_ref| CredentialBindingSpec {
             name: policy_ref.to_string(),
-            delivery_mode: Some(String::from("proxy")),
-            source_kind: Some(String::from("identity_ref")),
+            delivery_mode: Some(CredentialDeliveryMode::Proxy),
+            source_kind: Some(CredentialSourceKind::Identityref),
             source_ref: policy_ref.to_string(),
             source_version: None,
             policy_ref: Some(policy_ref.to_string()),

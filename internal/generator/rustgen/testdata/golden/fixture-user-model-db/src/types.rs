@@ -1788,7 +1788,7 @@ impl<'de> Deserialize<'de> for UserApiKey {
 }
 
 /// A user's password hash, kept apart from the user row.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct UserCredential {
     pub id: Option<IdentityUUID>,
     /// The user the credential signs in; a user has one.
@@ -1800,6 +1800,21 @@ pub struct UserCredential {
     pub disabled_at: Option<TemporalDateTime>,
     /// When the user registered to wait for an administrator's approval; a pending user cannot sign in (D81).
     pub pending_at: Option<TemporalDateTime>,
+}
+
+/// Debug writes `[secret]` for each `Secret<T>` field, whether it is set or
+/// not, so a `{:?}` of this type never leaks a secret's value.
+impl std::fmt::Debug for UserCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserCredential")
+            .field("id", &self.id)
+            .field("user", &self.user)
+            .field("password_hash", &format_args!("[secret]"))
+            .field("password_changed_at", &self.password_changed_at)
+            .field("disabled_at", &self.disabled_at)
+            .field("pending_at", &self.pending_at)
+            .finish()
+    }
 }
 
 impl Serialize for UserCredential {

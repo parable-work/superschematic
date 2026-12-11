@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::Value;
 use superschematic_tasks::{
     File, Plan, PlanTask, TaskKeyState, OUTPUT_KEY_BY_CONTENT, OUTPUT_KEY_BY_KEY,
@@ -93,11 +95,23 @@ fn parse_service_spec(val: &Value) -> Option<ServiceSpec> {
     if name.is_empty() || image.is_empty() {
         return None;
     }
-    let env = obj.get("env").cloned().filter(|v| !v.is_null());
+    let env = obj.get("env").and_then(Value::as_object).and_then(|map| {
+        let mut parsed = HashMap::new();
+        for (k, v) in map {
+            if let Some(s) = v.as_str() {
+                parsed.insert(k.clone(), s.to_string());
+            }
+        }
+        if parsed.is_empty() {
+            None
+        } else {
+            Some(parsed)
+        }
+    });
     let ports = obj.get("ports").and_then(Value::as_array).map(|arr| {
         arr.iter()
             .filter_map(Value::as_i64)
-            .filter(|p| *p > 0)
+            .filter(|p| (1..=65_535).contains(p))
             .collect::<Vec<_>>()
     });
     let tmpfs_mount = obj

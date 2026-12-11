@@ -1,5 +1,6 @@
-import { Generic } from "superscalar";
-import { Nullable, Validate } from "@superschematic/schema";
+import { Crypto, File, Generic, Identity, Network, Temporal } from "superscalar";
+import { Nullable, Secret, Validate, strictJSON } from "@superschematic/schema";
+import { EphemeralMountSpec, ServiceResourcesSpec } from "@superschematic/tasks-common";
 
 export enum RunnerStatus {
   Idle = "idle",
@@ -24,36 +25,53 @@ export enum CheckResult {
   Errored = "errored"
 }
 
+@strictJSON
 export abstract class RegisterRunnerInput {
-  name: Validate<string, { minLength: 1; maxLength: 128 }>;
-  trustClass: Validate<string, { minLength: 1; maxLength: 64 }>;
-  labels: string[];
-  platforms: string[];
-  cores: Validate<Generic.Int64, { min: 1 }>;
-  memoryGb: Validate<Generic.Int64, { min: 1 }>;
+  name: Validate<
+    string,
+    { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }
+  >;
+  trustClass: Validate<Identity.Slug, { maxLength: 64 }>;
+  labels: Validate<
+    string[],
+    { listMax: 64; minLength: 1; maxLength: 64; pattern: "^[A-Za-z0-9][A-Za-z0-9._/:=-]{0,63}$" }
+  >;
+  platforms: Validate<
+    string[],
+    { listMax: 16; minLength: 3; maxLength: 64; pattern: "^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$" }
+  >;
+  cores: Validate<Generic.Int64, { min: 1; max: 1024 }>;
+  memoryGb: Validate<Generic.Int64, { min: 1; max: 16384 }>;
 }
 
 export abstract class RunnerView {
   id: string;
   name: Nullable<string>;
-  trustClass: Nullable<string>;
+  trustClass: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
   status: Nullable<RunnerStatus>;
   labels: Nullable<string[]>;
   platforms: Nullable<string[]>;
   cores: Nullable<Generic.Int64>;
   memoryGb: Nullable<Generic.Int64>;
-  lastHeartbeatAt: Nullable<string>;
+  lastHeartbeatAt: Nullable<Temporal.DateTime>;
 }
 
 export abstract class RunnerListView {
   runners: RunnerView[];
 }
 
+@strictJSON
 export abstract class ClaimCheckInput {
-  runnerId: Validate<string, { minLength: 1 }>;
-  labels: string[];
-  freeCores: Validate<Generic.Int64, { min: 1 }>;
-  freeMemoryGb: Validate<Generic.Int64, { min: 1 }>;
+  runnerId: Validate<
+    string,
+    { minLength: 1; maxLength: 128; pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }
+  >;
+  labels: Validate<
+    string[],
+    { listMax: 64; minLength: 1; maxLength: 64; pattern: "^[A-Za-z0-9][A-Za-z0-9._/:=-]{0,63}$" }
+  >;
+  freeCores: Validate<Generic.Int64, { min: 1; max: 1024 }>;
+  freeMemoryGb: Validate<Generic.Int64, { min: 1; max: 16384 }>;
 }
 
 export abstract class ClaimedCheck {
@@ -61,126 +79,181 @@ export abstract class ClaimedCheck {
   name: string;
   pipelineRunId: Nullable<string>;
   changeId: Nullable<string>;
-  sha: Nullable<string>;
+  sha: Nullable<
+    Validate<string, { minLength: 40; maxLength: 64; pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }>
+  >;
 }
 
 export abstract class ClaimedUsedOutput {
-  task: string;
-  output: string;
-  inputKey: Nullable<string>;
+  task: Validate<Identity.Slug, { maxLength: 128 }>;
+  output: Validate<Identity.Slug, { maxLength: 128 }>;
+  inputKey: Nullable<Crypto.SHA256>;
   value: Nullable<string>;
-  contentDigest: Nullable<string>;
+  contentDigest: Nullable<
+    Validate<string, { minLength: 64; maxLength: 71; pattern: "^(sha256:)?[0-9a-f]{64}$" }>
+  >;
 }
 
-export abstract class EphemeralMountSpec {
-  mountPath: Validate<string, { minLength: 1; maxLength: 512 }>;
-  sizeLimitGib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
-}
-
-export abstract class ServiceResourcesSpec {
-  vcpuMillis: Nullable<Validate<Generic.Int64, { min: 1 }>>;
-  memoryMib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
-  cpuRequestMillicores: Nullable<Validate<Generic.Int64, { min: 1 }>>;
-  cpuLimitMillicores: Nullable<Validate<Generic.Int64, { min: 1 }>>;
-  memoryRequestMib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
-  memoryLimitMib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
-  diskGib: Nullable<Validate<Generic.Int64, { min: 1 }>>;
-}
-
+@strictJSON
 export abstract class ServiceSpec {
-  name: Validate<string, { minLength: 1; maxLength: 128 }>;
-  image: Validate<string, { minLength: 1; maxLength: 512 }>;
-  env: Nullable<Generic.JSON>;
-  ports: Nullable<Generic.Int64[]>;
-  tmpfsMount: Nullable<Validate<string, { minLength: 1; maxLength: 512 }>>;
+  name: Validate<Identity.Slug, { maxLength: 128 }>;
+  image: Validate<
+    string,
+    { minLength: 1; maxLength: 512; pattern: "^[a-z0-9][A-Za-z0-9._/:@-]{0,511}$" }
+  >;
+  env: Nullable<Generic.StringMap>;
+  ports: Nullable<Validate<Network.Port[], { listMax: 64 }>>;
+  tmpfsMount: Nullable<
+    Validate<
+      string,
+      {
+        minLength: 2;
+        maxLength: 512;
+        pattern: "^/(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.[^/\\x00\\r\\n]+))(?:/(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.[^/\\x00\\r\\n]+)))*$";
+      }
+    >
+  >;
   rootlessBuilder: Nullable<boolean>;
-  runAsUser: Nullable<Validate<Generic.Int64, { min: 1 }>>;
-  runAsGroup: Nullable<Validate<Generic.Int64, { min: 1 }>>;
-  ephemeralMounts: Nullable<EphemeralMountSpec[]>;
+  runAsUser: Nullable<Validate<Generic.Int64, { min: 1; max: 2147483647 }>>;
+  runAsGroup: Nullable<Validate<Generic.Int64, { min: 1; max: 2147483647 }>>;
+  ephemeralMounts: Nullable<Validate<EphemeralMountSpec[], { listMax: 32 }>>;
   resources: Nullable<ServiceResourcesSpec>;
 }
 
 export abstract class CheckClaim {
   check: ClaimedCheck;
-  repository: string;
-  gitCloneUrl: string;
-  sha: string;
-  baseRef: Nullable<string>;
-  baseSha: Nullable<string>;
-  tier: Nullable<string>;
-  imageDigest: Nullable<string>;
-  toolchain: Nullable<string>;
-  platform: Nullable<string>;
+  repository: Validate<
+    string,
+    { minLength: 1; maxLength: 256; pattern: "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$" }
+  >;
+  gitCloneUrl: Validate<Network.Uri, { pattern: "^(https?|ssh|git|file)://" }>;
+  sha: Validate<string, { minLength: 40; maxLength: 64; pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }>;
+  baseRef: Nullable<
+    Validate<
+      string,
+      {
+        minLength: 1;
+        maxLength: 256;
+        pattern: "^[^-\\x00-\\x20\\x7f~^:?*\\[\\\\][^\\x00-\\x20\\x7f~^:?*\\[\\\\]*$";
+      }
+    >
+  >;
+  baseSha: Nullable<
+    Validate<string, { minLength: 40; maxLength: 64; pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }>
+  >;
+  tier: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
+  imageDigest: Nullable<
+    Validate<string, { minLength: 71; maxLength: 71; pattern: "^sha256:[0-9a-f]{64}$" }>
+  >;
+  toolchain: Nullable<
+    Validate<string, { minLength: 71; maxLength: 71; pattern: "^sha256:[0-9a-f]{64}$" }>
+  >;
+  platform: Nullable<
+    Validate<string, { minLength: 3; maxLength: 64; pattern: "^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$" }>
+  >;
   uses: Nullable<ClaimedUsedOutput[]>;
   services: Nullable<ServiceSpec[]>;
-  credentialBindings: Nullable<string[]>;
-  cores: Nullable<Generic.Int64>;
-  memoryGb: Nullable<Generic.Int64>;
-  timeoutSeconds: Nullable<Generic.Int64>;
-  leaseToken: string;
+  credentialBindings: Nullable<Validate<string[], { listMax: 64; minLength: 1; maxLength: 128 }>>;
+  cores: Nullable<Validate<Generic.Int64, { min: 1; max: 1024 }>>;
+  memoryGb: Nullable<Validate<Generic.Int64, { min: 1; max: 16384 }>>;
+  timeoutSeconds: Nullable<Validate<Temporal.Seconds, { min: 1; max: 86400 }>>;
+  leaseToken: Secret<Validate<string, { minLength: 1; maxLength: 512 }>>;
 }
 
+@strictJSON
 export abstract class CheckHeartbeatInput {
-  leaseToken: Validate<string, { minLength: 1 }>;
+  leaseToken: Secret<Validate<string, { minLength: 1; maxLength: 512 }>>;
 }
 
 export abstract class CheckHeartbeatResult {
   ok: Nullable<boolean>;
 }
 
+@strictJSON
 export abstract class AttestationEvidence {
-  fetchedSha: string;
-  snapshot: string;
-  sandbox: Validate<string, { minLength: 0 }>;
+  fetchedSha: Validate<
+    string,
+    { minLength: 40; maxLength: 64; pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+  >;
+  snapshot: Validate<string, { minLength: 1; maxLength: 128 }>;
+  sandbox: Validate<string, { minLength: 0; maxLength: 256 }>;
 }
 
+@strictJSON
 export abstract class InputDigest {
-  kind: string;
-  digest: string;
-  files: Generic.Int64;
+  kind: Validate<Identity.Slug, { maxLength: 64 }>;
+  digest: Crypto.SHA256;
+  files: Validate<Generic.Int64, { min: 0 }>;
 }
 
+@strictJSON
 export abstract class PlannedTaskUse {
-  task: string;
-  output: string;
+  task: Validate<Identity.Slug, { maxLength: 128 }>;
+  output: Validate<Identity.Slug, { maxLength: 128 }>;
   keyBy: OutputKeyBy;
 }
 
+@strictJSON
 export abstract class PlannedTask {
-  name: string;
-  runsOn: string[];
-  labels: string[];
-  cores: Generic.Int64;
-  memoryGb: Generic.Int64;
-  timeoutSeconds: Generic.Int64;
-  tier: string;
-  workHash: string;
-  baseWorkHash: Nullable<string>;
+  name: Validate<Identity.Slug, { maxLength: 128 }>;
+  runsOn: Validate<Identity.Slug[], { listMax: 32; maxLength: 64 }>;
+  labels: Validate<
+    string[],
+    { listMax: 64; minLength: 1; maxLength: 64; pattern: "^[A-Za-z0-9][A-Za-z0-9._/:=-]{0,63}$" }
+  >;
+  cores: Validate<Generic.Int64, { min: 1; max: 1024 }>;
+  memoryGb: Validate<Generic.Int64, { min: 1; max: 16384 }>;
+  timeoutSeconds: Validate<Temporal.Seconds, { min: 1; max: 86400 }>;
+  tier: Validate<Identity.Slug, { maxLength: 64 }>;
+  workHash: Crypto.SHA256;
+  baseWorkHash: Nullable<Crypto.SHA256>;
   hermetic: boolean;
-  inputKey: Nullable<string>;
-  preKey: Nullable<string>;
-  inputDigests: InputDigest[];
-  imageDigest: Nullable<string>;
-  toolchain: Nullable<string>;
-  platform: Nullable<string>;
-  uses: PlannedTaskUse[];
-  services: Nullable<ServiceSpec[]>;
+  inputKey: Nullable<Crypto.SHA256>;
+  preKey: Nullable<Crypto.SHA256>;
+  inputDigests: Validate<InputDigest[], { listMax: 256 }>;
+  imageDigest: Nullable<
+    Validate<string, { minLength: 71; maxLength: 71; pattern: "^sha256:[0-9a-f]{64}$" }>
+  >;
+  toolchain: Nullable<
+    Validate<string, { minLength: 71; maxLength: 71; pattern: "^sha256:[0-9a-f]{64}$" }>
+  >;
+  platform: Nullable<
+    Validate<string, { minLength: 3; maxLength: 64; pattern: "^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$" }>
+  >;
+  uses: Validate<PlannedTaskUse[], { listMax: 256 }>;
+  services: Nullable<Validate<ServiceSpec[], { listMax: 32 }>>;
 }
 
+@strictJSON
 export abstract class SubmittedPlan {
-  version: Generic.Int64;
-  commit: string;
-  base: Nullable<string>;
-  keyVersion: string;
-  tasks: PlannedTask[];
+  version: Validate<Generic.Int64, { min: 1; max: 2 }>;
+  commit: Validate<
+    string,
+    { minLength: 40; maxLength: 64; pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+  >;
+  base: Nullable<
+    Validate<string, { minLength: 40; maxLength: 64; pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }>
+  >;
+  keyVersion: Validate<
+    string,
+    { minLength: 6; maxLength: 32; pattern: "^[0-9]+:(sha1|sha256)$" }
+  >;
+  tasks: Validate<PlannedTask[], { listMax: 2000 }>;
 }
 
+@strictJSON
 export abstract class ReportPlanInput {
-  leaseToken: Validate<string, { minLength: 1 }>;
-  imageDigest: Nullable<string>;
-  toolchain: Nullable<string>;
-  platform: Nullable<string>;
-  runnerSeconds: Generic.Int64;
+  leaseToken: Secret<Validate<string, { minLength: 1; maxLength: 512 }>>;
+  imageDigest: Nullable<
+    Validate<string, { minLength: 71; maxLength: 71; pattern: "^sha256:[0-9a-f]{64}$" }>
+  >;
+  toolchain: Nullable<
+    Validate<string, { minLength: 71; maxLength: 71; pattern: "^sha256:[0-9a-f]{64}$" }>
+  >;
+  platform: Nullable<
+    Validate<string, { minLength: 3; maxLength: 64; pattern: "^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$" }>
+  >;
+  runnerSeconds: Validate<Temporal.Seconds, { min: 0; max: 604800 }>;
   evidence: AttestationEvidence;
   plan: SubmittedPlan;
 }
@@ -189,66 +262,81 @@ export abstract class CheckView {
   id: Nullable<string>;
   name: Nullable<string>;
   pipelineRunId: Nullable<string>;
-  status: Nullable<string>;
+  status: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
   result: Nullable<CheckResult>;
   summary: Nullable<string>;
-  sha: Nullable<string>;
+  sha: Nullable<
+    Validate<string, { minLength: 40; maxLength: 64; pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }>
+  >;
 }
 
 export abstract class ReportPlanResult {
   planCheck: Nullable<CheckView>;
   createdChecks: Nullable<CheckView[]>;
-  reusedCount: Nullable<Generic.Int64>;
-  queuedCount: Nullable<Generic.Int64>;
+  reusedCount: Nullable<Validate<Generic.Int64, { min: 0 }>>;
+  queuedCount: Nullable<Validate<Generic.Int64, { min: 0 }>>;
 }
 
+@strictJSON
 export abstract class ReportCheckOutputInput {
-  name: string;
+  name: Validate<Identity.Slug, { maxLength: 128 }>;
   kind: OutputKind;
-  value: Validate<string, { minLength: 0 }>;
-  contentDigest: Nullable<string>;
+  value: Validate<string, { minLength: 0; maxLength: 65536 }>;
+  contentDigest: Nullable<
+    Validate<string, { minLength: 64; maxLength: 71; pattern: "^(sha256:)?[0-9a-f]{64}$" }>
+  >;
 }
 
+@strictJSON
 export abstract class ReportCheckInput {
-  leaseToken: Validate<string, { minLength: 1 }>;
+  leaseToken: Secret<Validate<string, { minLength: 1; maxLength: 512 }>>;
   result: CheckResult;
-  summary: Validate<string, { minLength: 0 }>;
-  runnerSeconds: Generic.Int64;
-  imageDigest: Nullable<string>;
-  toolchain: Nullable<string>;
-  platform: Nullable<string>;
+  summary: Validate<string, { minLength: 0; maxLength: 65536 }>;
+  runnerSeconds: Validate<Temporal.Seconds, { min: 0; max: 604800 }>;
+  imageDigest: Nullable<
+    Validate<string, { minLength: 71; maxLength: 71; pattern: "^sha256:[0-9a-f]{64}$" }>
+  >;
+  toolchain: Nullable<
+    Validate<string, { minLength: 71; maxLength: 71; pattern: "^sha256:[0-9a-f]{64}$" }>
+  >;
+  platform: Nullable<
+    Validate<string, { minLength: 3; maxLength: 64; pattern: "^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$" }>
+  >;
   evidence: AttestationEvidence;
-  outputs: ReportCheckOutputInput[];
+  outputs: Validate<ReportCheckOutputInput[], { listMax: 256 }>;
 }
 
 export abstract class CheckOutputView {
-  name: string;
+  name: Validate<Identity.Slug, { maxLength: 128 }>;
   kind: OutputKind;
   value: string;
-  contentDigest: Nullable<string>;
+  contentDigest: Nullable<
+    Validate<string, { minLength: 64; maxLength: 71; pattern: "^(sha256:)?[0-9a-f]{64}$" }>
+  >;
 }
 
 export abstract class CheckOutputListView {
   outputs: CheckOutputView[];
 }
 
+@strictJSON
 export abstract class AppendCheckLogInput {
-  leaseToken: Validate<string, { minLength: 1 }>;
-  offset: Validate<Generic.Int64, { min: 0 }>;
-  chunk: Validate<string, { minLength: 0 }>;
+  leaseToken: Secret<Validate<string, { minLength: 1; maxLength: 512 }>>;
+  offset: File.SizeBytes;
+  chunk: Validate<string, { minLength: 0; maxLength: 262144 }>;
   final: Nullable<boolean>;
 }
 
 export abstract class AppendCheckLogResult {
-  nextOffset: Generic.Int64;
-  bytesStored: Generic.Int64;
+  nextOffset: File.SizeBytes;
+  bytesStored: File.SizeBytes;
 }
 
 export abstract class CheckLogView {
   checkId: string;
-  offset: Generic.Int64;
-  nextOffset: Generic.Int64;
+  offset: File.SizeBytes;
+  nextOffset: File.SizeBytes;
   content: Validate<string, { minLength: 0 }>;
   complete: boolean;
-  totalBytes: Generic.Int64;
+  totalBytes: File.SizeBytes;
 }

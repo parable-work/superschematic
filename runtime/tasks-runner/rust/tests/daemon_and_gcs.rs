@@ -287,13 +287,14 @@ async fn gcs_metadata_oauth_token_fetched_cached_and_sent_on_put_and_get() {
     assert!(found);
     assert_eq!(fs::read(&dst).unwrap(), payload);
 
-    let plan_bytes = br#"{"version":2,"commit":"abc"}"#;
+    let plan_sha = "abc1230000000000000000000000000000000000";
+    let plan_bytes = br#"{"version":2,"commit":"abc1230000000000000000000000000000000000"}"#;
     store
-        .put_plan("abc123", plan_bytes)
+        .put_plan(plan_sha, plan_bytes)
         .await
         .expect("put plan with metadata bearer token");
     let loaded = store
-        .get_plan("abc123")
+        .get_plan(plan_sha)
         .await
         .expect("get plan with metadata bearer token");
     assert_eq!(loaded.as_deref(), Some(plan_bytes.as_slice()));
@@ -314,7 +315,7 @@ async fn gcs_metadata_oauth_token_fetched_cached_and_sent_on_put_and_get() {
     )
     .expect("static bearer store");
     let loaded_again = static_store
-        .get_plan("abc123")
+        .get_plan(plan_sha)
         .await
         .expect("get plan with static bearer token");
     assert_eq!(loaded_again.as_deref(), Some(plan_bytes.as_slice()));

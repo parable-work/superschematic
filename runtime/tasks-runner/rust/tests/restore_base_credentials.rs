@@ -694,7 +694,10 @@ fn service_spec_rootless_builder_json_roundtrip_and_omits_unset_fields() {
     let full_forge = ServiceSpec {
         name: String::from("buildkit"),
         image: String::from("moby/buildkit:v0.18.2-rootless"),
-        env: Some(json!({ "BUILDKITD_FLAGS": "--oci-worker-no-process-sandbox" })),
+        env: Some(std::collections::HashMap::from([(
+            String::from("BUILDKITD_FLAGS"),
+            String::from("--oci-worker-no-process-sandbox"),
+        )])),
         ports: Some(vec![1234]),
         tmpfs_mount: None,
         rootless_builder: Some(true),

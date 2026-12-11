@@ -270,6 +270,14 @@ type ConfigField struct {
 	// Maximum with checkRange: a plain number, or an integer or float
 	// scalar, that declares a Validate<> min or max.
 	RangeChecked bool
+	// MinLength, MaxLength and Patterns are the string rules of a string
+	// field: its scalar's own bounds and pattern, narrowed by the field's
+	// Validate<> minLength, maxLength and pattern. The Rust loader refuses
+	// a value that breaks any of them (patterns when inside a generated API
+	// crate where crate::runtime::schema::Pattern is linked).
+	MinLength *int
+	MaxLength *int
+	Patterns  []string
 	// InheritedFrom names the class or trait that declares the field, when
 	// the @envVars class takes it from one it extends or implements; it is
 	// empty for the class's own fields. Under rust.env_fragment_macros the
@@ -616,6 +624,7 @@ func extractConfigFieldIR(field *ir.FieldDef, schema *ir.Schema, enumMap map[str
 
 	if !isEnum && !isNamedConfigField(configField) {
 		setNumberRange(&configField, field, scalarConfig, isScalar)
+		setStringBounds(&configField, field, scalarConfig, isScalar)
 	}
 
 	return configField, nil
@@ -656,6 +665,38 @@ func setNumberRange(configField *ConfigField, field *ir.FieldDef, scalar scalarI
 	configField.Minimum, configField.Maximum = minimum, maximum
 }
 
+// setStringBounds sets the length bounds and patterns of a string field: the
+// scalar's MinLength, MaxLength and Pattern narrowed by the field's Validate<>
+// minLength, maxLength and pattern.
+func setStringBounds(configField *ConfigField, field *ir.FieldDef, scalar scalarInfo, isScalar bool) {
+	if loaderPrimitive(*configField) != "String" {
+		return
+	}
+	minLen, maxLen := field.ValidateMinLength, field.ValidateMaxLength
+	if isScalar && scalar.MinLength > 0 {
+		if minLen == nil || scalar.MinLength > *minLen {
+			v := scalar.MinLength
+			minLen = &v
+		}
+	}
+	if isScalar && scalar.MaxLength > 0 {
+		if maxLen == nil || scalar.MaxLength < *maxLen {
+			v := scalar.MaxLength
+			maxLen = &v
+		}
+	}
+	var patterns []string
+	if isScalar && scalar.Pattern != "" {
+		patterns = append(patterns, scalar.Pattern)
+	}
+	if field.ValidatePattern != "" && (len(patterns) == 0 || patterns[0] != field.ValidatePattern) {
+		patterns = append(patterns, field.ValidatePattern)
+	}
+	configField.MinLength = minLen
+	configField.MaxLength = maxLen
+	configField.Patterns = patterns
+}
+
 // enumMapping holds enum value information.
 type enumMapping struct {
 	Values      []string
@@ -673,6 +714,10 @@ type scalarInfo struct {
 	// scalar library. Nil is no bound.
 	Minimum *int64
 	Maximum *int64
+	// MinLength, MaxLength and Pattern are the scalar's own string rules.
+	MinLength int
+	MaxLength int
+	Pattern   string
 }
 
 // buildEnumMapIR creates a map of enum types to their values from codegen.EnumInfo.
@@ -763,6 +808,9 @@ func buildScalarMapIR(schema *ir.Schema) map[string]scalarInfo {
 			IntegerLike:       codegen.BuildScalarTraits(scalarDef, codegen.BuildScalarTokens(name), "").IsIntegerLike,
 			Minimum:           scalarDef.Minimum,
 			Maximum:           scalarDef.Maximum,
+			MinLength:         scalarDef.MinLength,
+			MaxLength:         scalarDef.MaxLength,
+			Pattern:           scalarDef.Pattern,
 		}
 
 		if info.LanguagePrimitive == "" {

@@ -12,12 +12,25 @@ fn default_fixture_config_environment() -> FixtureEnvironment {
     FixtureEnvironment::Development
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct FixtureConfig {
     pub database_url: NetworkUrl,
     pub jwt_secret: String,
     pub port: f64,
     pub environment: FixtureEnvironment,
+}
+
+/// Debug writes `[secret]` for each `Secret<T>` field, whether it is set or
+/// not, so a `{:?}` of this type never leaks a secret's value.
+impl std::fmt::Debug for FixtureConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FixtureConfig")
+            .field("database_url", &self.database_url)
+            .field("jwt_secret", &format_args!("[secret]"))
+            .field("port", &self.port)
+            .field("environment", &self.environment)
+            .finish()
+    }
 }
 
 impl Serialize for FixtureConfig {

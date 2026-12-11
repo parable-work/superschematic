@@ -1368,6 +1368,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "superschematic-tasks-common-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "superschematic-schema-runtime",
+]
+
+[[package]]
 name = "superschematic-tasks-forge-api-sdk"
 version = "1.0.0"
 dependencies = [
@@ -1391,6 +1400,7 @@ dependencies = [
  "serde_json",
  "superscalar",
  "superschematic-schema-runtime",
+ "superschematic-tasks-common-types",
 ]
 
 [[package]]
@@ -1460,6 +1470,7 @@ dependencies = [
  "serde_json",
  "superscalar",
  "superschematic-schema-runtime",
+ "superschematic-tasks-common-types",
 ]
 
 [[package]]
