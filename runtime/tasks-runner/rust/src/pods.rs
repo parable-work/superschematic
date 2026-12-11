@@ -449,7 +449,35 @@ impl PodsClient {
         mode: Option<&str>,
         inline_limit_bytes: u64,
     ) -> Result<String, Error> {
-        let (sha256, size_bytes) = sha256_file(local_path).await?;
+        self.upload_file_from_path_with_digest(
+            pod_id,
+            workspace_path,
+            local_path,
+            mode,
+            inline_limit_bytes,
+            None,
+        )
+        .await
+    }
+
+    /// Uploads a local file into the pod workspace, optionally reusing a
+    /// precomputed `(sha256_hex, size_bytes)` to avoid re-hashing large cached
+    /// files on disk. When `create_transfer` returns an already-`completed` or
+    /// already-`staged` transfer view (for example via idempotent or
+    /// content-addressed server deduplication), skips redundant byte upload.
+    pub async fn upload_file_from_path_with_digest(
+        &self,
+        pod_id: &str,
+        workspace_path: &str,
+        local_path: &Path,
+        mode: Option<&str>,
+        inline_limit_bytes: u64,
+        precomputed: Option<(&str, u64)>,
+    ) -> Result<String, Error> {
+        let (sha256, size_bytes) = match precomputed {
+            Some((digest, size)) => (digest.to_string(), size),
+            None => sha256_file(local_path).await?,
+        };
         if size_bytes <= inline_limit_bytes {
             let bytes = tokio::fs::read(local_path).await?;
             self.put_file(pod_id, workspace_path, &bytes, mode).await?;
@@ -488,14 +516,24 @@ impl PodsClient {
             Err(err) => return Err(err),
         };
 
-        let target_url = self.resolve_transfer_content_url(
-            pod_id,
-            &transfer.id,
-            transfer.content_path.as_deref(),
-            transfer.staging_uri.as_deref(),
-        );
-        self.upload_transfer_content_with_retry(&target_url, local_path, size_bytes)
-            .await?;
+        let transfer_state = transfer
+            .state
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase());
+        if matches!(transfer_state.as_deref(), Some("completed")) {
+            return Ok(sha256);
+        }
+
+        if !matches!(transfer_state.as_deref(), Some("staged" | "uploaded")) {
+            let target_url = self.resolve_transfer_content_url(
+                pod_id,
+                &transfer.id,
+                transfer.content_path.as_deref(),
+                transfer.staging_uri.as_deref(),
+            );
+            self.upload_transfer_content_with_retry(&target_url, local_path, size_bytes)
+                .await?;
+        }
 
         let _ = self
             .complete_transfer(pod_id, &transfer.id, &sha256)

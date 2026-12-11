@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 
+use crate::bundle_cache::{BundleCacheStats, BundleRequest, PreparedBundle, RepoBundleCache};
 use crate::config::{ExecutorMode, GitMode, RunnerConfig, RunnerServiceStatus};
 use crate::error::Error;
 use crate::forge::{
@@ -54,6 +55,7 @@ pub struct Runner {
     log_flush_interval: Duration,
     templates: Arc<Mutex<BTreeMap<String, String>>>,
     repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
+    bundle_cache: Arc<RepoBundleCache>,
 }
 
 /// Immutable shared context cloned into each concurrent check execution task.
@@ -69,6 +71,7 @@ struct WorkerContext {
     log_flush_interval: Duration,
     templates: Arc<Mutex<BTreeMap<String, String>>>,
     repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
+    bundle_cache: Arc<RepoBundleCache>,
 }
 
 /// Background lease-renewal guard scoped to a single claimed check.
@@ -186,6 +189,7 @@ impl Runner {
             log_flush_interval: DEFAULT_LIVE_LOG_FLUSH_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
+            bundle_cache: Arc::new(RepoBundleCache::new()),
         })
     }
 
@@ -226,6 +230,7 @@ impl Runner {
             log_flush_interval: DEFAULT_LIVE_LOG_FLUSH_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
+            bundle_cache: Arc::new(RepoBundleCache::new()),
         }
     }
 
@@ -254,6 +259,7 @@ impl Runner {
             log_flush_interval: DEFAULT_LIVE_LOG_FLUSH_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
+            bundle_cache: Arc::new(RepoBundleCache::new()),
         }
     }
 
@@ -277,6 +283,11 @@ impl Runner {
     /// Returns a snapshot of this runner's service status.
     pub fn status(&self) -> RunnerServiceStatus {
         self.state.snapshot()
+    }
+
+    /// Returns cumulative local repository bundle cache statistics.
+    pub fn bundle_cache_stats(&self) -> BundleCacheStats {
+        self.bundle_cache.stats()
     }
 
     /// Initializes local directories, prepares executor state (ensuring a pod
@@ -370,6 +381,7 @@ impl Runner {
             log_flush_interval: self.log_flush_interval,
             templates: Arc::clone(&self.templates),
             repo_locks: Arc::clone(&self.repo_locks),
+            bundle_cache: Arc::clone(&self.bundle_cache),
         }))
     }
 
@@ -1087,13 +1099,15 @@ impl WorkerContext {
                                 job.task, job.output, job.hex
                             )));
                         }
+                        let size_bytes = tokio::fs::metadata(&tmp_blob).await?.len();
                         let upload_res = pods
-                            .upload_file_from_path(
+                            .upload_file_from_path_with_digest(
                                 &pod_id,
                                 &job.remote_rel,
                                 &tmp_blob,
                                 Some("0644"),
                                 inline_limit,
+                                Some((&job.hex, size_bytes)),
                             )
                             .await;
                         let _ = fs::remove_file(&tmp_blob);
@@ -1360,18 +1374,16 @@ impl WorkerContext {
             )),
             GitMode::Bundle => {
                 let prepared = self.prepare_repo_bundle(claim).await?;
-                let upload_res = self
-                    .pods()?
-                    .upload_file_from_path(
+                self.pods()?
+                    .upload_file_from_path_with_digest(
                         pod_id,
                         ".repo.bundle",
                         &prepared.bundle_path,
                         Some("0600"),
                         self.config.inline_file_limit_bytes,
+                        Some((&prepared.sha256, prepared.size_bytes)),
                     )
-                    .await;
-                let _ = fs::remove_file(&prepared.bundle_path);
-                upload_res?;
+                    .await?;
                 let base_ref = prepared
                     .base_branch
                     .as_deref()
@@ -1386,50 +1398,22 @@ impl WorkerContext {
         }
     }
 
-    async fn repo_lock(&self, repo_slug: &str) -> Arc<Mutex<()>> {
-        let mut locks = self.repo_locks.lock().await;
-        Arc::clone(
-            locks
-                .entry(repo_slug.to_string())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
-    }
-
     async fn prepare_repo_bundle(&self, claim: &CheckClaim) -> Result<PreparedBundle, Error> {
-        let git_dir = self.git_dir();
-        let repo_slug = sanitize_component(&claim.repository);
-        let check_slug = sanitize_component(&claim.check.id);
-        let clone_url = claim.git_clone_url.clone();
-        let sha = claim.sha.clone();
-        let base_ref = normalize_base_ref(claim.base_ref.as_deref());
-        let base_sha = claim
-            .base_sha
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let forge_token = self.config.forge_token.clone();
-
-        // Serialize git mirror operations per repository so concurrent checks
-        // for the same repository never contend on `.git` lockfiles.
-        let lock = self.repo_lock(&repo_slug).await;
-        let _guard = lock.lock_owned().await;
-
-        tokio::task::spawn_blocking(move || {
-            let _hold_guard = _guard;
-            build_host_git_bundle(
-                &git_dir,
-                &repo_slug,
-                &check_slug,
-                &clone_url,
-                &sha,
-                base_ref.as_deref(),
-                base_sha.as_deref(),
-                forge_token.as_deref(),
-            )
-        })
-        .await
-        .map_err(|err| Error::Execution(format!("host git bundle task failed: {err}")))?
+        let req = BundleRequest {
+            git_dir: self.git_dir(),
+            repo_slug: sanitize_component(&claim.repository),
+            clone_url: claim.git_clone_url.clone(),
+            sha: claim.sha.clone(),
+            base_ref: normalize_base_ref(claim.base_ref.as_deref()),
+            base_sha: claim
+                .base_sha
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            forge_token: self.config.forge_token.clone(),
+        };
+        self.bundle_cache.get_or_build(req, &self.repo_locks).await
     }
 
     fn git_dir(&self) -> PathBuf {
@@ -1490,12 +1474,6 @@ enum StageUseTask {
         remote_rel: String,
         payload: Vec<u8>,
     },
-}
-
-struct PreparedBundle {
-    head_ref: String,
-    base_branch: Option<String>,
-    bundle_path: PathBuf,
 }
 
 pub(crate) fn partition_claim_uses(
@@ -1560,91 +1538,6 @@ pub(crate) fn normalize_base_ref(raw: Option<&str>) -> Option<String> {
     } else {
         Some(stripped.to_string())
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_host_git_bundle(
-    git_dir: &Path,
-    repo_slug: &str,
-    check_slug: &str,
-    clone_url: &str,
-    sha: &str,
-    base_ref: Option<&str>,
-    base_sha: Option<&str>,
-    forge_token: Option<&str>,
-) -> Result<PreparedBundle, Error> {
-    fs::create_dir_all(git_dir)?;
-    let mirror_dir = git_dir.join(format!("{repo_slug}.git"));
-    if !mirror_dir.exists() {
-        run_host_git(&["init", "--bare", "-q"], Some(&mirror_dir), true)?;
-    }
-    let mirror_str = mirror_dir.to_string_lossy().into_owned();
-    let mut auth_args: Vec<String> = Vec::new();
-    if let Some(tok) = forge_token.filter(|t| !t.is_empty()) {
-        auth_args.push("-c".to_string());
-        auth_args.push(format!("http.extraHeader=Authorization: Bearer {tok}"));
-    }
-
-    ensure_commit_in_mirror(&mirror_str, &auth_args, clone_url, sha)?;
-
-    let resolved_base =
-        resolve_base_commit_in_mirror(&mirror_str, &auth_args, clone_url, base_ref, base_sha);
-    let base_branch = if resolved_base.is_some() {
-        Some(base_ref.unwrap_or("main").to_string())
-    } else {
-        None
-    };
-
-    let bundle_path = git_dir.join(format!("{check_slug}.bundle"));
-    let _ = fs::remove_file(&bundle_path);
-
-    run_host_git_vec(&[
-        "-C".into(),
-        mirror_str.clone(),
-        "update-ref".into(),
-        BUNDLE_HEAD_REF.into(),
-        sha.into(),
-    ])?;
-
-    let mut bundle_refs = vec![BUNDLE_HEAD_REF.to_string()];
-    if let Some(ref bsha) = resolved_base {
-        run_host_git_vec(&[
-            "-C".into(),
-            mirror_str.clone(),
-            "update-ref".into(),
-            BUNDLE_BASE_REF.into(),
-            bsha.clone(),
-        ])?;
-        bundle_refs.push(BUNDLE_BASE_REF.to_string());
-    }
-
-    let mut bundle_args = vec![
-        "-C".into(),
-        mirror_str.clone(),
-        "bundle".into(),
-        "create".into(),
-        "-q".into(),
-        bundle_path.to_string_lossy().into_owned(),
-    ];
-    bundle_args.extend(bundle_refs.iter().cloned());
-    let create_res = run_host_git_vec(&bundle_args);
-
-    for r in &bundle_refs {
-        let _ = run_host_git_vec(&[
-            "-C".into(),
-            mirror_str.clone(),
-            "update-ref".into(),
-            "-d".into(),
-            r.clone(),
-        ]);
-    }
-    create_res?;
-
-    Ok(PreparedBundle {
-        head_ref: BUNDLE_HEAD_REF.to_string(),
-        base_branch,
-        bundle_path,
-    })
 }
 
 pub(crate) fn ensure_commit_in_mirror(

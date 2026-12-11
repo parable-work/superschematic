@@ -9,6 +9,7 @@
 //! and captures declared task outputs, and reports plans and results back to
 //! the forge.
 
+pub mod bundle_cache;
 pub mod config;
 pub mod error;
 pub mod forge;
@@ -20,6 +21,10 @@ pub mod pods;
 pub mod runner;
 pub mod store;
 
+pub use bundle_cache::{
+    bundle_cache_key, BundleCacheStats, BundleRequest, PreparedBundle, RepoBundleCache,
+    DEFAULT_BUNDLE_CACHE_MAX_AGE, DEFAULT_BUNDLE_CACHE_MAX_ENTRIES,
+};
 pub use config::{
     default_host_platform, load_config, parse_args, parse_args_with_env, parse_cache_mount_entry,
     parse_cache_mount_list, parse_executor_mode, parse_git_mode, parse_host_env_allow_list,
