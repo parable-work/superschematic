@@ -15,8 +15,13 @@
 #   scripts/go-test-shard.sh --shards         # print the shards' names
 #
 # The shards:
-#   sqlmigrate, loader, generators
+#   sqlmigrate, loader, generators-rust, generators, cli
 #             the root module's tests under the directories named below;
+#             generators has what generator-N and generators-rust leave;
+#   generator-1 .. generator-N
+#             the tests of the one package internal/generator, dealt out
+#             among GENERATOR_PARTS shards in the order go test -list
+#             prints them;
 #   modules   the tests of the ten other modules;
 #   rest      go build and go vet of every module, then the tests of every
 #             root package no other shard names. A new package lands here,
@@ -39,24 +44,47 @@ cd "$ROOT"
 # their own (versiongraph, rules-go).
 MODULES="ir runtime/schema/go runtime/http/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/embedded extensions/resolvers extensions/keyauth extensions/lake extensions/oidc extensions/kubernetes extensions/workerd extensions/pulumi extensions/topcoat cmd/superschematic"
 
-NAMED="sqlmigrate loader generators"
+# The full tier's generator tests compile and run generated Go, Rust and
+# TypeScript modules, and one shard of them all outgrew its job: on a
+# four-core runner the packages' cargo builds queue on one target
+# directory, and internal/generator, whose tests run one at a time, went
+# past go test's ninety minutes in the release candidate of 23935c028
+# (#1150), its tests having doubled in the two weeks before. A shard is a
+# runner of its own, with its own cores and its own target directory, so
+# the generator packages run in four: internal/generator in
+# GENERATOR_PARTS parts; rustgen, rustrestgen and rustsdkgen, whose tests
+# are mostly cargo builds, in generators-rust; and the rest of
+# internal/generator/... in generators. cli has a shard of its own: its
+# stack dev tests wait a fixed time for the servers they build with
+# cargo build --release, and beside servergen and ormgen on four cores
+# TestStackDevRunsARustServer ran out of its ten minutes.
+GENERATOR_PARTS=2
+GENERATOR_PACKAGE=./internal/generator
+
+generator_shards() {
+  local i
+  for i in $(seq 1 "$GENERATOR_PARTS"); do echo "generator-$i"; done
+}
+
+NAMED="sqlmigrate loader $(generator_shards | tr '\n' ' ')generators-rust generators cli"
 SHARDS="$NAMED modules rest"
 
 # patterns prints a named shard's package patterns in the root module.
-# generators has cli with it: both run cargo on generated crates in the
-# full tier, and wait on one target directory together.
 patterns() {
   case "$1" in
     sqlmigrate) echo "./internal/sqlmigrate/..." ;;
     loader) echo "./loader/... ./registry/... ./internal/loader/... ./internal/registry/..." ;;
-    generators) echo "./internal/generator/... ./cli/..." ;;
+    generator-*) echo "$GENERATOR_PACKAGE" ;;
+    generators-rust) echo "./internal/generator/rustgen/... ./internal/generator/rustrestgen/... ./internal/generator/rustsdkgen/..." ;;
+    generators) echo "./internal/generator/..." ;;
+    cli) echo "./cli/..." ;;
     *) return 1 ;;
   esac
 }
 
-# named_packages prints a named shard's packages, and fails when one of
-# its patterns matches none.
-named_packages() {
+# pattern_packages prints a named shard's packages before any carve-out,
+# and fails when one of its patterns matches none.
+pattern_packages() {
   local pattern found
   for pattern in $(patterns "$1"); do
     found="$(go list "$pattern" 2>/dev/null || true)"
@@ -66,6 +94,32 @@ named_packages() {
     fi
     echo "$found"
   done
+}
+
+# named_packages prints a named shard's packages. generators is what its
+# patterns match less what generator-N and generators-rust take.
+named_packages() {
+  if [ "$1" != "generators" ]; then
+    pattern_packages "$1"
+    return
+  fi
+  local all carved
+  all="$(pattern_packages generators)" || return 1
+  carved="$(pattern_packages generator-1 && pattern_packages generators-rust)" || return 1
+  comm -23 <(echo "$all" | LC_ALL=C sort -u) <(echo "$carved" | LC_ALL=C sort -u)
+}
+
+# generator_tests prints the top-level tests of internal/generator that
+# shard generator-<part> runs: every GENERATOR_PARTS-th of go test -list's,
+# from the part-th. Neighbours in a file are often alike (a Go and a Rust
+# server of one fixture), so dealing them out keeps the parts alike.
+generator_tests() {
+  local part="$1" listed
+  listed="$(go test -list '^Test' "$GENERATOR_PACKAGE" | grep -E '^Test')" || {
+    echo "go-test-shard: go test -list $GENERATOR_PACKAGE listed no test" >&2
+    return 1
+  }
+  echo "$listed" | awk -v parts="$GENERATOR_PARTS" -v part="$part" '(NR - 1) % parts == part - 1'
 }
 
 # rest_packages prints the root packages no named shard has.
@@ -119,6 +173,16 @@ case "$shard" in
       echo "==> go test $m"
       (cd "$m" && go_test ./...)
     done
+    ;;
+  generator-*)
+    part="${shard#generator-}"
+    tests="$(generator_tests "$part")"
+    if [ -z "$tests" ]; then
+      echo "go-test-shard: $shard has no test of $GENERATOR_PACKAGE" >&2
+      exit 1
+    fi
+    echo "==> go test . ($GENERATOR_PACKAGE, part $part of $GENERATOR_PARTS: $(echo "$tests" | wc -l | tr -d ' ') tests)"
+    go_test -run "^($(echo "$tests" | paste -sd'|' -))\$" "$GENERATOR_PACKAGE"
     ;;
   rest)
     for m in . $MODULES; do

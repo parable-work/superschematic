@@ -101,11 +101,11 @@ impl ShapeImplementation for Shapes {
     async fn shapes_by_name(&self, _: RequestContext) -> Result<types::Shape, ApiError> {
         Err(ApiError::not_found("no shapes"))
     }
-    async fn find_shapes(&self, _: RequestContext) -> Result<Vec<types::Shape>, ApiError> {
-        Ok(vec![])
+    async fn find_shapes(&self, _: RequestContext) -> Result<Option<Vec<types::Shape>>, ApiError> {
+        Ok(None)
     }
-    async fn find_shape(&self, _: RequestContext, _: ShapeFindShapeArgs) -> Result<types::Shape, ApiError> {
-        Err(ApiError::not_found("no shape"))
+    async fn find_shape(&self, _: RequestContext, _: ShapeFindShapeArgs) -> Result<Option<types::Shape>, ApiError> {
+        Ok(None)
     }
     async fn list_shapes(&self, _: RequestContext) -> Result<Vec<types::Shape>, ApiError> {
         Ok(vec![])

@@ -147,6 +147,9 @@ func buildCrossLangFixtureSchemas(t *testing.T) (servicesDir string, dbSchema, g
   }
 }`)
 
+	// Every operation answers a ticket or the list, never null, so each is
+	// required: an operation without required is Nullable<T>, which the
+	// Rust implementation trait answers as Option<T> (#1163).
 	apiSchemaJSON := `{
   "types": {
     "TicketView": {
@@ -181,6 +184,7 @@ func buildCrossLangFixtureSchemas(t *testing.T) (servicesDir string, dbSchema, g
       "operations": [
         {
           "name": "ListTickets",
+          "required": true,
           "httpMethod": "GET",
           "restPath": "/tickets",
           "auth": true,
@@ -189,6 +193,7 @@ func buildCrossLangFixtureSchemas(t *testing.T) (servicesDir string, dbSchema, g
         },
         {
           "name": "CreateTicket",
+          "required": true,
           "httpMethod": "POST",
           "restPath": "/tickets",
           "auth": true,
@@ -200,6 +205,7 @@ func buildCrossLangFixtureSchemas(t *testing.T) (servicesDir string, dbSchema, g
         },
         {
           "name": "OpenTicket",
+          "required": true,
           "httpMethod": "POST",
           "restPath": "/tickets/open",
           "auth": true,
