@@ -5,7 +5,7 @@
 //! Designed for native platforms (such as `darwin/arm64`) where tasks pin a
 //! host `toolchain` digest rather than a container `image`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1159,42 +1159,61 @@ async fn run_host_command_combined_logs(
     env: &BTreeMap<String, String>,
     timeout: Duration,
 ) -> Result<TaskCommandResult, Error> {
-    let mut child = build_tokio_command(argv, cwd, env)
+    // Route both stdout and stderr into one shared OS pipe so lines are
+    // captured in exact chronological write order (matching `2>&1` and
+    // container log streams). Otherwise noisy early stderr progress lines
+    // appended after stdout can push late stdout failure output out of the
+    // 20-line check summary tail.
+    let (reader, writer) = std::io::pipe()?;
+    let stderr_writer = writer.try_clone()?;
+
+    let mut cmd = build_tokio_command(argv, cwd, env);
+    cmd.stdout(Stdio::from(writer))
+        .stderr(Stdio::from(stderr_writer));
+    let mut child = cmd
         .spawn()
         .map_err(|err| Error::Execution(format!("spawning host command {:?}: {err}", argv[0])))?;
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    // Drop the Command (and its cloned write ends) in the parent so `reader`
+    // observes EOF as soon as the child process group exits.
+    drop(cmd);
 
-    let stdout_task = tokio::spawn(async move {
-        match stdout_pipe {
-            Some(pipe) => read_bounded_tail(pipe, MAX_CAPTURED_LOG_BYTES).await,
-            None => Vec::new(),
-        }
-    });
-    let stderr_task = tokio::spawn(async move {
-        match stderr_pipe {
-            Some(pipe) => read_bounded_tail(pipe, MAX_CAPTURED_LOG_BYTES).await,
-            None => Vec::new(),
-        }
-    });
+    let log_task =
+        tokio::task::spawn_blocking(move || read_bounded_tail_sync(reader, MAX_CAPTURED_LOG_BYTES));
 
     let (state, exit_code) = wait_with_timeout(&mut child, timeout).await?;
-    let out_bytes = stdout_task.await.unwrap_or_default();
-    let err_bytes = stderr_task.await.unwrap_or_default();
-
-    let mut logs = String::from_utf8_lossy(&out_bytes).into_owned();
-    if !err_bytes.is_empty() {
-        if !logs.is_empty() && !logs.ends_with('\n') {
-            logs.push('\n');
-        }
-        logs.push_str(&String::from_utf8_lossy(&err_bytes));
-    }
+    let log_bytes = log_task.await.unwrap_or_default();
+    let logs = String::from_utf8_lossy(&log_bytes).into_owned();
 
     Ok(TaskCommandResult {
         state,
         exit_code,
         logs,
     })
+}
+
+fn read_bounded_tail_sync<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut buf = VecDeque::with_capacity(max_bytes.min(8192));
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if n >= max_bytes {
+                    buf.clear();
+                    buf.extend(&chunk[n - max_bytes..n]);
+                } else {
+                    let overflow = (buf.len() + n).saturating_sub(max_bytes);
+                    if overflow > 0 {
+                        buf.drain(..overflow);
+                    }
+                    buf.extend(&chunk[..n]);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    buf.into_iter().collect()
 }
 
 async fn read_bounded_tail<R: tokio::io::AsyncRead + Unpin>(
@@ -1286,4 +1305,25 @@ fn format_host_summary(state: &str, exit_code: Option<i64>, logs: &str) -> Strin
 
 fn elapsed_seconds(start: Instant) -> i64 {
     i64::try_from(start.elapsed().as_secs().max(1)).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_bounded_tail_sync;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_bounded_tail_sync_retains_latest_bytes() {
+        assert_eq!(read_bounded_tail_sync(Cursor::new(b""), 16), b"");
+        assert_eq!(read_bounded_tail_sync(Cursor::new(b"hello"), 16), b"hello");
+        assert_eq!(
+            read_bounded_tail_sync(Cursor::new(b"0123456789abcdef"), 6),
+            b"abcdef"
+        );
+        assert_eq!(read_bounded_tail_sync(Cursor::new(b"abcdef"), 0), b"");
+
+        let large: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+        let tail = read_bounded_tail_sync(Cursor::new(large.as_slice()), 1024);
+        assert_eq!(tail, &large[large.len() - 1024..]);
+    }
 }

@@ -1166,3 +1166,126 @@ async fn host_executor_runs_concurrent_checks_on_same_repo_in_isolated_workspace
         .collect();
     assert!(leftovers.is_empty(), "leftover workspaces: {leftovers:?}");
 }
+
+#[tokio::test]
+async fn host_executor_interleaves_stdout_and_stderr_chronologically_in_summary() {
+    let root = TempDir::new("interleaved-logs");
+    let store_dir = root.path().join("store");
+    let work_dir = root.path().join("work");
+
+    // Emit more than 20 early progress lines to stderr, then failure details
+    // to stdout, then a final error line to stderr (matching `cargo test`
+    // output). The 20-line summary tail must retain the late stdout failure
+    // lines in chronological order rather than burying them behind early
+    // stderr lines.
+    let script = concat!(
+        "i=1; while [ \"$i\" -le 25 ]; do printf 'compiling-step-%02d\\n' \"$i\" >&2; i=$((i + 1)); done; ",
+        "echo 'failures:'; ",
+        "echo 'test my_failing_case ... FAILED'; ",
+        "echo 'assertion left == right failed'; ",
+        "echo 'error: test failed' >&2; ",
+        "exit 101"
+    );
+
+    let tasks_json = json!({
+        "version": 2,
+        "toolchain": MAC_TOOLCHAIN,
+        "platform": "darwin/arm64",
+        "tasks": {
+            "interleaved-fail": {
+                "run": ["sh", "-c", script],
+                "hermetic": false,
+                "inputs": [{ "kind": "path", "spec": { "paths": ["src.txt"] } }]
+            }
+        }
+    })
+    .to_string();
+
+    let (bare_repo, _base_sha, head_sha) = init_test_repo(root.path(), &tasks_json);
+    let clone_url = format!("file://{}", bare_repo.display());
+
+    let state = Arc::new(Mutex::new(MockForgeState::default()));
+    {
+        let mut st = state.lock().unwrap();
+        st.claims.push_back(json!({
+            "check": { "id": "chk-interleave", "name": "interleaved-fail", "pipelineRunId": "run-i", "sha": head_sha },
+            "repository": "interleave-repo",
+            "gitCloneUrl": clone_url,
+            "sha": head_sha,
+            "tier": "rc",
+            "imageDigest": null,
+            "toolchain": MAC_TOOLCHAIN,
+            "platform": "darwin/arm64",
+            "uses": [],
+            "cores": 1,
+            "memoryGb": 1,
+            "timeoutSeconds": 30,
+            "leaseToken": "lease-interleave"
+        }));
+    }
+
+    let st_srv = Arc::clone(&state);
+    let forge_url = start_server(move |req| {
+        let mut st = st_srv.lock().unwrap();
+        let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/runners/register") => {
+                HttpResponse::json(201, json!({ "data": { "id": "runner-interleave" } }))
+            }
+            ("POST", "/api/runners/claim") => {
+                let next = st.claims.pop_front().unwrap_or(Value::Null);
+                HttpResponse::json(200, json!({ "data": next }))
+            }
+            ("POST", p) if p.ends_with("/report") => {
+                st.check_reports.push((p.to_string(), body_json));
+                HttpResponse::json(200, json!({ "data": { "id": "ok" } }))
+            }
+            ("POST", p) if p.ends_with("/heartbeat") => {
+                st.heartbeats.push(p.to_string());
+                HttpResponse::json(200, json!({ "data": { "ok": true } }))
+            }
+            _ => HttpResponse::json(404, json!({ "error": "not found" })),
+        }
+    })
+    .await;
+
+    let cfg = host_runner_config(
+        forge_url,
+        &store_dir,
+        &work_dir,
+        "superschematic".into(),
+        Some(MAC_TOOLCHAIN.into()),
+    );
+    let mut runner = Runner::new(cfg).unwrap();
+    let processed = runner.run().await.expect("run interleaved check");
+    assert_eq!(processed, 1);
+
+    let st = state.lock().unwrap();
+    assert_eq!(st.check_reports.len(), 1);
+    let rep = &st.check_reports[0].1;
+    assert_eq!(rep["result"], "failed");
+    let summary = rep["summary"].as_str().unwrap();
+    assert!(summary.contains("exit_code=101"), "summary: {summary}");
+    assert!(
+        !summary.contains("compiling-step-01"),
+        "early stderr should be trimmed from 20-line summary tail: {summary}"
+    );
+    let pos_stderr_early = summary
+        .find("compiling-step-25")
+        .unwrap_or_else(|| panic!("expected late stderr progress line in summary: {summary}"));
+    let pos_stdout_fail = summary
+        .find("test my_failing_case ... FAILED")
+        .unwrap_or_else(|| panic!("expected stdout failure line in summary: {summary}"));
+    let pos_stdout_assert = summary
+        .find("assertion left == right failed")
+        .unwrap_or_else(|| panic!("expected stdout assertion line in summary: {summary}"));
+    let pos_stderr_final = summary
+        .find("error: test failed")
+        .unwrap_or_else(|| panic!("expected final stderr error line in summary: {summary}"));
+    assert!(
+        pos_stderr_early < pos_stdout_fail
+            && pos_stdout_fail < pos_stdout_assert
+            && pos_stdout_assert < pos_stderr_final,
+        "expected chronological stdout/stderr ordering in summary: {summary}"
+    );
+}
