@@ -29,6 +29,7 @@ func customTemplateFuncs(output *ModuleOutput) template.FuncMap {
 		"pythonFieldName":       toPythonFieldName,
 		"pythonString":          pythonString,
 		"pythonRawString":       pythonRawString,
+		"pythonRegex":           pythonRegex,
 		"pythonPattern":         pythonPattern,
 		"pythonComment":         pythonComment,
 		"pythonDocstring":       pythonDocstring,
