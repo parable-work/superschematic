@@ -187,7 +187,9 @@ type EndpointInfo struct {
 	// name, which the tool documents name the operation by.
 	OperationID string
 	// PathTemplate is the operation's path as the schema declares it, a
-	// {name} placeholder for each parameter. PathFormat is made from it.
+	// {name} placeholder for each parameter. PathFormat is made from it:
+	// with PathArgs, the inside of a format! string literal, a {} for each
+	// placeholder and the text between them escaped; without, the path.
 	PathTemplate           string
 	HTTPMethod             string
 	PathFormat             string
@@ -1183,7 +1185,8 @@ func rustListType(elem string, depth int) string {
 var pathParamPattern = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
 
 // convertPathToRustFormat converts an /api/... path with {param} placeholders
-// into a Rust format! string plus its argument expressions. Placeholders are
+// into the inside of a Rust format! string literal plus its argument
+// expressions; a path with no placeholder is returned as it is. Placeholders are
 // bound, in order of preference, to: the namespace scope field (`self.<name>`),
 // a generated method path parameter, or a query-struct field (operations
 // declared with QueryParam<> arguments embed the same values in the @rest
@@ -1204,12 +1207,18 @@ func convertPathToRustFormat(ep apigen.EndpointInfo, isScopedNS bool, scopeParam
 		queryParamRequired[param.Name] = param.Required
 	}
 
-	pathFormat := ep.Path
+	// The path's text between its placeholders is schema text: each piece
+	// is written as format! reads it as text (rustutil.EscapeFormat).
+	var format strings.Builder
+	rest := ep.Path
 	args := make([]string, 0, len(matches))
 	var queryBindings []PathQueryBinding
 	for _, match := range matches {
 		paramName := match[1]
-		pathFormat = strings.Replace(pathFormat, "{"+paramName+"}", "{}", 1)
+		if at := strings.Index(rest, "{"+paramName+"}"); at >= 0 {
+			format.WriteString(rustutil.EscapeFormat(rest[:at]) + "{}")
+			rest = rest[at+len(paramName)+2:]
+		}
 		rustName := toRustFieldName(paramName)
 
 		if isScopedNS && paramName == scopeParamName {
@@ -1228,7 +1237,8 @@ func convertPathToRustFormat(ep apigen.EndpointInfo, isScopedNS bool, scopeParam
 		args = append(args, rustName)
 	}
 
-	return pathFormat, args, queryBindings
+	format.WriteString(rustutil.EscapeFormat(rest))
+	return format.String(), args, queryBindings
 }
 
 // WriteSDKWithTools writes the generated Rust SDK crate and optional tool calling artifacts.
@@ -1359,11 +1369,13 @@ func runtimeRules(rules ir.ValueRules) ir.ValueRules {
 }
 
 func templateFuncs() template.FuncMap {
-	return template.FuncMap{
+	return rustapigen.TemplateFuncs(template.FuncMap{
 		"join":                strings.Join,
 		"behavior_member_doc": toolsutil.BehaviorMemberDoc,
+		// rustDoc writes doc text after a method's "    /// ", each line
+		// after the first on a "    /// " line of its own (rustutil.DocText).
 		"rustDoc": func(s string) string {
-			return strings.ReplaceAll(s, "\n", "\n    /// ")
+			return strings.ReplaceAll(rustutil.DocText(s), "\n", "\n    /// ")
 		},
 		// float64Lit renders a schema validate bound as a Rust f64 literal.
 		// Go's default float formatting drops the fraction for integral
@@ -1378,7 +1390,7 @@ func templateFuncs() template.FuncMap {
 			}
 			return formatted
 		},
-	}
+	})
 }
 
 func qualifyType(typeName string) string {

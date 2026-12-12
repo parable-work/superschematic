@@ -395,8 +395,11 @@ func (c *rustCrate) lib() string {
 	return b.String()
 }
 
-// doc writes text as doc comment lines at indent, wrapped at 80 columns.
+// doc writes text as doc comment lines at indent, wrapped at 80 columns:
+// its words, split at any white space, so no line break of the text ends
+// the comment, as a comment holds them (rustutil.DocText).
 func doc(b *strings.Builder, indent, text string) {
+	text = rustutil.DocText(text)
 	for _, para := range strings.Split(strings.TrimSpace(text), "\n\n") {
 		line := indent + "///"
 		for _, word := range strings.Fields(para) {

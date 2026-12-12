@@ -79,7 +79,7 @@ impl {{.SDKStructName}} {
 {{- if .MultiplexWebSocketPath}}
 
     /// Creates a shared single-socket multiplexed WebSocket client connected to
-    /// `{{.MultiplexWebSocketPath}}` (#927).
+    /// `{{rustDocLine .MultiplexWebSocketPath}}` (#927).
     pub fn subscriptions(
         &self,
         options: Option<crate::subscribe::SubscriptionClientOptions>,

@@ -852,7 +852,7 @@ impl SubscriptionClient {
                 client,
                 path: opts
                     .path
-                    .unwrap_or_else(|| {{printf "%q" .MultiplexWebSocketPath}}.to_string()),
+                    .unwrap_or_else(|| {{rustString .MultiplexWebSocketPath}}.to_string()),
                 retry_delay,
                 max_retry_delay,
                 max_consecutive_failures: opts.max_consecutive_failures.unwrap_or(0),

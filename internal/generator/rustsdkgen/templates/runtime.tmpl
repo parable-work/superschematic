@@ -838,7 +838,7 @@ pub fn validate_map_values<T: Serialize>(
 {{- end}}
 
 {{- if .HasInputSchemas}}
-const INPUT_SCHEMAS_JSON: &str = r###"{{.InputSchemasJSON}}"###;
+const INPUT_SCHEMAS_JSON: &str = {{rustRawString .InputSchemasJSON 3}};
 static INPUT_SCHEMAS: OnceLock<Result<serde_json::Map<String, Value>, String>> = OnceLock::new();
 
 fn input_schemas() -> Result<&'static serde_json::Map<String, Value>, SDKError> {

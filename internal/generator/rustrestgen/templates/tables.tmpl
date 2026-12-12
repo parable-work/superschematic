@@ -97,7 +97,7 @@ fn operation(
 
 {{- range .TableEndpoints }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`): {{ .Table.Article }} of {{ .Table.Type }}.
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): {{ .Table.Article }} of {{ .Table.Type }}.
 pub(crate) async fn {{ .SnakeName }}(
     tables: &Tables,
     principal: Option<Principal>,

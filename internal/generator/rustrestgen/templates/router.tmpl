@@ -361,7 +361,7 @@ fn multiplex_config(
 /// route for each to the returned router:
 ///
 {{- range .ManualEndpoints }}
-/// - `{{ toUpper .Method }} {{ .Path }}` ({{ .Namespace }}.{{ .Name }}){{ if .HasControls }}: apply its controls,
+/// - `{{ toUpper .Method }} {{ rustDocLine .Path }}` ({{ .Namespace }}.{{ .Name }}){{ if .HasControls }}: apply its controls,
 ///   `RouteControls::new(){{ range .ControlCalls "" "authenticator" "service_authenticator" }}{{ . }}{{ end }}.apply(route)`
 {{- end }}{{ if .WebhookProvider }}{{ if .HasControls }}, then{{ else }}, @hmacVerified:{{ end }}
 ///   wrap its route in `webhook_verified` with the {{ .WebhookProvider }} verifier
@@ -561,14 +561,14 @@ fn mount(
 {{- end }}
 {{- if .WebhookProvider }}
     router = router.route(
-        "{{ .Path }}",
+        {{ rustString .Path }},
         webhook_verified(
             {{ $route }},
             Arc::clone(&state.implementations.webhook_verifiers[{{ rustString .WebhookProvider }}]),
         ),
     );
 {{- else }}
-    router = router.route("{{ .Path }}", {{ $route }});
+    router = router.route({{ rustString .Path }}, {{ $route }});
 {{- end }}
 {{- end }}
 {{- range .IdentityEndpoints }}
@@ -581,7 +581,7 @@ fn mount(
         .apply({{ $route }});
 {{- $route = "route" }}
 {{- end }}
-    router = router.route("{{ .Path }}", {{ $route }});
+    router = router.route({{ rustString .Path }}, {{ $route }});
 {{- end }}
 {{- if and .MCP .ManualEndpoints }}
     // A tool of a manual operation answers 501 where no handler is mounted.
@@ -600,14 +600,14 @@ fn mount(
 {{- end }}
 {{- if .WebhookProvider }}
         router = router.route(
-            "{{ .Path }}",
+            {{ rustString .Path }},
             webhook_verified(
                 route,
                 Arc::clone(&state.implementations.webhook_verifiers[{{ rustString .WebhookProvider }}]),
             ),
         );
 {{- else }}
-        router = router.route("{{ .Path }}", route);
+        router = router.route({{ rustString .Path }}, route);
 {{- end }}
 {{- end }}
     }
@@ -1192,7 +1192,7 @@ async fn handle_{{ .SnakeName }}(
         None
     };
 {{- end }}
-    let mut ctx = RequestContext::new(method_from_str("{{ .Method }}"), "{{ .Path }}".to_string());
+    let mut ctx = RequestContext::new(method_from_str("{{ .Method }}"), {{ rustString .Path }}.to_string());
     ctx.headers = headers_to_map(&headers);
 {{- if .AllowsService }}
     // A listed service caller stands in for the end user: no principal.
@@ -1516,7 +1516,7 @@ async fn dispatch_{{ .SnakeName }}(
             None
         };
 {{- end }}
-        let mut ctx = RequestContext::new(method_from_str("{{ .Method }}"), "{{ .Path }}".to_string());
+        let mut ctx = RequestContext::new(method_from_str("{{ .Method }}"), {{ rustString .Path }}.to_string());
         ctx.headers = headers_to_map(&parts.headers);
 {{- if or .AllowsService .RequiresAuth }}
         ctx.principal = principal.clone();
@@ -1688,7 +1688,7 @@ async fn handle_{{ .SnakeName }}(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-    let mut ctx = RequestContext::new(Method::{{ toUpper .Method }}, "{{ .Path }}".to_string());
+    let mut ctx = RequestContext::new(Method::{{ toUpper .Method }}, {{ rustString .Path }}.to_string());
     ctx.headers = headers_to_map(request.headers());
 {{- if .AllowsService }}
     // A listed service caller stands in for the end user: no principal.
@@ -1728,10 +1728,10 @@ pub(super) enum DirectRoute {
 
 pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
 {{- range $i, $e := .Endpoints }}
-    ("{{ toUpper $e.Method }}", "{{ $e.Path }}", DirectRoute::Op{{ $i }}),
+    ("{{ toUpper $e.Method }}", {{ rustString $e.Path }}, DirectRoute::Op{{ $i }}),
 {{- end }}
 {{- range $j, $e := .IdentityEndpoints }}
-    ("{{ toUpper $e.Method }}", "{{ $e.Path }}", DirectRoute::Identity{{ $j }}),
+    ("{{ toUpper $e.Method }}", {{ rustString $e.Path }}, DirectRoute::Identity{{ $j }}),
 {{- end }}
 ];
 {{- end }}
