@@ -520,7 +520,7 @@ export async function loadApis(fetcher?: typeof fetch): Promise<Apis> {
 var packageTemplate = template.Must(template.New("package.json").Funcs(funcs).Parse(`{
   "name": {{ jsonQuote .Package }},
   "version": "0.0.0",
-  "description": "The {{ .Service }} site.",
+  "description": {{ jsonQuote (printf "The %s site." .Service) }},
   "private": true,
   "type": "module",
   "scripts": {

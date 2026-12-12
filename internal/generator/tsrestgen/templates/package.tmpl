@@ -1,7 +1,7 @@
 {
-  "name": "{{ .PackageName }}",
+  "name": {{ jsonQuote .PackageName }},
   "version": "1.0.0",
-  "description": "Generated TypeScript API server for the {{ .SchemaName }} schema. DO NOT EDIT.",
+  "description": {{ jsonQuote (printf "Generated TypeScript API server for the %s schema. DO NOT EDIT." .SchemaName) }},
   "type": "module",
   "main": "index.ts",
   "types": "index.ts",
@@ -53,9 +53,9 @@
     "server",
     "hono",
     "typescript",
-    "{{ .SchemaName }}"
+    {{ jsonQuote .SchemaName }}
   ],
-  "author": "{{ .Author }}",
+  "author": {{ jsonQuote .Author }},
   "license": "UNLICENSED",
   "private": true,
 {{- if .ProviderDependencies }}
@@ -70,12 +70,12 @@
 {{- end }}
   "peerDependencies": {
 {{- range $i, $pkg := .PeerPackages }}
-    "{{ $pkg }}": "*",
+    {{ jsonQuote $pkg }}: "*",
 {{- end }}
 {{- range .DepsPeerPackages }}
-    "{{ . }}": "*",
+    {{ jsonQuote . }}: "*",
 {{- end }}
-    "{{ .RuntimePackage }}": "*",
+    {{ jsonQuote .RuntimePackage }}: "*",
 {{- if .DepsPool }}
     "hono": "{{ .HonoVersion }}",
     "pg": "{{ .PGPeerRange }}"

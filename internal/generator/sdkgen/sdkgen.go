@@ -963,9 +963,13 @@ func IRTypeToTSType(irType string) string {
 	return normalizeTSTypeIdentifier(irType)
 }
 
-// convertPathToTS converts path with parameters to TypeScript template literal.
+// convertPathToTS converts path with parameters to the body of a TypeScript
+// template literal: the path's text escaped (tsutil.EscapeTemplateLiteral),
+// since a route's path is free text a backquote, a backslash or a ${ in
+// would otherwise end the literal or start a substitution, and each
+// {param} a substitution of its value.
 func convertPathToTS(path string, pathParams []apigen.Param) string {
-	tsPath := path
+	tsPath := tsutil.EscapeTemplateLiteral(path)
 	for _, param := range pathParams {
 		placeholder := fmt.Sprintf("{%s}", param.Name)
 		tsPath = strings.ReplaceAll(tsPath, placeholder, tsPathSegment(tsutil.ToCamelCase(param.Name)))
@@ -1163,6 +1167,8 @@ func suffixProfilePrefixes(phasePrefixes []string, suffix string) []string {
 func customTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
 		"jsdoc":             codegen.JSDocText,
+		"tsQuote":           tsutil.Quote,
+		"jsonQuote":         tsutil.QuoteDouble,
 		"reactTypesVersion": func() string { return ReactTypesVersion },
 		"join_params": func(params []PathParam) string {
 			names := make([]string, len(params))
@@ -1434,7 +1440,7 @@ func jsonSchemaToTSType(prop JSONSchemaProperty) string {
 	if len(prop.Enum) > 0 {
 		var enumValues []string
 		for _, v := range prop.Enum {
-			enumValues = append(enumValues, fmt.Sprintf("'%s'", v))
+			enumValues = append(enumValues, tsutil.Quote(v))
 		}
 		return strings.Join(enumValues, " | ")
 	}
@@ -1467,7 +1473,7 @@ func jsonSchemaToTSType(prop JSONSchemaProperty) string {
 				if len(nested.Enum) > 0 {
 					enumValues := make([]string, 0, len(nested.Enum))
 					for _, v := range nested.Enum {
-						enumValues = append(enumValues, fmt.Sprintf("'%s'", v))
+						enumValues = append(enumValues, tsutil.Quote(v))
 					}
 					nestedType = strings.Join(enumValues, " | ")
 				}
@@ -1496,7 +1502,7 @@ func mapValueTSType(value JSONSchemaProperty) string {
 	if len(value.Enum) > 0 {
 		members := make([]string, len(value.Enum))
 		for i, member := range value.Enum {
-			members[i] = fmt.Sprintf("'%s'", member)
+			members[i] = tsutil.Quote(member)
 		}
 		return strings.Join(members, " | ")
 	}

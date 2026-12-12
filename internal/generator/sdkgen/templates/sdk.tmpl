@@ -256,7 +256,7 @@ export class {{.SDKClassName}} {
 
   /**
    * Creates a shared single-socket multiplexed WebSocket SubscriptionClient
-   * connected to {{.MultiplexWebSocketPath}} (#927).
+   * connected to {{jsdoc .MultiplexWebSocketPath "   * "}} (#927).
    */
   public subscriptions(options?: SubscriptionClientOptions): SubscriptionClient {
     return new SubscriptionClient(this.client, options);

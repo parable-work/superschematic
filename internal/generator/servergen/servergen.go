@@ -2191,7 +2191,10 @@ func templateFuncs() template.FuncMap {
 		"anyTenancyWired": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.PassesTenantMiddleware() && a.Wiring != nil && a.Wiring.Serves() })
 		},
-		"tsQuote":   tsQuote,
+		"tsQuote": tsQuote,
+		// A package.json's strings: JSON's, which Go's %q (quote) does not
+		// always write.
+		"jsonQuote": tsutil.QuoteDouble,
 		"join":      strings.Join,
 		"joinNames": joinNames,
 		"tsServiceList": func(apis []*TypeScriptAPI) string {
