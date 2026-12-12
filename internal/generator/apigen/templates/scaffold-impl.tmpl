@@ -45,7 +45,7 @@ import (
 {{- if .Endpoint.RequiredPerms }}
 //   - Required permissions:
 {{- range .Endpoint.RequiredPerms }}
-//     * {{ . }}
+//     * {{ commentText . }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -60,7 +60,7 @@ import (
 //
 // Query Parameters:
 {{- range .Endpoint.ArgQueryParams }}
-//   - {{ .Name }} ({{ if .Required }}{{ .GoType }}{{ else }}*{{ .GoType }}{{ end }}): {{ if .Required }}Required{{ else }}Optional{{ end }}{{ if .DefaultValue }} (default: {{ .DefaultValue }}){{ end }}
+//   - {{ .Name }} ({{ if .Required }}{{ .GoType }}{{ else }}*{{ .GoType }}{{ end }}): {{ if .Required }}Required{{ else }}Optional{{ end }}{{ if .DefaultValue }} (default: {{ commentText .DefaultValue }}){{ end }}
 {{- end }}
 {{- end }}
 {{- if .Endpoint.HasInput }}

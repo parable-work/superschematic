@@ -8,6 +8,7 @@ import (
 	"text/template"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/profile"
@@ -499,8 +500,15 @@ func templateFuncs() template.FuncMap {
 			return strings.TrimSuffix(s, "ID")
 		},
 		"goRawString": goRawString,
-		"docComment":  docComment,
-		"filled":      sqlutil.Filled,
+		// goLiteral is any text as a Go string literal that holds it as it
+		// is (goutil.RawString), and goFormat text inside the format of an
+		// fmt call (#1223).
+		"goLiteral": goutil.RawString,
+		"goFormat":  goutil.EscapeFormat,
+		// blockCommentText is a name inside a /* */ package comment.
+		"blockCommentText": goutil.BlockCommentText,
+		"docComment":       docComment,
+		"filled":           sqlutil.Filled,
 		// The most parameters one statement binds, on Postgres and on a
 		// SQLite file.
 		"maxParameters":       func() int { return sqlutil.MaxParameters },

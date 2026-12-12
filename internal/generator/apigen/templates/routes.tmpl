@@ -1361,14 +1361,14 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		{{- else }}
 		{{- if .Required }}
 		{{- if .IsInt }}
-		{{ .GoName }} := parseIntQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ .DefaultValue }}{{ else }}0{{ end }})
+		{{ .GoName }} := parseIntQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ goDefaultLiteral "int" .DefaultValue }}{{ else }}0{{ end }})
 		{{- else if .IsFloat }}
 		if !checkFiniteQueryParam(w, r, "{{ .Name }}") {
 			return
 		}
-		{{ .GoName }} := parseFloat64QueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ .DefaultValue }}{{ else }}0{{ end }})
+		{{ .GoName }} := parseFloat64QueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ goDefaultLiteral "float" .DefaultValue }}{{ else }}0{{ end }})
 		{{- else if .IsBool }}
-		{{ .GoName }} := parseBoolQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ .DefaultValue }}{{ else }}false{{ end }})
+		{{ .GoName }} := parseBoolQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ goDefaultLiteral "bool" .DefaultValue }}{{ else }}false{{ end }})
 		{{- else if or .IsDateTime (eq .GoType "types.TemporalDateTime") }}
 		{{ .GoName }}Str := parseStringQueryParam(r, "{{ .Name }}", "")
 		if {{ .GoName }}Str == "" {
@@ -1392,9 +1392,9 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 			return
 		}
 		{{- else if .IsString }}
-		{{ .GoName }} := parseStringQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}"{{ .DefaultValue }}"{{ else }}""{{ end }})
+		{{ .GoName }} := parseStringQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ goQuote .DefaultValue }}{{ else }}""{{ end }})
 		{{- else }}
-		{{ .GoName }} := {{ .GoType }}(parseStringQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}"{{ .DefaultValue }}"{{ else }}""{{ end }}))
+		{{ .GoName }} := {{ .GoType }}(parseStringQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ goQuote .DefaultValue }}{{ else }}""{{ end }}))
 		if {{ .GoName }} != "" && !checkParam(w, r, "{{ .Name }}", {{ .GoName }}) {
 			return
 		}

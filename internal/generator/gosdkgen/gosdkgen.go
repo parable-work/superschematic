@@ -1432,7 +1432,7 @@ func customTemplateFuncs() template.FuncMap {
 			}
 			return false
 		},
-		"escapeGoString": codegen.EscapeString,
+		"escapeGoString": goutil.EscapeString,
 	}
 }
 

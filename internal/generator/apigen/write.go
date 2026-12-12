@@ -341,6 +341,9 @@ func templateFuncs(provider AuthProvider, router naming.GoAPIConfig) (template.F
 	funcs := template.FuncMap{
 		"pathParamError":          router.PathParamErrorOf,
 		"validatorName":           router.ValidatorNameOf,
+		"goDefaultLiteral":        goDefaultLiteral,
+		"commentText":             commentText,
+		"goQuote":                 goQuote,
 		"renamesValidators":       func() bool { return len(router.ValidatorNames) > 0 },
 		"readInputOptions":        func(endpoint EndpointInfo) string { return readInputOptions(router, endpoint) },
 		"readInputNote":           func(endpoint EndpointInfo) string { return readInputNote(router, endpoint) },
