@@ -280,6 +280,11 @@ func TestTailscaleHostPlatformResolutionACLAndValidation(t *testing.T) {
 			st:      makeStack(true, "linux", false, map[string]any{"host": "macMini", "os": "macos"}),
 			wantSub: "declared peer os",
 		},
+		{
+			name:    "installDir with a line break refused",
+			st:      makeStack(true, "linux", false, map[string]any{"host": "macMini", "os": "linux", "installDir": "/opt/app\nExecStartPre=/bin/evil"}),
+			wantSub: "holds a control character",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -906,5 +911,24 @@ func TestGCPWIFFederatedIdentityLowering(t *testing.T) {
 	_, err = stack.Resolve(reg, stack.Input{Stack: makeStack("testcloud", "wif"), Services: services, Environment: "Prod"})
 	if err == nil || !strings.Contains(err.Error(), "no GCP workload OIDC identity") {
 		t.Fatalf("expected WIF refusal on non-WIF platform, got: %v", err)
+	}
+}
+
+// TestSystemdUnitEscapesItsSettings: a % in a setting systemd expands
+// specifiers in is doubled, and an ExecStart path with a space, a quote, a
+// $ or a % is one double-quoted, escaped word (#1223).
+func TestSystemdUnitEscapesItsSettings(t *testing.T) {
+	host := ir.ResolvedHost{OS: "linux", ServiceManager: "systemd", InstallDir: "/opt/100% app", UnitName: "superschematic-app-prod-api.service"}
+	unit := RenderSystemdUnit(host, "api", `/opt/100% app/bin/run "$HOME"\x`)
+	for _, want := range []string{
+		"WorkingDirectory=/opt/100%% app\n",
+		`ExecStart="/opt/100%% app/bin/run \"$$HOME\"\\x"` + "\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("the unit lacks %q:\n%s", want, unit)
+		}
+	}
+	if got := systemdExecArg("/opt/superschematic/bin/api-run"); got != "/opt/superschematic/bin/api-run" {
+		t.Errorf("a plain ExecStart path is written %s", got)
 	}
 }

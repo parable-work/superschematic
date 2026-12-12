@@ -3,7 +3,7 @@
 {{- range $i, $tool := .VisibleTools}}
 {{- if $i}},{{end}}
     {
-      "name": "{{$tool.Name}}",
+      "name": "{{escapeJSON $tool.Name}}",
       "description": "{{escapeJSON $tool.Description}}",
       "parameters": {
         "type": "object",
@@ -16,11 +16,11 @@
 {{- range $i, $propName := sortedKeys $props}}
 {{- $prop := index $props $propName}}
 {{- if $i}},{{end}}
-          "{{$propName}}": {{schemaJSON $prop}}
+          "{{escapeJSON $propName}}": {{schemaJSON $prop}}
 {{- end}}
         }
 {{- if $tool.Parameters.Required}},
-        "required": [{{range $j, $r := $tool.Parameters.Required}}{{if $j}}, {{end}}"{{$r}}"{{end}}]
+        "required": [{{range $j, $r := $tool.Parameters.Required}}{{if $j}}, {{end}}"{{escapeJSON $r}}"{{end}}]
 {{- end}}
       }
     }

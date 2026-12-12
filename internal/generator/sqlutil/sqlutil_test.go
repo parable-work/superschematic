@@ -21,10 +21,17 @@ func TestQuoteIdentifier(t *testing.T) {
 		"with space": `"with space"`,
 		"table":      `"table"`,
 		"id":         "id",
+		// A double quote in a name is doubled, so the name stays inside
+		// its quotes (#1223).
+		`a"b`:           `"a""b"`,
+		"x\" OR 1=1 --": `"x"" OR 1=1 --"`,
 	}
 	for in, want := range cases {
 		if got := QuoteIdentifier(in); got != want {
 			t.Errorf("QuoteIdentifier(%q) = %q, want %q", in, got, want)
+		}
+		if got := Unquote(QuoteIdentifier(in)); got != in {
+			t.Errorf("Unquote(QuoteIdentifier(%q)) = %q", in, got)
 		}
 	}
 }

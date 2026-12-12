@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "{{.SDKClassName}} Tool Definitions",
-  "description": "LLM tool calling bindings for {{.SchemaName}} API",
+  "title": "{{escapeJSON .SDKClassName}} Tool Definitions",
+  "description": "LLM tool calling bindings for {{escapeJSON .SchemaName}} API",
   "tools": [
 {{- range $i, $tool := .Tools}}
 {{- if $i}},{{end}}
     {
-      "name": "{{$tool.Name}}",
-      "operationId": "{{$tool.OperationID}}",
+      "name": "{{escapeJSON $tool.Name}}",
+      "operationId": "{{escapeJSON $tool.OperationID}}",
       "title": "{{escapeJSON $tool.Title}}",
 {{- if $tool.MCP}}
       "mcp": {
@@ -19,7 +19,7 @@
         "handle": "{{escapeJSON $tool.MCP.Handle}}",
         "description": "{{escapeJSON $tool.MCP.Description}}"
 {{- with $tool.MCP.Invocation.Value}},
-        "{{$.Invocation.Key}}": "{{escapeJSON .}}"
+        "{{escapeJSON $.Invocation.Key}}": "{{escapeJSON .}}"
 {{- end}}
 {{- with $tool.MCP.Annotations}},
         "annotations": {{jsonValue .}}
@@ -44,26 +44,26 @@
 {{- end}}
       },
 {{- end}}
-      "capability": "{{$tool.Capability}}",
-      "lifecycle": "{{$tool.Lifecycle}}",
-      "visibility": "{{$tool.Visibility}}",
+      "capability": "{{escapeJSON $tool.Capability}}",
+      "lifecycle": "{{escapeJSON $tool.Lifecycle}}",
+      "visibility": "{{escapeJSON $tool.Visibility}}",
       "audience": "{{escapeJSON $tool.Audience}}",
       "guidance": {{jsonValue $tool.Guidance}},
       "replay": {{if $tool.ReplayMode}}{
-        "mode": "{{$tool.ReplayMode}}",
+        "mode": "{{escapeJSON $tool.ReplayMode}}",
         "idempotencyKeyPointers": [{{range $j, $pointer := $tool.IdempotencyKeyPointers}}{{if $j}}, {{end}}"{{escapeJSON $pointer}}"{{end}}],
         "expectedRevisionPointers": [{{range $j, $pointer := $tool.ExpectedRevisionPointers}}{{if $j}}, {{end}}"{{escapeJSON $pointer}}"{{end}}]
       }{{else}}null{{end}},
       "description": "{{escapeJSON $tool.Description}}",
-      "namespace": "{{$tool.Namespace}}",
-      "methodName": "{{$tool.MethodName}}",
-      "httpMethod": "{{$tool.HTTPMethod}}",
-      "httpPath": "{{$tool.HTTPPath}}",
+      "namespace": "{{escapeJSON $tool.Namespace}}",
+      "methodName": "{{escapeJSON $tool.MethodName}}",
+      "httpMethod": "{{escapeJSON $tool.HTTPMethod}}",
+      "httpPath": "{{escapeJSON $tool.HTTPPath}}",
       "requiresAuth": {{$tool.RequiresAuth}},
       "requiredPermissions": [{{range $j, $permission := $tool.RequiredPerms}}{{if $j}}, {{end}}"{{escapeJSON $permission}}"{{end}}],
       "isScoped": {{$tool.IsScopedNS}},
-      "bindingStatus": "{{$tool.BindingStatus}}",
-      "inputSchemaDigest": "{{$tool.InputSchemaDigest}}",
+      "bindingStatus": "{{escapeJSON $tool.BindingStatus}}",
+      "inputSchemaDigest": "{{escapeJSON $tool.InputSchemaDigest}}",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -75,11 +75,11 @@
 {{- range $i, $propName := sortedKeys $props}}
 {{- $prop := index $props $propName}}
 {{- if $i}},{{end}}
-          "{{$propName}}": {{schemaJSON $prop}}
+          "{{escapeJSON $propName}}": {{schemaJSON $prop}}
 {{- end}}
         }
 {{- if $tool.Parameters.Required}},
-        "required": [{{range $j, $r := $tool.Parameters.Required}}{{if $j}}, {{end}}"{{$r}}"{{end}}]
+        "required": [{{range $j, $r := $tool.Parameters.Required}}{{if $j}}, {{end}}"{{escapeJSON $r}}"{{end}}]
 {{- end}}
       },
 {{- if $tool.ModelInputSchema}}
@@ -92,19 +92,19 @@
       "{{escapeJSON .Key}}": {{jsonValue .Value}},
 {{- end}}
       "returns": {
-        "type": {{if eq $tool.Returns.Type "any"}}["object", "array", "string", "number", "boolean", "null"]{{else}}"{{$tool.Returns.Type}}"{{end}}
+        "type": {{if eq $tool.Returns.Type "any"}}["object", "array", "string", "number", "boolean", "null"]{{else}}"{{escapeJSON $tool.Returns.Type}}"{{end}}
 {{- if $tool.Returns.Description}},
         "description": "{{escapeJSON $tool.Returns.Description}}"
 {{- end}}
 {{- if $tool.Returns.Items}},
         "items": {
-          "type": {{if eq $tool.Returns.Items.Type "any"}}["object", "array", "string", "number", "boolean", "null"]{{else}}"{{$tool.Returns.Items.Type}}"{{end}}
+          "type": {{if eq $tool.Returns.Items.Type "any"}}["object", "array", "string", "number", "boolean", "null"]{{else}}"{{escapeJSON $tool.Returns.Items.Type}}"{{end}}
 {{- if $tool.Returns.Items.Description}},
           "description": "{{escapeJSON $tool.Returns.Items.Description}}"
 {{- end}}
 {{- if $tool.Returns.Items.Items}},
           "items": {
-            "type": {{if eq $tool.Returns.Items.Items.Type "any"}}["object", "array", "string", "number", "boolean", "null"]{{else}}"{{$tool.Returns.Items.Items.Type}}"{{end}}
+            "type": {{if eq $tool.Returns.Items.Items.Type "any"}}["object", "array", "string", "number", "boolean", "null"]{{else}}"{{escapeJSON $tool.Returns.Items.Items.Type}}"{{end}}
 {{- if $tool.Returns.Items.Items.Description}},
             "description": "{{escapeJSON $tool.Returns.Items.Items.Description}}"
 {{- end}}
@@ -117,10 +117,10 @@
 {{- $returnProps := $tool.Returns.Properties}}
 {{- range $j, $propName := sortedKeys $returnProps}}
 {{- if $j}},{{end}}
-          "{{$propName}}": {{schemaJSON (index $returnProps $propName)}}
+          "{{escapeJSON $propName}}": {{schemaJSON (index $returnProps $propName)}}
 {{- end}}
         },
-        "required": [{{range $j, $r := $tool.Returns.Required}}{{if $j}}, {{end}}"{{$r}}"{{end}}]
+        "required": [{{range $j, $r := $tool.Returns.Required}}{{if $j}}, {{end}}"{{escapeJSON $r}}"{{end}}]
 {{- end}}
       }
     }

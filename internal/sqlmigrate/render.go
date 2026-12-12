@@ -218,8 +218,11 @@ func hashOrEmpty(hash string) string {
 }
 
 // commentLines prefixes the first line of text with "-- " and every other
-// line with continuation, ending each with a newline.
+// line with continuation, ending each with a newline. A carriage return
+// ends a line too, as it ends a Postgres -- comment, so no text of a
+// statement leaves the comment.
 func commentLines(text, continuation string) string {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	var b strings.Builder
 	for i, line := range strings.Split(text, "\n") {
 		if i == 0 {

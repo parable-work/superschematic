@@ -4,10 +4,10 @@
 # from here: the repository root, cut down to what the image builds from.
 *
 {{- range .Docker.Include }}
-!{{ . }}
+!{{ dockerignorePattern . }}
 {{- end }}
 {{- range .Docker.Exclude }}
-{{ . }}
+{{ dockerignorePattern . }}
 {{- end }}
 **/node_modules
 **/target

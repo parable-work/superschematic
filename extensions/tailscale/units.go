@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -144,16 +145,16 @@ func RenderLaunchdPlist(host ir.ResolvedHost, execPath, stdoutLog, stderrLog str
 func RenderSystemdUnit(host ir.ResolvedHost, deployableName, execPath string) string {
 	var b strings.Builder
 	b.WriteString("[Unit]\n")
-	fmt.Fprintf(&b, "Description=SuperSchematic %s (%s)\n", deployableName, host.UnitName)
+	fmt.Fprintf(&b, "Description=SuperSchematic %s (%s)\n", systemdText(deployableName), systemdText(host.UnitName))
 	b.WriteString("After=network-online.target tailscaled.service\n")
 	b.WriteString("Wants=network-online.target\n\n")
 	b.WriteString("[Service]\n")
 	b.WriteString("Type=simple\n")
 	if host.User != "" && host.User == "root" {
-		fmt.Fprintf(&b, "User=%s\n", host.User)
+		fmt.Fprintf(&b, "User=%s\n", systemdText(host.User))
 	}
-	fmt.Fprintf(&b, "WorkingDirectory=%s\n", host.InstallDir)
-	fmt.Fprintf(&b, "ExecStart=%s\n", execPath)
+	fmt.Fprintf(&b, "WorkingDirectory=%s\n", systemdText(host.InstallDir))
+	fmt.Fprintf(&b, "ExecStart=%s\n", systemdExecArg(execPath))
 	b.WriteString("Restart=always\n")
 	b.WriteString("RestartSec=3\n")
 	b.WriteString("NoNewPrivileges=true\n\n")
@@ -163,6 +164,49 @@ func RenderSystemdUnit(host ir.ResolvedHost, deployableName, execPath string) st
 	} else {
 		b.WriteString("WantedBy=default.target\n")
 	}
+	return b.String()
+}
+
+// systemdText is s as the value of a systemd unit setting that expands
+// specifiers, as Description, User and WorkingDirectory do: each % is
+// doubled, so systemd reads it as itself. A line break has no escape in
+// such a value: lowering refuses an installDir or a user with one, and
+// every other value is a name.
+func systemdText(s string) string {
+	return strings.ReplaceAll(s, "%", "%%")
+}
+
+// systemdExecArgPattern is an ExecStart word systemd reads as itself.
+var systemdExecArgPattern = regexp.MustCompile(`^[A-Za-z0-9._/@+:,=~-]+$`)
+
+// systemdExecArg is s as one word of an ExecStart command line: as it is
+// when systemd reads it as itself, else double-quoted, with a backslash, a
+// double quote and a control character C-escaped, and each $ and %
+// doubled, so systemd neither splits it at a space nor expands a variable
+// or a specifier in it.
+func systemdExecArg(s string) string {
+	if systemdExecArgPattern.MatchString(s) {
+		return s
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '$':
+			b.WriteString("$$")
+		case r == '%':
+			b.WriteString("%%")
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
 	return b.String()
 }
 

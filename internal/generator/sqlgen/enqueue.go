@@ -617,8 +617,17 @@ func (t EnqueueTrigger) Trigger() Trigger {
 // conditions inserts the message, from the row as written or, for a
 // delete, as it was.
 func (t EnqueueTrigger) FunctionSQL() string {
+	body := t.functionBody()
+	tag := dollarQuote(body)
+	return pgDefiner(fmt.Sprintf("CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS %s\n%s%s LANGUAGE plpgsql", sqlutil.QuoteIdentifier(t.FunctionName), tag, body, tag))
+}
+
+// functionBody is the body of FunctionSQL's function, BEGIN to END;. A
+// condition's or a message field's literal may hold any text, $$ among
+// it, so FunctionSQL quotes the body with a tag it does not hold.
+func (t EnqueueTrigger) functionBody() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nBEGIN\n", sqlutil.QuoteIdentifier(t.FunctionName))
+	b.WriteString("BEGIN\n")
 	if t.Raise != nil {
 		fmt.Fprintf(&b, "  -- Raises %s after a write to %s: a raise step of %s (#824).\n", t.Raise.Kind, t.Table, t.Queue)
 	} else {
@@ -632,16 +641,16 @@ func (t EnqueueTrigger) FunctionSQL() string {
 	if slices.Contains(t.On, ir.EnqueueOnDelete) {
 		if !written {
 			b.WriteString(t.pgInsert("OLD", "  "))
-			b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
-			return pgDefiner(b.String())
+			b.WriteString("  RETURN NULL;\nEND;\n")
+			return b.String()
 		}
 		fmt.Fprintf(&b, "  IF %s THEN\n", pgTGOp("DELETE"))
 		b.WriteString(t.pgInsert("OLD", "    "))
 		b.WriteString("    RETURN NULL;\n  END IF;\n")
 	}
 	b.WriteString(t.pgInsert("NEW", "  "))
-	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
-	return pgDefiner(b.String())
+	b.WriteString("  RETURN NULL;\nEND;\n")
+	return b.String()
 }
 
 // pgInsert is the function's insert from row, NEW or OLD, under its
@@ -658,9 +667,23 @@ func (t EnqueueTrigger) pgInsert(row, indent string) string {
 	return indent + "IF " + strings.Join(conds, " AND ") + " THEN\n" + indentLines(insert, indent+"  ") + "\n" + indent + "END IF;\n"
 }
 
-// indentLines puts indent before each line of s.
+// indentLines puts indent before each line of s, a statement: not before
+// a line that continues a string literal ('...', its quotes doubled, as
+// sqlutil.QuoteLiteral writes it), whose text would change.
 func indentLines(s, indent string) string {
-	return indent + strings.ReplaceAll(s, "\n", "\n"+indent)
+	var b strings.Builder
+	b.WriteString(indent)
+	quoted := false
+	for _, r := range s {
+		b.WriteRune(r)
+		switch {
+		case r == '\'':
+			quoted = !quoted
+		case r == '\n' && !quoted:
+			b.WriteString(indent)
+		}
+	}
+	return b.String()
 }
 
 // insert is the INSERT of the message from row, its identifiers quoted by
