@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
@@ -786,7 +787,7 @@ func TestRenderGolden(t *testing.T) {
 	require.Equal(t, testOther, file.ImageOf("test"))
 	require.Equal(t, "linux/arm64", file.PlatformOf("test"))
 
-	if *update {
+	if goldentest.Updating() {
 		require.NoError(t, os.WriteFile(golden, got, 0o644))
 		return
 	}

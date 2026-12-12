@@ -2,20 +2,18 @@ package tswriter
 
 import (
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/jsonreader"
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
-
-var update = flag.Bool("update", false, "rewrite testdata/tables")
 
 // developmentDocuments holds development mode's General documents of the
 // engine examples, copied into migrateplan's testdata (D117).
@@ -45,7 +43,7 @@ func TestTablesWritesTheTableFormOfAGeneralSchema(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		golden := filepath.Join("testdata", "tables", name+".schema.ts")
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 				t.Fatal(err)
 			}

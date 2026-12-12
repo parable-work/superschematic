@@ -9,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -249,7 +250,7 @@ func TestWriteSDKGoldenQueryLists(t *testing.T) {
 			t.Fatal(err)
 		}
 		goldenPath := filepath.Join(goldenDir, name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 				t.Fatal(err)
 			}

@@ -730,11 +730,7 @@ func extractInputSchemasForValidation(apiOutput *apigen.APIOutput) (string, map[
 		return nil
 	}
 
-	inputNames := make([]string, 0, len(inputTypes))
-	for inputName := range inputTypes {
-		inputNames = append(inputNames, inputName)
-	}
-	sort.Strings(inputNames)
+	inputNames := slices.Sorted(maps.Keys(inputTypes))
 
 	for _, inputName := range inputNames {
 		if err := includeSchema(inputName); err != nil {

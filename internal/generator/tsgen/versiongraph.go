@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/graphdesc"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
@@ -110,7 +111,7 @@ func versionGraphKind(schema *ir.Schema, member graphdesc.Member, described grap
 	td := member.Type
 	kind := VersionGraphKindInfo{
 		Kind:     member.Kind,
-		Member:   lowerFirst(td.Name),
+		Member:   codegen.LowerFirst(td.Name),
 		TypeName: td.Name,
 	}
 	seen := map[string]bool{}
@@ -170,13 +171,6 @@ func isAuditField(name string) bool {
 		return true
 	}
 	return false
-}
-
-func lowerFirst(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToLower(s[:1]) + s[1:]
 }
 
 // SetVersionGraphLibSpec computes the package.json dependency spec for the

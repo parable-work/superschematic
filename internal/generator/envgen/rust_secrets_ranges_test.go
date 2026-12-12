@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/envgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -72,7 +73,7 @@ func rustSecretsRangesConfig(t *testing.T, opts envgen.Options) string {
 func TestRustConfigKeepsSecretsOutOfDebug(t *testing.T) {
 	got := rustSecretsRangesConfig(t, rustEnvOptions())
 	golden := filepath.Join("testdata", "golden", "rust-env-config-secrets", "config.rs")
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 			t.Fatal(err)
 		}

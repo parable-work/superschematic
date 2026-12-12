@@ -3,6 +3,7 @@ package ormgen
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -306,11 +307,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 	if model.References == "" && model.Attachments == "" {
 		return nil, nil
 	}
-	names := make([]string, 0, len(read))
-	for name := range read {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(read))
 	for _, name := range names {
 		repo := repos[name]
 		number := strings.HasPrefix(repo.LookupKeyType, "int") || strings.HasPrefix(repo.LookupKeyType, "uint") || strings.HasPrefix(repo.LookupKeyType, "float")

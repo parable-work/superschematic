@@ -1,7 +1,6 @@
 package gosdkgen
 
 import (
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,11 +11,10 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/toolsutil/toolstest"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 // writeMCPTools writes the Go SDK of fixture-mcp, whose operations cover
 // visible, hidden and unclassified tools and all three replay modes.
@@ -76,7 +74,7 @@ func TestWriteToolsGoldenMCP(t *testing.T) {
 			t.Fatalf("read generated %s: %v", name, err)
 		}
 		goldenPath := filepath.Join("testdata", "golden", "fixture-mcp", name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 				t.Fatal(err)
 			}

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -62,11 +61,7 @@ func applyRowFeatureOperations(args []any, set *ir.OperationSet) error {
 		if !ok {
 			return ArgErrorf(1, "@rowFeatureOperations takes its options as an object, { operations?, permissions?, bucket? }")
 		}
-		keys := make([]string, 0, len(options))
-		for key := range options {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(options))
 		for _, key := range keys {
 			value := options[key]
 			switch key {

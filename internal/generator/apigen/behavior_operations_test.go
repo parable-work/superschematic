@@ -13,6 +13,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/ormgen"
 	"github.com/parable-work/superschematic/internal/generator/typegen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -158,7 +159,7 @@ func TestWriteAPIGoldenBehaviorOperations(t *testing.T) {
 			t.Fatalf("read generated %s: %v", name, err)
 		}
 		goldenPath := filepath.Join(goldenDir, name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(goldenDir, 0o755); err != nil {
 				t.Fatal(err)
 			}

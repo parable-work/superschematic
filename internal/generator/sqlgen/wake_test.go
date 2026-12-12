@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -181,7 +182,7 @@ func compareDDLGolden(t *testing.T, output *DDLOutput, goldenDir string) {
 			t.Fatal(err)
 		}
 		goldenPath := filepath.Join(goldenDir, name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(goldenDir, 0o755); err != nil {
 				t.Fatal(err)
 			}

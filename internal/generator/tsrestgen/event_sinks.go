@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -104,7 +105,7 @@ func sinkLiteral(sink *ir.EventSinkBinding) string {
 	parts := []string{
 		"target: 'operation'",
 		"name: " + tsString(op.Set+"."+op.Name),
-		"repository: " + tsString(lowerFirst(op.Type)),
+		"repository: " + tsString(codegen.LowerFirst(op.Type)),
 		"member: " + tsString(op.Member),
 		"operation: " + tsString(op.Operation),
 	}

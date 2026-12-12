@@ -5,11 +5,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -130,11 +131,7 @@ func WriteSecret(path, id, value string) error {
 		return err
 	}
 	secrets[id] = value
-	ids := make([]string, 0, len(secrets))
-	for key := range secrets {
-		ids = append(ids, key)
-	}
-	sort.Strings(ids)
+	ids := slices.Sorted(maps.Keys(secrets))
 	var b strings.Builder
 	b.WriteString("# The secret values of a local environment, written by superschematic. Never commit this file.\n")
 	for _, key := range ids {

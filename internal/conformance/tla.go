@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -396,11 +397,7 @@ func sortedTables(model *Model) []*TableModel {
 func collectStateMachines(tables []*TableModel) []tlaStateMachine {
 	var out []tlaStateMachine
 	for _, tm := range tables {
-		fields := make([]string, 0, len(tm.StateMachines))
-		for f := range tm.StateMachines {
-			fields = append(fields, f)
-		}
-		sort.Strings(fields)
+		fields := slices.Sorted(maps.Keys(tm.StateMachines))
 		for _, f := range fields {
 			ident := toPascalIdent(tm.TypeName) + toPascalIdent(f)
 			out = append(out, tlaStateMachine{
@@ -419,11 +416,7 @@ func collectStateMachines(tables []*TableModel) []tlaStateMachine {
 func collectFences(tables []*TableModel) []tlaFence {
 	var out []tlaFence
 	for _, tm := range tables {
-		fields := make([]string, 0, len(tm.Fences))
-		for f := range tm.Fences {
-			fields = append(fields, f)
-		}
-		sort.Strings(fields)
+		fields := slices.Sorted(maps.Keys(tm.Fences))
 		for _, f := range fields {
 			ident := toPascalIdent(tm.TypeName) + toPascalIdent(f)
 			out = append(out, tlaFence{

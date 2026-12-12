@@ -529,21 +529,13 @@ func writePlanProfile(w io.Writer, plan *tasks.Plan, in inttasks.PlanInput, read
 	_, _ = fmt.Fprintf(w, "tasks plan: %d tasks over %d tracked files%s\n", len(plan.Tasks), len(in.Tree.Entries()), suffix)
 	_, _ = fmt.Fprintf(w, "  %-34s %10s\n", "read the task file and the tree", round(read))
 	_, _ = fmt.Fprintf(w, "  %-34s %10s\n", "resolve the inputs and key", round(resolved))
-	kinds := make([]string, 0, len(in.Timings.Kinds))
-	for kind := range in.Timings.Kinds {
-		kinds = append(kinds, kind)
-	}
-	sort.Strings(kinds)
+	kinds := slices.Sorted(maps.Keys(in.Timings.Kinds))
 	for _, kind := range kinds {
 		t := in.Timings.Kinds[kind]
 		_, _ = fmt.Fprintf(w, "    %-12s %5d inputs, %5d resolved, %8d files %10s\n", kind, t.Inputs, t.Resolved, t.Files, round(t.Duration))
 	}
 	if len(in.Timings.Units) > 0 {
-		unitKinds := make([]string, 0, len(in.Timings.Units))
-		for kind := range in.Timings.Units {
-			unitKinds = append(unitKinds, kind)
-		}
-		sort.Strings(unitKinds)
+		unitKinds := slices.Sorted(maps.Keys(in.Timings.Units))
 		_, _ = fmt.Fprintf(w, "  %-34s\n", "discover family units")
 		for _, kind := range unitKinds {
 			t := in.Timings.Units[kind]

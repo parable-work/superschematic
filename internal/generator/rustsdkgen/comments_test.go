@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -72,7 +73,7 @@ func TestCommentsSDKGolden(t *testing.T) {
 	root := t.TempDir()
 	sdkDir := filepath.Join(root, "sdk", "rust", commentsService)
 	sdkOutput := writeCommentsSDK(t, apiOutput, sdkDir, filepath.Join(root, "types", "rust", commentsService))
-	compareGoldenTree(t, sdkDir, filepath.Join("testdata", "golden", commentsService))
+	goldentest.Tree(t, sdkDir, filepath.Join("testdata", "golden", commentsService))
 
 	tools, err := GenerateTools(sdkOutput, apiOutput, nestedArraysClock)
 	if err != nil {

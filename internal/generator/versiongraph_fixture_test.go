@@ -7,6 +7,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/graphdesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/loader"
 )
 
@@ -55,7 +56,7 @@ func TestVersionGraphScenarioFixtureIsCurrent(t *testing.T) {
 		"create.sql":                 createSQL,
 	} {
 		path := filepath.Join(versionGraphFixtureDir, name)
-		if *updateNamingGolden {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(versionGraphFixtureDir, 0o755); err != nil {
 				t.Fatal(err)
 			}

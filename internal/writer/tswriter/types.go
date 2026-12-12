@@ -785,11 +785,7 @@ func identityTableNamingLiteral(n *ir.IdentityTableNaming) string {
 		parts = append(parts, "table: "+quote(n.Table))
 	}
 	if len(n.Columns) > 0 {
-		keys := make([]string, 0, len(n.Columns))
-		for k := range n.Columns {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
+		keys := slices.Sorted(maps.Keys(n.Columns))
 		var cols []string
 		for _, k := range keys {
 			cols = append(cols, k+": "+quote(n.Columns[k]))

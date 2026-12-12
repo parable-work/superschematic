@@ -12,6 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -378,7 +379,7 @@ func TestUnpagedSortedListGeneratesSortWithoutPage(t *testing.T) {
 func TestPagedOpenAPIGolden(t *testing.T) {
 	got := []byte(generatePagedAPI(t).OpenAPISpecRaw)
 	goldenPath := filepath.Join("testdata", "golden", "fixture-paged-api", "openapi.json")
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 			t.Fatal(err)
 		}

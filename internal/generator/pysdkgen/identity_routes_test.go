@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/pygen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -90,7 +91,7 @@ func TestWriteSDKGoldenUserRoutes(t *testing.T) {
 	_, apiOutput := loadUserRoutesAPI(t)
 	outDir := t.TempDir()
 	writeUserRoutesSDK(t, apiOutput, outDir)
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", userRoutesService))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", userRoutesService))
 }
 
 // TestUserRoutesSDKImportsAndRuns writes the Python types package and the

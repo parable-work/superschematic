@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/verify"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -73,7 +74,7 @@ func TestWriteProjectionsGolden(t *testing.T) {
 			t.Fatalf("read generated %s: %v", name, err)
 		}
 		goldenPath := filepath.Join(goldenDir, name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(goldenDir, 0o755); err != nil {
 				t.Fatalf("create golden dir: %v", err)
 			}

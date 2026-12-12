@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,7 +64,7 @@ func (a *Agents) permissionsOf(ctx context.Context, kind, subject, table, grant 
 			return nil, err
 		}
 		for _, p := range role.Permissions {
-			if !contains(out, p) {
+			if !slices.Contains(out, p) {
 				out = append(out, p)
 			}
 		}

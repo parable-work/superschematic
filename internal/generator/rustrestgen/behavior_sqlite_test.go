@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 )
 
@@ -44,7 +45,7 @@ func writeSQLiteBehaviorsGolden(t *testing.T, name string, output *APIOutput, de
 		}
 		generated[file] = string(got)
 		golden := filepath.Join(sqliteBehaviorsGoldenRoot, name, filepath.FromSlash(file))
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 				t.Fatal(err)
 			}

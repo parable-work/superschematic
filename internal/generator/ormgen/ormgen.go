@@ -15,6 +15,7 @@ package ormgen
 import (
 	"embed"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -2051,11 +2052,7 @@ func dependencyTypeModuleReplaces(n naming.Naming, dependencies map[string]*ir.S
 	if len(relPaths) == 0 {
 		return nil
 	}
-	modules := make([]string, 0, len(relPaths))
-	for modulePath := range relPaths {
-		modules = append(modules, modulePath)
-	}
-	sort.Strings(modules)
+	modules := slices.Sorted(maps.Keys(relPaths))
 	replaces := make([]ModuleDependencyReplace, 0, len(modules))
 	for _, modulePath := range modules {
 		replaces = append(replaces, ModuleDependencyReplace{Module: modulePath, RelPath: relPaths[modulePath]})
@@ -2185,11 +2182,7 @@ func resolveUUIDGoType(schema *ir.Schema, tableTypes []*ir.TypeDef, scalars map[
 		}
 	}
 
-	names := make([]string, 0, len(scalars))
-	for name := range scalars {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(scalars))
 	for _, name := range names {
 		if scalars[name].traits.IsUUIDLike {
 			return "types." + scalars[name].symbol, nil

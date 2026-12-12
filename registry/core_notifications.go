@@ -265,11 +265,7 @@ func (r *Registry) EventKinds(schema *ir.Schema) []DeclaredEventKind {
 			}
 		}
 	}
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.Types))
 	for _, name := range names {
 		td := schema.Types[name]
 		if td == nil || td.Role != ir.RoleDBTable || td.Queue != nil || td.Projection != nil || td.JsonField {

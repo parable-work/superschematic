@@ -2,7 +2,8 @@ package registry
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -53,11 +54,7 @@ func applyAccessGrantsOperations(args []any, set *ir.OperationSet) error {
 		if !ok {
 			return ArgErrorf(0, "@accessGrantsOperations takes its options as an object, { permission? }")
 		}
-		keys := make([]string, 0, len(options))
-		for key := range options {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(options))
 		for _, key := range keys {
 			switch key {
 			case "permission":

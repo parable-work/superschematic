@@ -2,8 +2,8 @@ package registry
 
 import (
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -81,11 +81,7 @@ func applyModerationOperations(args []any, set *ir.OperationSet) error {
 		if !ok {
 			return ArgErrorf(1, "@moderationOperations takes its options as an object, { ownerPermission? }")
 		}
-		keys := make([]string, 0, len(options))
-		for key := range options {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(options))
 		for _, key := range keys {
 			switch key {
 			case "ownerPermission":

@@ -3,6 +3,7 @@ package verify
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
@@ -99,11 +100,7 @@ func unrunPatternIn(node any) string {
 		if pattern, ok := node["pattern"].(string); ok && !corePatternRuns(pattern) {
 			return pattern
 		}
-		keys := make([]string, 0, len(node))
-		for key := range node {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
+		keys := slices.Sorted(maps.Keys(node))
 		for _, key := range keys {
 			if found := unrunPatternIn(node[key]); found != "" {
 				return found

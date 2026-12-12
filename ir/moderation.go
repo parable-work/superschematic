@@ -2,6 +2,7 @@ package ir
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"sort"
 )
@@ -113,11 +114,7 @@ func (s *Schema) ModerationTable(part string) *TypeDef {
 	if s == nil {
 		return nil
 	}
-	names := make([]string, 0, len(s.Types))
-	for name := range s.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(s.Types))
 	for _, name := range names {
 		td := s.Types[name]
 		if td != nil && td.Moderation != nil && td.Moderation.Part == part {

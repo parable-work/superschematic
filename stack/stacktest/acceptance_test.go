@@ -3,7 +3,6 @@ package stacktest_test
 import (
 	"bytes"
 	"context"
-	"flag"
 	"go/parser"
 	"go/token"
 	"os"
@@ -14,12 +13,11 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
-
-var update = flag.Bool("update", false, "rewrite the golden environment.json files")
 
 // goldenRoot is the output root the golden files live under, laid out as
 // a build writes them: stack/<stack>/<environment>/environment.json.
@@ -62,7 +60,7 @@ func TestAcceptance(t *testing.T) {
 				t.Fatal(err)
 			}
 			golden := stack.EnvironmentPath(goldenRoot, "shop-stack", env.Name)
-			if *update {
+			if goldentest.Updating() {
 				if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 					t.Fatal(err)
 				}

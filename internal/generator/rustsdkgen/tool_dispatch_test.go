@@ -13,6 +13,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen/sdktest"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -78,7 +79,7 @@ func TestToolDispatchIsWrittenOnlyWhenAsked(t *testing.T) {
 		}
 		return string(source)
 	}
-	for _, file := range listFiles(t, with) {
+	for _, file := range goldentest.ListFiles(t, with) {
 		differs := map[string]bool{"src/lib.rs": true, "src/client.rs": true, "src/sdk.rs": true, "README.md": true}
 		switch rel := filepath.ToSlash(file); {
 		case rel == "src/tool_dispatch.rs":

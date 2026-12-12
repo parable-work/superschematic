@@ -8,6 +8,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -66,7 +67,7 @@ func TestRustEnvFragmentMacros(t *testing.T) {
 
 	got := rustConfigOf(t, schema, envgen.Options{SchemaName: name, Naming: fragmentMacros()})
 	golden := filepath.Join("testdata", "golden", "rust-env-config-fragments", "config.rs")
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 			t.Fatal(err)
 		}

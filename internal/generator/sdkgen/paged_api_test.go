@@ -16,6 +16,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sdkgen/sdktest"
 	"github.com/parable-work/superschematic/internal/generator/toolsutil"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -85,7 +86,7 @@ func TestWriteSDKGoldenPaged(t *testing.T) {
 	_, apiOutput, parseable := loadPagedAPI(t)
 	outDir := t.TempDir()
 	writePagedSDK(t, apiOutput, parseable, outDir)
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", pagedService))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", pagedService))
 }
 
 // TestPagedEndpointsReturnAPage pins the TypeScript types of the paged

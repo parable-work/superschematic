@@ -1,7 +1,8 @@
 package codegen
 
 import (
-	"sort"
+	"maps"
+	"slices"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -19,11 +20,7 @@ func ExtractCompositeDefaults(schema *ir.Schema) []CompositeDefaultInfo {
 	if schema == nil || len(schema.CompositeDefaults) == 0 {
 		return nil
 	}
-	names := make([]string, 0, len(schema.CompositeDefaults))
-	for name := range schema.CompositeDefaults {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.CompositeDefaults))
 
 	defaults := make([]CompositeDefaultInfo, 0, len(names))
 	for _, name := range names {

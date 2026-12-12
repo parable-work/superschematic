@@ -2078,7 +2078,7 @@ func (b *builder) behaviorEndpoint(ep apigen.EndpointInfo, op *ir.BehaviorOperat
 		Use:        op.Use,
 		Behavior:   op.Behavior,
 		Operation:  op.Operation,
-		Repository: lowerFirst(op.Type),
+		Repository: codegen.LowerFirst(op.Type),
 		Member:     b.useMember(op),
 		View:       op.View,
 	}
@@ -2166,7 +2166,7 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		Kind:       op.Kind,
 		Database:   op.Database,
 		Type:       op.Type,
-		Repository: lowerFirst(op.Type),
+		Repository: codegen.LowerFirst(op.Type),
 		Key:        op.Key,
 		By:         op.By,
 		Override:   op.OverridePermission,
@@ -2328,7 +2328,7 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 				pkg := b.opts.Naming.NpmTypesPackage(op.Database)
 				for _, member := range route.Body {
 					if machine := td.StateMachineOf(member); machine != nil {
-						helper := lowerFirst(td.Name) + "CanTransition" + codegen.ToPascalCase(machine.Field)
+						helper := codegen.LowerFirst(td.Name) + "CanTransition" + codegen.ToPascalCase(machine.Field)
 						route.Transitions = append(route.Transitions, [2]string{member, helper})
 						b.addImport(b.stateMachineImports, pkg, helper)
 					}
@@ -2454,15 +2454,6 @@ func behaviorSet(schema *ir.Schema, op *ir.FieldDef) string {
 		}
 	}
 	return ""
-}
-
-// lowerFirst lower-cases the first letter of s, as tsgen names a table's
-// repository in its ORM (order for Order).
-func lowerFirst(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToLower(s[:1]) + s[1:]
 }
 
 // authDBName names the API's authDb for an error: its name, or that it

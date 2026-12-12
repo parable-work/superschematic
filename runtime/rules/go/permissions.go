@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -183,7 +184,7 @@ func heldOf(rows [][]any, from *Permissions, key Column, table *Table) (map[stri
 			return nil, Internal("%s.%s: %s is no list of permissions", from.Roles, from.RolePermissions, raw)
 		}
 		for _, p := range permissions {
-			if !contains(held[wire], p) {
+			if !slices.Contains(held[wire], p) {
 				held[wire] = append(held[wire], p)
 			}
 		}

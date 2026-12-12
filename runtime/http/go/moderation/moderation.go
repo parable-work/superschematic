@@ -17,7 +17,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -983,11 +985,7 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 				s.opts.OnBestEffortErr("notifier", err)
 			}
 		}
-		reporters := make([]string, 0, len(reporterSet))
-		for rep := range reporterSet {
-			reporters = append(reporters, rep)
-		}
-		sort.Strings(reporters)
+		reporters := slices.Sorted(maps.Keys(reporterSet))
 		for _, rep := range reporters {
 			if err := s.opts.Notifier.Notify(ctx, "moderation.reportResolved", rep, map[string]any{
 				"outcome":    nextStatus,

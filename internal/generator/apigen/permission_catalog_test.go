@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/permcatalog"
+	"github.com/parable-work/superschematic/internal/goldentest"
 )
 
 // checkPermissionCatalog writes output's API module and compares the
@@ -30,7 +31,7 @@ func checkPermissionCatalog(t *testing.T, output *apigen.APIOutput, golden strin
 		t.Errorf("the written %s is not the output's catalog", permcatalog.FileName)
 	}
 	goldenPath := filepath.Join("testdata", "golden", golden, permcatalog.FileName)
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 			t.Fatal(err)
 		}

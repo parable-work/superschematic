@@ -3,8 +3,8 @@ package verify
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -80,11 +80,7 @@ func checkTimersConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	// The canonical config's order: a deadline's name is never an integer,
 	// so a JavaScript object's key order, which the core reads, is the
 	// sorted one.
-	names := make([]string, 0, len(config.Deadlines))
-	for name := range config.Deadlines {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(config.Deadlines))
 	for _, name := range names {
 		at := "deadlines." + name
 		var deadline struct {

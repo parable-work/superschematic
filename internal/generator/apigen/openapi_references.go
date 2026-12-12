@@ -1,7 +1,8 @@
 package apigen
 
 import (
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
@@ -142,11 +143,7 @@ func (m *typeMapper) fieldReference(holder *ir.TypeDef, field *ir.FieldDef) *Ref
 // schema's own or a dependency's; a property the type does not declare is
 // left alone.
 func addOpenAPIFieldReferences(components map[string]interface{}, types map[string]*ir.TypeDef, schema *ir.Schema, dependencies map[string]*ir.Schema, referenceKey string) {
-	names := make([]string, 0, len(components))
-	for name := range components {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(components))
 	for _, name := range names {
 		component, ok := components[name].(map[string]interface{})
 		if !ok {

@@ -3,7 +3,6 @@ package apigen
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/graphroutes"
@@ -301,8 +300,8 @@ func graphSetInfo(db *ir.Schema, set *ir.OperationSet, op *ir.GraphOperation, ow
 		RootTableQuoted:         rootTableQuoted,
 		RootKeyQualified:        rootKeyQualified,
 		RootSoftDeleteQualified: rootSoftDeleteQualified,
-		Var:                     lowerFirst(set.Name) + "Graph",
-		Routes:                  lowerFirst(set.Name) + "Routes",
+		Var:                     codegen.LowerFirst(set.Name) + "Graph",
+		Routes:                  codegen.LowerFirst(set.Name) + "Routes",
 		Member:                  op.Graph,
 		Facade:                  op.Graph + "Graph",
 		RootRepository:          "Get" + op.Type + "Repository",
@@ -349,12 +348,4 @@ func graphSetOf(schema *ir.Schema, op *ir.FieldDef) *ir.OperationSet {
 		}
 	}
 	return nil
-}
-
-// lowerFirst is name with its first letter lower-cased.
-func lowerFirst(name string) string {
-	if name == "" {
-		return ""
-	}
-	return strings.ToLower(name[:1]) + name[1:]
 }

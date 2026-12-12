@@ -2334,11 +2334,7 @@ func (w *walker) recordImportSymbol(pkg, symbol string) {
 // finishImports converts the accumulated cross-service references into the
 // schema's named Imports, sorted for determinism.
 func (w *walker) finishImports() {
-	pkgs := make([]string, 0, len(w.imports))
-	for pkg := range w.imports {
-		pkgs = append(pkgs, pkg)
-	}
-	sort.Strings(pkgs)
+	pkgs := slices.Sorted(maps.Keys(w.imports))
 	for _, pkg := range pkgs {
 		symbols := make([]string, 0, len(w.imports[pkg]))
 		for s := range w.imports[pkg] {

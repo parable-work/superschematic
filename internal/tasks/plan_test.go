@@ -2,7 +2,6 @@ package tasks
 
 import (
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,11 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
 )
-
-var update = flag.Bool("update", false, "rewrite testdata/plan.golden.json and testdata/tasks.golden.json")
 
 const (
 	testImage = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918"
@@ -183,7 +181,7 @@ func TestKeyVectors(t *testing.T) {
 		require.NoError(t, err)
 		path := strings.Replace(golden, ".golden", "."+format+".golden", 1)
 		want, readErr := os.ReadFile(path)
-		if *update {
+		if goldentest.Updating() {
 			if readErr == nil {
 				old, err := tasks.DecodePlan(want)
 				require.NoError(t, err)

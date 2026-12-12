@@ -16,10 +16,11 @@ package clientversion
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/runtime/http/go/response"
@@ -212,11 +213,7 @@ func (m Minimums) Listed() map[string]string {
 
 // String writes the list as the setting holds it, clients in order.
 func (m Minimums) String() string {
-	names := make([]string, 0, len(m.byClient))
-	for name := range m.byClient {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(m.byClient))
 	entries := make([]string, len(names))
 	for i, name := range names {
 		entries[i] = name + "=" + m.byClient[name].text

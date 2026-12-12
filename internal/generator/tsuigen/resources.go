@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -124,7 +125,7 @@ func (g *generator) resources() error {
 		if r, ok := byTable[table]; ok {
 			return r, nil
 		}
-		r := &Resource{Const: lowerFirst(typeIdent(table)) + "Resource", Table: table, Noun: uimodel.Humanize(table)}
+		r := &Resource{Const: codegen.LowerFirst(typeIdent(table)) + "Resource", Table: table, Noun: uimodel.Humanize(table)}
 		if err := g.claim(r.Const, "the resource "+table); err != nil {
 			return nil, err
 		}

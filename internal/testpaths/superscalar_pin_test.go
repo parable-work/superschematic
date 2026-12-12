@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/parable-work/superschematic/internal/toolsenv"
 )
 
 // The superscalar commit lives in two places: superscalar.pin, which
@@ -15,16 +17,11 @@ import (
 // different commit than the Go binding it links against.
 func TestSuperscalarPinMatchesGoModPseudoVersions(t *testing.T) {
 	root := RepoRoot(t)
-	pin, err := os.ReadFile(filepath.Join(root, "superscalar.pin"))
+	pin, err := toolsenv.ReadFile(filepath.Join(root, "superscalar.pin"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var commit string
-	for _, line := range strings.Split(string(pin), "\n") {
-		if rest, ok := strings.CutPrefix(line, "commit="); ok {
-			commit = strings.TrimSpace(rest)
-		}
-	}
+	commit := pin["commit"]
 	if len(commit) != 40 {
 		t.Fatalf("superscalar.pin: want a 40-char commit= line, got %q", commit)
 	}

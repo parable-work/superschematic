@@ -3,8 +3,8 @@ package apigen
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -477,11 +477,7 @@ func (m *typeMapper) allTypeUnions() map[string]ToolUnionInfo {
 		}
 	}
 	add(m.schema)
-	names := make([]string, 0, len(m.dependencies))
-	for name := range m.dependencies {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(m.dependencies))
 	for _, name := range names {
 		add(m.dependencies[name])
 	}
@@ -514,11 +510,7 @@ func (m *typeMapper) allTypeEnums() map[string]ToolEnumInfo {
 		}
 	}
 	add(m.schema)
-	names := make([]string, 0, len(m.dependencies))
-	for name := range m.dependencies {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(m.dependencies))
 	for _, name := range names {
 		add(m.dependencies[name])
 	}
@@ -535,11 +527,7 @@ func (m *typeMapper) allTypeFields() map[string][]Param {
 			result[name] = m.fieldsFromTypeDef(typeDef)
 		}
 	}
-	names := make([]string, 0, len(m.dependencies))
-	for name := range m.dependencies {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(m.dependencies))
 	for _, depName := range names {
 		dependency := m.dependencies[depName]
 		if dependency == nil {

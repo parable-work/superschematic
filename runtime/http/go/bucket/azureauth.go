@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -115,11 +116,7 @@ func (a *azureAuth) sharedKey(req *http.Request) string {
 	}
 	b.WriteString("/" + a.account + req.URL.EscapedPath())
 	query := req.URL.Query()
-	names := make([]string, 0, len(query))
-	for name := range query {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(query))
 	for _, name := range names {
 		values := slices.Clone(query[name])
 		slices.Sort(values)

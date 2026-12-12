@@ -2,7 +2,6 @@ package memorystoregen_test
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -14,15 +13,11 @@ import (
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/memorystoregen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-// update rewrites the goldens under testdata/golden:
-//
-//	go test ./internal/generator/memorystoregen -update
-var update = flag.Bool("update", false, "rewrite the golden files")
 
 // The fixtures: shop-cache, the MemoryStore service, and shop-cache-common,
 // the General service whose StockLevel a channel carries and whose Region
@@ -94,7 +89,7 @@ func CheckGolden(t *testing.T, got, name string) {
 	t.Helper()
 	want := filepath.Join(golden, name)
 	gotFiles := tree(t, got)
-	if *update {
+	if goldentest.Updating() {
 		if err := os.RemoveAll(want); err != nil {
 			t.Fatal(err)
 		}

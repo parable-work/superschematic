@@ -2,7 +2,9 @@ package typegen
 
 import (
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -132,11 +134,7 @@ func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 				symbolSet[symbol] = struct{}{}
 			}
 		}
-		symbols := make([]string, 0, len(symbolSet))
-		for symbol := range symbolSet {
-			symbols = append(symbols, symbol)
-		}
-		sort.Strings(symbols)
+		symbols := slices.Sorted(maps.Keys(symbolSet))
 
 		usedModule := false
 		for _, symbol := range symbols {

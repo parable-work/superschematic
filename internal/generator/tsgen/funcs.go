@@ -20,7 +20,7 @@ func customTemplateFuncs() template.FuncMap {
 		"uniqueScalarLibTypeNames": uniqueScalarLibTypeNames,
 		"scalarLibTypeName":        scalarLibTypeName,
 		"elemType":                 elemType,
-		"lowerFirst":               lowerFirst,
+		"lowerFirst":               codegen.LowerFirst,
 		"tsTemplateLiteral":        tsTemplateLiteral,
 		"tsUnion":                  tsUnion,
 		"ormPGPeerRange":           func() string { return ORMPGPeerRange },

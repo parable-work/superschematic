@@ -11,6 +11,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/cigen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -53,7 +54,7 @@ func TestRustServersInCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := files[0].Data
-	if *update {
+	if goldentest.Updating() {
 		if err := os.WriteFile(rustGolden, got, 0o644); err != nil {
 			t.Fatal(err)
 		}

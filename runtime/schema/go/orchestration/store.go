@@ -5,7 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,11 +49,7 @@ func (t Table) Has(field string) bool {
 
 // selectList reads every column as its field.
 func (t Table) selectList() string {
-	fields := make([]string, 0, len(t.Columns))
-	for field := range t.Columns {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
+	fields := slices.Sorted(maps.Keys(t.Columns))
 	out := make([]string, len(fields))
 	for i, field := range fields {
 		out[i] = fmt.Sprintf(`%s AS "%s"`, t.Columns[field].Name, field)
@@ -203,11 +200,7 @@ func ByID(ctx context.Context, h Statements, t Table, id string) (Row, error) {
 
 // Insert writes a row of values into t and reads it back.
 func Insert(ctx context.Context, h Statements, t Table, values map[string]any) (Row, error) {
-	fields := make([]string, 0, len(values))
-	for field := range values {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
+	fields := slices.Sorted(maps.Keys(values))
 	columns := make([]string, len(fields))
 	placeholders := make([]string, len(fields))
 	args := make([]any, len(fields))
@@ -232,11 +225,7 @@ func Insert(ctx context.Context, h Statements, t Table, values map[string]any) (
 // Update sets values on the rows w keeps and returns how many it set.
 func Update(ctx context.Context, h Statements, w *Where, values map[string]any) (int64, error) {
 	t := w.t
-	fields := make([]string, 0, len(values))
-	for field := range values {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
+	fields := slices.Sorted(maps.Keys(values))
 	sets := make([]string, len(fields))
 	args := make([]any, 0, len(fields)+len(w.args))
 	// The conditions' placeholders come first.

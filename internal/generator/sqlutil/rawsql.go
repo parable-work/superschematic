@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -96,7 +97,7 @@ func CheckRawSQL(schema *ir.Schema) []error {
 	}
 	for _, p := range pieces {
 		for _, d := range p.def.Dialects {
-			if !containsString(RawSQLDialects, d) {
+			if !slices.Contains(RawSQLDialects, d) {
 				fail(p, "names the dialect %q; a piece runs on postgres, sqlite or both", d)
 			}
 		}
@@ -256,15 +257,6 @@ func abbreviate(stmt string) string {
 		return line[:57] + "..."
 	}
 	return line
-}
-
-func containsString(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
 }
 
 // SplitStatements splits SQL at the semicolons that end its statements:

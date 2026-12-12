@@ -2,6 +2,8 @@ package codegen
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -120,11 +122,7 @@ func (u ReadUnion) IsDiscriminated() bool { return u.Discriminator != "" }
 // a dependency, looked up as a reference's target is.
 func BuildReadModel(schema *ir.Schema, deps map[string]*ir.Schema) (*ReadModel, error) {
 	b := &readModelBuilder{schema: schema, deps: deps, types: map[string]*ReadType{}, unions: map[string]*ReadUnion{}}
-	names := make([]string, 0, len(schema.Unions))
-	for name := range schema.Unions {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.Unions))
 	for _, name := range names {
 		if err := b.union(name); err != nil {
 			return nil, err
@@ -155,11 +153,7 @@ func (b *readModelBuilder) owner(has func(*ir.Schema) bool) *ir.Schema {
 	if has(b.schema) {
 		return b.schema
 	}
-	depNames := make([]string, 0, len(b.deps))
-	for name := range b.deps {
-		depNames = append(depNames, name)
-	}
-	sort.Strings(depNames)
+	depNames := slices.Sorted(maps.Keys(b.deps))
 	for _, name := range depNames {
 		if dep := b.deps[name]; dep != nil && has(dep) {
 			return dep

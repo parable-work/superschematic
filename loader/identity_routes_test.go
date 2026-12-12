@@ -3,7 +3,6 @@ package loader
 import (
 	"encoding/json"
 	"errors"
-	"flag"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,10 +10,9 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 // userRoutesFixture is the TypeScript-authored API whose @userSessions and
 // @userAdministration sets read fixture-user-model-db, its authDb and its
@@ -60,7 +58,7 @@ func TestLoadUserRoutesExpandsFromTheAuthDb(t *testing.T) {
 	}
 	got = append(got, '\n')
 	goldenPath := filepath.Join("testdata", "golden", "fixture-user-routes-api.expanded.json")
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 			t.Fatal(err)
 		}

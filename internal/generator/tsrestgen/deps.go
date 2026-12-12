@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/graphdesc"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
@@ -252,7 +253,7 @@ func DepsGraphsOf(db *ir.Schema) ([]DepsGraph, error) {
 	}
 	out := make([]DepsGraph, 0, len(graphs))
 	for _, g := range graphs {
-		out = append(out, DepsGraph{Member: lowerFirst(g.Name), Facade: g.Name + "Graph"})
+		out = append(out, DepsGraph{Member: codegen.LowerFirst(g.Name), Facade: g.Name + "Graph"})
 	}
 	return out, nil
 }
@@ -622,7 +623,7 @@ func (w WorkerInfo) Repository() string {
 	if w.Behavior == nil {
 		return ""
 	}
-	return lowerFirst(w.Behavior.Table)
+	return codegen.LowerFirst(w.Behavior.Table)
 }
 
 // DeadlineQueueConst is the definition of a behavior worker's deadline

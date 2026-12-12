@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/parable-work/superschematic/internal/toolsenv"
 )
 
 // The prebuilt behaviors' core (D82, #657). A superschematic checkout pins,
@@ -85,7 +87,7 @@ var (
 // key that is not the one the engine workspace's sources give, as after an
 // edit the workflow has not published yet.
 func pinnedRulesPrebuilt(checkout string) *tsRulesPrebuilt {
-	pin := readKeyValues(filepath.Join(checkout, "prebuilt.pin"), true)
+	pin := readPin(filepath.Join(checkout, "prebuilt.pin"))
 	key, digest := pin["rules_key"], pin["rules_manifest_sha256"]
 	if !prebuiltKeyPattern.MatchString(key) || !prebuiltDigestPattern.MatchString(digest) {
 		return nil
@@ -102,7 +104,8 @@ func pinnedRulesPrebuilt(checkout string) *tsRulesPrebuilt {
 // tools.env's RUST_VERSION. It is false when the checkout has no
 // RUST_VERSION or a source cannot be read.
 func rulesPrebuiltKey(checkout string) (string, bool) {
-	rust := readKeyValues(filepath.Join(checkout, "tools.env"), false)["RUST_VERSION"]
+	pins, _ := toolsenv.ReadFile(filepath.Join(checkout, "tools.env"))
+	rust := pins["RUST_VERSION"]
 	if rust == "" {
 		return "", false
 	}
@@ -113,10 +116,10 @@ func rulesPrebuiltKey(checkout string) (string, bool) {
 	return prebuiltKey("rules", map[string]string{"sources": sources, "rust": rust}), true
 }
 
-// readKeyValues reads the KEY=VALUE lines of file, as
-// scripts/prebuilt_deps.py reads prebuilt.pin (read_pin, skipping comments)
-// and tools.env (tools_env, the first line that starts with the key).
-func readKeyValues(file string, skipComments bool) map[string]string {
+// readPin reads the KEY=VALUE lines of file, as scripts/prebuilt_deps.py
+// reads prebuilt.pin (read_pin, skipping comments). tools.env is
+// toolsenv's.
+func readPin(file string) map[string]string {
 	values := map[string]string{}
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -125,19 +128,11 @@ func readKeyValues(file string, skipComments bool) map[string]string {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	for scanner.Scan() {
 		line := scanner.Text()
-		if skipComments && strings.HasPrefix(strings.TrimSpace(line), "#") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if !ok {
-			continue
-		}
-		if !skipComments {
-			// tools_env matches the line's start exactly and keeps the first.
-			if _, seen := values[key]; seen {
-				continue
-			}
-			values[key] = strings.TrimSpace(value)
 			continue
 		}
 		values[strings.TrimSpace(key)] = strings.TrimSpace(value)

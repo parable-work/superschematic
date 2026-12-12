@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -101,7 +102,7 @@ func (g *generator) operation(api apigen.EndpointInfo, ep sdkgen.EndpointInfo, n
 	if o.Title == "" {
 		o.Title = uimodel.Humanize(api.Operation.Name)
 	}
-	base := lowerFirst(tsutil.ToClassName(ns.Name))
+	base := codegen.LowerFirst(tsutil.ToClassName(ns.Name))
 	if ep.Member != "" {
 		base += tsutil.ToClassName(ep.Member)
 	}

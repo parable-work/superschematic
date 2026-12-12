@@ -243,3 +243,13 @@ func UniqueImportAlias(base string, used map[string]struct{}) string {
 func isVowel(b byte) bool {
 	return b == 'a' || b == 'e' || b == 'i' || b == 'o' || b == 'u'
 }
+
+// LowerFirst lowers s's first letter when it is an ASCII capital, `Order` to
+// `order`, and leaves any other first byte as it is, never splitting a
+// multi-byte one.
+func LowerFirst(s string) string {
+	if s == "" || s[0] < 'A' || s[0] > 'Z' {
+		return s
+	}
+	return string(s[0]+'a'-'A') + s[1:]
+}

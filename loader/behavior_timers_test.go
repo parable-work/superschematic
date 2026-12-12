@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -99,7 +100,7 @@ func compareExpanded(t *testing.T, schema *ir.Schema, golden string) {
 	}
 	got = append(got, '\n')
 	path := filepath.Join("testdata", "golden", golden)
-	if *update {
+	if goldentest.Updating() {
 		if err := os.WriteFile(path, got, 0o644); err != nil {
 			t.Fatal(err)
 		}

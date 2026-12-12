@@ -6,9 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/user"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -144,11 +145,7 @@ func since(t time.Time, now func() time.Time) string {
 func unlockCommand(run registry.Run) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "superschematic stack unlock %s", run.Environment.Environment)
-	params := make([]string, 0, len(run.Parameters))
-	for name := range run.Parameters {
-		params = append(params, name)
-	}
-	sort.Strings(params)
+	params := slices.Sorted(maps.Keys(run.Parameters))
 	for _, name := range params {
 		fmt.Fprintf(&b, " --param %s=%s", name, run.Parameters[name])
 	}

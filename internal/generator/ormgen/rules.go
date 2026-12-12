@@ -969,7 +969,7 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 			Member:    member,
 			GoName:    goName,
 			Interface: base + "Operations",
-			Value:     lowerFirstRune(base) + "Operations",
+			Value:     codegen.LowerFirst(base) + "Operations",
 			NoOp:      "noOp" + base + "Operations",
 			Doc: fmt.Sprintf("%sOperations are the operations of %s's %s, %s (D103), each run through the behaviors' core on the row whose key it takes, in a transaction.",
 				base, repo.TypeName, member, behaviortypes.An(use.Behavior)),

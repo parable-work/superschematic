@@ -1,7 +1,6 @@
 package rustsdkgen
 
 import (
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,11 +12,10 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/toolsutil/toolstest"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 // writeMCPTools writes the Rust SDK of fixture-mcp, whose operations cover
 // visible, hidden and unclassified tools and all three replay modes.
@@ -108,7 +106,7 @@ func compareToolsGolden(t *testing.T, outDir, fixture string, names ...string) {
 			t.Fatalf("read generated %s: %v", name, err)
 		}
 		goldenPath := filepath.Join("testdata", "golden", fixture, name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 				t.Fatal(err)
 			}

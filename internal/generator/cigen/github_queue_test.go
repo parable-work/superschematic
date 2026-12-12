@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/parable-work/superschematic/internal/generator/cigen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	publicregistry "github.com/parable-work/superschematic/registry"
 )
@@ -77,7 +78,7 @@ func TestQueueWorkflow(t *testing.T) {
 	r := newRepo(t, withGit, withWorkflows)
 	r.mustBuild(t)
 	got := readFile(t, filepath.Join(r.out, filepath.FromSlash(queueWorkflow)))
-	if *update {
+	if goldentest.Updating() {
 		if err := os.WriteFile(queueGolden, got, 0o644); err != nil {
 			t.Fatal(err)
 		}

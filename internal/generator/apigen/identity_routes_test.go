@@ -11,6 +11,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	loaderidentity "github.com/parable-work/superschematic/internal/loader/identity"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -233,7 +234,7 @@ func TestImplementedOutputLeavesOutUserRoutes(t *testing.T) {
 func TestOpenAPIUserRoutesGolden(t *testing.T) {
 	output := generateUserRoutesAPI(t, loadUserRoutesAPI(t))
 	golden := filepath.Join("testdata", "golden", userRoutesAPI, "openapi.json")
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 			t.Fatal(err)
 		}

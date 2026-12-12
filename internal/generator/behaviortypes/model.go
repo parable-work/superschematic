@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -523,7 +524,7 @@ func (b *typeBuilder) operationAlias(name string) (shape Shape, done bool, err e
 	if shape.Kind == KindStruct && shape.Ref == name && alias.Doc != "" {
 		for i := range b.t.Structs {
 			if b.t.Structs[i].Name == name {
-				b.t.Structs[i].Doc = name + " is " + lowerFirst(alias.Doc)
+				b.t.Structs[i].Doc = name + " is " + codegen.LowerFirst(alias.Doc)
 			}
 		}
 	}
@@ -546,7 +547,7 @@ func (b *typeBuilder) enum(name string) error {
 	if !ok {
 		return fmt.Errorf("its schema refers to %s, which is not an enum of strings", name)
 	}
-	enum := Enum{Name: name, Doc: name + " is " + lowerFirst(alias.Doc)}
+	enum := Enum{Name: name, Doc: name + " is " + codegen.LowerFirst(alias.Doc)}
 	seen := map[string]string{}
 	for _, value := range strs {
 		member := MemberName(value)
@@ -650,14 +651,6 @@ func isSchema(value any) bool {
 		return v
 	}
 	return false
-}
-
-// lowerFirst lowers a sentence's first letter.
-func lowerFirst(text string) string {
-	if text == "" {
-		return text
-	}
-	return strings.ToLower(text[:1]) + text[1:]
 }
 
 // UsesKind reports whether any struct of the types holds a value of the

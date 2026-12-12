@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/parable-work/superschematic/internal/goldentest"
 )
 
 // Hashes in the hand-built plans are placeholders: the renderings print
@@ -208,7 +210,7 @@ func TestPlanUnallowed(t *testing.T) {
 
 func checkRenderGolden(t *testing.T, path, got string) {
 	t.Helper()
-	if *update {
+	if goldentest.Updating() {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 		require.NoError(t, os.WriteFile(path, []byte(got), 0o644))
 		return

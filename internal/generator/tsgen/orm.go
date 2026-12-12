@@ -49,7 +49,7 @@ func ORMTypeName(service string) string {
 // ORMConst is the OrmDefinition constant orm.ts exports for service:
 // shopDbOrm for shop-db.
 func ORMConst(service string) string {
-	return lowerFirst(ORMTypeName(service)) + "Orm"
+	return codegen.LowerFirst(ORMTypeName(service)) + "Orm"
 }
 
 // ORMInfo is what orm.ts writes.
@@ -611,7 +611,7 @@ func ormMergeOf(plan *sqlutil.MergePlan, tables []ORMTable) *ORMMerge {
 // RepositoryMember is the member of a database's repositories that holds
 // the repository of the table type typeName: the type's name with its
 // first letter in lower case (orm.ticket for Ticket).
-func RepositoryMember(typeName string) string { return lowerFirst(typeName) }
+func RepositoryMember(typeName string) string { return codegen.LowerFirst(typeName) }
 
 // ormMembers are the members of an ORM a table's repository may not take
 // (the HTTP runtime's ORM_MEMBERS).
@@ -678,9 +678,9 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 	if opts.SQLite {
 		out.SQLite = &ORMSQLite{Clauses: sqlutil.SQLiteClauses().AllClauses(), JSONClauses: sqlutil.SQLiteJSONClauses().AllJSONClauses()}
 	}
-	out.Const = lowerFirst(out.Name) + "Orm"
+	out.Const = codegen.LowerFirst(out.Name) + "Orm"
 	if rules != nil {
-		out.Rules, out.RulesConst = rules.layout, lowerFirst(out.Name)+"Rules"
+		out.Rules, out.RulesConst = rules.layout, codegen.LowerFirst(out.Name)+"Rules"
 	}
 	if opts.Actor.SystemSet {
 		out.SystemActor = &ORMSystemActor{ID: opts.Actor.SystemID, Name: opts.Actor.SystemName}
@@ -859,7 +859,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			}
 			probe := sqlutil.ReferenceProbeOf(t, ref)
 			table.ReferencedBy = append(table.ReferencedBy, ORMReference{
-				Member: lowerFirst(ref.Filter),
+				Member: codegen.LowerFirst(ref.Filter),
 				Source: ref.Source,
 				Field:  ref.Field,
 				Probe:  probe.Probe,
@@ -943,7 +943,7 @@ func ormViews(schema *ir.Schema, opts Options, out *ORMInfo, projections []TypeI
 	var views []ORMTable
 	for i := range models {
 		v := &models[i]
-		member := lowerFirst(v.Type)
+		member := codegen.LowerFirst(v.Type)
 		for _, name := range []string{v.Type, v.Type + "Filter", v.Type + "OrderField", v.Type + "SortField", v.Type + "PageKey", v.Type + "Repository", member} {
 			if table, ok := taken[name]; ok {
 				return nil, fmt.Errorf("tsgen: the projection %s would declare %s, which the table %s's repository declares; rename the projection", v.Type, name, table)
@@ -1026,7 +1026,7 @@ func ormRelations(table *ORMTable, t *sqlutil.TableModel, owned map[string]bool)
 			Field:            rel.Field,
 			Column:           rel.Field + "Id",
 			Target:           rel.Target,
-			TargetMember:     lowerFirst(rel.Target),
+			TargetMember:     codegen.LowerFirst(rel.Target),
 			Probe:            rel.Probe,
 			Kind:             kind,
 			Nullable:         rel.Nullable,
@@ -1043,7 +1043,7 @@ func ormRelations(table *ORMTable, t *sqlutil.TableModel, owned map[string]bool)
 		entry := ORMMany{
 			Name:         many.Name,
 			Source:       many.Source,
-			SourceMember: lowerFirst(many.Source),
+			SourceMember: codegen.LowerFirst(many.Source),
 		}
 		if many.Join != nil {
 			entry.Join = &ORMJoin{

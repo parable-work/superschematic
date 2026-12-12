@@ -3,6 +3,7 @@ package registry
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -169,11 +170,7 @@ func configValuesOrdered(config any, path string) []orderedValue {
 				continue
 			}
 			if segment == "*" {
-				keys := make([]string, 0, len(m))
-				for key := range m {
-					keys = append(keys, key)
-				}
-				sort.Strings(keys)
+				keys := slices.Sorted(maps.Keys(m))
 				for i, key := range keys {
 					next = append(next, orderedValue{order: append(slices.Clone(v.order), i), at: joinAt(v.at, key), value: m[key]})
 				}

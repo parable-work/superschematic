@@ -3,17 +3,15 @@ package parity
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-var update = flag.Bool("update", false, "rewrite runtime/schema/testdata/validation_parity.json")
 
 // runtimeCorpusPath is the corpus the schema runtimes' own suites read:
 // runtime/schema/go/validate, runtime/schema/typescript/test and
@@ -75,7 +73,7 @@ func TestRuntimeParityCorpus(t *testing.T) {
 	data = append(data, '\n')
 
 	path := filepath.Join(testpaths.RepoRoot(t), filepath.FromSlash(runtimeCorpusPath))
-	if *update {
+	if goldentest.Updating() {
 		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatalf("write corpus: %v", err)
 		}

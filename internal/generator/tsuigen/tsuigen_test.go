@@ -2,7 +2,6 @@ package tsuigen
 
 import (
 	"bytes"
-	"flag"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,11 +16,10 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-var update = flag.Bool("update", false, "rewrite the golden files")
 
 const (
 	fixtureService = "fixture-ui-api"
@@ -89,7 +87,7 @@ func TestGolden(t *testing.T) {
 	}
 	golden := filepath.Join("testdata", "golden", fixtureService)
 	got := treeOf(t, dir)
-	if *update {
+	if goldentest.Updating() {
 		if err := os.RemoveAll(golden); err != nil {
 			t.Fatal(err)
 		}

@@ -28,8 +28,8 @@ package bundles
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -50,11 +50,7 @@ func Expand(schema *ir.Schema, reg *registry.Registry) error {
 	if schema == nil {
 		return nil
 	}
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.Types))
 	var errs []string
 	for _, name := range names {
 		td := schema.Types[name]

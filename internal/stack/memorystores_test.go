@@ -1,7 +1,6 @@
 package stack_test
 
 import (
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/stack"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/stack/stacktest"
@@ -305,11 +305,6 @@ func TestMemoryStoreRefusals(t *testing.T) {
 	}
 }
 
-// updateMemoryStoreGolden rewrites testdata/golden/memorystore:
-//
-//	go test ./internal/stack -run TestMemoryStoreEnvironmentGolden -update
-var updateMemoryStoreGolden = flag.Bool("update", false, "rewrite the memory store environment goldens")
-
 // TestMemoryStoreEnvironmentGolden: environment.json of the shop with
 // shop-cache in Staging, where it is placed and reached, and in
 // Production, which turns it off, so it lists it under disabled and holds
@@ -326,7 +321,7 @@ func TestMemoryStoreEnvironmentGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 		golden := filepath.Join("testdata", "golden", "memorystore", name, "environment.json")
-		if *updateMemoryStoreGolden {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 				t.Fatal(err)
 			}

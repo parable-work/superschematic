@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/parable-work/superschematic/internal/goldentest"
 )
 
 // TestWriteORMGoldenNotifications pins notifications.go (D153, D190):
@@ -69,7 +71,7 @@ func checkGoldenFile(t *testing.T, dir, svc, name string) {
 		t.Fatal(err)
 	}
 	golden := filepath.Join("testdata", "golden", svc, name)
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 			t.Fatal(err)
 		}

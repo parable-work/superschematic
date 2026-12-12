@@ -3,7 +3,9 @@ package rustrestgen
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -97,11 +99,7 @@ func providersOf(schema *ir.Schema, outputDir string) (*ProvidersInfo, error) {
 		return nil, nil
 	}
 	info := &ProvidersInfo{}
-	names := make([]string, 0, len(slots))
-	for slot := range slots {
-		names = append(names, slot)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(slots))
 	for _, slot := range names {
 		info.Slots = append(info.Slots, ProviderSlotInfo{Slot: slot, Interface: slots[slot]})
 	}

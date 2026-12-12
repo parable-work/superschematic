@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -642,11 +643,7 @@ func CheckTaskPath(p string) error { return tasks.CheckPath(p) }
 // and a platform, and uses no task or family that is not hermetic. Each
 // section (and merged unitSection) is registered and passes its schema.
 func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
-	classes := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		classes = append(classes, name)
-	}
-	sort.Strings(classes)
+	classes := slices.Sorted(maps.Keys(schema.Types))
 	var defaults []string
 	for _, class := range classes {
 		td := schema.Types[class]

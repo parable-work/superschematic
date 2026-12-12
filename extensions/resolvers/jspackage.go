@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -743,11 +745,7 @@ func (j *jsResolution) readYarnLock(from string, data []byte, lock *lockfile) er
 	}
 	// Each name once and in order, so a name that is a member's and a
 	// registry package's both is the member's on every run.
-	keys := make([]string, 0, len(parsed))
-	for key := range parsed {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(parsed))
 	for _, key := range keys {
 		resolution := parsed[key].Resolution
 		name := descriptorName(resolution)
@@ -926,11 +924,7 @@ func (j *jsResolution) tsconfigPaths(tsconfig, ownerDir, baseURL string, paths m
 			return err
 		}
 	}
-	keys := make([]string, 0, len(paths))
-	for k := range paths {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(paths))
 	for _, key := range keys {
 		for _, rawTarget := range paths[key] {
 			if rawTarget == "" {

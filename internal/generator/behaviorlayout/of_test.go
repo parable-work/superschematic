@@ -2,7 +2,6 @@ package behaviorlayout_test
 
 import (
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -203,8 +203,6 @@ func TestOfLive(t *testing.T) {
 	}
 }
 
-var update = flag.Bool("update", false, "rewrite testdata/*.layout.json")
-
 // timersFixture is the DB service whose Ticket implements Timers beside its
 // status Workflow, and whose Invoice implements Timers that reads the
 // second of its two Workflows (D103).
@@ -234,7 +232,7 @@ func layoutOfFixture(t *testing.T, dir, name string) *behaviorlayout.Layout {
 	}
 	got = append(got, '\n')
 	golden := filepath.Join("testdata", name+".layout.json")
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 			t.Fatal(err)
 		}

@@ -3,16 +3,14 @@ package schemafile
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
-
-var update = flag.Bool("update", false, "rewrite runtime/schema/testdata/schema_file_parity*.json")
 
 // The corpus the TypeScript strict loader asserts
 // (runtime/schema/typescript/test/schema-file-parity.cjs), and the JSON
@@ -603,7 +601,7 @@ func TestSchemaFileParityCorpus(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, data := range map[string][]byte{parityCorpusPath: buf.Bytes(), parityMetaSchemaPath: metaSchema} {
-		if *update {
+		if goldentest.Updating() {
 			if err := os.WriteFile(path, data, 0o644); err != nil {
 				t.Fatal(err)
 			}

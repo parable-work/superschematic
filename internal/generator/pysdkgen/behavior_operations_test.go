@@ -12,6 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/pygen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -67,7 +68,7 @@ func TestBehaviorOperationsSDKGolden(t *testing.T) {
 	_, _, apiOutput := loadWorkflowAPI(t)
 	outDir := t.TempDir()
 	sdkOutput := writeWorkflowSDK(t, apiOutput, outDir)
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", workflowService))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", workflowService))
 
 	var got []string
 	for _, ns := range sdkOutput.Namespaces {

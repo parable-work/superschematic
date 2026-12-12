@@ -1,13 +1,13 @@
 package writer
 
 import (
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/jsonreader"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -62,10 +62,6 @@ var featureServices = []string{
 	"../../examples/runtime-providers/schemas/services/notes-db",
 	"../../examples/search-across-tables/schemas/services/workspace-db",
 }
-
-// updateWritten rewrites the written TypeScript's goldens under
-// testdata/written-ts.
-var updateWritten = flag.Bool("update", false, "rewrite testdata/written-ts")
 
 // TestTSWriterRoundTripsTableFeatures is the round trip `format --to=ts`
 // stands on for the table features' decorators: every fixture and example
@@ -145,7 +141,7 @@ func checkWrittenGoldens(t *testing.T, goldens, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *updateWritten {
+	if goldentest.Updating() {
 		if err := os.RemoveAll(goldens); err != nil {
 			t.Fatal(err)
 		}

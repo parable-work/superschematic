@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -656,11 +658,7 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 		}
 	}
 	if len(names.Tasks.Sections) > 0 {
-		secNames := make([]string, 0, len(names.Tasks.Sections))
-		for secName := range names.Tasks.Sections {
-			secNames = append(secNames, secName)
-		}
-		sort.Strings(secNames)
+		secNames := slices.Sorted(maps.Keys(names.Tasks.Sections))
 		for _, secName := range secNames {
 			sec := names.Tasks.Sections[secName]
 			for _, rel := range []string{sec.File, sec.Task} {

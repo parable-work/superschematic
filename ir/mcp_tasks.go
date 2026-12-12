@@ -2,8 +2,8 @@ package ir
 
 import (
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 )
 
 // MCP Tasks extension (SEP-2663, io.modelcontextprotocol/tasks).
@@ -136,11 +136,7 @@ func (s *Schema) UsesMCPTasks() bool {
 	if s == nil {
 		return false
 	}
-	names := make([]string, 0, len(s.Types))
-	for name := range s.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(s.Types))
 	for _, name := range names {
 		if td := s.Types[name]; td != nil && td.MCPTasks != nil {
 			return true
@@ -154,11 +150,7 @@ func (s *Schema) MCPTasksPart(part string) *TypeDef {
 	if s == nil {
 		return nil
 	}
-	names := make([]string, 0, len(s.Types))
-	for name := range s.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(s.Types))
 	for _, name := range names {
 		if td := s.Types[name]; td != nil && td.MCPTasks != nil && td.MCPTasks.Part == part {
 			return td

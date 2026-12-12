@@ -1,7 +1,6 @@
 package generator
 
 import (
-	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,11 +11,10 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-var updateNamingGolden = flag.Bool("update", false, "rewrite the naming golden manifests")
 
 const namingFixtureDir = "testdata/naming"
 
@@ -256,7 +254,7 @@ func TestRunWithFixtureNamingEmitsFixtureNames(t *testing.T) {
 			continue
 		}
 		goldenPath := filepath.Join(goldenDir, rel)
-		if *updateNamingGolden {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 				t.Fatalf("create golden dir: %v", err)
 			}

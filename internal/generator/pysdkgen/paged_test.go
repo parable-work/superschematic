@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/pygen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -265,7 +266,7 @@ func TestWriteSDKGoldenPaged(t *testing.T) {
 	if err := WriteSDK(generatePagedSDK(t, apiOutput), outDir); err != nil {
 		t.Fatalf("WriteSDK: %v", err)
 	}
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", pagedService))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", pagedService))
 }
 
 // TestPagedSDKImportsAndRuns writes the Python types package and the

@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,11 +11,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/registry/registrytest"
 	"github.com/parable-work/superschematic/registry"
 )
-
-var updateFormat = flag.Bool("update", false, "rewrite testdata/format, and the runner's plan vectors made from documents")
 
 const tsTestdata = "../internal/loader/tsreader/testdata/services"
 
@@ -204,7 +202,7 @@ func TestFormatCommand_TSToJSONWritesAnExtensionJSONScalarsMapping(t *testing.T)
 	assert.Equal(t, "any", doc.Scalars["Generic.JSON"].TypeMappings["json_schema"])
 
 	golden := filepath.Join("testdata", "format", "ext-json-scalar.schema.json")
-	if *updateFormat {
+	if goldentest.Updating() {
 		require.NoError(t, os.MkdirAll(filepath.Dir(golden), 0o755))
 		require.NoError(t, os.WriteFile(golden, []byte(out), 0o644))
 	}

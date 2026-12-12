@@ -1462,7 +1462,7 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 		if a.references != nil {
 			holder, isHolder := a.references.Holders[in.Table]
 			target, isTarget := a.references.Targets[in.To.Table]
-			if isHolder && isTarget && (len(holder.Tables) == 0 || contains(holder.Tables, in.To.Table)) {
+			if isHolder && isTarget && (len(holder.Tables) == 0 || slices.Contains(holder.Tables, in.To.Table)) {
 				targetKey, err := dbKey(target.UUID, in.To.Key)
 				if err != nil {
 					return err
@@ -1520,15 +1520,6 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 		}
 	}
 	return out, err
-}
-
-func contains(list []string, s string) bool {
-	for _, one := range list {
-		if one == s {
-			return true
-		}
-	}
-	return false
 }
 
 func boolValue(raw any) bool {

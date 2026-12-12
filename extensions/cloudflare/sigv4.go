@@ -4,8 +4,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -45,11 +47,7 @@ func signV4(req *http.Request, body []byte, accessKeyID, secretAccessKey, region
 			headers[name] = strings.Join(vs, ",")
 		}
 	}
-	names := make([]string, 0, len(headers))
-	for name := range headers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(headers))
 	var canonicalHeaders strings.Builder
 	for _, name := range names {
 		canonicalHeaders.WriteString(name + ":" + strings.TrimSpace(headers[name]) + "\n")

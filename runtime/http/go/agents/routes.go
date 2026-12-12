@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1461,7 +1462,7 @@ func (a *Agents) credentialFill(ctx context.Context, principal RunPrincipal, dat
 	body.Ref = strings.TrimSpace(body.Ref)
 	body.Site = strings.TrimSpace(body.Site)
 	body.Selector = strings.TrimSpace(body.Selector)
-	if providers.ProfileAllowsBash(profile) || (allowed(definition, "bash") && !definition.IsNull("tools") && slicesContains(definition.Strings("tools"), "bash")) {
+	if providers.ProfileAllowsBash(profile) || (allowed(definition, "bash") && !definition.IsNull("tools") && slices.Contains(definition.Strings("tools"), "bash")) {
 		_ = a.record(ctx, runID, "credential_fill", map[string]any{"ref": body.Ref, "site": body.Site, "selector": body.Selector}, "bash_secret_wall", nil)
 		return refusalBody(403, "bash_secret_wall", "credential-fill is forbidden for bash-capable agents; use a non-bash browser profile or an out-of-process browser sidecar")
 	}
@@ -1511,15 +1512,6 @@ func (a *Agents) credentialFill(ctx context.Context, principal RunPrincipal, dat
 	_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "credential", Ref: body.Ref, Content: "used " + body.Ref + " on " + string(targetJSON) + " (fill)"})
 	_ = a.recordCall(ctx, runID, "credential_fill", map[string]any{"ref": body.Ref, "site": origin, "selector": body.Selector}, "done", strings.TrimSpace(body.CallID), map[string]int64{"writes": 1, "untrusted": 1}, true)
 	return 200, map[string]any{"ref": body.Ref, "provider": "ephemeral", "value": capture.value}
-}
-
-func slicesContains(list []string, target string) bool {
-	for _, s := range list {
-		if s == target {
-			return true
-		}
-	}
-	return false
 }
 
 // finishReport keeps the outcome the instance reports, for the watch that
@@ -1630,7 +1622,7 @@ func (a *Agents) dispatchMCP(ctx context.Context, m rpcMessage, tools func() (*T
 		// and Rust's run endpoints, which serve through the shared server,
 		// negotiate them.
 		version := mcp.InitializeVersions[0]
-		if contains(mcp.InitializeVersions, params.ProtocolVersion) {
+		if slices.Contains(mcp.InitializeVersions, params.ProtocolVersion) {
 			version = params.ProtocolVersion
 		}
 		return result(map[string]any{"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{"listChanged": false}}, "serverInfo": map[string]any{"name": "agent-run", "version": "1"}})

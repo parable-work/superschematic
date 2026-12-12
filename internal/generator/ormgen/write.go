@@ -489,13 +489,8 @@ func generateFile(generator *codegen.FileGenerator, templateName, outputPath str
 
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"toGoName": codegen.ToPascalCase,
-		"lowerFirst": func(s string) string {
-			if s == "" {
-				return s
-			}
-			return strings.ToLower(s[:1]) + s[1:]
-		},
+		"toGoName":   codegen.ToPascalCase,
+		"lowerFirst": codegen.LowerFirst,
 		"trimIDSuffix": func(s string) string {
 			return strings.TrimSuffix(s, "ID")
 		},

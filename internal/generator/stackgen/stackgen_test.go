@@ -3,7 +3,6 @@ package stackgen_test
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +14,7 @@ import (
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/stackgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/stack"
 	"github.com/parable-work/superschematic/internal/stack/local"
@@ -23,8 +23,6 @@ import (
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
-
-var update = flag.Bool("update", false, "rewrite the golden environment.json files")
 
 const (
 	// servicesRoot holds acme-shop-shaped services and shop-stack, the
@@ -95,7 +93,7 @@ func TestGenerateWritesStacktestsEnvironments(t *testing.T) {
 			t.Fatal(err)
 		}
 		golden := stack.EnvironmentPath(goldenRoot, "shop-stack", env)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 				t.Fatal(err)
 			}

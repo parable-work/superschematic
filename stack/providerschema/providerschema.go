@@ -19,7 +19,6 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -262,11 +261,7 @@ func (s *Schema) JSONSchema() ([]byte, error) {
 
 func (s *Schema) properties(props map[string]*Property) (map[string]any, error) {
 	out := make(map[string]any, len(props))
-	names := make([]string, 0, len(props))
-	for name := range props {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(props))
 	for _, name := range names {
 		v, err := s.property(props[name])
 		if err != nil {

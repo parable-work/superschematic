@@ -490,7 +490,7 @@ var SQLDialectNames = []string{SQLDialectPostgres, SQLDialectSQLite}
 func checkSQLDialects(dialects []string) error {
 	seen := map[string]bool{}
 	for _, dialect := range dialects {
-		if !containsString(SQLDialectNames, dialect) {
+		if !slices.Contains(SQLDialectNames, dialect) {
 			return fmt.Errorf("outputs.sql.dialects: unknown dialect %q (want %s)", dialect, strings.Join(SQLDialectNames, " or "))
 		}
 		if seen[dialect] {
@@ -566,7 +566,7 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 	}
 	known := reg.OutputKeys()
 	for _, key := range slices.Sorted(maps.Keys(raw)) {
-		if !containsString(known, key) {
+		if !slices.Contains(known, key) {
 			return nil, fmt.Errorf("outputs block has unknown key %q (expected %s)", key, strings.Join(known, ", "))
 		}
 	}
@@ -908,7 +908,7 @@ func (o *Outputs) SQLDialects() []string {
 
 // SQLDialect reports whether outputs.sql.dialects lists dialect.
 func (o *Outputs) SQLDialect(dialect string) bool {
-	return containsString(o.SQLDialects(), dialect)
+	return slices.Contains(o.SQLDialects(), dialect)
 }
 
 // CIRenderers returns the names of the CI renderers outputs.ci names,

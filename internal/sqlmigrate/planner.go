@@ -2,6 +2,8 @@ package sqlmigrate
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -152,11 +154,7 @@ func (d *differ) rawSQLAfterRebuilds(phase Phase, rebuilds map[string]*tableRebu
 	if len(statements) == 0 {
 		return nil
 	}
-	var tables []string
-	for name := range rebuilds {
-		tables = append(tables, name)
-	}
-	sort.Strings(tables)
+	tables := slices.Sorted(maps.Keys(rebuilds))
 	step := &Step{Op: "rerunRawSQL", Phase: phase, Subject: "rawSql", Statements: statements, Transactional: true}
 	step.Hazards = []*Hazard{{
 		ID: HazardID(HazardRawSQL, step.Subject, ""), Class: HazardRawSQL, Subject: step.Subject,
@@ -188,11 +186,7 @@ func (d *differ) rebuilds(phase Phase, changes []*change) (map[string]*tableRebu
 		return nil, nil
 	}
 	tables := d.phaseTableSet(phase)
-	names := make([]string, 0, len(tables))
-	for name := range tables {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(tables))
 
 	rebuilt := map[string]bool{}
 	for name := range first {

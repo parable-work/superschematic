@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -35,7 +36,7 @@ func TestSQLiteModelGoldens(t *testing.T) {
 			if err != nil || !bytes.Equal(canonical, again) {
 				t.Errorf("two builds of the model differ")
 			}
-			checkGolden(t, filepath.Join("testdata", "models", name+".sqlite.json"), indentedJSON(t, canonical))
+			goldentest.File(t, filepath.Join("testdata", "models", name+".sqlite.json"), indentedJSON(t, canonical))
 		})
 	}
 }

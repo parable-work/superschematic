@@ -11,6 +11,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	"github.com/parable-work/superschematic/loader"
@@ -204,7 +205,7 @@ func TestTheWorkerdD1FixtureIsCurrent(t *testing.T) {
 		}
 		for name, want := range files {
 			path := filepath.Join(root, name)
-			if *update {
+			if goldentest.Updating() {
 				if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
 					t.Fatal(err)
 				}

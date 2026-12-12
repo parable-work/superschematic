@@ -16,6 +16,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
@@ -98,7 +99,7 @@ func TestRustJobsAndWorkersOnSQLiteGolden(t *testing.T) {
 		}
 		generated[filepath.ToSlash(rel)] = string(got)
 		golden := filepath.Join(rustJobsSQLiteGoldenDir, rel)
-		if *updateNamingGolden {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 				t.Fatal(err)
 			}

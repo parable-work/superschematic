@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 )
 
@@ -166,7 +167,7 @@ func TestATypeScriptMirrorHoldsThePackage(t *testing.T) {
 	if err := servergen.WriteTypeScriptMirror(m); err != nil {
 		t.Fatalf("WriteTypeScriptMirror: %v", err)
 	}
-	if got := listFiles(t, m.Dir); !slices.Equal(got, tsMirroredFiles) {
+	if got := goldentest.ListFiles(t, m.Dir); !slices.Equal(got, tsMirroredFiles) {
 		t.Errorf("the mirror holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tsMirroredFiles, "\n"))
 	}
 	if info, err := os.Stat(filepath.Join(m.Dir, "run.sh")); err != nil || info.Mode().Perm() != 0o755 {
@@ -244,7 +245,7 @@ func TestATypeScriptMirrorFollowsThePackage(t *testing.T) {
 	want := slices.DeleteFunc(slices.Clone(tsMirroredFiles), func(f string) bool { return strings.HasPrefix(f, "vendor/") })
 	want = append(want, "src/orders.ts")
 	slices.Sort(want)
-	if got := listFiles(t, m.Dir); !slices.Equal(got, want) {
+	if got := goldentest.ListFiles(t, m.Dir); !slices.Equal(got, want) {
 		t.Errorf("the mirror holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if _, err := os.Stat(filepath.Join(m.Dir, "vendor")); !os.IsNotExist(err) {
@@ -423,7 +424,7 @@ func TestASiteMirrorHoldsThePackage(t *testing.T) {
 		t.Fatalf("WriteTypeScriptMirror: %v", err)
 	}
 	want := []string{".gitignore", "config.generated.ts", "index.html", "package.json", "src/main.ts"}
-	if got := listFiles(t, m.Dir); !slices.Equal(got, want) {
+	if got := goldentest.ListFiles(t, m.Dir); !slices.Equal(got, want) {
 		t.Errorf("the mirror holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	got, err := os.ReadFile(filepath.Join(m.Dir, servergen.TypeScriptPackageFile))

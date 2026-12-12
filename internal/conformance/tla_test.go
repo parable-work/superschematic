@@ -1,16 +1,14 @@
 package conformance_test
 
 import (
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/conformance"
+	"github.com/parable-work/superschematic/internal/goldentest"
 )
-
-var update = flag.Bool("update", false, "update golden files")
 
 func TestExportTLAGolden(t *testing.T) {
 	schemas := buildTestSchemas()
@@ -76,7 +74,7 @@ func TestExportTLAGolden(t *testing.T) {
 		}
 
 		goldenPath := filepath.Join(goldenDir, base)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(goldenDir, 0o755); err != nil {
 				t.Fatalf("mkdir %s: %v", goldenDir, err)
 			}

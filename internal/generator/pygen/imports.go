@@ -2,6 +2,8 @@ package pygen
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -95,11 +97,7 @@ func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 
 	sort.Slice(result.types, func(i, j int) bool { return result.types[i].Name < result.types[j].Name })
 
-	moduleNames := make([]string, 0, len(moduleToTypeSet))
-	for moduleName := range moduleToTypeSet {
-		moduleNames = append(moduleNames, moduleName)
-	}
-	sort.Strings(moduleNames)
+	moduleNames := slices.Sorted(maps.Keys(moduleToTypeSet))
 
 	for _, moduleName := range moduleNames {
 		typeSet := moduleToTypeSet[moduleName]

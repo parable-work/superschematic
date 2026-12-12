@@ -2,9 +2,9 @@ package ir
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -239,11 +239,7 @@ func (s *Schema) UsesMCPEvents() bool {
 	if s == nil {
 		return false
 	}
-	names := make([]string, 0, len(s.Types))
-	for name := range s.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(s.Types))
 	for _, name := range names {
 		if td := s.Types[name]; td != nil && td.MCPEvents != nil {
 			return true
@@ -263,11 +259,7 @@ func (s *Schema) MCPEventsPart(part string) *TypeDef {
 	if s == nil {
 		return nil
 	}
-	names := make([]string, 0, len(s.Types))
-	for name := range s.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(s.Types))
 	for _, name := range names {
 		if td := s.Types[name]; td != nil && td.MCPEvents != nil && td.MCPEvents.Part == part {
 			return td

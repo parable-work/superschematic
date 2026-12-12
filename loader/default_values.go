@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -79,11 +81,7 @@ func validateDefaultValues(schema *ir.Schema, externalEnums map[string]*ir.EnumD
 		}
 	}
 
-	scalarNames := make([]string, 0, len(schema.Scalars))
-	for name := range schema.Scalars {
-		scalarNames = append(scalarNames, name)
-	}
-	sort.Strings(scalarNames)
+	scalarNames := slices.Sorted(maps.Keys(schema.Scalars))
 	for _, name := range scalarNames {
 		scalar := schema.Scalars[name]
 		if scalar == nil || scalar.Example == "" {

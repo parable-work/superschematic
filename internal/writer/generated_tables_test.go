@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -29,7 +30,7 @@ func TestGeneratedTablesOfTheFixtureAreCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(graphFixture, "src", "tables.generated.ts")
-	if *updateWritten {
+	if goldentest.Updating() {
 		if err := os.WriteFile(path, got, 0o644); err != nil {
 			t.Fatal(err)
 		}

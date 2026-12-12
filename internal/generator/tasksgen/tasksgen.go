@@ -11,10 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	inttasks "github.com/parable-work/superschematic/internal/tasks"
@@ -162,11 +163,7 @@ func Render(reg *registry.Registry, schema *ir.Schema, service string, o Options
 	if err != nil {
 		return nil, err
 	}
-	renderers := make([]string, 0, len(o.CI))
-	for name := range o.CI {
-		renderers = append(renderers, name)
-	}
-	sort.Strings(renderers)
+	renderers := slices.Sorted(maps.Keys(o.CI))
 	for _, name := range renderers {
 		option := "outputs.tasks.ci." + name
 		spec, ok := reg.CIRenderer(name)

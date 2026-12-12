@@ -3,6 +3,7 @@ package verify
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -599,11 +600,7 @@ func checkDerivedInputs(schema *ir.Schema, td *ir.TypeDef, config json.RawMessag
 		}
 		return isSecretField(cur, segments[len(segments)-1])
 	}
-	names := make([]string, 0, len(parsed.Fields))
-	for name := range parsed.Fields {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(parsed.Fields))
 	for _, name := range names {
 		for _, input := range parsed.Fields[name].From {
 			if isSecretInput(input) {

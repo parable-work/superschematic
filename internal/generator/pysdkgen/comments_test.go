@@ -6,6 +6,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -47,7 +48,7 @@ func TestCommentsSDKGolden(t *testing.T) {
 	if err := WriteSDK(sdkOutput, outDir); err != nil {
 		t.Fatalf("WriteSDK: %v", err)
 	}
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", commentsService))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", commentsService))
 
 	views := 0
 	for _, ns := range sdkOutput.Namespaces {

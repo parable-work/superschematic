@@ -140,7 +140,7 @@ const QueuesEntry = "/queues"
 
 // QueueConst is the name queues.ts exports the definition of the queue
 // whose class is name as: orderPlacedQueue.
-func QueueConst(name string) string { return lowerFirst(name) + "Queue" }
+func QueueConst(name string) string { return codegen.LowerFirst(name) + "Queue" }
 
 // TypeScriptQueues reads the queues of schema, sorted by name, each with
 // what queues.ts writes or why it leaves the queue out. sqlite is whether

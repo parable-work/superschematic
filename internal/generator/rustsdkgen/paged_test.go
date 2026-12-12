@@ -12,6 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -368,7 +369,7 @@ func TestWriteSDKGoldenPaged(t *testing.T) {
 	root := t.TempDir()
 	sdkDir := filepath.Join(root, "sdk", "rust", pagedService)
 	writePagedSDK(t, apiOutput, sdkDir, filepath.Join(root, "types", "rust", pagedService))
-	compareGoldenTree(t, sdkDir, filepath.Join("testdata", "golden", pagedService))
+	goldentest.Tree(t, sdkDir, filepath.Join("testdata", "golden", pagedService))
 }
 
 // TestPagedToolDispatchReadsAFilter pins src/tool_dispatch.rs of

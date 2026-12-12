@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 )
 
 // wiringSQLiteGoldenRoot holds the wiring's files of a crate whose Deps are
@@ -37,7 +38,7 @@ func writeWiringGolden(t *testing.T, root, name string, output *APIOutput, files
 		}
 		generated[file] = string(got)
 		golden := filepath.Join(root, name, filepath.FromSlash(file))
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 				t.Fatal(err)
 			}

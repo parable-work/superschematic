@@ -2,8 +2,8 @@ package conformance
 
 import (
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -55,11 +55,7 @@ func (r *Report) FormatHuman() string {
 	if r.Passed {
 		fmt.Fprintf(&b, "conformance check passed (%d steps)\n", r.StepCount)
 		if len(r.ActionCounts) > 0 {
-			keys := make([]string, 0, len(r.ActionCounts))
-			for k := range r.ActionCounts {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
+			keys := slices.Sorted(maps.Keys(r.ActionCounts))
 			parts := make([]string, 0, len(keys))
 			for _, k := range keys {
 				parts = append(parts, fmt.Sprintf("%s=%d", k, r.ActionCounts[k]))

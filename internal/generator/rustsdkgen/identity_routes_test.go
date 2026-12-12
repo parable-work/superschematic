@@ -13,6 +13,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -155,7 +156,7 @@ func TestWriteSDKGoldenUserRoutes(t *testing.T) {
 	root := t.TempDir()
 	sdkDir := filepath.Join(root, "sdk", "rust", userRoutesService)
 	writeUserRoutesSDK(t, apiOutput, sdkDir, filepath.Join(root, "types", "rust", userRoutesService))
-	compareGoldenTree(t, sdkDir, filepath.Join("testdata", "golden", userRoutesService))
+	goldentest.Tree(t, sdkDir, filepath.Join("testdata", "golden", userRoutesService))
 }
 
 // TestUserRoutesSDKCrateBuildsAndRuns generates the Rust types crate and

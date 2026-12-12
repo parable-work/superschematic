@@ -1,7 +1,6 @@
 package rustgen
 
 import (
-	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,13 +11,12 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes/behaviortypestest"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
 )
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 const fixturesDir = "../../loader/tsreader/testdata/services"
 
@@ -149,7 +147,7 @@ func TestWriteTypesGolden(t *testing.T) {
 				}
 			}
 
-			compareWithGolden(t, outDir, filepath.Join("testdata", "golden", tc.service))
+			goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", tc.service))
 		})
 	}
 }
@@ -221,92 +219,6 @@ func TestGenerateIntegerScalarWithoutRustMapping(t *testing.T) {
 	if output.Types[0].Fields[0].RustType != "TemporalHours" {
 		t.Fatalf("field RustType = %q, want TemporalHours", output.Types[0].Fields[0].RustType)
 	}
-}
-
-// compareWithGolden compares every file in gotDir against goldenDir,
-// rewriting the goldens when -update is set.
-func compareWithGolden(t *testing.T, gotDir, goldenDir string) {
-	t.Helper()
-
-	gotFiles := listFiles(t, gotDir)
-
-	if *update {
-		if err := os.RemoveAll(goldenDir); err != nil {
-			t.Fatalf("clear golden dir: %v", err)
-		}
-		for _, rel := range gotFiles {
-			data, err := os.ReadFile(filepath.Join(gotDir, rel))
-			if err != nil {
-				t.Fatalf("read generated %s: %v", rel, err)
-			}
-			dest := filepath.Join(goldenDir, rel)
-			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-				t.Fatalf("create golden dir: %v", err)
-			}
-			if err := os.WriteFile(dest, data, 0o644); err != nil {
-				t.Fatalf("write golden %s: %v", rel, err)
-			}
-		}
-		return
-	}
-
-	goldenFiles := listFiles(t, goldenDir)
-
-	gotSet := map[string]bool{}
-	for _, rel := range gotFiles {
-		gotSet[rel] = true
-	}
-	for _, rel := range goldenFiles {
-		if !gotSet[rel] {
-			t.Errorf("golden file %s was not generated", rel)
-		}
-	}
-
-	goldenSet := map[string]bool{}
-	for _, rel := range goldenFiles {
-		goldenSet[rel] = true
-	}
-
-	for _, rel := range gotFiles {
-		if !goldenSet[rel] {
-			t.Errorf("generated unexpected file %s (run with -update to accept)", rel)
-			continue
-		}
-		got, err := os.ReadFile(filepath.Join(gotDir, rel))
-		if err != nil {
-			t.Fatalf("read generated %s: %v", rel, err)
-		}
-		want, err := os.ReadFile(filepath.Join(goldenDir, rel))
-		if err != nil {
-			t.Fatalf("read golden %s: %v", rel, err)
-		}
-		if string(got) != string(want) {
-			t.Errorf("%s differs from golden (run with -update to accept):\n--- got ---\n%s", rel, got)
-		}
-	}
-}
-
-func listFiles(t *testing.T, dir string) []string {
-	t.Helper()
-	var files []string
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		files = append(files, filepath.ToSlash(rel))
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk %s: %v", dir, err)
-	}
-	return files
 }
 
 // TestGenerateUnionsAndDefaults exercises discriminated unions and @default

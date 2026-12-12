@@ -5,7 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,11 +39,7 @@ func (t table) c(field string) string {
 
 // selectList reads every column as its field.
 func (t table) selectList() string {
-	fields := make([]string, 0, len(t.Columns))
-	for field := range t.Columns {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
+	fields := slices.Sorted(maps.Keys(t.Columns))
 	out := make([]string, len(fields))
 	for i, field := range fields {
 		out[i] = fmt.Sprintf(`%s AS "%s"`, t.Columns[field].Name, field)
@@ -183,11 +180,7 @@ func (n *Notifier) byID(ctx context.Context, h notifications.Host, t table, id s
 
 // insert writes a row of values into t and reads it back.
 func (n *Notifier) insert(ctx context.Context, h notifications.Host, t table, values map[string]any) (row, error) {
-	fields := make([]string, 0, len(values))
-	for field := range values {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
+	fields := slices.Sorted(maps.Keys(values))
 	columns := make([]string, len(fields))
 	placeholders := make([]string, len(fields))
 	args := make([]any, len(fields))
@@ -211,11 +204,7 @@ func (n *Notifier) insert(ctx context.Context, h notifications.Host, t table, va
 
 // update sets values on the row of t whose id is id.
 func (n *Notifier) update(ctx context.Context, h notifications.Host, t table, id string, values map[string]any) error {
-	fields := make([]string, 0, len(values))
-	for field := range values {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
+	fields := slices.Sorted(maps.Keys(values))
 	sets := make([]string, len(fields))
 	args := make([]any, 0, len(fields)+1)
 	sqlite := notifications.OnSQLite(h)

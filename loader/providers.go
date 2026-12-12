@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -245,11 +247,7 @@ func (m providerManifest) provider() *ir.RuntimeProvider {
 		Operations:  append([]string(nil), m.Operations...),
 		Role:        append([]string(nil), m.Role...),
 	}
-	keys := make([]string, 0, len(m.Config))
-	for key := range m.Config {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(m.Config))
 	for _, key := range keys {
 		item := m.Config[key]
 		p.Config = append(p.Config, ir.ProviderConfigKey{Key: key, Secret: item.Secret, Optional: item.Optional})

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/console"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 )
 
@@ -62,7 +63,7 @@ func TestReadDocuments(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkGolden(t, filepath.Join(dir, "create.sql"), []byte(create))
+		goldentest.File(t, filepath.Join(dir, "create.sql"), []byte(create))
 		for name, read := range readPages {
 			page, err := console.ParsePage(read.page)
 			if err != nil {
@@ -72,19 +73,19 @@ func TestReadDocuments(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-			checkGolden(t, filepath.Join(dir, name+".json"), doc)
+			goldentest.File(t, filepath.Join(dir, name+".json"), doc)
 		}
 		counts, err := console.QueueCountsDocument("shop-db", string(dialect), "order_placed_queue")
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkGolden(t, filepath.Join(dir, "queue-counts.json"), counts)
+		goldentest.File(t, filepath.Join(dir, "queue-counts.json"), counts)
 		queue := console.Queue{Service: "shop-db", Queue: "OrderPlaced", Database: "shop-db", Table: "order_placed_queue"}
 		dead, err := console.MessagesDocument(queue, string(dialect), shopTable(t, dialect, "order_placed_queue"), "dead", console.Page{Limit: 10})
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkGolden(t, filepath.Join(dir, "queue-dead.json"), dead)
+		goldentest.File(t, filepath.Join(dir, "queue-dead.json"), dead)
 	}
 }
 

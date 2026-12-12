@@ -1,7 +1,6 @@
 package ormgen
 
 import (
-	"flag"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -144,8 +144,6 @@ const mergeFixture = "fixture-merge-db"
 // removeAlias under Name() and Label(), resolve of the table, its aliases
 // and names with no repository, and Company's MergeInto moving the aliases.
 const aliasedFixture = "fixture-aliased-db"
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 const fixturesDir = "../../loader/tsreader/testdata/services"
 
@@ -388,7 +386,7 @@ func TestWriteORMGolden(t *testing.T) {
 				}
 
 				goldenPath := filepath.Join(goldenDir, name)
-				if *update {
+				if goldentest.Updating() {
 					if err := os.MkdirAll(goldenDir, 0o755); err != nil {
 						t.Fatalf("create golden dir: %v", err)
 					}

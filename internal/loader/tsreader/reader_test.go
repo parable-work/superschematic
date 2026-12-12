@@ -2,17 +2,15 @@ package tsreader
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 // TestLoadServiceGolden walks every fixture service and compares the produced
 // IR against its golden JSON. Regenerate with: go test ./internal/loader/tsreader -run TestLoadServiceGolden -update
@@ -91,7 +89,7 @@ func TestLoadServiceGolden(t *testing.T) {
 			got = append(got, '\n')
 
 			goldenPath := filepath.Join("testdata", "golden", svc+".golden.json")
-			if *update {
+			if goldentest.Updating() {
 				if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 					t.Fatal(err)
 				}

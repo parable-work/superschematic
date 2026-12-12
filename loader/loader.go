@@ -1459,11 +1459,7 @@ func hydrateScalarsFromRegistry(schema *ir.Schema, catalog registry.ScalarCatalo
 	if schema == nil {
 		return nil
 	}
-	names := make([]string, 0, len(schema.Scalars))
-	for name := range schema.Scalars {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.Scalars))
 	uploads, declaresUploads := catalog.(registry.UploadCatalog)
 	var unknown []string
 	for _, name := range names {
@@ -1656,11 +1652,7 @@ func mergeDependencyExternalUnions(vin *verify.Input) {
 		}
 	}
 	addFrom(vin.Database)
-	depNames := make([]string, 0, len(vin.DependencySchemas))
-	for name := range vin.DependencySchemas {
-		depNames = append(depNames, name)
-	}
-	sort.Strings(depNames)
+	depNames := slices.Sorted(maps.Keys(vin.DependencySchemas))
 	for _, name := range depNames {
 		addFrom(vin.DependencySchemas[name])
 	}

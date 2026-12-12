@@ -3,7 +3,8 @@ package rules
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -347,11 +348,7 @@ func (l *Layout) table(typeName string) (*Table, error) {
 	if table := l.Types[typeName]; table != nil {
 		return table, nil
 	}
-	known := make([]string, 0, len(l.Types))
-	for name := range l.Types {
-		known = append(known, name)
-	}
-	sort.Strings(known)
+	known := slices.Sorted(maps.Keys(l.Types))
 	held := "none"
 	if len(known) > 0 {
 		held = strings.Join(known, ", ")
@@ -375,11 +372,7 @@ func (l *Layout) refusalOf(core Core, typeName string) (*Refusal, error) {
 		}
 	}
 	if refusals == nil {
-		names := make([]string, 0, len(l.Types))
-		for name := range l.Types {
-			names = append(names, name)
-		}
-		sort.Strings(names)
+		names := slices.Sorted(maps.Keys(l.Types))
 		specs := make([]TypeSpec, len(names))
 		for i, name := range names {
 			specs[i] = l.Types[name].Spec

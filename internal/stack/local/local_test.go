@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -14,14 +13,13 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
-
-var update = flag.Bool("update", false, "rewrite the golden environment.json and local.json files")
 
 // goldenRoot holds the golden files, laid out as a build and a render
 // write them: stack/<stack>/<environment>/environment.json and
@@ -103,27 +101,6 @@ func postgresName(stackName, env string) string {
 
 func storageName(stackName, env string) string {
 	return local.StorageContainerName(stackName, env, local.Checkout(checkoutRoot, stackName, env))
-}
-
-// checkGolden compares got with the golden file at path, which -update
-// rewrites.
-func checkGolden(t *testing.T, path string, got []byte) {
-	t.Helper()
-	if *update {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, got, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("%v (run with -update to write it)", err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Errorf("output differs from %s; run with -update and review the diff:\n%s", path, got)
-	}
 }
 
 // TestGolden resolves the shop stack in each local environment and checks
@@ -378,7 +355,7 @@ func checkGoldenEnvironment(t *testing.T, reg *registry.Registry, s *ir.Stack, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkGolden(t, stack.EnvironmentPath(goldenRoot, s.Name, env), got)
+	goldentest.File(t, stack.EnvironmentPath(goldenRoot, s.Name, env), got)
 
 	back, err := stack.Unmarshal(got)
 	if err != nil {
@@ -392,7 +369,7 @@ func checkGoldenEnvironment(t *testing.T, reg *registry.Registry, s *ir.Stack, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkGolden(t, filepath.Join(goldenRoot, "program", s.Name, env, local.ProgramFile), program)
+	goldentest.File(t, filepath.Join(goldenRoot, "program", s.Name, env, local.ProgramFile), program)
 }
 
 // TestWiring reads the resolved Dev environment for what the local

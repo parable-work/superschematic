@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 )
 
 // inspectTestdata holds files built by hand, each as the statements that
@@ -121,7 +122,7 @@ func TestReadDatabaseByHand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkGolden(t, filepath.Join("testdata", "database", "by-hand.model.json"), indentedJSON(t, canonical))
+	goldentest.File(t, filepath.Join("testdata", "database", "by-hand.model.json"), indentedJSON(t, canonical))
 
 	customer, order, audit := tableOf(t, db.Model, "customer"), tableOf(t, db.Model, "order"), tableOf(t, db.Model, "audit_log")
 	var names []string
@@ -192,7 +193,7 @@ func TestReadDatabaseByHand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkGolden(t, filepath.Join("testdata", "database", "by-hand.plan.json"), indentedJSON(t, canonical))
+	goldentest.File(t, filepath.Join("testdata", "database", "by-hand.plan.json"), indentedJSON(t, canonical))
 
 	// Each drop is destructive and compat, and gated as any hazard is.
 	ids := map[string]bool{}

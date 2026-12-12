@@ -8,6 +8,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -65,7 +66,7 @@ func writeUserRoutesSDK(t *testing.T, apiOutput *apigen.APIOutput) (*SDKOutput, 
 func TestWriteSDKGoldenUserRoutes(t *testing.T) {
 	_, apiOutput := loadUserRoutesAPI(t)
 	_, sdkDir := writeUserRoutesSDK(t, apiOutput)
-	compareGoldenTree(t, sdkDir, filepath.Join("testdata", "golden", userRoutesService))
+	goldentest.Tree(t, sdkDir, filepath.Join("testdata", "golden", userRoutesService))
 }
 
 // TestUserRoutesAreSDKMethods: each of the identity runtime's operations

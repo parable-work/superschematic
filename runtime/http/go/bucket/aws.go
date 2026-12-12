@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -317,11 +318,7 @@ func signV4(req *http.Request, creds awsCredentials, region, payloadHash string,
 			headers[lower] = strings.TrimSpace(strings.Join(values, ","))
 		}
 	}
-	names := make([]string, 0, len(headers))
-	for name := range headers {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(headers))
 	var canonicalHeaders strings.Builder
 	for _, name := range names {
 		canonicalHeaders.WriteString(name + ":" + headers[name] + "\n")
