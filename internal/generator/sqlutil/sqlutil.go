@@ -87,6 +87,26 @@ func quotedIdentifier(name string) string {
 // truncates an identifier.
 const PostgresIdentifierLimit = 63
 
+// nameIdentifier is a table or column name @table and @column take (D85):
+// letters, digits and underscores, not starting with a digit, which every
+// statement quotes where Postgres and SQLite need it (QuoteIdentifier).
+var nameIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// CheckOverrideName reports why name is no table or column name @table and
+// @column may give (D85), or nil: one of letters, digits and underscores,
+// not starting with a digit, of at most PostgresIdentifierLimit bytes.
+// The registry holds a decorator's argument to it and verify every
+// schema's names, whatever form the schema is written in.
+func CheckOverrideName(name string) error {
+	if !nameIdentifier.MatchString(name) {
+		return fmt.Errorf("a name is letters, digits and underscores, not starting with a digit")
+	}
+	if len(name) > PostgresIdentifierLimit {
+		return fmt.Errorf("it is %d bytes, over PostgreSQL's %d-byte limit", len(name), PostgresIdentifierLimit)
+	}
+	return nil
+}
+
 var indexPurposeName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // IndexName builds the identifier of an index over keys (field names) on

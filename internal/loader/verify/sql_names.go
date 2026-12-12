@@ -6,8 +6,11 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// checkSQLNames holds @table and @column (D85) to the tables the
-// generators name through sqlutil: a DB table the ORMs keep, and a field
+// checkSQLNames holds @table and @column (D85) to the identifiers
+// sqlutil.CheckOverrideName takes, in every form a schema is written in
+// (the TypeScript reader holds a decorator's argument to it too, and the
+// JSON and YAML forms carry sqlName unread until here), and to the tables
+// the generators name through sqlutil: a DB table the ORMs keep, and a field
 // of one that is a column, a to-one relation's foreign key among them, and
 // a queue's table and its message's columns. A version graph member's
 // audit columns, and a name a projection view gives itself, take no
@@ -22,10 +25,16 @@ func checkSQLNames(schema *ir.Schema, r *Result) {
 	for _, name := range sortedTypeNames(schema.Types) {
 		td := schema.Types[name]
 		if td.SQLName != "" {
+			if err := sqlutil.CheckOverrideName(td.SQLName); err != nil {
+				r.errorf(td.Owner, "%s: @table(%q): %v", td.Name, td.SQLName, err)
+			}
 			checkTableName(schema, td, bases, r)
 		}
 		for _, fd := range td.Fields {
 			if fd != nil && fd.SQLName != "" {
+				if err := sqlutil.CheckOverrideName(fd.SQLName); err != nil && td.Role != ir.RoleProjection {
+					r.errorf(td.Owner, "%s.%s: @column(%q): %v", td.Name, fd.Name, fd.SQLName, err)
+				}
 				checkColumnName(schema, td, fd, bases, r)
 			}
 		}

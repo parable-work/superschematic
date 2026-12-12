@@ -49,6 +49,13 @@ shop reads its suppliers' product feeds as `FeedItem` rows:
 - `extends` copies the base class's fields, first, into the subclass. The
   base class is still generated as a type of its own. In a DB schema it is
   not a table: `shop-db`'s `Auditable` gives every table its timestamps.
+- A name is an identifier: ASCII letters, digits and underscores, not
+  starting with a digit. Every generated language writes it as one, so
+  the load refuses any other name of a type, a field, an enum or one of
+  its members, a union, an operation set, an operation or its argument,
+  a job, a worker, a deriver or an app. TypeScript takes a quoted
+  property or enum member name (`"unit price": number`), and a JSON or
+  YAML schema any string; neither loads.
 
 ## Scalars
 

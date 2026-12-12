@@ -182,7 +182,9 @@ convention, keeps its names: `@table("lineItem")` on a class names its
 table, and `@column("createdAt")` on a field names its column, a to-one
 relation's foreign key among them (`@column("categoryId")` in place of
 `category_id`). Both come from `@superschematic/db` and take a SQL
-identifier: letters, digits and underscores, not starting with a digit.
+identifier: letters, digits and underscores, not starting with a digit,
+at most 63 bytes. A JSON or YAML schema's `sqlName` is held to the same
+rule.
 
 ```ts
 @table("lineItem")

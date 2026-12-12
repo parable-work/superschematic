@@ -322,6 +322,25 @@ func TestParseRejectsUnknownTopLevelTable(t *testing.T) {
 	}
 }
 
+// TestParseRejectsGoModulePathsThatAreNot: a Go module key holds a path
+// the generators write into go.mod directives and Go imports, so one with
+// a quote, a space or a line break is refused rather than written (#1223).
+func TestParseRejectsGoModulePathsThatAreNot(t *testing.T) {
+	for _, file := range []string{
+		`go_module_root = "example.com/a\"b"`,
+		`go_module_root = "example.com/a b"`,
+		`schema_runtime_go_module = "example.com/x\nreplace evil => ../evil"`,
+		`ptr_go_module = "/abs/path"`,
+	} {
+		if _, err := Parse([]byte(file+"\n"), "test.toml"); err == nil || !strings.Contains(err.Error(), "is not a Go module path") {
+			t.Errorf("Parse(%s) = %v, want it refused as no Go module path", file, err)
+		}
+	}
+	if _, err := Parse([]byte(`go_module_root = "github.com/acme/schemas-go_v2.x~1"`+"\n"), "test.toml"); err != nil {
+		t.Errorf("a Go module path is refused: %v", err)
+	}
+}
+
 func TestParseDoesNotValidateInsideExtensionTables(t *testing.T) {
 	got, err := Parse([]byte("[extension.acme]\nauth_provder = \"typo\"\n"), "test.toml")
 	if err != nil {

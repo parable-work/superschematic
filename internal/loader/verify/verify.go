@@ -326,6 +326,8 @@ func CheckBehaviors(schema *ir.Schema, in Input) *Result {
 // Run executes the full verification pass on an assembled schema. The pass
 // canonicalizes derived @source metadata (Virtual, OmittedFromSource) as it
 // verifies, so the IR a generator sees is exactly what verification proved.
+// The names the schema declares are held to an identifier every target
+// language holds (checkNames), whatever form the schema is written in.
 // The kind's own KindSpec.Verify, when it has one, runs after the core
 // checks, then every registered CheckSpec for the kind.
 func Run(schema *ir.Schema, in Input) *Result {
@@ -335,6 +337,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 		checkCapabilityProfile(schema, in, in.Registry, r)
 	}
 	checkImports(schema, in, r)
+	checkNames(schema, r)
 	checkClassRefs(schema, r)
 	checkEncryptedFields(schema, r)
 	checkUnknownFields(schema, r)

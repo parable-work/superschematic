@@ -26,12 +26,9 @@ const (
 
 var indexPurposeName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
-// sqlIdentifier is a table or column name @table and @column take (D85):
-// letters, digits and underscores, not starting with a digit, which every
-// statement quotes where Postgres and SQLite need it (QuoteIdentifier).
-var sqlIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// sqlIdentifierArg reads the one SQL identifier decorator takes.
+// sqlIdentifierArg reads the one SQL identifier decorator takes, held to
+// sqlutil.CheckOverrideName; verify holds every schema's names to it
+// again, the data forms' among them (checkSQLNames).
 func sqlIdentifierArg(decorator string, args []any) (string, error) {
 	if len(args) != 1 {
 		return "", fmt.Errorf("%s takes exactly one name", decorator)
@@ -40,11 +37,8 @@ func sqlIdentifierArg(decorator string, args []any) (string, error) {
 	if !ok {
 		return "", ArgErrorf(0, "%s takes a string literal", decorator)
 	}
-	if !sqlIdentifier.MatchString(name) {
-		return "", ArgErrorf(0, "%s(%q): a name is letters, digits and underscores, not starting with a digit", decorator, name)
-	}
-	if len(name) > sqlutil.PostgresIdentifierLimit {
-		return "", ArgErrorf(0, "%s(%q) is %d bytes, over PostgreSQL's %d-byte limit", decorator, name, len(name), sqlutil.PostgresIdentifierLimit)
+	if err := sqlutil.CheckOverrideName(name); err != nil {
+		return "", ArgErrorf(0, "%s(%q): %v", decorator, name, err)
 	}
 	return name, nil
 }
