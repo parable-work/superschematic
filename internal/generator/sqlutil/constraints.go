@@ -151,6 +151,17 @@ var numberLiteral = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$`
 // uuidLiteral is a canonical hyphenated UUID literal.
 var uuidLiteral = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
+// CommentText is a description as a COMMENT ON literal or a -- comment can
+// hold it: a NUL, which no PostgreSQL text holds and which ends a
+// statement SQLite reads, and each invalid UTF-8 byte, which PostgreSQL
+// refuses, are U+FFFD (#1223). Text without them comes back unchanged.
+func CommentText(s string) string {
+	if !strings.ContainsRune(s, 0) && utf8.ValidString(s) {
+		return s
+	}
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\ufffd"), "\x00", "\ufffd")
+}
+
 // QuoteLiteral renders s as a SQL string literal.
 func QuoteLiteral(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"

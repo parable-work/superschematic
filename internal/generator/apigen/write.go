@@ -14,6 +14,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/envgen"
+	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/permcatalog"
 	"github.com/parable-work/superschematic/internal/profile"
@@ -469,6 +470,9 @@ func toPackageName(name string) string {
 
 // splitLines splits doc text into lines for comment rendering.
 func splitLines(s string) []string {
+	// Each line is written after a "// ": a carriage return is a line
+	// break, and a NUL, which Go source cannot hold, is U+FFFD (#1223).
+	s = goutil.CommentSource(s)
 	return strings.Split(strings.TrimRight(s, "\n"), "\n")
 }
 

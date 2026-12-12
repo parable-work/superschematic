@@ -372,7 +372,7 @@ type Config struct {
 // NewManualRoutes (ManualRoutesConstructor).
 type ManualRoutes struct {
 {{- range .ManualEndpoints }}
-	// {{ .ImplName }} answers {{ .Method }} {{ .Path }}.
+	// {{ .ImplName }} answers {{ .Method }} {{ commentText .Path }}.
 	{{ .ImplName }} gohttp.Handler
 {{- end }}
 }
@@ -920,7 +920,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 {{- define "manualRoute" }}
 		{
 			Method:  "{{ .Method }}",
-			Path:    "{{ .RoutePath }}",
+			Path:    {{ goQuote .RoutePath }},
 			Handler: manualHandler(cfg.ManualRoutes.{{ .ImplName }}, "{{ .Namespace }}.{{ .Name }}"),
 			{{- template "routeMiddlewares" . }}
 		},
@@ -954,7 +954,7 @@ func publicAPIRoutes(cfg Config) []runtimerouting.Route {
 		{{- end }}
 		{
 			Method:  "{{ .Method }}",
-			Path:    "{{ .RoutePath }}",
+			Path:    {{ goQuote .RoutePath }},
 			Handler: {{ template "routeHandler" (route $ .) }},
 			{{- template "routeMiddlewares" (route $ .) }}
 		},
@@ -975,7 +975,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{{- end }}
 		{
 			Method:  "{{ .Method }}",
-			Path:    "{{ .RoutePath }}",
+			Path:    {{ goQuote .RoutePath }},
 			Handler: {{ template "routeHandler" (route $ .) }},
 			{{- template "routeMiddlewares" (route $ .) }}
 		},
@@ -991,7 +991,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{{- end }}
 		{
 			Method:  "{{ .Method }}",
-			Path:    "{{ .RoutePath }}",
+			Path:    {{ goQuote .RoutePath }},
 			Handler: {{ template "routeHandler" (route $ .) }},
 			{{- template "routeMiddlewares" (route $ .) }}
 		},
@@ -1017,7 +1017,7 @@ func serviceAPIRoutes(cfg Config) []runtimerouting.Route {
 		{{- end }}
 		{
 			Method:  "{{ .Method }}",
-			Path:    "{{ .RoutePath }}",
+			Path:    {{ goQuote .RoutePath }},
 			Handler: {{ template "routeHandler" (route $ .) }},
 			{{- template "routeMiddlewares" (route $ .) }}
 		},
@@ -1123,7 +1123,7 @@ var {{ .VarName }} = {{ .Literal }}
 {{- $endpoint := . }}
 {{- $endpointMethod := .Method }}{{/* Used in scalar-arg impl call site below to choose local var vs requestBody.Field */}}
 
-// create{{ .HandlerName }} creates a handler for {{ .Method }} {{ .Path }}
+// create{{ .HandlerName }} creates a handler for {{ .Method }} {{ commentText .Path }}
 {{- if .ManualRouteRegistration }}
 //
 // This endpoint uses @manualRouteRegistration: RegisterRoutes mounts

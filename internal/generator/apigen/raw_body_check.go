@@ -5,6 +5,8 @@ import (
 	"go/token"
 	"sort"
 	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/goutil"
 )
 
 // RawBodyCheck names a Go function a generated route calls on the raw JSON
@@ -213,7 +215,7 @@ func commentLines(comment string) []string {
 	if comment == "" {
 		return nil
 	}
-	lines := strings.Split(comment, "\n")
+	lines := strings.Split(goutil.CommentSource(comment), "\n")
 	for i, line := range lines {
 		if line == "" {
 			lines[i] = "//"

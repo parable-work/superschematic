@@ -110,7 +110,7 @@ func TestHostileRoutePathIsEscaped(t *testing.T) {
 	parse := filepath.Join(t.TempDir(), "parse.ts")
 	script := `const transpiler = new Bun.Transpiler({ loader: 'ts' });
 for (const file of process.argv.slice(2)) {
-  transpiler.transformSync(await Bun.file(file).text());
+  transpiler.scan(await Bun.file(file).text());
 }
 `
 	if err := os.WriteFile(parse, []byte(script), 0o644); err != nil {

@@ -1,5 +1,5 @@
 // Implementation scaffold for {{ .SchemaName }} API
-// Endpoint: {{ .Endpoint.Method }} {{ .Endpoint.Path }}
+// Endpoint: {{ .Endpoint.Method }} {{ commentText .Endpoint.Path }}
 //
 // This file contains your implementation of the {{ .Endpoint.ShortImplName }} method.
 // It implements the {{ toGoName .Endpoint.Namespace }}Implementation interface.
@@ -26,7 +26,7 @@ import (
 {{- end }}
 )
 
-// {{ .Endpoint.ShortImplName }} implements the business logic for {{ .Endpoint.Method }} {{ .Endpoint.Path }}
+// {{ .Endpoint.ShortImplName }} implements the business logic for {{ .Endpoint.Method }} {{ commentText .Endpoint.Path }}
 {{- if .Endpoint.Description }}
 //
 {{- range $line := splitLines .Endpoint.Description }}

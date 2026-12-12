@@ -68,7 +68,7 @@ func triageRecode[T any](value any) (T, error) {
 {{- $op := .TriageOperation }}
 {{- if eq $op.Operation "triage" }}
 
-// {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: the messages held in triage (#746).
+// {{ .ShortImplName }} serves {{ .Method }} {{ commentText .Path }}: the messages held in triage (#746).
 func (r *triageRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .ArgQueryParams }}, {{ .Name }} {{ if .IsArray }}[]{{ else if not .Required }}*{{ end }}{{ .GoType }}{{- end }}, page paging.Request) ({{ .GoResultType }}, error) {
 	var via string
 {{- range .ArgQueryParams }}
@@ -92,7 +92,7 @@ func (r *triageRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .ArgQue
 }
 {{- else if eq $op.Operation "triageMessage" }}
 
-// {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: one held message (#746).
+// {{ .ShortImplName }} serves {{ .Method }} {{ commentText .Path }}: one held message (#746).
 func (r *triageRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}) ({{ .GoResultType }}, error) {
 	msg, err := r.inbound.TriageMessageByID(ctx, triagePrincipal(ctx), triageText({{ (index .PathParams 0).Name }}))
 	if err != nil {
@@ -106,7 +106,7 @@ func (r *triageRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathPa
 }
 {{- else if eq $op.Operation "settleOnto" }}
 
-// {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: settles a held message onto {{ $op.Party }} (#746).
+// {{ .ShortImplName }} serves {{ .Method }} {{ commentText .Path }}: settles a held message onto {{ $op.Party }} (#746).
 func (r *triageRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}, input *types.{{ .InputType }}) ({{ .GoResultType }}, error) {
 	var partyKey, trust string
 	if input != nil {
@@ -125,7 +125,7 @@ func (r *triageRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathPa
 }
 {{- else if eq $op.Operation "dismiss" }}
 
-// {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: dismisses a held message (#746).
+// {{ .ShortImplName }} serves {{ .Method }} {{ commentText .Path }}: dismisses a held message (#746).
 func (r *triageRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}) ({{ .GoResultType }}, error) {
 	msg, err := r.inbound.TriageDismiss(ctx, triagePrincipal(ctx), triageText({{ (index .PathParams 0).Name }}))
 	if err != nil {

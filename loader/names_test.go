@@ -14,7 +14,8 @@ import (
 // TypeScript reader takes a quoted field or enum member name, and the JSON
 // and YAML forms take any string, so verify holds them all. The names
 // @table and @column give are held to the SQL identifier form in the data
-// forms too, as the TypeScript reader holds a decorator's argument.
+// forms too, as the TypeScript reader holds a decorator's argument, and a
+// DB schema's enum wire value holds no NUL, which no PostgreSQL text holds.
 func TestNamesAreIdentifiers(t *testing.T) {
 	t.Run("typescript", func(t *testing.T) {
 		dir := t.TempDir()
@@ -79,6 +80,9 @@ func TestNamesAreIdentifiers(t *testing.T) {
 		{"an enum member", func(doc map[string]any) {
 			doc["enums"].(map[string]any)["TenantStatus"].(map[string]any)["values"].([]any)[1].(map[string]any)["name"] = "1st"
 		}, `enum TenantStatus: member "1st": a name is`},
+		{"a wire value with a NUL", func(doc map[string]any) {
+			doc["enums"].(map[string]any)["TenantStatus"].(map[string]any)["values"].([]any)[1].(map[string]any)["serializedAs"] = "sus\x00pended"
+		}, `enum TenantStatus: member Suspended's wire value "sus\x00pended" holds a NUL, which no PostgreSQL text holds`},
 		{"a table name", func(doc map[string]any) { types(doc)["TenantUser"].(map[string]any)["sqlName"] = "tenant`users" },
 			"TenantUser: @table(\"tenant`users\"): a name is letters, digits and underscores"},
 		{"a column name", func(doc map[string]any) { lastField(doc, "TenantUser")["sqlName"] = `deleted"by` },

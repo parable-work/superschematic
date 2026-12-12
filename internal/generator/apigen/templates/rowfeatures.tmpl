@@ -257,7 +257,7 @@ func rowFeatureVariant(variant *string) string {
 {{- $op := .RowFeatureOperation }}
 {{- $result := .GoResultType }}
 
-// {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: {{ $op.Type }}'s {{ $op.Operation }} (#723).
+// {{ .ShortImplName }} serves {{ .Method }} {{ commentText .Path }}: {{ $op.Type }}'s {{ $op.Operation }} (#723).
 func (r *{{ .RowFeatureRoutes }}) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}{{- range .ArgQueryParams }}, {{ .Name }} {{ if .IsArray }}[]{{ else if not .Required }}*{{ end }}{{ .GoType }}{{- end }}{{- if .HasInput }}, input *types.{{ .InputType }}{{- end }}) ({{ .GoResultType }}, error) {
 	row := rowrefs.RowRef{Table: {{ printf "%q" $op.Type }}, Key: rowFeatureKey({{ .RowFeatureKeyParam }})}
 {{- if .RowFeatureNamesFile }}

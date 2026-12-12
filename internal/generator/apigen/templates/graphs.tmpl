@@ -389,7 +389,7 @@ func (g *{{ .Routes }}) resolutions(resolutions []runtimegraphroutes.Resolution)
 {{- range .Endpoints }}
 {{- $op := .GraphOperation.Operation }}
 
-// {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: {{ $set.Graph }}'s {{ $op }} (D138).
+// {{ .ShortImplName }} serves {{ .Method }} {{ commentText .Path }}: {{ $set.Graph }}'s {{ $op }} (D138).
 func (g *{{ $set.Routes }}) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}{{- range .ArgQueryParams }}, {{ .Name }} {{ .GoType }}{{- end }}{{- if .HasInput }}, input *types.{{ .InputType }}{{- end }}) ({{ .GoResultType }}, error) {
 {{- if $.Graphs.SeparateDepsORM }}
 	ctx = graphCallerContext(ctx)

@@ -192,7 +192,7 @@ func rowRuleViewDDL(view RowRuleView) string {
 
 // oneLine folds a schema comment onto one line for a SQL COMMENT.
 func oneLine(doc string) string {
-	return strings.Join(strings.Fields(doc), " ")
+	return strings.Join(strings.Fields(sqlutil.CommentText(doc)), " ")
 }
 
 // rawSQLSection is the raw SQL create.sql runs at one place.

@@ -180,7 +180,7 @@ func TestHostileToolIndexParses(t *testing.T) {
 		requireOrSkipTSTooling(t, "bun not available: "+err.Error())
 	}
 	parse := filepath.Join(t.TempDir(), "parse.ts")
-	script := "new Bun.Transpiler({ loader: 'ts' }).transformSync(await Bun.file(process.argv[2]).text());\n"
+	script := "new Bun.Transpiler({ loader: 'ts' }).scan(await Bun.file(process.argv[2]).text());\n"
 	if err := os.WriteFile(parse, []byte(script), 0o644); err != nil {
 		t.Fatal(err)
 	}

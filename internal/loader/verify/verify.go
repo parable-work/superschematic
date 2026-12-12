@@ -342,6 +342,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkEncryptedFields(schema, r)
 	checkUnknownFields(schema, r)
 	checkSQLNames(schema, r)
+	checkSQLText(schema, r)
 	checkSourceProjections(schema, in, r)
 	checkTraits(schema, r)
 	checkRuntimeFields(schema, r)

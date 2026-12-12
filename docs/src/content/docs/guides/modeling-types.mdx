@@ -359,7 +359,9 @@ the enum is declared in a package of the module that has no cgo, and the
 types package aliases it. TypeScript gets the same `enum`, Python a `str` `Enum`
 and Rust an `enum` with one serde rename per member. A value outside the
 enum fails validation with the `enum` rule, and a DB table's column of
-the enum has a `CHECK` that its members' values hold it to.
+the enum has a `CHECK` that its members' values hold it to. In a DB
+schema a wire value, like a field's default, cannot hold a NUL
+character, which no PostgreSQL text holds.
 
 Which member may follow which is a `@stateMachine` on the class that
 holds the field, in a schema of any kind: the types of each language get
