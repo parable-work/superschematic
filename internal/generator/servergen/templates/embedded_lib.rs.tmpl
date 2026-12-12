@@ -74,7 +74,7 @@
 //! output root's `impl/<service>` (section 8.6):
 //!
 {{- range .APIs }}
-//! - {{ .Service }}: {{ .ImplCrate }}{{ if .ImplDir }}, at {{ .ImplDir }}{{ end }}
+//! - {{ .Service }}: {{ .ImplCrate }}{{ if .ImplDir }}, at {{ rustDocLine .ImplDir }}{{ end }}
 {{- end }}
 
 // What the binary carries is data, whose lines are as long as the paths
@@ -528,7 +528,7 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
     // its users against it.
     let {{ .Store }}: Arc<dyn Store> = Arc::new(
         {{ .StoreAPI }}::identity::store_on_file(&{{ .Var }})
-            .map_err(|err| format!("identity store of {{ .Service }}: {err}"))?,
+            .map_err(|err| format!("identity store of {{ rustFormatText .Service }}: {err}"))?,
     );
 {{- end }}
 {{- if .SubscriptionsHub }}
@@ -602,7 +602,7 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
         Arc::clone(&{{ .Database.Store }}),
         {{ .Config }}.{{ .IdentityField }}.clone(),
     )
-    .map_err(|err| format!("identity of {{ .Service }}: {err}"))?
+    .map_err(|err| format!("identity of {{ rustFormatText .Service }}: {err}"))?
 {{- if .IdentityVerifier }}
     // Its email confirmation routes send and check their code through the
     // notifier (#815).
@@ -628,7 +628,7 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
     // Api::new panics without a verifier for each webhook provider.
     {{ .Implementations }}
         .validate_implementations()
-        .map_err(|err| format!("implementation of {{ .Service }}: {err}"))?;
+        .map_err(|err| format!("implementation of {{ rustFormatText .Service }}: {err}"))?;
 {{- end }}
 {{- if .RouterOptions }}
     // The API's router options: rate limits, MCP confirmation settings, or
@@ -834,7 +834,7 @@ fn {{ .Constructor }}(
         transport: Some(transport),
         ..Default::default()
     })
-    .map_err(|err| format!("client of {{ .Service }}: {err}").into())
+    .map_err(|err| format!("client of {{ rustFormatText .Service }}: {err}").into())
 }
 {{- end }}
 

@@ -6,10 +6,10 @@
 # workspace's lockfile, which the project commits, pins every crate it
 # builds. superschematic stack build {{ .Environment }} builds it.
 [package]
-name = {{ quote .Package }}
+name = {{ tomlString .Package }}
 version = "0.0.0"
 edition = "2021"
-rust-version = {{ quote .RustVersion }}
+rust-version = {{ tomlString .RustVersion }}
 publish = false
 
 # The environment as a library: a host whose process is its own links it,
@@ -19,7 +19,7 @@ path = "src/lib.rs"
 
 # The environment's one binary, which a person installs.
 [[bin]]
-name = {{ quote .Binary }}
+name = {{ tomlString .Binary }}
 path = "src/main.rs"
 
 [dependencies]
