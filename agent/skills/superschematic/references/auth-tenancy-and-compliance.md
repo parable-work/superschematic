@@ -31,4 +31,4 @@ Read this when configuring sign-in, roles, API keys, OAuth 2.1, keypair auth, mu
 
 ## Environment variables
 
-- A service's config is the leaf `@envVars` class (extending any shared `@envVars` classes like `FieldKeys`); two unrelated `@envVars` classes fail the load. Compose reusable traits via `implements Trait<WorkerEnv>, Trait<Partial<DeployEnv>>` (D120). Settings changeable without restart use `Runtime<T>` (D129).
+- A service's config is the leaf `@envVars` class (extending any shared `@envVars` classes like `FieldKeys`); two unrelated `@envVars` classes fail the load. Compose reusable traits via `implements Trait<WorkerEnv>, Trait<Partial<DeployEnv>>` (D120). Settings changeable without restart use `Runtime<T>` (D129). Type fields with enums, built-in scalars (`Network.Port`, `Network.Uri` for DB/Redis/local endpoints, `Network.Url` for public HTTP(S) URLs, `Temporal.Seconds`), and `Secret<Validate<string, { minLength: 32 }>>` for signing/encryption secrets rather than plain `string`.

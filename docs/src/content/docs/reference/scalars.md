@@ -33,6 +33,19 @@ text, number and yes-or-no field. A TypeScript schema writes them
 `string`, `number` and `boolean`: superscalar's `Generic` namespace has
 no member for them.
 
+Common distinctions when picking a scalar: `Network.Url` requires
+`http://` or `https://` with a dot in the host (refusing `localhost`,
+single-label service names, and non-HTTP schemes), so use `Network.Uri`
+for local endpoints or connection strings (`postgres://`, `redis://`,
+`s3://`). `Crypto.SHA256` accepts bare 64-character lowercase hex with
+no `sha256:` prefix. `Temporal.Seconds`, `Temporal.Milliseconds`,
+`Temporal.Minutes`, `Temporal.Hours` and `Temporal.Days` are signed
+integers with no built-in range; pair them with `Validate<T, { min, max }>`
+when negative or unbounded values are invalid. Any scalar composes with
+`Validate<T, { ... }>` to tighten its bounds. Prefer `@jsonField` classes,
+`Variant<By, Arms>`, or bounded `Record<string, T>` over `Generic.JSON`
+whenever keys are known.
+
 ## AgentSkill
 
 | Scalar | What it holds | SQL | Base types | Checks | Example |

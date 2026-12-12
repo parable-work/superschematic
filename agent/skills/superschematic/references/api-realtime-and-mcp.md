@@ -25,14 +25,14 @@ Read this when authoring API operations, pagination/filters, subscriptions, queu
 
 ## Reliability, background work, and serialization
 
-- **Retries & rate limits:** `@idempotent({ ttl? })` + `IdempotencyKey implements IdempotencyKeys` (D140); `@rateLimit({ requestsPerMinute, key: "principal" })` (D131); `clientVersions: true` answers 426 below `MIN_CLIENT_VERSIONS` (D143).
+- **Retries & traffic controls:** `@idempotent({ ttl? })` + `IdempotencyKey implements IdempotencyKeys` (D140); `@rateLimit({ requestsPerMinute, key: "ip" | "principal" })` (`"ip"` default for `@publicRoute`, `"principal"` for expensive authenticated mutations, D131); `@bodyLimit({ megabytes })` and `@timeout({ seconds })` on classes or operations; `clientVersions: true` answers 426 below `MIN_CLIENT_VERSIONS` (D143).
 - **Jobs, queues, workers, derivers:**
   - `@job` for schedules; `@queue` (DB) + `@worker` (API) for transactional outbox messages.
   - Use `key` with `onDuplicate`/`serialize`, and `{ delaySeconds }` (Go `Enqueue<Queue>In`) for delayed messages (D80) — never sleeps or pollers.
   - `@enqueueOnChange` enqueues on any table write (`backfill: true` or `stack queue backfill` for existing rows).
   - `mode: "drain"` runs GCP workers on demand when enqueued (D145).
   - `@deriver` runs `Derived` table loops as a stack deployable (D146).
-- **External payloads & canonical JSON:** `@webhook` drops undeclared keys; mark open payloads `@allowUnknownFields`; use `RequiredNull` for fields that must be present and null (D130). For cross-language byte-identical JSON, use `@writeNull`, `@omitEmpty`, and `@orderedKeys` from `@superschematic/schema` (not on table/view/envVars fields; `guides/modeling-types/`).
+- **Strict vs. open decoding & canonical JSON:** put `@strictJSON` on closed API `*Input` classes so Go, TypeScript, Python, and Rust all reject unknown keys (`references/modeling-and-validation.md`). `@webhook` drops undeclared keys; mark open payloads `@allowUnknownFields`; use `RequiredNull` for fields that must be present and null (D130). For cross-language byte-identical JSON, use `@writeNull`, `@omitEmpty`, and `@orderedKeys` from `@superschematic/schema` (not on table/view/envVars fields; `guides/modeling-types/`).
 - **Compatibility naming tables:** set `[sql]`, `[go]`, `[rust]`, `[go_api]`, `[rust_api]`, and `[typescript]` in `superschematic.toml` (`reference/naming/`) instead of editing generated files. For example, `json_list_null_elements = "keep"` under `[go]` (types and ORM, #1126) or `[typescript]` (#1156) keeps a `null` element of a `Generic.JSON` list; the default `"refuse"` rejects it.
 - **Response headers (TypeScript):** headers every answer carries come from `responseHeaders` on the implementation `create(deps)` returns, per request from `ctx.responseHeaders` (#1058), not from middleware.
 

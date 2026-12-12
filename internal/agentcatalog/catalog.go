@@ -205,7 +205,19 @@ func ScalarBody(reg *registry.Registry) string {
 	b.WriteString("`Generic.Text`, `Generic.Float64` and `Generic.Boolean` name a plain\n")
 	b.WriteString("text, number and yes-or-no field. A TypeScript schema writes them\n")
 	b.WriteString("`string`, `number` and `boolean`: superscalar's `Generic` namespace has\n")
-	b.WriteString("no member for them.\n")
+	b.WriteString("no member for them.\n\n")
+	b.WriteString("Common distinctions when picking a scalar: `Network.Url` requires\n")
+	b.WriteString("`http://` or `https://` with a dot in the host (refusing `localhost`,\n")
+	b.WriteString("single-label service names, and non-HTTP schemes), so use `Network.Uri`\n")
+	b.WriteString("for local endpoints or connection strings (`postgres://`, `redis://`,\n")
+	b.WriteString("`s3://`). `Crypto.SHA256` accepts bare 64-character lowercase hex with\n")
+	b.WriteString("no `sha256:` prefix. `Temporal.Seconds`, `Temporal.Milliseconds`,\n")
+	b.WriteString("`Temporal.Minutes`, `Temporal.Hours` and `Temporal.Days` are signed\n")
+	b.WriteString("integers with no built-in range; pair them with `Validate<T, { min, max }>`\n")
+	b.WriteString("when negative or unbounded values are invalid. Any scalar composes with\n")
+	b.WriteString("`Validate<T, { ... }>` to tighten its bounds. Prefer `@jsonField` classes,\n")
+	b.WriteString("`Variant<By, Arms>`, or bounded `Record<string, T>` over `Generic.JSON`\n")
+	b.WriteString("whenever keys are known.\n")
 
 	namespace := ""
 	for _, name := range catalog.Names() {

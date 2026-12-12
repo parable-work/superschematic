@@ -15,6 +15,7 @@ agent/
   skills/superschematic/
     SKILL.md                               lean core skill: goal, service kinds, verification loop, boundaries, index
     references/                            on-demand topic guides loaded only when working in that area
+      modeling-and-validation.md
       data-and-storage.md
       auth-tenancy-and-compliance.md
       api-realtime-and-mcp.md
