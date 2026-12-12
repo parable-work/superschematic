@@ -250,7 +250,9 @@ func (p *Package) Root() string             { return Root }
 func (p *Package) Files() (map[string][]byte, error) {
 	tmpl, err := template.New("standalonegen").Funcs(template.FuncMap{
 		"tsQuote": tsutil.Quote,
-		"quote":   func(s string) string { return fmt.Sprintf("%q", s) },
+		// package.json is JSON, whose strings Go's %q does not always
+		// write: it has \a, \x7f and \U0001xxxx escapes JSON has not.
+		"jsonQuote": tsutil.QuoteDouble,
 	}).ParseFS(templatesFS, "templates/*.tmpl")
 	if err != nil {
 		return nil, fmt.Errorf("standalonegen: parse templates: %w", err)

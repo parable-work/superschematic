@@ -1,5 +1,5 @@
 {
-  "name": {{ quote .Package }},
+  "name": {{ jsonQuote .Package }},
   "version": "0.0.0",
   "description": "The standalone bundle of the {{ .Service }} API: its entry and the script that bundles it, which superschematic writes on every build of the API. DO NOT EDIT.",
   "private": true,
@@ -9,7 +9,7 @@
   },
   "dependencies": {
 {{- range $i, $d := .Dependencies }}{{ if $i }},{{ end }}
-    {{ quote $d.Name }}: {{ quote $d.Spec }}
+    {{ jsonQuote $d.Name }}: {{ jsonQuote $d.Spec }}
 {{- end }}
   }
 }

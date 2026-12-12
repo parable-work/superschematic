@@ -11,7 +11,7 @@
   },
   "dependencies": {
 {{- range $i, $dep := .Dependencies }}{{ if $i }},{{ end }}
-    "{{ $dep.Name }}": "{{ $dep.Spec }}"
+    {{ jsonQuote $dep.Name }}: {{ jsonQuote $dep.Spec }}
 {{- end }}
   },
   "devDependencies": {
