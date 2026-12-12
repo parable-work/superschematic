@@ -5,6 +5,7 @@
 //! [`TestReportSummary`], and enforces declared `minTests`, `minPassed`, and
 //! `forbidSkipPatterns` rules.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -95,6 +96,8 @@ pub struct ParsedJunitReport {
 #[serde(rename_all = "camelCase")]
 pub struct TestReportEvaluation {
     pub summary: TestReportSummary,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_format: BTreeMap<String, TestReportSummary>,
     pub violations: Vec<String>,
 }
 
@@ -515,6 +518,12 @@ pub fn evaluate_test_reports_in_dir(
         }
 
         eval.summary.merge(&spec_summary);
+        if spec_summary.files_parsed > 0 {
+            eval.by_format
+                .entry(spec.format.clone())
+                .or_default()
+                .merge(&spec_summary);
+        }
 
         if spec.min_tests > 0 && spec_summary.total < spec.min_tests {
             eval.violations.push(format!(

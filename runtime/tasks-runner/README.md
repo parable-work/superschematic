@@ -384,7 +384,7 @@ trace root.
 | Span | Parent | Key attributes |
 | --- | --- | --- |
 | `ci.plan` | `CheckClaim.traceparent` (when valid) | `ci.task.name`, `ci.task.tier`, `ci.check.id`, `ci.change.id`, `ci.sha`, `ci.runner.name`, `ci.runner.pool`, `ci.executor`, `ci.check.outcome`, `ci.check.reused` |
-| `ci.check` | `CheckClaim.traceparent` (when valid) | Same as `ci.plan` |
+| `ci.check` | `CheckClaim.traceparent` (when valid) | Same as `ci.plan`, plus `ci.test.total`, `ci.test.passed`, `ci.test.failed`, `ci.test.errors`, `ci.test.skipped`, `ci.test.duration_ms` and `ci.test.assertion_passed` when the task declares `testReports` |
 | `ci.pod.provision` | `ci.plan` / `ci.check` | Propagates `traceparent` HTTP header on `POST /api/v1/pods` |
 | `ci.bundle.fetch` | `ci.plan` / `ci.check` | `ci.cache.hit`, `ci.transfer.bytes` |
 | `ci.outputs.restore` | `ci.check` | `ci.artifact.count`, `ci.transfer.bytes` |
@@ -395,7 +395,7 @@ trace root.
 ### Metrics
 
 Metric labels stay low-cardinality and never carry per-check IDs, change IDs,
-commit SHAs, task names, or individual runner names.
+commit SHAs, task names, file paths, repository names, or individual runner names.
 
 | Metric | Kind | Unit | Attributes |
 | --- | --- | --- | --- |
@@ -404,6 +404,12 @@ commit SHAs, task names, or individual runner names.
 | `ci.phase.duration` | histogram | `s` | `ci.phase`, `ci.runner.pool`, `ci.cache.hit` |
 | `ci.transfer.bytes` | counter | `By` | `ci.transfer.kind`, `ci.cache.hit` |
 | `ci.checks.total` | counter | `1` | `ci.task.tier`, `ci.runner.pool`, `ci.check.outcome`, `ci.check.reused` |
+| `superschematic.ci.test.cases` | counter | `{test}` | `outcome` (`passed`, `failed`, `error`, `skipped`), `format` (`junit`) |
+| `superschematic.ci.test.duration` | histogram | `ms` | `format` (`junit`) |
+
+`superschematic.ci.test.cases`, `superschematic.ci.test.duration`, and the
+`ci.test.*` span attributes are recorded whenever a task declares `testReports`
+and its report is evaluated, whether assertions pass or fail.
 
 ## Configuration
 

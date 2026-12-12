@@ -40,8 +40,8 @@ use crate::runner::{
 };
 use crate::store::{sha256_file, OutputStore};
 use crate::telemetry::{
-    apply_task_trace_env, check_result_outcome, runner_pool_label, start_check_span, Telemetry,
-    TraceContext,
+    apply_task_trace_env, check_result_outcome, record_test_report_telemetry, runner_pool_label,
+    start_check_span, SpanRecorder, Telemetry, TraceContext,
 };
 use crate::test_reports::{
     evaluate_test_reports_in_dir, format_test_report_summary, TestReportEvaluation,
@@ -515,6 +515,7 @@ pub(crate) async fn execute_claimed_check(
             start,
             &mut lease_guard,
             parent_ctx.as_ref(),
+            &mut root_span,
             &pool,
         )
         .await
@@ -749,6 +750,7 @@ async fn run_task_on_host(
     start: Instant,
     lease_guard: &mut CheckLeaseGuard,
     parent_ctx: Option<&TraceContext>,
+    root_span: &mut SpanRecorder,
     pool: &str,
 ) -> Result<CheckResult, Error> {
     let timeout_secs = u64::try_from(claim.timeout_seconds.unwrap_or(1800).max(1)).unwrap_or(1800);
@@ -831,6 +833,7 @@ async fn run_task_on_host(
         if result == CheckResult::Passed && !eval.violations.is_empty() {
             result = CheckResult::Failed;
         }
+        record_test_report_telemetry(&ctx.telemetry, root_span, &eval);
         report_eval = Some(eval);
     }
 

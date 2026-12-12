@@ -20,6 +20,7 @@ use tokio::time::MissedTickBehavior;
 use crate::config::{ExecutorMode, RunnerConfig};
 use crate::forge::{CheckClaim, CheckResult};
 use crate::store::hex_encode;
+use crate::test_reports::{TestReportEvaluation, TestReportSummary};
 
 const DEFAULT_SERVICE_NAME: &str = "superschematic-tasks-runner";
 const SCOPE_NAME: &str = "superschematic-tasks-runner";
@@ -35,6 +36,12 @@ const FLUSH_AWAIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Standard histogram bucket boundaries (seconds) for CI check, plan, and phase durations.
 const DURATION_BUCKETS_SECS: &[f64] = &[
     0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0,
+];
+
+/// Standard histogram bucket boundaries (milliseconds) for reported test suite durations.
+const DURATION_BUCKETS_MS: &[f64] = &[
+    1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0, 30_000.0,
+    60_000.0, 300_000.0,
 ];
 
 /// Metric aggregation temporality preference for OTLP export.
@@ -390,6 +397,7 @@ enum TelemetryEvent {
         name: &'static str,
         unit: &'static str,
         value: f64,
+        bounds: &'static [f64],
         attrs: Vec<(&'static str, String)>,
     },
     Counter {
@@ -573,6 +581,7 @@ impl Telemetry {
             name: "ci.check.duration",
             unit: "s",
             value: duration_secs.max(0.0),
+            bounds: DURATION_BUCKETS_SECS,
             attrs: duration_attrs,
         });
         let _ = inner.tx.try_send(TelemetryEvent::Counter {
@@ -592,6 +601,7 @@ impl Telemetry {
             name: "ci.plan.duration",
             unit: "s",
             value: duration_secs.max(0.0),
+            bounds: DURATION_BUCKETS_SECS,
             attrs: vec![
                 ("ci.runner.pool", normalize_label(pool)),
                 ("ci.check.outcome", normalize_label(outcome)),
@@ -614,6 +624,7 @@ impl Telemetry {
             name: "ci.phase.duration",
             unit: "s",
             value: duration_secs.max(0.0),
+            bounds: DURATION_BUCKETS_SECS,
             attrs: vec![
                 ("ci.phase", phase.to_string()),
                 ("ci.runner.pool", normalize_label(pool)),
@@ -636,6 +647,41 @@ impl Telemetry {
                 ("ci.cache.hit", bool_label(cache_hit)),
             ],
         });
+    }
+
+    /// Records `superschematic.ci.test.cases` (counter, unit `{test}`) and
+    /// `superschematic.ci.test.duration` (histogram, unit `ms`) with
+    /// low-cardinality labels (`outcome`, `format`).
+    pub fn record_test_report_metrics(&self, summary: &TestReportSummary, format: &str) {
+        let Some(ref inner) = self.inner else {
+            return;
+        };
+        let fmt = normalize_label(format);
+        for (outcome, count) in [
+            ("passed", summary.passed),
+            ("failed", summary.failed),
+            ("error", summary.errors),
+            ("skipped", summary.skipped),
+        ] {
+            if count == 0 {
+                continue;
+            }
+            let _ = inner.tx.try_send(TelemetryEvent::Counter {
+                name: "superschematic.ci.test.cases",
+                unit: "{test}",
+                delta: count,
+                attrs: vec![("outcome", outcome.to_string()), ("format", fmt.clone())],
+            });
+        }
+        if summary.files_parsed > 0 {
+            let _ = inner.tx.try_send(TelemetryEvent::Histogram {
+                name: "superschematic.ci.test.duration",
+                unit: "ms",
+                value: summary.duration_ms as f64,
+                bounds: DURATION_BUCKETS_MS,
+                attrs: vec![("format", fmt)],
+            });
+        }
     }
 
     /// Triggers an immediate best-effort flush of queued spans and metrics.
@@ -768,6 +814,7 @@ impl Drop for SpanRecorder {
 #[derive(Debug, Clone)]
 struct HistogramAccum {
     unit: &'static str,
+    bounds: &'static [f64],
     start_unix_nanos: u128,
     count: u64,
     sum: f64,
@@ -777,15 +824,16 @@ struct HistogramAccum {
 }
 
 impl HistogramAccum {
-    fn new(unit: &'static str, start_unix_nanos: u128) -> Self {
+    fn new(unit: &'static str, bounds: &'static [f64], start_unix_nanos: u128) -> Self {
         Self {
             unit,
+            bounds,
             start_unix_nanos,
             count: 0,
             sum: 0.0,
             min: f64::INFINITY,
             max: f64::NEG_INFINITY,
-            bucket_counts: vec![0; DURATION_BUCKETS_SECS.len() + 1],
+            bucket_counts: vec![0; bounds.len() + 1],
         }
     }
 
@@ -798,10 +846,11 @@ impl HistogramAccum {
         if val > self.max {
             self.max = val;
         }
-        let idx = DURATION_BUCKETS_SECS
+        let idx = self
+            .bounds
             .iter()
             .position(|&bound| val <= bound)
-            .unwrap_or(DURATION_BUCKETS_SECS.len());
+            .unwrap_or(self.bounds.len());
         self.bucket_counts[idx] = self.bucket_counts[idx].saturating_add(1);
     }
 }
@@ -860,8 +909,8 @@ impl ExportWorker {
                                 self.flush_traces().await;
                             }
                         }
-                        Some(TelemetryEvent::Histogram { name, unit, value, attrs }) => {
-                            self.record_histogram(name, unit, value, attrs);
+                        Some(TelemetryEvent::Histogram { name, unit, value, bounds, attrs }) => {
+                            self.record_histogram(name, unit, value, bounds, attrs);
                         }
                         Some(TelemetryEvent::Counter { name, unit, delta, attrs }) => {
                             self.record_counter(name, unit, delta, attrs);
@@ -893,6 +942,7 @@ impl ExportWorker {
         name: &'static str,
         unit: &'static str,
         value: f64,
+        bounds: &'static [f64],
         attrs: Vec<(&'static str, String)>,
     ) {
         let key = MetricKey { name, attrs };
@@ -903,7 +953,7 @@ impl ExportWorker {
         let entry = self
             .histograms
             .entry(key)
-            .or_insert_with(|| HistogramAccum::new(unit, start));
+            .or_insert_with(|| HistogramAccum::new(unit, bounds, start));
         entry.record(value);
     }
 
@@ -999,7 +1049,7 @@ impl ExportWorker {
                 "min": acc.min,
                 "max": acc.max,
                 "bucketCounts": bucket_counts,
-                "explicitBounds": DURATION_BUCKETS_SECS,
+                "explicitBounds": acc.bounds,
             });
             by_name_hist
                 .entry(key.name)
@@ -1196,5 +1246,36 @@ pub(crate) fn apply_task_trace_env(
     if let Some(ep) = task_otel_endpoint.filter(|s| !s.trim().is_empty()) {
         env.entry(String::from("OTEL_EXPORTER_OTLP_ENDPOINT"))
             .or_insert_with(|| ep.to_string());
+    }
+}
+
+fn u64_to_i64_saturating(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+/// Attaches structured `ci.test.*` attributes to `span` and records OTLP
+/// test-case counter and duration histogram metrics for `eval`.
+pub(crate) fn record_test_report_telemetry(
+    telemetry: &Telemetry,
+    span: &mut SpanRecorder,
+    eval: &TestReportEvaluation,
+) {
+    let s = &eval.summary;
+    span.set_int("ci.test.total", u64_to_i64_saturating(s.total));
+    span.set_int("ci.test.passed", u64_to_i64_saturating(s.passed));
+    span.set_int("ci.test.failed", u64_to_i64_saturating(s.failed));
+    span.set_int("ci.test.errors", u64_to_i64_saturating(s.errors));
+    span.set_int("ci.test.skipped", u64_to_i64_saturating(s.skipped));
+    span.set_int("ci.test.duration_ms", u64_to_i64_saturating(s.duration_ms));
+    span.set_bool("ci.test.assertion_passed", eval.violations.is_empty());
+
+    if eval.by_format.is_empty() {
+        if s.files_parsed > 0 {
+            telemetry.record_test_report_metrics(s, "junit");
+        }
+    } else {
+        for (format, fmt_summary) in &eval.by_format {
+            telemetry.record_test_report_metrics(fmt_summary, format);
+        }
     }
 }
