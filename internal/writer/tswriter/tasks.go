@@ -63,6 +63,9 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 		if len(t.Outputs) > 0 {
 			parts = append(parts, "outputs: "+taskOutputsLiteral(t.Outputs))
 		}
+		if len(t.TestReports) > 0 {
+			parts = append(parts, "testReports: "+taskTestReportsLiteral(t.TestReports))
+		}
 		if len(t.Services) > 0 {
 			parts = append(parts, "services: "+taskServicesLiteral(t.Services))
 		}
@@ -111,6 +114,9 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 		}
 		if len(f.Outputs) > 0 {
 			parts = append(parts, "outputs: "+taskOutputsLiteral(f.Outputs))
+		}
+		if len(f.TestReports) > 0 {
+			parts = append(parts, "testReports: "+taskTestReportsLiteral(f.TestReports))
 		}
 		if len(f.Services) > 0 {
 			parts = append(parts, "services: "+taskServicesLiteral(f.Services))
@@ -258,6 +264,27 @@ func taskServicesLiteral(services []ir.TaskService) string {
 		members := []string{"name: " + quote(svc.Name), "image: " + quote(svc.Image)}
 		if svc.Privileged {
 			members = append(members, "privileged: true")
+		}
+		out[i] = objectLiteral(members)
+	}
+	return "[" + strings.Join(out, ", ") + "]"
+}
+
+func taskTestReportsLiteral(reports []ir.TaskTestReport) string {
+	out := make([]string, len(reports))
+	for i, rep := range reports {
+		members := []string{
+			"format: " + quote(string(rep.Format)),
+			"paths: " + stringListLiteral(rep.Paths),
+		}
+		if rep.MinTests > 0 {
+			members = append(members, "minTests: "+strconv.Itoa(rep.MinTests))
+		}
+		if rep.MinPassed > 0 {
+			members = append(members, "minPassed: "+strconv.Itoa(rep.MinPassed))
+		}
+		if len(rep.ForbidSkipPatterns) > 0 {
+			members = append(members, "forbidSkipPatterns: "+stringListLiteral(rep.ForbidSkipPatterns))
 		}
 		out[i] = objectLiteral(members)
 	}

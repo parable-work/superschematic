@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use superschematic_tasks::{
     decode_file, decode_plan, digest_image, digest_paths, digest_value, has_wildcard, File, Output,
-    Plan, OUTPUT_IMAGE, OUTPUT_PATHS, OUTPUT_VALUE,
+    Plan, TestReport, OUTPUT_IMAGE, OUTPUT_PATHS, OUTPUT_VALUE,
 };
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
@@ -37,9 +37,13 @@ use crate::telemetry::{
     apply_task_trace_env, check_result_outcome, runner_pool_label, start_check_span, Telemetry,
     TraceContext,
 };
+use crate::test_reports::{
+    build_pack_optional_paths_script, evaluate_test_reports_in_dir, format_test_report_summary,
+    TestReportEvaluation, NO_MATCH_MARKER,
+};
 
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(15);
-const ARCHIVE_SIZE_MARKER: &str = "__TASKS_RUNNER_ARCHIVE_BYTES__=";
+pub(crate) const ARCHIVE_SIZE_MARKER: &str = "__TASKS_RUNNER_ARCHIVE_BYTES__=";
 pub(crate) const RESTORE_MAX_CONCURRENCY: usize = 8;
 pub(crate) const BUNDLE_HEAD_REF: &str = "refs/tasks/head";
 pub(crate) const BUNDLE_BASE_REF: &str = "refs/tasks/base";
@@ -151,6 +155,7 @@ pub(crate) struct ResolvedTaskSpec {
     pub(crate) run: Vec<String>,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) outputs: Vec<Output>,
+    pub(crate) test_reports: Vec<TestReport>,
 }
 
 impl Runner {
@@ -1194,7 +1199,7 @@ impl WorkerContext {
             }
         };
 
-        let result = match (exec_status.state.as_str(), exec_status.exit_code) {
+        let mut result = match (exec_status.state.as_str(), exec_status.exit_code) {
             ("exited", Some(0)) => CheckResult::Passed,
             ("exited", _) => CheckResult::Failed,
             _ => CheckResult::Errored,
@@ -1208,6 +1213,25 @@ impl WorkerContext {
         self.telemetry
             .record_phase_duration(exec_span.elapsed_secs(), "task.execute", pool, false);
         exec_span.end();
+
+        let mut report_eval: Option<TestReportEvaluation> = None;
+        if !spec.test_reports.is_empty()
+            && matches!(result, CheckResult::Passed | CheckResult::Failed)
+        {
+            let eval = self
+                .evaluate_test_reports_in_pod(
+                    pod_id,
+                    claim,
+                    &spec.test_reports,
+                    timeout_secs,
+                    runtime_epoch,
+                )
+                .await?;
+            if result == CheckResult::Passed && !eval.violations.is_empty() {
+                result = CheckResult::Failed;
+            }
+            report_eval = Some(eval);
+        }
 
         let mut outputs = Vec::new();
         if result == CheckResult::Passed {
@@ -1224,7 +1248,11 @@ impl WorkerContext {
                 .await?;
         }
 
-        let summary = format_summary(&exec_status, &logs);
+        let mut summary = format_summary(&exec_status, &logs);
+        if let Some(ref eval) = report_eval {
+            summary.push('\n');
+            summary.push_str(&format_test_report_summary(eval));
+        }
 
         lease_guard.stop().await;
 
@@ -1450,6 +1478,113 @@ impl WorkerContext {
             total_bytes = total_bytes.saturating_add(await_stage_task(&mut join_set).await?);
         }
         Ok((remote_archives, total_bytes))
+    }
+
+    async fn evaluate_test_reports_in_pod(
+        &self,
+        pod_id: &str,
+        claim: &CheckClaim,
+        specs: &[TestReport],
+        timeout_secs: i64,
+        runtime_epoch: Option<i64>,
+    ) -> Result<TestReportEvaluation, Error> {
+        let mut all_paths: Vec<String> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for spec in specs {
+            for p in &spec.paths {
+                if seen.insert(p.clone()) {
+                    all_paths.push(p.clone());
+                }
+            }
+        }
+
+        let remote_rel = ".test-reports.tar.gz";
+        let pack_script = build_pack_optional_paths_script(remote_rel, &all_paths);
+        let (status, logs) = self
+            .exec_and_wait(
+                pod_id,
+                &pack_script,
+                &self.config.workspace_dir,
+                timeout_secs,
+                runtime_epoch,
+                None,
+            )
+            .await?;
+        if status.state != "exited" || status.exit_code != Some(0) {
+            return Err(Error::Execution(format!(
+                "failed to pack test reports (state={}, exit_code={:?}): {}",
+                status.state,
+                status.exit_code,
+                tail_lines(&logs, 20)
+            )));
+        }
+
+        static REPORT_SEQ: AtomicUsize = AtomicUsize::new(0);
+        let seq = REPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let slug = sanitize_component(&claim.check.id);
+        let unpack_dir = self
+            .tmp_dir()
+            .join(format!("reports-{slug}-{}-{seq}", std::process::id()));
+        let _ = fs::remove_dir_all(&unpack_dir);
+        fs::create_dir_all(&unpack_dir)?;
+
+        let no_match = logs.lines().any(|l| l.trim() == NO_MATCH_MARKER);
+        if !no_match {
+            let known_size = parse_archive_size_marker(&logs);
+            let tmp_archive = self.tmp_dir().join(format!(
+                "reports-{slug}-{}-{seq}.tar.gz",
+                std::process::id()
+            ));
+            let dl_res = self
+                .pods()?
+                .download_file_to_path(
+                    pod_id,
+                    remote_rel,
+                    &tmp_archive,
+                    known_size,
+                    self.config.inline_file_limit_bytes,
+                )
+                .await;
+            if let Err(err) = dl_res {
+                let _ = fs::remove_file(&tmp_archive);
+                let _ = fs::remove_dir_all(&unpack_dir);
+                return Err(err);
+            }
+            let archive_clone = tmp_archive.clone();
+            let unpack_clone = unpack_dir.clone();
+            let extract_res = tokio::task::spawn_blocking(move || {
+                let out = Command::new("tar")
+                    .arg("-xzf")
+                    .arg(&archive_clone)
+                    .arg("-C")
+                    .arg(&unpack_clone)
+                    .output()?;
+                if !out.status.success() {
+                    return Err(Error::Execution(format!(
+                        "failed to unpack test reports archive: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    )));
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|err| Error::Execution(format!("unpacking test reports: {err}")))?;
+            let _ = fs::remove_file(&tmp_archive);
+            if let Err(err) = extract_res {
+                let _ = fs::remove_dir_all(&unpack_dir);
+                return Err(err);
+            }
+        }
+
+        let unpack_eval = unpack_dir.clone();
+        let specs_owned = specs.to_vec();
+        let eval_res = tokio::task::spawn_blocking(move || {
+            evaluate_test_reports_in_dir(&unpack_eval, &specs_owned)
+        })
+        .await
+        .map_err(|err| Error::Execution(format!("evaluating test reports: {err}")))?;
+        let _ = fs::remove_dir_all(&unpack_dir);
+        eval_res
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1889,6 +2024,7 @@ pub(crate) fn resolve_task_spec(
                         run: run.clone(),
                         env: pt.env.clone().unwrap_or_default(),
                         outputs: pt.outputs.clone().unwrap_or_default(),
+                        test_reports: pt.test_reports.clone().unwrap_or_default(),
                     });
                 }
             }
@@ -1903,6 +2039,7 @@ pub(crate) fn resolve_task_spec(
         run: task.run.clone(),
         env: task.env.clone(),
         outputs: task.outputs.clone(),
+        test_reports: task.test_reports.clone(),
     })
 }
 
@@ -2538,7 +2675,7 @@ pub(crate) fn shell_quote(s: &str) -> String {
 
 /// Escapes a repository-relative glob pattern for bash expansion while keeping
 /// `*`, `?`, `[`, `]` unquoted.
-fn shell_glob(pattern: &str) -> String {
+pub(crate) fn shell_glob(pattern: &str) -> String {
     let mut out = String::with_capacity(pattern.len() + 4);
     let mut chunk = String::new();
     let flush = |chunk: &mut String, out: &mut String| {

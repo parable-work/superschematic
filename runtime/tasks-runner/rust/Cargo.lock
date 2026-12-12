@@ -1410,6 +1410,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "libc",
+ "quick-xml",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

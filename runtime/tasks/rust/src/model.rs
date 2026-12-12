@@ -38,6 +38,9 @@ pub const EDGE_BY_COVERING: &str = "covering";
 pub const FAMILY_NAME_DIR: &str = "dir";
 pub const FAMILY_NAME_MANIFEST: &str = "manifest";
 
+/// Supported test report formats.
+pub const TEST_REPORT_JUNIT: &str = "junit";
+
 /// Canonical JSON Schema regex patterns: the `pattern`s of the
 /// `tasks/task-file.schema.json` and `tasks/task-plan.schema.json` `$defs`
 /// (Go's `tasks.NamePattern`, ...), which `tests/schema_parity.rs` holds
@@ -105,6 +108,8 @@ pub struct Task {
     pub after: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<Output>,
+    #[serde(default, rename = "testReports", skip_serializing_if = "Vec::is_empty")]
+    pub test_reports: Vec<TestReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<Service>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -215,6 +220,8 @@ pub struct Family {
     pub after: Vec<FamilyAfter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<Output>,
+    #[serde(default, rename = "testReports", skip_serializing_if = "Vec::is_empty")]
+    pub test_reports: Vec<TestReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<Service>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -277,6 +284,24 @@ pub struct Service {
     pub privileged: bool,
 }
 
+/// One declared test report to ingest and validate after a task runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestReport {
+    pub format: String,
+    pub paths: Vec<String>,
+    #[serde(default, rename = "minTests", skip_serializing_if = "is_zero_u64")]
+    pub min_tests: u64,
+    #[serde(default, rename = "minPassed", skip_serializing_if = "is_zero_u64")]
+    pub min_passed: u64,
+    #[serde(
+        default,
+        rename = "forbidSkipPatterns",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub forbid_skip_patterns: Vec<String>,
+}
+
 /// Work fields of a task with the effective environment and platform resolved:
 /// what the work hash covers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -289,6 +314,8 @@ pub struct Work {
     pub uses: Vec<Use>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<Output>,
+    #[serde(default, rename = "testReports", skip_serializing_if = "Vec::is_empty")]
+    pub test_reports: Vec<TestReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<Service>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -400,6 +427,7 @@ impl File {
             inputs: task.inputs.clone(),
             uses: task.uses.clone(),
             outputs: task.outputs.clone(),
+            test_reports: task.test_reports.clone(),
             services: task.services.clone(),
             env: task.env.clone(),
             image: self.image_of(name).to_string(),
@@ -525,6 +553,8 @@ pub struct PlanTask {
     pub env: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub outputs: Option<Vec<Output>>,
+    #[serde(default, rename = "testReports")]
+    pub test_reports: Option<Vec<TestReport>>,
 }
 
 impl PlanTask {
@@ -545,37 +575,8 @@ impl PlanTask {
     }
 }
 
-impl Serialize for PlanTask {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("workHash", &self.work_hash)?;
-        if let Some(ref base) = self.base_work_hash {
-            map.serialize_entry("baseWorkHash", base)?;
-        }
-        if let Some(ref k) = self.key {
-            map.serialize_entry("key", k)?;
-        } else if self.pre_key.is_some() || !self.awaits.is_empty() {
-            if let Some(ref pk) = self.pre_key {
-                map.serialize_entry("preKey", pk)?;
-            }
-            if !self.awaits.is_empty() {
-                map.serialize_entry("awaits", &self.awaits)?;
-            }
-        } else {
-            map.serialize_entry("key", &Option::<String>::None)?;
-        }
-        if !self.inputs.is_empty() {
-            map.serialize_entry("inputs", &self.inputs)?;
-        }
-        if !self.uses.is_empty() {
-            map.serialize_entry("uses", &self.uses)?;
-        }
-        if !self.after.is_empty() {
-            map.serialize_entry("after", &self.after)?;
-        }
-        if !self.sections.is_empty() {
-            map.serialize_entry("sections", &self.sections)?;
-        }
+impl PlanTask {
+    fn serialize_expanded_fields<S: SerializeMap>(&self, map: &mut S) -> Result<(), S::Error> {
         if !self.family.is_empty() {
             map.serialize_entry("family", &self.family)?;
         }
@@ -615,6 +616,47 @@ impl Serialize for PlanTask {
                 map.serialize_entry("outputs", outputs)?;
             }
         }
+        if let Some(ref test_reports) = self.test_reports {
+            if !test_reports.is_empty() {
+                map.serialize_entry("testReports", test_reports)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for PlanTask {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("workHash", &self.work_hash)?;
+        if let Some(ref base) = self.base_work_hash {
+            map.serialize_entry("baseWorkHash", base)?;
+        }
+        if let Some(ref k) = self.key {
+            map.serialize_entry("key", k)?;
+        } else if self.pre_key.is_some() || !self.awaits.is_empty() {
+            if let Some(ref pk) = self.pre_key {
+                map.serialize_entry("preKey", pk)?;
+            }
+            if !self.awaits.is_empty() {
+                map.serialize_entry("awaits", &self.awaits)?;
+            }
+        } else {
+            map.serialize_entry("key", &Option::<String>::None)?;
+        }
+        if !self.inputs.is_empty() {
+            map.serialize_entry("inputs", &self.inputs)?;
+        }
+        if !self.uses.is_empty() {
+            map.serialize_entry("uses", &self.uses)?;
+        }
+        if !self.after.is_empty() {
+            map.serialize_entry("after", &self.after)?;
+        }
+        if !self.sections.is_empty() {
+            map.serialize_entry("sections", &self.sections)?;
+        }
+        self.serialize_expanded_fields(&mut map)?;
         map.end()
     }
 }
@@ -715,6 +757,11 @@ fn validate_file(f: &File, raw: &Value) -> Result<(), Error> {
                     "task file: version 1 does not support platforms on task {name:?}; use version {FILE_VERSION}"
                 )));
             }
+            if !t.test_reports.is_empty() {
+                return Err(Error::invalid(format!(
+                    "task file: version 1 does not support testReports on task {name:?}; use version {FILE_VERSION}"
+                )));
+            }
             for out in &t.outputs {
                 if !out.key_by.is_empty() {
                     return Err(Error::invalid(format!(
@@ -786,204 +833,206 @@ fn validate_file(f: &File, raw: &Value) -> Result<(), Error> {
     }
 
     for (name, t) in &f.tasks {
-        if !is_valid_name(name) {
-            return Err(Error::invalid(format!(
-                "task file: invalid task name {name:?}"
-            )));
-        }
-        if t.run.is_empty() || t.run.iter().any(String::is_empty) {
-            return Err(Error::invalid(format!(
-                "task file: task {name:?} has empty run command"
-            )));
-        }
-        if !t.image.is_empty() && !t.toolchain.is_empty() {
-            return Err(Error::invalid(format!(
-                "task file: task {name:?} sets both image and toolchain; name one"
-            )));
-        }
-        if !t.image.is_empty() && !is_valid_image_digest(&t.image) {
-            return Err(Error::invalid(format!(
-                "task file: task {name:?} invalid image {:?}",
-                t.image
-            )));
-        }
-        if !t.toolchain.is_empty() && !is_valid_image_digest(&t.toolchain) {
-            return Err(Error::invalid(format!(
-                "task file: task {name:?} invalid toolchain {:?}",
-                t.toolchain
-            )));
-        }
-        if !t.platform.is_empty() && !t.platforms.is_empty() {
-            return Err(Error::invalid(format!(
-                "task file: task {name:?} sets both platform and platforms; name one"
-            )));
-        }
-        if !t.platform.is_empty() && !is_valid_platform(&t.platform) {
-            return Err(Error::invalid(format!(
-                "task file: task {name:?} invalid platform {:?}",
-                t.platform
-            )));
-        }
-        for p in &t.platforms {
-            if !is_valid_platform(p) {
-                return Err(Error::invalid(format!(
-                    "task file: task {name:?} invalid platform {p:?}"
-                )));
-            }
-        }
-        for inp in &t.inputs {
-            validate_input(inp, &format!("task file: task {name:?}"))?;
-        }
-        for u in &t.uses {
-            validate_use(u, true, &format!("task file: task {name:?}"))?;
-        }
-        for a in &t.after {
-            if !is_valid_name(a) {
-                return Err(Error::invalid(format!(
-                    "task file: task {name:?} invalid after target {a:?}"
-                )));
-            }
-        }
-        for o in &t.outputs {
-            validate_output(o, &format!("task file: task {name:?}"))?;
-        }
-        for svc in &t.services {
-            validate_service(svc, &format!("task file: task {name:?}"))?;
-        }
-        validate_env(&t.env, &format!("task file: task {name:?}"))?;
-        validate_sections(&t.sections, &format!("task file: task {name:?}"))?;
+        validate_file_task(name, t)?;
     }
 
     for (name, fam) in &f.families {
-        if !is_valid_name(name) {
-            return Err(Error::invalid(format!(
-                "task file: invalid family name {name:?}"
-            )));
-        }
-        if !is_valid_name(&fam.over.kind) {
-            return Err(Error::invalid(format!(
-                "task file: family {name:?} invalid over.kind {:?}",
-                fam.over.kind
-            )));
-        }
-        if !fam.over.name.is_empty()
-            && fam.over.name != FAMILY_NAME_DIR
-            && fam.over.name != FAMILY_NAME_MANIFEST
-        {
-            return Err(Error::invalid(format!(
-                "task file: family {name:?} invalid over.name {:?}",
-                fam.over.name
-            )));
-        }
-        if fam.run.is_empty() || fam.run.iter().any(String::is_empty) {
-            return Err(Error::invalid(format!(
-                "task file: family {name:?} has empty run command"
-            )));
-        }
-        if !fam.image.is_empty() && !fam.toolchain.is_empty() {
-            return Err(Error::invalid(format!(
-                "task file: family {name:?} sets both image and toolchain; name one"
-            )));
-        }
-        if !fam.image.is_empty() && !is_valid_image_digest(&fam.image) {
-            return Err(Error::invalid(format!(
-                "task file: family {name:?} invalid image {:?}",
-                fam.image
-            )));
-        }
-        if !fam.toolchain.is_empty() && !is_valid_image_digest(&fam.toolchain) {
-            return Err(Error::invalid(format!(
-                "task file: family {name:?} invalid toolchain {:?}",
-                fam.toolchain
-            )));
-        }
-        if !fam.platform.is_empty() && !fam.platforms.is_empty() {
-            return Err(Error::invalid(format!(
-                "task file: family {name:?} sets both platform and platforms; name one"
-            )));
-        }
-        if !fam.platform.is_empty() && !is_valid_platform(&fam.platform) {
-            return Err(Error::invalid(format!(
-                "task file: family {name:?} invalid platform {:?}",
-                fam.platform
-            )));
-        }
-        for p in &fam.platforms {
-            if !is_valid_platform(p) {
-                return Err(Error::invalid(format!(
-                    "task file: family {name:?} invalid platform {p:?}"
-                )));
-            }
-        }
-        for inp in &fam.inputs {
-            validate_input(inp, &format!("task file: family {name:?}"))?;
-        }
-        for u in &fam.uses {
-            validate_use(u, true, &format!("task file: family {name:?}"))?;
-        }
-        for a in &fam.after {
-            validate_family_after(a, &format!("task file: family {name:?}"))?;
-        }
-        for o in &fam.outputs {
-            validate_output(o, &format!("task file: family {name:?}"))?;
-        }
-        for svc in &fam.services {
-            validate_service(svc, &format!("task file: family {name:?}"))?;
-        }
-        validate_env(&fam.env, &format!("task file: family {name:?}"))?;
-        validate_sections(&fam.sections, &format!("task file: family {name:?}"))?;
-        for (unit, secs) in &fam.unit_sections {
-            if !is_valid_name(unit) {
-                return Err(Error::invalid(format!(
-                    "task file: family {name:?} invalid unitSections key {unit:?}"
-                )));
-            }
-            validate_sections(
-                secs,
-                &format!("task file: family {name:?} unitSections[{unit:?}]"),
-            )?;
-        }
-        for (unit, ov) in &fam.unit_overrides {
-            if !is_valid_name(unit) {
-                return Err(Error::invalid(format!(
-                    "task file: family {name:?} invalid unitOverrides key {unit:?}"
-                )));
-            }
-            if ov.run.iter().any(String::is_empty) {
-                return Err(Error::invalid(format!(
-                    "task file: family {name:?} unitOverrides[{unit:?}] has empty run arg"
-                )));
-            }
-            for inp in &ov.inputs {
-                validate_input(
-                    inp,
-                    &format!("task file: family {name:?} unitOverrides[{unit:?}]"),
-                )?;
-            }
-            for u in &ov.uses {
-                validate_use(
-                    u,
-                    true,
-                    &format!("task file: family {name:?} unitOverrides[{unit:?}]"),
-                )?;
-            }
-            for a in &ov.after {
-                validate_family_after(
-                    a,
-                    &format!("task file: family {name:?} unitOverrides[{unit:?}]"),
-                )?;
-            }
-            validate_env(
-                &ov.env,
-                &format!("task file: family {name:?} unitOverrides[{unit:?}]"),
-            )?;
-            validate_sections(
-                &ov.sections,
-                &format!("task file: family {name:?} unitOverrides[{unit:?}]"),
-            )?;
-        }
+        validate_file_family(name, fam)?;
     }
 
+    Ok(())
+}
+
+fn validate_file_task(name: &str, t: &Task) -> Result<(), Error> {
+    if !is_valid_name(name) {
+        return Err(Error::invalid(format!(
+            "task file: invalid task name {name:?}"
+        )));
+    }
+    if t.run.is_empty() || t.run.iter().any(String::is_empty) {
+        return Err(Error::invalid(format!(
+            "task file: task {name:?} has empty run command"
+        )));
+    }
+    if !t.image.is_empty() && !t.toolchain.is_empty() {
+        return Err(Error::invalid(format!(
+            "task file: task {name:?} sets both image and toolchain; name one"
+        )));
+    }
+    if !t.image.is_empty() && !is_valid_image_digest(&t.image) {
+        return Err(Error::invalid(format!(
+            "task file: task {name:?} invalid image {:?}",
+            t.image
+        )));
+    }
+    if !t.toolchain.is_empty() && !is_valid_image_digest(&t.toolchain) {
+        return Err(Error::invalid(format!(
+            "task file: task {name:?} invalid toolchain {:?}",
+            t.toolchain
+        )));
+    }
+    if !t.platform.is_empty() && !t.platforms.is_empty() {
+        return Err(Error::invalid(format!(
+            "task file: task {name:?} sets both platform and platforms; name one"
+        )));
+    }
+    if !t.platform.is_empty() && !is_valid_platform(&t.platform) {
+        return Err(Error::invalid(format!(
+            "task file: task {name:?} invalid platform {:?}",
+            t.platform
+        )));
+    }
+    for p in &t.platforms {
+        if !is_valid_platform(p) {
+            return Err(Error::invalid(format!(
+                "task file: task {name:?} invalid platform {p:?}"
+            )));
+        }
+    }
+    let ctx = format!("task file: task {name:?}");
+    for inp in &t.inputs {
+        validate_input(inp, &ctx)?;
+    }
+    for u in &t.uses {
+        validate_use(u, true, &ctx)?;
+    }
+    for a in &t.after {
+        if !is_valid_name(a) {
+            return Err(Error::invalid(format!(
+                "task file: task {name:?} invalid after target {a:?}"
+            )));
+        }
+    }
+    for o in &t.outputs {
+        validate_output(o, &ctx)?;
+    }
+    for rep in &t.test_reports {
+        validate_test_report(rep, &ctx)?;
+    }
+    for svc in &t.services {
+        validate_service(svc, &ctx)?;
+    }
+    validate_env(&t.env, &ctx)?;
+    validate_sections(&t.sections, &ctx)
+}
+
+fn validate_file_family(name: &str, fam: &Family) -> Result<(), Error> {
+    if !is_valid_name(name) {
+        return Err(Error::invalid(format!(
+            "task file: invalid family name {name:?}"
+        )));
+    }
+    if !is_valid_name(&fam.over.kind) {
+        return Err(Error::invalid(format!(
+            "task file: family {name:?} invalid over.kind {:?}",
+            fam.over.kind
+        )));
+    }
+    if !fam.over.name.is_empty()
+        && fam.over.name != FAMILY_NAME_DIR
+        && fam.over.name != FAMILY_NAME_MANIFEST
+    {
+        return Err(Error::invalid(format!(
+            "task file: family {name:?} invalid over.name {:?}",
+            fam.over.name
+        )));
+    }
+    if fam.run.is_empty() || fam.run.iter().any(String::is_empty) {
+        return Err(Error::invalid(format!(
+            "task file: family {name:?} has empty run command"
+        )));
+    }
+    if !fam.image.is_empty() && !fam.toolchain.is_empty() {
+        return Err(Error::invalid(format!(
+            "task file: family {name:?} sets both image and toolchain; name one"
+        )));
+    }
+    if !fam.image.is_empty() && !is_valid_image_digest(&fam.image) {
+        return Err(Error::invalid(format!(
+            "task file: family {name:?} invalid image {:?}",
+            fam.image
+        )));
+    }
+    if !fam.toolchain.is_empty() && !is_valid_image_digest(&fam.toolchain) {
+        return Err(Error::invalid(format!(
+            "task file: family {name:?} invalid toolchain {:?}",
+            fam.toolchain
+        )));
+    }
+    if !fam.platform.is_empty() && !fam.platforms.is_empty() {
+        return Err(Error::invalid(format!(
+            "task file: family {name:?} sets both platform and platforms; name one"
+        )));
+    }
+    if !fam.platform.is_empty() && !is_valid_platform(&fam.platform) {
+        return Err(Error::invalid(format!(
+            "task file: family {name:?} invalid platform {:?}",
+            fam.platform
+        )));
+    }
+    for p in &fam.platforms {
+        if !is_valid_platform(p) {
+            return Err(Error::invalid(format!(
+                "task file: family {name:?} invalid platform {p:?}"
+            )));
+        }
+    }
+    let ctx = format!("task file: family {name:?}");
+    for inp in &fam.inputs {
+        validate_input(inp, &ctx)?;
+    }
+    for u in &fam.uses {
+        validate_use(u, true, &ctx)?;
+    }
+    for a in &fam.after {
+        validate_family_after(a, &ctx)?;
+    }
+    for o in &fam.outputs {
+        validate_output(o, &ctx)?;
+    }
+    for rep in &fam.test_reports {
+        validate_test_report(rep, &ctx)?;
+    }
+    for svc in &fam.services {
+        validate_service(svc, &ctx)?;
+    }
+    validate_env(&fam.env, &ctx)?;
+    validate_sections(&fam.sections, &ctx)?;
+    for (unit, secs) in &fam.unit_sections {
+        if !is_valid_name(unit) {
+            return Err(Error::invalid(format!(
+                "task file: family {name:?} invalid unitSections key {unit:?}"
+            )));
+        }
+        validate_sections(
+            secs,
+            &format!("task file: family {name:?} unitSections[{unit:?}]"),
+        )?;
+    }
+    for (unit, ov) in &fam.unit_overrides {
+        if !is_valid_name(unit) {
+            return Err(Error::invalid(format!(
+                "task file: family {name:?} invalid unitOverrides key {unit:?}"
+            )));
+        }
+        if ov.run.iter().any(String::is_empty) {
+            return Err(Error::invalid(format!(
+                "task file: family {name:?} unitOverrides[{unit:?}] has empty run arg"
+            )));
+        }
+        let ov_ctx = format!("task file: family {name:?} unitOverrides[{unit:?}]");
+        for inp in &ov.inputs {
+            validate_input(inp, &ov_ctx)?;
+        }
+        for u in &ov.uses {
+            validate_use(u, true, &ov_ctx)?;
+        }
+        for a in &ov.after {
+            validate_family_after(a, &ov_ctx)?;
+        }
+        validate_env(&ov.env, &ov_ctx)?;
+        validate_sections(&ov.sections, &ov_ctx)?;
+    }
     Ok(())
 }
 
@@ -1082,6 +1131,7 @@ fn validate_plan(p: &Plan, raw: &Value) -> Result<(), Error> {
                 || task.run.is_some()
                 || task.env.is_some()
                 || task.outputs.is_some()
+                || task.test_reports.is_some()
             {
                 return Err(Error::invalid(format!(
                     "plan: version 1 does not support expanded task fields on task {name:?}; use version {PLAN_VERSION}"
@@ -1198,6 +1248,11 @@ fn validate_plan(p: &Plan, raw: &Value) -> Result<(), Error> {
         if let Some(ref outs) = task.outputs {
             for o in outs {
                 validate_output(o, &format!("plan: task {name:?}"))?;
+            }
+        }
+        if let Some(ref reps) = task.test_reports {
+            for rep in reps {
+                validate_test_report(rep, &format!("plan: task {name:?}"))?;
             }
         }
 
@@ -1467,8 +1522,50 @@ fn validate_sections(sections: &BTreeMap<String, Value>, ctx: &str) -> Result<()
     Ok(())
 }
 
+fn validate_test_report(rep: &TestReport, ctx: &str) -> Result<(), Error> {
+    if rep.format != TEST_REPORT_JUNIT {
+        return Err(Error::invalid(format!(
+            "{ctx}: testReport has unknown format {:?}",
+            rep.format
+        )));
+    }
+    if rep.paths.is_empty() {
+        return Err(Error::invalid(format!(
+            "{ctx}: testReport requires at least one path"
+        )));
+    }
+    for p in &rep.paths {
+        if p.is_empty() {
+            return Err(Error::invalid(format!("{ctx}: testReport has empty path")));
+        }
+        if !p.contains('{') {
+            if crate::pattern::has_wildcard(p) {
+                check_pattern(p).map_err(|err| {
+                    Error::invalid(format!("{ctx}: testReport path {p:?}: {err}"))
+                })?;
+            } else {
+                check_path(p).map_err(|err| {
+                    Error::invalid(format!("{ctx}: testReport path {p:?}: {err}"))
+                })?;
+            }
+        }
+    }
+    for pat in &rep.forbid_skip_patterns {
+        if pat.is_empty() {
+            return Err(Error::invalid(format!(
+                "{ctx}: testReport has empty forbidSkipPatterns entry"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 pub(crate) fn is_valid_name(s: &str) -> bool {

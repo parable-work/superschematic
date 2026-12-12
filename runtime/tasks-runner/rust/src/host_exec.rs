@@ -43,6 +43,9 @@ use crate::telemetry::{
     apply_task_trace_env, check_result_outcome, runner_pool_label, start_check_span, Telemetry,
     TraceContext,
 };
+use crate::test_reports::{
+    evaluate_test_reports_in_dir, format_test_report_summary, TestReportEvaluation,
+};
 
 /// Sandbox attestation label reported by the native host executor.
 pub const HOST_SANDBOX_LABEL: &str = "host";
@@ -279,6 +282,23 @@ pub fn build_host_env(
 /// Mirrors `superschematic_tasks::digest_paths` traversal rules so archived
 /// files match the canonical content digest identically on macOS and Linux.
 pub fn collect_matching_paths(root: &Path, patterns: &[String]) -> Result<Vec<String>, Error> {
+    let matched = collect_matching_paths_optional(root, patterns)?;
+    if matched.is_empty() {
+        let pats: Vec<&str> = patterns.iter().map(String::as_str).collect();
+        return Err(Error::Execution(format!(
+            "collect output paths: patterns {pats:?} matched no files under {:?}",
+            root
+        )));
+    }
+    Ok(matched)
+}
+
+/// Same as [`collect_matching_paths`], returning an empty vector instead of an
+/// error when zero files match `patterns`.
+pub fn collect_matching_paths_optional(
+    root: &Path,
+    patterns: &[String],
+) -> Result<Vec<String>, Error> {
     if patterns.is_empty() {
         return Err(Error::Execution(
             "collect output paths: at least one pattern is required".into(),
@@ -313,12 +333,6 @@ pub fn collect_matching_paths(root: &Path, patterns: &[String]) -> Result<Vec<St
         walk_matching_paths(&start_path, &prefix, &pats, &mut seen)?;
     }
 
-    if seen.is_empty() {
-        return Err(Error::Execution(format!(
-            "collect output paths: patterns {pats:?} matched no files under {:?}",
-            root
-        )));
-    }
     Ok(seen.into_iter().collect())
 }
 
@@ -789,7 +803,7 @@ async fn run_task_on_host(
         }
     };
 
-    let result = match (exec.state.as_str(), exec.exit_code) {
+    let mut result = match (exec.state.as_str(), exec.exit_code) {
         ("exited", Some(0)) => CheckResult::Passed,
         ("exited", _) => CheckResult::Failed,
         _ => CheckResult::Errored,
@@ -804,12 +818,32 @@ async fn run_task_on_host(
         .record_phase_duration(exec_span.elapsed_secs(), "task.execute", pool, false);
     exec_span.end();
 
+    let mut report_eval: Option<TestReportEvaluation> = None;
+    if !spec.test_reports.is_empty() && matches!(result, CheckResult::Passed | CheckResult::Failed)
+    {
+        let repo_dir = ws.repo.clone();
+        let report_specs = spec.test_reports.clone();
+        let eval = tokio::task::spawn_blocking(move || {
+            evaluate_test_reports_in_dir(&repo_dir, &report_specs)
+        })
+        .await
+        .map_err(|err| Error::Execution(format!("evaluating host test reports: {err}")))??;
+        if result == CheckResult::Passed && !eval.violations.is_empty() {
+            result = CheckResult::Failed;
+        }
+        report_eval = Some(eval);
+    }
+
     let mut outputs = Vec::new();
     if result == CheckResult::Passed {
         outputs = collect_outputs_on_host_traced(ctx, ws, &spec.outputs, parent_ctx, pool).await?;
     }
 
-    let summary = format_host_summary(&exec.state, exec.exit_code, &exec.logs);
+    let mut summary = format_host_summary(&exec.state, exec.exit_code, &exec.logs);
+    if let Some(ref eval) = report_eval {
+        summary.push('\n');
+        summary.push_str(&format_test_report_summary(eval));
+    }
 
     lease_guard.stop().await;
 
