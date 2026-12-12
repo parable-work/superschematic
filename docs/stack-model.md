@@ -5435,27 +5435,36 @@ environment, or with `--no-build` for a deploy that builds, is refused.
 
 Every child process a `stack` command, a platform extension or the
 document harness starts to run project code, the harness, the
-workspace's install, a site's build and a bundle's, gets an allowlisted
-environment (the public `childenv` package): the path, user, shell,
-temporary directories, locale, terminal, `CI`, proxies and certificates,
-the cache directories, Bun's install directory and `NODE_ENV`, matched
-in any case on Windows. `SUPERSCHEMATIC_CHILD_ENV` names more, a private
-registry's token say, but never a credential's: no `GOOGLE_*`,
-`CLOUDSDK_*`, `GCLOUD_*`, `GCP_*`, `CLOUDFLARE_*`, `CF_*`, `WRANGLER_*`,
-`PULUMI_*`, `AWS_*`, `AZURE_*`, `ARM_*` or `ACTIONS_*` variable, no
-`GITHUB_TOKEN`, `GH_TOKEN`, `SSH_AUTH_SOCK`, `DOCKER_AUTH_CONFIG`,
-`KUBECONFIG`, `VAULT_TOKEN`, passphrase or superschematic token. The
-child's home, and the configuration and data directories under it, are a
-scratch directory of its own, while `XDG_CACHE_HOME` and Bun's install
-cache stay the user's; naming `HOME` in `SUPERSCHEMATIC_CHILD_ENV` keeps
-the user's home, for a registry configured only in `~/.npmrc`. That is
-all it protects: a credential in the environment, or under the home the
-child is given. A child runs as the user, and a credentials file under
-the user's real home, gcloud's, Pulumi's, wrangler's, npm's, Docker's or
-AWS's, stays readable to one that names its path. The boundary is
-running the project's code where no credential is: `stack prepare`
-first, before signing in or in a shell that holds none, then `stack
-deploy --prepared`, as the generated CI does.
+workspace's install, a site's build and a bundle's, and a Go or Rust
+server's build (whose cargo runs every dependency's build script and
+procedural macros), gets an allowlisted environment (the public
+`childenv` package): the path, user, shell, temporary directories,
+locale, terminal, `CI`, proxies and certificates, the cache directories,
+Bun's install directory and `NODE_ENV`, and Go's and Cargo's own
+settings (`GOPATH`, `GOFLAGS`, `GOPROXY`, `GOPRIVATE`, cgo's flags,
+`CARGO_HOME`, `RUSTUP_HOME`, `RUSTFLAGS`, `CARGO_BUILD_*`,
+`CARGO_PROFILE_*`, `CARGO_TARGET_*` and the like, but not a registry's
+token), matched in any case on Windows. `SUPERSCHEMATIC_CHILD_ENV` names
+more, a private registry's token say, but never a credential's: no
+`GOOGLE_*`, `CLOUDSDK_*`, `GCLOUD_*`, `GCP_*`, `CLOUDFLARE_*`, `CF_*`,
+`WRANGLER_*`, `PULUMI_*`, `AWS_*`, `AZURE_*`, `ARM_*` or `ACTIONS_*`
+variable, no `GITHUB_TOKEN`, `GH_TOKEN`, `SSH_AUTH_SOCK`,
+`DOCKER_AUTH_CONFIG`, `KUBECONFIG`, `VAULT_TOKEN`, passphrase or
+superschematic token. The child's home, and the configuration and data
+directories under it, are a scratch directory of its own, while
+`XDG_CACHE_HOME`, Bun's install cache and the toolchains' homes stay the
+user's: Go's module path, build cache and `go env -w` settings, and
+Cargo's and rustup's homes, each where the user set it or its tool's
+default under the real home; naming `HOME` in `SUPERSCHEMATIC_CHILD_ENV`
+keeps the user's home, for a registry configured only in `~/.npmrc`, or
+a private Go module fetched with `~/.netrc` or a `~/.gitconfig` rewrite.
+That is all it protects: a credential in the environment, or under the
+home the child is given. A child runs as the user, and a credentials
+file under the user's real home, gcloud's, Pulumi's, wrangler's, npm's,
+Docker's or AWS's, stays readable to one that names its path. The
+boundary is running the project's code where no credential is: `stack
+prepare` first, before signing in or in a shell that holds none, then
+`stack deploy --prepared`, as the generated CI does.
 
 A prepared directory's digests are checked against the `prepared.json`
 the same prepare wrote, which catches corruption, not forgery: code that

@@ -26,22 +26,17 @@ func (d hostDeployer) runLocal(ctx context.Context, dir string, extraEnv []strin
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
-	switch {
-	case name == "bun":
-		// An install's scripts and a build's plugins are the project's
-		// code: they get no credential in their environment and a scratch
-		// home, as the core's installs and bundles do (childenv, D47). go
-		// and cargo keep this process's environment until childenv keeps
-		// their toolchains' homes (GOPATH, CARGO_HOME, RUSTUP_HOME) too.
-		env, cleanup, err := childenv.Environ()
-		if err != nil {
-			return nil, err
-		}
-		defer cleanup()
-		cmd.Env = append(env, extraEnv...)
-	case len(extraEnv) > 0:
-		cmd.Env = append(os.Environ(), extraEnv...)
+	// Every command here builds the project's code: Bun's installs run
+	// their dependencies' scripts, its builds their plugins, and cargo every
+	// dependency's build script and procedural macros. Each gets no
+	// credential in its environment and a scratch home, with the
+	// toolchains' homes kept, as the core's builds do (childenv, D47).
+	env, cleanup, err := childenv.Environ()
+	if err != nil {
+		return nil, err
 	}
+	defer cleanup()
+	cmd.Env = append(env, extraEnv...)
 	return cmd.CombinedOutput()
 }
 
