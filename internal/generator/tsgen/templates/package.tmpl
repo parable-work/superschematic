@@ -81,7 +81,7 @@
     "{{.Naming.VersionGraphNpmPackage}}": "{{if .VersionGraphLibSpec}}{{.VersionGraphLibSpec}}{{else}}*{{end}}"{{end}}{{if .ORM}},
     "{{.Naming.HTTPRuntimeNpmPackage}}": "*"{{if .ORM.Rules}},
     "{{.Naming.RulesNpmPackage}}": "*"{{end}}{{end}}{{range .PackageDependencies}},
-    "{{.Name}}": "{{.Spec}}"{{end}}
+    {{jsonString .Name}}: {{jsonString .Spec}}{{end}}
   },{{if .ORM}}
   "peerDependencies": {
     "pg": "{{ormPGPeerRange}}"
