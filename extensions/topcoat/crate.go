@@ -1092,10 +1092,12 @@ func parseTemplates() (*template.Template, error) {
 	funcs := template.FuncMap{
 		"rustString":   rustString,
 		"escapeBraces": escapeBraces,
-		"join":         strings.Join,
-		"doc":          doc,
-		"doc4":         doc4,
-		"lowerFirst":   uimodel.LowerFirst,
+		// rustFormatText is schema text inside a format string literal.
+		"rustFormatText": rustFormatText,
+		"join":           strings.Join,
+		"doc":            doc,
+		"doc4":           doc4,
+		"lowerFirst":     uimodel.LowerFirst,
 	}
 	for name, fn := range pageFuncs {
 		funcs[name] = fn
@@ -1126,6 +1128,7 @@ func pascalCase(name string) string {
 // doc wraps text as Rust doc comment lines of at most 80 columns where its
 // words allow, as the templates wrap their own.
 func doc(text string) string {
+	text = docText(text)
 	var lines []string
 	line := "///"
 	for _, word := range strings.Fields(text) {
@@ -1142,6 +1145,7 @@ func doc(text string) string {
 // first, which the template indents, starts with them, and every line
 // stays within 80 columns.
 func doc4(text string) string {
+	text = docText(text)
 	var lines []string
 	line := "///"
 	for _, word := range strings.Fields(text) {
@@ -1152,9 +1156,4 @@ func doc4(text string) string {
 		line += " " + word
 	}
 	return strings.Join(append(lines, line), "\n    ")
-}
-
-// rustString renders a Rust string literal.
-func rustString(s string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`).Replace(s) + `"`
 }
