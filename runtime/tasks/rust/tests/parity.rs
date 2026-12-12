@@ -756,6 +756,7 @@ fn service_privileged_roundtrip_and_work_hash() {
                 services: vec![Service {
                     name: "dind".into(),
                     image: format!("docker@{img}"),
+                    command: vec![],
                     privileged,
                 }],
                 env: BTreeMap::new(),
@@ -797,6 +798,74 @@ fn service_privileged_roundtrip_and_work_hash() {
     assert!(decoded.tasks["integ"].services[0].privileged);
     let h_true = decoded.work_hash("integ").unwrap();
     assert_ne!(h_true, h_false);
+}
+
+#[test]
+fn service_command_roundtrip_and_work_hash() {
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let make_file = |command: Vec<String>| {
+        let mut tasks = BTreeMap::new();
+        tasks.insert(
+            "integ".to_string(),
+            Task {
+                run: vec!["go".into(), "test".into(), "./...".into()],
+                inputs: vec![],
+                uses: vec![],
+                after: vec![],
+                outputs: vec![],
+                test_reports: vec![],
+                services: vec![Service {
+                    name: "cache".into(),
+                    image: format!("redis@{img}"),
+                    command,
+                    privileged: false,
+                }],
+                env: BTreeMap::new(),
+                image: String::new(),
+                toolchain: String::new(),
+                platform: String::new(),
+                platforms: vec![],
+                hermetic: true,
+                sections: BTreeMap::new(),
+            },
+        );
+        File {
+            version: 2,
+            image: img.into(),
+            toolchain: String::new(),
+            platform: "linux/amd64".into(),
+            platforms: BTreeMap::new(),
+            sections: BTreeMap::new(),
+            tasks,
+            families: BTreeMap::new(),
+        }
+    };
+
+    let f_empty = make_file(vec![]);
+    let raw_empty = String::from_utf8(f_empty.encode().expect("encode empty")).unwrap();
+    assert!(
+        !raw_empty.contains("command"),
+        "empty command must be omitted: {raw_empty}"
+    );
+    let h_empty = f_empty.work_hash("integ").unwrap();
+
+    let cmd: Vec<String> = vec![
+        "redis-server".into(),
+        "--save".into(),
+        "".into(),
+        "--appendonly".into(),
+        "no".into(),
+    ];
+    let f_cmd = make_file(cmd.clone());
+    let raw_cmd = String::from_utf8(f_cmd.encode().expect("encode command")).unwrap();
+    assert!(
+        raw_cmd.contains("\"command\""),
+        "command missing: {raw_cmd}"
+    );
+    let decoded = decode_file(raw_cmd.as_bytes()).expect("decode command");
+    assert_eq!(decoded.tasks["integ"].services[0].command, cmd);
+    let h_cmd = decoded.work_hash("integ").unwrap();
+    assert_ne!(h_cmd, h_empty);
 }
 
 #[test]

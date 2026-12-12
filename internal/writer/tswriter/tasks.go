@@ -262,6 +262,9 @@ func taskServicesLiteral(services []ir.TaskService) string {
 	out := make([]string, len(services))
 	for i, svc := range services {
 		members := []string{"name: " + quote(svc.Name), "image: " + quote(svc.Image)}
+		if len(svc.Command) > 0 {
+			members = append(members, "command: "+stringListLiteral(svc.Command))
+		}
 		if svc.Privileged {
 			members = append(members, "privileged: true")
 		}
