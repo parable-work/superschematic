@@ -7,6 +7,11 @@ rust-version = "1.99.0"
 description = "Topcoat pages, guards and records over the fixture-user-routes-api API"
 license = "UNLICENSED"
 
+# The doc comments carry the schema's descriptions, which are text, not
+# examples: no doctest runs them (#1223).
+[lib]
+doctest = false
+
 # The identity store's SQL client (D50), the API crate's features.
 [features]
 identity-postgres = ["schemas-fixture-user-routes-api-api/identity-postgres"]

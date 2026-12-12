@@ -6,6 +6,9 @@ rust-version = "1.99.0"
 description = "Generated Rust definitions of the channels and keys of the shop-cache memory store"
 license = "UNLICENSED"
 
+[lib]
+doctest = false
+
 [dependencies]
 schemas-shop-cache-common-types = { path = "../shop-cache-common" }
 superscalar = "0.1.0"

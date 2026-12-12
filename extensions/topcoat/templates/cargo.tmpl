@@ -6,6 +6,11 @@ edition = "2024"
 rust-version = "1.99.0"
 description = "Topcoat pages, guards and records over the {{ .SchemaName }} API"
 license = "UNLICENSED"
+
+# The doc comments carry the schema's descriptions, which are text, not
+# examples: no doctest runs them (#1223).
+[lib]
+doctest = false
 {{- if .Identity }}
 
 # The identity store's SQL client (D50), the API crate's features{{ if .IdentityHosted }}, and
