@@ -17,6 +17,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/parable-work/superschematic/childenv"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/stackdeploy"
 	ir "github.com/parable-work/superschematic/ir"
@@ -149,10 +150,18 @@ func targetDirectory(ctx context.Context, run RunCommand, dir string, log io.Wri
 	return metadata.TargetDirectory, nil
 }
 
-// execCommand is RunCommand with os/exec.
+// execCommand is RunCommand with os/exec. cargo build runs every
+// dependency's build script and procedural macros, the project's code, so
+// it runs with no credential in its environment and a scratch home, the
+// toolchains' homes kept (childenv, D47).
 func execCommand(ctx context.Context, dir string, out, log io.Writer, name string, args ...string) error {
+	env, cleanup, err := childenv.Environ()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, log, log
+	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.Env = dir, log, log, env
 	if out != nil {
 		cmd.Stdout = out
 	}

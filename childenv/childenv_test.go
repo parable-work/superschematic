@@ -3,6 +3,7 @@ package childenv
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -134,5 +135,65 @@ func TestEnvironMakesAndRemovesAScratchHome(t *testing.T) {
 	defer cleanup()
 	if !slices.Contains(env, "HOME="+real) {
 		t.Errorf("with HOME passed, the child's environment is %q", env)
+	}
+}
+
+// TestFilterKeepsTheToolchainsButNoRegistryToken: a Go or Rust build
+// keeps how its toolchain finds itself, its modules and crates, and what
+// it builds for, but not a registry's token, which PassVariable must name.
+func TestFilterKeepsTheToolchainsButNoRegistryToken(t *testing.T) {
+	env := []string{
+		"GOPATH=/go", "GOFLAGS=-mod=mod", "GOPRIVATE=example.com/*", "CGO_LDFLAGS=-lfoo", "GOOS=linux",
+		"CARGO_HOME=/cargo", "RUSTUP_HOME=/rustup", "RUSTUP_TOOLCHAIN=1.99.0", "RUSTC_WRAPPER=sccache",
+		"CARGO_TARGET_DIR=/target", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang",
+		"CARGO_PROFILE_DEV_DEBUG=0", "CARGO_BUILD_JOBS=6", "CARGO_NET_OFFLINE=true",
+		"CARGO_REGISTRY_TOKEN=crates-io-token", "CARGO_REGISTRIES_ACME_TOKEN=acme-token",
+		"CARGO_REGISTRIES_ACME_INDEX=sparse+https://crates.acme.test/",
+	}
+	got := Filter(env)
+	for _, kv := range env[:14] {
+		if !slices.Contains(got, kv) {
+			t.Errorf("Filter dropped %s", kv)
+		}
+	}
+	for _, kv := range env[14:] {
+		if slices.Contains(got, kv) {
+			t.Errorf("Filter kept %s, which PassVariable must name", kv)
+		}
+	}
+}
+
+// TestWithHomeKeepsTheToolchainsHomes: the scratch home does not hide the
+// toolchains, the module cache, the crates registry or Go's settings file:
+// each defaults to its tool's place under the user's home, or stays where
+// the user set it.
+func TestWithHomeKeepsTheToolchainsHomes(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the defaults asserted are Linux's")
+	}
+	got := WithHome([]string{"PATH=/usr/bin", "HOME=/home/dev"}, "/scratch", "/home/dev")
+	for _, want := range []string{
+		"GOPATH=/home/dev/go", "GOCACHE=/home/dev/.cache/go-build", "GOENV=/home/dev/.config/go/env",
+		"CARGO_HOME=/home/dev/.cargo", "RUSTUP_HOME=/home/dev/.rustup",
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("WithHome = %q, lacks %s", got, want)
+		}
+	}
+
+	set := []string{
+		"HOME=/home/dev", "XDG_CONFIG_HOME=/cfg", "XDG_CACHE_HOME=/xc",
+		"GOPATH=/go", "GOCACHE=/gc", "CARGO_HOME=/cargo", "RUSTUP_HOME=/rustup",
+	}
+	got = WithHome(set, "/scratch", "/home/dev")
+	for _, want := range []string{"GOPATH=/go", "GOCACHE=/gc", "CARGO_HOME=/cargo", "RUSTUP_HOME=/rustup", "GOENV=/cfg/go/env"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("WithHome(%q) = %q, lacks %s", set, got, want)
+		}
+	}
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "GOPATH=/home") || strings.HasPrefix(kv, "CARGO_HOME=/home") {
+			t.Errorf("WithHome set %s over the user's own", kv)
+		}
 	}
 }

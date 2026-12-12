@@ -620,9 +620,14 @@ func TestApplyFromNothing(t *testing.T) {
 // TestGoBuildsTakeTheRequestsBuildEnv: the request's BuildEnv, stack dev's
 // CGO_LDFLAGS pointing at the release's static archives (D47, amended),
 // reaches every go build of a server, a worker and a job, over the
-// provisioner's own CGO_LDFLAGS, and no process it starts.
+// provisioner's own CGO_LDFLAGS, and no process it starts. A build gets
+// childenv's environment: none of the provisioner's credentials, a scratch
+// home, and Go's own module path kept.
 func TestGoBuildsTakeTheRequestsBuildEnv(t *testing.T) {
 	t.Setenv("CGO_LDFLAGS", "-L/mine")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/creds/gcp.json")
+	t.Setenv("GOPATH", "/gopath")
+	home, _ := os.UserHomeDir()
 	f := newFixture(t, "Dev")
 	f.runner.rules = []rule{
 		{prefix: inspectPrefix, stderr: "Error response from daemon: No such container: " + f.pgName},
@@ -639,6 +644,15 @@ func TestGoBuildsTakeTheRequestsBuildEnv(t *testing.T) {
 			builds++
 			if got := envValue(cmd.Env, "CGO_LDFLAGS"); got != "-L/mine -L/cache/archives/lib" {
 				t.Errorf("go build in %s with CGO_LDFLAGS=%q, want the request's", cmd.Dir, got)
+			}
+			if got := envValue(cmd.Env, "GOOGLE_APPLICATION_CREDENTIALS"); got != "" {
+				t.Errorf("go build in %s got GOOGLE_APPLICATION_CREDENTIALS=%s, a credential", cmd.Dir, got)
+			}
+			if got := envValue(cmd.Env, "GOPATH"); got != "/gopath" {
+				t.Errorf("go build in %s with GOPATH=%q, want the user's /gopath", cmd.Dir, got)
+			}
+			if got := envValue(cmd.Env, "HOME"); got == "" || got == home {
+				t.Errorf("go build in %s with HOME=%q, want a scratch home", cmd.Dir, got)
 			}
 		}
 	}

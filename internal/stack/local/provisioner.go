@@ -1297,7 +1297,7 @@ func (p *Provisioner) startNativeServers(ctx context.Context, req registry.Provi
 			return err
 		}
 		p.printf("build %s: go build %s", s.Deployable, s.Module)
-		if _, err := p.runner().Run(ctx, Command{Path: tools[s.Language], Args: []string{"build", "-o", binary, "."}, Dir: module, Env: buildEnv(req)}); err != nil {
+		if err := p.runBuild(ctx, Command{Path: tools[s.Language], Args: []string{"build", "-o", binary, "."}, Dir: module}, goBuildEnv(req)); err != nil {
 			return fmt.Errorf("local: build %s %s: %w", s.what(), s.Deployable, err)
 		}
 		builds = append(builds, built{server: s, cmd: Command{Path: binary, Dir: module, Env: env}})
@@ -1410,7 +1410,7 @@ func (p *Provisioner) buildRust(ctx context.Context, req registry.ProvisionReque
 	} else {
 		p.printf("build %s: cargo build --release --locked in %s", c.deployable, c.module)
 	}
-	if _, err := p.runner().Run(ctx, Command{Path: cargo, Args: args, Dir: module, Env: os.Environ()}); err != nil {
+	if err := p.runBuild(ctx, Command{Path: cargo, Args: args, Dir: module}, nil); err != nil {
 		return "", fmt.Errorf("local: build %s %s: %w", c.what, c.deployable, err)
 	}
 	return filepath.Join(target, "release", binary), nil
@@ -1475,22 +1475,24 @@ func (p *Provisioner) buildRustCranelift(ctx context.Context, req registry.Provi
 	for _, pkg := range rustCraneliftLLVMPins(req.OutputRoot, module) {
 		args = append(args, "--config", fmt.Sprintf("profile.dev.package.%s.codegen-backend=\"llvm\"", pkg))
 	}
-	env := append([]string(nil), os.Environ()...)
-	env = setEnvVar(env, "CARGO_PROFILE_DEV_CODEGEN_BACKEND", "cranelift")
-	env = setEnvVar(env, "CARGO_PROFILE_DEV_DEBUG", "0")
-	if runtime.GOARCH == "arm64" {
-		const abiFlag = "-Cunsafe-allow-abi-mismatch=target-feature"
-		rustflags := getEnvVar(env, "RUSTFLAGS")
-		if !strings.Contains(rustflags, abiFlag) {
-			if rustflags != "" {
-				rustflags += " "
+	cranelift := func(env []string) []string {
+		env = setEnvVar(env, "CARGO_PROFILE_DEV_CODEGEN_BACKEND", "cranelift")
+		env = setEnvVar(env, "CARGO_PROFILE_DEV_DEBUG", "0")
+		if runtime.GOARCH == "arm64" {
+			const abiFlag = "-Cunsafe-allow-abi-mismatch=target-feature"
+			rustflags := getEnvVar(env, "RUSTFLAGS")
+			if !strings.Contains(rustflags, abiFlag) {
+				if rustflags != "" {
+					rustflags += " "
+				}
+				rustflags += abiFlag
+				env = setEnvVar(env, "RUSTFLAGS", rustflags)
 			}
-			rustflags += abiFlag
-			env = setEnvVar(env, "RUSTFLAGS", rustflags)
 		}
+		return env
 	}
 	p.printf("build %s: cargo +%s build --locked (cranelift) in %s", c.deployable, toolchain, c.module)
-	if _, err := p.runner().Run(ctx, Command{Path: cargo, Args: args, Dir: module, Env: env}); err != nil {
+	if err := p.runBuild(ctx, Command{Path: cargo, Args: args, Dir: module}, cranelift); err != nil {
 		return "", fmt.Errorf("local: build %s %s: %w", c.what, c.deployable, err)
 	}
 	return filepath.Join(target, "debug", binary), nil
@@ -1654,15 +1656,7 @@ func (p *Provisioner) installWorkspace(ctx context.Context, outputRoot, bun stri
 	} else {
 		p.printf("install the TypeScript workspace: bun install in %s", outputRoot)
 	}
-	// The install runs the dependencies' scripts, project code, so it gets
-	// no credential in its environment and a scratch home (childenv, D47).
-	env, cleanup, err := childenv.Environ()
-	if err != nil {
-		return err
-	}
-	_, err = p.runner().Run(ctx, Command{Path: bun, Args: args, Dir: outputRoot, Env: env})
-	cleanup()
-	if err != nil {
+	if err := p.runBuild(ctx, Command{Path: bun, Args: args, Dir: outputRoot}, nil); err != nil {
 		return fmt.Errorf("local: install the TypeScript workspace at %s: %w", outputRoot, err)
 	}
 	if err := tsgen.LinkWorkspaceProviderRuntime(outputRoot); err != nil {
@@ -1741,26 +1735,49 @@ func (p *Provisioner) runOutputs(req registry.ProvisionRequest, prog *Program) (
 	return outputs, nil
 }
 
-// buildEnv is the environment `go build` runs a server module in. Each
+// goBuildEnv adds to a child's environment what `go build` runs a server
+// module with. Each
 // module stands alone, so a go.work above the output root, which does not
 // list it, is off. The build writes no go.sum, so the module's own go.mod
 // and go.sum may change: -mod=mod replaces any -mod in GOFLAGS. Only the
 // server module's files change, never the implementation packages it
 // requires. The request's BuildEnv comes last, so it wins: the CGO_LDFLAGS
 // that point cgo's linker at the release's static archives (D47, amended).
-func buildEnv(req registry.ProvisionRequest) []string {
-	var flags []string
-	for _, flag := range strings.Fields(os.Getenv("GOFLAGS")) {
-		if !strings.HasPrefix(flag, "-mod=") {
-			flags = append(flags, flag)
+func goBuildEnv(req registry.ProvisionRequest) func([]string) []string {
+	return func(env []string) []string {
+		var flags []string
+		for _, flag := range strings.Fields(getEnvVar(env, "GOFLAGS")) {
+			if !strings.HasPrefix(flag, "-mod=") {
+				flags = append(flags, flag)
+			}
 		}
+		flags = append(flags, "-mod=mod")
+		env = append(env, "GOWORK=off", "GOFLAGS="+strings.Join(flags, " "))
+		for _, name := range slices.Sorted(maps.Keys(req.BuildEnv)) {
+			env = append(env, name+"="+req.BuildEnv[name])
+		}
+		return env
 	}
-	flags = append(flags, "-mod=mod")
-	env := append(os.Environ(), "GOWORK=off", "GOFLAGS="+strings.Join(flags, " "))
-	for _, name := range slices.Sorted(maps.Keys(req.BuildEnv)) {
-		env = append(env, name+"="+req.BuildEnv[name])
+}
+
+// runBuild runs cmd, a build or install of the project's code: Go's build,
+// cargo's (which runs every dependency's build script and procedural
+// macros) or Bun's install (which runs their install scripts). Its
+// environment is childenv's (D47): none of the credentials this process
+// holds, a scratch home, and the toolchains' own homes kept; with, when
+// not nil, adds what this build sets over it.
+func (p *Provisioner) runBuild(ctx context.Context, cmd Command, with func([]string) []string) error {
+	env, cleanup, err := childenv.Environ()
+	if err != nil {
+		return err
 	}
-	return env
+	defer cleanup()
+	if with != nil {
+		env = with(env)
+	}
+	cmd.Env = env
+	_, err = p.runner().Run(ctx, cmd)
+	return err
 }
 
 // waitReady probes a server's readiness path until it answers 200. A
