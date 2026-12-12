@@ -74,9 +74,9 @@ func KeyAuthConfig() runtimekeysig.Config {
 		RequireOwnerAttestationForAgents: {{ .Auth.Extra.Config.RequireOwnerAttestationForAgents }},
 		FederatedIssuer: runtimekeysig.FederatedIssuerConfig{
 			Enabled:       {{ .Auth.Extra.Config.FederatedIssuer.Enabled }},
-			JWKSURL:       "{{ .Auth.Extra.Config.FederatedIssuer.JWKSURL }}",
-			Issuer:        "{{ .Auth.Extra.Config.FederatedIssuer.Issuer }}",
-			Audience:      "{{ .Auth.Extra.Config.FederatedIssuer.Audience }}",
+			JWKSURL:       {{ printf "%q" .Auth.Extra.Config.FederatedIssuer.JWKSURL }},
+			Issuer:        {{ printf "%q" .Auth.Extra.Config.FederatedIssuer.Issuer }},
+			Audience:      {{ printf "%q" .Auth.Extra.Config.FederatedIssuer.Audience }},
 			MaxVoucherTTL: {{ .Auth.Extra.Config.FederatedIssuer.MaxVoucherTTLSeconds }} * time.Second,
 		},
 	}
@@ -239,7 +239,7 @@ func NewPrincipalStore(db orm.DatabaseInterface) runtimesession.PrincipalStore {
 {{ define "routeMiddlewaresFirst" }}{{ end }}
 
 {{ define "routePermissions" }}
-				runtimesession.RequirePermissions({{- range $i, $perm := .RequiredPerms }}{{ if $i }}, {{ end }}"{{ $perm }}"{{- end }}),
+				runtimesession.RequirePermissions({{- range $i, $perm := .RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{- end }}),
 {{- end }}
 
 {{ define "routeMiddlewaresAfterDecrypt" }}{{ end }}
