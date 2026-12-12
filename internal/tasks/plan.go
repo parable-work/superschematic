@@ -198,12 +198,14 @@ func Plan(in PlanInput) (*tasks.Plan, error) {
 				planned.Run = task.Run
 				planned.Env = task.Env
 				planned.Outputs = task.Outputs
+				planned.TestReports = task.TestReports
 			}
 			if meta.SourceTask != "" {
 				planned.SourceTask = meta.SourceTask
 				planned.Run = task.Run
 				planned.Env = task.Env
 				planned.Outputs = task.Outputs
+				planned.TestReports = task.TestReports
 			}
 			if meta.Platform != "" {
 				planned.Platform = meta.Platform

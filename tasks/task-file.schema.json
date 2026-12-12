@@ -115,6 +115,11 @@
           "type": "array",
           "items": { "$ref": "#/$defs/output" }
         },
+        "testReports": {
+          "description": "Test reports ingested and validated after the task runs.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/testReport" }
+        },
         "services": {
           "description": "The service containers the task runs beside.",
           "type": "array",
@@ -192,6 +197,11 @@
           "description": "The named results each expanded task declares.",
           "type": "array",
           "items": { "$ref": "#/$defs/output" }
+        },
+        "testReports": {
+          "description": "Test reports ingested and validated after each expanded task runs.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/testReport" }
         },
         "services": {
           "description": "The service containers each expanded task runs beside.",
@@ -431,9 +441,48 @@
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$"
         },
+        "command": {
+          "description": "Optional container entrypoint/command override, as an argument list.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
         "privileged": {
           "description": "When true, requests privileged execution for this service container (for example, nested container runtimes inside VM-isolated sandboxes). Defaults to false.",
           "type": "boolean"
+        }
+      }
+    },
+    "testReport": {
+      "description": "Test report files produced by a task and optional assertions enforced after the task runs.",
+      "type": "object",
+      "required": ["format", "paths"],
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "description": "Report encoding format.",
+          "enum": ["junit"]
+        },
+        "paths": {
+          "description": "Workspace-relative file paths or globs locating report files.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "minTests": {
+          "description": "Fail the task when total collected test cases is below this count.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "minPassed": {
+          "description": "Fail the task when passed test cases is below this count.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "forbidSkipPatterns": {
+          "description": "Regular expressions that fail the task when matched by any skipped test case message or body.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
         }
       }
     }

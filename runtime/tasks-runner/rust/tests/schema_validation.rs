@@ -233,6 +233,7 @@ fn shared_common_types_are_identical_between_forge_and_sandbox() {
     let forge_svc = ServiceSpec {
         name: String::from("buildkit"),
         image: String::from("moby/buildkit:v0.18.2-rootless"),
+        command: None,
         env: Some(HashMap::from([(String::from("FOO"), String::from("bar"))])),
         ports: Some(vec![1234]),
         tmpfs_mount: None,

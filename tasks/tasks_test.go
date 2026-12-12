@@ -1263,3 +1263,179 @@ func TestServicePrivilegedRoundTripAndWorkHash(t *testing.T) {
 		t.Fatalf("WorkHash unchanged when Privileged flipped to true: %s", hTrue)
 	}
 }
+
+func TestServiceCommandRoundTripAndWorkHash(t *testing.T) {
+	fEmpty := &File{
+		Version:  FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"integ": {
+				Run:      []string{"go", "test", "./..."},
+				Services: []Service{{Name: "cache", Image: "redis@" + testImage}},
+				Hermetic: true,
+			},
+		},
+	}
+	rawEmpty, err := fEmpty.Encode()
+	if err != nil {
+		t.Fatalf("Encode(empty): %v", err)
+	}
+	if strings.Contains(string(rawEmpty), "command") {
+		t.Fatalf("empty Command should be omitted from JSON:\n%s", rawEmpty)
+	}
+	hEmpty, err := fEmpty.WorkHash("integ")
+	if err != nil {
+		t.Fatalf("WorkHash(empty): %v", err)
+	}
+
+	cmd := []string{"redis-server", "--save", "", "--appendonly", "no"}
+	fCmd := &File{
+		Version:  FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"integ": {
+				Run:      []string{"go", "test", "./..."},
+				Services: []Service{{Name: "cache", Image: "redis@" + testImage, Command: cmd}},
+				Hermetic: true,
+			},
+		},
+	}
+	rawCmd, err := fCmd.Encode()
+	if err != nil {
+		t.Fatalf("Encode(command): %v", err)
+	}
+	if !strings.Contains(string(rawCmd), `"command"`) {
+		t.Fatalf("Command missing from JSON:\n%s", rawCmd)
+	}
+	decoded, err := Decode(rawCmd)
+	if err != nil {
+		t.Fatalf("Decode(command): %v", err)
+	}
+	gotCmd := decoded.Tasks["integ"].Services[0].Command
+	if len(gotCmd) != len(cmd) {
+		t.Fatalf("decoded Service.Command = %v, want %v", gotCmd, cmd)
+	}
+	for i := range cmd {
+		if gotCmd[i] != cmd[i] {
+			t.Fatalf("decoded Service.Command[%d] = %q, want %q", i, gotCmd[i], cmd[i])
+		}
+	}
+	hCmd, err := decoded.WorkHash("integ")
+	if err != nil {
+		t.Fatalf("WorkHash(command): %v", err)
+	}
+	if hCmd == hEmpty {
+		t.Fatalf("WorkHash unchanged when Command added: %s", hCmd)
+	}
+
+	// Empty command array must be rejected by JSON schema (minItems: 1).
+	emptyArrJSON := []byte(`{"version":2,"image":"` + testImage + `","platform":"linux/amd64","tasks":{"integ":{"run":["go","test"],"services":[{"name":"cache","image":"redis@` + testImage + `","command":[]}],"hermetic":true}}}`)
+	if _, err := Decode(emptyArrJSON); err == nil {
+		t.Fatalf("Decode accepted empty service command array; expected schema error")
+	}
+}
+
+func TestTestReportsRoundTripAndWorkHash(t *testing.T) {
+	fEmpty := &File{
+		Version:  FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"unit": {
+				Run:      []string{"go", "test", "./..."},
+				Hermetic: true,
+			},
+		},
+	}
+	rawEmpty, err := fEmpty.Encode()
+	if err != nil {
+		t.Fatalf("Encode(empty): %v", err)
+	}
+	if strings.Contains(string(rawEmpty), "testReports") {
+		t.Fatalf("omitted testReports must not appear in JSON:\n%s", rawEmpty)
+	}
+	hEmpty, err := fEmpty.WorkHash("unit")
+	if err != nil {
+		t.Fatalf("WorkHash(empty): %v", err)
+	}
+
+	fReports := &File{
+		Version:  FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"unit": {
+				Run: []string{"go", "test", "./..."},
+				TestReports: []TestReport{
+					{
+						Format:             TestReportJUnit,
+						Paths:              []string{"reports/junit.xml"},
+						MinTests:           5,
+						MinPassed:          4,
+						ForbidSkipPatterns: []string{"no database", "credential missing"},
+					},
+				},
+				Hermetic: true,
+			},
+		},
+	}
+	rawReports, err := fReports.Encode()
+	if err != nil {
+		t.Fatalf("Encode(reports): %v", err)
+	}
+	decoded, err := Decode(rawReports)
+	if err != nil {
+		t.Fatalf("Decode(reports): %v", err)
+	}
+	got := decoded.Tasks["unit"].TestReports
+	if len(got) != 1 || got[0].Format != TestReportJUnit || got[0].MinTests != 5 || got[0].MinPassed != 4 || len(got[0].ForbidSkipPatterns) != 2 {
+		t.Fatalf("decoded TestReports = %+v", got)
+	}
+	hReports, err := decoded.WorkHash("unit")
+	if err != nil {
+		t.Fatalf("WorkHash(reports): %v", err)
+	}
+	if hReports == hEmpty {
+		t.Fatalf("WorkHash unchanged when TestReports added: %s", hReports)
+	}
+
+	// Version 1 rejects testReports on both File and Plan.
+	v1Raw := strings.Replace(string(rawReports), `"version": 2`, `"version": 1`, 1)
+	if _, err := Decode([]byte(v1Raw)); err == nil || !strings.Contains(err.Error(), "version 1") {
+		t.Fatalf("v1 Decode(testReports) = %v, want version 1 error", err)
+	}
+
+	key := strings.Repeat("ab", 32)
+	plan := &Plan{
+		Version:    PlanVersion,
+		KeyVersion: "4:sha256",
+		Commit:     strings.Repeat("1", 40),
+		Order:      []string{"go-test-api"},
+		Tasks: map[string]PlanTask{
+			"go-test-api": {
+				WorkHash: hReports,
+				Key:      &key,
+				Family:   "go-test",
+				Unit:     "api",
+				UnitDir:  "services/api",
+				Run:      []string{"go", "test", "./..."},
+				TestReports: []TestReport{
+					{Format: TestReportJUnit, Paths: []string{"reports/api/junit.xml"}, MinTests: 1},
+				},
+			},
+		},
+	}
+	planBytes, err := plan.Encode()
+	if err != nil {
+		t.Fatalf("Plan.Encode: %v", err)
+	}
+	decodedPlan, err := DecodePlan(planBytes)
+	if err != nil {
+		t.Fatalf("DecodePlan: %v", err)
+	}
+	if len(decodedPlan.Tasks["go-test-api"].TestReports) != 1 {
+		t.Fatalf("decoded PlanTask.TestReports = %+v", decodedPlan.Tasks["go-test-api"].TestReports)
+	}
+}

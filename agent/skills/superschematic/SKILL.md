@@ -13,9 +13,9 @@ Before writing boilerplate, check `superschematic catalog capabilities` or the t
 
 **Declare in schemas (never hand-write or edit `<schemas-root>/dist/`):**
 - Tables, DDL, migrations, `@query` typed SQL reports (`queries verify`), `@projection` read views, and `@seedRows`
-- Scalar validation (`superschematic catalog scalars`) and `Validate<T, {...}>`
+- Scalar validation (`superschematic catalog scalars`), `Validate<T, {...}>`, `@jsonField` structs, `Relation<T>`, and `@strictJSON` closed input contracts
 - Request/response DTOs, `@source(Table)` views, and `@tableOperation()` CRUD handlers
-- Routing, argument decoding, `@paginated` / `SortBy` / `SearchQuery` / `FilterBy`, `@subscribable` live feeds, `@idempotent`, `@rateLimit`, webhook signatures, MCP tasks and events (`@mcp({ task })`, `@mcpEvents`)
+- Routing, argument decoding, `@paginated` / `SortBy` / `SearchQuery` / `FilterBy`, `@subscribable` live feeds, `@idempotent`, `@rateLimit`, `@bodyLimit`, `@timeout`, webhook signatures, MCP tasks and events (`@mcp({ task })`, `@mcpEvents`)
 - Auth, `@userSessions` (cookies/API keys/OAuth 2.1), `@requirePermission`, `@audience`, `@tenantScoped` RLS, `@auditChain`, `@erasureRoot`
 - Stateful table behaviors (`Workflow`, `Timers`, `Reactions`, `Approvals`, `Lease`, `Budget`, `Comments`, `Moderation`, `Collaborative`, etc.) and their workers' event sinks
 - `@job`, `@queue`, `@worker`, `@deriver`, `@searchable`, `@notifier`, `@party`, `@agents`, `@mcp` tools, `@envVars`, Dockerfiles, CI, and `@stack` deploys
@@ -53,8 +53,8 @@ superschematic stack dev schemas/services/<stack>     # run stack locally with D
 superschematic migrate plan schemas/services/<db> --from-ref origin/main
 ```
 
-1. **Edit schemas** using scalars first, then wrappers/decorators.
-2. **Check before building.** Compiler diagnostics name the exact field, fix, and decision record (`(D34)`). Fix the schema rather than working around errors in app code; treat `check`'s warnings (MCP tool sprawl, prompt boosters in `@docs`, missing workers) as work to do. Inspect compiler input with `superschematic build <dir> --emit-ir | jq` when output is unexpected.
+1. **Edit schemas** using narrow scalars first, then `Validate` bounds, `@strictJSON`, relations, `@stateMachine`, and traffic controls (`references/modeling-and-validation.md`).
+2. **Check before building.** Compiler diagnostics name the exact field, fix, and decision record (`(D34)`). Fix the schema rather than working around errors in app code; treat `check`'s warnings (narrower built-in scalars, unkeyed `@subscribable` watches, MCP tool sprawl, prompt boosters in `@docs`, missing workers) as work to do. Inspect compiler input with `superschematic build <dir> --emit-ir | jq` when output is unexpected.
 3. **Implement against generated interfaces.** `build --scaffold` (or a stack build) creates starter packages at `{go,typescript,rust}/<service>` whose methods answer 501 until you fill them, and never writes a scaffolded package again: when the build warns that its `package.json` or `Cargo.toml` lacks a dependency, add the line it names. Construct branded scalars via `parse<Scalar>Strict` / `normalize<Scalar>Strict`, never type casts.
 4. **Verify end-to-end** against generated SDKs and `stack dev` (its console shows tables, queues, jobs and traces).
 5. **Plan migrations** for any table holding data: `migrate plan` shows expand/contract steps and hazards. Without a checkout, `migrate plan --documents <db .schema.json files> --from <model.json>` plans from `format --to=json` output and the model `superschematic-migrate status --model` prints.
@@ -95,6 +95,7 @@ Run targeted lookups rather than reading entire catalogs:
 
 | File | When to read |
 | --- | --- |
+| `references/modeling-and-validation.md` | Choosing scalars (and avoiding pitfalls like `Network.Url` vs `Network.Uri`), replacing `Generic.JSON` with `@jsonField`/`Variant`/`Record`, `Validate<T, C>` on lists/maps/query params/nullable strings (RE2 syntax), `@strictJSON`, `@bodyLimit`/`@rateLimit`/`@timeout`, `Relation<T>`, typed `@envVars` |
 | `references/data-and-storage.md` | DB tables, `@query`, `@projection`, `@stateMachine`, `@fenced`, `@optimistic`, soft delete, vectors, `Encrypted<T>`, `Mergeable`, `Aliased`, `@references`, `@attachments`, buckets (S3/Azure/local), `@versionGraph`, memory stores, the lake extension, SQLite/D1, module boundaries |
 | `references/auth-tenancy-and-compliance.md` | `@userSessions`, API keys, OAuth 2.1, `oidc`, `keyauth`, `@tenantScoped` RLS, `@audience`, `@auditChain`, `@erasureRoot`, conformance tracing, `@envVars` |
 | `references/api-realtime-and-mcp.md` | `@tableOperation`, `@paginated`/`FilterBy`/`SortBy`, `@subscribable` feeds, replicas & React hooks, `@idempotent`, `@rateLimit`, `@job`/`@queue`/`@worker`, `@mcp` tools, MCP Tasks/Events, the standalone bundle, `@app`/Topcoat, JSON serialization |

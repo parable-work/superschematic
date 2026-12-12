@@ -74,6 +74,7 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 		}
 		task.Uses = renderUses(t.Uses)
 		task.Outputs = renderOutputs(t.Outputs)
+		task.TestReports = renderTestReports(t.TestReports)
 		task.Services = renderServices(t.Services)
 		if task.Sections, err = canonicalSections(t.Sections); err != nil {
 			return nil, fmt.Errorf("task %s sections: %w", t.Name, err)
@@ -125,6 +126,7 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 			fam.Uses = renderUses(f.Uses)
 			fam.After = renderFamilyAfter(f.After)
 			fam.Outputs = renderOutputs(f.Outputs)
+			fam.TestReports = renderTestReports(f.TestReports)
 			fam.Services = renderServices(f.Services)
 			if fam.Sections, err = canonicalSections(f.Sections); err != nil {
 				return nil, fmt.Errorf("task family %s sections: %w", f.Name, err)
@@ -292,9 +294,35 @@ func renderServices(services []ir.TaskService) []tasks.Service {
 	}
 	out := make([]tasks.Service, 0, len(services))
 	for _, svc := range services {
-		out = append(out, tasks.Service{Name: svc.Name, Image: svc.Image, Privileged: svc.Privileged})
+		out = append(out, tasks.Service{
+			Name:       svc.Name,
+			Image:      svc.Image,
+			Command:    append([]string(nil), svc.Command...),
+			Privileged: svc.Privileged,
+		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func renderTestReports(reports []ir.TaskTestReport) []tasks.TestReport {
+	if len(reports) == 0 {
+		return nil
+	}
+	out := make([]tasks.TestReport, 0, len(reports))
+	for _, rep := range reports {
+		rendered := tasks.TestReport{
+			Format:             string(rep.Format),
+			Paths:              sortedStrings(rep.Paths),
+			MinTests:           rep.MinTests,
+			MinPassed:          rep.MinPassed,
+			ForbidSkipPatterns: append([]string(nil), rep.ForbidSkipPatterns...),
+		}
+		if len(rendered.ForbidSkipPatterns) == 0 {
+			rendered.ForbidSkipPatterns = nil
+		}
+		out = append(out, rendered)
+	}
 	return out
 }
 

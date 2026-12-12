@@ -254,7 +254,31 @@ export type Output =
 export type Service = {
   readonly name: string;
   readonly image: `${string}@sha256:${string}`;
+  /** Optional container entrypoint/command override (argument list). */
+  readonly command?: readonly [string, ...string[]];
   readonly privileged?: boolean;
+};
+
+/** Supported test-report formats evaluated after a task exits. */
+export type TestReportFormat = "junit";
+
+/**
+ * One declared test report to ingest and validate after a task runs.
+ * Paths are workspace-relative files or globs (and may use `{unit}`,
+ * `{unit.dir}`, `{unit.file}`, `{platform}`, `{platform.os}`, and
+ * `{platform.arch}` in families and multi-platform tasks).
+ */
+export type TestReport = {
+  /** Report format (`"junit"` for JUnit XML). */
+  readonly format: TestReportFormat;
+  /** Workspace-relative file paths or globs locating report files produced by the task. */
+  readonly paths: readonly [string, ...string[]];
+  /** Fail the task if total collected test cases is below this count. */
+  readonly minTests?: number;
+  /** Fail the task if passed test cases is below this count. */
+  readonly minPassed?: number;
+  /** Fail the task if any skipped test case's skip message or body matches one of these regex patterns. */
+  readonly forbidSkipPatterns?: readonly string[];
 };
 
 /** Each registered section's part, with any other section as an object. */
@@ -298,6 +322,8 @@ export type TaskOptions = {
   readonly after?: readonly TaskClass[];
   /** The named results the task declares. */
   readonly outputs?: readonly Output[];
+  /** Test reports ingested and validated after the task runs. */
+  readonly testReports?: readonly TestReport[];
   /** The service containers the task runs beside. */
   readonly services?: readonly Service[];
   /** The environment the command starts with. */
@@ -348,6 +374,8 @@ export type TaskFamilyOptions = {
   readonly after?: readonly FamilyAfter[];
   /** The named results each unit declares. Output paths may use `{unit}`, `{unit.dir}`, and `{unit.file}`. */
   readonly outputs?: readonly Output[];
+  /** Test reports ingested and validated after each unit runs. Report paths may use `{unit}`, `{unit.dir}`, and `{unit.file}`. */
+  readonly testReports?: readonly TestReport[];
   /** The service containers each unit runs beside. */
   readonly services?: readonly Service[];
   /** The environment each unit's command starts with. Values may use `{unit}`, `{unit.dir}`, and `{unit.file}`. */

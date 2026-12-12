@@ -312,7 +312,7 @@ task's in the plan (which carries a family member's merged sections).
 | `memoryGb` | `1` | memory the task claims |
 | `timeoutSeconds` | `1800` | the task's timeout |
 | `tier` | `ci` | the task's tier |
-| `services` | none | sidecar containers: `name`, `image`, and optional `env`, `ports`, `tmpfsMount`, `rootlessBuilder`, `privileged`, `runAsUser`, `runAsGroup`, `ephemeralMounts` (`mountPath`, `sizeLimitGib`) and `resources` |
+| `services` | none | sidecar containers: `name`, `image`, and optional `command`, `env`, `ports`, `tmpfsMount`, `rootlessBuilder`, `privileged`, `runAsUser`, `runAsGroup`, `ephemeralMounts` (`mountPath`, `sizeLimitGib`) and `resources` |
 
 Sidecars come from this section. The task's own `services` work field is
 not sent to the forge.
@@ -333,6 +333,18 @@ The report's summary is `state=<state> exit_code=<code>` followed by
 execution carries a `jwt` or `pqc_jwt` attestation) or `executor=host`, then
 the log's tail: 20 lines on a pass, and on a failure 60 lines within
 8 KiB, starting `... (truncated; full log: <N> bytes)` when cut.
+
+## Test reports
+
+A task or task family may declare `testReports` (with `format: "junit"`,
+workspace-relative `paths` or globs, and optional `minTests`, `minPassed`, and
+`forbidSkipPatterns` regex assertions). After a task finishes under either
+`--executor sandbox` or `--executor host`, the runner ingests the matching
+JUnit XML files, appends a structured summary line
+(`test_reports: total=... passed=... failed=... errors=... skipped=... duration_ms=... files=...`)
+to the check summary, and marks a zero-exit check `failed` (with each
+`test_report_violation:` line and no outputs uploaded) if any declared report
+is missing, unreadable, or violates an assertion.
 
 ## Health and status
 
@@ -372,7 +384,7 @@ trace root.
 | Span | Parent | Key attributes |
 | --- | --- | --- |
 | `ci.plan` | `CheckClaim.traceparent` (when valid) | `ci.task.name`, `ci.task.tier`, `ci.check.id`, `ci.change.id`, `ci.sha`, `ci.runner.name`, `ci.runner.pool`, `ci.executor`, `ci.check.outcome`, `ci.check.reused` |
-| `ci.check` | `CheckClaim.traceparent` (when valid) | Same as `ci.plan` |
+| `ci.check` | `CheckClaim.traceparent` (when valid) | Same as `ci.plan`, plus `ci.test.total`, `ci.test.passed`, `ci.test.failed`, `ci.test.errors`, `ci.test.skipped`, `ci.test.duration_ms` and `ci.test.assertion_passed` when the task declares `testReports` |
 | `ci.pod.provision` | `ci.plan` / `ci.check` | Propagates `traceparent` HTTP header on `POST /api/v1/pods` |
 | `ci.bundle.fetch` | `ci.plan` / `ci.check` | `ci.cache.hit`, `ci.transfer.bytes` |
 | `ci.outputs.restore` | `ci.check` | `ci.artifact.count`, `ci.transfer.bytes` |
@@ -383,7 +395,7 @@ trace root.
 ### Metrics
 
 Metric labels stay low-cardinality and never carry per-check IDs, change IDs,
-commit SHAs, task names, or individual runner names.
+commit SHAs, task names, file paths, repository names, or individual runner names.
 
 | Metric | Kind | Unit | Attributes |
 | --- | --- | --- | --- |
@@ -392,6 +404,12 @@ commit SHAs, task names, or individual runner names.
 | `ci.phase.duration` | histogram | `s` | `ci.phase`, `ci.runner.pool`, `ci.cache.hit` |
 | `ci.transfer.bytes` | counter | `By` | `ci.transfer.kind`, `ci.cache.hit` |
 | `ci.checks.total` | counter | `1` | `ci.task.tier`, `ci.runner.pool`, `ci.check.outcome`, `ci.check.reused` |
+| `superschematic.ci.test.cases` | counter | `{test}` | `outcome` (`passed`, `failed`, `error`, `skipped`), `format` (`junit`) |
+| `superschematic.ci.test.duration` | histogram | `ms` | `format` (`junit`) |
+
+`superschematic.ci.test.cases`, `superschematic.ci.test.duration`, and the
+`ci.test.*` span attributes are recorded whenever a task declares `testReports`
+and its report is evaluated, whether assertions pass or fail.
 
 ## Configuration
 

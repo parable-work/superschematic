@@ -107,6 +107,9 @@ type TaskDecl struct {
 	// Outputs are the named results the task declares.
 	Outputs []TaskOutput `json:"outputs,omitempty" yaml:"outputs,omitempty"`
 
+	// TestReports are test reports ingested and validated after the task runs.
+	TestReports []TaskTestReport `json:"testReports,omitempty" yaml:"testReports,omitempty"`
+
 	// Services are the service containers the task runs beside, each by
 	// its image's digest.
 	Services []TaskService `json:"services,omitempty" yaml:"services,omitempty"`
@@ -177,6 +180,7 @@ type TaskFamilyDecl struct {
 	Uses          []TaskUse                            `json:"uses,omitempty" yaml:"uses,omitempty"`
 	After         []TaskFamilyAfter                    `json:"after,omitempty" yaml:"after,omitempty"`
 	Outputs       []TaskOutput                         `json:"outputs,omitempty" yaml:"outputs,omitempty"`
+	TestReports   []TaskTestReport                     `json:"testReports,omitempty" yaml:"testReports,omitempty"`
 	Services      []TaskService                        `json:"services,omitempty" yaml:"services,omitempty"`
 	Env           map[string]string                    `json:"env,omitempty" yaml:"env,omitempty"`
 	Image         string                               `json:"image,omitempty" yaml:"image,omitempty"`
@@ -241,9 +245,28 @@ func (o TaskOutput) OutputKeyBy() TaskOutputKeyBy {
 // TaskService is one service container: the name the task reaches it by
 // and its image, `<repository>@sha256:<64 hex>`.
 type TaskService struct {
-	Name       string `json:"name" yaml:"name"`
-	Image      string `json:"image" yaml:"image"`
-	Privileged bool   `json:"privileged,omitempty" yaml:"privileged,omitempty"`
+	Name       string   `json:"name" yaml:"name"`
+	Image      string   `json:"image" yaml:"image"`
+	Command    []string `json:"command,omitempty" yaml:"command,omitempty"`
+	Privileged bool     `json:"privileged,omitempty" yaml:"privileged,omitempty"`
+}
+
+// TaskTestReportFormat identifies the encoding of a declared test report.
+type TaskTestReportFormat string
+
+// Supported test report formats.
+const (
+	TaskTestReportJUnit TaskTestReportFormat = "junit"
+)
+
+// TaskTestReport declares test report files produced by a task and optional
+// assertions enforced after the task runs.
+type TaskTestReport struct {
+	Format             TaskTestReportFormat `json:"format" yaml:"format"`
+	Paths              []string             `json:"paths" yaml:"paths"`
+	MinTests           int                  `json:"minTests,omitempty" yaml:"minTests,omitempty"`
+	MinPassed          int                  `json:"minPassed,omitempty" yaml:"minPassed,omitempty"`
+	ForbidSkipPatterns []string             `json:"forbidSkipPatterns,omitempty" yaml:"forbidSkipPatterns,omitempty"`
 }
 
 // Tasks is what a Tasks schema declares, assembled by [TasksOf].
@@ -277,19 +300,20 @@ type Task struct {
 	Class string
 	File  string
 
-	Run       []string
-	Inputs    []TaskInput
-	Uses      []TaskUse
-	After     []string
-	Outputs   []TaskOutput
-	Services  []TaskService
-	Env       map[string]string
-	Image     string
-	Toolchain string
-	Platform  string
-	Platforms []string
-	Hermetic  bool
-	Sections  map[string]map[string]any
+	Run         []string
+	Inputs      []TaskInput
+	Uses        []TaskUse
+	After       []string
+	Outputs     []TaskOutput
+	TestReports []TaskTestReport
+	Services    []TaskService
+	Env         map[string]string
+	Image       string
+	Toolchain   string
+	Platform    string
+	Platforms   []string
+	Hermetic    bool
+	Sections    map[string]map[string]any
 
 	// OwnImage, OwnToolchain, and OwnPlatform report that the task names its
 	// own image, toolchain, or platform, not the file's default.
@@ -315,6 +339,7 @@ type TaskFamily struct {
 	Uses          []TaskUse
 	After         []TaskFamilyAfter
 	Outputs       []TaskOutput
+	TestReports   []TaskTestReport
 	Services      []TaskService
 	Env           map[string]string
 	Image         string
@@ -523,6 +548,7 @@ func TasksOf(schema *Schema) *Tasks {
 				Run:          decl.Run,
 				Inputs:       decl.Inputs,
 				Outputs:      decl.Outputs,
+				TestReports:  decl.TestReports,
 				Services:     decl.Services,
 				Env:          decl.Env,
 				Image:        decl.Image,
@@ -558,6 +584,7 @@ func TasksOf(schema *Schema) *Tasks {
 				Run:          decl.Run,
 				Inputs:       decl.Inputs,
 				Outputs:      decl.Outputs,
+				TestReports:  decl.TestReports,
 				Services:     decl.Services,
 				Env:          decl.Env,
 				Image:        decl.Image,

@@ -96,6 +96,16 @@ fn parse_service_spec(val: &Value) -> Option<ServiceSpec> {
     if name.is_empty() || image.is_empty() {
         return None;
     }
+    let command = obj
+        .get("command")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            let parsed: Option<Vec<String>> = arr
+                .iter()
+                .map(|v| v.as_str().map(ToString::to_string))
+                .collect();
+            parsed.filter(|c| !c.is_empty())
+        });
     let env = obj.get("env").and_then(Value::as_object).and_then(|map| {
         let mut parsed = HashMap::new();
         for (k, v) in map {
@@ -146,6 +156,7 @@ fn parse_service_spec(val: &Value) -> Option<ServiceSpec> {
     Some(ServiceSpec {
         name: name.to_string(),
         image: image.to_string(),
+        command,
         env,
         ports: ports.filter(|p| !p.is_empty()),
         tmpfs_mount,
@@ -168,6 +179,7 @@ fn merge_task_services(target: &mut Vec<ServiceSpec>, declared: &[TaskService]) 
             .map(|svc| ServiceSpec {
                 name: svc.name.clone(),
                 image: svc.image.clone(),
+                command: (!svc.command.is_empty()).then(|| svc.command.clone()),
                 env: None,
                 ports: None,
                 tmpfs_mount: None,
@@ -182,8 +194,13 @@ fn merge_task_services(target: &mut Vec<ServiceSpec>, declared: &[TaskService]) 
         return;
     }
     for svc in target.iter_mut() {
-        if svc.privileged.is_none() && declared.iter().any(|d| d.name == svc.name && d.privileged) {
-            svc.privileged = Some(true);
+        if let Some(d) = declared.iter().find(|d| d.name == svc.name) {
+            if svc.command.is_none() && !d.command.is_empty() {
+                svc.command = Some(d.command.clone());
+            }
+            if svc.privileged.is_none() && d.privileged {
+                svc.privileged = Some(true);
+            }
         }
     }
 }

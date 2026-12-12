@@ -70,7 +70,12 @@ export abstract class Lint {}
   outputs: [{ name: "image", kind: "image" }],
   services: [
     { name: "postgres", image: "postgres@sha256:1111111111111111111111111111111111111111111111111111111111111111" },
-    { name: "dind", image: "docker@sha256:2222222222222222222222222222222222222222222222222222222222222222", privileged: true }
+    {
+      name: "dind",
+      image: "docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      command: ["dockerd", "--host=tcp://0.0.0.0:2375", "--tls=false"],
+      privileged: true
+    }
   ],
   env: { CGO_ENABLED: "1" },
   hermetic: false,
@@ -350,3 +355,40 @@ export abstract class TaskEmptyPlatforms {}
 // @ts-expect-error platform profile sections checks registered section types
 @tasks({ platforms: { "darwin/arm64": { sections: { forge: { tier: "weekly" } } } } })
 export abstract class BadPlatformProfileSection {}
+
+// --- Test reports ---
+
+@task({
+  run: ["go", "test", "./..."],
+  testReports: [
+    {
+      format: "junit",
+      paths: ["reports/junit.xml", "reports/**/*.xml"],
+      minTests: 10,
+      minPassed: 9,
+      forbidSkipPatterns: ["missing\\s+credential", "docker not available"]
+    }
+  ]
+})
+export abstract class TaskWithTestReports {}
+
+@taskFamily({
+  over: { kind: "go-module" },
+  run: ["go", "test", "./{unit.dir}/..."],
+  testReports: [
+    {
+      format: "junit",
+      paths: ["reports/{unit}/junit.xml"],
+      minTests: 1
+    }
+  ]
+})
+export abstract class FamilyWithTestReports {}
+
+// @ts-expect-error testReports format must be "junit"
+@task({ run: ["true"], testReports: [{ format: "tap", paths: ["out.tap"] }] })
+export abstract class TaskBadTestReportFormat {}
+
+// @ts-expect-error testReports paths must be non-empty
+@task({ run: ["true"], testReports: [{ format: "junit", paths: [] }] })
+export abstract class TaskEmptyTestReportPaths {}

@@ -8959,6 +8959,13 @@
           },
           "type": "array"
         },
+        "testReports": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskTestReport"
+          },
+          "type": "array"
+        },
         "toolchain": {
           "default": "",
           "type": "string"
@@ -9075,6 +9082,13 @@
           "default": [],
           "items": {
             "$ref": "#/$defs/TaskService"
+          },
+          "type": "array"
+        },
+        "testReports": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskTestReport"
           },
           "type": "array"
         },
@@ -9273,6 +9287,13 @@
     "TaskService": {
       "additionalProperties": false,
       "properties": {
+        "command": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "image": {
           "type": "string"
         },
@@ -9287,6 +9308,40 @@
       "required": [
         "name",
         "image"
+      ],
+      "type": "object"
+    },
+    "TaskTestReport": {
+      "additionalProperties": false,
+      "properties": {
+        "forbidSkipPatterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "format": {
+          "type": "string"
+        },
+        "minPassed": {
+          "default": 0,
+          "type": "integer"
+        },
+        "minTests": {
+          "default": 0,
+          "type": "integer"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "format",
+        "paths"
       ],
       "type": "object"
     },

@@ -70,9 +70,26 @@ scalars the shop uses become:
 | --- | --- | --- | --- | --- |
 | `Identity.UUID` | `IdentityUUID` (a `uuid.UUID`) | `IdentityUUID` (a branded `string`) | `str` | `superscalar::Uuid` |
 | `Identity.Name`, `Identity.Slug`, `Contact.Email`, `Contact.PhoneNumber` | a named `string` type | a branded `string` (`IdentityName`, ...) | `str` | `String` |
-| `Generic.Int64` | `GenericInt64` (an `int64`) | `GenericInt64` (a `number`) | `int` | `i64` |
+| `Network.Uri`, `Network.Url`, `Crypto.SHA256`, `Auth.JWT` | a named `string` type | a branded `string` | `str` | `String` |
+| `Generic.Int64`, `Network.Port`, `File.SizeBytes`, `Temporal.Seconds` | a named `int64` type | a branded `number` (or `number`) | `int` | `i64` |
 | `Temporal.DateTime` | `TemporalDateTime` (a `time.Time`) | `TemporalDateTime` (a `Date`) | `datetime` | `superscalar::DateTime` |
 | `string`, `number`, `boolean` | `string`, `float64`, `bool` | the same | `str`, `float`, `bool` | `String`, `f64`, `bool` |
+
+- Pick the narrowest built-in scalar before reaching for `string` or
+  `Generic.Int64` ([Scalars](/superschematic/reference/scalars/), or
+  `superschematic catalog scalars`). Pay attention to format semantics:
+  - `Network.Url` requires `http://` or `https://` and a dot in the host,
+    so it refuses `localhost`, single-label service names, and non-HTTP
+    schemes (`postgres://`, `redis://`, `s3://`). Use `Network.Uri` for
+    local endpoints or connection strings.
+  - `Crypto.SHA256` accepts bare 64-character lowercase hex with no
+    `sha256:` prefix.
+  - `Temporal.Seconds`, `Temporal.Milliseconds`, `Temporal.Minutes`,
+    `Temporal.Hours` and `Temporal.Days` are signed integers with no
+    built-in range; wrap them with `Validate<Temporal.Seconds, { min, max }>`
+    when negative or unbounded values are invalid.
+  - Every scalar composes with `Validate<Scalar, { ... }>` to tighten its
+    bounds.
 
 - `Generic.Int64` is limited to JavaScript's safe-integer range, so a value
   means the same in TypeScript as elsewhere.
@@ -237,9 +254,9 @@ its lines and checks the country code:
 
 | Constraint | Applies to |
 | --- | --- |
-| `min`, `max` | numbers |
-| `minLength`, `maxLength`, `pattern` | strings; lengths count and patterns match Unicode code points, and a pattern is RE2's syntax, as Go's `regexp` reads it: its `\d`, `\w`, `\s` and `\b` are ASCII classes |
-| `listMin`, `listMax` | lists (`Validate<T[], { ... }>`); `[]` satisfies a required list |
+| `min`, `max` | numbers and numeric scalars (e.g. `Temporal.Seconds`, `File.SizeBytes`) |
+| `minLength`, `maxLength`, `pattern` | strings and string scalars; lengths count and patterns match Unicode code points, and a pattern is RE2's syntax, as Go's `regexp` reads it: its `\d`, `\w`, `\s` and `\b` are ASCII classes, and lookaheads/backreferences are refused |
+| `listMin`, `listMax` | lists (`Validate<T[], { ... }>`, where `[]` satisfies a required list) and maps (`Validate<Record<string, T>, { ... }>`, bounding entry count while value rules check each map value) |
 | `uploadMaxBytes` | file-upload scalars |
 | `precision`, `scale` | `Generic.Decimal`, a value or each element of a list: at most `scale` digits after the point, 0 unless set, and at most `precision - scale` before it; a DB column is `NUMERIC(p,s)` |
 | `dimensions` | `Embedding.Vector`, a value or each element of a list: exactly that many numbers; a DB column is pgvector's `vector(n)` |
@@ -255,6 +272,19 @@ tags: Validate<Validate<string, { minLength: 1; maxLength: 40 }>[], { listMax: 6
 
 The two read the same. A `Validate` around a type that has one adds its
 keys to that type's; a key both set fails the load.
+
+The same applies to maps and query parameters:
+- On `Record<string, T>`, `listMin` and `listMax` bound the number of
+  entries and value constraints (`minLength`, `maxLength`, `pattern`, `min`,
+  `max`) check each map value (`Validate<Record<string, string>, { listMax: 64; maxLength: 256 }>`).
+  Map keys are not constrained by `Validate`; when keys need a strict
+  pattern, validate them in handler code or model a list of `{ key, value }`
+  objects instead.
+- On an API operation, `QueryParam<Validate<...>>` checks query parameters
+  the same way (`QueryParam<Validate<Generic.Int64, { min: 1; max: 100 }>>`).
+- On a nullable string (`Nullable<Validate<string, { maxLength: 256 }>>`),
+  an empty string `""` still passes unless you also set `minLength: 1` (or
+  a non-empty `pattern`).
 
 The build checks a pattern with Go's `regexp`, and the generated
 validators and SDKs and the schema runtimes match it as Go does.
@@ -666,7 +696,7 @@ environment variable, named as the field is:
 
 ```ts
 import { Network } from "superscalar";
-import { Default, Secret } from "@superschematic/schema";
+import { Default, Secret, Validate } from "@superschematic/schema";
 import { envVars } from "@superschematic/schema-config";
 
 export enum Environment {
@@ -676,16 +706,19 @@ export enum Environment {
 
 @envVars
 export abstract class ServiceConfig {
-  DATABASE_URL: Network.Url;
-  JWT_SECRET: Secret<string>;
-  PORT: Default<number, 8080>;
+  DATABASE_URL: Network.Uri;
+  JWT_SECRET: Secret<Validate<string, { minLength: 32 }>>;
+  PORT: Default<Network.Port, 8080>;
   ENVIRONMENT: Default<Environment, Environment.Development>;
 }
 ```
 
-A field is a `string`, a `number` (read as an integer), a `boolean`
-(`true` or `false`), an enum, or a scalar, which runs its validators.
-`Default<T, V>` makes a variable optional; any other field is required.
+Use `Network.Uri` for connection strings (`postgres://`, `redis://`) or
+local endpoints (`http://localhost:8080`), and `Network.Url` for public
+HTTP(S) URLs with a dot-separated host. A field is a `string`, a `number`
+(read as an integer), a `boolean` (`true` or `false`), an enum, or a
+scalar, which runs its validators. `Default<T, V>` makes a variable
+optional; any other field is required.
 
 A schema may put `@envVars` on more than one class when each extends the
 next, as a class that declares a shared secret and the service's settings

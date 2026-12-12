@@ -74,6 +74,11 @@ const (
 	FamilyNameManifest = "manifest"
 )
 
+// Supported test report formats.
+const (
+	TestReportJUnit = "junit"
+)
+
 // PlatformSlug converts a platform string such as `darwin/arm64` into a
 // hyphen-joined name segment (`darwin-arm64`) valid under NamePattern.
 func PlatformSlug(platform string) string {
@@ -146,6 +151,9 @@ type Task struct {
 
 	// Outputs are the named results the task declares.
 	Outputs []Output `json:"outputs,omitempty"`
+
+	// TestReports are test reports ingested and validated after the task runs.
+	TestReports []TestReport `json:"testReports,omitempty"`
 
 	// Services are the service containers the task runs beside.
 	Services []Service `json:"services,omitempty"`
@@ -232,6 +240,7 @@ type Family struct {
 	Uses          []Use                                 `json:"uses,omitempty"`
 	After         []FamilyAfter                         `json:"after,omitempty"`
 	Outputs       []Output                              `json:"outputs,omitempty"`
+	TestReports   []TestReport                          `json:"testReports,omitempty"`
 	Services      []Service                             `json:"services,omitempty"`
 	Env           map[string]string                     `json:"env,omitempty"`
 	Image         string                                `json:"image,omitempty"`
@@ -264,24 +273,36 @@ func (o Output) OutputKeyBy() string {
 
 // Service is one service container, by its image's digest.
 type Service struct {
-	Name       string `json:"name"`
-	Image      string `json:"image"`
-	Privileged bool   `json:"privileged,omitempty"`
+	Name       string   `json:"name"`
+	Image      string   `json:"image"`
+	Command    []string `json:"command,omitempty"`
+	Privileged bool     `json:"privileged,omitempty"`
+}
+
+// TestReport declares test report files produced by a task and optional
+// assertions enforced after the task runs.
+type TestReport struct {
+	Format             string   `json:"format"`
+	Paths              []string `json:"paths"`
+	MinTests           int      `json:"minTests,omitempty"`
+	MinPassed          int      `json:"minPassed,omitempty"`
+	ForbidSkipPatterns []string `json:"forbidSkipPatterns,omitempty"`
 }
 
 // Work is the work fields of a task with the image or toolchain and the
 // platform in effect: what the work hash covers.
 type Work struct {
-	Run       []string          `json:"run"`
-	Inputs    []Input           `json:"inputs,omitempty"`
-	Uses      []Use             `json:"uses,omitempty"`
-	Outputs   []Output          `json:"outputs,omitempty"`
-	Services  []Service         `json:"services,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	Image     string            `json:"image,omitempty"`
-	Toolchain string            `json:"toolchain,omitempty"`
-	Platform  string            `json:"platform,omitempty"`
-	Hermetic  bool              `json:"hermetic"`
+	Run         []string          `json:"run"`
+	Inputs      []Input           `json:"inputs,omitempty"`
+	Uses        []Use             `json:"uses,omitempty"`
+	Outputs     []Output          `json:"outputs,omitempty"`
+	TestReports []TestReport      `json:"testReports,omitempty"`
+	Services    []Service         `json:"services,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	Image       string            `json:"image,omitempty"`
+	Toolchain   string            `json:"toolchain,omitempty"`
+	Platform    string            `json:"platform,omitempty"`
+	Hermetic    bool              `json:"hermetic"`
 }
 
 // ResolveEnv returns the effective (image, toolchain) digests for a task or
@@ -361,16 +382,17 @@ func (f *File) PlatformOfFamily(name string) string {
 func (f *File) Work(name string) Work {
 	task := f.Tasks[name]
 	return Work{
-		Run:       task.Run,
-		Inputs:    task.Inputs,
-		Uses:      task.Uses,
-		Outputs:   task.Outputs,
-		Services:  task.Services,
-		Env:       task.Env,
-		Image:     f.ImageOf(name),
-		Toolchain: f.ToolchainOf(name),
-		Platform:  f.PlatformOf(name),
-		Hermetic:  task.Hermetic,
+		Run:         task.Run,
+		Inputs:      task.Inputs,
+		Uses:        task.Uses,
+		Outputs:     task.Outputs,
+		TestReports: task.TestReports,
+		Services:    task.Services,
+		Env:         task.Env,
+		Image:       f.ImageOf(name),
+		Toolchain:   f.ToolchainOf(name),
+		Platform:    f.PlatformOf(name),
+		Hermetic:    task.Hermetic,
 	}
 }
 
@@ -444,6 +466,9 @@ func Decode(data []byte) (*File, error) {
 			}
 			if len(task.Platforms) > 0 {
 				return nil, fmt.Errorf("task file: version 1 does not support platforms on task %q; use version %d", name, FileVersion)
+			}
+			if len(task.TestReports) > 0 {
+				return nil, fmt.Errorf("task file: version 1 does not support testReports on task %q; use version %d", name, FileVersion)
 			}
 			for _, out := range task.Outputs {
 				if out.KeyBy != "" {
@@ -562,17 +587,18 @@ type PlanTask struct {
 	// single-platform hand-written tasks. SourceTask, Platform, Image, and
 	// Toolchain are populated on tasks expanded from multi-platform tasks or
 	// families (#1142).
-	Family     string            `json:"family,omitempty"`
-	Unit       string            `json:"unit,omitempty"`
-	UnitDir    string            `json:"unitDir,omitempty"`
-	UnitFile   string            `json:"unitFile,omitempty"`
-	SourceTask string            `json:"sourceTask,omitempty"`
-	Platform   string            `json:"platform,omitempty"`
-	Image      string            `json:"image,omitempty"`
-	Toolchain  string            `json:"toolchain,omitempty"`
-	Run        []string          `json:"run,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Outputs    []Output          `json:"outputs,omitempty"`
+	Family      string            `json:"family,omitempty"`
+	Unit        string            `json:"unit,omitempty"`
+	UnitDir     string            `json:"unitDir,omitempty"`
+	UnitFile    string            `json:"unitFile,omitempty"`
+	SourceTask  string            `json:"sourceTask,omitempty"`
+	Platform    string            `json:"platform,omitempty"`
+	Image       string            `json:"image,omitempty"`
+	Toolchain   string            `json:"toolchain,omitempty"`
+	Run         []string          `json:"run,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	Outputs     []Output          `json:"outputs,omitempty"`
+	TestReports []TestReport      `json:"testReports,omitempty"`
 
 	// Sections is the task's part of each section.
 	Sections map[string]json.RawMessage `json:"sections,omitempty"`
@@ -647,7 +673,7 @@ func DecodePlan(data []byte) (*Plan, error) {
 			}
 			if task.Family != "" || task.Unit != "" || task.UnitDir != "" || task.UnitFile != "" ||
 				task.SourceTask != "" || task.Platform != "" || task.Image != "" || task.Toolchain != "" ||
-				task.Run != nil || task.Env != nil || task.Outputs != nil {
+				task.Run != nil || task.Env != nil || task.Outputs != nil || task.TestReports != nil {
 				return nil, fmt.Errorf("plan: version 1 does not support expanded task fields on task %q; use version %d", name, PlanVersion)
 			}
 		}

@@ -9,9 +9,9 @@ use superschematic_tasks::{
     canonical_json, check_path, check_pattern, complete_key, covers, decode_file, decode_plan,
     digest_image, digest_paths, digest_value, has_wildcard, literal_prefix, match_exact,
     may_write_under, platform_slug, split_platform, Await, AwaitedValue, File, Input, Output, Plan,
-    PlanInput, PlanTask, PlatformProfile, Service, Task, TaskKeyState, Use, AWAIT_BY_CONTENT,
-    AWAIT_BY_KEY, FILE_VERSION, INPUT_PATH, OUTPUT_IMAGE, OUTPUT_KEY_BY_CONTENT, OUTPUT_KEY_BY_KEY,
-    OUTPUT_PATHS, OUTPUT_VALUE, PLAN_VERSION,
+    PlanInput, PlanTask, PlatformProfile, Service, Task, TaskKeyState, TestReport, Use,
+    AWAIT_BY_CONTENT, AWAIT_BY_KEY, FILE_VERSION, INPUT_PATH, OUTPUT_IMAGE, OUTPUT_KEY_BY_CONTENT,
+    OUTPUT_KEY_BY_KEY, OUTPUT_PATHS, OUTPUT_VALUE, PLAN_VERSION, TEST_REPORT_JUNIT,
 };
 
 fn sha256_hex(s: &str) -> String {
@@ -187,6 +187,7 @@ fn multi_platform_profiles_toolchain_and_work_hash() {
             uses: vec![],
             after: vec![],
             outputs: vec![],
+            test_reports: vec![],
             services: vec![],
             env: BTreeMap::new(),
             image: String::new(),
@@ -205,6 +206,7 @@ fn multi_platform_profiles_toolchain_and_work_hash() {
             uses: vec![],
             after: vec![],
             outputs: vec![],
+            test_reports: vec![],
             services: vec![],
             env: BTreeMap::new(),
             image: String::new(),
@@ -231,6 +233,7 @@ fn multi_platform_profiles_toolchain_and_work_hash() {
                 paths: vec!["dist/{platform.os}-{platform.arch}/app".into()],
                 key_by: OUTPUT_KEY_BY_CONTENT.into(),
             }],
+            test_reports: vec![],
             services: vec![],
             env: BTreeMap::new(),
             image: String::new(),
@@ -329,6 +332,7 @@ fn plan_three_key_states_and_strict_refusals() {
             run: Some(vec!["swift".into(), "build".into()]),
             env: None,
             outputs: None,
+            test_reports: None,
         },
     );
     tasks.insert(
@@ -362,6 +366,7 @@ fn plan_three_key_states_and_strict_refusals() {
             run: None,
             env: None,
             outputs: None,
+            test_reports: None,
         },
     );
     tasks.insert(
@@ -387,6 +392,7 @@ fn plan_three_key_states_and_strict_refusals() {
             run: None,
             env: None,
             outputs: None,
+            test_reports: None,
         },
     );
 
@@ -746,9 +752,11 @@ fn service_privileged_roundtrip_and_work_hash() {
                 uses: vec![],
                 after: vec![],
                 outputs: vec![],
+                test_reports: vec![],
                 services: vec![Service {
                     name: "dind".into(),
                     image: format!("docker@{img}"),
+                    command: vec![],
                     privileged,
                 }],
                 env: BTreeMap::new(),
@@ -790,4 +798,189 @@ fn service_privileged_roundtrip_and_work_hash() {
     assert!(decoded.tasks["integ"].services[0].privileged);
     let h_true = decoded.work_hash("integ").unwrap();
     assert_ne!(h_true, h_false);
+}
+
+#[test]
+fn service_command_roundtrip_and_work_hash() {
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let make_file = |command: Vec<String>| {
+        let mut tasks = BTreeMap::new();
+        tasks.insert(
+            "integ".to_string(),
+            Task {
+                run: vec!["go".into(), "test".into(), "./...".into()],
+                inputs: vec![],
+                uses: vec![],
+                after: vec![],
+                outputs: vec![],
+                test_reports: vec![],
+                services: vec![Service {
+                    name: "cache".into(),
+                    image: format!("redis@{img}"),
+                    command,
+                    privileged: false,
+                }],
+                env: BTreeMap::new(),
+                image: String::new(),
+                toolchain: String::new(),
+                platform: String::new(),
+                platforms: vec![],
+                hermetic: true,
+                sections: BTreeMap::new(),
+            },
+        );
+        File {
+            version: 2,
+            image: img.into(),
+            toolchain: String::new(),
+            platform: "linux/amd64".into(),
+            platforms: BTreeMap::new(),
+            sections: BTreeMap::new(),
+            tasks,
+            families: BTreeMap::new(),
+        }
+    };
+
+    let f_empty = make_file(vec![]);
+    let raw_empty = String::from_utf8(f_empty.encode().expect("encode empty")).unwrap();
+    assert!(
+        !raw_empty.contains("command"),
+        "empty command must be omitted: {raw_empty}"
+    );
+    let h_empty = f_empty.work_hash("integ").unwrap();
+
+    let cmd: Vec<String> = vec![
+        "redis-server".into(),
+        "--save".into(),
+        "".into(),
+        "--appendonly".into(),
+        "no".into(),
+    ];
+    let f_cmd = make_file(cmd.clone());
+    let raw_cmd = String::from_utf8(f_cmd.encode().expect("encode command")).unwrap();
+    assert!(
+        raw_cmd.contains("\"command\""),
+        "command missing: {raw_cmd}"
+    );
+    let decoded = decode_file(raw_cmd.as_bytes()).expect("decode command");
+    assert_eq!(decoded.tasks["integ"].services[0].command, cmd);
+    let h_cmd = decoded.work_hash("integ").unwrap();
+    assert_ne!(h_cmd, h_empty);
+}
+
+#[test]
+fn test_reports_roundtrip_and_work_hash() {
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let make_file = |reports: Vec<TestReport>| {
+        let mut tasks = BTreeMap::new();
+        tasks.insert(
+            "unit".to_string(),
+            Task {
+                run: vec!["go".into(), "test".into(), "./...".into()],
+                inputs: vec![],
+                uses: vec![],
+                after: vec![],
+                outputs: vec![],
+                test_reports: reports,
+                services: vec![],
+                env: BTreeMap::new(),
+                image: String::new(),
+                toolchain: String::new(),
+                platform: String::new(),
+                platforms: vec![],
+                hermetic: true,
+                sections: BTreeMap::new(),
+            },
+        );
+        File {
+            version: FILE_VERSION,
+            image: img.to_string(),
+            toolchain: String::new(),
+            platform: "linux/amd64".to_string(),
+            platforms: BTreeMap::new(),
+            tasks,
+            families: BTreeMap::new(),
+            sections: BTreeMap::new(),
+        }
+    };
+
+    let f_empty = make_file(vec![]);
+    let raw_empty = String::from_utf8(f_empty.encode().expect("encode empty")).unwrap();
+    assert!(
+        !raw_empty.contains("testReports"),
+        "omitted testReports must stay absent: {raw_empty}"
+    );
+    let h_empty = f_empty.work_hash("unit").unwrap();
+
+    let f_reports = make_file(vec![TestReport {
+        format: TEST_REPORT_JUNIT.into(),
+        paths: vec!["reports/junit.xml".into()],
+        min_tests: 5,
+        min_passed: 4,
+        forbid_skip_patterns: vec!["no database".into(), "credential missing".into()],
+    }]);
+    let raw_reports = String::from_utf8(f_reports.encode().expect("encode reports")).unwrap();
+    let decoded = decode_file(raw_reports.as_bytes()).expect("decode reports");
+    assert_eq!(decoded.tasks["unit"].test_reports.len(), 1);
+    assert_eq!(decoded.tasks["unit"].test_reports[0].min_tests, 5);
+    assert_eq!(decoded.tasks["unit"].test_reports[0].min_passed, 4);
+    let h_reports = decoded.work_hash("unit").unwrap();
+    assert_ne!(h_reports, h_empty);
+
+    // Version 1 refuses testReports.
+    let v1_raw = raw_reports.replace("\"version\": 2", "\"version\": 1");
+    assert!(decode_file(v1_raw.as_bytes()).is_err());
+
+    // PlanTask carries expanded testReports cleanly.
+    let key = "ab".repeat(32);
+    let mut plan_tasks = BTreeMap::new();
+    plan_tasks.insert(
+        "go-test-api".to_string(),
+        PlanTask {
+            work_hash: h_reports,
+            base_work_hash: None,
+            key: Some(key),
+            pre_key: None,
+            awaits: vec![],
+            inputs: vec![],
+            uses: vec![],
+            after: vec![],
+            sections: BTreeMap::new(),
+            family: "go-test".into(),
+            unit: "api".into(),
+            unit_dir: "services/api".into(),
+            unit_file: String::new(),
+            source_task: String::new(),
+            platform: String::new(),
+            image: String::new(),
+            toolchain: String::new(),
+            run: Some(vec!["go".into(), "test".into(), "./...".into()]),
+            env: None,
+            outputs: None,
+            test_reports: Some(vec![TestReport {
+                format: TEST_REPORT_JUNIT.into(),
+                paths: vec!["reports/api/junit.xml".into()],
+                min_tests: 1,
+                min_passed: 0,
+                forbid_skip_patterns: vec![],
+            }]),
+        },
+    );
+    let plan = Plan {
+        version: PLAN_VERSION,
+        key_version: "4:sha256".into(),
+        commit: "1".repeat(40),
+        base: String::new(),
+        order: vec!["go-test-api".into()],
+        tasks: plan_tasks,
+        sections: BTreeMap::new(),
+    };
+    let encoded_plan = plan.encode().expect("encode plan");
+    let decoded_plan = decode_plan(&encoded_plan).expect("decode plan");
+    let reps = decoded_plan.tasks["go-test-api"]
+        .test_reports
+        .as_ref()
+        .expect("plan testReports");
+    assert_eq!(reps.len(), 1);
+    assert_eq!(reps[0].paths, vec!["reports/api/junit.xml"]);
 }

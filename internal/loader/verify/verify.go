@@ -426,6 +426,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkTableOperations(schema, in, r)
 	checkMCPCollisions(schema, r)
 	checkMCPHygiene(schema, in, r)
+	checkSchemaHygiene(schema, in, r)
 	checkSubscribable(schema, in, r)
 	checkVariants(schema, in, r)
 	if kind, ok := reg.Kind(string(schema.Kind)); ok && kind.Verify != nil {

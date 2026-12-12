@@ -1299,3 +1299,543 @@ async fn unreachable_otlp_endpoint_never_fails_check() {
     assert_eq!(processed, 1);
     assert_eq!(reported_ok.load(Ordering::Relaxed), 1);
 }
+
+#[tokio::test]
+async fn host_test_reports_export_otel_metrics_and_span_attributes_for_pass_and_fail() {
+    let (otlp_url, otlp_cap) = start_otlp_receiver().await;
+    let tmp = TempDir::new("host-junit-otel");
+    let toolchain = "sha256:5555555555555555555555555555555555555555555555555555555555555555";
+
+    let pass_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="unit" tests="3" failures="0" errors="0" skipped="1">
+  <testcase classname="math" name="add" time="0.125"/>
+  <testcase classname="math" name="sub" time="0.200"/>
+  <testcase classname="math" name="slow" time="0.100"><skipped message="slow test"/></testcase>
+</testsuite>"#;
+
+    let fail_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="integration" tests="4" failures="1" errors="1" skipped="1">
+  <testcase classname="api" name="ok" time="0.250"/>
+  <testcase classname="api" name="bad" time="0.500"><failure message="boom"/></testcase>
+  <testcase classname="api" name="err" time="0.400"><error message="panic"/></testcase>
+  <testcase classname="api" name="skip" time="0.100"><skipped message="missing fixture"/></testcase>
+</testsuite>"#;
+
+    let task_file = json!({
+        "version": 2,
+        "tasks": {
+            "unit-pass": {
+                "run": [
+                    "sh",
+                    "-c",
+                    format!("mkdir -p reports && cat <<'XML' > reports/junit.xml\n{pass_xml}\nXML")
+                ],
+                "hermetic": true,
+                "toolchain": toolchain,
+                "platform": "darwin/arm64",
+                "testReports": [
+                    {
+                        "format": "junit",
+                        "paths": ["reports/junit.xml"],
+                        "minTests": 2,
+                        "minPassed": 2,
+                        "forbidSkipPatterns": ["missing fixture"]
+                    }
+                ]
+            },
+            "unit-fail-assertion": {
+                "run": [
+                    "sh",
+                    "-c",
+                    format!("mkdir -p reports && cat <<'XML' > reports/junit.xml\n{fail_xml}\nXML")
+                ],
+                "hermetic": true,
+                "toolchain": toolchain,
+                "platform": "darwin/arm64",
+                "testReports": [
+                    {
+                        "format": "junit",
+                        "paths": ["reports/junit.xml"],
+                        "minTests": 2,
+                        "minPassed": 2,
+                        "forbidSkipPatterns": ["missing fixture"]
+                    }
+                ]
+            }
+        }
+    });
+    let (repo_dir, sha) = init_simple_repo(tmp.path(), &task_file);
+    let clone_url = format!("file://{}", repo_dir.display());
+
+    #[derive(Default)]
+    struct State {
+        claims: VecDeque<Value>,
+        reported: Vec<(String, String)>,
+    }
+    let state = Arc::new(Mutex::new(State::default()));
+    {
+        let mut st = state.lock().unwrap();
+        st.claims.push_back(json!({
+            "check": { "id": "chk-pass", "name": "unit-pass", "pipelineRunId": "run-j", "sha": sha },
+            "repository": "acme/junit-demo",
+            "gitCloneUrl": clone_url,
+            "sha": sha,
+            "tier": "pr",
+            "toolchain": toolchain,
+            "platform": "darwin/arm64",
+            "uses": [],
+            "cores": 1,
+            "memoryGb": 1,
+            "timeoutSeconds": 60,
+            "leaseToken": "lease-pass"
+        }));
+        st.claims.push_back(json!({
+            "check": { "id": "chk-fail", "name": "unit-fail-assertion", "pipelineRunId": "run-j", "sha": sha },
+            "repository": "acme/junit-demo",
+            "gitCloneUrl": clone_url,
+            "sha": sha,
+            "tier": "pr",
+            "toolchain": toolchain,
+            "platform": "darwin/arm64",
+            "uses": [],
+            "cores": 1,
+            "memoryGb": 1,
+            "timeoutSeconds": 60,
+            "leaseToken": "lease-fail"
+        }));
+    }
+
+    let forge_st = Arc::clone(&state);
+    let forge_url = start_server(move |req| {
+        let mut st = forge_st.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/runners/register") => {
+                HttpResponse::json(201, json!({ "data": { "id": "r-junit" } }))
+            }
+            ("POST", "/api/runners/claim") => {
+                let next = st.claims.pop_front().unwrap_or(Value::Null);
+                HttpResponse::json(200, json!({ "data": next }))
+            }
+            ("POST", p) if p.ends_with("/report") => {
+                let id = p
+                    .trim_start_matches("/api/checks/")
+                    .trim_end_matches("/report")
+                    .to_string();
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                let result = body
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                st.reported.push((id.clone(), result));
+                HttpResponse::json(200, json!({ "data": { "id": id } }))
+            }
+            ("POST", p) if p.ends_with("/log") => HttpResponse::json(
+                200,
+                json!({ "data": { "nextOffset": 0, "bytesStored": 0 } }),
+            ),
+            ("POST", p) if p.ends_with("/heartbeat") => {
+                HttpResponse::json(200, json!({ "data": { "ok": true } }))
+            }
+            _ => HttpResponse::json(404, json!({ "error": "not found" })),
+        }
+    })
+    .await;
+
+    let store_dir = tmp.path().join("store");
+    let work_dir = tmp.path().join("work");
+    let cfg = RunnerConfig {
+        executor: ExecutorMode::Host,
+        forge_url: forge_url.clone(),
+        forge_token: None,
+        pods_url: String::new(),
+        pods_token: None,
+        pods_template_id: None,
+        pods_base_id: None,
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        cache_mounts: Vec::new(),
+        image_map: BTreeMap::new(),
+        workspace_dir: "/workspace".into(),
+        pod_ready_timeout_secs: 30,
+        inline_file_limit_bytes: 1_048_576,
+        toolchain_digest: Some(toolchain.into()),
+        host_workdir: Some(work_dir),
+        host_env_allow: Vec::new(),
+        name: "host-junit-otel".into(),
+        trust_class: "ci".into(),
+        platform: "darwin/arm64".into(),
+        labels: Vec::new(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: None,
+        output_store: store_dir.clone(),
+        output_store_url: None,
+        output_store_token: None,
+        gcs_metadata_url: None,
+        listen_addr: None,
+        cores: 2,
+        memory_gb: 4,
+        max_concurrency: 1,
+        poll_interval_ms: 10,
+        git_mode: GitMode::Bundle,
+        once: true,
+    };
+
+    let forge = ForgeClient::new(forge_url, None).unwrap();
+    let store = Arc::new(LocalFileStore::new(&store_dir));
+    let telemetry = Telemetry::new(TelemetryConfig {
+        endpoint: Some(otlp_url),
+        service_name: "junit-otel-test".into(),
+        ..TelemetryConfig::default()
+    });
+    let mut runner = Runner::with_forge_and_store(cfg, forge, store).with_telemetry(telemetry);
+    let processed = runner.run().await.expect("runner completes both checks");
+    assert_eq!(processed, 2);
+
+    let st = state.lock().unwrap();
+    assert_eq!(
+        st.reported,
+        vec![
+            ("chk-pass".to_string(), "passed".to_string()),
+            ("chk-fail".to_string(), "failed".to_string()),
+        ]
+    );
+
+    let cap = otlp_cap.lock().unwrap();
+    let spans = collect_spans(&cap);
+    let find_check_span = |check_id: &str| {
+        spans
+            .iter()
+            .find(|s| {
+                s.get("name").and_then(Value::as_str) == Some("ci.check")
+                    && s.get("attributes")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| attr_str(a, "ci.check.id") == Some(check_id))
+            })
+            .expect("missing ci.check span")
+    };
+
+    let pass_attrs = find_check_span("chk-pass")["attributes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(attr_int(pass_attrs, "ci.test.total"), Some(3));
+    assert_eq!(attr_int(pass_attrs, "ci.test.passed"), Some(2));
+    assert_eq!(attr_int(pass_attrs, "ci.test.failed"), Some(0));
+    assert_eq!(attr_int(pass_attrs, "ci.test.errors"), Some(0));
+    assert_eq!(attr_int(pass_attrs, "ci.test.skipped"), Some(1));
+    assert_eq!(attr_int(pass_attrs, "ci.test.duration_ms"), Some(425));
+    assert_eq!(
+        attr_bool(pass_attrs, "ci.test.assertion_passed"),
+        Some(true)
+    );
+
+    let fail_attrs = find_check_span("chk-fail")["attributes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(attr_int(fail_attrs, "ci.test.total"), Some(4));
+    assert_eq!(attr_int(fail_attrs, "ci.test.passed"), Some(1));
+    assert_eq!(attr_int(fail_attrs, "ci.test.failed"), Some(1));
+    assert_eq!(attr_int(fail_attrs, "ci.test.errors"), Some(1));
+    assert_eq!(attr_int(fail_attrs, "ci.test.skipped"), Some(1));
+    assert_eq!(attr_int(fail_attrs, "ci.test.duration_ms"), Some(1250));
+    assert_eq!(
+        attr_bool(fail_attrs, "ci.test.assertion_passed"),
+        Some(false)
+    );
+
+    let metrics = collect_metrics(&cap);
+    let mut case_totals: BTreeMap<(String, String), i64> = BTreeMap::new();
+    let mut dur_count: u64 = 0;
+    let mut dur_sum: f64 = 0.0;
+    let mut saw_dur_bounds = false;
+
+    for m in &metrics {
+        match m["name"].as_str() {
+            Some("superschematic.ci.test.cases") => {
+                assert_eq!(m["unit"].as_str(), Some("{test}"));
+                let sum = m["sum"].as_object().expect("sum metric");
+                assert_eq!(sum["isMonotonic"], json!(true));
+                for dp in sum["dataPoints"].as_array().unwrap() {
+                    let attrs = dp["attributes"].as_array().unwrap();
+                    let keys: BTreeSet<&str> =
+                        attrs.iter().map(|a| a["key"].as_str().unwrap()).collect();
+                    assert_eq!(
+                        keys,
+                        BTreeSet::from(["outcome", "format"]),
+                        "unexpected metric labels on superschematic.ci.test.cases: {keys:?}"
+                    );
+                    let outcome = attr_str(attrs, "outcome").unwrap().to_string();
+                    let format = attr_str(attrs, "format").unwrap().to_string();
+                    let val: i64 = dp["asInt"].as_str().unwrap().parse().unwrap();
+                    *case_totals.entry((outcome, format)).or_default() += val;
+                }
+            }
+            Some("superschematic.ci.test.duration") => {
+                assert_eq!(m["unit"].as_str(), Some("ms"));
+                let hist = m["histogram"].as_object().expect("histogram metric");
+                for dp in hist["dataPoints"].as_array().unwrap() {
+                    let attrs = dp["attributes"].as_array().unwrap();
+                    let keys: BTreeSet<&str> =
+                        attrs.iter().map(|a| a["key"].as_str().unwrap()).collect();
+                    assert_eq!(
+                        keys,
+                        BTreeSet::from(["format"]),
+                        "unexpected metric labels on superschematic.ci.test.duration: {keys:?}"
+                    );
+                    assert_eq!(attr_str(attrs, "format"), Some("junit"));
+                    dur_count += dp["count"].as_str().unwrap().parse::<u64>().unwrap();
+                    dur_sum += dp["sum"].as_f64().unwrap();
+                    let bounds = dp["explicitBounds"].as_array().unwrap();
+                    assert!(
+                        bounds.first().and_then(Value::as_f64) == Some(1.0)
+                            && bounds.last().and_then(Value::as_f64) == Some(300_000.0),
+                        "expected millisecond bucket bounds, got {bounds:?}"
+                    );
+                    saw_dur_bounds = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        case_totals,
+        BTreeMap::from([
+            (("error".into(), "junit".into()), 1),
+            (("failed".into(), "junit".into()), 1),
+            (("passed".into(), "junit".into()), 3),
+            (("skipped".into(), "junit".into()), 2),
+        ])
+    );
+    assert_eq!(dur_count, 2);
+    assert!((dur_sum - 1675.0).abs() < 1e-6, "dur_sum={dur_sum}");
+    assert!(saw_dur_bounds);
+}
+
+#[tokio::test]
+async fn sandbox_test_reports_export_otel_metrics_and_span_attributes() {
+    let (otlp_url, otlp_cap) = start_otlp_receiver().await;
+    let tmp = TempDir::new("sandbox-junit-otel");
+    let img = "sha256:6666666666666666666666666666666666666666666666666666666666666666";
+
+    let task_file = json!({
+        "version": 2,
+        "tasks": {
+            "suite": {
+                "run": ["echo", "ran"],
+                "hermetic": true,
+                "image": img,
+                "platform": "linux/amd64",
+                "testReports": [
+                    {
+                        "format": "junit",
+                        "paths": ["reports/junit.xml"],
+                        "minTests": 5
+                    }
+                ]
+            }
+        }
+    });
+    let (repo_dir, sha) = init_simple_repo(tmp.path(), &task_file);
+    let clone_url = format!("file://{}", repo_dir.display());
+    let task_file_b64 = BASE64.encode(serde_json::to_vec(&task_file).unwrap());
+
+    // Build a real .tar.gz containing reports/junit.xml to serve from mock pod.
+    let stage_dir = tmp.path().join("stage");
+    fs::create_dir_all(stage_dir.join("reports")).unwrap();
+    fs::write(
+        stage_dir.join("reports/junit.xml"),
+        r#"<testsuite name="pod" tests="2"><testcase name="a" time="0.075"/><testcase name="b" time="0.025"><skipped message="env"/></testcase></testsuite>"#,
+    )
+    .unwrap();
+    let archive_path = tmp.path().join("reports.tar.gz");
+    let tar_status = Command::new("tar")
+        .arg("-czf")
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&stage_dir)
+        .arg("reports/junit.xml")
+        .status()
+        .expect("run tar");
+    assert!(tar_status.success());
+    let archive_bytes = fs::read(&archive_path).unwrap();
+    let archive_len = archive_bytes.len();
+    let archive_b64 = BASE64.encode(&archive_bytes);
+
+    #[derive(Default)]
+    struct State {
+        claims: VecDeque<Value>,
+        next_exec: usize,
+        exec_logs: HashMap<String, String>,
+        reported_result: Option<String>,
+    }
+    let state = Arc::new(Mutex::new(State::default()));
+    state.lock().unwrap().claims.push_back(json!({
+        "check": { "id": "chk-pod-otel", "name": "suite", "pipelineRunId": "run-po", "sha": sha },
+        "repository": "acme/demo",
+        "gitCloneUrl": clone_url,
+        "sha": sha,
+        "tier": "pr",
+        "imageDigest": img,
+        "platform": "linux/amd64",
+        "uses": [],
+        "cores": 1,
+        "memoryGb": 1,
+        "timeoutSeconds": 60,
+        "leaseToken": "lease-po"
+    }));
+
+    let forge_st = Arc::clone(&state);
+    let forge_url = start_server(move |req| {
+        let mut st = forge_st.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/runners/register") => {
+                HttpResponse::json(201, json!({ "data": { "id": "r-po" } }))
+            }
+            ("POST", "/api/runners/claim") => {
+                let next = st.claims.pop_front().unwrap_or(Value::Null);
+                HttpResponse::json(200, json!({ "data": next }))
+            }
+            ("POST", p) if p.ends_with("/report") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                st.reported_result = body.get("result").and_then(Value::as_str).map(String::from);
+                HttpResponse::json(200, json!({ "data": { "id": "chk-pod-otel" } }))
+            }
+            ("POST", p) if p.ends_with("/log") => HttpResponse::json(
+                200,
+                json!({ "data": { "nextOffset": 0, "bytesStored": 0 } }),
+            ),
+            ("POST", p) if p.ends_with("/heartbeat") => {
+                HttpResponse::json(200, json!({ "data": { "ok": true } }))
+            }
+            _ => HttpResponse::json(404, json!({ "error": "not found" })),
+        }
+    })
+    .await;
+
+    let pods_st = Arc::clone(&state);
+    let pods_url = start_server(move |req| {
+        let mut st = pods_st.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/capabilities") => {
+                HttpResponse::json(200, json!({ "data": { "profiles": [{ "profileId": "mock" }] } }))
+            }
+            ("POST", "/api/v1/templates") => {
+                HttpResponse::json(201, json!({ "data": { "id": "tpl-1", "name": "n", "digest": "d", "imageRef": "i" } }))
+            }
+            ("POST", "/api/v1/pods") => {
+                HttpResponse::json(202, json!({ "data": { "podId": "pod-1" } }))
+            }
+            ("GET", "/api/v1/pods/pod-1") => HttpResponse::json(
+                200,
+                json!({ "data": { "id": "pod-1", "state": "running", "runtimeEpoch": 1, "readiness": { "commandsReady": true } } }),
+            ),
+            ("DELETE", "/api/v1/pods/pod-1") => {
+                HttpResponse::json(200, json!({ "data": { "podId": "pod-1", "state": "terminated" } }))
+            }
+            ("PUT", "/api/v1/pods/pod-1/files") => {
+                HttpResponse::json(200, json!({ "data": { "path": "ok" } }))
+            }
+            ("GET", "/api/v1/pods/pod-1/files") => {
+                if req.query.contains(".test-reports.tar.gz") {
+                    HttpResponse::json(
+                        200,
+                        json!({ "data": { "path": ".test-reports.tar.gz", "contentBase64": archive_b64 } }),
+                    )
+                } else {
+                    HttpResponse::json(
+                        200,
+                        json!({ "data": { "path": "ci/tasks.json", "contentBase64": task_file_b64 } }),
+                    )
+                }
+            }
+            ("POST", "/api/v1/pods/pod-1/executions") => {
+                st.next_exec += 1;
+                let id = format!("exec-{}", st.next_exec);
+                let v: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                let shell = v.get("shell").and_then(Value::as_str).unwrap_or("");
+                if shell.contains(".test-reports.tar.gz") {
+                    st.exec_logs.insert(
+                        id.clone(),
+                        format!(
+                            "id: 1\ndata: {{\"payload\":\"__TASKS_RUNNER_ARCHIVE_BYTES__={archive_len}\\n\",\"encoding\":\"utf8\"}}\n\n"
+                        ),
+                    );
+                }
+                HttpResponse::json(201, json!({ "data": { "id": id, "state": "running" } }))
+            }
+            ("GET", p) if p.contains("/executions/") && !p.ends_with("/events") => {
+                let id = p.rsplit('/').next().unwrap_or("exec-1");
+                HttpResponse::json(
+                    200,
+                    json!({ "data": { "id": id, "state": "exited", "exitCode": 0 } }),
+                )
+            }
+            ("GET", p) if p.ends_with("/events") => {
+                let id = p
+                    .trim_end_matches("/events")
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("");
+                let sse = st.exec_logs.get(id).cloned().unwrap_or_default();
+                HttpResponse::text(200, "text/event-stream", sse)
+            }
+            _ => HttpResponse::json(404, json!({ "error": "not found" })),
+        }
+    })
+    .await;
+
+    let store_dir = tmp.path().join("store");
+    let cfg = sandbox_runner_config(forge_url.clone(), pods_url.clone(), &store_dir);
+    let forge = ForgeClient::new(forge_url, None).unwrap();
+    let pods = PodsClient::new(pods_url, None)
+        .unwrap()
+        .with_poll_interval(Duration::from_millis(5));
+    let telemetry = Telemetry::new(TelemetryConfig {
+        endpoint: Some(otlp_url),
+        service_name: "sandbox-junit-otel".into(),
+        ..TelemetryConfig::default()
+    });
+    let mut runner = Runner::with_clients(cfg, forge, pods).with_telemetry(telemetry);
+    let processed = runner.run().await.expect("sandbox runner completes");
+    assert_eq!(processed, 1);
+    assert_eq!(
+        state.lock().unwrap().reported_result.as_deref(),
+        Some("failed")
+    );
+
+    let cap = otlp_cap.lock().unwrap();
+    let spans = collect_spans(&cap);
+    let check_span = spans
+        .iter()
+        .find(|s| s.get("name").and_then(Value::as_str) == Some("ci.check"))
+        .expect("ci.check span");
+    let attrs = check_span["attributes"].as_array().unwrap();
+    assert_eq!(attr_int(attrs, "ci.test.total"), Some(2));
+    assert_eq!(attr_int(attrs, "ci.test.passed"), Some(1));
+    assert_eq!(attr_int(attrs, "ci.test.failed"), Some(0));
+    assert_eq!(attr_int(attrs, "ci.test.errors"), Some(0));
+    assert_eq!(attr_int(attrs, "ci.test.skipped"), Some(1));
+    assert_eq!(attr_int(attrs, "ci.test.duration_ms"), Some(100));
+    assert_eq!(attr_bool(attrs, "ci.test.assertion_passed"), Some(false));
+
+    let metrics = collect_metrics(&cap);
+    let cases = metrics
+        .iter()
+        .find(|m| m["name"].as_str() == Some("superschematic.ci.test.cases"))
+        .expect("superschematic.ci.test.cases metric");
+    assert_eq!(cases["unit"].as_str(), Some("{test}"));
+    let case_dps = cases["sum"]["dataPoints"].as_array().unwrap();
+    assert_eq!(case_dps.len(), 2);
+
+    let dur = metrics
+        .iter()
+        .find(|m| m["name"].as_str() == Some("superschematic.ci.test.duration"))
+        .expect("superschematic.ci.test.duration metric");
+    assert_eq!(dur["unit"].as_str(), Some("ms"));
+    let dur_dp = &dur["histogram"]["dataPoints"][0];
+    assert_eq!(dur_dp["count"].as_str(), Some("1"));
+    assert_eq!(dur_dp["sum"].as_f64(), Some(100.0));
+}
