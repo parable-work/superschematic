@@ -20,7 +20,7 @@ import (
 // column merges, which columns are not content, each column's value class
 // and what each kind's history keeps. The types module carries the same
 // document as versiongraph/{{ .FileName }}.json.
-const {{ .Name }}GraphDescriptor = `{{ .Descriptor }}`
+const {{ .Name }}GraphDescriptor = {{ goLiteral .Descriptor }}
 
 // {{ .Name }}GraphSchemaEpoch is the schema epoch every commit of the {{ .Name }}
 // graph records. Reading a commit from a newer epoch fails with

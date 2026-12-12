@@ -299,7 +299,7 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 		}
 {{- end }}
 	default:
-		return nil, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
+		return nil, fmt.Errorf("query {{ .Name }} orders by {{ goFormat .Order.Values }}, not %q", order)
 	}
 {{- if .Tenant }}
 	statement, err := queryTenant(ctx, {{ if .Audience }}queryAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, {{ .TenantVar }}, &args)
@@ -336,7 +336,7 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 	order := {{ .Order.Value }}
 	fragment, ok := {{ .Order.Const }}[order]
 	if !ok {
-		return {{ .Zero }}, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
+		return {{ .Zero }}, fmt.Errorf("query {{ .Name }} orders by {{ goFormat .Order.Values }}, not %q", order)
 	}
 {{- if .Tenant }}
 	statement, err := queryTenant(ctx, {{ if .Audience }}queryAudience(ctx, {{ .Const }}, {{ .AudienceVar }}, &args){{ else }}{{ .Const }}{{ end }}, {{ .TenantVar }}, &args)
@@ -469,7 +469,7 @@ func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ 
 		}
 {{- end }}
 	default:
-		return nil, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
+		return nil, fmt.Errorf("query {{ .Name }} orders by {{ goFormat .Order.Values }}, not %q", order)
 	}
 {{- if .Tenant }}
 	statement, err := querySQLiteTenant(ctx, {{ if .Audience }}querySQLiteAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, {{ .TenantVar }}, &args)
@@ -503,7 +503,7 @@ func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ 
 	order := {{ .Order.Value }}
 	fragment, ok := {{ .Order.Const }}[order]
 	if !ok {
-		return {{ .Zero }}, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
+		return {{ .Zero }}, fmt.Errorf("query {{ .Name }} orders by {{ goFormat .Order.Values }}, not %q", order)
 	}
 {{- if .Tenant }}
 	statement, err := querySQLiteTenant(ctx, {{ if .Audience }}querySQLiteAudience(ctx, {{ .SQLiteConst }}, {{ .AudienceVar }}, &args){{ else }}{{ .SQLiteConst }}{{ end }}, {{ .TenantVar }}, &args)
