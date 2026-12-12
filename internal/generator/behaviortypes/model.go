@@ -698,8 +698,15 @@ func UsedScalars(types []Type) []string {
 
 // Comment is a member's doc comment on one line: its description, and the
 // values a string takes when the schema lists them in place, for a
-// language whose type says only that it is a string.
+// language whose type says only that it is a string. A value is quoted
+// with %q, which leaves a "*/" in it as it is, so every "*/" of the line
+// is broken to "* /": the line cannot close a block comment of any
+// language it is written into (#1223).
 func (m Member) Comment() string {
+	return strings.ReplaceAll(m.comment(), "*/", "* /")
+}
+
+func (m Member) comment() string {
 	doc := strings.Join(strings.Fields(m.Doc), " ")
 	shape := m.Shape
 	for shape.Kind == KindArray && shape.Elem != nil {

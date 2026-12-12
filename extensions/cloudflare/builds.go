@@ -115,7 +115,10 @@ func (b containerBuilder) Build(ctx context.Context, req registry.BuildRequest) 
 		if err != nil {
 			return "", fmt.Errorf("cloudflare: inspect base image %s: %w", baseRef, err)
 		}
-		wrapperText := WrapNetworkDockerfile(baseRef, att.Runtime.Image, companionBinarySrcPath, companionBinaryDestPath, baseCmd)
+		wrapperText, err := WrapNetworkDockerfile(baseRef, att.Runtime.Image, companionBinarySrcPath, companionBinaryDestPath, baseCmd)
+		if err != nil {
+			return "", err
+		}
 		wrapperDir := filepath.Join(tmpDir, "wrapper")
 		if err := os.MkdirAll(wrapperDir, 0o755); err != nil {
 			return "", err
@@ -201,10 +204,34 @@ func (b containerBuilder) inspectCommand(ctx context.Context, image string) ([]s
 	return combined, nil
 }
 
+// imageReferencePattern is a container image reference a Dockerfile's
+// FROM holds as it is: a registry host with an optional port, or a first
+// path component, then lowercase path components, an optional tag and an
+// optional sha256 digest, the grammar Docker reads a reference by.
+var imageReferencePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$`)
+
+// imagePathPattern is an absolute path in an image that a COPY holds as it
+// is: no space, quote, line break or glob character.
+var imagePathPattern = regexp.MustCompile(`^/[A-Za-z0-9._/@+~-]+$`)
+
 // WrapNetworkDockerfile generates a deterministic multi-stage wrapper
 // Dockerfile that copies the private network companion binary into the app
 // image and launches the original command under `<companion> --exec --`.
-func WrapNetworkDockerfile(baseImage, companionImage, srcPath, dstPath string, baseCmd []string) string {
+// The images are written into FROM lines and the paths into a COPY as they
+// are, so an image that is no image reference, which a network's
+// sidecarImage value may name, or a path with more than a path's
+// characters is refused rather than written (#1223).
+func WrapNetworkDockerfile(baseImage, companionImage, srcPath, dstPath string, baseCmd []string) (string, error) {
+	for _, image := range []string{companionImage, baseImage} {
+		if !imageReferencePattern.MatchString(image) {
+			return "", fmt.Errorf("cloudflare: the image %q is not an image reference a Dockerfile holds as it is: name it as registry/path:tag or registry/path@sha256:digest", image)
+		}
+	}
+	for _, path := range []string{srcPath, dstPath} {
+		if !imagePathPattern.MatchString(path) {
+			return "", fmt.Errorf("cloudflare: the path %q is not one a Dockerfile's COPY holds as it is: an absolute path of letters, digits and . _ / @ + ~ -", path)
+		}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "FROM %s AS superschematic_net\n", companionImage)
 	fmt.Fprintf(&b, "FROM %s\n", baseImage)
@@ -215,7 +242,7 @@ func WrapNetworkDockerfile(baseImage, companionImage, srcPath, dstPath string, b
 		cmdJSON, _ := json.Marshal(baseCmd)
 		fmt.Fprintf(&b, "CMD %s\n", string(cmdJSON))
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 func inContainerAttachment(d *ir.ResolvedDeployable) *ir.ResolvedNetworkAttachment {

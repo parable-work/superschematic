@@ -36,6 +36,34 @@ func TestQuoteIdentifier(t *testing.T) {
 	}
 }
 
+// TestQuoteIdentifierAlways: every name is quoted, its own double quotes
+// doubled (#1223).
+func TestQuoteIdentifierAlways(t *testing.T) {
+	for in, want := range map[string]string{"tenant": `"tenant"`, "Name": `"Name"`, `a"b`: `"a""b"`} {
+		if got := QuoteIdentifierAlways(in); got != want {
+			t.Errorf("QuoteIdentifierAlways(%q) = %q, want %q", in, got, want)
+		}
+		if got := Unquote(QuoteIdentifierAlways(in)); got != in {
+			t.Errorf("Unquote(QuoteIdentifierAlways(%q)) = %q", in, got)
+		}
+	}
+}
+
+// TestCheckOverrideName: @table and @column take letters, digits and
+// underscores, not starting with a digit, of at most 63 bytes (D85).
+func TestCheckOverrideName(t *testing.T) {
+	for _, ok := range []string{"lineItem", "_x", "a1", strings.Repeat("a", PostgresIdentifierLimit)} {
+		if err := CheckOverrideName(ok); err != nil {
+			t.Errorf("CheckOverrideName(%q) = %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "1a", "line item", `a"b`, "a`b", "a-b", strings.Repeat("a", PostgresIdentifierLimit+1)} {
+		if err := CheckOverrideName(bad); err == nil {
+			t.Errorf("CheckOverrideName(%q) = nil, want a refusal", bad)
+		}
+	}
+}
+
 // formatVerbs extracts the sequence of %s / %d verbs in statement, ignoring %%.
 func formatVerbs(statement string) string {
 	var verbs strings.Builder

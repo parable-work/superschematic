@@ -168,3 +168,19 @@ func TestBuildRefusesCollidingNames(t *testing.T) {
 		t.Fatalf("Build without a registry: err = %v", err)
 	}
 }
+
+// TestMemberCommentClosesNoComment: a member's comment holds its
+// description and the values a string takes, %q-quoted, which keeps a
+// "*/" in either; no "*/" survives, so the line cannot close a block
+// comment of a language it is written into (#1223).
+func TestMemberCommentClosesNoComment(t *testing.T) {
+	m := behaviortypes.Member{
+		Doc:   "Ends */ here.",
+		Shape: behaviortypes.Shape{Kind: behaviortypes.KindString, Values: []string{"a*/b", `c"d`}},
+	}
+	got := m.Comment()
+	want := `Ends * / here. One of "a* /b", "c\"d".`
+	if got != want {
+		t.Fatalf("Comment() = %s, want %s", got, want)
+	}
+}

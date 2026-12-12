@@ -78,6 +78,13 @@ func QuoteIdentifier(name string) string {
 	return name
 }
 
+// QuoteIdentifierAlways is name in double quotes, each of its own
+// doubled, whether or not it needs them: for a statement that quotes every
+// column it names, which reads the same on Postgres and SQLite.
+func QuoteIdentifierAlways(name string) string {
+	return quotedIdentifier(name)
+}
+
 // quotedIdentifier is name in double quotes, each of its own doubled.
 func quotedIdentifier(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`

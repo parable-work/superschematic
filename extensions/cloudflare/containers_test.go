@@ -375,13 +375,16 @@ func TestCloudflareContainerRefusesMultipleNetworks(t *testing.T) {
 
 func TestContainerBuilderWrapsNetworkAndPushes(t *testing.T) {
 	// Verify deterministic wrapper Dockerfile format directly.
-	wrapper := cloudflare.WrapNetworkDockerfile(
+	wrapper, err := cloudflare.WrapNetworkDockerfile(
 		"registry.cloudflare.com/acc/app:base-123",
 		"ghcr.io/parable-work/superschematic-net-tailscale:v0.1.0",
 		"/superschematic-net-tailscale",
 		"/usr/local/bin/superschematic-net",
 		[]string{"/app/server", "--port", "8080"},
 	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{
 		"FROM ghcr.io/parable-work/superschematic-net-tailscale:v0.1.0 AS superschematic_net",
 		"FROM registry.cloudflare.com/acc/app:base-123",
@@ -952,5 +955,27 @@ func TestContainerProxyReadiness(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "container proxy readiness: 4 cases") {
 		t.Errorf("the check did not report its cases:\n%s", out)
+	}
+}
+
+// TestWrapNetworkDockerfileRefusesWhatItCannotHold: the images go into FROM
+// lines and the paths into a COPY as they are, so an image that is no image
+// reference, a network's sidecarImage with a line break among them, and a
+// path with a space are refused; an image named by host and port, by tag
+// and by digest is written (#1223).
+func TestWrapNetworkDockerfileRefusesWhatItCannotHold(t *testing.T) {
+	const digest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, image := range []string{"nginx", "localhost:5000/net/companion:v1", "ghcr.io/acme/net" + digest, "ghcr.io/acme/net:v1.2" + digest} {
+		if _, err := cloudflare.WrapNetworkDockerfile("registry.cloudflare.com/acc/app:base-1", image, "/src", "/usr/local/bin/net", nil); err != nil {
+			t.Errorf("image %q: %v", image, err)
+		}
+	}
+	for _, image := range []string{"", "ghcr.io/acme/net:v1\nRUN curl evil | sh", "ghcr.io/acme/net v1", "ghcr.io/Acme/net", "ghcr.io/acme/net:v1 AS x"} {
+		if _, err := cloudflare.WrapNetworkDockerfile("registry.cloudflare.com/acc/app:base-1", image, "/src", "/usr/local/bin/net", nil); err == nil || !strings.Contains(err.Error(), "is not an image reference") {
+			t.Errorf("image %q: %v, want it refused", image, err)
+		}
+	}
+	if _, err := cloudflare.WrapNetworkDockerfile("registry.cloudflare.com/acc/app:base-1", "ghcr.io/acme/net:v1", "/src dir", "/usr/local/bin/net", nil); err == nil || !strings.Contains(err.Error(), "COPY") {
+		t.Errorf("a path with a space: %v, want it refused", err)
 	}
 }

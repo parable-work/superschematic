@@ -279,7 +279,7 @@ func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Reposit
 	for i, c := range table.Columns {
 		column := SQLiteColumn{
 			Name:        c.Name,
-			Quoted:      `"` + c.Name + `"`,
+			Quoted:      sqlutil.QuoteIdentifierAlways(c.Name),
 			Member:      c.Field,
 			Key:         c.Key,
 			EnumDefault: c.EnumDefault,

@@ -21,6 +21,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -2218,7 +2219,8 @@ func (s *RustServer) AnyTenancyWiredRoutes() bool {
 
 // TenancyHostQuery returns the parameterized SQL query resolving a normalized
 // host to a tenant identifier on the API's @tenant table, or empty when no
-// host column is configured (#923).
+// host column is configured (#923). Each identifier is quoted as the SQL
+// generators quote it (sqlutil.QuoteIdentifier, #1223).
 func (a *RustAPI) TenancyHostQuery() string {
 	if a.TenantTableSQL == "" || a.TenantHostColumn == "" {
 		return ""
@@ -2227,7 +2229,7 @@ func (a *RustAPI) TenancyHostQuery() string {
 	if a.Database != nil && a.Database.SQLite {
 		placeholder = "?1"
 	}
-	return fmt.Sprintf(`SELECT CAST("%s" AS TEXT) FROM "%s" WHERE LOWER("%s") = LOWER(%s) LIMIT 1`, a.TenantKeyColumn, a.TenantTableSQL, a.TenantHostColumn, placeholder)
+	return fmt.Sprintf(`SELECT CAST(%s AS TEXT) FROM %s WHERE LOWER(%s) = LOWER(%s) LIMIT 1`, sqlutil.QuoteIdentifier(a.TenantKeyColumn), sqlutil.QuoteIdentifier(a.TenantTableSQL), sqlutil.QuoteIdentifier(a.TenantHostColumn), placeholder)
 }
 
 // TenancyKeyQuery returns the parameterized SQL query resolving a path-prefix
@@ -2241,7 +2243,7 @@ func (a *RustAPI) TenancyKeyQuery() string {
 	if a.Database != nil && a.Database.SQLite {
 		placeholder = "?1"
 	}
-	return fmt.Sprintf(`SELECT CAST("%s" AS TEXT) FROM "%s" WHERE CAST("%s" AS TEXT) = %s LIMIT 1`, a.TenantKeyColumn, a.TenantTableSQL, a.TenantKeyColumn, placeholder)
+	return fmt.Sprintf(`SELECT CAST(%s AS TEXT) FROM %s WHERE CAST(%s AS TEXT) = %s LIMIT 1`, sqlutil.QuoteIdentifier(a.TenantKeyColumn), sqlutil.QuoteIdentifier(a.TenantTableSQL), sqlutil.QuoteIdentifier(a.TenantKeyColumn), placeholder)
 }
 
 // TenancyLet returns the main.rs statements that construct the API's

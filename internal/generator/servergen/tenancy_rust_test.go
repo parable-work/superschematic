@@ -418,7 +418,7 @@ func TestTenancyRustServerMainGeneration(t *testing.T) {
 			"impl TenantHostLookup for PostgresTenantLookup",
 			"impl TenantKeyLookup for PostgresTenantLookup",
 			"SELECT set_config('app.tenant_bypass', 'on', true)",
-			`SELECT CAST(\"id\" AS TEXT) FROM \"workspace\" WHERE LOWER(\"host\") = LOWER($1) LIMIT 1`,
+			`SELECT CAST(id AS TEXT) FROM workspace WHERE LOWER(host) = LOWER($1) LIMIT 1`,
 			"let saas_api_tenancy = saas_api_api::tenancy_config()",
 			".with_host_lookup(Arc::clone(&saas_api_tenant_lookup) as Arc<dyn TenantHostLookup>)",
 			".with_key_lookup(saas_api_tenant_lookup as Arc<dyn TenantKeyLookup>);",
@@ -474,7 +474,7 @@ func TestTenancyRustServerMainGeneration(t *testing.T) {
 			"impl TenantHostLookup for SqliteTenantLookup",
 			"impl TenantKeyLookup for SqliteTenantLookup",
 			"host_query: None,",
-			`SELECT CAST(\"slug\" AS TEXT) FROM \"workspace\" WHERE CAST(\"slug\" AS TEXT) = ?1 LIMIT 1`,
+			`SELECT CAST(slug AS TEXT) FROM workspace WHERE CAST(slug AS TEXT) = ?1 LIMIT 1`,
 			".read_async(move |conn| -> Result<Option<String>, orm::Error>",
 			"saas_api_api::Implementations::new(saas_api_handlers, saas_api_tenancy)",
 		} {
@@ -913,4 +913,18 @@ func TestTenancyRustServerAndWorkerCargoCheck(t *testing.T) {
 	checkCase(t, "sqlite_server_identity_lookup", ir.TenancyResolveHost, true, true, false, false)
 	checkCase(t, "postgres_worker_tenant_scoped", ir.TenancyResolveHost, false, false, true, true)
 	checkCase(t, "sqlite_worker_tenant_scoped", ir.TenancyResolveHost, true, false, true, true)
+}
+
+// TestRustTenancyQueriesQuoteIdentifiers: the tenant lookups' SQL quotes
+// each identifier as the SQL generators do, a reserved word or a mixed-case
+// name in double quotes with its own quotes doubled, so no name reads as
+// more of the statement (#1223).
+func TestRustTenancyQueriesQuoteIdentifiers(t *testing.T) {
+	api := &servergen.RustAPI{TenantTableSQL: "user", TenantKeyColumn: `Key"x`, TenantHostColumn: "host"}
+	if got, want := api.TenancyHostQuery(), `SELECT CAST("Key""x" AS TEXT) FROM "user" WHERE LOWER(host) = LOWER($1) LIMIT 1`; got != want {
+		t.Errorf("TenancyHostQuery() = %s, want %s", got, want)
+	}
+	if got, want := api.TenancyKeyQuery(), `SELECT CAST("Key""x" AS TEXT) FROM "user" WHERE CAST("Key""x" AS TEXT) = $1 LIMIT 1`; got != want {
+		t.Errorf("TenancyKeyQuery() = %s, want %s", got, want)
+	}
 }
