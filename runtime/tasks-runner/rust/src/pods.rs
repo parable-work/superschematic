@@ -503,8 +503,10 @@ impl PodsClient {
     /// Uploads a local file into the pod workspace, optionally reusing a
     /// precomputed `(sha256_hex, size_bytes)` to avoid re-hashing large cached
     /// files on disk. When `create_transfer` returns an already-`completed` or
-    /// already-`staged` transfer view (for example via idempotent or
+    /// already-`uploaded` transfer view (for example via idempotent or
     /// content-addressed server deduplication), skips redundant byte upload.
+    /// Fresh transfers in `staged` or `pending` state always upload content
+    /// before completing.
     pub async fn upload_file_from_path_with_digest(
         &self,
         pod_id: &str,
@@ -564,7 +566,7 @@ impl PodsClient {
             return Ok(sha256);
         }
 
-        if !matches!(transfer_state.as_deref(), Some("staged" | "uploaded")) {
+        if !matches!(transfer_state.as_deref(), Some("uploaded")) {
             let target_url = self.resolve_transfer_content_url(
                 pod_id,
                 &transfer.id,
