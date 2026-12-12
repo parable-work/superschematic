@@ -29,6 +29,8 @@ const (
 	ErrCodeBadRequest     = "BAD_REQUEST"
 	ErrCodeInternal       = "INTERNAL_ERROR"
 	ErrCodeNotImplemented = "NOT_IMPLEMENTED"
+	// ErrCodeServiceUnavailable is a refusal the client may retry: 503.
+	ErrCodeServiceUnavailable = "SERVICE_UNAVAILABLE"
 )
 
 // AppError represents an application-level error with a user-safe message.
@@ -86,6 +88,8 @@ func (e *AppError) HTTPStatus() int {
 		return http.StatusInternalServerError
 	case ErrCodeNotImplemented:
 		return http.StatusNotImplemented
+	case ErrCodeServiceUnavailable:
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}

@@ -123,7 +123,7 @@ pub enum ErasureError {
     Conflict(String),
     /// Approval digest does not match the frozen manifest digest (`409 digest_mismatch`).
     DigestMismatch(String),
-    /// Serving-write lease expired or heartbeat failed (`503`).
+    /// Serving-write lease expired or heartbeat failed (`503 serving_lease_lost`).
     LeaseLost(String),
     /// Generation-fenced work lease was lost to another executor (`409`).
     WorkLeaseLost(String),
@@ -157,7 +157,11 @@ impl From<ErasureError> for ApiError {
             ErasureError::Irreversible(m) => Self::erasure_irreversible(m),
             ErasureError::Conflict(m) | ErasureError::WorkLeaseLost(m) => Self::conflict(m),
             ErasureError::DigestMismatch(m) => Self::digest_mismatch(m),
-            ErasureError::LeaseLost(m) => Self::service_unavailable(m),
+            ErasureError::LeaseLost(m) => Self::new(
+                http::StatusCode::SERVICE_UNAVAILABLE,
+                "serving_lease_lost",
+                m,
+            ),
             ErasureError::NotFound(m) => Self::not_found(m),
             ErasureError::Store(m) => Self::internal(m),
         }

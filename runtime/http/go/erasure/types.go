@@ -49,6 +49,12 @@ const (
 	CodeIrreversible   = ir.ErasureCodeIrreversible
 	CodeConflict       = ir.ErasureCodeConflict
 	CodeDigestMismatch = ir.ErasureCodeDigestMismatch
+	// CodeServingLeaseLost, CodeNotFound and CodeInternal are the codes
+	// TypeScript and Rust answer a lost serving-write lease (503), an
+	// unknown request (404) and a store's failure (500) with.
+	CodeServingLeaseLost = ir.ErasureCodeServingLeaseLost
+	CodeNotFound         = "not_found"
+	CodeInternal         = "internal_error"
 )
 
 // Sentinel errors mapped to HTTP problem responses.
@@ -107,24 +113,35 @@ func ToAppError(err error) *apperror.AppError {
 			Message:   err.Error(),
 			Err:       err,
 		}
-	case errors.Is(err, ErrConflict):
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrWorkLeaseLost):
+		// Another executor's generation holds the request's work lease:
+		// 409 conflict, as Rust answers it.
 		return &apperror.AppError{
 			Code:      apperror.ErrCodeConflict,
 			ErrorCode: CodeConflict,
 			Message:   err.Error(),
 			Err:       err,
 		}
+	case errors.Is(err, ErrLeaseLost):
+		return &apperror.AppError{
+			Code:      apperror.ErrCodeServiceUnavailable,
+			ErrorCode: CodeServingLeaseLost,
+			Message:   err.Error(),
+			Err:       err,
+		}
 	case errors.Is(err, ErrNotFound):
 		return &apperror.AppError{
-			Code:    apperror.ErrCodeNotFound,
-			Message: err.Error(),
-			Err:     err,
+			Code:      apperror.ErrCodeNotFound,
+			ErrorCode: CodeNotFound,
+			Message:   err.Error(),
+			Err:       err,
 		}
 	default:
 		return &apperror.AppError{
-			Code:    apperror.ErrCodeInternal,
-			Message: err.Error(),
-			Err:     err,
+			Code:      apperror.ErrCodeInternal,
+			ErrorCode: CodeInternal,
+			Message:   err.Error(),
+			Err:       err,
 		}
 	}
 }

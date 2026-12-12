@@ -271,6 +271,10 @@ const (
 	// ErasureCodeDigestMismatch refuses an approval whose digest is not
 	// the frozen inventory's: 409.
 	ErasureCodeDigestMismatch = "digest_mismatch"
+	// ErasureCodeServingLeaseLost answers a serving write whose lease
+	// expired or whose heartbeat failed before it finished: 503, so the
+	// client retries it.
+	ErasureCodeServingLeaseLost = "serving_lease_lost"
 )
 
 // Why a table is in an erasure graph (ErasureNode.Reason).
