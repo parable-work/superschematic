@@ -1391,7 +1391,7 @@ func (s step) write(w *yamlWriter) {
 		w.line(4, "shell: "+s.shell)
 	}
 	switch {
-	case strings.Contains(s.run, "\n"):
+	case strings.Contains(s.run, "\n") && blockSafe(s.run):
 		w.line(4, "run: |")
 		for _, l := range strings.Split(s.run, "\n") {
 			w.line(5, l)
@@ -1460,8 +1460,26 @@ func wrap(text string, width int) []string {
 
 // plainUnsafe matches what a plain YAML scalar may not hold: a leading
 // indicator, a leading or trailing space, ": " or " #", a trailing colon,
-// or a control character.
-var plainUnsafe = regexp.MustCompile("^[-?:,\\[\\]{}#&*!|>'\"%@` 0-9.+]|[ :]$|: | #|[\\x00-\\x1f]")
+// or a character YAML does not print: a control character, DEL, a C1
+// control, a byte-order mark, or a line or paragraph separator, which
+// YAML 1.1 reads as a line break.
+var plainUnsafe = regexp.MustCompile("^[-?:,\\[\\]{}#&*!|>'\"%@` 0-9.+]|[ :]$|: | #|" + unprintable)
+
+// unprintable is the characters YAML does not print, which only a
+// double-quoted scalar holds, escaped.
+const unprintable = "[\\x00-\\x1f\\x7f-\\x{9f}\\x{2028}\\x{2029}\\x{feff}\\x{fffe}\\x{ffff}]"
+
+// blockUnsafe matches a run a literal block scalar does not hold as it
+// is: a character YAML does not print other than a line feed or a tab,
+// or a first line that begins with a space, which reads as the block's
+// indentation.
+var blockUnsafe = regexp.MustCompile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x{9f}\\x{2028}\\x{2029}\\x{feff}\\x{fffe}\\x{ffff}]|^ ")
+
+// blockSafe reports whether run reads back as itself from a literal block
+// scalar, "run: |" and its lines.
+func blockSafe(run string) bool {
+	return !blockUnsafe.MatchString(run)
+}
 
 // yamlKeywords are the plain scalars YAML reads as something other than a
 // string.
@@ -1478,11 +1496,18 @@ func scalar(s string) string {
 }
 
 // quoted writes s as a double-quoted YAML scalar, which JSON's string
-// syntax is.
+// syntax is. JSON leaves DEL, the C1 controls and the byte-order mark as
+// they are, which YAML does not print, so those are escaped too.
 func quoted(s string) string {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(s)
-	return strings.TrimSuffix(b.String(), "\n")
+	return unprintableEscaper.ReplaceAllStringFunc(strings.TrimSuffix(b.String(), "\n"), func(r string) string {
+		return fmt.Sprintf(`\u%04x`, []rune(r)[0])
+	})
 }
+
+// unprintableEscaper matches what JSON writes as it is and YAML does not
+// print.
+var unprintableEscaper = regexp.MustCompile("[\\x7f-\\x{9f}\\x{feff}\\x{fffe}\\x{ffff}]")
