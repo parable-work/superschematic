@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/stack/workerdconfig"
@@ -127,8 +126,10 @@ func planWorkerdMultiIsolate(in WorkerdInput, port int, compatDate string) (*Wor
 	}, nil
 }
 
+// capnpStr writes s as a Cap'n Proto string, which reads no \u escape
+// (workerdconfig.CapnpQuote).
 func capnpStr(s string) string {
-	return strconv.Quote(s)
+	return workerdconfig.CapnpQuote(s)
 }
 
 func renderWorkerdCapnpConfig(
