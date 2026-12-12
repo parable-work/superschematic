@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/childenv"
+	"github.com/parable-work/superschematic/childenv"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"

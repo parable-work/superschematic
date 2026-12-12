@@ -659,6 +659,10 @@ func TestGoBuildsTakeTheRequestsBuildEnv(t *testing.T) {
 // environment. Applying the wave again restarts the storefront without a
 // second install.
 func TestApplyRunsATypeScriptServer(t *testing.T) {
+	// The install runs the dependencies' scripts: it gets none of the
+	// credentials this process holds, and a scratch home (childenv).
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/creds/gcp.json")
+	t.Setenv("CLOUDFLARE_API_TOKEN", "cf-token")
 	f := newFixtureOf(t, storefront(), "Dev")
 	f.runner.rules = []rule{
 		{prefix: inspectPrefix, stderr: "Error response from daemon: No such container: " + f.pgName},
@@ -683,6 +687,15 @@ func TestApplyRunsATypeScriptServer(t *testing.T) {
 	}
 	if len(installs) != 1 || installs[0].Dir != f.req.OutputRoot || strings.Join(installs[0].Args, " ") != "install" {
 		t.Errorf("bun install ran %+v, want once, in the output root", installs)
+	} else {
+		for _, name := range []string{"GOOGLE_APPLICATION_CREDENTIALS", "CLOUDFLARE_API_TOKEN"} {
+			if got := envValue(installs[0].Env, name); got != "" {
+				t.Errorf("bun install got %s=%s, a credential", name, got)
+			}
+		}
+		if home, _ := os.UserHomeDir(); envValue(installs[0].Env, "HOME") == "" || envValue(installs[0].Env, "HOME") == home {
+			t.Errorf("bun install's HOME is %q, want a scratch home", envValue(installs[0].Env, "HOME"))
+		}
 	}
 	if bun == nil || strings.Join(bun.cmd.Args, " ") != local.TypeScriptEntrypoint || bun.cmd.Dir != module {
 		t.Fatalf("the storefront started as %+v, want bun main.ts in %s", bun, module)

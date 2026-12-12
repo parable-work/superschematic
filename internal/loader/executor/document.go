@@ -10,7 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"github.com/parable-work/superschematic/internal/childenv"
+	"github.com/parable-work/superschematic/childenv"
 )
 
 // documentHarnessSource is the standalone harness bun runs to execute a
