@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/childenv"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
@@ -25,7 +26,20 @@ func (d hostDeployer) runLocal(ctx context.Context, dir string, extraEnv []strin
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
-	if len(extraEnv) > 0 {
+	switch {
+	case name == "bun":
+		// An install's scripts and a build's plugins are the project's
+		// code: they get no credential in their environment and a scratch
+		// home, as the core's installs and bundles do (childenv, D47). go
+		// and cargo keep this process's environment until childenv keeps
+		// their toolchains' homes (GOPATH, CARGO_HOME, RUSTUP_HOME) too.
+		env, cleanup, err := childenv.Environ()
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		cmd.Env = append(env, extraEnv...)
+	case len(extraEnv) > 0:
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
 	return cmd.CombinedOutput()

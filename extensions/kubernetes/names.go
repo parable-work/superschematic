@@ -55,29 +55,9 @@ func suffixed(env registry.StackEnvironment, base, sep string) any {
 
 // kebab lowercases a name and joins its words with hyphens: Orders is
 // orders, ShopAPIServer is shop-api-server, STRIPE_KEY is stripe-key, and
-// a dot is a hyphen, so the result is a DNS label's characters.
-func kebab(name string) string {
-	upper := func(i int) bool { return i >= 0 && i < len(name) && name[i] >= 'A' && name[i] <= 'Z' }
-	lower := func(i int) bool {
-		return i >= 0 && i < len(name) && (name[i] >= 'a' && name[i] <= 'z' || name[i] >= '0' && name[i] <= '9')
-	}
-	var b strings.Builder
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		switch {
-		case upper(i):
-			if lower(i-1) || upper(i-1) && lower(i+1) {
-				b.WriteByte('-')
-			}
-			b.WriteByte(c - 'A' + 'a')
-		case c == '_' || c == '.':
-			b.WriteByte('-')
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
-}
+// a dot is a hyphen, so the result is a DNS label's characters. It is
+// ir.Kebab with a dot read as an underscore.
+func kebab(name string) string { return ir.Kebab(strings.ReplaceAll(name, ".", "_")) }
 
 // labelMax is the longest a Kubernetes name that is a DNS label may be: a
 // Service's, which its DNS name holds, and so every name here.

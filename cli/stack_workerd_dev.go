@@ -20,6 +20,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/parable-work/superschematic/childenv"
 	"github.com/parable-work/superschematic/internal/console"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
@@ -84,9 +85,18 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	defer stop()
 
 	_, _ = fmt.Fprintf(out, "Bundling workerd environment %s/%s...\n", env.Stack, env.Environment)
+	// The bundle runs the build's plugins over the project's code, so it
+	// gets no credential in its environment and a scratch home (childenv,
+	// D47), as a deploy's bundle does.
+	childEnv, cleanupChildEnv, err := childenv.Environ()
+	if err != nil {
+		return err
+	}
 	buildCmd := exec.CommandContext(ctx, bunBin, "bundle.ts", "./dist")
-	buildCmd.Dir = bundleDir
-	if buildOut, err := buildCmd.CombinedOutput(); err != nil {
+	buildCmd.Dir, buildCmd.Env = bundleDir, childEnv
+	buildOut, err := buildCmd.CombinedOutput()
+	cleanupChildEnv()
+	if err != nil {
 		return fmt.Errorf("bun bundle.ts ./dist in %s: %w\n%s", bundleDir, err, strings.TrimSpace(string(buildOut)))
 	}
 

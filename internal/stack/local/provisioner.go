@@ -21,6 +21,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/parable-work/superschematic/childenv"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -1653,7 +1654,15 @@ func (p *Provisioner) installWorkspace(ctx context.Context, outputRoot, bun stri
 	} else {
 		p.printf("install the TypeScript workspace: bun install in %s", outputRoot)
 	}
-	if _, err := p.runner().Run(ctx, Command{Path: bun, Args: args, Dir: outputRoot, Env: os.Environ()}); err != nil {
+	// The install runs the dependencies' scripts, project code, so it gets
+	// no credential in its environment and a scratch home (childenv, D47).
+	env, cleanup, err := childenv.Environ()
+	if err != nil {
+		return err
+	}
+	_, err = p.runner().Run(ctx, Command{Path: bun, Args: args, Dir: outputRoot, Env: env})
+	cleanup()
+	if err != nil {
 		return fmt.Errorf("local: install the TypeScript workspace at %s: %w", outputRoot, err)
 	}
 	if err := tsgen.LinkWorkspaceProviderRuntime(outputRoot); err != nil {

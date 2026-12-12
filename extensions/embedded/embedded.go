@@ -411,25 +411,10 @@ func origin(ctx registry.PlatformContext) any {
 // words joined by hyphens.
 func deployableName(ctx registry.PlatformContext) any { return kebab(ctx.Deployable.Name) }
 
-// kebab lowercases a name and joins its words with hyphens: Orders is
-// orders, shop-api stays shop-api.
-func kebab(name string) string {
-	var b strings.Builder
-	for i, r := range name {
-		switch {
-		case r >= 'A' && r <= 'Z':
-			if i > 0 && name[i-1] != '-' && name[i-1] != '_' {
-				b.WriteByte('-')
-			}
-			b.WriteRune(r - 'A' + 'a')
-		case r == '_':
-			b.WriteByte('-')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+// kebab lowercases a name and joins its words with hyphens, as the local
+// target names a deployable: Orders is orders, ShopAPIServer is
+// shop-api-server, shop-api stays shop-api. It is ir.Kebab.
+func kebab(name string) string { return ir.Kebab(name) }
 
 // DatabaseName returns the name of a hosted DB schema's file: the
 // service's name in lower snake case (`shop-db` is `shop_db`), as the

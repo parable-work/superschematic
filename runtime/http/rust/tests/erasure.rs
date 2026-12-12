@@ -687,3 +687,37 @@ async fn staged_executor_lifecycle_drain_crash_resume_and_abort() {
         assert_eq!(audit.get("aB").unwrap().1.as_deref(), Some("keep"));
     }
 }
+
+// Every erasure error answers with the status and code the Go and
+// TypeScript runtimes answer it with.
+#[test]
+fn erasure_errors_answer_the_shared_status_and_code() {
+    let cases = [
+        (ErasureError::RootFenced("x".into()), 403, "root_fenced"),
+        (
+            ErasureError::Irreversible("x".into()),
+            409,
+            "erasure_irreversible",
+        ),
+        (ErasureError::Conflict("x".into()), 409, "conflict"),
+        (
+            ErasureError::DigestMismatch("x".into()),
+            409,
+            "digest_mismatch",
+        ),
+        (
+            ErasureError::LeaseLost("x".into()),
+            503,
+            "serving_lease_lost",
+        ),
+        (ErasureError::WorkLeaseLost("x".into()), 409, "conflict"),
+        (ErasureError::NotFound("x".into()), 404, "not_found"),
+        (ErasureError::Store("x".into()), 500, "internal_error"),
+    ];
+    for (err, status, code) in cases {
+        let what = format!("{err:?}");
+        let api: ApiError = err.into();
+        assert_eq!(api.status.as_u16(), status, "{what}");
+        assert_eq!(api.code, code, "{what}");
+    }
+}

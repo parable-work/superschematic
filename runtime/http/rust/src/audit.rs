@@ -89,6 +89,16 @@ pub fn parse_utc_micros(input: &str) -> Result<i64, AuditError> {
     let second: i64 = s[17..19]
         .parse()
         .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
+    // As the engine's audit crate checks them: a field out of its range is
+    // no instant, and a day of 0 would underflow days_from_civil.
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return Err(AuditError::InvalidTimestamp(input.to_owned()));
+    }
     let rest = &s[19..];
     let (frac_micros, tz_part) = if let Some(after_dot) = rest.strip_prefix('.') {
         let digit_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/childenv"
+	"github.com/parable-work/superschematic/childenv"
 )
 
 // TestBuildsSeeNoCredential: the workspace's install, a site's build and

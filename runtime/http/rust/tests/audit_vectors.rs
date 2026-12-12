@@ -41,3 +41,23 @@ fn http_runtime_matches_shared_audit_vectors_byte_for_byte() {
     let bundle: ChainExportBundle = serde_json::from_value(doc["exportBundle"].clone()).unwrap();
     verify_export(&bundle, Some(&pub_bytes)).unwrap();
 }
+
+// A timestamp whose month, day, hour, minute or second is out of its range
+// is refused, as the engine's audit crate refuses it, rather than read as
+// some other instant (or, for day 00, underflowing the calendar maths).
+#[test]
+fn parse_utc_micros_refuses_a_field_out_of_its_range() {
+    use superschematic_http_runtime::audit::parse_utc_micros;
+    assert!(parse_utc_micros("2026-12-11T23:59:60Z").is_ok());
+    for bad in [
+        "2026-00-10T00:00:00Z",
+        "2026-13-10T00:00:00Z",
+        "2026-02-00T00:00:00Z",
+        "2026-02-32T00:00:00Z",
+        "2026-02-10T24:00:00Z",
+        "2026-02-10T00:60:00Z",
+        "2026-02-10T00:00:61Z",
+    ] {
+        assert!(parse_utc_micros(bad).is_err(), "{bad} parsed");
+    }
+}
