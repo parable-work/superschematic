@@ -70,13 +70,14 @@ func Schema(t *testing.T, reg *registry.Registry) *ir.Schema {
 
 // TicketBehaviors is what a read of a Ticket returns under behaviors, as
 // the engine writes it: an entry for each behavior that declares a field,
-// with a value for every field but Revisions' pendingProposals and the
-// close deadline. Each language's test decodes it into TicketBehaviors and
-// writes it back unchanged.
+// with a value for every field but the close deadline. Ticket's Revisions
+// has review in its config, so a read computes pendingProposals (#587).
+// Each language's test decodes it into TicketBehaviors and writes it back
+// unchanged.
 const TicketBehaviors = `{
   "Workflow": { "status": "in-progress", "enteredAt": 1790790700324 },
   "Comments": { "messages": 2, "lastMessageAt": 1790790800000, "threads": { "open": 1, "resolved": 0 }, "composing": ["ana"], "unread": 1 },
-  "Revisions": { "revision": 3 },
+  "Revisions": { "revision": 3, "pendingProposals": 1 },
   "Dependencies": { "blocked": false },
   "Timers": { "deadlines": { "respond": { "dueAt": 1790805100324, "fired": true, "firedAt": 1790805160000, "outcome": "moved" } } },
   "Approvals": { "gates": { "done": { "signedBy": ["ana"] } } },
