@@ -1,11 +1,11 @@
 {
   "name": {{ jsonQuote .Package }},
   "version": "0.0.0",
-  "description": "The standalone bundle of the {{ .Service }} API: its entry and the script that bundles it, which superschematic writes on every build of the API. DO NOT EDIT.",
+  "description": {{ jsonQuote (printf "The standalone bundle of the %s API: its entry and the script that bundles it, which superschematic writes on every build of the API. DO NOT EDIT." .Service) }},
   "private": true,
   "type": "module",
   "scripts": {
-    "bundle": "bun {{ .BundleScriptFile }}"
+    "bundle": {{ jsonQuote (printf "bun %s" .BundleScriptFile) }}
   },
   "dependencies": {
 {{- range $i, $d := .Dependencies }}{{ if $i }},{{ end }}

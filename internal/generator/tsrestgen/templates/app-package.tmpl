@@ -1,7 +1,7 @@
 {
-  "name": "{{ .AppPackage }}",
+  "name": {{ jsonQuote .AppPackage }},
   "version": "0.0.0",
-  "description": "The program of app {{ .App.Name }} of the {{ .SchemaName }} API.",
+  "description": {{ jsonQuote (printf "The program of app %s of the %s API." .App.Name .SchemaName) }},
   "private": true,
   "type": "module",
   "main": "index.ts",

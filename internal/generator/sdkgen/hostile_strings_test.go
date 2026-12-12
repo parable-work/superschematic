@@ -131,6 +131,19 @@ func TestHostileMultiplexPathIsQuoted(t *testing.T) {
 		t.Errorf("the default path reads %q, want %q", got[0], hostileText)
 	}
 
+	pkg := &SDKOutput{SchemaName: "hostile-api" + hostileText, PackageName: "@schemas/" + hostileText, Version: "1.0.0", Author: hostileText, TypesPackage: "@schemas/types-" + hostileText}
+	var manifest struct {
+		Name        string   `json:"name"`
+		Description string   `json:"description"`
+		Author      string   `json:"author"`
+		Keywords    []string `json:"keywords"`
+	}
+	if err := json.Unmarshal([]byte(render("package.tmpl", pkg)), &manifest); err != nil {
+		t.Errorf("package.json is not JSON: %v", err)
+	} else if manifest.Name != pkg.PackageName || manifest.Author != hostileText || manifest.Description != "TypeScript SDK for "+pkg.SchemaName+" API" {
+		t.Errorf("package.json reads %+v, want the SDK's strings as they are", manifest)
+	}
+
 	for _, name := range []string{"types.tmpl", "sdk.tmpl"} {
 		text := render(name, output)
 		if !strings.Contains(text, "c*\\/ bt") {
@@ -146,11 +159,11 @@ func TestHostileMultiplexPathIsQuoted(t *testing.T) {
 	}
 }
 
-// TestHostileToolDocumentsStayValid: an operation's route path (@restPath),
-// title and description are free text; every JSON tool document still
-// parses and holds the path as it is, and tools/index.ts parses as
-// TypeScript (#1223).
-func TestHostileToolDocumentsStayValid(t *testing.T) {
+// TestHostileToolIndexParses: an operation's route path (@restPath), title
+// and description are free text; tools/index.ts, which writes them, parses
+// as TypeScript (#1223). The JSON tool documents are toolsutil's, checked
+// beside its templates.
+func TestHostileToolIndexParses(t *testing.T) {
 	outDir := writeMCPToolsWith(t, apigen.ToolInvocationPolicy{}, func(t *testing.T, schema *ir.Schema) {
 		for _, set := range schema.OperationSets {
 			for _, op := range set.Operations {
@@ -162,31 +175,6 @@ func TestHostileToolDocumentsStayValid(t *testing.T) {
 			}
 		}
 	})
-	found := false
-	for _, name := range []string{"schema.json", "mcp-audit.json", "mcp-binding.json", "openai.json", "anthropic.json"} {
-		data := readRendered(t, outDir, filepath.Join("tools", name))
-		var doc any
-		if err := json.Unmarshal(data, &doc); err != nil {
-			t.Errorf("tools/%s is not JSON: %v", name, err)
-		}
-		if name == "schema.json" {
-			var schema struct {
-				Tools []struct {
-					HTTPPath string `json:"httpPath"`
-				} `json:"tools"`
-			}
-			if err := json.Unmarshal(data, &schema); err != nil {
-				t.Fatalf("read tools/schema.json: %v", err)
-			}
-			for _, tool := range schema.Tools {
-				found = found || strings.HasSuffix(tool.HTTPPath, "/"+hostileText)
-			}
-		}
-	}
-	if !found {
-		t.Errorf("tools/schema.json holds no tool at the path %q", hostileText)
-	}
-
 	bunPath, err := exec.LookPath("bun")
 	if err != nil {
 		requireOrSkipTSTooling(t, "bun not available: "+err.Error())

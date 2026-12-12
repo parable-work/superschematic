@@ -1168,6 +1168,7 @@ func customTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
 		"jsdoc":             codegen.JSDocText,
 		"tsQuote":           tsutil.Quote,
+		"jsonQuote":         tsutil.QuoteDouble,
 		"reactTypesVersion": func() string { return ReactTypesVersion },
 		"join_params": func(params []PathParam) string {
 			names := make([]string, len(params))

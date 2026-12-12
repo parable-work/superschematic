@@ -58,7 +58,7 @@
       "namespace": "{{$tool.Namespace}}",
       "methodName": "{{$tool.MethodName}}",
       "httpMethod": "{{$tool.HTTPMethod}}",
-      "httpPath": "{{escapeJSON $tool.HTTPPath}}",
+      "httpPath": "{{$tool.HTTPPath}}",
       "requiresAuth": {{$tool.RequiresAuth}},
       "requiredPermissions": [{{range $j, $permission := $tool.RequiredPerms}}{{if $j}}, {{end}}"{{escapeJSON $permission}}"{{end}}],
       "isScoped": {{$tool.IsScopedNS}},

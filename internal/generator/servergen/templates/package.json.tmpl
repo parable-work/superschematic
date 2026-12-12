@@ -1,7 +1,7 @@
 {
   "name": {{ jsonQuote .Package }},
   "version": "0.0.0",
-  "description": "{{ capitalize .Kind }} {{ .Name }} of stack {{ .Stack }}, which superschematic writes on every build of the stack. DO NOT EDIT.",
+  "description": {{ jsonQuote (printf "%s %s of stack %s, which superschematic writes on every build of the stack. DO NOT EDIT." (capitalize .Kind) .Name .Stack) }},
   "private": true,
   "type": "module",
   "main": "main.ts",
