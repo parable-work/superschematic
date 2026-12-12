@@ -1,0 +1,500 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
+
+use crate::error::Error;
+use crate::runner::{
+    ensure_commit_in_mirror, resolve_base_commit_in_mirror, run_host_git, run_host_git_vec,
+    BUNDLE_BASE_REF, BUNDLE_HEAD_REF,
+};
+use crate::store::{hex_encode, sha256_file};
+
+/// Default maximum number of cached repository bundles kept on local disk.
+pub const DEFAULT_BUNDLE_CACHE_MAX_ENTRIES: usize = 16;
+
+/// Default maximum age before an idle cached bundle becomes eligible for pruning.
+pub const DEFAULT_BUNDLE_CACHE_MAX_AGE: Duration = Duration::from_secs(6 * 3600);
+
+/// Inputs identifying a repository bundle to build or reuse.
+#[derive(Debug, Clone)]
+pub struct BundleRequest {
+    pub git_dir: PathBuf,
+    pub repo_slug: String,
+    pub clone_url: String,
+    pub sha: String,
+    pub base_ref: Option<String>,
+    pub base_sha: Option<String>,
+    pub forge_token: Option<String>,
+}
+
+/// Snapshot of local bundle cache activity for diagnostics and tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BundleCacheStats {
+    pub builds: usize,
+    pub hits: usize,
+    pub disk_hits: usize,
+}
+
+#[derive(Debug)]
+struct CachedBundle {
+    path: PathBuf,
+    base_branch: Option<String>,
+    sha256: String,
+    size_bytes: u64,
+}
+
+/// A ready-to-upload repository bundle with its precomputed SHA-256 digest and
+/// byte size. Holding this value pins the underlying cached file against LRU
+/// eviction until the caller finishes uploading it.
+#[derive(Debug, Clone)]
+pub struct PreparedBundle {
+    pub head_ref: String,
+    pub base_branch: Option<String>,
+    pub bundle_path: PathBuf,
+    pub sha256: String,
+    pub size_bytes: u64,
+    _lease: Arc<CachedBundle>,
+}
+
+impl PreparedBundle {
+    fn from_cached(cached: Arc<CachedBundle>) -> Self {
+        Self {
+            head_ref: BUNDLE_HEAD_REF.to_string(),
+            base_branch: cached.base_branch.clone(),
+            bundle_path: cached.path.clone(),
+            sha256: cached.sha256.clone(),
+            size_bytes: cached.size_bytes,
+            _lease: cached,
+        }
+    }
+}
+
+struct CacheRecord {
+    bundle: Arc<CachedBundle>,
+    last_used: Instant,
+}
+
+/// Single-flight, content-addressed local repository bundle cache.
+///
+/// Coalesces concurrent checks targeting the same `(repo, head_sha, base_ref,
+/// base_sha)` so `git bundle create` and SHA-256 hashing run once per commit
+/// rather than once per check. Writes bundles through unique temp files and
+/// atomic renames, and bounds local disk usage via LRU and age pruning without
+/// ever unlinking a bundle that an active uploader is still reading.
+pub struct RepoBundleCache {
+    max_entries: usize,
+    max_age: Duration,
+    in_flight: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    entries: Mutex<HashMap<String, CacheRecord>>,
+    builds: AtomicUsize,
+    hits: AtomicUsize,
+    disk_hits: AtomicUsize,
+}
+
+impl Default for RepoBundleCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RepoBundleCache {
+    /// Creates a cache with default entry and age limits.
+    pub fn new() -> Self {
+        Self::with_limits(
+            DEFAULT_BUNDLE_CACHE_MAX_ENTRIES,
+            DEFAULT_BUNDLE_CACHE_MAX_AGE,
+        )
+    }
+
+    /// Creates a cache with explicit entry-count and idle-age limits.
+    pub fn with_limits(max_entries: usize, max_age: Duration) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            max_age,
+            in_flight: Mutex::new(HashMap::new()),
+            entries: Mutex::new(HashMap::new()),
+            builds: AtomicUsize::new(0),
+            hits: AtomicUsize::new(0),
+            disk_hits: AtomicUsize::new(0),
+        }
+    }
+
+    /// Returns cumulative build, memory-hit, and disk-hit counts.
+    pub fn stats(&self) -> BundleCacheStats {
+        BundleCacheStats {
+            builds: self.builds.load(Ordering::Relaxed),
+            hits: self.hits.load(Ordering::Relaxed),
+            disk_hits: self.disk_hits.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Returns a cached or newly built [`PreparedBundle`] for `req`, coalescing
+    /// concurrent requests for the same key via single-flight locking.
+    pub async fn get_or_build(
+        &self,
+        req: BundleRequest,
+        repo_locks: &Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    ) -> Result<PreparedBundle, Error> {
+        let key = bundle_cache_key(
+            &req.repo_slug,
+            &req.sha,
+            req.base_ref.as_deref(),
+            req.base_sha.as_deref(),
+        );
+
+        // Fast path: already built and still present on disk.
+        if let Some(hit) = self.lookup_entry(&key).await {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(PreparedBundle::from_cached(hit));
+        }
+
+        // Single-flight lock per cache key so concurrent checks for the same
+        // commit wait for the winner instead of duplicating `git bundle create`.
+        let key_lock = self.single_flight_lock(&key).await;
+        let _flight_guard = key_lock.lock().await;
+
+        // Re-check in-memory cache after acquiring the single-flight lock.
+        if let Some(hit) = self.lookup_entry(&key).await {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(PreparedBundle::from_cached(hit));
+        }
+
+        let bundles_dir = req.git_dir.join("bundles");
+        tokio::fs::create_dir_all(&bundles_dir).await?;
+
+        // Reuse an immutable on-disk bundle left by a prior runner process when
+        // the request pins an immutable base (explicit base_sha or no base_ref).
+        if req.base_sha.is_some() || req.base_ref.is_none() {
+            if let Some(cached) = self.try_load_from_disk(&bundles_dir, &key, &req).await? {
+                self.disk_hits.fetch_add(1, Ordering::Relaxed);
+                self.insert_and_prune(&bundles_dir, key, Arc::clone(&cached))
+                    .await;
+                return Ok(PreparedBundle::from_cached(cached));
+            }
+        }
+
+        // Serialize git mirror operations per repository so concurrent builds
+        // of different commits in the same repo never contend on `.git` locks.
+        let repo_lock = {
+            let mut locks = repo_locks.lock().await;
+            Arc::clone(
+                locks
+                    .entry(req.repo_slug.clone())
+                    .or_insert_with(|| Arc::new(Mutex::new(()))),
+            )
+        };
+        let repo_guard = repo_lock.lock_owned().await;
+
+        let bundles_dir_build = bundles_dir.clone();
+        let key_build = key.clone();
+        let built = tokio::task::spawn_blocking(move || {
+            let _hold_repo_lock = repo_guard;
+            build_atomic_bundle(&req, &bundles_dir_build, &key_build)
+        })
+        .await
+        .map_err(|err| Error::Execution(format!("host git bundle task failed: {err}")))??;
+
+        let (sha256, size_bytes) = sha256_file(&built.path).await?;
+        let cached = Arc::new(CachedBundle {
+            path: built.path,
+            base_branch: built.base_branch,
+            sha256,
+            size_bytes,
+        });
+        self.builds.fetch_add(1, Ordering::Relaxed);
+        self.insert_and_prune(&bundles_dir, key, Arc::clone(&cached))
+            .await;
+        Ok(PreparedBundle::from_cached(cached))
+    }
+
+    async fn single_flight_lock(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut map = self.in_flight.lock().await;
+        Arc::clone(
+            map.entry(key.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    async fn lookup_entry(&self, key: &str) -> Option<Arc<CachedBundle>> {
+        let mut entries = self.entries.lock().await;
+        let now = Instant::now();
+        let valid = entries.get(key).is_some_and(|rec| {
+            now.duration_since(rec.last_used) <= self.max_age && rec.bundle.path.exists()
+        });
+        if !valid {
+            entries.remove(key);
+            return None;
+        }
+        let rec = entries.get_mut(key)?;
+        rec.last_used = now;
+        Some(Arc::clone(&rec.bundle))
+    }
+
+    async fn try_load_from_disk(
+        &self,
+        bundles_dir: &Path,
+        key: &str,
+        req: &BundleRequest,
+    ) -> Result<Option<Arc<CachedBundle>>, Error> {
+        let with_base = bundle_final_path(bundles_dir, key, true);
+        let without_base = bundle_final_path(bundles_dir, key, false);
+        let (path, has_base) = if with_base.is_file() {
+            (with_base, true)
+        } else if without_base.is_file() {
+            (without_base, false)
+        } else {
+            return Ok(None);
+        };
+        let (sha256, size_bytes) = sha256_file(&path).await?;
+        if size_bytes == 0 {
+            let _ = fs::remove_file(&path);
+            return Ok(None);
+        }
+        let base_branch = if has_base {
+            Some(req.base_ref.clone().unwrap_or_else(|| String::from("main")))
+        } else {
+            None
+        };
+        Ok(Some(Arc::new(CachedBundle {
+            path,
+            base_branch,
+            sha256,
+            size_bytes,
+        })))
+    }
+
+    async fn insert_and_prune(&self, bundles_dir: &Path, key: String, bundle: Arc<CachedBundle>) {
+        let mut entries = self.entries.lock().await;
+        let now = Instant::now();
+        entries.insert(
+            key,
+            CacheRecord {
+                bundle,
+                last_used: now,
+            },
+        );
+
+        // 1. Evict idle entries older than `max_age` when no uploader holds a lease.
+        let expired: Vec<String> = entries
+            .iter()
+            .filter(|(_, rec)| {
+                now.duration_since(rec.last_used) > self.max_age
+                    && Arc::strong_count(&rec.bundle) == 1
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in expired {
+            if let Some(rec) = entries.remove(&k) {
+                let _ = fs::remove_file(&rec.bundle.path);
+            }
+        }
+
+        // 2. Evict least-recently-used idle entries when above `max_entries`.
+        while entries.len() > self.max_entries {
+            let oldest = entries
+                .iter()
+                .filter(|(_, rec)| Arc::strong_count(&rec.bundle) == 1)
+                .min_by_key(|(_, rec)| rec.last_used)
+                .map(|(k, _)| k.clone());
+            let Some(evict_key) = oldest else {
+                break;
+            };
+            if let Some(rec) = entries.remove(&evict_key) {
+                let _ = fs::remove_file(&rec.bundle.path);
+            }
+        }
+
+        // 3. Collect paths still tracked so disk-level pruning never removes active bundles.
+        let tracked_paths: Vec<PathBuf> = entries
+            .values()
+            .map(|rec| rec.bundle.path.clone())
+            .collect();
+        drop(entries);
+
+        // 4. Clean up stale per-key single-flight locks that no one else references.
+        let mut in_flight = self.in_flight.lock().await;
+        in_flight.retain(|_, lock| Arc::strong_count(lock) > 1);
+        drop(in_flight);
+
+        prune_untracked_disk_bundles(bundles_dir, &tracked_paths, self.max_entries, self.max_age);
+    }
+}
+
+struct BuiltBundleFile {
+    path: PathBuf,
+    base_branch: Option<String>,
+}
+
+/// Computes a deterministic 32-hex-character cache key for a repository bundle.
+pub fn bundle_cache_key(
+    repo_slug: &str,
+    head_sha: &str,
+    base_ref: Option<&str>,
+    base_sha: Option<&str>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(repo_slug.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(head_sha.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(base_ref.unwrap_or("").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(base_sha.unwrap_or("").as_bytes());
+    let hex = hex_encode(&hasher.finalize());
+    hex[..32].to_string()
+}
+
+fn bundle_final_path(bundles_dir: &Path, key: &str, has_base: bool) -> PathBuf {
+    let tag = if has_base { "b1" } else { "b0" };
+    bundles_dir.join(format!("{key}.{tag}.bundle"))
+}
+
+fn unique_temp_bundle_path(bundles_dir: &Path, key: &str) -> PathBuf {
+    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    bundles_dir.join(format!(".{key}.{}.{seq}.tmp.bundle", std::process::id()))
+}
+
+fn build_atomic_bundle(
+    req: &BundleRequest,
+    bundles_dir: &Path,
+    key: &str,
+) -> Result<BuiltBundleFile, Error> {
+    fs::create_dir_all(&req.git_dir)?;
+    fs::create_dir_all(bundles_dir)?;
+
+    let mirror_dir = req.git_dir.join(format!("{}.git", req.repo_slug));
+    if !mirror_dir.exists() {
+        run_host_git(&["init", "--bare", "-q"], Some(&mirror_dir), true)?;
+    }
+    let mirror_str = mirror_dir.to_string_lossy().into_owned();
+    let mut auth_args: Vec<String> = Vec::new();
+    if let Some(tok) = req.forge_token.as_deref().filter(|t| !t.is_empty()) {
+        auth_args.push("-c".to_string());
+        auth_args.push(format!("http.extraHeader=Authorization: Bearer {tok}"));
+    }
+
+    ensure_commit_in_mirror(&mirror_str, &auth_args, &req.clone_url, &req.sha)?;
+
+    let resolved_base = resolve_base_commit_in_mirror(
+        &mirror_str,
+        &auth_args,
+        &req.clone_url,
+        req.base_ref.as_deref(),
+        req.base_sha.as_deref(),
+    );
+    let has_base = resolved_base.is_some();
+    let base_branch = if has_base {
+        Some(req.base_ref.clone().unwrap_or_else(|| String::from("main")))
+    } else {
+        None
+    };
+
+    let tmp_path = unique_temp_bundle_path(bundles_dir, key);
+    let _ = fs::remove_file(&tmp_path);
+
+    run_host_git_vec(&[
+        "-C".into(),
+        mirror_str.clone(),
+        "update-ref".into(),
+        BUNDLE_HEAD_REF.into(),
+        req.sha.clone(),
+    ])?;
+
+    let mut bundle_refs = vec![BUNDLE_HEAD_REF.to_string()];
+    if let Some(ref bsha) = resolved_base {
+        run_host_git_vec(&[
+            "-C".into(),
+            mirror_str.clone(),
+            "update-ref".into(),
+            BUNDLE_BASE_REF.into(),
+            bsha.clone(),
+        ])?;
+        bundle_refs.push(BUNDLE_BASE_REF.to_string());
+    }
+
+    let mut bundle_args = vec![
+        "-C".into(),
+        mirror_str.clone(),
+        "bundle".into(),
+        "create".into(),
+        "-q".into(),
+        tmp_path.to_string_lossy().into_owned(),
+    ];
+    bundle_args.extend(bundle_refs.iter().cloned());
+    let create_res = run_host_git_vec(&bundle_args);
+
+    for r in &bundle_refs {
+        let _ = run_host_git_vec(&[
+            "-C".into(),
+            mirror_str.clone(),
+            "update-ref".into(),
+            "-d".into(),
+            r.clone(),
+        ]);
+    }
+    if let Err(err) = create_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let final_path = bundle_final_path(bundles_dir, key, has_base);
+    if let Err(err) = fs::rename(&tmp_path, &final_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(Error::Io(err));
+    }
+
+    Ok(BuiltBundleFile {
+        path: final_path,
+        base_branch,
+    })
+}
+
+fn prune_untracked_disk_bundles(
+    bundles_dir: &Path,
+    tracked_paths: &[PathBuf],
+    max_entries: usize,
+    max_age: Duration,
+) {
+    let Ok(read_dir) = fs::read_dir(bundles_dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut untracked: Vec<(PathBuf, SystemTime)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || !name.ends_with(".bundle") {
+            continue;
+        }
+        if tracked_paths.iter().any(|p| p == &path) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if now.duration_since(mtime).unwrap_or_default() > max_age {
+            let _ = fs::remove_file(&path);
+        } else {
+            untracked.push((path, mtime));
+        }
+    }
+    let total = tracked_paths.len() + untracked.len();
+    if total > max_entries {
+        untracked.sort_by_key(|(_, mtime)| *mtime);
+        let to_remove = total - max_entries;
+        for (path, _) in untracked.into_iter().take(to_remove) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
