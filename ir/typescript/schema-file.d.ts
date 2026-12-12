@@ -1273,6 +1273,7 @@ export interface TaskDecl {
   run: string[];
   sections?: { [key: string]: { [key: string]: unknown } };
   services?: TaskService[];
+  testReports?: TaskTestReport[];
   toolchain?: string;
   uses?: TaskUse[];
 }
@@ -1299,6 +1300,7 @@ export interface TaskFamilyDecl {
   run: string[];
   sections?: { [key: string]: { [key: string]: unknown } };
   services?: TaskService[];
+  testReports?: TaskTestReport[];
   toolchain?: string;
   unitOverrides?: { [key: string]: TaskFamilyUnitOverride };
   unitSections?: { [key: string]: { [key: string]: { [key: string]: unknown } } };
@@ -1346,6 +1348,14 @@ export interface TaskService {
   image: string;
   name: string;
   privileged?: boolean;
+}
+
+export interface TaskTestReport {
+  forbidSkipPatterns?: string[];
+  format: string;
+  minPassed?: number;
+  minTests?: number;
+  paths: string[];
 }
 
 export interface TaskUse {

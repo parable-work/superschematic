@@ -94,6 +94,39 @@
         }
       }
     },
+    "testReport": {
+      "description": "Test report files produced by an expanded task and optional assertions enforced after it runs.",
+      "type": "object",
+      "required": ["format", "paths"],
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "description": "Report encoding format.",
+          "enum": ["junit"]
+        },
+        "paths": {
+          "description": "Workspace-relative file paths or globs locating report files.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "minTests": {
+          "description": "Fail the task when total collected test cases is below this count.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "minPassed": {
+          "description": "Fail the task when passed test cases is below this count.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "forbidSkipPatterns": {
+          "description": "Regular expressions that fail the task when matched by any skipped test case message or body.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "task": {
       "type": "object",
       "required": ["workHash"],
@@ -201,6 +234,11 @@
           "description": "The expanded outputs for a family member task.",
           "type": "array",
           "items": { "$ref": "#/$defs/output" }
+        },
+        "testReports": {
+          "description": "The expanded test reports for a family member or multi-platform task.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/testReport" }
         },
         "sections": {
           "description": "The task's part of each section. Open.",

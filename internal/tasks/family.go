@@ -791,6 +791,15 @@ func buildPlatformTask(file *tasks.File, origName string, t tasks.Task, platform
 		sort.Slice(outputs, func(i, j int) bool { return outputs[i].Name < outputs[j].Name })
 	}
 
+	var testReports []tasks.TestReport
+	if len(t.TestReports) > 0 {
+		var err error
+		testReports, err = expandTestReports(t.TestReports, ExpandedUnit{}, platform, false, true, fmt.Sprintf("task %s: member %s", origName, concreteName))
+		if err != nil {
+			return tasks.Task{}, "", "", err
+		}
+	}
+
 	effImg, effTc := file.ResolveEnv(platform, t.Image, t.Toolchain)
 	sections := t.Sections
 	if prof, ok := file.Platforms[platform]; ok && len(prof.Sections) > 0 {
@@ -802,16 +811,17 @@ func buildPlatformTask(file *tasks.File, origName string, t tasks.Task, platform
 	}
 
 	return tasks.Task{
-		Run:       run,
-		Inputs:    append([]tasks.Input(nil), t.Inputs...),
-		Outputs:   outputs,
-		Services:  append([]tasks.Service(nil), t.Services...),
-		Env:       env,
-		Image:     effImg,
-		Toolchain: effTc,
-		Platform:  platform,
-		Hermetic:  t.Hermetic,
-		Sections:  sections,
+		Run:         run,
+		Inputs:      append([]tasks.Input(nil), t.Inputs...),
+		Outputs:     outputs,
+		TestReports: testReports,
+		Services:    append([]tasks.Service(nil), t.Services...),
+		Env:         env,
+		Image:       effImg,
+		Toolchain:   effTc,
+		Platform:    platform,
+		Hermetic:    t.Hermetic,
+		Sections:    sections,
 	}, effImg, effTc, nil
 }
 
@@ -956,18 +966,67 @@ func buildMemberTask(file *tasks.File, famName string, fam tasks.Family, u Expan
 		taskImg, taskTc, taskPlat = effImg, effTc, platform
 	}
 
+	var testReports []tasks.TestReport
+	if len(fam.TestReports) > 0 {
+		var err error
+		testReports, err = expandTestReports(fam.TestReports, u, platform, true, allowPlatform, fmt.Sprintf("family %s: member %s", famName, memberName))
+		if err != nil {
+			return tasks.Task{}, "", "", err
+		}
+	}
+
 	return tasks.Task{
-		Run:       run,
-		Inputs:    inputs,
-		Outputs:   outputs,
-		Services:  services,
-		Env:       env,
-		Image:     taskImg,
-		Toolchain: taskTc,
-		Platform:  taskPlat,
-		Hermetic:  fam.Hermetic,
-		Sections:  sections,
+		Run:         run,
+		Inputs:      inputs,
+		Outputs:     outputs,
+		TestReports: testReports,
+		Services:    services,
+		Env:         env,
+		Image:       taskImg,
+		Toolchain:   taskTc,
+		Platform:    taskPlat,
+		Hermetic:    fam.Hermetic,
+		Sections:    sections,
 	}, effImg, effTc, nil
+}
+
+func expandTestReports(
+	reports []tasks.TestReport,
+	u ExpandedUnit,
+	platform string,
+	allowUnit, allowPlatform bool,
+	owner string,
+) ([]tasks.TestReport, error) {
+	out := make([]tasks.TestReport, len(reports))
+	for i, rep := range reports {
+		rendered := tasks.TestReport{
+			Format:             rep.Format,
+			MinTests:           rep.MinTests,
+			MinPassed:          rep.MinPassed,
+			ForbidSkipPatterns: append([]string(nil), rep.ForbidSkipPatterns...),
+		}
+		if len(rep.Paths) > 0 {
+			paths := make([]string, len(rep.Paths))
+			for j, p := range rep.Paths {
+				subst, err := substitutePlaceholders(p, u, platform, allowUnit, allowPlatform)
+				if err != nil {
+					return nil, fmt.Errorf("%s: testReports[%d]: path %q: %w", owner, i, p, err)
+				}
+				if strings.Contains(subst, `\`) {
+					return nil, fmt.Errorf("%s: testReports[%d]: path %q (from %q): holds a backslash; a path is slash-separated", owner, i, subst, p)
+				}
+				cleaned := path.Clean(subst)
+				if err := CheckPattern(cleaned); err != nil {
+					return nil, fmt.Errorf("%s: testReports[%d]: path %q (from %q): %w", owner, i, cleaned, p, err)
+				}
+				paths[j] = cleaned
+			}
+			sort.Strings(paths)
+			rendered.Paths = paths
+		}
+		out[i] = rendered
+	}
+	return out, nil
 }
 
 func mergeMemberSections(famName, unitName string, base, override map[string]json.RawMessage) (map[string]json.RawMessage, error) {

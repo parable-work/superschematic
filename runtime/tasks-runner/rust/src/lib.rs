@@ -21,6 +21,7 @@ pub mod pods;
 pub mod runner;
 pub mod store;
 pub mod telemetry;
+pub mod test_reports;
 
 pub use bundle_cache::{
     bundle_cache_key, BundleCacheStats, BundleRequest, PreparedBundle, RepoBundleCache,
@@ -62,4 +63,8 @@ pub use store::{
 pub use telemetry::{
     parse_otel_kv_list, parse_traceparent, AttrValue, MetricTemporality, SpanRecorder, Telemetry,
     TelemetryConfig, TraceContext,
+};
+pub use test_reports::{
+    build_pack_optional_paths_script, evaluate_test_reports_in_dir, format_test_report_summary,
+    parse_junit_xml, ParsedJunitReport, SkippedTestCase, TestReportEvaluation, TestReportSummary,
 };

@@ -141,6 +141,17 @@ const taskOutputsSchema = `{"type": "array", "items": {
 	}
 }}`
 
+const taskTestReportsSchema = `{"type": "array", "items": {
+	"type": "object", "required": ["format", "paths"], "additionalProperties": false,
+	"properties": {
+		"format": {"enum": ["junit"]},
+		"paths": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+		"minTests": {"type": "integer", "minimum": 0},
+		"minPassed": {"type": "integer", "minimum": 0},
+		"forbidSkipPatterns": {"type": "array", "items": {"type": "string", "minLength": 1}}
+	}
+}}`
+
 const taskServicesSchema = `{"type": "array", "items": {
 	"type": "object", "required": ["name", "image"], "additionalProperties": false,
 	"properties": {
@@ -182,6 +193,7 @@ var (
 			]}},
 			"after": {"type": "array", "items": ` + taskClassSchema + `},
 			"outputs": ` + taskOutputsSchema + `,
+			"testReports": ` + taskTestReportsSchema + `,
 			"services": ` + taskServicesSchema + `,
 			"env": {"type": "object", "additionalProperties": {"type": "string"}},
 			"image": {"type": "string", "minLength": 1},
@@ -220,6 +232,7 @@ var (
 			"uses": ` + taskFamilyUsesSchema + `,
 			"after": ` + taskFamilyAfterSchema + `,
 			"outputs": ` + taskOutputsSchema + `,
+			"testReports": ` + taskTestReportsSchema + `,
 			"services": ` + taskServicesSchema + `,
 			"env": {"type": "object", "additionalProperties": {"type": "string"}},
 			"image": {"type": "string", "minLength": 1},
@@ -350,20 +363,21 @@ func decodeTaskUses(raw []taskUseArg, decorator string) ([]ir.TaskUse, error) {
 // task or task family named as a value is its class.
 func applyTask(td *ir.TypeDef, arg any) error {
 	var args struct {
-		Name      string                    `json:"name"`
-		Run       []string                  `json:"run"`
-		Inputs    []any                     `json:"inputs"`
-		Uses      []taskUseArg              `json:"uses"`
-		After     []any                     `json:"after"`
-		Outputs   []ir.TaskOutput           `json:"outputs"`
-		Services  []ir.TaskService          `json:"services"`
-		Env       map[string]string         `json:"env"`
-		Image     string                    `json:"image"`
-		Toolchain string                    `json:"toolchain"`
-		Platform  string                    `json:"platform"`
-		Platforms []string                  `json:"platforms"`
-		Hermetic  *bool                     `json:"hermetic"`
-		Sections  map[string]map[string]any `json:"sections"`
+		Name        string                    `json:"name"`
+		Run         []string                  `json:"run"`
+		Inputs      []any                     `json:"inputs"`
+		Uses        []taskUseArg              `json:"uses"`
+		After       []any                     `json:"after"`
+		Outputs     []ir.TaskOutput           `json:"outputs"`
+		TestReports []ir.TaskTestReport       `json:"testReports"`
+		Services    []ir.TaskService          `json:"services"`
+		Env         map[string]string         `json:"env"`
+		Image       string                    `json:"image"`
+		Toolchain   string                    `json:"toolchain"`
+		Platform    string                    `json:"platform"`
+		Platforms   []string                  `json:"platforms"`
+		Hermetic    *bool                     `json:"hermetic"`
+		Sections    map[string]map[string]any `json:"sections"`
 	}
 	if err := DecodeArgs([]any{arg}, &args); err != nil {
 		return err
@@ -377,7 +391,7 @@ func applyTask(td *ir.TypeDef, arg any) error {
 		return err
 	}
 	decl := &ir.TaskDecl{
-		Name: args.Name, Run: args.Run, Inputs: inputs, Uses: uses, Outputs: args.Outputs, Services: args.Services,
+		Name: args.Name, Run: args.Run, Inputs: inputs, Uses: uses, Outputs: args.Outputs, TestReports: args.TestReports, Services: args.Services,
 		Env: args.Env, Image: args.Image, Toolchain: args.Toolchain, Platform: args.Platform, Platforms: args.Platforms, Hermetic: args.Hermetic,
 		Sections: args.Sections,
 	}
@@ -457,6 +471,7 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 		Uses          []taskUseArg                         `json:"uses"`
 		After         []any                                `json:"after"`
 		Outputs       []ir.TaskOutput                      `json:"outputs"`
+		TestReports   []ir.TaskTestReport                  `json:"testReports"`
 		Services      []ir.TaskService                     `json:"services"`
 		Env           map[string]string                    `json:"env"`
 		Image         string                               `json:"image"`
@@ -546,6 +561,7 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 		Uses:          uses,
 		After:         after,
 		Outputs:       args.Outputs,
+		TestReports:   args.TestReports,
 		Services:      args.Services,
 		Env:           args.Env,
 		Image:         args.Image,
@@ -779,6 +795,7 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 			run:          task.Run,
 			inputs:       task.Inputs,
 			outputs:      task.Outputs,
+			testReports:  task.TestReports,
 			services:     task.Services,
 			env:          task.Env,
 			image:        task.Image,
@@ -815,6 +832,7 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 			run:          family.Run,
 			inputs:       family.Inputs,
 			outputs:      family.Outputs,
+			testReports:  family.TestReports,
 			services:     family.Services,
 			env:          family.Env,
 			image:        family.Image,
@@ -1062,6 +1080,7 @@ type taskWorkFields struct {
 	run          []string
 	inputs       []ir.TaskInput
 	outputs      []ir.TaskOutput
+	testReports  []ir.TaskTestReport
 	services     []ir.TaskService
 	env          map[string]string
 	image        string
@@ -1149,6 +1168,51 @@ func verifyWorkFields(reg *Registry, decl *ir.Tasks, work taskWorkFields, errorf
 			}
 		default:
 			errorf("output %s has keyBy %q; keyBy is key or content", out.Name, out.KeyBy)
+		}
+	}
+	for i, rep := range work.testReports {
+		switch rep.Format {
+		case ir.TaskTestReportJUnit:
+		default:
+			errorf("testReports[%d] has format %q; format is junit", i, rep.Format)
+		}
+		if len(rep.Paths) == 0 {
+			errorf("testReports[%d] names no paths; give at least one workspace-relative report path or glob", i)
+		}
+		for _, p := range rep.Paths {
+			if allowUnit || allowPlatform {
+				if err := checkTaskPlaceholders(p, allowUnit, allowPlatform, false); err != nil {
+					errorf("testReports[%d]: path %q: %v", i, p, err)
+					continue
+				}
+				subst := familyPlaceholderReplacer.Replace(p)
+				if err := CheckTaskPath(subst); err != nil {
+					if subst == p {
+						errorf("testReports[%d]: path %v", i, err)
+					} else {
+						errorf("testReports[%d]: path %q (%v)", i, p, err)
+					}
+				}
+				continue
+			}
+			if err := CheckTaskPath(p); err != nil {
+				errorf("testReports[%d]: path %v", i, err)
+			}
+		}
+		if rep.MinTests < 0 {
+			errorf("testReports[%d]: minTests %d must be non-negative", i, rep.MinTests)
+		}
+		if rep.MinPassed < 0 {
+			errorf("testReports[%d]: minPassed %d must be non-negative", i, rep.MinPassed)
+		}
+		for j, pat := range rep.ForbidSkipPatterns {
+			if pat == "" {
+				errorf("testReports[%d]: forbidSkipPatterns[%d] is empty", i, j)
+				continue
+			}
+			if _, err := regexp.Compile(pat); err != nil {
+				errorf("testReports[%d]: forbidSkipPatterns[%d] %q: invalid regular expression: %v", i, j, pat, err)
+			}
 		}
 	}
 	services := map[string]bool{}

@@ -334,6 +334,18 @@ execution carries a `jwt` or `pqc_jwt` attestation) or `executor=host`, then
 the log's tail: 20 lines on a pass, and on a failure 60 lines within
 8 KiB, starting `... (truncated; full log: <N> bytes)` when cut.
 
+## Test reports
+
+A task or task family may declare `testReports` (with `format: "junit"`,
+workspace-relative `paths` or globs, and optional `minTests`, `minPassed`, and
+`forbidSkipPatterns` regex assertions). After a task finishes under either
+`--executor sandbox` or `--executor host`, the runner ingests the matching
+JUnit XML files, appends a structured summary line
+(`test_reports: total=... passed=... failed=... errors=... skipped=... duration_ms=... files=...`)
+to the check summary, and marks a zero-exit check `failed` (with each
+`test_report_violation:` line and no outputs uploaded) if any declared report
+is missing, unreadable, or violates an assertion.
+
 ## Health and status
 
 With `--listen-addr` the runner serves:
