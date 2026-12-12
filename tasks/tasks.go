@@ -264,8 +264,9 @@ func (o Output) OutputKeyBy() string {
 
 // Service is one service container, by its image's digest.
 type Service struct {
-	Name  string `json:"name"`
-	Image string `json:"image"`
+	Name       string `json:"name"`
+	Image      string `json:"image"`
+	Privileged bool   `json:"privileged,omitempty"`
 }
 
 // Work is the work fields of a task with the image or toolchain and the

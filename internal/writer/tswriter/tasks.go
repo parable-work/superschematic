@@ -255,7 +255,11 @@ func taskOutputsLiteral(outputs []ir.TaskOutput) string {
 func taskServicesLiteral(services []ir.TaskService) string {
 	out := make([]string, len(services))
 	for i, svc := range services {
-		out[i] = objectLiteral([]string{"name: " + quote(svc.Name), "image: " + quote(svc.Image)})
+		members := []string{"name: " + quote(svc.Name), "image: " + quote(svc.Image)}
+		if svc.Privileged {
+			members = append(members, "privileged: true")
+		}
+		out[i] = objectLiteral(members)
 	}
 	return "[" + strings.Join(out, ", ") + "]"
 }

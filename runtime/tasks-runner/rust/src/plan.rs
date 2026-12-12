@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 use superschematic_tasks::{
-    File, Plan, PlanTask, TaskKeyState, OUTPUT_KEY_BY_CONTENT, OUTPUT_KEY_BY_KEY,
+    File, Plan, PlanTask, Service as TaskService, TaskKeyState, OUTPUT_KEY_BY_CONTENT,
+    OUTPUT_KEY_BY_KEY,
 };
 
 use crate::config::RunnerConfig;
@@ -125,6 +126,10 @@ fn parse_service_spec(val: &Value) -> Option<ServiceSpec> {
         .get("rootlessBuilder")
         .or_else(|| obj.get("rootless_builder"))
         .and_then(Value::as_bool);
+    let privileged = obj
+        .get("privileged")
+        .and_then(Value::as_bool)
+        .filter(|&b| b);
     let run_as_user = positive_i64(obj.get("runAsUser").or_else(|| obj.get("run_as_user")));
     let run_as_group = positive_i64(obj.get("runAsGroup").or_else(|| obj.get("run_as_group")));
     let ephemeral_mounts = obj
@@ -145,11 +150,42 @@ fn parse_service_spec(val: &Value) -> Option<ServiceSpec> {
         ports: ports.filter(|p| !p.is_empty()),
         tmpfs_mount,
         rootless_builder,
+        privileged,
         run_as_user,
         run_as_group,
         ephemeral_mounts,
         resources,
     })
+}
+
+fn merge_task_services(target: &mut Vec<ServiceSpec>, declared: &[TaskService]) {
+    if declared.is_empty() {
+        return;
+    }
+    if target.is_empty() {
+        *target = declared
+            .iter()
+            .map(|svc| ServiceSpec {
+                name: svc.name.clone(),
+                image: svc.image.clone(),
+                env: None,
+                ports: None,
+                tmpfs_mount: None,
+                rootless_builder: None,
+                privileged: svc.privileged.then_some(true),
+                run_as_user: None,
+                run_as_group: None,
+                ephemeral_mounts: None,
+                resources: None,
+            })
+            .collect();
+        return;
+    }
+    for svc in target.iter_mut() {
+        if svc.privileged.is_none() && declared.iter().any(|d| d.name == svc.name && d.privileged) {
+            svc.privileged = Some(true);
+        }
+    }
 }
 
 fn positive_i64(val: Option<&Value>) -> Option<i64> {
@@ -244,6 +280,9 @@ pub fn translate_plan(
         }
         if let Some(sec) = plan_task.sections.get(&cfg.section) {
             meta.apply_section(sec);
+        }
+        if let Some(file_task) = file.tasks.get(name) {
+            merge_task_services(&mut meta.services, &file_task.services);
         }
 
         let work_hash = if !plan_task.work_hash.is_empty() {

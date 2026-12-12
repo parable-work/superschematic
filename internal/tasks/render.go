@@ -292,7 +292,7 @@ func renderServices(services []ir.TaskService) []tasks.Service {
 	}
 	out := make([]tasks.Service, 0, len(services))
 	for _, svc := range services {
-		out = append(out, tasks.Service{Name: svc.Name, Image: svc.Image})
+		out = append(out, tasks.Service{Name: svc.Name, Image: svc.Image, Privileged: svc.Privileged})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

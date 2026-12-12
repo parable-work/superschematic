@@ -701,6 +701,7 @@ fn service_spec_rootless_builder_json_roundtrip_and_omits_unset_fields() {
         ports: Some(vec![1234]),
         tmpfs_mount: None,
         rootless_builder: Some(true),
+        privileged: None,
         run_as_user: Some(1000),
         run_as_group: Some(1000),
         ephemeral_mounts: Some(vec![forge::EphemeralMountSpec {
@@ -762,6 +763,7 @@ fn service_spec_rootless_builder_json_roundtrip_and_omits_unset_fields() {
         ports: Some(vec![5432]),
         tmpfs_mount: Some(String::from("/var/lib/postgresql/data")),
         rootless_builder: None,
+        privileged: None,
         run_as_user: None,
         run_as_group: None,
         ephemeral_mounts: None,
@@ -771,6 +773,7 @@ fn service_spec_rootless_builder_json_roundtrip_and_omits_unset_fields() {
     let min_obj = min_val.as_object().expect("JSON object");
     for absent in [
         "rootlessBuilder",
+        "privileged",
         "runAsUser",
         "runAsGroup",
         "ephemeralMounts",
@@ -932,6 +935,137 @@ async fn translate_plan_and_runner_forward_rootless_builder_sidecar_fields() {
     let mut runner = Runner::with_clients(cfg, forge_client, pods_client);
     assert_eq!(
         runner.run().await.expect("rootless builder check passes"),
+        1
+    );
+
+    let bodies = shared.lock().unwrap().create_bodies.clone();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].1["services"], expected_services);
+}
+
+#[tokio::test]
+async fn translate_plan_and_runner_forward_privileged_sidecar_only_when_true() {
+    let img = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let sha = "2222222222222222222222222222222222222222";
+    let task_file_json = json!({
+        "version": 2,
+        "tasks": {
+            "dind-test": {
+                "run": ["docker", "info"],
+                "hermetic": true,
+                "image": img,
+                "platform": "linux/amd64",
+                "services": [
+                    { "name": "dind", "image": format!("docker@{img}"), "privileged": true },
+                    { "name": "db", "image": format!("postgres@{img}") }
+                ],
+                "sections": {
+                    "runner": {
+                        "services": [
+                            { "name": "dind", "image": "docker:27-dind", "ports": [2375] },
+                            { "name": "db", "image": "postgres:16", "ports": [5432], "privileged": false }
+                        ]
+                    }
+                }
+            }
+        }
+    });
+    let plan_json = json!({
+        "version": 2,
+        "commit": sha,
+        "keyVersion": "v2",
+        "order": ["dind-test"],
+        "tasks": {
+            "dind-test": {
+                "workHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "key": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "inputs": []
+            }
+        }
+    });
+
+    let file: File = serde_json::from_value(task_file_json.clone()).expect("decode task file");
+    let plan: Plan = serde_json::from_value(plan_json).expect("decode plan");
+    let store_dir = TempDir::new("privileged-sidecar-store");
+    let dummy_claim: forge::CheckClaim = serde_json::from_value(json!({
+        "check": { "id": "chk-plan", "name": "plan", "pipelineRunId": "run-priv", "sha": sha },
+        "repository": "acme/dind",
+        "gitCloneUrl": "https://example.invalid/repo.git",
+        "sha": sha,
+        "uses": [],
+        "leaseToken": "lease-plan"
+    }))
+    .expect("decode dummy claim");
+
+    let dummy_cfg = base_config(
+        String::from("http://127.0.0.1:1"),
+        String::from("http://127.0.0.1:2"),
+        store_dir.path(),
+        GitMode::Clone,
+    );
+    let submitted = translate_plan(&plan, &file, &dummy_cfg, &dummy_claim).expect("translate plan");
+    let planned_services = submitted.tasks[0]
+        .services
+        .as_ref()
+        .expect("planned task has services");
+
+    let expected_services = json!([
+        {
+            "name": "dind",
+            "image": "docker:27-dind",
+            "ports": [2375],
+            "privileged": true
+        },
+        {
+            "name": "db",
+            "image": "postgres:16",
+            "ports": [5432]
+        }
+    ]);
+    assert_eq!(
+        serde_json::to_value(planned_services).unwrap(),
+        expected_services,
+        "privileged: true must be inherited/preserved and false must be omitted"
+    );
+
+    // Explicitly include privileged: false on the queued claim's db sidecar as
+    // well to prove Runner strips false and forwards privileged ONLY when true.
+    let shared = Arc::new(Mutex::new(Wave5MockState::default()));
+    shared.lock().unwrap().queue.push_back(json!({
+        "check": { "id": "chk-priv-1", "name": "dind-test", "pipelineRunId": "run-priv", "sha": sha },
+        "repository": "acme/dind",
+        "gitCloneUrl": "https://example.invalid/repo.git",
+        "sha": sha,
+        "imageDigest": img,
+        "platform": "linux/amd64",
+        "uses": [],
+        "services": [
+            { "name": "dind", "image": "docker:27-dind", "ports": [2375], "privileged": true },
+            { "name": "db", "image": "postgres:16", "ports": [5432], "privileged": false }
+        ],
+        "cores": 1,
+        "memoryGb": 1,
+        "timeoutSeconds": 60,
+        "leaseToken": "lease-priv-1"
+    }));
+
+    let task_file_bytes = serde_json::to_vec(&task_file_json).unwrap();
+    let pods_url = start_w5a_pods_server(Arc::clone(&shared), task_file_bytes).await;
+    let forge_url = start_w5a_forge_server(Arc::clone(&shared)).await;
+
+    let cfg = base_config(
+        forge_url.clone(),
+        pods_url.clone(),
+        store_dir.path(),
+        GitMode::Clone,
+    );
+    let forge_client = ForgeClient::new(&forge_url, None).unwrap();
+    let pods_client = PodsClient::new(&pods_url, None)
+        .unwrap()
+        .with_poll_interval(Duration::from_millis(5));
+    let mut runner = Runner::with_clients(cfg, forge_client, pods_client);
+    assert_eq!(
+        runner.run().await.expect("privileged sidecar check passes"),
         1
     );
 

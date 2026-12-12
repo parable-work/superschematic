@@ -143,7 +143,11 @@ const taskOutputsSchema = `{"type": "array", "items": {
 
 const taskServicesSchema = `{"type": "array", "items": {
 	"type": "object", "required": ["name", "image"], "additionalProperties": false,
-	"properties": {"name": {"type": "string", "minLength": 1}, "image": {"type": "string", "minLength": 1}}
+	"properties": {
+		"name": {"type": "string", "minLength": 1},
+		"image": {"type": "string", "minLength": 1},
+		"privileged": {"type": "boolean"}
+	}
 }}`
 
 var (

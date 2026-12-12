@@ -1203,3 +1203,63 @@ func TestGoldenWorkHashVectors(t *testing.T) {
 		}
 	}
 }
+
+func TestServicePrivilegedRoundTripAndWorkHash(t *testing.T) {
+	fFalse := &File{
+		Version:  FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"integ": {
+				Run:      []string{"go", "test", "./..."},
+				Services: []Service{{Name: "dind", Image: "docker@" + testImage, Privileged: false}},
+				Hermetic: true,
+			},
+		},
+	}
+	rawFalse, err := fFalse.Encode()
+	if err != nil {
+		t.Fatalf("Encode(false): %v", err)
+	}
+	if strings.Contains(string(rawFalse), "privileged") {
+		t.Fatalf("Privileged=false should be omitted from JSON:\n%s", rawFalse)
+	}
+	hFalse, err := fFalse.WorkHash("integ")
+	if err != nil {
+		t.Fatalf("WorkHash(false): %v", err)
+	}
+
+	fTrue := &File{
+		Version:  FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"integ": {
+				Run:      []string{"go", "test", "./..."},
+				Services: []Service{{Name: "dind", Image: "docker@" + testImage, Privileged: true}},
+				Hermetic: true,
+			},
+		},
+	}
+	rawTrue, err := fTrue.Encode()
+	if err != nil {
+		t.Fatalf("Encode(true): %v", err)
+	}
+	if !strings.Contains(string(rawTrue), `"privileged": true`) {
+		t.Fatalf("Privileged=true missing from JSON:\n%s", rawTrue)
+	}
+	decoded, err := Decode(rawTrue)
+	if err != nil {
+		t.Fatalf("Decode(true): %v", err)
+	}
+	if !decoded.Tasks["integ"].Services[0].Privileged {
+		t.Fatalf("decoded Service.Privileged = false, want true")
+	}
+	hTrue, err := decoded.WorkHash("integ")
+	if err != nil {
+		t.Fatalf("WorkHash(true): %v", err)
+	}
+	if hTrue == hFalse {
+		t.Fatalf("WorkHash unchanged when Privileged flipped to true: %s", hTrue)
+	}
+}

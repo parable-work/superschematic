@@ -312,7 +312,7 @@ task's in the plan (which carries a family member's merged sections).
 | `memoryGb` | `1` | memory the task claims |
 | `timeoutSeconds` | `1800` | the task's timeout |
 | `tier` | `ci` | the task's tier |
-| `services` | none | sidecar containers: `name`, `image`, and optional `env`, `ports`, `tmpfsMount`, `rootlessBuilder`, `runAsUser`, `runAsGroup`, `ephemeralMounts` (`mountPath`, `sizeLimitGib`) and `resources` |
+| `services` | none | sidecar containers: `name`, `image`, and optional `env`, `ports`, `tmpfsMount`, `rootlessBuilder`, `privileged`, `runAsUser`, `runAsGroup`, `ephemeralMounts` (`mountPath`, `sizeLimitGib`) and `resources` |
 
 Sidecars come from this section. The task's own `services` work field is
 not sent to the forge.
