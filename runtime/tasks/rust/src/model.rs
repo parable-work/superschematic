@@ -273,6 +273,8 @@ impl Output {
 pub struct Service {
     pub name: String,
     pub image: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub privileged: bool,
 }
 
 /// Work fields of a task with the effective environment and platform resolved:

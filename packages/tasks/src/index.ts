@@ -251,7 +251,11 @@ export type Output =
     };
 
 /** One service container: its name and its image, `<repository>@sha256:<digest>`. */
-export type Service = { readonly name: string; readonly image: `${string}@sha256:${string}` };
+export type Service = {
+  readonly name: string;
+  readonly image: `${string}@sha256:${string}`;
+  readonly privileged?: boolean;
+};
 
 /** Each registered section's part, with any other section as an object. */
 type Sections<S> = S & { readonly [section: string]: object | undefined };

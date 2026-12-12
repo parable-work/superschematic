@@ -1744,6 +1744,7 @@ fn service_spec_to_container(spec: &ServiceSpec) -> ServiceContainerSpec {
         ports: spec.ports.clone(),
         tmpfs_mount: spec.tmpfs_mount.clone(),
         rootless_builder: spec.rootless_builder,
+        privileged: spec.privileged.filter(|&b| b),
         run_as_user: spec.run_as_user,
         run_as_group: spec.run_as_group,
         ephemeral_mounts: spec.ephemeral_mounts.clone(),

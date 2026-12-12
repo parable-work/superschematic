@@ -9,9 +9,9 @@ use superschematic_tasks::{
     canonical_json, check_path, check_pattern, complete_key, covers, decode_file, decode_plan,
     digest_image, digest_paths, digest_value, has_wildcard, literal_prefix, match_exact,
     may_write_under, platform_slug, split_platform, Await, AwaitedValue, File, Input, Output, Plan,
-    PlanInput, PlanTask, PlatformProfile, Task, TaskKeyState, Use, AWAIT_BY_CONTENT, AWAIT_BY_KEY,
-    FILE_VERSION, INPUT_PATH, OUTPUT_IMAGE, OUTPUT_KEY_BY_CONTENT, OUTPUT_KEY_BY_KEY, OUTPUT_PATHS,
-    OUTPUT_VALUE, PLAN_VERSION,
+    PlanInput, PlanTask, PlatformProfile, Service, Task, TaskKeyState, Use, AWAIT_BY_CONTENT,
+    AWAIT_BY_KEY, FILE_VERSION, INPUT_PATH, OUTPUT_IMAGE, OUTPUT_KEY_BY_CONTENT, OUTPUT_KEY_BY_KEY,
+    OUTPUT_PATHS, OUTPUT_VALUE, PLAN_VERSION,
 };
 
 fn sha256_hex(s: &str) -> String {
@@ -731,4 +731,63 @@ fn pattern_helpers_parity_with_go() {
     assert_eq!(literal_prefix("**/*.proto"), "");
     assert!(!has_wildcard("go/api"));
     assert!(has_wildcard("go/*"));
+}
+
+#[test]
+fn service_privileged_roundtrip_and_work_hash() {
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+    let make_file = |privileged: bool| {
+        let mut tasks = BTreeMap::new();
+        tasks.insert(
+            "integ".to_string(),
+            Task {
+                run: vec!["go".into(), "test".into(), "./...".into()],
+                inputs: vec![],
+                uses: vec![],
+                after: vec![],
+                outputs: vec![],
+                services: vec![Service {
+                    name: "dind".into(),
+                    image: format!("docker@{img}"),
+                    privileged,
+                }],
+                env: BTreeMap::new(),
+                image: String::new(),
+                toolchain: String::new(),
+                platform: String::new(),
+                platforms: vec![],
+                hermetic: true,
+                sections: BTreeMap::new(),
+            },
+        );
+        File {
+            version: FILE_VERSION,
+            image: img.to_string(),
+            toolchain: String::new(),
+            platform: "linux/amd64".to_string(),
+            platforms: BTreeMap::new(),
+            tasks,
+            families: BTreeMap::new(),
+            sections: BTreeMap::new(),
+        }
+    };
+
+    let f_false = make_file(false);
+    let raw_false = String::from_utf8(f_false.encode().expect("encode false")).unwrap();
+    assert!(
+        !raw_false.contains("privileged"),
+        "privileged=false must be omitted: {raw_false}"
+    );
+    let h_false = f_false.work_hash("integ").unwrap();
+
+    let f_true = make_file(true);
+    let raw_true = String::from_utf8(f_true.encode().expect("encode true")).unwrap();
+    assert!(
+        raw_true.contains("\"privileged\": true"),
+        "privileged=true missing: {raw_true}"
+    );
+    let decoded = decode_file(raw_true.as_bytes()).expect("decode true");
+    assert!(decoded.tasks["integ"].services[0].privileged);
+    let h_true = decoded.work_hash("integ").unwrap();
+    assert_ne!(h_true, h_false);
 }

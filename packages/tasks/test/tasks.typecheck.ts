@@ -68,7 +68,10 @@ export abstract class Lint {}
   uses: [{ task: SchemaBuild, output: "generated" }],
   after: [Lint],
   outputs: [{ name: "image", kind: "image" }],
-  services: [{ name: "postgres", image: "postgres@sha256:1111111111111111111111111111111111111111111111111111111111111111" }],
+  services: [
+    { name: "postgres", image: "postgres@sha256:1111111111111111111111111111111111111111111111111111111111111111" },
+    { name: "dind", image: "docker@sha256:2222222222222222222222222222222222222222222222222222222222222222", privileged: true }
+  ],
   env: { CGO_ENABLED: "1" },
   hermetic: false,
   sections: { forge: { tier: "pr", timeoutSeconds: 600 }, github: { runsOn: "ubuntu-24.04", timeoutMinutes: 20, if: "github.event_name == 'push'" } }

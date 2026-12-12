@@ -114,6 +114,7 @@ export abstract class ServiceSpec {
     >
   >;
   rootlessBuilder: Nullable<boolean>;
+  privileged: Nullable<boolean>;
   runAsUser: Nullable<Validate<Generic.Int64, { min: 1; max: 2147483647 }>>;
   runAsGroup: Nullable<Validate<Generic.Int64, { min: 1; max: 2147483647 }>>;
   ephemeralMounts: Nullable<Validate<EphemeralMountSpec[], { listMax: 32 }>>;

@@ -1345,6 +1345,7 @@ export interface TaskPlatformProfile {
 export interface TaskService {
   image: string;
   name: string;
+  privileged?: boolean;
 }
 
 export interface TaskUse {
