@@ -59,17 +59,19 @@ pub struct PreparedBundle {
     pub bundle_path: PathBuf,
     pub sha256: String,
     pub size_bytes: u64,
+    pub cache_hit: bool,
     _lease: Arc<CachedBundle>,
 }
 
 impl PreparedBundle {
-    fn from_cached(cached: Arc<CachedBundle>) -> Self {
+    fn from_cached(cached: Arc<CachedBundle>, cache_hit: bool) -> Self {
         Self {
             head_ref: BUNDLE_HEAD_REF.to_string(),
             base_branch: cached.base_branch.clone(),
             bundle_path: cached.path.clone(),
             sha256: cached.sha256.clone(),
             size_bytes: cached.size_bytes,
+            cache_hit,
             _lease: cached,
         }
     }
@@ -151,7 +153,7 @@ impl RepoBundleCache {
         // Fast path: already built and still present on disk.
         if let Some(hit) = self.lookup_entry(&key).await {
             self.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(PreparedBundle::from_cached(hit));
+            return Ok(PreparedBundle::from_cached(hit, true));
         }
 
         // Single-flight lock per cache key so concurrent checks for the same
@@ -162,7 +164,7 @@ impl RepoBundleCache {
         // Re-check in-memory cache after acquiring the single-flight lock.
         if let Some(hit) = self.lookup_entry(&key).await {
             self.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(PreparedBundle::from_cached(hit));
+            return Ok(PreparedBundle::from_cached(hit, true));
         }
 
         let bundles_dir = req.git_dir.join("bundles");
@@ -175,7 +177,7 @@ impl RepoBundleCache {
                 self.disk_hits.fetch_add(1, Ordering::Relaxed);
                 self.insert_and_prune(&bundles_dir, key, Arc::clone(&cached))
                     .await;
-                return Ok(PreparedBundle::from_cached(cached));
+                return Ok(PreparedBundle::from_cached(cached, true));
             }
         }
 
@@ -210,7 +212,7 @@ impl RepoBundleCache {
         self.builds.fetch_add(1, Ordering::Relaxed);
         self.insert_and_prune(&bundles_dir, key, Arc::clone(&cached))
             .await;
-        Ok(PreparedBundle::from_cached(cached))
+        Ok(PreparedBundle::from_cached(cached, false))
     }
 
     async fn single_flight_lock(&self, key: &str) -> Arc<Mutex<()>> {

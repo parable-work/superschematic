@@ -158,6 +158,7 @@ export abstract class CheckClaim {
   memoryGb: Nullable<Validate<Generic.Int64, { min: 1; max: 16384 }>>;
   timeoutSeconds: Nullable<Validate<Temporal.Seconds, { min: 1; max: 86400 }>>;
   leaseToken: Secret<Validate<string, { minLength: 1; maxLength: 512 }>>;
+  traceparent: Nullable<Validate<string, { minLength: 1; maxLength: 256 }>>;
 }
 
 @strictJSON

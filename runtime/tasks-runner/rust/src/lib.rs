@@ -20,6 +20,7 @@ pub mod plan;
 pub mod pods;
 pub mod runner;
 pub mod store;
+pub mod telemetry;
 
 pub use bundle_cache::{
     bundle_cache_key, BundleCacheStats, BundleRequest, PreparedBundle, RepoBundleCache,
@@ -57,4 +58,8 @@ pub use runner::{
 pub use store::{
     open_output_store, open_output_store_with_auth, sha256_file, HttpObjectStore, LocalFileStore,
     OutputStore, DEFAULT_GCS_METADATA_URL,
+};
+pub use telemetry::{
+    parse_otel_kv_list, parse_traceparent, AttrValue, MetricTemporality, SpanRecorder, Telemetry,
+    TelemetryConfig, TraceContext,
 };
