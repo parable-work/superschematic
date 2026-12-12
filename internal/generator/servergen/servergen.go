@@ -2113,8 +2113,10 @@ func ImportPath(module, moduleDir, dir string) (string, error) {
 
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"quote":      func(s string) string { return fmt.Sprintf("%q", s) },
-		"capitalize": func(s string) string { return strings.ToUpper(s[:1]) + s[1:] },
+		"quote":               func(s string) string { return fmt.Sprintf("%q", s) },
+		"capitalize":          func(s string) string { return strings.ToUpper(s[:1]) + s[1:] },
+		"dockerPath":          dockerPath,
+		"dockerignorePattern": dockerignorePattern,
 		"serviceList": func(apis []*API) string {
 			names := make([]string, len(apis))
 			for i, a := range apis {

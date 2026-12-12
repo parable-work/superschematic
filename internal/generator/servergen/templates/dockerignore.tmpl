@@ -5,16 +5,16 @@
 # builds from.
 *
 {{- range .Docker.Include }}
-!{{ . }}
+!{{ dockerignorePattern . }}
 {{- end }}
 {{- if .Docker.ScalarGo }}
-{{ .Docker.ScalarGo }}/lib
+{{ dockerignorePattern .Docker.ScalarGo }}/lib
 {{- end }}
 {{- if .Docker.VersionGraphGo }}
-{{ .Docker.VersionGraphGo }}/lib
+{{ dockerignorePattern .Docker.VersionGraphGo }}/lib
 {{- end }}
 {{- if .Docker.Rules }}
-{{ .Docker.Rules.Go }}/lib
+{{ dockerignorePattern .Docker.Rules.Go }}/lib
 {{- end }}
 **/node_modules
 **/target
