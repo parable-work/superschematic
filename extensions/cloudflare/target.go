@@ -147,29 +147,9 @@ func bucketURL(bucket, endpoint string) string {
 }
 
 // kebab lowercases a name and joins its words with hyphens: Orders is
-// orders, ShopAPIServer is shop-api-server, shop-api stays shop-api.
-func kebab(name string) string {
-	upper := func(i int) bool { return i >= 0 && i < len(name) && name[i] >= 'A' && name[i] <= 'Z' }
-	lower := func(i int) bool {
-		return i >= 0 && i < len(name) && (name[i] >= 'a' && name[i] <= 'z' || name[i] >= '0' && name[i] <= '9')
-	}
-	var b strings.Builder
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		switch {
-		case upper(i):
-			if lower(i-1) || upper(i-1) && lower(i+1) {
-				b.WriteByte('-')
-			}
-			b.WriteByte(c - 'A' + 'a')
-		case c == '_':
-			b.WriteByte('-')
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
-}
+// orders, ShopAPIServer is shop-api-server, shop-api stays shop-api. It is
+// ir.Kebab, the one spelling every platform names its resources by.
+func kebab(name string) string { return ir.Kebab(name) }
 
 // screaming is a name in upper case with its words joined by underscores,
 // as a GitHub Actions secret's suffix takes an environment's name: Staging

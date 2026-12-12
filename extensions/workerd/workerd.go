@@ -610,22 +610,12 @@ func intVal(v any) (int, bool) {
 	return 0, false
 }
 
+// kebab lowercases a name and joins its words with hyphens, as the
+// kubernetes extension names the same objects (a Secret the operator
+// creates for it among them): ShopAPIServer is shop-api-server, STRIPE_KEY
+// is stripe-key, a dot is a hyphen, and no hyphen leads or trails.
 func kebab(name string) string {
-	var b strings.Builder
-	for i, r := range name {
-		switch {
-		case r >= 'A' && r <= 'Z':
-			if i > 0 && name[i-1] != '-' && name[i-1] != '_' {
-				b.WriteByte('-')
-			}
-			b.WriteRune(r - 'A' + 'a')
-		case r == '_', r == '.':
-			b.WriteByte('-')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return strings.Trim(b.String(), "-")
+	return strings.Trim(ir.Kebab(strings.ReplaceAll(name, ".", "_")), "-")
 }
 
 func deployableName(ctx registry.PlatformContext) any {
