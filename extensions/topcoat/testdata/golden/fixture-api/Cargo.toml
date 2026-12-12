@@ -7,6 +7,11 @@ rust-version = "1.99.0"
 description = "Topcoat pages, guards and records over the fixture-api API"
 license = "UNLICENSED"
 
+# The doc comments carry the schema's descriptions, which are text, not
+# examples: no doctest runs them (#1223).
+[lib]
+doctest = false
+
 [dependencies]
 schemas-fixture-api-api = { path = "../../api/fixture-api" }
 async-trait = "0.1.89"

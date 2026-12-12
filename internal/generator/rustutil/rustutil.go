@@ -139,18 +139,31 @@ func ToPackageName(value string) string {
 }
 
 // RawString writes s as a Rust raw string literal with enough #s that no
-// "#... sequence in s ends it.
+// "#... sequence in s ends it. A raw string holds no carriage return and
+// no codepoint that changes the direction text flows (rustc refuses both
+// there): s holding one is written as Quote writes it, a literal of the
+// same value.
 func RawString(s string) string {
-	hashes := "#"
-	for strings.Contains(s, `"`+hashes) {
-		hashes += "#"
-	}
-	return "r" + hashes + `"` + s + `"` + hashes
+	return RawStringHashes(s, 1)
 }
 
-// SplitLines trims and splits a string by newlines.
+// RawStringHashes is RawString with at least hashes #s, for a template
+// whose literal has always been written with that many.
+func RawStringHashes(s string, hashes int) string {
+	if strings.ContainsRune(s, '\r') || strings.IndexFunc(s, IsBidiControl) >= 0 {
+		return Quote(s)
+	}
+	marks := strings.Repeat("#", max(hashes, 1))
+	for strings.Contains(s, `"`+marks) {
+		marks += "#"
+	}
+	return "r" + marks + `"` + s + `"` + marks
+}
+
+// SplitLines trims and splits doc text into the lines of a Rust comment:
+// DocText's text, split at its newlines.
 func SplitLines(value string) []string {
-	return strings.Split(strings.TrimSpace(value), "\n")
+	return strings.Split(strings.TrimSpace(DocText(value)), "\n")
 }
 
 // PrimitiveToRustType maps IR language primitive names to Rust primitive
@@ -222,7 +235,9 @@ func UseLine(path string, items []string) string {
 
 // Quote writes s as a Rust string literal: a backslash, a double quote, a
 // newline, a carriage return, a tab and NUL are escaped as \\, \", \n, \r,
-// \t and \0, any other control character and DEL as \u{XX}.
+// \t and \0, any other control character, DEL and a codepoint that changes
+// the direction text flows (IsBidiControl, which rustc refuses unescaped in
+// a literal) as \u{XX}.
 func Quote(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 2)
@@ -242,7 +257,7 @@ func Quote(s string) string {
 		case 0:
 			b.WriteString(`\0`)
 		default:
-			if r < 0x20 || r == 0x7f {
+			if r < 0x20 || r == 0x7f || IsBidiControl(r) {
 				fmt.Fprintf(&b, `\u{%x}`, r)
 			} else {
 				b.WriteRune(r)
@@ -251,4 +266,59 @@ func Quote(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+// Escape is s as the inside of a Rust string literal: Quote's text without
+// its quotes, for a template that writes the quotes itself.
+func Escape(s string) string {
+	q := Quote(s)
+	return q[1 : len(q)-1]
+}
+
+// EscapeFormat is s as literal text inside the format string of format!,
+// write! or panic!: Escape's text of s with each of its braces doubled, so a
+// brace in s is no placeholder (the braces of an escape Escape writes, such
+// as \u{7}, stay single).
+func EscapeFormat(s string) string {
+	return Escape(strings.NewReplacer("{", "{{", "}", "}}").Replace(s))
+}
+
+// IsBidiControl reports whether r is a codepoint that changes the direction
+// text flows (U+202A to U+202E, U+2066 to U+2069). rustc refuses one
+// unescaped in a string literal or a comment (the deny-by-default lints
+// text_direction_codepoint_in_literal and _in_comment).
+func IsBidiControl(r rune) bool {
+	return (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069')
+}
+
+// DocText is text as a Rust comment can carry it, for a template that
+// splits it into lines at "\n" and writes each after "///", "//!" or "//":
+// a carriage return, alone or before a newline, is a newline, since rustc
+// refuses a bare one in a doc comment and an editor shows one as a line
+// break; and a codepoint that changes the direction text flows (IsBidiControl),
+// which rustc refuses in any comment, is written as its \u{XX} escape.
+// Any other text is kept as it is: a line comment holds any other
+// character, "*/" and "/*" among them.
+func DocText(s string) string {
+	if !strings.ContainsAny(s, "\r\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069") {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	var b strings.Builder
+	for _, r := range s {
+		if IsBidiControl(r) {
+			fmt.Fprintf(&b, `\u{%x}`, r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// DocLine is text as one line of a Rust comment can carry it, for a
+// template that writes it inside a line it starts with "///", "//!" or
+// "//": DocText's text with each line break a space.
+func DocLine(s string) string {
+	return strings.ReplaceAll(DocText(s), "\n", " ")
 }

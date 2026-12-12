@@ -407,14 +407,14 @@ fn checks(state: &Arc<RouterState>, transport: bool, manual_routes: bool) -> Rou
 {{- end }}
 {{- if .WebhookProvider }}
     router = router.route(
-        "{{ .Path }}",
+        {{ rustString .Path }},
         webhook_verified(
             {{ $route }},
             Arc::clone(&state.implementations.webhook_verifiers[{{ rustString .WebhookProvider }}]),
         ),
     );
 {{- else }}
-    router = router.route("{{ .Path }}", {{ $route }});
+    router = router.route({{ rustString .Path }}, {{ $route }});
 {{- end }}
 {{- end }}
 {{- range .IdentityEndpoints }}
@@ -427,7 +427,7 @@ fn checks(state: &Arc<RouterState>, transport: bool, manual_routes: bool) -> Rou
         .apply({{ $route }});
 {{- $route = "route" }}
 {{- end }}
-    router = router.route("{{ .Path }}", {{ $route }});
+    router = router.route({{ rustString .Path }}, {{ $route }});
 {{- end }}
 {{- if .ManualEndpoints }}
     if manual_routes {
@@ -443,14 +443,14 @@ fn checks(state: &Arc<RouterState>, transport: bool, manual_routes: bool) -> Rou
 {{- end }}
 {{- if .WebhookProvider }}
         router = router.route(
-            "{{ .Path }}",
+            {{ rustString .Path }},
             webhook_verified(
                 {{ $route }},
                 Arc::clone(&state.implementations.webhook_verifiers[{{ rustString .WebhookProvider }}]),
             ),
         );
 {{- else }}
-        router = router.route("{{ .Path }}", {{ $route }});
+        router = router.route({{ rustString .Path }}, {{ $route }});
 {{- end }}
 {{- end }}
     }

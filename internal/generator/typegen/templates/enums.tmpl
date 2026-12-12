@@ -78,7 +78,7 @@ type {{.Name}} string
 const (
 	{{range .Values}}
 	{{formatComment (printf "%s%s" $enumName .Name) .Doc}}
-	{{$enumName}}_{{.Name}} {{$enumName}} = "{{.Value}}"
+	{{$enumName}}_{{.Name}} {{$enumName}} = {{printf "%q" .Value}}
 	{{end}}
 )
 

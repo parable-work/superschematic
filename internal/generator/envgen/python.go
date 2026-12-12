@@ -152,9 +152,20 @@ func pyBool(value bool) string {
 	return "False"
 }
 
-// pythonComment flattens a schema description into one comment line.
+// pythonComment flattens a schema description into one comment line: its
+// runs of white space, line breaks among them, are one space, and any other
+// control character, which Python refuses in source (NUL) or is no text,
+// is written as its \xNN escape.
 func pythonComment(description string) string {
-	return strings.Join(strings.Fields(description), " ")
+	var b strings.Builder
+	for _, r := range strings.Join(strings.Fields(description), " ") {
+		if r < 0x20 || r == 0x7f {
+			fmt.Fprintf(&b, `\x%02x`, r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // pythonDefaultCheck refuses a default that the field's kind cannot hold,

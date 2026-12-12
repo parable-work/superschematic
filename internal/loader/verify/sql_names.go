@@ -1,13 +1,18 @@
 package verify
 
 import (
+	"strings"
+
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// checkSQLNames holds @table and @column (D85) to the tables the
-// generators name through sqlutil: a DB table the ORMs keep, and a field
+// checkSQLNames holds @table and @column (D85) to the identifiers
+// sqlutil.CheckOverrideName takes, in every form a schema is written in
+// (the TypeScript reader holds a decorator's argument to it too, and the
+// JSON and YAML forms carry sqlName unread until here), and to the tables
+// the generators name through sqlutil: a DB table the ORMs keep, and a field
 // of one that is a column, a to-one relation's foreign key among them, and
 // a queue's table and its message's columns. A version graph member's
 // audit columns, and a name a projection view gives itself, take no
@@ -22,10 +27,16 @@ func checkSQLNames(schema *ir.Schema, r *Result) {
 	for _, name := range sortedTypeNames(schema.Types) {
 		td := schema.Types[name]
 		if td.SQLName != "" {
+			if err := sqlutil.CheckOverrideName(td.SQLName); err != nil {
+				r.errorf(td.Owner, "%s: @table(%q): %v", td.Name, td.SQLName, err)
+			}
 			checkTableName(schema, td, bases, r)
 		}
 		for _, fd := range td.Fields {
 			if fd != nil && fd.SQLName != "" {
+				if err := sqlutil.CheckOverrideName(fd.SQLName); err != nil && td.Role != ir.RoleProjection {
+					r.errorf(td.Owner, "%s.%s: @column(%q): %v", td.Name, fd.Name, fd.SQLName, err)
+				}
 				checkColumnName(schema, td, fd, bases, r)
 			}
 		}
@@ -272,4 +283,34 @@ func isQueryType(schema *ir.Schema, name string) bool {
 		}
 	}
 	return false
+}
+
+// checkSQLText refuses, in a DB schema, an enum member's wire value and a
+// field's default that hold a NUL: the DDL writes each as a SQL string
+// literal (a CHECK's list, an enum type's label, a DEFAULT), and no
+// PostgreSQL text holds a NUL, which also ends a statement SQLite reads
+// (#1223).
+func checkSQLText(schema *ir.Schema, r *Result) {
+	if schema.Kind != ir.SchemaKindDB {
+		return
+	}
+	for _, name := range sortedTypeNames(schema.Enums) {
+		e := schema.Enums[name]
+		if e == nil {
+			continue
+		}
+		for _, v := range e.Values {
+			if strings.ContainsRune(v.Serialized(), 0) {
+				r.errorf(e.Owner, "enum %s: member %s's wire value %q holds a NUL, which no PostgreSQL text holds", e.Name, v.Name, v.Serialized())
+			}
+		}
+	}
+	for _, name := range sortedTypeNames(schema.Types) {
+		td := schema.Types[name]
+		for _, fd := range td.Fields {
+			if fd != nil && fd.Default != nil && strings.ContainsRune(*fd.Default, 0) {
+				r.errorf(td.Owner, "%s.%s: its default %q holds a NUL, which no PostgreSQL text holds", td.Name, fd.Name, *fd.Default)
+			}
+		}
+	}
 }

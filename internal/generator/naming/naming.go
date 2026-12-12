@@ -1768,8 +1768,27 @@ func Parse(data []byte, name string) (Naming, error) {
 	if !vendorExtensionPrefixRE.MatchString(n.VendorExtensionPrefix) {
 		return Naming{}, fmt.Errorf("naming: %s: vendor_extension_prefix %q is not an OpenAPI/JSON vendor extension prefix: start with \"x-\" followed by a letter or digit and letters, digits, _ or -", name, n.VendorExtensionPrefix)
 	}
+	for _, module := range []struct{ key, path string }{
+		{"go_module_root", n.GoModuleRoot},
+		{"scalar_go_module", n.ScalarGoModule},
+		{"schema_ir_go_module", n.SchemaIRGoModule},
+		{"schema_runtime_go_module", n.SchemaRuntimeGoModule},
+		{"http_runtime_go_module", n.HTTPRuntimeGoModule},
+		{"ptr_go_module", n.PtrGoModule},
+		{"versiongraph_go_module", n.VersionGraphGoModule},
+		{"rules_go_module", n.RulesGoModule},
+	} {
+		if !goModulePathRE.MatchString(module.path) {
+			return Naming{}, fmt.Errorf("naming: %s: %s %q is not a Go module path: use slash-separated elements of letters, digits, '.', '_', '~' and '-' (#1223)", name, module.key, module.path)
+		}
+	}
 	return n, nil
 }
+
+// goModulePathRE is the paths the Go module keys accept: slash-separated
+// elements of the characters a Go module path takes, so the path sits in
+// a go.mod directive and a Go import unquoted and whole.
+var goModulePathRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]*(/[A-Za-z0-9._~-]+)*$`)
 
 // vendorExtensionPrefixRE is the prefixes vendor_extension_prefix accepts:
 // an OpenAPI/JSON vendor extension prefix starting with "x-" followed by

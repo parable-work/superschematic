@@ -107,7 +107,7 @@ var _ api.WiringConstructor = NewWiring
 func NewManualRoutes(deps api.Deps) (api.ManualRoutes, error) {
 	return api.ManualRoutes{
 {{- range .ManualEndpoints }}
-		// {{ .Method }} {{ .Path }}
+		// {{ .Method }} {{ commentText .Path }}
 		{{ .ImplName }}: notImplemented("{{ toGoName .Namespace }}.{{ .ShortImplName }}"),
 {{- end }}
 	}, nil
@@ -254,7 +254,7 @@ type {{ toGoName . }} struct {
 {{- range $.Endpoints }}
 {{- if eq .Namespace $namespace }}
 
-// {{ .ShortImplName }} handles {{ .Method }} {{ .Path }}.
+// {{ .ShortImplName }} handles {{ .Method }} {{ commentText .Path }}.
 {{- if .ManualRouteRegistration }} It is
 // @manualRouteRegistration: the server mounts the handler NewManualRoutes
 // builds at its route, not this method.

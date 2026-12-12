@@ -13,7 +13,7 @@ use {{ .RuntimeCrateIdent }}::{ServiceClause, ServiceMode};
 {{- end }}
 {{- range .AllEndpoints }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`){{ if .Manual }}, which the service mounts
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`){{ if .Manual }}, which the service mounts
 /// (@manualRouteRegistration){{ end }}{{ if .IdentityOperation }}, which the identity
 /// runtime serves (D50){{ end }}{{ with .Behavior }}, which the behaviors'
 /// core runs: {{ .Type }}'s {{ .Use }} {{ .Operation }}, a {{ .Behavior }}{{ if .Table }}, on the table as a

@@ -7,4 +7,4 @@ package {{.PackageName}}
 // role grants, and which column of each plays which part, as an identity
 // store reads them. The module carries the same document as
 // identity/{{.Identity.FileName}}.json.
-const IdentityDescriptor = `{{.Identity.Text}}`
+const IdentityDescriptor = {{.Identity.GoLiteral}}

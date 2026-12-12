@@ -85,7 +85,7 @@ func moderationRecode[T any](value any) (T, error) {
 {{- $op := .ModerationOperation }}
 {{- if eq $op.Operation "report" }}
 
-// {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: submits a private report on {{ $op.Table }} (#931).
+// {{ .ShortImplName }} serves {{ .Method }} {{ commentText .Path }}: submits a private report on {{ $op.Table }} (#931).
 func (r *moderationRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}, input *types.{{ .InputType }}) ({{ .GoResultType }}, error) {
 	caller, _ := runtimesession.CallerFromContext(ctx)
 	var reason, details string
@@ -112,7 +112,7 @@ func (r *moderationRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .Pa
 }
 {{- else if eq $op.Operation "moderationQueue" }}
 
-// {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: lists aggregated moderation reports (#931).
+// {{ .ShortImplName }} serves {{ .Method }} {{ commentText .Path }}: lists aggregated moderation reports (#931).
 func (r *moderationRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .ArgQueryParams }}, {{ .Name }} {{ if .IsArray }}[]{{ else if not .Required }}*{{ end }}{{ .GoType }}{{- end }}) ({{ .GoResultType }}, error) {
 	caller, _ := runtimesession.CallerFromContext(ctx)
 	var q moderation.QueueQuery
@@ -147,7 +147,7 @@ func (r *moderationRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .Ar
 }
 {{- else if eq $op.Operation "moderationAct" }}
 
-// {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: executes an atomic moderation decision (#931).
+// {{ .ShortImplName }} serves {{ .Method }} {{ commentText .Path }}: executes an atomic moderation decision (#931).
 func (r *moderationRoutes) {{ .ShortImplName }}(ctx context.Context, input *types.{{ .InputType }}) ({{ .GoResultType }}, error) {
 	caller, _ := runtimesession.CallerFromContext(ctx)
 	var actInput moderation.ActInput

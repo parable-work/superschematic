@@ -259,7 +259,7 @@ type ManualRoutesConstructor func(deps Deps) (ManualRoutes, error)
 // cancels, and the run fails when the method returns an error.
 type Jobs interface {
 {{- range .Jobs }}
-	// {{ .Method }} runs the job {{ .Name }}{{ if .Schedule }}, on {{ .Schedule }} unless an
+	// {{ .Method }} runs the job {{ .Name }}{{ if .Schedule }}, on {{ commentText .Schedule }} unless an
 	// environment changes its schedule{{ end }}.
 	{{ .Method }}(ctx context.Context) error
 {{- end }}

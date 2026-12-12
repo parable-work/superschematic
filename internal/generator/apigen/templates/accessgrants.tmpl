@@ -113,7 +113,7 @@ func accessGrantView(grant access.Grant) (types.AccessGrant, error) {
 {{- range .AccessGrantEndpoints }}
 {{- $op := .AccessGrantsOperation }}
 
-// {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: the active grants the caller may see (#735).
+// {{ .ShortImplName }} serves {{ .Method }} {{ commentText .Path }}: the active grants the caller may see (#735).
 func (r *accessGrantRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .ArgQueryParams }}, {{ .Name }} {{ if .IsArray }}[]{{ else if not .Required }}*{{ end }}{{ .GoType }}{{- end }}) ({{ .GoResultType }}, error) {
 	subject := runtimesession.GetPrincipalID(ctx)
 	if subject == "" {

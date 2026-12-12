@@ -44,7 +44,7 @@ type {{ toGoName . }}Implementation interface {
 {{- $namespace := . }}
 {{- range $.Endpoints }}
 {{- if eq .Namespace $namespace }}
-	// {{ .ShortImplName }} handles {{ .Method }} {{ .Path }}
+	// {{ .ShortImplName }} handles {{ .Method }} {{ commentText .Path }}
 {{- if .ManualRouteRegistration }}
 	//
 	// This endpoint uses @manualRouteRegistration: RegisterRoutes mounts

@@ -33,6 +33,10 @@ Prefix of every generated Go module path:
 `<root>/types/go/<name>`, `<root>/orm/<name>`, `<root>/api/<name>`,
 `<root>/sdk/go/<name>`.
 
+It, and every other `*_go_module` key, is a Go module path:
+slash-separated elements of letters, digits, `.`, `_`, `~` and `-`. The
+file is refused with any other value.
+
 ### `npm_scope`
 
 Default: `@schemas`

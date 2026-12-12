@@ -37,6 +37,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/internal/release"
 	ir "github.com/parable-work/superschematic/ir"
@@ -2113,8 +2114,10 @@ func ImportPath(module, moduleDir, dir string) (string, error) {
 
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"quote":      func(s string) string { return fmt.Sprintf("%q", s) },
-		"capitalize": func(s string) string { return strings.ToUpper(s[:1]) + s[1:] },
+		"quote":               func(s string) string { return fmt.Sprintf("%q", s) },
+		"capitalize":          func(s string) string { return strings.ToUpper(s[:1]) + s[1:] },
+		"dockerPath":          dockerPath,
+		"dockerignorePattern": dockerignorePattern,
 		"serviceList": func(apis []*API) string {
 			names := make([]string, len(apis))
 			for i, a := range apis {
@@ -2189,7 +2192,10 @@ func templateFuncs() template.FuncMap {
 		"anyTenancyWired": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.PassesTenantMiddleware() && a.Wiring != nil && a.Wiring.Serves() })
 		},
-		"tsQuote":   tsQuote,
+		"tsQuote": tsQuote,
+		// A package.json's strings: JSON's, which Go's %q (quote) does not
+		// always write.
+		"jsonQuote": tsutil.QuoteDouble,
 		"join":      strings.Join,
 		"joinNames": joinNames,
 		"tsServiceList": func(apis []*TypeScriptAPI) string {
@@ -2211,6 +2217,13 @@ func templateFuncs() template.FuncMap {
 		"rustLetCall":  rustLetCall,
 		"rustLetChain": rustLetChain,
 		"rustMacro":    rustMacro,
+		// rustDocLine is a path or name inside one line of a Rust comment,
+		// rustFormatText one inside the format string of format!.
+		"rustDocLine":    rustutil.DocLine,
+		"rustFormatText": rustutil.EscapeFormat,
+		// tomlString is a TOML basic string, for Cargo.toml; Go's %q
+		// writes escapes TOML does not read.
+		"tomlString": codegen.QuoteTOML,
 	}
 }
 

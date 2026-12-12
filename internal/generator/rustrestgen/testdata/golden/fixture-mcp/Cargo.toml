@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.99.0"
 
+# The doc comments carry the schema's descriptions, which are text, not
+# examples: no doctest runs them (#1223).
+[lib]
+doctest = false
+
 [features]
 default = ["server"]
 # The HTTP server transport (build_router, axum, and tokio). Turn off with

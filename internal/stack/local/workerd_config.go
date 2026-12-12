@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 // workerdCompatDate is the compatibility date pinned for local workerd
@@ -182,10 +184,10 @@ const workerdControlScript = `export default {
 };
 `
 
-// capnpQuote formats s as a Cap'n Proto text literal.
+// capnpQuote formats s as a Cap'n Proto text literal, which reads no \u
+// escape, as JSON writes one (workerdconfig.CapnpQuote).
 func capnpQuote(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
+	return workerdconfig.CapnpQuote(s)
 }
 
 // capnpServiceID returns a safe Cap'n Proto service name with prefix.

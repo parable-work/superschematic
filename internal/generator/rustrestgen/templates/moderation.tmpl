@@ -27,7 +27,7 @@ fn recode<S: serde::Serialize, T: serde::de::DeserializeOwned>(value: &S) -> Res
 {{- $m := .Moderation }}
 {{- if eq $m.Operation "report" }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`): submits a private report on {{ $m.Target }} (#931).
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): submits a private report on {{ $m.Target }} (#931).
 pub async fn {{ .SnakeName }}(
     service: &dyn ModerationHandler,
     principal: Option<Principal>,
@@ -52,7 +52,7 @@ pub async fn {{ .SnakeName }}(
 }
 {{- else if eq $m.Operation "moderationQueue" }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`): lists aggregated moderation reports (#931).
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): lists aggregated moderation reports (#931).
 pub async fn {{ .SnakeName }}(
     service: &dyn ModerationHandler,
     principal: Option<Principal>,
@@ -76,7 +76,7 @@ pub async fn {{ .SnakeName }}(
 }
 {{- else if eq $m.Operation "moderationAct" }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`): executes an atomic moderation decision (#931).
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): executes an atomic moderation decision (#931).
 pub async fn {{ .SnakeName }}(
     service: &dyn ModerationHandler,
     principal: Option<Principal>,

@@ -1,7 +1,7 @@
 {
-  "name": "{{.PackageName}}",
+  "name": {{jsonString .PackageName}},
   "version": "1.0.0",
-  "description": "TypeScript types for {{.SchemaName}} schema",
+  "description": {{jsonString (printf "TypeScript types for %s schema" .SchemaName)}},
   "type": "module",
   "main": "index.ts",
   "types": "index.ts",
@@ -71,17 +71,17 @@
   "keywords": [
     "typescript",
     "types",
-    "{{.SchemaName}}"
+    {{jsonString .SchemaName}}
   ],
   "license": "UNLICENSED",
   "private": true,
   "dependencies": {
-    "{{.Naming.ScalarNpmPackage}}": "{{if .ScalarLibSpec}}{{.ScalarLibSpec}}{{else}}*{{end}}",
+    {{jsonString .Naming.ScalarNpmPackage}}: {{if .ScalarLibSpec}}{{jsonString .ScalarLibSpec}}{{else}}"*"{{end}},
     {{if .Naming.TypeScript.WritesYAMLModule}}"yaml": "{{yamlVersion}}"{{else}}"js-yaml": "4.1.1"{{end}}{{if .VersionGraphs}},
-    "{{.Naming.VersionGraphNpmPackage}}": "{{if .VersionGraphLibSpec}}{{.VersionGraphLibSpec}}{{else}}*{{end}}"{{end}}{{if .ORM}},
-    "{{.Naming.HTTPRuntimeNpmPackage}}": "*"{{if .ORM.Rules}},
-    "{{.Naming.RulesNpmPackage}}": "*"{{end}}{{end}}{{range .PackageDependencies}},
-    "{{.Name}}": "{{.Spec}}"{{end}}
+    {{jsonString .Naming.VersionGraphNpmPackage}}: {{if .VersionGraphLibSpec}}{{jsonString .VersionGraphLibSpec}}{{else}}"*"{{end}}{{end}}{{if .ORM}},
+    {{jsonString .Naming.HTTPRuntimeNpmPackage}}: "*"{{if .ORM.Rules}},
+    {{jsonString .Naming.RulesNpmPackage}}: "*"{{end}}{{end}}{{range .PackageDependencies}},
+    {{jsonString .Name}}: {{jsonString .Spec}}{{end}}
   },{{if .ORM}}
   "peerDependencies": {
     "pg": "{{ormPGPeerRange}}"

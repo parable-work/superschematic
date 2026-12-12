@@ -326,7 +326,7 @@ export const operationSpecs = {
     name: '{{ .Name }}',
     namespace: '{{ .Namespace }}',
     method: '{{ .Method }}',
-    path: '{{ .Path }}',
+    path: {{ tsString .Path }},
     pathParams: [{{ range $i, $p := .PathParams }}{{ if $i }}, {{ end }}{{ $p.SpecLiteral }}{{ end }}],
     queryParams: [{{ range $i, $p := .QueryParams }}{{ if $i }}, {{ end }}{{ $p.SpecLiteral }}{{ end }}],
     bodyParams: [{{ range $i, $p := .BodyParams }}{{ if $i }}, {{ end }}{{ $p.SpecLiteral }}{{ end }}],
@@ -678,7 +678,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
    */
   manualRoutes?: {
 {{- range .ManualEndpoints }}
-    /** {{ .Method }} {{ .Path }} */
+    /** {{ .Method }} {{ jsdoc .Path }} */
     {{ .Key }}?: ManualRouteHandler<E>;
 {{- end }}
   };

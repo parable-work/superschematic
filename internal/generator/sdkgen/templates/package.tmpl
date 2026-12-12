@@ -1,7 +1,7 @@
 {
-  "name": "{{.PackageName}}",
-  "version": "{{.Version}}",
-  "description": "TypeScript SDK for {{.SchemaName}} API",
+  "name": {{jsonQuote .PackageName}},
+  "version": {{jsonQuote .Version}},
+  "description": {{jsonQuote (printf "TypeScript SDK for %s API" .SchemaName)}},
   "type": "module",
   "main": "index.ts",
   "types": "index.ts",
@@ -49,18 +49,18 @@
     "api",
     "sdk",
     "typescript",
-    "{{.SchemaName}}"
+    {{jsonQuote .SchemaName}}
   ],
-  "author": "{{.Author}}",
+  "author": {{jsonQuote .Author}},
   "license": "UNLICENSED",
   "private": true,
   "dependencies": {},
   "peerDependencies": {
-    "{{.TypesPackage}}": "*"{{if .Live}},
+    {{jsonQuote .TypesPackage}}: "*"{{if .Live}},
     "react": ">=18"{{end}}
   },
   "peerDependenciesMeta": {
-    "{{.TypesPackage}}": {
+    {{jsonQuote .TypesPackage}}: {
       "optional": true
     }{{if .Live}},
     "react": {

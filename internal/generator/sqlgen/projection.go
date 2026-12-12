@@ -306,7 +306,7 @@ func buildProjection(schema *ir.Schema, deps map[string]*ir.Schema, td *ir.TypeD
 	view := ProjectionView{
 		TypeName:        td.Name,
 		Owner:           td.Owner,
-		Doc:             codegen.DocText(td.Description, td.Comment),
+		Doc:             sqlutil.CommentText(codegen.DocText(td.Description, td.Comment)),
 		Pool:            def.Pool,
 		Name:            def.Name,
 		QuotedName:      sqlutil.QuoteIdentifier(def.Name),
@@ -418,7 +418,7 @@ func buildProjection(schema *ir.Schema, deps map[string]*ir.Schema, td *ir.TypeD
 			Source:     source,
 			Type:       colType,
 			Nullable:   nullable,
-			Doc:        codegen.DocText(fd.Description, fd.Comment),
+			Doc:        sqlutil.CommentText(codegen.DocText(fd.Description, fd.Comment)),
 			arrow:      arrow,
 		}
 		if _, isScalar := schema.Scalars[fd.TypeRef.Name]; isScalar {

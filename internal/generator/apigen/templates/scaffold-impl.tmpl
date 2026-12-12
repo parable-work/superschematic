@@ -1,5 +1,5 @@
 // Implementation scaffold for {{ .SchemaName }} API
-// Endpoint: {{ .Endpoint.Method }} {{ .Endpoint.Path }}
+// Endpoint: {{ .Endpoint.Method }} {{ commentText .Endpoint.Path }}
 //
 // This file contains your implementation of the {{ .Endpoint.ShortImplName }} method.
 // It implements the {{ toGoName .Endpoint.Namespace }}Implementation interface.
@@ -26,7 +26,7 @@ import (
 {{- end }}
 )
 
-// {{ .Endpoint.ShortImplName }} implements the business logic for {{ .Endpoint.Method }} {{ .Endpoint.Path }}
+// {{ .Endpoint.ShortImplName }} implements the business logic for {{ .Endpoint.Method }} {{ commentText .Endpoint.Path }}
 {{- if .Endpoint.Description }}
 //
 {{- range $line := splitLines .Endpoint.Description }}
@@ -45,7 +45,7 @@ import (
 {{- if .Endpoint.RequiredPerms }}
 //   - Required permissions:
 {{- range .Endpoint.RequiredPerms }}
-//     * {{ . }}
+//     * {{ commentText . }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -60,7 +60,7 @@ import (
 //
 // Query Parameters:
 {{- range .Endpoint.ArgQueryParams }}
-//   - {{ .Name }} ({{ if .Required }}{{ .GoType }}{{ else }}*{{ .GoType }}{{ end }}): {{ if .Required }}Required{{ else }}Optional{{ end }}{{ if .DefaultValue }} (default: {{ .DefaultValue }}){{ end }}
+//   - {{ .Name }} ({{ if .Required }}{{ .GoType }}{{ else }}*{{ .GoType }}{{ end }}): {{ if .Required }}Required{{ else }}Optional{{ end }}{{ if .DefaultValue }} (default: {{ commentText .DefaultValue }}){{ end }}
 {{- end }}
 {{- end }}
 {{- if .Endpoint.HasInput }}

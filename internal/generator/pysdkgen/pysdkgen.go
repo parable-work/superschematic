@@ -18,6 +18,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/patterndialect"
+	"github.com/parable-work/superschematic/internal/generator/pygen"
 	"github.com/parable-work/superschematic/internal/generator/toolsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -218,8 +219,12 @@ func (d namespaceTemplateData) MemberData(member MemberInfo) namespaceTemplateDa
 
 // EndpointInfo represents a single API endpoint for the Python SDK.
 type EndpointInfo struct {
-	MethodName           string
-	HTTPMethod           string
+	MethodName string
+	HTTPMethod string
+	// PathTemplate is the inside of the string literal the method's path
+	// is: an f-string when PathIsFString, a {path_segment(name)} for each
+	// path parameter, and the path's text escaped (pygen.Escape,
+	// pygen.EscapeFString).
 	PathTemplate         string
 	PathIsFString        bool
 	Description          string
@@ -749,7 +754,7 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 		values := endpoint.Sort.Values()
 		quoted := make([]string, len(values))
 		for i, v := range values {
-			quoted[i] = fmt.Sprintf("%q", v)
+			quoted[i] = pygen.Quote(v)
 		}
 		sortTermLiterals = strings.Join(quoted, ", ")
 	}
@@ -1186,18 +1191,42 @@ func buildMethodParams(
 // a Python f-string. Each value goes through path_segment (client.py), which
 // writes it as one percent-encoded path segment.
 func convertPathToPythonTemplate(path string, pathParams []apigen.PathParam, isScopedNS bool, scopeParamOriginal string) (string, bool) {
-	result := path
+	replacements := make(map[string]string, len(pathParams))
 	for _, param := range pathParams {
-		placeholder := "{" + param.Name + "}"
 		replacementName := toPythonIdentifier(param.Name)
 		if isScopedNS && param.Name == scopeParamOriginal {
 			replacementName = "self._" + replacementName
 		}
-		result = strings.ReplaceAll(result, placeholder, "{path_segment("+replacementName+")}")
+		replacements["{"+param.Name+"}"] = "{path_segment(" + replacementName + ")}"
 	}
-
-	return result, strings.Contains(result, "{")
+	matches := pythonPathPlaceholder.FindAllStringIndex(path, -1)
+	isFString := false
+	for _, m := range matches {
+		if _, ok := replacements[path[m[0]:m[1]]]; ok {
+			isFString = true
+		}
+	}
+	if !isFString {
+		return pygen.Escape(path), false
+	}
+	// The text between the placeholders is schema text, written as the
+	// f-string reads it as text (pygen.EscapeFString).
+	var b strings.Builder
+	at := 0
+	for _, m := range matches {
+		replacement, ok := replacements[path[m[0]:m[1]]]
+		if !ok {
+			continue
+		}
+		b.WriteString(pygen.EscapeFString(path[at:m[0]]) + replacement)
+		at = m[1]
+	}
+	b.WriteString(pygen.EscapeFString(path[at:]))
+	return b.String(), true
 }
+
+// pythonPathPlaceholder matches a {name} placeholder of an operation's path.
+var pythonPathPlaceholder = regexp.MustCompile(`\{[^{}/]+\}`)
 
 func resolvePythonTypesPackageName(configuredPackageName, schemaName string, names naming.Naming) string {
 	packageName := strings.ReplaceAll(strings.TrimSpace(configuredPackageName), "-", "_")
@@ -1477,7 +1506,7 @@ func WriteSDK(output *SDKOutput, outputDir string) error {
 func generateFile(templateName, outputPath string, data interface{}) error {
 	// A schema pattern is RE2's syntax: the SDK holds it rewritten so re
 	// matches what RE2 matches (patterndialect).
-	funcs := template.FuncMap{"pythonPattern": patterndialect.Python}
+	funcs := template.FuncMap{"pythonPattern": patterndialect.Python, "pyString": pygen.Quote}
 	return codegen.GenerateFile(codegen.NewFileConfig(templatesFS, templateName, outputPath, data, funcs))
 }
 

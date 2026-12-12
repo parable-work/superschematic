@@ -188,7 +188,7 @@ impl ManualRoutes for {{ .ManualRoutesStruct }} {
 {{- range $i, $endpoint := .ManualEndpoints }}
 {{- if $i }}
 {{ end }}
-    /// Answers {{ .Namespace }}.{{ .Name }}, `{{ toUpper .Method }} {{ .Path }}`.
+    /// Answers {{ .Namespace }}.{{ .Name }}, `{{ toUpper .Method }} {{ rustDocLine .Path }}`.
 {{ $.ManualMethodSignature . }}
 {{ $.NotImplemented . }}
     }

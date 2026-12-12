@@ -217,3 +217,14 @@ func checkRenderGolden(t *testing.T, path, got string) {
 	require.NoError(t, err, "missing golden %s; run go test -update", path)
 	assert.Equal(t, string(want), got, "golden %s; run go test -update and review the diff", path)
 }
+
+// TestCommentLinesKeepsEveryLineCommented: a recovery statement whose
+// literal holds a line feed, a carriage return or both stays commented out
+// line by line, since Postgres ends a -- comment at either (#1223).
+func TestCommentLinesKeepsEveryLineCommented(t *testing.T) {
+	got := commentLines("recovery: SELECT 'a\nb\rc\r\nd';", "--   ")
+	want := "-- recovery: SELECT 'a\n--   b\n--   c\n--   d';\n"
+	if got != want {
+		t.Errorf("commentLines = %q, want %q", got, want)
+	}
+}

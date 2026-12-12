@@ -60,25 +60,59 @@ var PostgresReservedKeywords = map[string]bool{
 // QuoteIdentifier quotes a SQL identifier if it is a reserved keyword or
 // contains characters that would require quoting. PostgreSQL folds unquoted
 // identifiers to lowercase, so identifiers are only quoted when necessary.
+// A quoted identifier's own double quotes are doubled, so whatever name
+// holds stays inside the quotes (Unquote reads it back).
 func QuoteIdentifier(name string) string {
 	lowerName := strings.ToLower(name)
 
 	if PostgresReservedKeywords[lowerName] {
-		return fmt.Sprintf(`"%s"`, name)
+		return quotedIdentifier(name)
 	}
 
 	for _, char := range name {
 		if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '_' {
-			return fmt.Sprintf(`"%s"`, name)
+			return quotedIdentifier(name)
 		}
 	}
 
 	return name
 }
 
+// QuoteIdentifierAlways is name in double quotes, each of its own
+// doubled, whether or not it needs them: for a statement that quotes every
+// column it names, which reads the same on Postgres and SQLite.
+func QuoteIdentifierAlways(name string) string {
+	return quotedIdentifier(name)
+}
+
+// quotedIdentifier is name in double quotes, each of its own doubled.
+func quotedIdentifier(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
 // PostgresIdentifierLimit is the byte length past which PostgreSQL
 // truncates an identifier.
 const PostgresIdentifierLimit = 63
+
+// nameIdentifier is a table or column name @table and @column take (D85):
+// letters, digits and underscores, not starting with a digit, which every
+// statement quotes where Postgres and SQLite need it (QuoteIdentifier).
+var nameIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// CheckOverrideName reports why name is no table or column name @table and
+// @column may give (D85), or nil: one of letters, digits and underscores,
+// not starting with a digit, of at most PostgresIdentifierLimit bytes.
+// The registry holds a decorator's argument to it and verify every
+// schema's names, whatever form the schema is written in.
+func CheckOverrideName(name string) error {
+	if !nameIdentifier.MatchString(name) {
+		return fmt.Errorf("a name is letters, digits and underscores, not starting with a digit")
+	}
+	if len(name) > PostgresIdentifierLimit {
+		return fmt.Errorf("it is %d bytes, over PostgreSQL's %d-byte limit", len(name), PostgresIdentifierLimit)
+	}
+	return nil
+}
 
 var indexPurposeName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 

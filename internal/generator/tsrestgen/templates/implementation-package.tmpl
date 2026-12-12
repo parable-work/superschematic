@@ -1,7 +1,7 @@
 {
-  "name": "{{ .ImplementationPackage }}",
+  "name": {{ jsonQuote .ImplementationPackage }},
   "version": "0.0.0",
-  "description": "The implementation of the {{ .SchemaName }} API.",
+  "description": {{ jsonQuote (printf "The implementation of the %s API." .SchemaName) }},
   "private": true,
   "type": "module",
   "main": "index.ts",
@@ -11,7 +11,7 @@
   },
   "dependencies": {
 {{- range $i, $dep := .ImplementationDependencies }}{{ if $i }},{{ end }}
-    "{{ $dep.Name }}": "{{ $dep.Spec }}"
+    {{ jsonQuote $dep.Name }}: {{ jsonQuote $dep.Spec }}
 {{- end }}
   },
   "devDependencies": {

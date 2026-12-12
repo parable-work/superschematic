@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -211,6 +212,11 @@ func (e Extension) lowerHost(ctx registry.PlatformContext, isServer bool) (regis
 	}
 	if !strings.HasPrefix(installDir, "/") {
 		return registry.Lowered{}, registry.Unrealizable("%s %s installDir %q must be an absolute path", d.Kind, d.Name, installDir)
+	}
+	for _, setting := range [][2]string{{"user", user}, {"installDir", installDir}} {
+		if strings.ContainsFunc(setting[1], unicode.IsControl) {
+			return registry.Lowered{}, registry.Unrealizable("%s %s %s %q holds a control character, which no line of a systemd unit holds", d.Kind, d.Name, setting[0], setting[1])
+		}
 	}
 
 	var unitName string

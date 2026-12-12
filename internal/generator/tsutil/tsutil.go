@@ -67,12 +67,22 @@ func QuoteDouble(s string) string {
 
 // EscapeTemplateLiteral escapes s for a TypeScript template literal, which
 // holds its newlines as they are: a backslash, a backquote and the ${ that
-// would start a substitution are escaped.
+// would start a substitution are escaped, and so is a carriage return,
+// which a template literal would read as a line feed.
 func EscapeTemplateLiteral(s string) string {
 	return templateLiteralEscaper.Replace(s)
 }
 
-var templateLiteralEscaper = strings.NewReplacer(`\`, `\\`, "`", "\\`", "${", `\${`)
+// LineComment writes s for a TypeScript // comment, which ends at the first
+// line terminator: each one (a line feed, a carriage return, U+2028 and
+// U+2029) is written as a space, so all of s stays inside the comment.
+func LineComment(s string) string {
+	return lineCommentFolder.Replace(s)
+}
+
+var lineCommentFolder = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\u2028", " ", "\u2029", " ")
+
+var templateLiteralEscaper = strings.NewReplacer(`\`, `\\`, "`", "\\`", "${", `\${`, "\r", `\r`)
 
 func escapeString(s string, quote rune) string {
 	var b strings.Builder

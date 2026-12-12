@@ -572,8 +572,8 @@ func tableStatements(table *TableModel, d tableDialect) TableStatements {
 	columns := make([]string, len(table.Columns))
 	qualified := make([]string, len(table.Columns))
 	for i, c := range table.Columns {
-		columns[i] = `"` + c.Name + `"`
-		qualified[i] = `"` + table.Name + `"."` + c.Name + `"`
+		columns[i] = quotedIdentifier(c.Name)
+		qualified[i] = quotedIdentifier(table.Name) + "." + quotedIdentifier(c.Name)
 	}
 	list := strings.Join(columns, ", ")
 	p, n := d.param, d.numbered()
@@ -586,7 +586,7 @@ func tableStatements(table *TableModel, d tableDialect) TableStatements {
 	s := TableStatements{
 		Columns:          list,
 		QualifiedColumns: strings.Join(qualified, ", "),
-		SelectColumn:     `"` + table.Name + `"."%s"`,
+		SelectColumn:     quotedIdentifier(table.Name) + `."%s"`,
 		GetOne:           "SELECT " + list + " FROM " + t + " WHERE " + key + " = " + p(1),
 		GetOneFields:     "SELECT %s FROM " + t + " WHERE " + key + " = " + p(1),
 		GetMany:          "SELECT " + list + " FROM " + t + " WHERE " + key + " IN (%s)",
@@ -676,8 +676,8 @@ func tableStatements(table *TableModel, d tableDialect) TableStatements {
 			col = ir.TenantIDColumn
 		}
 		s.TenantColumn = col
-		s.TenantCondition = `"` + table.Name + `"."` + col + `" = ` + n
-		s.TenantAnd = ` AND "` + col + `" = ` + n
+		s.TenantCondition = quotedIdentifier(table.Name) + "." + quotedIdentifier(col) + " = " + n
+		s.TenantAnd = " AND " + quotedIdentifier(col) + " = " + n
 		if !d.sqlite {
 			s.TenantSetLocal = "SELECT set_config('app.tenant_id', $1, true)"
 			s.TenantBypassLocal = "SELECT set_config('app.tenant_bypass', 'on', true)"

@@ -6,6 +6,11 @@ rust-version = "1.99.0"
 description = "Generated Rust types for fixture-user-model-db schema"
 license = "UNLICENSED"
 
+# The doc comments carry the schema's descriptions, which are text, not
+# examples: no doctest runs them (#1223).
+[lib]
+doctest = false
+
 [dependencies]
 serde = "1.0.228"
 superscalar = "0.1.0"

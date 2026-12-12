@@ -5,15 +5,15 @@
 # parent of the schemas root, or the directory the naming file's [paths]
 # build_context names. Build the stack's services first (superschematic
 # build-all), which writes every crate of the output root's Cargo
-# workspace and brings its lockfile, {{ .Docker.Workspace }}/Cargo.lock, up to date,
+# workspace and brings its lockfile, {{ dockerPath .Docker.Workspace }}/Cargo.lock, up to date,
 # and commit the lockfile; then run, from the build context:
 #
-#   docker build -f {{ .Docker.Dockerfile }} .
+#   docker build -f {{ dockerPath .Docker.Dockerfile }} .
 #
 # Dockerfile.dockerignore beside this file cuts the context down to what the
 # image reads: the workspace's root and lockfile, the manifest and sources
 # of every generated crate a member of the workspace reaches by path, the
-# mirrors of the implementations under {{ .Docker.Workspace }}/impl, which the build
+# mirrors of the implementations under {{ dockerPath .Docker.Workspace }}/impl, which the build
 # copies there (D65), and the checkouts of the HTTP runtime, the schema
 # runtime and superscalar the crates depend on{{ if .BehaviorOperations }}, and the Cargo workspace
 # of the behaviors' adapter and core, superschematic-rules-adapter and
@@ -39,7 +39,7 @@
 # names s3, azure or local, build with the build argument CARGO_FEATURES
 # naming them, bucket-s3, bucket-azure, bucket-local or bucket-all:
 #
-#   docker build -f {{ .Docker.Dockerfile }} --build-arg CARGO_FEATURES=bucket-s3 .
+#   docker build -f {{ dockerPath .Docker.Dockerfile }} --build-arg CARGO_FEATURES=bucket-s3 .
 {{- end }}
 {{- with .Docker.Image }}
 {{- if .Packages }}
@@ -60,7 +60,7 @@
 # this file, then that one with the build argument BASE naming the image
 # this one built, and deploys the result:
 #
-#   docker build -f {{ .Extend }} --build-arg BASE=<the image this file built> .
+#   docker build -f {{ dockerPath .Extend }} --build-arg BASE=<the image this file built> .
 {{- end }}
 {{- end }}
 
@@ -70,7 +70,7 @@ ARG TOPCOAT_CLI_VERSION={{ .Docker.TopcoatCLIVersion }}
 
 # Install topcoat-cli in its own cached stage so Topcoat's static assets are
 # bundled beside the release binary (AssetBundle::load reads /assets next to
-# /{{ .Binary }}).
+# /{{ dockerPath .Binary }}).
 FROM rust:${RUST_VERSION}-trixie AS topcoat-cli
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/tmp/topcoat-cli-target \
@@ -87,30 +87,30 @@ COPY --from=topcoat-cli /usr/local/cargo/bin/topcoat /usr/local/bin/topcoat
 {{- end }}
 WORKDIR /src
 COPY . .
-WORKDIR /src/{{ .Docker.Context }}
+WORKDIR /src/{{ dockerPath .Docker.Context }}
 # The cargo registry's cache mount is locked: cargo locks its package cache
 # in CARGO_HOME, outside the mount, so two stages that build at once would
 # unpack one crate into it together.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/target \
-    if [ ! -f /src/{{ .Docker.Workspace }}/Cargo.lock ]; then \
-      echo "{{ .Docker.Workspace }}/Cargo.lock is not in the context: build every service (superschematic build-all), which writes it, and commit it" >&2; exit 1; fi \
+    if [ ! -f /src/{{ dockerPath .Docker.Workspace }}/Cargo.lock ]; then \
+      echo "{{ dockerPath .Docker.Workspace }}/Cargo.lock is not in the context: build every service (superschematic build-all), which writes it, and commit it" >&2; exit 1; fi \
     && find /src -type f -exec touch {} + \
     && cargo build --release --locked --target-dir /target{{ if .Features }} ${CARGO_FEATURES:+--features "$CARGO_FEATURES"}{{ end }} \
-    && mkdir /out && cp /target/release/{{ .Binary }} /out/{{ .Binary }}{{ if .Docker.TopcoatAssets }} \
-    && CARGO_TARGET_DIR=/target topcoat asset bundle --release --bin {{ .Binary }} --out /out/assets{{ end }}
+    && mkdir /out && cp /target/release/{{ dockerPath .Binary }} /out/{{ dockerPath .Binary }}{{ if .Docker.TopcoatAssets }} \
+    && CARGO_TARGET_DIR=/target topcoat asset bundle --release --bin {{ dockerPath .Binary }} --out /out/assets{{ end }}
 {{- if and .Docker.Image .Docker.Image.Packages }}
 
 FROM debian:trixie-slim
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 {{- range .Docker.Image.Install }}
-      {{ . }} \
+      {{ dockerPath . }} \
 {{- end }}
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 65532 nonroot \
     && useradd --uid 65532 --gid 65532 --create-home nonroot
-COPY --from=build /out/{{ .Binary }} /{{ .Binary }}
+COPY --from=build /out/{{ dockerPath .Binary }} /{{ dockerPath .Binary }}
 {{- if .Docker.TopcoatAssets }}
 COPY --from=build /out/assets /assets
 {{- end }}
@@ -119,7 +119,7 @@ WORKDIR /home/nonroot
 {{- else }}
 
 FROM gcr.io/distroless/cc-debian13:nonroot
-COPY --from=build /out/{{ .Binary }} /{{ .Binary }}
+COPY --from=build /out/{{ dockerPath .Binary }} /{{ dockerPath .Binary }}
 {{- if .Docker.TopcoatAssets }}
 COPY --from=build /out/assets /assets
 {{- end }}
@@ -128,4 +128,4 @@ COPY --from=build /out/assets /assets
 ENV PORT=8080
 EXPOSE 8080
 {{- end }}
-ENTRYPOINT ["/{{ .Binary }}"]
+ENTRYPOINT ["/{{ dockerPath .Binary }}"]

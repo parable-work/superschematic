@@ -44,14 +44,14 @@ row.
 {{- end }}
 {{- if .Access.Grants }}
 
-A grant is a row of {{ .Access.Grants }}, the @accessGrants table: IssueGrant makes one
+A grant is a row of {{ blockCommentText .Access.Grants }}, the @accessGrants table: IssueGrant makes one
 and its token, RevokeGrant ends it, ActiveGrants reads the active ones and
 Database.AuthenticateGrant establishes a token's holder on every call, the
 access.GrantAuthority the HTTP runtime's session.GrantAuthenticator takes.
 {{- end }}
 {{- if .Access.Log }}
 
-The access log is {{ .Access.Log }}, the @accessLog table: AccessLogOf records an
+The access log is {{ blockCommentText .Access.Log }}, the @accessLog table: AccessLogOf records an
 entry through the ORM as the system actor, and RecordAccess in an open
 transaction.
 {{- end }}

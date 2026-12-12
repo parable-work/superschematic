@@ -796,7 +796,7 @@ func tableRevealKey[K interface{ String() string }](key *K) string {
 {{- end }}
 {{- range .Tables.Handlers }}
 
-// {{ .Func }} serves {{ .Endpoint.Method }} {{ .Endpoint.Path }} from {{ .Type }} (D106):
+// {{ .Func }} serves {{ .Endpoint.Method }} {{ commentText .Endpoint.Path }} from {{ .Type }} (D106):
 {{- if eq .Kind "read" }}
 // the live row whose key is the path's{{ if .Parents }}, under the path's parents{{ end }}, as its view.
 {{- else if eq .Kind "list" }}

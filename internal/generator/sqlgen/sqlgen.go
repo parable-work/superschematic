@@ -1009,7 +1009,7 @@ func convertTypeToTable(
 		Name:         tableName,
 		QuotedName:   sqlutil.QuoteIdentifier(tableName),
 		OriginalName: typeDef.Name,
-		Doc:          codegen.DocText(typeDef.Description, typeDef.Comment),
+		Doc:          sqlutil.CommentText(codegen.DocText(typeDef.Description, typeDef.Comment)),
 		Columns:      []Column{},
 		Unique:       [][]string{},
 		ForeignKeys:  []ForeignKey{},

@@ -69,7 +69,7 @@ var (
 {{ define "routeMiddlewaresFirst" }}{{ end }}
 
 {{ define "routePermissions" }}
-				runtimesession.RequirePermissions({{- range $i, $perm := .RequiredPerms }}{{ if $i }}, {{ end }}"{{ $perm }}"{{- end }}),
+				runtimesession.RequirePermissions({{- range $i, $perm := .RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{- end }}),
 {{- end }}
 
 {{ define "routeMiddlewaresAfterDecrypt" }}{{ end }}

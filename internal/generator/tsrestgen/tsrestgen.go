@@ -3298,8 +3298,11 @@ const ConfigFile = "config.ts"
 
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"tsString":     tsString,
-		"jsonString":   jsonStringLiteral,
+		"tsString":   tsString,
+		"jsonString": jsonStringLiteral,
+		// jsonQuote is a JSON string, as a package.json writes it: unlike
+		// jsonString it leaves <, > and & as they are.
+		"jsonQuote":    tsutil.QuoteDouble,
 		"toPascalCase": codegen.ToPascalCase,
 		"splitLines":   func(s string) []string { return strings.Split(strings.TrimSpace(s), "\n") },
 		"join":         strings.Join,
@@ -3308,6 +3311,9 @@ func templateFuncs() template.FuncMap {
 		// jsdoc keeps text from ending the JSDoc comment it goes in: a
 		// schedule such as */15 would.
 		"jsdoc": codegen.JSDocEscape,
+		// lineComment keeps free text such as a route's path inside the //
+		// comment it goes in: a line terminator in it would end the comment.
+		"lineComment": tsutil.LineComment,
 	}
 }
 

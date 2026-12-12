@@ -142,7 +142,7 @@ func TestTicketBehaviorsRoundTrip(t *testing.T) {
 	if err := json.Unmarshal([]byte(read), &b); err != nil {
 		t.Fatal(err)
 	}
-	if b.Workflow.Status != TicketStateInProgress || b.Comments.Messages != 2 || b.Comments.Threads.Open != 1 || *b.Revisions.Revision != 3 {
+	if b.Workflow.Status != TicketStateInProgress || b.Comments.Messages != 2 || b.Comments.Threads.Open != 1 || *b.Revisions.Revision != 3 || b.Revisions.PendingProposals != 1 {
 		t.Fatalf("decoded %+v", b)
 	}
 	if b.Timers.Deadlines.Close != nil || *b.Timers.Deadlines.Respond.Outcome != "moved" {

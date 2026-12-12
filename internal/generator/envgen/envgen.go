@@ -999,7 +999,6 @@ func templateFuncs() template.FuncMap {
 		"toEnvGoName":       toEnvGoName,
 		"formatStringSlice": formatStringSlice,
 		"loaderExpr":        buildLoaderExpr,
-		"defaultExpr":       buildDefaultExpr,
 		"assignsPointer":    assignsPointer,
 		"isNamed":           isNamedConfigField,
 		"primitiveAssign":   primitiveAssignExpr,
@@ -1208,25 +1207,4 @@ func buildPrimitiveLoaderExpr(primitiveType string, field ConfigField) string {
 		defaultLiteral = fmt.Sprintf("%q", field.DefaultValue)
 	}
 	return fmt.Sprintf("stringOrDefault(lookup, %s, %s)", keyLiteral, defaultLiteral)
-}
-
-// buildDefaultExpr builds the default value expression for a config field.
-func buildDefaultExpr(field ConfigField) string {
-	if !field.HasDefault {
-		return ""
-	}
-
-	switch field.GoType {
-	case "string":
-		return fmt.Sprintf("%q", field.DefaultValue)
-	case "int":
-		return field.DefaultValue
-	case "bool":
-		return field.DefaultValue
-	default:
-		if field.IsEnum {
-			return fmt.Sprintf("%q", field.DefaultValue)
-		}
-		return fmt.Sprintf("%q", field.DefaultValue)
-	}
 }

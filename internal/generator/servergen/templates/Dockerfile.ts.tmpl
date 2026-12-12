@@ -6,10 +6,10 @@
 # naming file's [paths] build_context names. Build the stack's services
 # first (superschematic build-all), so that every package of the output
 # root's Bun workspace is on disk beside its lockfile, which bun install in
-# {{ .Docker.Workspace }} writes, as stack dev runs it, and the project commits;
+# {{ dockerPath .Docker.Workspace }} writes, as stack dev runs it, and the project commits;
 # then run, from the build context:
 #
-#   docker build -f {{ .Docker.Dockerfile }} .
+#   docker build -f {{ dockerPath .Docker.Dockerfile }} .
 #
 # Dockerfile.dockerignore beside this file cuts the context down to what the
 # image reads: every workspace package the {{ .Kind }} imports, whole, the
@@ -38,7 +38,7 @@
 # package the naming file's [paths] rules_typescript names, whose
 # WebAssembly module no published package ships yet:
 #
-#   {{ .TypeScript }}
+#   {{ dockerPath .TypeScript }}
 #
 {{- if .Prebuilt }}
 # The checkout's prebuilt.pin pins the prebuilt rules family its engine
@@ -65,7 +65,7 @@
 # naming file's [paths] versiongraph_typescript names, whose WebAssembly
 # module no published package ships yet:
 #
-#   {{ .TypeScript }}
+#   {{ dockerPath .TypeScript }}
 #
 # The versiongraph stage builds the module for wasm32-unknown-unknown from
 # the version-graph core's crate beside it, as the package's build does;
@@ -87,7 +87,7 @@
 # this file, then that one with the build argument BASE naming the image
 # this one built, and deploys the result:
 #
-#   docker build -f {{ .Extend }} --build-arg BASE=<the image this file built> .
+#   docker build -f {{ dockerPath .Extend }} --build-arg BASE=<the image this file built> .
 {{- end }}
 {{- end }}
 
@@ -96,8 +96,8 @@ ARG BUN_VERSION={{ .BunVersion }}
 
 FROM rust:${RUST_VERSION}-trixie AS addon
 WORKDIR /superscalar
-COPY {{ .Docker.ScalarWorkspace }}/Cargo.toml {{ .Docker.ScalarWorkspace }}/Cargo.lock ./
-COPY {{ .Docker.ScalarWorkspace }}/crates ./crates
+COPY {{ dockerPath .Docker.ScalarWorkspace }}/Cargo.toml {{ dockerPath .Docker.ScalarWorkspace }}/Cargo.lock ./
+COPY {{ dockerPath .Docker.ScalarWorkspace }}/crates ./crates
 # The cargo registry's cache mount is locked: cargo locks its package cache
 # in CARGO_HOME, outside the mount, so two stages that build at once would
 # unpack one crate into it together.
@@ -115,75 +115,75 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 FROM oven/bun:${BUN_VERSION} AS rules
 WORKDIR /prebuilt
-ADD {{ .URL }}/manifest.json {{ .URL }}/{{ .Archive }} ./
+ADD {{ .URL }}/manifest.json {{ .URL }}/{{ dockerPath .Archive }} ./
 RUN echo "{{ .ManifestSHA256 }}  manifest.json" | sha256sum -c - \
-    && bun -e 'const m = JSON.parse(require("fs").readFileSync("manifest.json", "utf8")); const a = (m.artifacts || []).find((a) => a.file === "{{ .Archive }}"); if (m.family !== "rules" || m.key !== "{{ .Key }}" || !a) throw new Error("manifest.json lists no {{ .Archive }} of rules key {{ .Key }}"); console.log(a.sha256 + "  " + a.file)' | sha256sum -c - \
+    && bun -e 'const m = JSON.parse(require("fs").readFileSync("manifest.json", "utf8")); const a = (m.artifacts || []).find((a) => a.file === "{{ dockerPath .Archive }}"); if (m.family !== "rules" || m.key !== "{{ .Key }}" || !a) throw new Error("manifest.json lists no {{ dockerPath .Archive }} of rules key {{ .Key }}"); console.log(a.sha256 + "  " + a.file)' | sha256sum -c - \
     && mkdir /wasm \
-    && tar -xzf {{ .Archive }} -C /wasm {{ $.Docker.Rules.Module }}
+    && tar -xzf {{ dockerPath .Archive }} -C /wasm {{ dockerPath $.Docker.Rules.Module }}
 {{- else }}
 
 FROM rust:${RUST_VERSION}-trixie AS rules
 WORKDIR /src
-COPY {{ .Workspace }} {{ .Workspace }}
+COPY {{ dockerPath .Workspace }} {{ dockerPath .Workspace }}
 {{- range .Crates }}
-COPY {{ . }} {{ . }}
+COPY {{ dockerPath . }} {{ dockerPath . }}
 {{- end }}
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     rustup target add wasm32-unknown-unknown \
-    && cargo build --locked --profile dist --target wasm32-unknown-unknown --manifest-path {{ .Workspace }}/Cargo.toml -p superschematic-rules-wasm \
+    && cargo build --locked --profile dist --target wasm32-unknown-unknown --manifest-path {{ dockerPath .Workspace }}/Cargo.toml -p superschematic-rules-wasm \
     && mkdir /wasm \
-    && cp {{ .Workspace }}/target/wasm32-unknown-unknown/dist/{{ .Module }} /wasm/
+    && cp {{ dockerPath .Workspace }}/target/wasm32-unknown-unknown/dist/{{ dockerPath .Module }} /wasm/
 {{- end }}
 {{- end }}
 {{- with .Docker.VersionGraph }}
 
 FROM rust:${RUST_VERSION}-trixie AS versiongraph
 WORKDIR /src
-COPY {{ .Crate }} {{ .Crate }}
+COPY {{ dockerPath .Crate }} {{ dockerPath .Crate }}
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     rustup target add wasm32-unknown-unknown \
-    && cargo build --locked --release --target wasm32-unknown-unknown --manifest-path {{ .Crate }}/Cargo.toml \
+    && cargo build --locked --release --target wasm32-unknown-unknown --manifest-path {{ dockerPath .Crate }}/Cargo.toml \
     && mkdir /wasm \
-    && cp {{ .Crate }}/target/wasm32-unknown-unknown/release/{{ .Module }} /wasm/
+    && cp {{ dockerPath .Crate }}/target/wasm32-unknown-unknown/release/{{ dockerPath .Module }} /wasm/
 {{- end }}
 
 FROM oven/bun:${BUN_VERSION} AS build
 WORKDIR /src
 COPY . .
-COPY --from=addon /native/ {{ .Docker.ScalarTypeScript }}/native/
+COPY --from=addon /native/ {{ dockerPath .Docker.ScalarTypeScript }}/native/
 RUN --mount=type=cache,target=/root/.bun/install/cache \
-    cd {{ .Docker.ScalarTypeScript }} \
+    cd {{ dockerPath .Docker.ScalarTypeScript }} \
     && bun install --frozen-lockfile \
     && bunx tsc -p tsconfig.json \
     && bunx tsc -p tsconfig.esm.json \
     && bun scripts/fix-esm-extensions.mjs
 RUN --mount=type=cache,target=/root/.bun/install/cache \
-    cd {{ .Docker.HTTPRuntime }} \
+    cd {{ dockerPath .Docker.HTTPRuntime }} \
     && bun install --frozen-lockfile \
-    && ln -sfn {{ .Docker.ScalarLink }} node_modules/superscalar \
+    && ln -sfn {{ dockerPath .Docker.ScalarLink }} node_modules/superscalar \
     && bunx tsc -p tsconfig.json
 {{- with .Docker.Rules }}
-COPY --from=rules /wasm/{{ .Module }} {{ .TypeScript }}/dist/
+COPY --from=rules /wasm/{{ dockerPath .Module }} {{ dockerPath .TypeScript }}/dist/
 RUN --mount=type=cache,target=/root/.bun/install/cache \
-    cd {{ .TypeScript }} \
+    cd {{ dockerPath .TypeScript }} \
     && bun install --frozen-lockfile \
     && bunx tsc -p tsconfig.json
 {{- end }}
 {{- with .Docker.VersionGraph }}
-COPY --from=versiongraph /wasm/{{ .Module }} {{ .TypeScript }}/dist/
+COPY --from=versiongraph /wasm/{{ dockerPath .Module }} {{ dockerPath .TypeScript }}/dist/
 RUN --mount=type=cache,target=/root/.bun/install/cache \
-    cd {{ .TypeScript }} \
+    cd {{ dockerPath .TypeScript }} \
     && bun install --frozen-lockfile \
     && bunx tsc -p tsconfig.json
 {{- end }}
-WORKDIR /src/{{ .Docker.Workspace }}
+WORKDIR /src/{{ dockerPath .Docker.Workspace }}
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     if [ -f bun.lock ]; then frozen=--frozen-lockfile; else frozen=; \
-      echo "{{ .Docker.Workspace }}/bun.lock is not in the context: resolving the workspace afresh; commit it to pin these packages" >&2; fi \
+      echo "{{ dockerPath .Docker.Workspace }}/bun.lock is not in the context: resolving the workspace afresh; commit it to pin these packages" >&2; fi \
     && bun install --production $frozen{{- range .Docker.Providers }} \
-    && if [ ! -e /src/{{ .Dir }}/node_modules/{{ $.Naming.HTTPRuntimeNpmPackage }} ]; then \
-      mkdir -p /src/{{ .RuntimeScopeDir }} \
-      && ln -sfn {{ .RuntimeLink }} /src/{{ .Dir }}/node_modules/{{ $.Naming.HTTPRuntimeNpmPackage }}; \
+    && if [ ! -e /src/{{ dockerPath .Dir }}/node_modules/{{ $.Naming.HTTPRuntimeNpmPackage }} ]; then \
+      mkdir -p /src/{{ dockerPath .RuntimeScopeDir }} \
+      && ln -sfn {{ dockerPath .RuntimeLink }} /src/{{ dockerPath .Dir }}/node_modules/{{ $.Naming.HTTPRuntimeNpmPackage }}; \
     fi{{- end }}
 
 FROM oven/bun:${BUN_VERSION}
@@ -191,14 +191,14 @@ FROM oven/bun:${BUN_VERSION}
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 {{- range .Docker.Image.Packages }}
-      {{ . }} \
+      {{ dockerPath . }} \
 {{- end }}
     && rm -rf /var/lib/apt/lists/*
 {{- end }}
 {{- range .Docker.Runtime }}
-COPY --from=build /src/{{ . }} /src/{{ . }}
+COPY --from=build /src/{{ dockerPath . }} /src/{{ dockerPath . }}
 {{- end }}
-WORKDIR /src/{{ .Docker.Context }}
+WORKDIR /src/{{ dockerPath .Docker.Context }}
 USER bun
 {{- if .Background }}
 ENV NODE_ENV=production

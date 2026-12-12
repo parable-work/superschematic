@@ -372,7 +372,7 @@ type Config struct {
 // NewManualRoutes (ManualRoutesConstructor).
 type ManualRoutes struct {
 {{- range .ManualEndpoints }}
-	// {{ .ImplName }} answers {{ .Method }} {{ .Path }}.
+	// {{ .ImplName }} answers {{ .Method }} {{ commentText .Path }}.
 	{{ .ImplName }} gohttp.Handler
 {{- end }}
 }
@@ -920,7 +920,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 {{- define "manualRoute" }}
 		{
 			Method:  "{{ .Method }}",
-			Path:    "{{ .RoutePath }}",
+			Path:    {{ goQuote .RoutePath }},
 			Handler: manualHandler(cfg.ManualRoutes.{{ .ImplName }}, "{{ .Namespace }}.{{ .Name }}"),
 			{{- template "routeMiddlewares" . }}
 		},
@@ -954,7 +954,7 @@ func publicAPIRoutes(cfg Config) []runtimerouting.Route {
 		{{- end }}
 		{
 			Method:  "{{ .Method }}",
-			Path:    "{{ .RoutePath }}",
+			Path:    {{ goQuote .RoutePath }},
 			Handler: {{ template "routeHandler" (route $ .) }},
 			{{- template "routeMiddlewares" (route $ .) }}
 		},
@@ -975,7 +975,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{{- end }}
 		{
 			Method:  "{{ .Method }}",
-			Path:    "{{ .RoutePath }}",
+			Path:    {{ goQuote .RoutePath }},
 			Handler: {{ template "routeHandler" (route $ .) }},
 			{{- template "routeMiddlewares" (route $ .) }}
 		},
@@ -991,7 +991,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{{- end }}
 		{
 			Method:  "{{ .Method }}",
-			Path:    "{{ .RoutePath }}",
+			Path:    {{ goQuote .RoutePath }},
 			Handler: {{ template "routeHandler" (route $ .) }},
 			{{- template "routeMiddlewares" (route $ .) }}
 		},
@@ -1017,7 +1017,7 @@ func serviceAPIRoutes(cfg Config) []runtimerouting.Route {
 		{{- end }}
 		{
 			Method:  "{{ .Method }}",
-			Path:    "{{ .RoutePath }}",
+			Path:    {{ goQuote .RoutePath }},
 			Handler: {{ template "routeHandler" (route $ .) }},
 			{{- template "routeMiddlewares" (route $ .) }}
 		},
@@ -1123,7 +1123,7 @@ var {{ .VarName }} = {{ .Literal }}
 {{- $endpoint := . }}
 {{- $endpointMethod := .Method }}{{/* Used in scalar-arg impl call site below to choose local var vs requestBody.Field */}}
 
-// create{{ .HandlerName }} creates a handler for {{ .Method }} {{ .Path }}
+// create{{ .HandlerName }} creates a handler for {{ .Method }} {{ commentText .Path }}
 {{- if .ManualRouteRegistration }}
 //
 // This endpoint uses @manualRouteRegistration: RegisterRoutes mounts
@@ -1361,14 +1361,14 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		{{- else }}
 		{{- if .Required }}
 		{{- if .IsInt }}
-		{{ .GoName }} := parseIntQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ .DefaultValue }}{{ else }}0{{ end }})
+		{{ .GoName }} := parseIntQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ goDefaultLiteral "int" .DefaultValue }}{{ else }}0{{ end }})
 		{{- else if .IsFloat }}
 		if !checkFiniteQueryParam(w, r, "{{ .Name }}") {
 			return
 		}
-		{{ .GoName }} := parseFloat64QueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ .DefaultValue }}{{ else }}0{{ end }})
+		{{ .GoName }} := parseFloat64QueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ goDefaultLiteral "float" .DefaultValue }}{{ else }}0{{ end }})
 		{{- else if .IsBool }}
-		{{ .GoName }} := parseBoolQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ .DefaultValue }}{{ else }}false{{ end }})
+		{{ .GoName }} := parseBoolQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ goDefaultLiteral "bool" .DefaultValue }}{{ else }}false{{ end }})
 		{{- else if or .IsDateTime (eq .GoType "types.TemporalDateTime") }}
 		{{ .GoName }}Str := parseStringQueryParam(r, "{{ .Name }}", "")
 		if {{ .GoName }}Str == "" {
@@ -1392,9 +1392,9 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 			return
 		}
 		{{- else if .IsString }}
-		{{ .GoName }} := parseStringQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}"{{ .DefaultValue }}"{{ else }}""{{ end }})
+		{{ .GoName }} := parseStringQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ goQuote .DefaultValue }}{{ else }}""{{ end }})
 		{{- else }}
-		{{ .GoName }} := {{ .GoType }}(parseStringQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}"{{ .DefaultValue }}"{{ else }}""{{ end }}))
+		{{ .GoName }} := {{ .GoType }}(parseStringQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ goQuote .DefaultValue }}{{ else }}""{{ end }}))
 		if {{ .GoName }} != "" && !checkParam(w, r, "{{ .Name }}", {{ .GoName }}) {
 			return
 		}

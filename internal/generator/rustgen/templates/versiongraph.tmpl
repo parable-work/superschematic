@@ -49,7 +49,7 @@ pub const {{$g.ConstPrefix}}_GRAPH_HISTORY_ACTOR_SETTING: &str = "{{.Naming.Hist
 /// The columns a typed {{.Kind}} upsert writes, each from its field.
 const {{.ConstPrefix}}_WRITES: &[Column] = &[
 {{- range .Writes}}
-    Column::{{if .Relation}}relation{{else}}field{{end}}("{{.Column}}", "{{.Field}}"),
+    Column::{{if .Relation}}relation{{else}}field{{end}}({{rustString .Column}}, "{{.Field}}"),
 {{- end}}
 ];
 
@@ -57,7 +57,7 @@ const {{.ConstPrefix}}_WRITES: &[Column] = &[
 /// field.
 const {{.ConstPrefix}}_READS: &[Column] = &[
 {{- range .Reads}}
-    Column::field("{{.Column}}", "{{.Field}}"),
+    Column::field({{rustString .Column}}, "{{.Field}}"),
 {{- end}}
 ];
 
@@ -65,7 +65,7 @@ const {{.ConstPrefix}}_READS: &[Column] = &[
 /// field: what names a conflict's unit by field.
 const {{.ConstPrefix}}_COLUMNS: &[Column] = &[
 {{- range .Columns}}
-    Column::{{if .Relation}}relation{{else}}field{{end}}("{{.Column}}", "{{.Field}}"),
+    Column::{{if .Relation}}relation{{else}}field{{end}}({{rustString .Column}}, "{{.Field}}"),
 {{- end}}
 ];
 {{end}}

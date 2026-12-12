@@ -793,7 +793,7 @@ func ValidateFileUpload(upload *FileUploadData, config FileUploadConfig) error {
 {{- range .Endpoints }}
 {{- if .HasFileUpload }}
 
-// {{ .HandlerName }}FileUploadConfigs returns the file upload configurations for {{ .Path }}
+// {{ .HandlerName }}FileUploadConfigs returns the file upload configurations for {{ commentText .Path }}
 func {{ .HandlerName }}FileUploadConfigs() []FileUploadFieldConfig {
 	return []FileUploadFieldConfig{
 		{{- range .FileUploadFields }}

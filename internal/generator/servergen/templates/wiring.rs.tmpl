@@ -76,7 +76,7 @@ fn open_bucket(
     let service_credential = match &endpoint.credential {
         Some(credential) => Some({{ .Alias }}::ServiceCredential {
             token: stackconfig::credential_source(credential)
-                .map_err(|err| format!("client of {{ .Service }}: {err}"))?,
+                .map_err(|err| format!("client of {{ rustFormatText .Service }}: {err}"))?,
             headers: credential.header_names(),
         }),
 {{- if .Loopback }}
@@ -93,7 +93,7 @@ fn open_bucket(
         transport: telemetry::transport(),
         ..Default::default()
     })
-    .map_err(|err| format!("client of {{ .Service }}: {err}").into())
+    .map_err(|err| format!("client of {{ rustFormatText .Service }}: {err}").into())
 }
 {{- end }}
 {{- end }}

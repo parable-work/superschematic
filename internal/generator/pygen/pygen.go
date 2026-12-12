@@ -619,7 +619,7 @@ func applyUnionDiscriminatorLiterals(output *ModuleOutput) {
 			if field.Name != disc.field {
 				continue
 			}
-			field.TargetType = fmt.Sprintf("Literal[%q]", disc.value)
+			field.TargetType = "Literal[" + pythonQuote(disc.value) + "]"
 			output.NeedsLiteralImport = true
 		}
 	}

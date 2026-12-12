@@ -7,7 +7,7 @@
 # that every module the {{ .Kind }}'s go.mod replaces is on disk, then run, from
 # the build context:
 #
-#   docker build -f {{ .Docker.Dockerfile }} .
+#   docker build -f {{ dockerPath .Docker.Dockerfile }} .
 #
 # Dockerfile.dockerignore beside this file cuts the context down to the
 # directories the build reads; BuildKit, Docker's default builder, reads it.
@@ -65,7 +65,7 @@
 # this file, then that one with the build argument BASE naming the image
 # this one built, and deploys the result:
 #
-#   docker build -f {{ .Extend }} --build-arg BASE=<the image this file built> .
+#   docker build -f {{ dockerPath .Extend }} --build-arg BASE=<the image this file built> .
 {{- end }}
 {{- end }}
 
@@ -94,8 +94,8 @@ ARG RUST_VERSION={{ .RustVersion }}
 
 FROM rust:${RUST_VERSION}-trixie AS superscalar
 WORKDIR /superscalar
-COPY {{ .Docker.ScalarWorkspace }}/Cargo.toml {{ .Docker.ScalarWorkspace }}/Cargo.lock ./
-COPY {{ .Docker.ScalarWorkspace }}/crates ./crates
+COPY {{ dockerPath .Docker.ScalarWorkspace }}/Cargo.toml {{ dockerPath .Docker.ScalarWorkspace }}/Cargo.lock ./
+COPY {{ dockerPath .Docker.ScalarWorkspace }}/crates ./crates
 # The cargo registry's cache mount is locked: cargo locks its package cache
 # in CARGO_HOME, outside the mount, so two stages that build at once would
 # unpack one crate into it together.
@@ -106,8 +106,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 FROM rust:${RUST_VERSION}-trixie AS versiongraph
 WORKDIR /versiongraph
-COPY {{ .Docker.VersionGraphCrate }}/Cargo.toml {{ .Docker.VersionGraphCrate }}/Cargo.lock ./
-COPY {{ .Docker.VersionGraphCrate }}/src ./src
+COPY {{ dockerPath .Docker.VersionGraphCrate }}/Cargo.toml {{ dockerPath .Docker.VersionGraphCrate }}/Cargo.lock ./
+COPY {{ dockerPath .Docker.VersionGraphCrate }}/src ./src
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo build --locked --release \
     && cp target/release/libsuperschematic_versiongraph.a /libsuperschematic_versiongraph.a
@@ -116,13 +116,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 FROM rust:${RUST_VERSION}-trixie AS rules
 WORKDIR /src
-COPY {{ .Docker.Rules.Workspace }} {{ .Docker.Rules.Workspace }}
+COPY {{ dockerPath .Docker.Rules.Workspace }} {{ dockerPath .Docker.Rules.Workspace }}
 {{- range .Docker.Rules.Crates }}
-COPY {{ . }} {{ . }}
+COPY {{ dockerPath . }} {{ dockerPath . }}
 {{- end }}
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    cargo build --locked --release --manifest-path {{ .Docker.Rules.Manifest }} \
-    && cp {{ .Docker.Rules.Archive }} /libsuperschematic_rules.a
+    cargo build --locked --release --manifest-path {{ dockerPath .Docker.Rules.Manifest }} \
+    && cp {{ dockerPath .Docker.Rules.Archive }} /libsuperschematic_rules.a
 {{- end }}
 
 FROM golang:${GO_VERSION}-trixie AS build
@@ -136,42 +136,42 @@ COPY --from=versiongraph /libsuperschematic_versiongraph.a /archives/
 {{- if .Docker.Rules }}
 COPY --from=rules /libsuperschematic_rules.a /archives/
 {{- end }}
-RUN lib="{{ .Docker.ScalarGo }}/lib/linux_$(go env GOARCH)" \
+RUN lib="{{ dockerPath .Docker.ScalarGo }}/lib/linux_$(go env GOARCH)" \
     && mkdir -p "$lib" && cp /archives/libsuperscalar_ffi.a "$lib/"
 {{- if .Docker.VersionGraphGo }}
-RUN lib="{{ .Docker.VersionGraphGo }}/lib/linux_$(go env GOARCH)" \
+RUN lib="{{ dockerPath .Docker.VersionGraphGo }}/lib/linux_$(go env GOARCH)" \
     && mkdir -p "$lib" && cp /archives/libsuperschematic_versiongraph.a "$lib/"
 {{- end }}
 {{- if .Docker.Rules }}
-RUN lib="{{ .Docker.Rules.Go }}/lib/linux_$(go env GOARCH)" \
+RUN lib="{{ dockerPath .Docker.Rules.Go }}/lib/linux_$(go env GOARCH)" \
     && mkdir -p "$lib" && cp /archives/libsuperschematic_rules.a "$lib/"
 {{- end }}
 {{- end }}
-WORKDIR /src/{{ .Docker.Context }}
+WORKDIR /src/{{ dockerPath .Docker.Context }}
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -mod=mod -trimpath -o /out/{{ .Binary }} .
+    go build -mod=mod -trimpath -o /out/{{ dockerPath .Binary }} .
 {{- if and .Docker.Image .Docker.Image.Packages }}
 
 FROM debian:trixie-slim
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 {{- range .Docker.Image.Install }}
-      {{ . }} \
+      {{ dockerPath . }} \
 {{- end }}
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 65532 nonroot \
     && useradd --uid 65532 --gid 65532 --create-home nonroot
-COPY --from=build /out/{{ .Binary }} /{{ .Binary }}
+COPY --from=build /out/{{ dockerPath .Binary }} /{{ dockerPath .Binary }}
 USER nonroot
 WORKDIR /home/nonroot
 {{- else }}
 
 FROM gcr.io/distroless/cc-debian13:nonroot
-COPY --from=build /out/{{ .Binary }} /{{ .Binary }}
+COPY --from=build /out/{{ dockerPath .Binary }} /{{ dockerPath .Binary }}
 {{- end }}
 {{- if not .Background }}
 ENV PORT=8080
 EXPOSE 8080
 {{- end }}
-ENTRYPOINT ["/{{ .Binary }}"]
+ENTRYPOINT ["/{{ dockerPath .Binary }}"]

@@ -10,7 +10,7 @@ export enum {{.Name}} {
   {{- if .Doc}}
   /** {{tsDoc .Doc "   * "}} */
   {{- end}}
-  {{.Name}} = "{{.Value}}",
+  {{.Name}} = {{jsonString .Value}},
 {{- end}}
 }
 {{- if and $.EnumText (enumHasText .)}}

@@ -324,7 +324,10 @@ func (c *rustCrate) manifest() string {
 	sort.Slice(deps, func(i, j int) bool { return deps[i].name < deps[j].name })
 	var b strings.Builder
 	fmt.Fprintf(&b, "[package]\nname = %s\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.99.0\"\n", codegen.QuoteTOML(c.crate))
-	fmt.Fprintf(&b, "description = %s\nlicense = \"UNLICENSED\"\n\n[dependencies]\n", codegen.QuoteTOML("Generated Rust definitions of the channels and keys of the "+c.in.Store+" memory store"))
+	fmt.Fprintf(&b, "description = %s\nlicense = \"UNLICENSED\"\n", codegen.QuoteTOML("Generated Rust definitions of the channels and keys of the "+c.in.Store+" memory store"))
+	// The doc comments carry the schema's descriptions, which no doctest
+	// runs (#1223).
+	b.WriteString("\n[lib]\ndoctest = false\n\n[dependencies]\n")
 	for _, d := range deps {
 		fmt.Fprintf(&b, "%s = %s\n", d.name, d.spec)
 	}
@@ -395,8 +398,11 @@ func (c *rustCrate) lib() string {
 	return b.String()
 }
 
-// doc writes text as doc comment lines at indent, wrapped at 80 columns.
+// doc writes text as doc comment lines at indent, wrapped at 80 columns:
+// its words, split at any white space, so no line break of the text ends
+// the comment, as a comment holds them (rustutil.DocText).
 func doc(b *strings.Builder, indent, text string) {
+	text = rustutil.DocText(text)
 	for _, para := range strings.Split(strings.TrimSpace(text), "\n\n") {
 		line := indent + "///"
 		for _, word := range strings.Fields(para) {

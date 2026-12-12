@@ -18,6 +18,9 @@ func customTemplateFuncs() template.FuncMap {
 		"isStructDef":     isStructDef,
 		"formatStructDef": formatStructDef,
 		"rustString":      rustutil.Quote,
+		"rustEscape":      rustutil.Escape,
+		"rustFormatText":  rustutil.EscapeFormat,
+		"rustDocInline":   rustutil.DocLine,
 		"rustStrings":     rustStrings,
 		"fieldNames":      fieldNames,
 		"fieldData":       fieldData,
@@ -71,7 +74,7 @@ func sentenceList(names []string) string {
 // indent (number of 4-space levels). Returns "" for empty docs so templates
 // can guard with {{with}}.
 func rustDoc(doc string, indent int) string {
-	doc = strings.TrimSpace(doc)
+	doc = strings.TrimSpace(rustutil.DocText(doc))
 	if doc == "" {
 		return ""
 	}

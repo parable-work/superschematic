@@ -35,7 +35,7 @@
 //! `impl/<service>`, the mirror this crate builds against (section 8.6):
 //!
 {{- range .APIs }}
-//! - {{ .Service }}: {{ .ImplCrate }}{{ if .ImplDir }}, at {{ .ImplDir }}{{ end }}
+//! - {{ .Service }}: {{ .ImplCrate }}{{ if .ImplDir }}, at {{ rustDocLine .ImplDir }}{{ end }}
 {{- end }}
 {{- if .AnyIdentity }}
 //!
@@ -115,7 +115,7 @@ async fn main() -> ExitCode {
     let _telemetry = match installed {
         Ok(telemetry) => telemetry,
         Err(err) => {
-            eprintln!("{{ .Name }}: install the logger: {err}");
+            eprintln!("{{ rustFormatText .Name }}: install the logger: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -157,7 +157,7 @@ async fn run() -> Result<(), Failure> {
     // same pool, for every API that authenticates its users against it.
     let {{ .Store }}: Arc<dyn Store> = Arc::new(
         {{ .StoreAPI }}::identity::store(PostgresPool::new({{ .Var }}.clone()))
-            .map_err(|err| format!("identity store of {{ .Service }}: {err}"))?,
+            .map_err(|err| format!("identity store of {{ rustFormatText .Service }}: {err}"))?,
     );
 {{- end }}
 {{- if .SubscriptionsHub }}
@@ -186,7 +186,7 @@ async fn run() -> Result<(), Failure> {
     // its users against it.
     let {{ .Store }}: Arc<dyn Store> = Arc::new(
         {{ .StoreAPI }}::identity::store_on_file(&{{ .Var }})
-            .map_err(|err| format!("identity store of {{ .Service }}: {err}"))?,
+            .map_err(|err| format!("identity store of {{ rustFormatText .Service }}: {err}"))?,
     );
 {{- end }}
 {{- if .SubscriptionsHub }}
@@ -309,7 +309,7 @@ async fn run() -> Result<(), Failure> {
         Arc::clone(&{{ .Database.Store }}),
         {{ .Config }}.{{ .IdentityField }}.clone(),
     )
-    .map_err(|err| format!("identity of {{ .Service }}: {err}"))?
+    .map_err(|err| format!("identity of {{ rustFormatText .Service }}: {err}"))?
 {{- if .IdentityVerifier }}
     // Its email confirmation routes send and check their code through the
     // notifier (#815).
@@ -344,7 +344,7 @@ async fn run() -> Result<(), Failure> {
     // build_router panics without a verifier for each webhook provider.
     {{ .Implementations }}
         .validate_implementations()
-        .map_err(|err| format!("implementation of {{ .Service }}: {err}"))?;
+        .map_err(|err| format!("implementation of {{ rustFormatText .Service }}: {err}"))?;
 {{- end }}
 {{- if .RouterOptions }}
 {{- if .RateLimitStore }}

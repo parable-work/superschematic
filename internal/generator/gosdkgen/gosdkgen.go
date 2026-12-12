@@ -1008,7 +1008,9 @@ func convertPathToGoFormat(path string, isScopedNS bool, scopeParamName string) 
 		return path, nil
 	}
 
-	pathFormat := path
+	// The format is a fmt format: a % of the path is doubled, so it is
+	// sent as itself rather than read as a verb (#1223).
+	pathFormat := strings.ReplaceAll(path, "%", "%%")
 	args := make([]string, 0, len(matches))
 	for _, match := range matches {
 		paramName := match[1]
@@ -1410,11 +1412,15 @@ func customTemplateFuncs() template.FuncMap {
 		},
 		"behavior_member_phrase": toolsutil.BehaviorMemberPhrase,
 		"docLine": func(value, fallback string) string {
-			normalized := strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
-			if normalized == "" {
-				normalized = fallback
+			// One line of a // comment: no line break, and no NUL, which
+			// Go source cannot hold (#1223).
+			oneLine := func(text string) string {
+				return strings.Join(strings.Fields(goutil.CommentSource(text)), " ")
 			}
-			return normalized
+			if normalized := oneLine(value); normalized != "" {
+				return normalized
+			}
+			return oneLine(fallback)
 		},
 		"hasQueryParamValidation": func(params []QueryParam) bool {
 			for _, param := range params {
@@ -1432,7 +1438,7 @@ func customTemplateFuncs() template.FuncMap {
 			}
 			return false
 		},
-		"escapeGoString": codegen.EscapeString,
+		"escapeGoString": goutil.EscapeString,
 	}
 }
 

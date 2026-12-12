@@ -53,7 +53,7 @@ impl<'de> Deserialize<'de> for {{.Name}} {
                 .map_err(serde::de::Error::custom),
 {{- end}}
 {{- else}}
-        match crate::validators::pick_union_member("{{escapeString .Name}}", &value) {
+        match crate::validators::pick_union_member({{rustString .Name}}, &value) {
 {{- range $index, $member := .Members}}
             Some({{$index}}) => serde_json::from_value::<{{$member.Name}}>(value)
                 .map(Self::{{$member.Name}})
@@ -61,8 +61,8 @@ impl<'de> Deserialize<'de> for {{.Name}} {
 {{- end}}
 {{- end}}
             _ => Err(serde::de::Error::custom(format!(
-                "no member of {{escapeString .Name}} reads the payload, whose {{escapeString .Discriminator}} is {}",
-                value.get("{{escapeString .Discriminator}}").unwrap_or(&serde_json::Value::Null),
+                "no member of {{rustFormatText .Name}} reads the payload, whose {{rustFormatText .Discriminator}} is {}",
+                value.get({{rustString .Discriminator}}).unwrap_or(&serde_json::Value::Null),
             ))),
         }
     }
@@ -99,13 +99,13 @@ impl<'de> Deserialize<'de> for {{.Name}} {
 {{- else}}
         let value = serde_json::Value::deserialize(deserializer)?;
 {{- end}}
-        match crate::validators::pick_union_member("{{escapeString .Name}}", &value) {
+        match crate::validators::pick_union_member({{rustString .Name}}, &value) {
 {{- range $index, $member := .Types}}
             Some({{$index}}) => serde_json::from_value::<{{$member}}>(value)
                 .map(Self::{{$member}})
                 .map_err(serde::de::Error::custom),
 {{- end}}
-            _ => Err(serde::de::Error::custom("no member of {{escapeString .Name}} reads the payload")),
+            _ => Err(serde::de::Error::custom({{rustString (printf "no member of %s reads the payload" .Name)}})),
         }
     }
 }
@@ -115,14 +115,14 @@ impl<'de> Deserialize<'de> for {{.Name}} {
 
 impl {{.Name}} {
     /// Decodes a `{{.Name}}`, a variant union (D149), as the member `by`, the
-    /// value of the field's sibling `{{escapeString .By}}`, names, as every
+    /// value of the field's sibling `{{rustDocInline .By}}`, names, as every
     /// language reads it. A value while `by` names no member is decoded as
     /// `Deserialize` picks it; every validator refuses it with the rule
     /// `variant`.
     pub fn from_variant(by: Option<&str>, value: serde_json::Value) -> Result<Self, serde_json::Error> {
         match by {
 {{- range .Arms}}
-            Some("{{escapeString .Value}}") => serde_json::from_value::<{{.Type}}>(value).map(Self::{{.Type}}),
+            Some({{rustString .Value}}) => serde_json::from_value::<{{.Type}}>(value).map(Self::{{.Type}}),
 {{- end}}
             _ => serde_json::from_value(value),
         }

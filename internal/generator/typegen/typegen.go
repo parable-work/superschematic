@@ -499,7 +499,7 @@ func (d *DescriptorFile) Text() string {
 // backquote the text holds, which a raw string cannot, spliced in as an
 // interpreted string.
 func (d *DescriptorFile) GoLiteral() string {
-	return "`" + strings.ReplaceAll(d.Text(), "`", "` + \"`\" + `") + "`"
+	return goutil.RawString(d.Text())
 }
 
 // CompositeDefaultInfo is one generated fresh-value accessor.

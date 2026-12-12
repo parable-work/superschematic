@@ -36,10 +36,10 @@ use crate::types;
 /// every active grant, and the member that holds the owner of each table's
 /// rows, whose owner lists the grants on a row.
 const {{ toUpper .SnakeName }}: AccessGrantsOperation = AccessGrantsOperation::new(
-    {{ printf "%q" $g.Permission }},
+    {{ rustString $g.Permission }},
     &[
 {{- range $g.Owners }}
-        ({{ printf "%q" .Type }}, {{ printf "%q" .Member }}),
+        ({{ rustString .Type }}, {{ rustString .Member }}),
 {{- end }}
     ],
 );
@@ -67,7 +67,7 @@ impl AccessGrants {
 {{- range .AccessGrantEndpoints }}
 {{- $g := .AccessGrants }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`): the active grants the caller may see (#735).
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): the active grants the caller may see (#735).
 pub(crate) async fn {{ .SnakeName }}(
     access_grants: &AccessGrants,
     principal: Option<Principal>,

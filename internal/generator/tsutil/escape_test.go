@@ -26,4 +26,15 @@ func TestEscapers(t *testing.T) {
 	if got, want := EscapeTemplateLiteral("a`b\\c${d}\n"), "a\\`b\\\\c\\${d}\n"; got != want {
 		t.Errorf("EscapeTemplateLiteral = %q, want %q", got, want)
 	}
+	// A carriage return is escaped: a template literal reads a raw one as a
+	// line feed.
+	if got, want := EscapeTemplateLiteral("a\rb\r\nc"), `a\rb\r`+"\nc"; got != want {
+		t.Errorf("EscapeTemplateLiteral = %q, want %q", got, want)
+	}
+}
+
+func TestLineComment(t *testing.T) {
+	if got, want := LineComment("a\r\nb\nc\rd e f"), "a b c d e f"; got != want {
+		t.Errorf("LineComment = %q, want %q", got, want)
+	}
 }
