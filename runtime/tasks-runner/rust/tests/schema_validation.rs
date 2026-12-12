@@ -237,6 +237,7 @@ fn shared_common_types_are_identical_between_forge_and_sandbox() {
         ports: Some(vec![1234]),
         tmpfs_mount: None,
         rootless_builder: Some(true),
+        privileged: None,
         run_as_user: Some(1000),
         run_as_group: Some(1000),
         ephemeral_mounts: Some(vec![mount.clone()]),

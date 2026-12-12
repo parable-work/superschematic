@@ -557,7 +557,7 @@ async fn bundle_cache_distinguishes_keys_reuses_disk_across_restarts_and_prunes_
 }
 
 #[tokio::test]
-async fn upload_file_skips_put_when_transfer_is_already_completed_or_staged() {
+async fn upload_file_handles_completed_uploaded_and_staged_transfer_states() {
     #[derive(Default)]
     struct TransferState {
         put_calls: usize,
@@ -576,7 +576,8 @@ async fn upload_file_skips_put_when_transfer_is_already_completed_or_staged() {
                 st.create_payloads.push(parsed.clone());
                 let (tr_id, tr_state) = match ws_path {
                     "already-done.bundle" => ("tr-done", "completed"),
-                    "already-staged.bundle" => ("tr-staged", "staged"),
+                    "already-uploaded.bundle" => ("tr-uploaded", "uploaded"),
+                    "fresh-staged.bundle" => ("tr-staged", "staged"),
                     _ => ("tr-fresh", "pending"),
                 };
                 HttpResponse::json(
@@ -643,26 +644,45 @@ async fn upload_file_skips_put_when_transfer_is_already_completed_or_staged() {
         assert_eq!(st.complete_calls, 0);
     }
 
-    // Case 2: transfer already `staged` -> skip PUT /content, still call POST /complete.
-    let got_staged = pods
+    // Case 2: transfer already `uploaded` -> skip PUT /content, still call POST /complete.
+    let got_uploaded = pods
         .upload_file_from_path_with_digest(
             "pod-dedup",
-            "already-staged.bundle",
+            "already-uploaded.bundle",
             &bundle,
             Some("0600"),
             128,
             Some((&sha, size)),
         )
         .await
-        .expect("staged transfer skips PUT and completes");
-    assert_eq!(got_staged, sha);
+        .expect("uploaded transfer skips PUT and completes");
+    assert_eq!(got_uploaded, sha);
     {
         let st = state.lock().unwrap();
         assert_eq!(st.put_calls, 0);
         assert_eq!(st.complete_calls, 1);
     }
 
-    // Case 3: fresh `pending` transfer with precomputed digest -> 1 PUT + 1 complete.
+    // Case 3: initial `staged` transfer -> MUST call PUT /content AND POST /complete.
+    let got_staged = pods
+        .upload_file_from_path_with_digest(
+            "pod-dedup",
+            "fresh-staged.bundle",
+            &bundle,
+            Some("0600"),
+            128,
+            Some((&sha, size)),
+        )
+        .await
+        .expect("staged transfer uploads content and completes");
+    assert_eq!(got_staged, sha);
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(st.put_calls, 1);
+        assert_eq!(st.complete_calls, 2);
+    }
+
+    // Case 4: fresh `pending` transfer with precomputed digest -> 1 PUT + 1 complete.
     let got_fresh = pods
         .upload_file_from_path_with_digest(
             "pod-dedup",
@@ -677,9 +697,9 @@ async fn upload_file_skips_put_when_transfer_is_already_completed_or_staged() {
     assert_eq!(got_fresh, sha);
     {
         let st = state.lock().unwrap();
-        assert_eq!(st.put_calls, 1);
-        assert_eq!(st.complete_calls, 2);
-        assert_eq!(st.create_payloads.len(), 3);
+        assert_eq!(st.put_calls, 2);
+        assert_eq!(st.complete_calls, 3);
+        assert_eq!(st.create_payloads.len(), 4);
         for payload in &st.create_payloads {
             assert_eq!(payload["expectedSha256"].as_str(), Some(sha.as_str()));
             assert_eq!(payload["sizeBytes"].as_u64(), Some(size));

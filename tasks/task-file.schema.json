@@ -430,6 +430,10 @@
         "image": {
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$"
+        },
+        "privileged": {
+          "description": "When true, requests privileged execution for this service container (for example, nested container runtimes inside VM-isolated sandboxes). Defaults to false.",
+          "type": "boolean"
         }
       }
     }

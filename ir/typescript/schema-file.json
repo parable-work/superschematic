@@ -9278,6 +9278,10 @@
         },
         "name": {
           "type": "string"
+        },
+        "privileged": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [

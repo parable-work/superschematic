@@ -39,6 +39,10 @@ use crate::runner::{
     BUNDLE_HEAD_REF, RESTORE_MAX_CONCURRENCY,
 };
 use crate::store::{sha256_file, OutputStore};
+use crate::telemetry::{
+    apply_task_trace_env, check_result_outcome, runner_pool_label, start_check_span, Telemetry,
+    TraceContext,
+};
 
 /// Sandbox attestation label reported by the native host executor.
 pub const HOST_SANDBOX_LABEL: &str = "host";
@@ -102,6 +106,7 @@ pub(crate) struct HostContext {
     pub(crate) lease_renew_interval: Duration,
     pub(crate) log_flush_interval: Duration,
     pub(crate) repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
+    pub(crate) telemetry: Telemetry,
 }
 
 /// Isolated temporary workspace created for a single host check.
@@ -426,6 +431,12 @@ pub(crate) async fn execute_claimed_check(
     claim: &CheckClaim,
 ) -> Result<(), Error> {
     let start = Instant::now();
+    let is_plan = claim.check.name == "plan";
+    let pool = runner_pool_label(&ctx.config);
+    let tier = claim.tier.as_deref().unwrap_or("ci");
+    let mut root_span = start_check_span(&ctx.telemetry, &ctx.config, claim, is_plan);
+    let parent_ctx = root_span.context().cloned();
+
     let mut lease_guard = CheckLeaseGuard::start(
         ctx.forge.clone(),
         claim.check.id.clone(),
@@ -441,8 +452,11 @@ pub(crate) async fn execute_claimed_check(
             start,
             &format!("host-rejected-{}", sanitize_component(&claim.check.id)),
             &err,
+            parent_ctx.as_ref(),
+            &pool,
         )
         .await;
+        finish_host_root_span(ctx, &mut root_span, is_plan, tier, &pool, Err(&err));
         return Err(err);
     }
 
@@ -457,26 +471,95 @@ pub(crate) async fn execute_claimed_check(
                 start,
                 &format!("host-init-{}", sanitize_component(&claim.check.id)),
                 &err,
+                parent_ctx.as_ref(),
+                &pool,
             )
             .await;
+            finish_host_root_span(ctx, &mut root_span, is_plan, tier, &pool, Err(&err));
             return Err(err);
         }
     };
     let snapshot_id = ws.snapshot_id.clone();
 
-    let outcome = if claim.check.name == "plan" {
-        run_plan_on_host(ctx, &ws, claim, start, &mut lease_guard).await
+    let outcome = if is_plan {
+        run_plan_on_host(
+            ctx,
+            &ws,
+            claim,
+            start,
+            &mut lease_guard,
+            parent_ctx.as_ref(),
+            &pool,
+        )
+        .await
+        .map(|()| CheckResult::Passed)
     } else {
-        run_task_on_host(ctx, &ws, claim, start, &mut lease_guard).await
+        run_task_on_host(
+            ctx,
+            &ws,
+            claim,
+            start,
+            &mut lease_guard,
+            parent_ctx.as_ref(),
+            &pool,
+        )
+        .await
     };
 
     ws.cleanup().await;
     lease_guard.stop().await;
 
-    if let Err(ref err) = outcome {
-        report_host_error(ctx, claim, start, &snapshot_id, err).await;
+    match outcome {
+        Ok(result) => {
+            finish_host_root_span(ctx, &mut root_span, is_plan, tier, &pool, Ok(&result));
+            Ok(())
+        }
+        Err(err) => {
+            report_host_error(
+                ctx,
+                claim,
+                start,
+                &snapshot_id,
+                &err,
+                parent_ctx.as_ref(),
+                &pool,
+            )
+            .await;
+            finish_host_root_span(ctx, &mut root_span, is_plan, tier, &pool, Err(&err));
+            Err(err)
+        }
     }
-    outcome
+}
+
+fn finish_host_root_span(
+    ctx: &HostContext,
+    root_span: &mut crate::telemetry::SpanRecorder,
+    is_plan: bool,
+    tier: &str,
+    pool: &str,
+    outcome: Result<&CheckResult, &Error>,
+) {
+    let outcome_str = match outcome {
+        Ok(res) => {
+            let s = check_result_outcome(res);
+            if *res != CheckResult::Passed {
+                root_span.set_error(format!("check finished with outcome {s}"));
+            }
+            s
+        }
+        Err(err) => {
+            root_span.set_error(err.to_string());
+            "errored"
+        }
+    };
+    root_span.set_str("ci.check.outcome", outcome_str);
+    let dur = root_span.elapsed_secs();
+    if is_plan {
+        ctx.telemetry.record_plan_duration(dur, pool, outcome_str);
+    } else {
+        ctx.telemetry
+            .record_check_metrics(dur, tier, pool, "host", outcome_str, false);
+    }
 }
 
 async fn report_host_error(
@@ -485,7 +568,10 @@ async fn report_host_error(
     start: Instant,
     snapshot_id: &str,
     err: &Error,
+    parent_ctx: Option<&TraceContext>,
+    pool: &str,
 ) {
+    let mut report_span = ctx.telemetry.start_span("ci.check.report", parent_ctx);
     let toolchain = claim.toolchain.clone().or_else(|| {
         if claim.image_digest.is_some() {
             None
@@ -493,7 +579,7 @@ async fn report_host_error(
             ctx.config.toolchain_digest.clone()
         }
     });
-    let _ = ctx
+    if let Err(rep_err) = ctx
         .forge
         .report_check(
             &claim.check.id,
@@ -518,21 +604,36 @@ async fn report_host_error(
                 outputs: Vec::new(),
             },
         )
-        .await;
+        .await
+    {
+        report_span.set_error(rep_err.to_string());
+    }
+    ctx.telemetry
+        .record_phase_duration(report_span.elapsed_secs(), "check.report", pool, false);
+    report_span.end();
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_plan_on_host(
     ctx: &HostContext,
     ws: &HostWorkspace,
     claim: &CheckClaim,
     start: Instant,
     lease_guard: &mut CheckLeaseGuard,
+    parent_ctx: Option<&TraceContext>,
+    pool: &str,
 ) -> Result<(), Error> {
     let timeout_secs = u64::try_from(claim.timeout_seconds.unwrap_or(1800).max(1)).unwrap_or(1800);
-    stage_repo_on_host(ctx, &ws.repo, claim).await?;
+    stage_repo_on_host_traced(ctx, &ws.repo, claim, parent_ctx, pool).await?;
 
+    let mut exec_span = ctx.telemetry.start_span("ci.task.execute", parent_ctx);
     let empty_env = BTreeMap::new();
-    let env = build_host_env(&ws.root, &ctx.config.host_env_allow, &empty_env);
+    let mut env = build_host_env(&ws.root, &ctx.config.host_env_allow, &empty_env);
+    apply_task_trace_env(
+        &mut env,
+        exec_span.traceparent().as_deref(),
+        ctx.telemetry.task_otel_endpoint(),
+    );
     let argv = vec![
         ctx.config.plan_bin.clone(),
         String::from("tasks"),
@@ -541,18 +642,40 @@ async fn run_plan_on_host(
         String::from("--file"),
         ctx.config.task_file.clone(),
     ];
-    let exec =
+    let exec_res =
         run_host_command_capture_stdout(&argv, &ws.repo, &env, Duration::from_secs(timeout_secs))
-            .await?;
+            .await;
+    let exec = match exec_res {
+        Ok(res) => res,
+        Err(err) => {
+            exec_span.set_error(err.to_string());
+            ctx.telemetry.record_phase_duration(
+                exec_span.elapsed_secs(),
+                "task.execute",
+                pool,
+                false,
+            );
+            exec_span.end();
+            return Err(err);
+        }
+    };
 
     if exec.state != "exited" || exec.exit_code != Some(0) {
-        return Err(Error::Execution(format!(
+        let msg = format!(
             "plan command failed (state={}, exit_code={:?}): {}",
             exec.state,
             exec.exit_code,
             tail_lines(&exec.stderr, 20)
-        )));
+        );
+        exec_span.set_error(&msg);
+        ctx.telemetry
+            .record_phase_duration(exec_span.elapsed_secs(), "task.execute", pool, false);
+        exec_span.end();
+        return Err(Error::Execution(msg));
     }
+    ctx.telemetry
+        .record_phase_duration(exec_span.elapsed_secs(), "task.execute", pool, false);
+    exec_span.end();
 
     let task_file_path = ws.repo.join(&ctx.config.task_file);
     let file_bytes = tokio::fs::read(&task_file_path).await?;
@@ -569,7 +692,8 @@ async fn run_plan_on_host(
         .toolchain
         .clone()
         .or_else(|| ctx.config.toolchain_digest.clone());
-    let _ = ctx
+    let mut report_span = ctx.telemetry.start_span("ci.check.report", parent_ctx);
+    let report_res = ctx
         .forge
         .report_plan(
             &claim.check.id,
@@ -592,19 +716,29 @@ async fn run_plan_on_host(
                 plan: forge_plan,
             },
         )
-        .await?;
+        .await;
+    if let Err(ref err) = report_res {
+        report_span.set_error(err.to_string());
+    }
+    ctx.telemetry
+        .record_phase_duration(report_span.elapsed_secs(), "check.report", pool, false);
+    report_span.end();
+    let _ = report_res?;
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_task_on_host(
     ctx: &HostContext,
     ws: &HostWorkspace,
     claim: &CheckClaim,
     start: Instant,
     lease_guard: &mut CheckLeaseGuard,
-) -> Result<(), Error> {
+    parent_ctx: Option<&TraceContext>,
+    pool: &str,
+) -> Result<CheckResult, Error> {
     let timeout_secs = u64::try_from(claim.timeout_seconds.unwrap_or(1800).max(1)).unwrap_or(1800);
-    stage_repo_on_host(ctx, &ws.repo, claim).await?;
+    stage_repo_on_host_traced(ctx, &ws.repo, claim, parent_ctx, pool).await?;
 
     let task_file_path = ws.repo.join(&ctx.config.task_file);
     let file_bytes = tokio::fs::read(&task_file_path).await?;
@@ -618,32 +752,61 @@ async fn run_task_on_host(
         )));
     }
 
-    restore_uses_on_host(ctx, ws, claim).await?;
+    restore_uses_on_host_traced(ctx, ws, claim, parent_ctx, pool).await?;
 
-    let env = build_host_env(&ws.root, &ctx.config.host_env_allow, &spec.env);
+    let mut exec_span = ctx.telemetry.start_span("ci.task.execute", parent_ctx);
+    let mut env = build_host_env(&ws.root, &ctx.config.host_env_allow, &spec.env);
+    apply_task_trace_env(
+        &mut env,
+        exec_span.traceparent().as_deref(),
+        ctx.telemetry.task_otel_endpoint(),
+    );
     let streamer = CheckLogStreamer::new(
         ctx.forge.clone(),
         claim.check.id.clone(),
         claim.lease_token.clone(),
     );
-    let exec = run_host_command_combined_logs(
+    let exec_res = run_host_command_combined_logs(
         &spec.run,
         &ws.repo,
         &env,
         Duration::from_secs(timeout_secs),
         Some((streamer, ctx.log_flush_interval)),
     )
-    .await?;
+    .await;
+    let exec = match exec_res {
+        Ok(res) => res,
+        Err(err) => {
+            exec_span.set_error(err.to_string());
+            ctx.telemetry.record_phase_duration(
+                exec_span.elapsed_secs(),
+                "task.execute",
+                pool,
+                false,
+            );
+            exec_span.end();
+            return Err(err);
+        }
+    };
 
     let result = match (exec.state.as_str(), exec.exit_code) {
         ("exited", Some(0)) => CheckResult::Passed,
         ("exited", _) => CheckResult::Failed,
         _ => CheckResult::Errored,
     };
+    if result != CheckResult::Passed {
+        exec_span.set_error(format!(
+            "task exited with state={} exit_code={:?}",
+            exec.state, exec.exit_code
+        ));
+    }
+    ctx.telemetry
+        .record_phase_duration(exec_span.elapsed_secs(), "task.execute", pool, false);
+    exec_span.end();
 
     let mut outputs = Vec::new();
     if result == CheckResult::Passed {
-        outputs = collect_outputs_on_host(ctx, ws, &spec.outputs).await?;
+        outputs = collect_outputs_on_host_traced(ctx, ws, &spec.outputs, parent_ctx, pool).await?;
     }
 
     let summary = format_host_summary(&exec.state, exec.exit_code, &exec.logs);
@@ -654,7 +817,8 @@ async fn run_task_on_host(
         .toolchain
         .clone()
         .or_else(|| ctx.config.toolchain_digest.clone());
-    let _ = ctx
+    let mut report_span = ctx.telemetry.start_span("ci.check.report", parent_ctx);
+    let report_res = ctx
         .forge
         .report_check(
             &claim.check.id,
@@ -679,8 +843,35 @@ async fn run_task_on_host(
                 outputs,
             },
         )
-        .await?;
-    Ok(())
+        .await;
+    if let Err(ref err) = report_res {
+        report_span.set_error(err.to_string());
+    }
+    ctx.telemetry
+        .record_phase_duration(report_span.elapsed_secs(), "check.report", pool, false);
+    report_span.end();
+    let _ = report_res?;
+    Ok(result)
+}
+
+async fn stage_repo_on_host_traced(
+    ctx: &HostContext,
+    repo_dir: &Path,
+    claim: &CheckClaim,
+    parent_ctx: Option<&TraceContext>,
+    pool: &str,
+) -> Result<(), Error> {
+    let mut span = ctx.telemetry.start_span("ci.bundle.fetch", parent_ctx);
+    span.set_bool("ci.cache.hit", false);
+    span.set_int("ci.transfer.bytes", 0);
+    let res = stage_repo_on_host(ctx, repo_dir, claim).await;
+    if let Err(ref err) = res {
+        span.set_error(err.to_string());
+    }
+    ctx.telemetry
+        .record_phase_duration(span.elapsed_secs(), "bundle.fetch", pool, false);
+    span.end();
+    res
 }
 
 async fn load_cached_plan(store: &Arc<dyn OutputStore>, sha: &str) -> Option<Plan> {
@@ -872,16 +1063,65 @@ fn checkout_staged_repo(repo_dir: &Path, expected_sha: &str) -> Result<(), Error
     Ok(())
 }
 
+async fn restore_uses_on_host_traced(
+    ctx: &HostContext,
+    ws: &HostWorkspace,
+    claim: &CheckClaim,
+    parent_ctx: Option<&TraceContext>,
+    pool: &str,
+) -> Result<(), Error> {
+    let mut span = ctx.telemetry.start_span("ci.outputs.restore", parent_ctx);
+    let res = restore_uses_on_host(ctx, ws, claim).await;
+    match res {
+        Ok((artifact_count, total_bytes)) => {
+            span.set_int(
+                "ci.artifact.count",
+                i64::try_from(artifact_count).unwrap_or(i64::MAX),
+            );
+            span.set_int(
+                "ci.transfer.bytes",
+                i64::try_from(total_bytes).unwrap_or(i64::MAX),
+            );
+            ctx.telemetry.record_phase_duration(
+                span.elapsed_secs(),
+                "outputs.restore",
+                pool,
+                false,
+            );
+            if total_bytes > 0 {
+                ctx.telemetry
+                    .record_transfer_bytes(total_bytes, "outputs.restore", false);
+            }
+            span.end();
+            Ok(())
+        }
+        Err(err) => {
+            span.set_error(err.to_string());
+            ctx.telemetry.record_phase_duration(
+                span.elapsed_secs(),
+                "outputs.restore",
+                pool,
+                false,
+            );
+            span.end();
+            Err(err)
+        }
+    }
+}
+
 async fn restore_uses_on_host(
     ctx: &HostContext,
     ws: &HostWorkspace,
     claim: &CheckClaim,
-) -> Result<(), Error> {
+) -> Result<(usize, u64), Error> {
     let uses = claim.uses.as_deref().unwrap_or(&[]);
     let (unique_blobs, scalar_files) = partition_claim_uses(uses);
+    let artifact_count = unique_blobs.len() + scalar_files.len();
+    let mut total_bytes: u64 = 0;
 
     // Stage scalar uses directly into `<ws>/.task-uses/<task>/<output>`.
     for (remote_rel, payload) in scalar_files {
+        total_bytes = total_bytes.saturating_add(u64::try_from(payload.len()).unwrap_or(u64::MAX));
         let dest = ws.root.join(&remote_rel);
         if let Some(parent) = dest.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -890,22 +1130,26 @@ async fn restore_uses_on_host(
     }
 
     if unique_blobs.is_empty() {
-        return Ok(());
+        return Ok((artifact_count, total_bytes));
     }
 
     // Fetch blobs concurrently from OutputStore into `<ws>/tmp/`.
     let mut downloaded: Vec<(usize, PathBuf)> = Vec::with_capacity(unique_blobs.len());
-    let mut join_set: JoinSet<Result<(usize, PathBuf), Error>> = JoinSet::new();
+    let mut join_set: JoinSet<Result<(usize, PathBuf, u64), Error>> = JoinSet::new();
     for job in unique_blobs {
         while join_set.len() >= RESTORE_MAX_CONCURRENCY {
-            downloaded.push(await_blob_download(&mut join_set).await?);
+            let (idx, path, sz) = await_blob_download(&mut join_set).await?;
+            total_bytes = total_bytes.saturating_add(sz);
+            downloaded.push((idx, path));
         }
         let store = Arc::clone(&ctx.store);
         let tmp_dir = ws.tmp.clone();
         join_set.spawn(async move { download_blob_job(store, tmp_dir, job).await });
     }
     while !join_set.is_empty() {
-        downloaded.push(await_blob_download(&mut join_set).await?);
+        let (idx, path, sz) = await_blob_download(&mut join_set).await?;
+        total_bytes = total_bytes.saturating_add(sz);
+        downloaded.push((idx, path));
     }
 
     // Extract in deterministic claim order so later uses overlay earlier ones.
@@ -933,14 +1177,14 @@ async fn restore_uses_on_host(
     .await
     .map_err(|err| Error::Execution(format!("extracting upstream outputs failed: {err}")))??;
 
-    Ok(())
+    Ok((artifact_count, total_bytes))
 }
 
 async fn download_blob_job(
     store: Arc<dyn OutputStore>,
     tmp_dir: PathBuf,
     job: RestoreBlobJob,
-) -> Result<(usize, PathBuf), Error> {
+) -> Result<(usize, PathBuf, u64), Error> {
     let short = &job.hex[..job.hex.len().min(12)];
     let tmp_blob = tmp_dir.join(format!("restore-{}-{short}.tar.gz", job.index));
     let found = store.get_blob_to_file(&job.hex, &tmp_blob).await?;
@@ -951,12 +1195,13 @@ async fn download_blob_job(
             job.task, job.output, job.hex
         )));
     }
-    Ok((job.index, tmp_blob))
+    let size_bytes = tokio::fs::metadata(&tmp_blob).await?.len();
+    Ok((job.index, tmp_blob, size_bytes))
 }
 
 async fn await_blob_download(
-    join_set: &mut JoinSet<Result<(usize, PathBuf), Error>>,
-) -> Result<(usize, PathBuf), Error> {
+    join_set: &mut JoinSet<Result<(usize, PathBuf, u64), Error>>,
+) -> Result<(usize, PathBuf, u64), Error> {
     match join_set.join_next().await {
         Some(Ok(res)) => res,
         Some(Err(err)) => Err(Error::Execution(format!(
@@ -968,12 +1213,51 @@ async fn await_blob_download(
     }
 }
 
+async fn collect_outputs_on_host_traced(
+    ctx: &HostContext,
+    ws: &HostWorkspace,
+    declared: &[Output],
+    parent_ctx: Option<&TraceContext>,
+    pool: &str,
+) -> Result<Vec<ReportCheckOutputInput>, Error> {
+    let mut span = ctx.telemetry.start_span("ci.outputs.upload", parent_ctx);
+    let res = collect_outputs_on_host(ctx, ws, declared).await;
+    match res {
+        Ok((outputs, total_bytes)) => {
+            span.set_int(
+                "ci.artifact.count",
+                i64::try_from(outputs.len()).unwrap_or(i64::MAX),
+            );
+            span.set_int(
+                "ci.transfer.bytes",
+                i64::try_from(total_bytes).unwrap_or(i64::MAX),
+            );
+            ctx.telemetry
+                .record_phase_duration(span.elapsed_secs(), "outputs.upload", pool, false);
+            if total_bytes > 0 {
+                ctx.telemetry
+                    .record_transfer_bytes(total_bytes, "outputs.upload", false);
+            }
+            span.end();
+            Ok(outputs)
+        }
+        Err(err) => {
+            span.set_error(err.to_string());
+            ctx.telemetry
+                .record_phase_duration(span.elapsed_secs(), "outputs.upload", pool, false);
+            span.end();
+            Err(err)
+        }
+    }
+}
+
 async fn collect_outputs_on_host(
     ctx: &HostContext,
     ws: &HostWorkspace,
     declared: &[Output],
-) -> Result<Vec<ReportCheckOutputInput>, Error> {
+) -> Result<(Vec<ReportCheckOutputInput>, u64), Error> {
     let mut out = Vec::with_capacity(declared.len());
+    let mut total_bytes: u64 = 0;
     for decl in declared {
         match decl.kind.as_str() {
             OUTPUT_PATHS | "" => {
@@ -991,7 +1275,8 @@ async fn collect_outputs_on_host(
                 .await
                 .map_err(|err| Error::Execution(format!("packing host output paths: {err}")))??;
 
-                let (blob_digest, _size) = sha256_file(&tmp_archive).await?;
+                let (blob_digest, size_bytes) = sha256_file(&tmp_archive).await?;
+                total_bytes = total_bytes.saturating_add(size_bytes);
                 let store_res = ctx
                     .store
                     .put_blob_from_file(&blob_digest, &tmp_archive)
@@ -1016,6 +1301,8 @@ async fn collect_outputs_on_host(
                         path.display()
                     ))
                 })?;
+                total_bytes =
+                    total_bytes.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
                 let value = String::from_utf8_lossy(&bytes)
                     .trim_end_matches(['\r', '\n'])
                     .to_string();
@@ -1036,6 +1323,8 @@ async fn collect_outputs_on_host(
                         path.display()
                     ))
                 })?;
+                total_bytes =
+                    total_bytes.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
                 let raw = String::from_utf8_lossy(&bytes);
                 let canonical = digest_image(&raw)?;
                 out.push(ReportCheckOutputInput {
@@ -1053,7 +1342,7 @@ async fn collect_outputs_on_host(
             }
         }
     }
-    Ok(out)
+    Ok((out, total_bytes))
 }
 
 fn pack_and_digest_host_paths(

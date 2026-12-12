@@ -141,17 +141,19 @@ describe.skipIf(!available)('comments in the inbox', () => {
     w = await world();
     const cal = as(w, w.cal).ticket.comments;
     const first = (await as(w, w.ann).ticket.comments.post(w.open, { body: 'Gauge reads 0.8 bar.' })) as any;
-    // No marker yet: nothing counts as unread until Cal first reads.
-    expect(await cal.view(w.open)).toEqual({ unread: 0 });
+    // No marker yet: nothing counts as unread until Cal first reads. The
+    // view is the core's read of the use, which also gives the fields
+    // Comments computes from the row at a read (messages, threads, #587).
+    expect(await cal.view(w.open)).toMatchObject({ unread: 0, messages: 1 });
     expect(await cal.markRead(w.open, { upTo: first.id })).toEqual({ readUpTo: 1, unread: 0 });
     const second = (await as(w, w.ann).ticket.comments.post(w.open, { body: 'Refilled to 1.4.' })) as any;
     const third = (await as(w, w.ann).ticket.comments.post(w.open, { body: 'Holding.' })) as any;
-    expect(await cal.view(w.open)).toEqual({ unread: 2 });
+    expect(await cal.view(w.open)).toMatchObject({ unread: 2 });
     // Ann wrote them: none is unread to her.
-    expect(await as(w, w.ann).ticket.comments.view(w.open)).toEqual({ unread: 0 });
+    expect(await as(w, w.ann).ticket.comments.view(w.open)).toMatchObject({ unread: 0 });
     expect(await cal.markRead(w.open, { upTo: second.id })).toEqual({ readUpTo: 2, unread: 1 });
     expect(await cal.markRead(w.open, { upTo: third.id })).toEqual({ readUpTo: 3, unread: 0 });
-    expect(await cal.view(w.open)).toEqual({ unread: 0 });
+    expect(await cal.view(w.open)).toMatchObject({ unread: 0 });
     // The view reads as its caller: Ben may not read the closed ticket.
     await expect(as(w, w.ben).ticket.comments.view(w.closed)).rejects.toThrow();
 

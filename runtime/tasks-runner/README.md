@@ -312,7 +312,7 @@ task's in the plan (which carries a family member's merged sections).
 | `memoryGb` | `1` | memory the task claims |
 | `timeoutSeconds` | `1800` | the task's timeout |
 | `tier` | `ci` | the task's tier |
-| `services` | none | sidecar containers: `name`, `image`, and optional `env`, `ports`, `tmpfsMount`, `rootlessBuilder`, `runAsUser`, `runAsGroup`, `ephemeralMounts` (`mountPath`, `sizeLimitGib`) and `resources` |
+| `services` | none | sidecar containers: `name`, `image`, and optional `env`, `ports`, `tmpfsMount`, `rootlessBuilder`, `privileged`, `runAsUser`, `runAsGroup`, `ephemeralMounts` (`mountPath`, `sizeLimitGib`) and `resources` |
 
 Sidecars come from this section. The task's own `services` work field is
 not sent to the forge.
@@ -343,6 +343,55 @@ With `--listen-addr` the runner serves:
 | `GET /healthz` | `200` `{"status":"ok"}` |
 | `GET /readyz` | `200` once registered and not draining; `503` before registration and while draining |
 | `GET /status` | `RunnerServiceStatus`: runner ID, name, trust class, platform, executor, git mode, sandbox profile, template ID, `healthy`, `draining`, `inFlightChecks`, `processedChecks` |
+
+## OpenTelemetry
+
+The runner can export vendor-neutral OpenTelemetry traces and metrics over
+OTLP/HTTP JSON (`/v1/traces` and `/v1/metrics`). Export is off by default and
+makes no network requests when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset. When
+enabled, export runs in a bounded background task, flushes on shutdown, and
+logs a warning on failure without failing any check.
+
+### Telemetry environment variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset (off) | Base OTLP/HTTP URL; `/v1/traces` and `/v1/metrics` are appended when absent |
+| `OTEL_EXPORTER_OTLP_HEADERS` | none | Comma-separated `key=value` headers sent on OTLP requests (percent-decoded) |
+| `OTEL_SERVICE_NAME` | `superschematic-tasks-runner` | `service.name` resource attribute |
+| `OTEL_RESOURCE_ATTRIBUTES` | none | Comma-separated `key=value` resource attributes (percent-decoded) |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `delta` | `delta` or `cumulative` aggregation temporality for exported metrics |
+| `TASKS_RUNNER_TASK_OTEL_ENDPOINT` | none | Optional OTLP endpoint injected into task executions as `OTEL_EXPORTER_OTLP_ENDPOINT` alongside `TRACEPARENT` |
+
+### Spans and context propagation
+
+When a claimed check carries a valid W3C `traceparent` (`CheckClaim.traceparent`),
+the runner parents its root span to that context; otherwise it starts a fresh
+trace root.
+
+| Span | Parent | Key attributes |
+| --- | --- | --- |
+| `ci.plan` | `CheckClaim.traceparent` (when valid) | `ci.task.name`, `ci.task.tier`, `ci.check.id`, `ci.change.id`, `ci.sha`, `ci.runner.name`, `ci.runner.pool`, `ci.executor`, `ci.check.outcome`, `ci.check.reused` |
+| `ci.check` | `CheckClaim.traceparent` (when valid) | Same as `ci.plan` |
+| `ci.pod.provision` | `ci.plan` / `ci.check` | Propagates `traceparent` HTTP header on `POST /api/v1/pods` |
+| `ci.bundle.fetch` | `ci.plan` / `ci.check` | `ci.cache.hit`, `ci.transfer.bytes` |
+| `ci.outputs.restore` | `ci.check` | `ci.artifact.count`, `ci.transfer.bytes` |
+| `ci.task.execute` | `ci.plan` / `ci.check` | Propagates `traceparent` HTTP header on `POST /api/v1/pods/{id}/executions` and injects `TRACEPARENT` (plus `OTEL_EXPORTER_OTLP_ENDPOINT` when `TASKS_RUNNER_TASK_OTEL_ENDPOINT` is set) into task processes under both `sandbox` and `host` executors |
+| `ci.outputs.upload` | `ci.check` | `ci.artifact.count`, `ci.transfer.bytes` |
+| `ci.check.report` | `ci.plan` / `ci.check` | Check or plan report RPC |
+
+### Metrics
+
+Metric labels stay low-cardinality and never carry per-check IDs, change IDs,
+commit SHAs, task names, or individual runner names.
+
+| Metric | Kind | Unit | Attributes |
+| --- | --- | --- | --- |
+| `ci.check.duration` | histogram | `s` | `ci.task.tier`, `ci.runner.pool`, `ci.executor`, `ci.check.outcome`, `ci.check.reused` |
+| `ci.plan.duration` | histogram | `s` | `ci.runner.pool`, `ci.check.outcome` |
+| `ci.phase.duration` | histogram | `s` | `ci.phase`, `ci.runner.pool`, `ci.cache.hit` |
+| `ci.transfer.bytes` | counter | `By` | `ci.transfer.kind`, `ci.cache.hit` |
+| `ci.checks.total` | counter | `1` | `ci.task.tier`, `ci.runner.pool`, `ci.check.outcome`, `ci.check.reused` |
 
 ## Configuration
 
