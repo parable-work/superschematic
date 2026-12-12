@@ -34,8 +34,8 @@ use crate::pods::{
 };
 use crate::store::{open_output_store_with_auth, LocalFileStore, OutputStore};
 use crate::telemetry::{
-    apply_task_trace_env, check_result_outcome, runner_pool_label, start_check_span, Telemetry,
-    TraceContext,
+    apply_task_trace_env, check_result_outcome, record_test_report_telemetry, runner_pool_label,
+    start_check_span, SpanRecorder, Telemetry, TraceContext,
 };
 use crate::test_reports::{
     build_pack_optional_paths_script, evaluate_test_reports_in_dir, format_test_report_summary,
@@ -697,6 +697,7 @@ impl WorkerContext {
                 start,
                 &mut lease_guard,
                 parent_ctx.as_ref(),
+                &mut root_span,
                 prov_span,
                 &pool,
             )
@@ -1122,7 +1123,8 @@ impl WorkerContext {
         start: Instant,
         lease_guard: &mut CheckLeaseGuard,
         parent_ctx: Option<&TraceContext>,
-        prov_span: crate::telemetry::SpanRecorder,
+        root_span: &mut SpanRecorder,
+        prov_span: SpanRecorder,
         pool: &str,
     ) -> Result<CheckResult, Error> {
         let pods = self.pods()?;
@@ -1230,6 +1232,7 @@ impl WorkerContext {
             if result == CheckResult::Passed && !eval.violations.is_empty() {
                 result = CheckResult::Failed;
             }
+            record_test_report_telemetry(&self.telemetry, root_span, &eval);
             report_eval = Some(eval);
         }
 
