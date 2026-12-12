@@ -60,20 +60,27 @@ var PostgresReservedKeywords = map[string]bool{
 // QuoteIdentifier quotes a SQL identifier if it is a reserved keyword or
 // contains characters that would require quoting. PostgreSQL folds unquoted
 // identifiers to lowercase, so identifiers are only quoted when necessary.
+// A quoted identifier's own double quotes are doubled, so whatever name
+// holds stays inside the quotes (Unquote reads it back).
 func QuoteIdentifier(name string) string {
 	lowerName := strings.ToLower(name)
 
 	if PostgresReservedKeywords[lowerName] {
-		return fmt.Sprintf(`"%s"`, name)
+		return quotedIdentifier(name)
 	}
 
 	for _, char := range name {
 		if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '_' {
-			return fmt.Sprintf(`"%s"`, name)
+			return quotedIdentifier(name)
 		}
 	}
 
 	return name
+}
+
+// quotedIdentifier is name in double quotes, each of its own doubled.
+func quotedIdentifier(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
 // PostgresIdentifierLimit is the byte length past which PostgreSQL

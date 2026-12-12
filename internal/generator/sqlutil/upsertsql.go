@@ -58,7 +58,7 @@ func (c ColumnModel) SQLType() string {
 func (t *TableModel) columnList() string {
 	columns := make([]string, len(t.Columns))
 	for i, c := range t.Columns {
-		columns[i] = `"` + c.Name + `"`
+		columns[i] = quotedIdentifier(c.Name)
 	}
 	return strings.Join(columns, ", ")
 }
