@@ -1768,7 +1768,7 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 		}
 		{{else if .Variant}}
 		// A variant field (D149): its value is the member its sibling
-		// {{.Variant.ByKey}} names, or the field holds none.
+		// {{commentText .Variant.ByKey}} names, or the field holds none.
 		{{template "variantBy" .Variant}}
 		if !({{$wrapper}}{Value: value}).HoldsArm(by) {
 			errors.AddFieldError("{{.Name}}", "variant", {{printf "%q" (print "holds a value its " .Variant.ByKey " names no member for")}})

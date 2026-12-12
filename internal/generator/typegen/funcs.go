@@ -6,6 +6,7 @@ import (
 	"text/template"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/goutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -483,7 +484,12 @@ func templateFuncs() template.FuncMap {
 		"behaviorGoTag":    behaviorGoTag,
 		"goComment":        goComment,
 		"formatComment": func(name, doc string) string {
-			return codegen.FormatComment("// ", name, doc)
+			return codegen.FormatComment("// ", name, goutil.CommentSource(doc))
 		},
+		// escapeString writes text inside a Go "..." literal: the shared
+		// codegen.EscapeString escapes \ " \n \r \t alone, and Go source
+		// cannot hold every other character raw (#1223).
+		"escapeString": goutil.EscapeString,
+		"commentText":  goutil.CommentText,
 	}
 }
