@@ -1473,7 +1473,7 @@ const unprintable = "[\\x00-\\x1f\\x7f-\\x{9f}\\x{2028}\\x{2029}\\x{feff}\\x{fff
 // is: a character YAML does not print other than a line feed or a tab,
 // or a first line that begins with a space, which reads as the block's
 // indentation.
-var blockUnsafe = regexp.MustCompile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x{9f}\\x{2028}\\x{2029}\\x{feff}\\x{fffe}\\x{ffff}]|^ ")
+var blockUnsafe = regexp.MustCompile(`[\x00-\x08\x0b-\x1f\x7f-\x{9f}\x{2028}\x{2029}\x{feff}\x{fffe}\x{ffff}]|^ `)
 
 // blockSafe reports whether run reads back as itself from a literal block
 // scalar, "run: |" and its lines.
@@ -1510,4 +1510,4 @@ func quoted(s string) string {
 
 // unprintableEscaper matches what JSON writes as it is and YAML does not
 // print.
-var unprintableEscaper = regexp.MustCompile("[\\x7f-\\x{9f}\\x{feff}\\x{fffe}\\x{ffff}]")
+var unprintableEscaper = regexp.MustCompile(`[\x7f-\x{9f}\x{feff}\x{fffe}\x{ffff}]`)
