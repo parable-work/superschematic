@@ -9,7 +9,7 @@
       "namespace": "{{$tool.Namespace}}",
       "operationId": "{{$tool.OperationID}}",
       "method": "{{$tool.HTTPMethod}}",
-      "path": "{{$tool.HTTPPath}}",
+      "path": "{{escapeJSON $tool.HTTPPath}}",
       "handle": "{{if and $tool.MCP (not $tool.MCP.Hidden)}}{{escapeJSON $tool.MCP.Handle}}{{end}}",
       "title": "{{escapeJSON $tool.Title}}",
       "description": "{{escapeJSON $tool.Description}}",

@@ -2115,7 +2115,7 @@ export class SubscriptionClient implements MultiplexTransport {
 
   constructor(client: HttpClient, options: SubscriptionClientOptions = {}) {
     this.client = client;
-    this.path = options.path ?? '{{.MultiplexWebSocketPath}}';
+    this.path = options.path ?? {{tsQuote .MultiplexWebSocketPath}};
     this.baseRetryMs = Math.max(10, options.retryDelayMs ?? 250);
     this.maxRetryMs = Math.max(this.baseRetryMs, options.maxRetryDelayMs ?? 10000);
     this.maxConsecutiveFailures = Math.max(0, options.maxConsecutiveFailures ?? 0);

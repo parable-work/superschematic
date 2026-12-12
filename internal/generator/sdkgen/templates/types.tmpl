@@ -465,7 +465,7 @@ export interface SubscriptionWebSocketLike {
 
 /** Configuration for the single-socket multiplexed SubscriptionClient (#927). */
 export interface SubscriptionClientOptions {
-  /** Override the multiplex WebSocket path (defaults to {{.MultiplexWebSocketPath}}). */
+  /** Override the multiplex WebSocket path (defaults to {{jsdoc .MultiplexWebSocketPath "   * "}}). */
   path?: string;
   /** Base reconnect backoff delay in milliseconds (default: 250). */
   retryDelayMs?: number;

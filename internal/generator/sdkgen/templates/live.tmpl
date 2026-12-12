@@ -13,7 +13,7 @@
 {{- if .MultiplexWebSocketPath}}
  *
  * Every live read shares one socket to the API, a SubscriptionClient at
- * {{.MultiplexWebSocketPath}}, which opens with the first read and closes
+ * {{jsdoc .MultiplexWebSocketPath " * "}}, which opens with the first read and closes
  * when the last one ends. A runtime with no WebSocket reads each over a
  * stream of its own, and so does a client made with subscriptions: 'sse'.
 {{- end}}
