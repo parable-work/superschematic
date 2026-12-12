@@ -15,7 +15,7 @@ use crate::types;
 {{- $t := .Triage }}
 {{- if eq $t.Operation "triage" }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`): the messages held in triage (#746).
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): the messages held in triage (#746).
 pub async fn {{ .SnakeName }}(
     inbound: &Inbound,
     principal: Option<Principal>,
@@ -30,7 +30,7 @@ pub async fn {{ .SnakeName }}(
 }
 {{- else if eq $t.Operation "triageMessage" }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`): one held message (#746).
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): one held message (#746).
 pub async fn {{ .SnakeName }}(
     inbound: &Inbound,
     principal: Option<Principal>,
@@ -41,7 +41,7 @@ pub async fn {{ .SnakeName }}(
 }
 {{- else if eq $t.Operation "settleOnto" }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`): settles a held message onto {{ $t.Party }} (#746).
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): settles a held message onto {{ $t.Party }} (#746).
 pub async fn {{ .SnakeName }}(
     inbound: &Inbound,
     principal: Option<Principal>,
@@ -54,7 +54,7 @@ pub async fn {{ .SnakeName }}(
 }
 {{- else if eq $t.Operation "dismiss" }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`): dismisses a held message (#746).
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): dismisses a held message (#746).
 pub async fn {{ .SnakeName }}(
     inbound: &Inbound,
     principal: Option<Principal>,

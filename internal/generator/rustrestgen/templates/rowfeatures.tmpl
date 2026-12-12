@@ -128,7 +128,7 @@ impl RowFeatures {
 {{- range .RowFeatureEndpoints }}
 {{- $r := .RowFeature }}
 
-/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ .Path }}`): {{ $r.Type }}'s {{ $r.Operation }} (#723).
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): {{ $r.Type }}'s {{ $r.Operation }} (#723).
 pub(crate) async fn {{ .SnakeName }}(
     row_features: &RowFeatures,
     principal: Option<Principal>,

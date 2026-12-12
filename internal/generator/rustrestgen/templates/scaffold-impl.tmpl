@@ -1,4 +1,4 @@
-//! {{ .Endpoint.Namespace }}.{{ .Endpoint.Name }}: `{{ toUpper .Endpoint.Method }} {{ .Endpoint.Path }}`.
+//! {{ .Endpoint.Namespace }}.{{ .Endpoint.Name }}: `{{ toUpper .Endpoint.Method }} {{ rustDocLine .Endpoint.Path }}`.
 //! NOTE: Generated once and never overwritten.
 
 {{- if or .Endpoint.Page .Endpoint.Download }}

@@ -126,7 +126,7 @@ pub(crate) async fn {{ .SnakeName }}(
     let request_id = body_val.get("requestId").and_then(|v| v.as_str()).unwrap_or_default();
     let root_id = body_val.get("rootId").and_then(|v| v.as_str()).unwrap_or_default();
     let mediating = body_val.get("mediatingActor").and_then(|v| v.as_str());
-    let root = RootRef { root_type: {{ printf "%q" $e.Root }}.to_owned(), root_id: root_id.to_owned() };
+    let root = RootRef { root_type: {{ rustString $e.Root }}.to_owned(), root_id: root_id.to_owned() };
     let res = handler.submit(request_id, &root, actor, mediating).await?;
     convert_json(res)
 {{- else if eq $e.Op "erasureStatus" }}

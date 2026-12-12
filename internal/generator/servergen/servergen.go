@@ -37,6 +37,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/internal/release"
 	ir "github.com/parable-work/superschematic/ir"
@@ -2216,6 +2217,13 @@ func templateFuncs() template.FuncMap {
 		"rustLetCall":  rustLetCall,
 		"rustLetChain": rustLetChain,
 		"rustMacro":    rustMacro,
+		// rustDocLine is a path or name inside one line of a Rust comment,
+		// rustFormatText one inside the format string of format!.
+		"rustDocLine":    rustutil.DocLine,
+		"rustFormatText": rustutil.EscapeFormat,
+		// tomlString is a TOML basic string, for Cargo.toml; Go's %q
+		// writes escapes TOML does not read.
+		"tomlString": codegen.QuoteTOML,
 	}
 }
 

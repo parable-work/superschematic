@@ -104,6 +104,13 @@ func TemplateFuncs(extras template.FuncMap) template.FuncMap {
 		"toSnakeCase":   rustutil.ToSnakeCase,
 		"toPackageName": rustutil.ToPackageName,
 		"splitLines":    rustutil.SplitLines,
+		// Schema text in a Rust string literal, a format string or a
+		// comment line (rustutil).
+		"rustString":     rustutil.Quote,
+		"rustEscape":     rustutil.Escape,
+		"rustFormatText": rustutil.EscapeFormat,
+		"rustDocLine":    rustutil.DocLine,
+		"rustRawString":  rustutil.RawStringHashes,
 	}
 
 	for name, fn := range extras {

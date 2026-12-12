@@ -1691,7 +1691,7 @@ class SubscriptionClient:
         self,
         client: SyncHTTPClient,
         *,
-        path: str = "{{.MultiplexWebSocketPath}}",
+        path: str = {{pyString .MultiplexWebSocketPath}},
         retry_delay_seconds: float = 0.25,
         max_retry_delay_seconds: float = 10.0,
         max_consecutive_failures: int = 0,

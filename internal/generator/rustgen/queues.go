@@ -408,7 +408,7 @@ func attachQueueEnqueueFields(queues []QueueInfo, types []TypeInfo) {
 // queueDocLines splits a comment into lines, or returns none for an empty
 // one.
 func queueDocLines(doc string) []string {
-	doc = strings.TrimSpace(doc)
+	doc = strings.TrimSpace(rustutil.DocText(doc))
 	if doc == "" {
 		return nil
 	}

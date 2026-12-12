@@ -372,7 +372,7 @@ pub async fn dispatch_tool(
     match tool {
 {{- range .Tools}}
 {{- if not .Dispatches}}
-        "{{.Name}}" => Err(ToolDispatchError::Unsupported { tool: tool.to_string(), reason: "{{.Unsupported}}" }),
+        "{{.Name}}" => Err(ToolDispatchError::Unsupported { tool: tool.to_string(), reason: {{rustString .Unsupported}} }),
 {{- else}}
         "{{.Name}}" => Box::pin(async move {
             known(args, &[{{range $i, $key := .Keys}}{{if $i}}, {{end}}"{{$key}}"{{end}}])?;

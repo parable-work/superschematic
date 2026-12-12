@@ -23,7 +23,7 @@ impl {{$enumName}} {
     pub const fn as_str(&self) -> &'static str {
         match self {
 {{- range .Values}}
-            Self::{{rustEnumVariant .Name}} => "{{escapeString .Value}}",
+            Self::{{rustEnumVariant .Name}} => {{rustString .Value}},
 {{- end}}
         }
     }

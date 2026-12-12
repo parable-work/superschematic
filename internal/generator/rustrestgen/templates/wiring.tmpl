@@ -1145,7 +1145,7 @@ impl Wired {
             .bridge()
 {{- range .MCP.Bridged }}
             .with_source(
-                EventSource::new({{ printf "%q" .Name }}, {{ printf "%q" .Table }}, {{ printf "%q" .Event }})
+                EventSource::new({{ rustString .Name }}, {{ rustString .Table }}, {{ rustString .Event }})
                     .viewed_as::<crate::types::{{ .View }}>(){{ if .Mask }}
                     // Its secret fields are cleared, as the view's mask helper clears them.
                     .masking(SecretMask::parse({{ .MaskRust }})?){{ end }},

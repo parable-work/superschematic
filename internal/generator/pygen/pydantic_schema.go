@@ -252,8 +252,8 @@ func pydanticScalarSchema(s *codegen.ScalarInfo) (map[string]any, error) {
 		out["minLength"] = s.MinLength
 	}
 	if s.Pattern != "" {
-		// The value of the raw string re.compile reads.
-		out["pattern"] = pythonRawString(pythonPattern(s.Pattern))
+		// The value of the literal re.compile reads.
+		out["pattern"] = pythonRegexValue(pythonPattern(s.Pattern))
 	}
 	if s.Minimum != nil {
 		out["minimum"] = *s.Minimum

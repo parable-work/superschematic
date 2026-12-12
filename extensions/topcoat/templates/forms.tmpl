@@ -1493,13 +1493,13 @@ impl {{ .Name }} {
         let mut json = Map::new();
 {{- range .Fields }}
 {{- if .IsValue }}
-        put(&mut json, errors, {{ rustString .JSONName }}, &format!("{at}{{ escapeBraces .JSONName }}"), {{ .Read }}(self.{{ .Name }}.as_deref()));
+        put(&mut json, errors, {{ rustString .JSONName }}, &format!("{at}{{ rustFormatText .JSONName }}"), {{ .Read }}(self.{{ .Name }}.as_deref()));
 {{- else if .IsObject }}
 {{- if .Required }}
-        json.insert({{ rustString .JSONName }}.to_owned(), Value::Object(self.{{ .Name }}.write(&format!("{at}{{ escapeBraces .JSONName }}."), errors)));
+        json.insert({{ rustString .JSONName }}.to_owned(), Value::Object(self.{{ .Name }}.write(&format!("{at}{{ rustFormatText .JSONName }}."), errors)));
 {{- else }}
         if self.{{ .Name }}.is_sent() {
-            json.insert({{ rustString .JSONName }}.to_owned(), Value::Object(self.{{ .Name }}.write(&format!("{at}{{ escapeBraces .JSONName }}."), errors)));
+            json.insert({{ rustString .JSONName }}.to_owned(), Value::Object(self.{{ .Name }}.write(&format!("{at}{{ rustFormatText .JSONName }}."), errors)));
         }
 {{- end }}
 {{- else if .IsObjectRows }}
@@ -1507,18 +1507,18 @@ impl {{ .Name }} {
             .{{ .Name }}
             .iter()
             .enumerate()
-            .map(|(index, row)| Value::Object(row.write(&format!("{at}{{ escapeBraces .JSONName }}[{index}]."), errors)))
+            .map(|(index, row)| Value::Object(row.write(&format!("{at}{{ rustFormatText .JSONName }}[{index}]."), errors)))
             .collect();
-        within(errors, &format!("{at}{{ escapeBraces .JSONName }}"), rows.len(), {{ .Limit }});
+        within(errors, &format!("{at}{{ rustFormatText .JSONName }}"), rows.len(), {{ .Limit }});
         put_list(&mut json, {{ rustString .JSONName }}, rows, {{ .Required }});
 {{- else if .IsValueRows }}
         let rows: Vec<Value> = self
             .{{ .Name }}
             .iter()
             .enumerate()
-            .map(|(index, value)| row(errors, &format!("{at}{{ escapeBraces .JSONName }}[{index}]"), {{ .Read }}(value.as_deref())))
+            .map(|(index, value)| row(errors, &format!("{at}{{ rustFormatText .JSONName }}[{index}]"), {{ .Read }}(value.as_deref())))
             .collect();
-        within(errors, &format!("{at}{{ escapeBraces .JSONName }}"), rows.len(), {{ .Limit }});
+        within(errors, &format!("{at}{{ rustFormatText .JSONName }}"), rows.len(), {{ .Limit }});
         put_list(&mut json, {{ rustString .JSONName }}, rows, {{ .Required }});
 {{- else if .IsGroup }}
         put_list(&mut json, {{ rustString .JSONName }}, self.{{ .Name }}.iter().map(|value| Value::from(value.as_str())).collect(), {{ .Required }});

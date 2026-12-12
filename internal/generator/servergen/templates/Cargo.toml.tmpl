@@ -17,15 +17,15 @@
 # the output root's Cargo.toml, so the workspace's lockfile, which the
 # project commits, pins every crate it builds.
 [package]
-name = {{ quote .Package }}
+name = {{ tomlString .Package }}
 version = "0.0.0"
 edition = "2021"
-rust-version = {{ quote .RustVersion }}
+rust-version = {{ tomlString .RustVersion }}
 publish = false
 
 # The {{ .Kind }}'s one binary, which the local target runs and the image holds.
 [[bin]]
-name = {{ quote .Binary }}
+name = {{ tomlString .Binary }}
 path = "src/main.rs"
 
 [dependencies]
