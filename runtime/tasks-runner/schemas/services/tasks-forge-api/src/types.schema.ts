@@ -101,6 +101,7 @@ export abstract class ServiceSpec {
     string,
     { minLength: 1; maxLength: 512; pattern: "^[a-z0-9][A-Za-z0-9._/:@-]{0,511}$" }
   >;
+  command: Nullable<Validate<string[], { listMin: 1; listMax: 64; maxLength: 4096 }>>;
   env: Nullable<Generic.StringMap>;
   ports: Nullable<Validate<Network.Port[], { listMax: 64 }>>;
   tmpfsMount: Nullable<

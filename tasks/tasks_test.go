@@ -1264,6 +1264,79 @@ func TestServicePrivilegedRoundTripAndWorkHash(t *testing.T) {
 	}
 }
 
+func TestServiceCommandRoundTripAndWorkHash(t *testing.T) {
+	fEmpty := &File{
+		Version:  FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"integ": {
+				Run:      []string{"go", "test", "./..."},
+				Services: []Service{{Name: "cache", Image: "redis@" + testImage}},
+				Hermetic: true,
+			},
+		},
+	}
+	rawEmpty, err := fEmpty.Encode()
+	if err != nil {
+		t.Fatalf("Encode(empty): %v", err)
+	}
+	if strings.Contains(string(rawEmpty), "command") {
+		t.Fatalf("empty Command should be omitted from JSON:\n%s", rawEmpty)
+	}
+	hEmpty, err := fEmpty.WorkHash("integ")
+	if err != nil {
+		t.Fatalf("WorkHash(empty): %v", err)
+	}
+
+	cmd := []string{"redis-server", "--save", "", "--appendonly", "no"}
+	fCmd := &File{
+		Version:  FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"integ": {
+				Run:      []string{"go", "test", "./..."},
+				Services: []Service{{Name: "cache", Image: "redis@" + testImage, Command: cmd}},
+				Hermetic: true,
+			},
+		},
+	}
+	rawCmd, err := fCmd.Encode()
+	if err != nil {
+		t.Fatalf("Encode(command): %v", err)
+	}
+	if !strings.Contains(string(rawCmd), `"command"`) {
+		t.Fatalf("Command missing from JSON:\n%s", rawCmd)
+	}
+	decoded, err := Decode(rawCmd)
+	if err != nil {
+		t.Fatalf("Decode(command): %v", err)
+	}
+	gotCmd := decoded.Tasks["integ"].Services[0].Command
+	if len(gotCmd) != len(cmd) {
+		t.Fatalf("decoded Service.Command = %v, want %v", gotCmd, cmd)
+	}
+	for i := range cmd {
+		if gotCmd[i] != cmd[i] {
+			t.Fatalf("decoded Service.Command[%d] = %q, want %q", i, gotCmd[i], cmd[i])
+		}
+	}
+	hCmd, err := decoded.WorkHash("integ")
+	if err != nil {
+		t.Fatalf("WorkHash(command): %v", err)
+	}
+	if hCmd == hEmpty {
+		t.Fatalf("WorkHash unchanged when Command added: %s", hCmd)
+	}
+
+	// Empty command array must be rejected by JSON schema (minItems: 1).
+	emptyArrJSON := []byte(`{"version":2,"image":"` + testImage + `","platform":"linux/amd64","tasks":{"integ":{"run":["go","test"],"services":[{"name":"cache","image":"redis@` + testImage + `","command":[]}],"hermetic":true}}}`)
+	if _, err := Decode(emptyArrJSON); err == nil {
+		t.Fatalf("Decode accepted empty service command array; expected schema error")
+	}
+}
+
 func TestTestReportsRoundTripAndWorkHash(t *testing.T) {
 	fEmpty := &File{
 		Version:  FileVersion,

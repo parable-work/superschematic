@@ -2326,6 +2326,7 @@ fn service_spec_to_container(spec: &ServiceSpec) -> ServiceContainerSpec {
     ServiceContainerSpec {
         name: spec.name.clone(),
         image: spec.image.clone(),
+        command: spec.command.clone().filter(|c| !c.is_empty()),
         env: spec.env.clone(),
         ports: spec.ports.clone(),
         tmpfs_mount: spec.tmpfs_mount.clone(),

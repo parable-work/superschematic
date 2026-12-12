@@ -811,6 +811,7 @@ async fn host_executor_fails_closed_on_ineligible_claims_and_reports_errored() {
     svc_claim.services = Some(vec![superschematic_tasks_runner::ServiceSpec {
         name: "postgres".into(),
         image: LINUX_IMAGE.into(),
+        command: None,
         env: None,
         ports: Some(vec![5432]),
         tmpfs_mount: None,

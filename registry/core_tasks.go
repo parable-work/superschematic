@@ -157,6 +157,7 @@ const taskServicesSchema = `{"type": "array", "items": {
 	"properties": {
 		"name": {"type": "string", "minLength": 1},
 		"image": {"type": "string", "minLength": 1},
+		"command": {"type": "array", "minItems": 1, "items": {"type": "string"}},
 		"privileged": {"type": "boolean"}
 	}
 }}`

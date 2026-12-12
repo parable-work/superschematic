@@ -70,7 +70,12 @@ export abstract class Lint {}
   outputs: [{ name: "image", kind: "image" }],
   services: [
     { name: "postgres", image: "postgres@sha256:1111111111111111111111111111111111111111111111111111111111111111" },
-    { name: "dind", image: "docker@sha256:2222222222222222222222222222222222222222222222222222222222222222", privileged: true }
+    {
+      name: "dind",
+      image: "docker@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      command: ["dockerd", "--host=tcp://0.0.0.0:2375", "--tls=false"],
+      privileged: true
+    }
   ],
   env: { CGO_ENABLED: "1" },
   hermetic: false,

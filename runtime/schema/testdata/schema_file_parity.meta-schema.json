@@ -9440,6 +9440,13 @@
     "TaskService": {
       "additionalProperties": false,
       "properties": {
+        "command": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "image": {
           "type": "string"
         },

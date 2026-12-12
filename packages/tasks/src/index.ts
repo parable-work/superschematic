@@ -254,6 +254,8 @@ export type Output =
 export type Service = {
   readonly name: string;
   readonly image: `${string}@sha256:${string}`;
+  /** Optional container entrypoint/command override (argument list). */
+  readonly command?: readonly [string, ...string[]];
   readonly privileged?: boolean;
 };
 

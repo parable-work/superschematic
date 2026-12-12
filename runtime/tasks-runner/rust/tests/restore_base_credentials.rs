@@ -694,6 +694,7 @@ fn service_spec_rootless_builder_json_roundtrip_and_omits_unset_fields() {
     let full_forge = ServiceSpec {
         name: String::from("buildkit"),
         image: String::from("moby/buildkit:v0.18.2-rootless"),
+        command: None,
         env: Some(std::collections::HashMap::from([(
             String::from("BUILDKITD_FLAGS"),
             String::from("--oci-worker-no-process-sandbox"),
@@ -759,6 +760,7 @@ fn service_spec_rootless_builder_json_roundtrip_and_omits_unset_fields() {
     let minimal_pod = ServiceContainerSpec {
         name: String::from("db"),
         image: String::from("postgres:16"),
+        command: None,
         env: None,
         ports: Some(vec![5432]),
         tmpfs_mount: Some(String::from("/var/lib/postgresql/data")),
@@ -1068,6 +1070,148 @@ async fn translate_plan_and_runner_forward_privileged_sidecar_only_when_true() {
         runner.run().await.expect("privileged sidecar check passes"),
         1
     );
+
+    let bodies = shared.lock().unwrap().create_bodies.clone();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].1["services"], expected_services);
+}
+
+#[tokio::test]
+async fn translate_plan_and_runner_forward_service_command_and_omit_when_empty() {
+    let img = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let sha = "3333333333333333333333333333333333333333";
+    let task_file_json = json!({
+        "version": 2,
+        "tasks": {
+            "sidecar-cmd-test": {
+                "run": ["redis-cli", "ping"],
+                "hermetic": true,
+                "image": img,
+                "platform": "linux/amd64",
+                "services": [
+                    {
+                        "name": "cache",
+                        "image": format!("redis@{img}"),
+                        "command": ["redis-server", "--save", "", "--appendonly", "no"]
+                    },
+                    {
+                        "name": "db",
+                        "image": format!("postgres@{img}")
+                    }
+                ],
+                "sections": {
+                    "runner": {
+                        "services": [
+                            { "name": "cache", "image": "redis:7", "ports": [6379] },
+                            {
+                                "name": "db",
+                                "image": "postgres:16",
+                                "command": ["postgres", "-c", "fsync=off"],
+                                "ports": [5432]
+                            },
+                            { "name": "plain", "image": "nginx:1", "ports": [80] }
+                        ]
+                    }
+                }
+            }
+        }
+    });
+    let plan_json = json!({
+        "version": 2,
+        "commit": sha,
+        "keyVersion": "v2",
+        "order": ["sidecar-cmd-test"],
+        "tasks": {
+            "sidecar-cmd-test": {
+                "workHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "key": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "inputs": []
+            }
+        }
+    });
+
+    let file: File = serde_json::from_value(task_file_json.clone()).expect("decode task file");
+    let plan: Plan = serde_json::from_value(plan_json).expect("decode plan");
+    let store_dir = TempDir::new("service-command-store");
+    let dummy_claim: forge::CheckClaim = serde_json::from_value(json!({
+        "check": { "id": "chk-plan", "name": "plan", "pipelineRunId": "run-cmd", "sha": sha },
+        "repository": "acme/cmd",
+        "gitCloneUrl": "https://example.invalid/repo.git",
+        "sha": sha,
+        "uses": [],
+        "leaseToken": "lease-plan"
+    }))
+    .expect("decode dummy claim");
+
+    let dummy_cfg = base_config(
+        String::from("http://127.0.0.1:1"),
+        String::from("http://127.0.0.1:2"),
+        store_dir.path(),
+        GitMode::Clone,
+    );
+    let submitted = translate_plan(&plan, &file, &dummy_cfg, &dummy_claim).expect("translate plan");
+    let planned_services = submitted.tasks[0]
+        .services
+        .as_ref()
+        .expect("planned task has services");
+
+    let expected_services = json!([
+        {
+            "name": "cache",
+            "image": "redis:7",
+            "command": ["redis-server", "--save", "", "--appendonly", "no"],
+            "ports": [6379]
+        },
+        {
+            "name": "db",
+            "image": "postgres:16",
+            "command": ["postgres", "-c", "fsync=off"],
+            "ports": [5432]
+        },
+        {
+            "name": "plain",
+            "image": "nginx:1",
+            "ports": [80]
+        }
+    ]);
+    assert_eq!(
+        serde_json::to_value(planned_services).unwrap(),
+        expected_services,
+        "command must be inherited from core services, accepted from runner section, and omitted when unset"
+    );
+
+    let shared = Arc::new(Mutex::new(Wave5MockState::default()));
+    shared.lock().unwrap().queue.push_back(json!({
+        "check": { "id": "chk-cmd-1", "name": "sidecar-cmd-test", "pipelineRunId": "run-cmd", "sha": sha },
+        "repository": "acme/cmd",
+        "gitCloneUrl": "https://example.invalid/repo.git",
+        "sha": sha,
+        "imageDigest": img,
+        "platform": "linux/amd64",
+        "uses": [],
+        "services": expected_services,
+        "cores": 1,
+        "memoryGb": 1,
+        "timeoutSeconds": 60,
+        "leaseToken": "lease-cmd-1"
+    }));
+
+    let task_file_bytes = serde_json::to_vec(&task_file_json).unwrap();
+    let pods_url = start_w5a_pods_server(Arc::clone(&shared), task_file_bytes).await;
+    let forge_url = start_w5a_forge_server(Arc::clone(&shared)).await;
+
+    let cfg = base_config(
+        forge_url.clone(),
+        pods_url.clone(),
+        store_dir.path(),
+        GitMode::Clone,
+    );
+    let forge_client = ForgeClient::new(&forge_url, None).unwrap();
+    let pods_client = PodsClient::new(&pods_url, None)
+        .unwrap()
+        .with_poll_interval(Duration::from_millis(5));
+    let mut runner = Runner::with_clients(cfg, forge_client, pods_client);
+    assert_eq!(runner.run().await.expect("command sidecar check passes"), 1);
 
     let bodies = shared.lock().unwrap().create_bodies.clone();
     assert_eq!(bodies.len(), 1);

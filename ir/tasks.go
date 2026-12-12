@@ -245,9 +245,10 @@ func (o TaskOutput) OutputKeyBy() TaskOutputKeyBy {
 // TaskService is one service container: the name the task reaches it by
 // and its image, `<repository>@sha256:<64 hex>`.
 type TaskService struct {
-	Name       string `json:"name" yaml:"name"`
-	Image      string `json:"image" yaml:"image"`
-	Privileged bool   `json:"privileged,omitempty" yaml:"privileged,omitempty"`
+	Name       string   `json:"name" yaml:"name"`
+	Image      string   `json:"image" yaml:"image"`
+	Command    []string `json:"command,omitempty" yaml:"command,omitempty"`
+	Privileged bool     `json:"privileged,omitempty" yaml:"privileged,omitempty"`
 }
 
 // TaskTestReportFormat identifies the encoding of a declared test report.

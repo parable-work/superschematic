@@ -273,9 +273,10 @@ func (o Output) OutputKeyBy() string {
 
 // Service is one service container, by its image's digest.
 type Service struct {
-	Name       string `json:"name"`
-	Image      string `json:"image"`
-	Privileged bool   `json:"privileged,omitempty"`
+	Name       string   `json:"name"`
+	Image      string   `json:"image"`
+	Command    []string `json:"command,omitempty"`
+	Privileged bool     `json:"privileged,omitempty"`
 }
 
 // TestReport declares test report files produced by a task and optional
