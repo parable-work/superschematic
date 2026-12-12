@@ -33,6 +33,10 @@ use crate::pods::{
     PodResourcesInput, PodsClient, ServiceContainerSpec, StartExecutionInput,
 };
 use crate::store::{open_output_store_with_auth, LocalFileStore, OutputStore};
+use crate::telemetry::{
+    apply_task_trace_env, check_result_outcome, runner_pool_label, start_check_span, Telemetry,
+    TraceContext,
+};
 
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(15);
 const ARCHIVE_SIZE_MARKER: &str = "__TASKS_RUNNER_ARCHIVE_BYTES__=";
@@ -56,6 +60,7 @@ pub struct Runner {
     templates: Arc<Mutex<BTreeMap<String, String>>>,
     repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
     bundle_cache: Arc<RepoBundleCache>,
+    telemetry: Telemetry,
 }
 
 /// Immutable shared context cloned into each concurrent check execution task.
@@ -72,6 +77,7 @@ struct WorkerContext {
     templates: Arc<Mutex<BTreeMap<String, String>>>,
     repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
     bundle_cache: Arc<RepoBundleCache>,
+    telemetry: Telemetry,
 }
 
 /// Background lease-renewal guard scoped to a single claimed check.
@@ -190,6 +196,7 @@ impl Runner {
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
             bundle_cache: Arc::new(RepoBundleCache::new()),
+            telemetry: Telemetry::from_env(),
         })
     }
 
@@ -231,6 +238,7 @@ impl Runner {
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
             bundle_cache: Arc::new(RepoBundleCache::new()),
+            telemetry: Telemetry::disabled(),
         }
     }
 
@@ -260,7 +268,19 @@ impl Runner {
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
             bundle_cache: Arc::new(RepoBundleCache::new()),
+            telemetry: Telemetry::disabled(),
         }
+    }
+
+    /// Overrides the runner's OpenTelemetry exporter handle (useful in tests).
+    pub fn with_telemetry(mut self, telemetry: Telemetry) -> Self {
+        self.telemetry = telemetry;
+        self
+    }
+
+    /// Returns a reference to this runner's OpenTelemetry handle.
+    pub fn telemetry(&self) -> &Telemetry {
+        &self.telemetry
     }
 
     /// Overrides the interval between background check lease heartbeats (useful in tests).
@@ -382,6 +402,7 @@ impl Runner {
             templates: Arc::clone(&self.templates),
             repo_locks: Arc::clone(&self.repo_locks),
             bundle_cache: Arc::clone(&self.bundle_cache),
+            telemetry: self.telemetry.clone(),
         }))
     }
 
@@ -408,6 +429,7 @@ impl Runner {
         if let Some(server) = health_server {
             server.shutdown().await;
         }
+        self.telemetry.shutdown().await;
         result
     }
 
@@ -605,68 +627,179 @@ impl WorkerContext {
                 lease_renew_interval: self.lease_renew_interval,
                 log_flush_interval: self.log_flush_interval,
                 repo_locks: Arc::clone(&self.repo_locks),
+                telemetry: self.telemetry.clone(),
             };
             return crate::host_exec::execute_claimed_check(&host_ctx, claim).await;
         }
         let start = Instant::now();
+        let is_plan = claim.check.name == "plan";
+        let pool = runner_pool_label(&self.config);
+        let tier = claim.tier.as_deref().unwrap_or("ci");
+        let mut root_span = start_check_span(&self.telemetry, &self.config, claim, is_plan);
+        let parent_ctx = root_span.context().cloned();
+
         let mut lease_guard = CheckLeaseGuard::start(
             self.forge.clone(),
             claim.check.id.clone(),
             claim.lease_token.clone(),
             self.lease_renew_interval,
         );
-        let pod_id = match self.provision_pod(claim).await {
+        let mut prov_span = self
+            .telemetry
+            .start_span("ci.pod.provision", parent_ctx.as_ref());
+        let prov_traceparent = prov_span.traceparent();
+        let pod_id = match self.provision_pod(claim, prov_traceparent.as_deref()).await {
             Ok(id) => id,
             Err(err) => {
+                prov_span.set_error(err.to_string());
+                self.telemetry.record_phase_duration(
+                    prov_span.elapsed_secs(),
+                    "pod.provision",
+                    &pool,
+                    false,
+                );
+                prov_span.end();
                 lease_guard.stop().await;
+                root_span.set_str("ci.check.outcome", "errored");
+                root_span.set_error(err.to_string());
+                self.record_check_or_plan_metrics(
+                    is_plan,
+                    root_span.elapsed_secs(),
+                    tier,
+                    &pool,
+                    "errored",
+                );
+                root_span.end();
                 return Err(err);
             }
         };
-        let outcome = if claim.check.name == "plan" {
-            self.run_plan_in_pod(&pod_id, claim, start, &mut lease_guard)
-                .await
+        let outcome = if is_plan {
+            self.run_plan_in_pod(
+                &pod_id,
+                claim,
+                start,
+                &mut lease_guard,
+                parent_ctx.as_ref(),
+                prov_span,
+                &pool,
+            )
+            .await
+            .map(|()| CheckResult::Passed)
         } else {
-            self.run_task_in_pod(&pod_id, claim, start, &mut lease_guard)
-                .await
+            self.run_task_in_pod(
+                &pod_id,
+                claim,
+                start,
+                &mut lease_guard,
+                parent_ctx.as_ref(),
+                prov_span,
+                &pool,
+            )
+            .await
         };
         let delete_res = self.pods()?.delete_pod(&pod_id).await;
         if let Err(ref err) = delete_res {
             eprintln!("warning: failed to terminate pod {pod_id}: {err}");
         }
         lease_guard.stop().await;
-        if let Err(ref err) = outcome {
-            // Best-effort error report so the check does not hang in running state.
-            let _ = self
-                .forge
-                .report_check(
-                    &claim.check.id,
-                    ReportCheckInput {
-                        lease_token: claim.lease_token.clone(),
-                        result: CheckResult::Errored,
-                        summary: format!("runner error: {err}"),
-                        runner_seconds: elapsed_seconds(start),
-                        image_digest: claim
-                            .image_digest
-                            .clone()
-                            .or_else(|| self.config.plan_image_digest.clone()),
-                        toolchain: claim.toolchain.clone(),
-                        platform: Some(
-                            claim
-                                .platform
+        match outcome {
+            Ok(result) => {
+                let outcome_str = check_result_outcome(&result);
+                root_span.set_str("ci.check.outcome", outcome_str);
+                if result != CheckResult::Passed {
+                    root_span.set_error(format!("check finished with outcome {outcome_str}"));
+                }
+                self.record_check_or_plan_metrics(
+                    is_plan,
+                    root_span.elapsed_secs(),
+                    tier,
+                    &pool,
+                    outcome_str,
+                );
+                root_span.end();
+                Ok(())
+            }
+            Err(err) => {
+                // Best-effort error report so the check does not hang in running state.
+                let mut report_span = self
+                    .telemetry
+                    .start_span("ci.check.report", parent_ctx.as_ref());
+                if let Err(rep_err) = self
+                    .forge
+                    .report_check(
+                        &claim.check.id,
+                        ReportCheckInput {
+                            lease_token: claim.lease_token.clone(),
+                            result: CheckResult::Errored,
+                            summary: format!("runner error: {err}"),
+                            runner_seconds: elapsed_seconds(start),
+                            image_digest: claim
+                                .image_digest
                                 .clone()
-                                .unwrap_or_else(|| self.config.platform.clone()),
-                        ),
-                        evidence: AttestationEvidence {
-                            fetched_sha: claim.sha.clone(),
-                            snapshot: pod_id.clone(),
-                            sandbox: self.sandbox_profile.clone(),
+                                .or_else(|| self.config.plan_image_digest.clone()),
+                            toolchain: claim.toolchain.clone(),
+                            platform: Some(
+                                claim
+                                    .platform
+                                    .clone()
+                                    .unwrap_or_else(|| self.config.platform.clone()),
+                            ),
+                            evidence: AttestationEvidence {
+                                fetched_sha: claim.sha.clone(),
+                                snapshot: pod_id.clone(),
+                                sandbox: self.sandbox_profile.clone(),
+                            },
+                            outputs: Vec::new(),
                         },
-                        outputs: Vec::new(),
-                    },
-                )
-                .await;
+                    )
+                    .await
+                {
+                    report_span.set_error(rep_err.to_string());
+                }
+                self.telemetry.record_phase_duration(
+                    report_span.elapsed_secs(),
+                    "check.report",
+                    &pool,
+                    false,
+                );
+                report_span.end();
+
+                root_span.set_str("ci.check.outcome", "errored");
+                root_span.set_error(err.to_string());
+                self.record_check_or_plan_metrics(
+                    is_plan,
+                    root_span.elapsed_secs(),
+                    tier,
+                    &pool,
+                    "errored",
+                );
+                root_span.end();
+                Err(err)
+            }
         }
-        outcome
+    }
+
+    fn record_check_or_plan_metrics(
+        &self,
+        is_plan: bool,
+        duration_secs: f64,
+        tier: &str,
+        pool: &str,
+        outcome: &str,
+    ) {
+        if is_plan {
+            self.telemetry
+                .record_plan_duration(duration_secs, pool, outcome);
+        } else {
+            self.telemetry.record_check_metrics(
+                duration_secs,
+                tier,
+                pool,
+                "sandbox",
+                outcome,
+                false,
+            );
+        }
     }
 
     async fn resolve_template_for_claim(&self, claim: &CheckClaim) -> Result<String, Error> {
@@ -704,7 +837,11 @@ impl WorkerContext {
         Ok(template_id)
     }
 
-    async fn provision_pod(&self, claim: &CheckClaim) -> Result<String, Error> {
+    async fn provision_pod(
+        &self,
+        claim: &CheckClaim,
+        traceparent: Option<&str>,
+    ) -> Result<String, Error> {
         let template_id = self.resolve_template_for_claim(claim).await?;
         let pipeline_run_id = claim.check.pipeline_run_id.clone().unwrap_or_default();
         let context = HashMap::from([
@@ -749,7 +886,10 @@ impl WorkerContext {
         let mut idempotency_key = format!("check-{}", claim.check.id);
         let pods = self.pods()?;
         for attempt in 0..3 {
-            match pods.create_pod(&idempotency_key, req.clone()).await {
+            match pods
+                .create_pod_with_trace(&idempotency_key, req.clone(), traceparent)
+                .await
+            {
                 Ok(pod_id) => return Ok(pod_id),
                 Err(Error::Http {
                     status: 400,
@@ -792,22 +932,50 @@ impl WorkerContext {
                 Err(err) => return Err(err),
             }
         }
-        pods.create_pod(&idempotency_key, req).await
+        pods.create_pod_with_trace(&idempotency_key, req, traceparent)
+            .await
     }
 
+    async fn finish_pod_provision(
+        &self,
+        pod_id: &str,
+        mut prov_span: crate::telemetry::SpanRecorder,
+        pool: &str,
+    ) -> Result<Option<i64>, Error> {
+        let pods = self.pods()?;
+        let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
+        let res = pods.wait_pod_ready(pod_id, ready_timeout).await;
+        if let Err(ref err) = res {
+            prov_span.set_error(err.to_string());
+        }
+        self.telemetry.record_phase_duration(
+            prov_span.elapsed_secs(),
+            "pod.provision",
+            pool,
+            false,
+        );
+        prov_span.end();
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn run_plan_in_pod(
         &self,
         pod_id: &str,
         claim: &CheckClaim,
         start: Instant,
         lease_guard: &mut CheckLeaseGuard,
+        parent_ctx: Option<&TraceContext>,
+        prov_span: crate::telemetry::SpanRecorder,
+        pool: &str,
     ) -> Result<(), Error> {
         let pods = self.pods()?;
-        let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
-        let runtime_epoch = pods.wait_pod_ready(pod_id, ready_timeout).await?;
+        let runtime_epoch = self.finish_pod_provision(pod_id, prov_span, pool).await?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
-        let checkout_cmd = self.stage_repo_in_pod(pod_id, claim).await?;
+        let checkout_cmd = self
+            .stage_repo_in_pod(pod_id, claim, parent_ctx, pool)
+            .await?;
         let plan_cmd = format!(
             "{checkout_cmd} && {} tasks plan {} --file {} > \"$WS/plan.json\"",
             shell_quote(&self.config.plan_bin),
@@ -815,24 +983,52 @@ impl WorkerContext {
             shell_quote(&self.config.task_file),
         );
 
-        let (status, logs) = self
+        let mut exec_span = self.telemetry.start_span("ci.task.execute", parent_ctx);
+        let exec_traceparent = exec_span.traceparent();
+        let exec_res = self
             .exec_and_wait(
                 pod_id,
                 &plan_cmd,
                 &self.config.workspace_dir,
                 timeout_secs,
                 runtime_epoch,
+                exec_traceparent.as_deref(),
             )
-            .await?;
-
+            .await;
+        let (status, logs) = match exec_res {
+            Ok(pair) => pair,
+            Err(err) => {
+                exec_span.set_error(err.to_string());
+                self.telemetry.record_phase_duration(
+                    exec_span.elapsed_secs(),
+                    "task.execute",
+                    pool,
+                    false,
+                );
+                exec_span.end();
+                return Err(err);
+            }
+        };
         if status.state != "exited" || status.exit_code != Some(0) {
-            return Err(Error::Execution(format!(
+            let msg = format!(
                 "plan command failed (state={}, exit_code={:?}): {}",
                 status.state,
                 status.exit_code,
                 tail_lines(&logs, 20)
-            )));
+            );
+            exec_span.set_error(&msg);
+            self.telemetry.record_phase_duration(
+                exec_span.elapsed_secs(),
+                "task.execute",
+                pool,
+                false,
+            );
+            exec_span.end();
+            return Err(Error::Execution(msg));
         }
+        self.telemetry
+            .record_phase_duration(exec_span.elapsed_secs(), "task.execute", pool, false);
+        exec_span.end();
 
         let tmp_plan = self
             .tmp_dir()
@@ -871,7 +1067,8 @@ impl WorkerContext {
 
         lease_guard.stop().await;
 
-        let _ = self
+        let mut report_span = self.telemetry.start_span("ci.check.report", parent_ctx);
+        let report_res = self
             .forge
             .report_plan(
                 &claim.check.id,
@@ -897,23 +1094,39 @@ impl WorkerContext {
                     plan: forge_plan,
                 },
             )
-            .await?;
+            .await;
+        if let Err(ref err) = report_res {
+            report_span.set_error(err.to_string());
+        }
+        self.telemetry.record_phase_duration(
+            report_span.elapsed_secs(),
+            "check.report",
+            pool,
+            false,
+        );
+        report_span.end();
+        let _ = report_res?;
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_task_in_pod(
         &self,
         pod_id: &str,
         claim: &CheckClaim,
         start: Instant,
         lease_guard: &mut CheckLeaseGuard,
-    ) -> Result<(), Error> {
+        parent_ctx: Option<&TraceContext>,
+        prov_span: crate::telemetry::SpanRecorder,
+        pool: &str,
+    ) -> Result<CheckResult, Error> {
         let pods = self.pods()?;
-        let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
-        let runtime_epoch = pods.wait_pod_ready(pod_id, ready_timeout).await?;
+        let runtime_epoch = self.finish_pod_provision(pod_id, prov_span, pool).await?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
-        let checkout_cmd = self.stage_repo_in_pod(pod_id, claim).await?;
+        let checkout_cmd = self
+            .stage_repo_in_pod(pod_id, claim, parent_ctx, pool)
+            .await?;
         let (clone_status, clone_logs) = self
             .exec_and_wait(
                 pod_id,
@@ -921,6 +1134,7 @@ impl WorkerContext {
                 &self.config.workspace_dir,
                 timeout_secs,
                 runtime_epoch,
+                None,
             )
             .await?;
         if clone_status.state != "exited" || clone_status.exit_code != Some(0) {
@@ -939,13 +1153,21 @@ impl WorkerContext {
         let spec = resolve_task_spec(&claim.check.name, &file, cached_plan.as_ref())?;
 
         // Restore upstream outputs before running the task.
-        self.restore_uses(pod_id, claim, timeout_secs, runtime_epoch)
+        self.restore_uses(pod_id, claim, timeout_secs, runtime_epoch, parent_ctx, pool)
             .await?;
 
         // Run the task command with its declared environment inside repo,
         // streaming incremental log chunks to the forge while it executes.
-        let run_script = build_task_run_script(&spec.run, &spec.env);
-        let (exec_status, logs) = self
+        let mut exec_span = self.telemetry.start_span("ci.task.execute", parent_ctx);
+        let exec_traceparent = exec_span.traceparent();
+        let mut task_env = spec.env.clone();
+        apply_task_trace_env(
+            &mut task_env,
+            exec_traceparent.as_deref(),
+            self.telemetry.task_otel_endpoint(),
+        );
+        let run_script = build_task_run_script(&spec.run, &task_env);
+        let exec_res = self
             .exec_and_wait_streaming(
                 pod_id,
                 &run_script,
@@ -954,19 +1176,51 @@ impl WorkerContext {
                 runtime_epoch,
                 &claim.check.id,
                 &claim.lease_token,
+                exec_traceparent.as_deref(),
             )
-            .await?;
+            .await;
+        let (exec_status, logs) = match exec_res {
+            Ok(pair) => pair,
+            Err(err) => {
+                exec_span.set_error(err.to_string());
+                self.telemetry.record_phase_duration(
+                    exec_span.elapsed_secs(),
+                    "task.execute",
+                    pool,
+                    false,
+                );
+                exec_span.end();
+                return Err(err);
+            }
+        };
 
         let result = match (exec_status.state.as_str(), exec_status.exit_code) {
             ("exited", Some(0)) => CheckResult::Passed,
             ("exited", _) => CheckResult::Failed,
             _ => CheckResult::Errored,
         };
+        if result != CheckResult::Passed {
+            exec_span.set_error(format!(
+                "task exited with state={} exit_code={:?}",
+                exec_status.state, exec_status.exit_code
+            ));
+        }
+        self.telemetry
+            .record_phase_duration(exec_span.elapsed_secs(), "task.execute", pool, false);
+        exec_span.end();
 
         let mut outputs = Vec::new();
         if result == CheckResult::Passed {
             outputs = self
-                .collect_outputs(pod_id, claim, &spec.outputs, timeout_secs, runtime_epoch)
+                .collect_outputs(
+                    pod_id,
+                    claim,
+                    &spec.outputs,
+                    timeout_secs,
+                    runtime_epoch,
+                    parent_ctx,
+                    pool,
+                )
                 .await?;
         }
 
@@ -974,7 +1228,8 @@ impl WorkerContext {
 
         lease_guard.stop().await;
 
-        let _ = self
+        let mut report_span = self.telemetry.start_span("ci.check.report", parent_ctx);
+        let report_res = self
             .forge
             .report_check(
                 &claim.check.id,
@@ -999,20 +1254,83 @@ impl WorkerContext {
                     outputs,
                 },
             )
-            .await?;
-        Ok(())
+            .await;
+        if let Err(ref err) = report_res {
+            report_span.set_error(err.to_string());
+        }
+        self.telemetry.record_phase_duration(
+            report_span.elapsed_secs(),
+            "check.report",
+            pool,
+            false,
+        );
+        report_span.end();
+        let _ = report_res?;
+        Ok(result)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn restore_uses(
         &self,
         pod_id: &str,
         claim: &CheckClaim,
         timeout_secs: i64,
         runtime_epoch: Option<i64>,
+        parent_ctx: Option<&TraceContext>,
+        pool: &str,
     ) -> Result<(), Error> {
+        let mut span = self.telemetry.start_span("ci.outputs.restore", parent_ctx);
+        let res = self
+            .restore_uses_inner(pod_id, claim, timeout_secs, runtime_epoch)
+            .await;
+        match res {
+            Ok((artifact_count, total_bytes)) => {
+                span.set_int(
+                    "ci.artifact.count",
+                    i64::try_from(artifact_count).unwrap_or(i64::MAX),
+                );
+                span.set_int(
+                    "ci.transfer.bytes",
+                    i64::try_from(total_bytes).unwrap_or(i64::MAX),
+                );
+                self.telemetry.record_phase_duration(
+                    span.elapsed_secs(),
+                    "outputs.restore",
+                    pool,
+                    false,
+                );
+                if total_bytes > 0 {
+                    self.telemetry
+                        .record_transfer_bytes(total_bytes, "outputs.restore", false);
+                }
+                span.end();
+                Ok(())
+            }
+            Err(err) => {
+                span.set_error(err.to_string());
+                self.telemetry.record_phase_duration(
+                    span.elapsed_secs(),
+                    "outputs.restore",
+                    pool,
+                    false,
+                );
+                span.end();
+                Err(err)
+            }
+        }
+    }
+
+    async fn restore_uses_inner(
+        &self,
+        pod_id: &str,
+        claim: &CheckClaim,
+        timeout_secs: i64,
+        runtime_epoch: Option<i64>,
+    ) -> Result<(usize, u64), Error> {
         let uses = claim.uses.as_deref().unwrap_or(&[]);
         let (unique_blobs, scalar_files) = partition_claim_uses(uses);
-        let remote_archives = self
+        let artifact_count = unique_blobs.len() + scalar_files.len();
+        let (remote_archives, total_bytes) = self
             .stage_use_files_concurrently(pod_id, &claim.check.id, unique_blobs, scalar_files)
             .await?;
 
@@ -1032,6 +1350,7 @@ impl WorkerContext {
                     &self.config.workspace_dir,
                     timeout_secs,
                     runtime_epoch,
+                    None,
                 )
                 .await?;
             if status.state != "exited" || status.exit_code != Some(0) {
@@ -1043,7 +1362,7 @@ impl WorkerContext {
                 )));
             }
         }
-        Ok(())
+        Ok((artifact_count, total_bytes))
     }
 
     async fn stage_use_files_concurrently(
@@ -1052,7 +1371,7 @@ impl WorkerContext {
         check_id: &str,
         unique_blobs: Vec<RestoreBlobJob>,
         scalar_files: Vec<(String, Vec<u8>)>,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<(Vec<String>, u64), Error> {
         let remote_archives: Vec<String> = unique_blobs
             .iter()
             .map(|job| job.remote_rel.clone())
@@ -1070,7 +1389,8 @@ impl WorkerContext {
             });
         }
 
-        let mut join_set: JoinSet<Result<(), Error>> = JoinSet::new();
+        let mut join_set: JoinSet<Result<u64, Error>> = JoinSet::new();
+        let mut total_bytes: u64 = 0;
         let check_slug = sanitize_component(check_id);
         let tmp_dir = self.tmp_dir();
         let inline_limit = self.config.inline_file_limit_bytes;
@@ -1078,7 +1398,7 @@ impl WorkerContext {
         let pods_client = self.pods()?.clone();
         for task in tasks {
             while join_set.len() >= RESTORE_MAX_CONCURRENCY {
-                await_stage_task(&mut join_set).await?;
+                total_bytes = total_bytes.saturating_add(await_stage_task(&mut join_set).await?);
             }
             let pods = pods_client.clone();
             let store = Arc::clone(&self.store);
@@ -1112,24 +1432,27 @@ impl WorkerContext {
                             .await;
                         let _ = fs::remove_file(&tmp_blob);
                         upload_res?;
-                        Ok(())
+                        Ok(size_bytes)
                     }
                     StageUseTask::Scalar {
                         remote_rel,
                         payload,
                     } => {
+                        let len = u64::try_from(payload.len()).unwrap_or(u64::MAX);
                         pods.put_file(&pod_id, &remote_rel, &payload, Some("0644"))
-                            .await
+                            .await?;
+                        Ok(len)
                     }
                 }
             });
         }
         while !join_set.is_empty() {
-            await_stage_task(&mut join_set).await?;
+            total_bytes = total_bytes.saturating_add(await_stage_task(&mut join_set).await?);
         }
-        Ok(remote_archives)
+        Ok((remote_archives, total_bytes))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn collect_outputs(
         &self,
         pod_id: &str,
@@ -1137,9 +1460,61 @@ impl WorkerContext {
         declared: &[Output],
         timeout_secs: i64,
         runtime_epoch: Option<i64>,
+        parent_ctx: Option<&TraceContext>,
+        pool: &str,
     ) -> Result<Vec<ReportCheckOutputInput>, Error> {
+        let mut span = self.telemetry.start_span("ci.outputs.upload", parent_ctx);
+        let res = self
+            .collect_outputs_inner(pod_id, claim, declared, timeout_secs, runtime_epoch)
+            .await;
+        match res {
+            Ok((outputs, total_bytes)) => {
+                span.set_int(
+                    "ci.artifact.count",
+                    i64::try_from(outputs.len()).unwrap_or(i64::MAX),
+                );
+                span.set_int(
+                    "ci.transfer.bytes",
+                    i64::try_from(total_bytes).unwrap_or(i64::MAX),
+                );
+                self.telemetry.record_phase_duration(
+                    span.elapsed_secs(),
+                    "outputs.upload",
+                    pool,
+                    false,
+                );
+                if total_bytes > 0 {
+                    self.telemetry
+                        .record_transfer_bytes(total_bytes, "outputs.upload", false);
+                }
+                span.end();
+                Ok(outputs)
+            }
+            Err(err) => {
+                span.set_error(err.to_string());
+                self.telemetry.record_phase_duration(
+                    span.elapsed_secs(),
+                    "outputs.upload",
+                    pool,
+                    false,
+                );
+                span.end();
+                Err(err)
+            }
+        }
+    }
+
+    async fn collect_outputs_inner(
+        &self,
+        pod_id: &str,
+        claim: &CheckClaim,
+        declared: &[Output],
+        timeout_secs: i64,
+        runtime_epoch: Option<i64>,
+    ) -> Result<(Vec<ReportCheckOutputInput>, u64), Error> {
         let pods = self.pods()?;
         let mut out = Vec::with_capacity(declared.len());
+        let mut total_bytes: u64 = 0;
         for decl in declared {
             match decl.kind.as_str() {
                 OUTPUT_PATHS | "" => {
@@ -1152,6 +1527,7 @@ impl WorkerContext {
                             &self.config.workspace_dir,
                             timeout_secs,
                             runtime_epoch,
+                            None,
                         )
                         .await?;
                     if status.state != "exited" || status.exit_code != Some(0) {
@@ -1178,13 +1554,14 @@ impl WorkerContext {
                             self.config.inline_file_limit_bytes,
                         )
                         .await;
-                    let (blob_digest, _size) = match dl_res {
+                    let (blob_digest, size_bytes) = match dl_res {
                         Ok(pair) => pair,
                         Err(err) => {
                             let _ = fs::remove_file(&tmp_archive);
                             return Err(err);
                         }
                     };
+                    total_bytes = total_bytes.saturating_add(size_bytes);
                     let archive_clone = tmp_archive.clone();
                     let paths_clone = decl.paths.clone();
                     let tmp_root = self.tmp_dir();
@@ -1216,6 +1593,8 @@ impl WorkerContext {
                 OUTPUT_VALUE => {
                     let remote_rel = format!(".task-outputs/{}", decl.name);
                     let bytes = pods.get_file(pod_id, &remote_rel).await?;
+                    total_bytes =
+                        total_bytes.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
                     let value = String::from_utf8_lossy(&bytes)
                         .trim_end_matches(['\r', '\n'])
                         .to_string();
@@ -1230,6 +1609,8 @@ impl WorkerContext {
                 OUTPUT_IMAGE => {
                     let remote_rel = format!(".task-outputs/{}", decl.name);
                     let bytes = pods.get_file(pod_id, &remote_rel).await?;
+                    total_bytes =
+                        total_bytes.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
                     let raw = String::from_utf8_lossy(&bytes);
                     let canonical = digest_image(&raw)?;
                     out.push(ReportCheckOutputInput {
@@ -1247,7 +1628,7 @@ impl WorkerContext {
                 }
             }
         }
-        Ok(out)
+        Ok((out, total_bytes))
     }
 
     async fn exec_and_wait(
@@ -1257,10 +1638,11 @@ impl WorkerContext {
         cwd: &str,
         timeout_seconds: i64,
         expected_runtime_epoch: Option<i64>,
+        traceparent: Option<&str>,
     ) -> Result<(ExecutionView, String), Error> {
         let pods = self.pods()?;
         let exec_id = pods
-            .start_execution(
+            .start_execution_with_trace(
                 pod_id,
                 StartExecutionInput {
                     argv: None,
@@ -1270,6 +1652,7 @@ impl WorkerContext {
                     timeout_seconds: Some(timeout_seconds),
                     expected_runtime_epoch,
                 },
+                traceparent,
             )
             .await?;
 
@@ -1298,10 +1681,11 @@ impl WorkerContext {
         expected_runtime_epoch: Option<i64>,
         check_id: &str,
         lease_token: &str,
+        traceparent: Option<&str>,
     ) -> Result<(ExecutionView, String), Error> {
         let pods = self.pods()?;
         let exec_id = pods
-            .start_execution(
+            .start_execution_with_trace(
                 pod_id,
                 StartExecutionInput {
                     argv: None,
@@ -1311,6 +1695,7 @@ impl WorkerContext {
                     timeout_seconds: Some(timeout_seconds),
                     expected_runtime_epoch,
                 },
+                traceparent,
             )
             .await?;
 
@@ -1362,28 +1747,89 @@ impl WorkerContext {
         Ok((status, full_logs))
     }
 
-    async fn stage_repo_in_pod(&self, pod_id: &str, claim: &CheckClaim) -> Result<String, Error> {
+    async fn stage_repo_in_pod(
+        &self,
+        pod_id: &str,
+        claim: &CheckClaim,
+        parent_ctx: Option<&TraceContext>,
+        pool: &str,
+    ) -> Result<String, Error> {
+        let mut span = self.telemetry.start_span("ci.bundle.fetch", parent_ctx);
         let warm_base = self.config.pods_base_id.is_some();
         match self.config.git_mode {
-            GitMode::Clone => Ok(build_clone_checkout_script(
-                &claim.git_clone_url,
-                &claim.sha,
-                claim.base_ref.as_deref(),
-                claim.base_sha.as_deref(),
-                warm_base,
-            )),
+            GitMode::Clone => {
+                span.set_bool("ci.cache.hit", false);
+                span.set_int("ci.transfer.bytes", 0);
+                self.telemetry.record_phase_duration(
+                    span.elapsed_secs(),
+                    "bundle.fetch",
+                    pool,
+                    false,
+                );
+                span.end();
+                Ok(build_clone_checkout_script(
+                    &claim.git_clone_url,
+                    &claim.sha,
+                    claim.base_ref.as_deref(),
+                    claim.base_sha.as_deref(),
+                    warm_base,
+                ))
+            }
             GitMode::Bundle => {
-                let prepared = self.prepare_repo_bundle(claim).await?;
-                self.pods()?
+                let prepared = match self.prepare_repo_bundle(claim).await {
+                    Ok(p) => p,
+                    Err(err) => {
+                        span.set_error(err.to_string());
+                        self.telemetry.record_phase_duration(
+                            span.elapsed_secs(),
+                            "bundle.fetch",
+                            pool,
+                            false,
+                        );
+                        span.end();
+                        return Err(err);
+                    }
+                };
+                let cache_hit = prepared.cache_hit;
+                let size_bytes = prepared.size_bytes;
+                span.set_bool("ci.cache.hit", cache_hit);
+                span.set_int(
+                    "ci.transfer.bytes",
+                    i64::try_from(size_bytes).unwrap_or(i64::MAX),
+                );
+                let upload_res = self
+                    .pods()?
                     .upload_file_from_path_with_digest(
                         pod_id,
                         ".repo.bundle",
                         &prepared.bundle_path,
                         Some("0600"),
                         self.config.inline_file_limit_bytes,
-                        Some((&prepared.sha256, prepared.size_bytes)),
+                        Some((&prepared.sha256, size_bytes)),
                     )
-                    .await?;
+                    .await;
+                if let Err(err) = upload_res {
+                    span.set_error(err.to_string());
+                    self.telemetry.record_phase_duration(
+                        span.elapsed_secs(),
+                        "bundle.fetch",
+                        pool,
+                        cache_hit,
+                    );
+                    span.end();
+                    return Err(err);
+                }
+                self.telemetry.record_phase_duration(
+                    span.elapsed_secs(),
+                    "bundle.fetch",
+                    pool,
+                    cache_hit,
+                );
+                if size_bytes > 0 {
+                    self.telemetry
+                        .record_transfer_bytes(size_bytes, "bundle.fetch", cache_hit);
+                }
+                span.end();
                 let base_ref = prepared
                     .base_branch
                     .as_deref()
@@ -1509,10 +1955,10 @@ pub(crate) fn partition_claim_uses(
     (blobs, scalars)
 }
 
-async fn await_stage_task(join_set: &mut JoinSet<Result<(), Error>>) -> Result<(), Error> {
+async fn await_stage_task(join_set: &mut JoinSet<Result<u64, Error>>) -> Result<u64, Error> {
     if let Some(joined) = join_set.join_next().await {
         match joined {
-            Ok(res) => res?,
+            Ok(res) => return res,
             Err(err) => {
                 return Err(Error::Execution(format!(
                     "restore use staging task panicked: {err}"
@@ -1520,7 +1966,7 @@ async fn await_stage_task(join_set: &mut JoinSet<Result<(), Error>>) -> Result<(
             }
         }
     }
-    Ok(())
+    Ok(0)
 }
 
 pub(crate) fn normalize_base_ref(raw: Option<&str>) -> Option<String> {

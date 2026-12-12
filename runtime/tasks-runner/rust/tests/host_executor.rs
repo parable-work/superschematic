@@ -779,6 +779,7 @@ async fn host_executor_fails_closed_on_ineligible_claims_and_reports_errored() {
         memory_gb: Some(4),
         timeout_seconds: Some(30),
         lease_token: "tok-1".into(),
+        traceparent: None,
     };
 
     // Valid host claim passes preflight.

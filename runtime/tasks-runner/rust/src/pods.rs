@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -201,7 +202,32 @@ impl PodsClient {
         idempotency_key: &str,
         req: CreatePodInput,
     ) -> Result<String, Error> {
-        let opts = RequestOptions::with_header("Idempotency-Key", idempotency_key, None, None);
+        self.create_pod_with_trace(idempotency_key, req, None).await
+    }
+
+    /// Provisions a pod (`POST /api/v1/pods`) with an `Idempotency-Key` header
+    /// and an optional W3C `traceparent` header for distributed tracing.
+    pub async fn create_pod_with_trace(
+        &self,
+        idempotency_key: &str,
+        req: CreatePodInput,
+        traceparent: Option<&str>,
+    ) -> Result<String, Error> {
+        let opts = match traceparent.filter(|t| !t.trim().is_empty()) {
+            Some(tp) => {
+                let idem = idempotency_key.to_string();
+                let tp = tp.to_string();
+                RequestOptions {
+                    request_hook: Some(Arc::new(move |builder| {
+                        builder
+                            .header("Idempotency-Key", &idem)
+                            .header("traceparent", &tp)
+                    })),
+                    ..Default::default()
+                }
+            }
+            None => RequestOptions::with_header("Idempotency-Key", idempotency_key, None, None),
+        };
         let view = self
             .sdk
             .pods
@@ -260,10 +286,24 @@ impl PodsClient {
         pod_id: &str,
         req: StartExecutionInput,
     ) -> Result<String, Error> {
+        self.start_execution_with_trace(pod_id, req, None).await
+    }
+
+    /// Starts a shell execution inside a running pod (`POST /api/v1/pods/{pod_id}/executions`),
+    /// attaching an optional W3C `traceparent` header for distributed tracing.
+    pub async fn start_execution_with_trace(
+        &self,
+        pod_id: &str,
+        req: StartExecutionInput,
+        traceparent: Option<&str>,
+    ) -> Result<String, Error> {
+        let opts = traceparent
+            .filter(|t| !t.trim().is_empty())
+            .map(|tp| RequestOptions::with_header("traceparent", tp, None, None));
         let view = self
             .sdk
             .executions
-            .start_execution(pod_id.to_string(), req, None)
+            .start_execution(pod_id.to_string(), req, opts.as_ref())
             .await
             .map_err(|err| map_sdk_error("executions.start_execution", err))?;
         Ok(view.id)
