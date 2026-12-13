@@ -2122,3 +2122,325 @@ async fn image_map_and_workspace_dir_select_per_digest_template_and_cwd() {
     assert!(!p_st.exec_cwds.is_empty());
     assert!(p_st.exec_cwds.iter().all(|c| c == "/work/ci"));
 }
+
+#[tokio::test]
+async fn pod_create_403_policy_denied_reports_errored_and_keeps_runner_alive() {
+    let img = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let sha = "4444444444444444444444444444444444444444";
+    let task_file = json!({
+        "version": 2,
+        "image": img,
+        "platform": "linux/amd64",
+        "tasks": {
+            "dind-job": {
+                "run": ["docker", "info"],
+                "hermetic": true,
+                "services": [
+                    { "name": "dind", "image": format!("docker@{img}"), "privileged": true }
+                ]
+            },
+            "smoke": {
+                "run": ["echo", "ok"],
+                "hermetic": true
+            }
+        }
+    });
+    let task_file_b64 = BASE64.encode(serde_json::to_vec(&task_file).unwrap());
+
+    #[derive(Default)]
+    struct ForgeState {
+        claims: VecDeque<Value>,
+        claim_requests: Vec<Value>,
+        reports: Vec<(String, Value)>,
+    }
+    let forge_state = Arc::new(Mutex::new(ForgeState::default()));
+    {
+        let mut st = forge_state.lock().unwrap();
+        st.claims.push_back(json!({
+            "check": { "id": "chk-denied", "name": "dind-job", "pipelineRunId": "run-policy", "sha": sha },
+            "repository": "acme/demo",
+            "gitCloneUrl": "https://example.invalid/repo.git",
+            "sha": sha,
+            "imageDigest": img,
+            "platform": "linux/amd64",
+            "uses": [],
+            "services": [
+                { "name": "dind", "image": "docker:27-dind", "privileged": true }
+            ],
+            "cores": 2,
+            "memoryGb": 4,
+            "timeoutSeconds": 60,
+            "leaseToken": "lease-denied"
+        }));
+        st.claims.push_back(json!({
+            "check": { "id": "chk-ok", "name": "smoke", "pipelineRunId": "run-policy", "sha": sha },
+            "repository": "acme/demo",
+            "gitCloneUrl": "https://example.invalid/repo.git",
+            "sha": sha,
+            "imageDigest": img,
+            "platform": "linux/amd64",
+            "uses": [],
+            "cores": 2,
+            "memoryGb": 4,
+            "timeoutSeconds": 60,
+            "leaseToken": "lease-ok"
+        }));
+    }
+
+    let f_st = Arc::clone(&forge_state);
+    let forge_url = start_mock_server(move |req| {
+        let mut st = f_st.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/runners/register") => (
+                201,
+                "application/json".into(),
+                json!({ "data": { "id": "runner-policy" }, "meta": { "requestId": "req-reg" } })
+                    .to_string(),
+            ),
+            ("POST", "/api/runners/claim") => {
+                let req_val: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+                st.claim_requests.push(req_val);
+                let next = st.claims.pop_front().unwrap_or(Value::Null);
+                (
+                    200,
+                    "application/json".into(),
+                    json!({ "data": next, "meta": { "requestId": "req-claim" } }).to_string(),
+                )
+            }
+            ("POST", p) if p.ends_with("/report") => {
+                let id = p
+                    .trim_start_matches("/api/checks/")
+                    .trim_end_matches("/report")
+                    .to_string();
+                let val: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+                st.reports.push((id.clone(), val));
+                (
+                    200,
+                    "application/json".into(),
+                    json!({ "data": { "id": id }, "meta": { "requestId": "req-report" } })
+                        .to_string(),
+                )
+            }
+            ("POST", p) if p.ends_with("/log") => (
+                200,
+                "application/json".into(),
+                json!({ "data": { "nextOffset": 0, "bytesStored": 0 }, "meta": { "requestId": "req-log" } })
+                    .to_string(),
+            ),
+            ("POST", p) if p.ends_with("/heartbeat") => (
+                200,
+                "application/json".into(),
+                json!({ "data": { "ok": true }, "meta": { "requestId": "req-hb" } }).to_string(),
+            ),
+            _ => (
+                404,
+                "application/json".into(),
+                json!({ "error": "not found" }).to_string(),
+            ),
+        }
+    })
+    .await;
+
+    #[derive(Default)]
+    struct PodsState {
+        next_exec: usize,
+        deleted_pods: Vec<String>,
+    }
+    let pods_state = Arc::new(Mutex::new(PodsState::default()));
+    let p_st = Arc::clone(&pods_state);
+    let pods_url = start_mock_server(move |req| {
+        let mut st = p_st.lock().unwrap();
+        let (path_only, _) = req.path.split_once('?').unwrap_or((req.path.as_str(), ""));
+        match (req.method.as_str(), path_only) {
+            ("GET", "/api/v1/capabilities") => (
+                200,
+                "application/json".into(),
+                json!({
+                    "data": { "profiles": [{ "profileId": "sandbox-restricted" }] },
+                    "meta": { "requestId": "req-caps" }
+                })
+                .to_string(),
+            ),
+            ("POST", "/api/v1/templates") => (
+                201,
+                "application/json".into(),
+                json!({
+                    "data": { "id": "tpl-1", "name": "n", "digest": "d", "imageRef": "local:shell" },
+                    "meta": { "requestId": "req-tpl" }
+                })
+                .to_string(),
+            ),
+            ("POST", "/api/v1/pods") => {
+                let req_val: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+                let asks_privileged = req_val
+                    .get("services")
+                    .and_then(Value::as_array)
+                    .is_some_and(|svcs| {
+                        svcs.iter()
+                            .any(|s| s.get("privileged").and_then(Value::as_bool) == Some(true))
+                    });
+                if asks_privileged {
+                    return (
+                        403,
+                        "application/json".into(),
+                        json!({
+                            "title": "Forbidden",
+                            "status": 403,
+                            "code": "policy_denied",
+                            "detail": "sidecar 'dind' requests privileged=true, which is disallowed by sandbox policy"
+                        })
+                        .to_string(),
+                    );
+                }
+                (
+                    202,
+                    "application/json".into(),
+                    json!({ "data": { "podId": "pod-ok-1" }, "meta": { "requestId": "req-pod" } })
+                        .to_string(),
+                )
+            }
+            ("GET", "/api/v1/pods/pod-ok-1") => (
+                200,
+                "application/json".into(),
+                json!({
+                    "data": { "id": "pod-ok-1", "state": "running", "runtimeEpoch": 1, "readiness": { "commandsReady": true } },
+                    "meta": { "requestId": "req-get" }
+                })
+                .to_string(),
+            ),
+            ("DELETE", p) if p.starts_with("/api/v1/pods/") => {
+                let id = p.trim_start_matches("/api/v1/pods/").to_string();
+                st.deleted_pods.push(id.clone());
+                (
+                    200,
+                    "application/json".into(),
+                    json!({ "data": { "podId": id, "state": "terminated" }, "meta": { "requestId": "req-del" } })
+                        .to_string(),
+                )
+            }
+            ("GET", "/api/v1/pods/pod-ok-1/files") => (
+                200,
+                "application/json".into(),
+                json!({
+                    "data": { "path": "repo/ci/tasks.json", "contentBase64": task_file_b64 },
+                    "meta": { "requestId": "req-file" }
+                })
+                .to_string(),
+            ),
+            ("POST", "/api/v1/pods/pod-ok-1/executions") => {
+                st.next_exec += 1;
+                let id = format!("exec-{}", st.next_exec);
+                (
+                    201,
+                    "application/json".into(),
+                    json!({ "data": { "id": id, "state": "running" }, "meta": { "requestId": "req-exec" } })
+                        .to_string(),
+                )
+            }
+            ("GET", p) if p.starts_with("/api/v1/pods/pod-ok-1/executions/") && !p.ends_with("/events") => {
+                let id = p.rsplit('/').next().unwrap_or("exec-1");
+                (
+                    200,
+                    "application/json".into(),
+                    json!({
+                        "data": { "id": id, "state": "exited", "exitCode": 0 },
+                        "meta": { "requestId": "req-estat" }
+                    })
+                    .to_string(),
+                )
+            }
+            ("GET", p) if p.ends_with("/events") => {
+                (200, "text/event-stream".into(), String::new())
+            }
+            _ => (
+                404,
+                "application/json".into(),
+                json!({ "error": "not found" }).to_string(),
+            ),
+        }
+    })
+    .await;
+
+    let store = TempDir::new("policy-denied-store");
+    let cfg = RunnerConfig {
+        executor: ExecutorMode::Sandbox,
+        forge_url: forge_url.clone(),
+        forge_token: None,
+        pods_url: pods_url.clone(),
+        pods_token: None,
+        pods_template_id: None,
+        pods_image_ref: "local:shell".into(),
+        pods_trust_class: "untrusted".into(),
+        pods_base_id: None,
+        cache_mounts: Vec::new(),
+        toolchain_digest: None,
+        host_workdir: None,
+        host_env_allow: Vec::new(),
+        name: "policy-runner".into(),
+        trust_class: "untrusted-ci".into(),
+        platform: "linux/amd64".into(),
+        section: "runner".into(),
+        task_file: "ci/tasks.json".into(),
+        plan_bin: "superschematic".into(),
+        plan_image_digest: None,
+        output_store: store.path().to_path_buf(),
+        output_store_url: None,
+        output_store_token: None,
+        gcs_metadata_url: None,
+        listen_addr: None,
+        inline_file_limit_bytes: DEFAULT_INLINE_FILE_LIMIT_BYTES,
+        workspace_dir: "/workspace".into(),
+        image_map: BTreeMap::new(),
+        cores: 2,
+        memory_gb: 4,
+        max_concurrency: 1,
+        labels: vec![],
+        poll_interval_ms: 5,
+        git_mode: GitMode::Clone,
+        pod_ready_timeout_secs: 30,
+        once: true,
+    };
+
+    let mut runner = Runner::with_clients(
+        cfg,
+        ForgeClient::new(&forge_url, None).unwrap(),
+        PodsClient::new(&pods_url, None)
+            .unwrap()
+            .with_poll_interval(Duration::from_millis(5)),
+    );
+    let processed = runner
+        .run()
+        .await
+        .expect("runner must stay alive and drain subsequent checks after pod 403 policy_denied");
+    assert_eq!(processed, 2);
+
+    let f_st = forge_state.lock().unwrap();
+    assert_eq!(f_st.reports.len(), 2);
+
+    let (denied_id, denied_report) = &f_st.reports[0];
+    assert_eq!(denied_id, "chk-denied");
+    assert_eq!(denied_report["result"], "errored");
+    let summary = denied_report["summary"].as_str().unwrap_or("");
+    assert!(
+        summary.contains("runner error:")
+            && summary.contains("403")
+            && summary.contains("policy_denied")
+            && summary.contains("privileged=true"),
+        "expected policy_denied details in errored summary, got: {summary:?}"
+    );
+    assert_eq!(denied_report["evidence"]["fetchedSha"], sha);
+    assert_eq!(denied_report["evidence"]["snapshot"], "unprovisioned");
+    assert_eq!(denied_report["evidence"]["sandbox"], "sandbox-restricted");
+
+    let (ok_id, ok_report) = &f_st.reports[1];
+    assert_eq!(ok_id, "chk-ok");
+    assert_eq!(ok_report["result"], "passed");
+
+    // Verify the second claim saw full freed resources after the errored check finished.
+    assert!(f_st.claim_requests.len() >= 2);
+    assert_eq!(f_st.claim_requests[1]["freeCores"], 2);
+    assert_eq!(f_st.claim_requests[1]["freeMemoryGb"], 4);
+
+    let p_st = pods_state.lock().unwrap();
+    assert_eq!(p_st.deleted_pods, vec!["pod-ok-1"]);
+}

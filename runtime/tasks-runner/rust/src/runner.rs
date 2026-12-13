@@ -448,7 +448,7 @@ impl Runner {
         let runner_id = self.runner_id.clone().expect("bootstrapped runner_id");
         let ctx = self.worker_context()?;
 
-        let mut join_set: JoinSet<(u32, u32, Result<(), Error>)> = JoinSet::new();
+        let mut join_set: JoinSet<JoinedCheck> = JoinSet::new();
         let mut in_flight_cores: u32 = 0;
         let mut in_flight_memory_gb: u32 = 0;
         let mut processed = 0usize;
@@ -532,7 +532,7 @@ impl Runner {
         &self,
         runner_id: &str,
         ctx: &Arc<WorkerContext>,
-        join_set: &mut JoinSet<(u32, u32, Result<(), Error>)>,
+        join_set: &mut JoinSet<JoinedCheck>,
         in_flight_cores: &mut u32,
         in_flight_memory_gb: &mut u32,
         first_error: &mut Option<Error>,
@@ -568,8 +568,16 @@ impl Runner {
             *in_flight_memory_gb = in_flight_memory_gb.saturating_add(req_mem);
             let worker_ctx = Arc::clone(ctx);
             join_set.spawn(async move {
-                let res = worker_ctx.execute_claimed_check(&claim).await;
-                (req_cores, req_mem, res)
+                let check_id = claim.check.id.clone();
+                let task_name = claim.check.name.clone();
+                let result = worker_ctx.execute_claimed_check(&claim).await;
+                JoinedCheck {
+                    req_cores,
+                    req_mem,
+                    check_id,
+                    task_name,
+                    result,
+                }
             });
         }
     }
@@ -581,24 +589,31 @@ impl Runner {
     }
 }
 
+struct JoinedCheck {
+    req_cores: u32,
+    req_mem: u32,
+    check_id: String,
+    task_name: String,
+    result: Result<(), Error>,
+}
+
 fn record_joined_check(
-    joined: Result<(u32, u32, Result<(), Error>), tokio::task::JoinError>,
+    joined: Result<JoinedCheck, tokio::task::JoinError>,
     in_flight_cores: &mut u32,
     in_flight_memory_gb: &mut u32,
     processed: &mut usize,
     first_error: &mut Option<Error>,
 ) {
     match joined {
-        Ok((req_cores, req_mem, res)) => {
-            *in_flight_cores = in_flight_cores.saturating_sub(req_cores);
-            *in_flight_memory_gb = in_flight_memory_gb.saturating_sub(req_mem);
-            match res {
-                Ok(()) => *processed += 1,
-                Err(err) => {
-                    if first_error.is_none() {
-                        *first_error = Some(err);
-                    }
-                }
+        Ok(done) => {
+            *in_flight_cores = in_flight_cores.saturating_sub(done.req_cores);
+            *in_flight_memory_gb = in_flight_memory_gb.saturating_sub(done.req_mem);
+            *processed += 1;
+            if let Err(err) = done.result {
+                eprintln!(
+                    "warning: check {} ({}) errored: {err}",
+                    done.check_id, done.task_name
+                );
             }
         }
         Err(join_err) => {
@@ -665,6 +680,15 @@ impl WorkerContext {
                 );
                 prov_span.end();
                 lease_guard.stop().await;
+                self.report_errored_check(
+                    claim,
+                    start,
+                    "unprovisioned",
+                    &err,
+                    parent_ctx.as_ref(),
+                    &pool,
+                )
+                .await;
                 root_span.set_str("ci.check.outcome", "errored");
                 root_span.set_error(err.to_string());
                 self.record_check_or_plan_metrics(
@@ -727,48 +751,8 @@ impl WorkerContext {
             }
             Err(err) => {
                 // Best-effort error report so the check does not hang in running state.
-                let mut report_span = self
-                    .telemetry
-                    .start_span("ci.check.report", parent_ctx.as_ref());
-                if let Err(rep_err) = self
-                    .forge
-                    .report_check(
-                        &claim.check.id,
-                        ReportCheckInput {
-                            lease_token: claim.lease_token.clone(),
-                            result: CheckResult::Errored,
-                            summary: format!("runner error: {err}"),
-                            runner_seconds: elapsed_seconds(start),
-                            image_digest: claim
-                                .image_digest
-                                .clone()
-                                .or_else(|| self.config.plan_image_digest.clone()),
-                            toolchain: claim.toolchain.clone(),
-                            platform: Some(
-                                claim
-                                    .platform
-                                    .clone()
-                                    .unwrap_or_else(|| self.config.platform.clone()),
-                            ),
-                            evidence: AttestationEvidence {
-                                fetched_sha: claim.sha.clone(),
-                                snapshot: pod_id.clone(),
-                                sandbox: self.sandbox_profile.clone(),
-                            },
-                            outputs: Vec::new(),
-                        },
-                    )
-                    .await
-                {
-                    report_span.set_error(rep_err.to_string());
-                }
-                self.telemetry.record_phase_duration(
-                    report_span.elapsed_secs(),
-                    "check.report",
-                    &pool,
-                    false,
-                );
-                report_span.end();
+                self.report_errored_check(claim, start, &pod_id, &err, parent_ctx.as_ref(), &pool)
+                    .await;
 
                 root_span.set_str("ci.check.outcome", "errored");
                 root_span.set_error(err.to_string());
@@ -783,6 +767,57 @@ impl WorkerContext {
                 Err(err)
             }
         }
+    }
+
+    async fn report_errored_check(
+        &self,
+        claim: &CheckClaim,
+        start: Instant,
+        snapshot: &str,
+        err: &Error,
+        parent_ctx: Option<&TraceContext>,
+        pool: &str,
+    ) {
+        let mut report_span = self.telemetry.start_span("ci.check.report", parent_ctx);
+        if let Err(rep_err) = self
+            .forge
+            .report_check(
+                &claim.check.id,
+                ReportCheckInput {
+                    lease_token: claim.lease_token.clone(),
+                    result: CheckResult::Errored,
+                    summary: format!("runner error: {err}"),
+                    runner_seconds: elapsed_seconds(start),
+                    image_digest: claim
+                        .image_digest
+                        .clone()
+                        .or_else(|| self.config.plan_image_digest.clone()),
+                    toolchain: claim.toolchain.clone(),
+                    platform: Some(
+                        claim
+                            .platform
+                            .clone()
+                            .unwrap_or_else(|| self.config.platform.clone()),
+                    ),
+                    evidence: AttestationEvidence {
+                        fetched_sha: claim.sha.clone(),
+                        snapshot: snapshot.to_string(),
+                        sandbox: self.sandbox_profile.clone(),
+                    },
+                    outputs: Vec::new(),
+                },
+            )
+            .await
+        {
+            report_span.set_error(rep_err.to_string());
+        }
+        self.telemetry.record_phase_duration(
+            report_span.elapsed_secs(),
+            "check.report",
+            pool,
+            false,
+        );
+        report_span.end();
     }
 
     fn record_check_or_plan_metrics(
