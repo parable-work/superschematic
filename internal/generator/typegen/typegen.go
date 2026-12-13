@@ -63,6 +63,11 @@ type ScalarInfo struct {
 	// that must be parsed into this module's int64-backed scalar alias.
 	ParseAsInt64 bool
 
+	// ParseAsFloat64 means the superscalar parse target returns a
+	// canonical string that must be parsed into this module's
+	// float64-backed scalar alias, such as Generic.Probability.
+	ParseAsFloat64 bool
+
 	// ParseCanonical means the parse target reads the scalar core's
 	// canonical text of the input, not the input: superscalar's
 	// ParseDuration reads the text with Go's duration parser, which refuses
@@ -425,6 +430,7 @@ type ModuleOutput struct {
 	HasVersionedTypes        bool
 	HasShapeDispatchedUnions bool
 	HasInt64ScalarParsers    bool
+	HasFloat64ScalarParsers  bool
 	HasJSONScalarParsers     bool
 
 	// IndirectModuleDependencies are the Go types modules this module
@@ -583,6 +589,9 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	for _, scalar := range output.Scalars {
 		if scalar.ParseAsInt64 {
 			output.HasInt64ScalarParsers = true
+		}
+		if scalar.ParseAsFloat64 {
+			output.HasFloat64ScalarParsers = true
 		}
 		// A JSON scalar without a Parse function (no ParseTarget) calls no
 		// json function, so it needs no encoding/json import.
@@ -883,6 +892,7 @@ func convertScalars(codegenScalars []codegen.ScalarInfo) []ScalarInfo {
 		}
 		scalar.ParseTarget = scalarLibParseTarget(scalar)
 		scalar.ParseAsInt64 = scalar.ParseTarget != "" && scalar.Traits.IsIntegerLike
+		scalar.ParseAsFloat64 = scalar.ParseTarget != "" && !scalar.ParseAsInt64 && !scalar.HasCustomParse && isGoFloatScalar(scalar)
 		scalar.ParseCanonical = scalar.ParseTarget == "ParseDuration"
 		scalar.ParseAsJSON = (scalar.HasCustomParse && scalar.Traits.IsJSONLike) || scalar.Traits.StructuredJSON != ""
 		scalars[i] = scalar
@@ -919,6 +929,9 @@ func scalarLibParseTarget(scalar ScalarInfo) string {
 		return "Parse" + scalar.Tokens.Symbol
 	}
 	if scalar.GoType == "int64" && scalar.Primitive == ir.LanguageNumber {
+		return "Parse" + scalar.Tokens.Symbol
+	}
+	if isGoFloatScalar(scalar) {
 		return "Parse" + scalar.Tokens.Symbol
 	}
 	if scalar.Traits.IsUUIDLike {
@@ -1455,4 +1468,15 @@ func unwrapGoType(goType string) string {
 		}
 	}
 	return s
+}
+
+// isGoFloatScalar reports whether scalar is a number scalar whose catalog
+// primitive is a float, such as Generic.Float64 or Generic.Probability.
+// The binding's Parse<Symbol> returns its canonical text, which
+// Parse<Symbol> here reads with strconv.ParseFloat, so the env loader's
+// Parse call (D162 "parse") has a function to call for it, as it has for
+// an int64 scalar.
+func isGoFloatScalar(scalar ScalarInfo) bool {
+	return scalar.Primitive == ir.LanguageNumber && scalar.Traits.IsFloatLike && !scalar.Traits.IsIntegerLike &&
+		!scalar.Traits.IsObjectLike && !scalar.Traits.IsJSONLike && scalar.Traits.StructuredJSON == ""
 }

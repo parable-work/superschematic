@@ -29,9 +29,7 @@ import (
 // hostileGoBuildGaps are generated Go modules the Go check leaves out, with
 // why: a gap of the generator that no schema text causes, which the same
 // fixture shows unmutated.
-var hostileGoBuildGaps = map[string]string{
-	"api/fixture-env-python": "its config.go calls types.ParseGenericProbability, which the types module does not declare",
-}
+var hostileGoBuildGaps = map[string]string{}
 
 // hostileSQLTables are the @table names hostileSQLNames gives the DB
 // tables, in order: reserved words and mixed case, which every statement
