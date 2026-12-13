@@ -111,7 +111,7 @@ superschematic-tasks-runner --forge-url ... --pods-url ... --once
 | Exit status | When |
 | --- | --- |
 | `0` | `--once` drained the queue, or a `SIGINT` or `SIGTERM` drain finished |
-| `1` | Bootstrap or a claim failed, or a check failed for a reason of the runner's own (below), after the checks in flight finished |
+| `1` | Bootstrap or a claim failed, or a worker task panicked, after the checks in flight finished |
 | `2` | A flag or an environment variable is invalid, or the configuration is incomplete |
 
 ## A check's life
@@ -152,13 +152,13 @@ the forge, and on a pass captures every declared output. The result is
 when the command did not exit (a timeout, a cancellation, a lost pod). The
 timeout is the claim's `timeoutSeconds`, 1800 seconds when absent.
 
-**Errors.** When staging, restoring, capturing or reporting fails, the
-runner removes the pod or workspace and reports the check `errored` with
-`runner error: <message>` as its summary. A pod the backend would not create
-is not reported: the check's lease is left to expire. Either way the runner
-then stops claiming, waits for the checks in flight, and exits with status
-`1`. A task command that fails is not such an error: the check is reported
-`failed` and the runner goes on.
+**Errors.** When pod creation, staging, restoring, capturing or reporting
+fails for a check, the runner removes any created pod or workspace, reports
+the check `errored` with `runner error: <message>` as its summary, logs a
+warning, releases the check's cores and memory, and stays alive to claim
+subsequent checks. A task command that exits non-zero is reported `failed`
+and the runner goes on. Bootstrap failures, claim failures, and worker panics
+remain fatal (exit status `1`).
 
 **Drain.** On `SIGINT` or `SIGTERM` the runner stops claiming, turns
 `/readyz` to `503`, finishes the checks in flight, removes their pods, and
@@ -216,8 +216,8 @@ image. `--pods-url` is not needed.
   `errored` when the claim names an image, sidecar `services`, credential
   bindings, a `platform` other than `--platform`, or a `toolchain` other
   than `--toolchain-digest` (or any toolchain when no digest is
-  configured). A refusal is a runner error, as above: the runner then stops
-  claiming and exits with status `1`.
+  configured), logs a warning, releases the check's resources, and keeps
+  claiming subsequent checks.
 - **Workspace.** Each check gets its own directory under `--host-workdir`
   (`<output-store>/work` unless given) holding `repo`, `.task-outputs`,
   `.task-uses` and `tmp`, removed when the check ends.
