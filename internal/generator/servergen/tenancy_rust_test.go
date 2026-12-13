@@ -207,6 +207,7 @@ func generateTenancyRustFixtures(
 	withIdentity bool,
 	pathSlugKey bool,
 	withWorker bool,
+	mutateDB ...func(*ir.Schema),
 ) (*ir.Schema, *ir.Schema, *apigen.APIOutput, *rustrestgen.APIOutput, *envgen.ConfigOutput, string) {
 	t.Helper()
 	names := naming.Default()
@@ -214,6 +215,9 @@ func generateTenancyRustFixtures(
 	clock := codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 
 	db := tenancyRustDBSchema(withIdentity, pathSlugKey)
+	for _, mutate := range mutateDB {
+		mutate(db)
+	}
 	api := tenancyRustAPISchema(mode, withIdentity, withWorker)
 
 	dbTypesDir := filepath.Join(root, "types", "rust", "saas-db")
@@ -926,5 +930,57 @@ func TestRustTenancyQueriesQuoteIdentifiers(t *testing.T) {
 	}
 	if got, want := api.TenancyKeyQuery(), `SELECT CAST("Key""x" AS TEXT) FROM "user" WHERE CAST("Key""x" AS TEXT) = $1 LIMIT 1`; got != want {
 		t.Errorf("TenancyKeyQuery() = %s, want %s", got, want)
+	}
+}
+
+// TestTenancyRustLookupUsesTableName holds the Rust tenant lookup to the
+// tenant table's SQL name, the name @table gives it (D85), not its type
+// name in snake case.
+func TestTenancyRustLookupUsesTableName(t *testing.T) {
+	root := t.TempDir()
+	_, _, routes, rustAPI, cfg, apiDir := generateTenancyRustFixtures(
+		t, root, ir.TenancyResolveHost, false, false, false, false,
+		func(db *ir.Schema) { db.Types["Workspace"].SQLName = "tenant_workspaces" },
+	)
+	if got, want := routes.TenantTableSQL, "tenant_workspaces"; got != want {
+		t.Fatalf("routes.TenantTableSQL = %q, want %q", got, want)
+	}
+	srvDir := filepath.Join(root, "server", "saas-stack", "saas-server")
+	srv, err := servergen.PlanRust(servergen.RustInput{
+		Stack:      "saas-stack",
+		Server:     "saas-server",
+		Dir:        srvDir,
+		OutputRoot: root,
+		Naming:     naming.Default(),
+		Paths:      testpaths.Local(t),
+		APIs: []servergen.RustAPIInput{
+			{
+				Output: rustAPI,
+				Routes: routes,
+				Config: cfg,
+				Dir:    apiDir,
+				Implementation: servergen.RustImplementation{
+					Crate: "saas-api-impl",
+					Lib:   "saas_api_impl",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanRust: %v", err)
+	}
+	if err := servergen.WriteRust(srv, srvDir); err != nil {
+		t.Fatalf("WriteRust: %v", err)
+	}
+	mainBytes, err := os.ReadFile(filepath.Join(srvDir, servergen.RustMainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainRS := string(mainBytes)
+	if want := `SELECT CAST(id AS TEXT) FROM tenant_workspaces WHERE LOWER(host) = LOWER($1) LIMIT 1`; !strings.Contains(mainRS, want) {
+		t.Errorf("main.rs missing %q:\n%s", want, mainRS)
+	}
+	if strings.Contains(mainRS, "FROM workspace ") {
+		t.Errorf("main.rs still reads the tenant from workspace:\n%s", mainRS)
 	}
 }

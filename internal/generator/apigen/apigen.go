@@ -655,12 +655,15 @@ type APIOutput struct {
 	FailClosedOnUnknownHost bool
 	TenancyIssuerClaim      string
 	TenantTable             string
-	TenantHostField         string
-	TenantHostColumn        string
-	TenantKeyField          string
-	TenantKeyColumn         string
-	TenantKeyIsUUID         bool
-	TenantGlobalTables      []TenantGlobalTable
+	// TenantTableSQL is the tenant table's SQL name: the name @table gives
+	// it (D85), else its name in snake case.
+	TenantTableSQL     string
+	TenantHostField    string
+	TenantHostColumn   string
+	TenantKeyField     string
+	TenantKeyColumn    string
+	TenantKeyIsUUID    bool
+	TenantGlobalTables []TenantGlobalTable
 
 	// ConformanceTrace arms the router's runtime conformance seams (#928).
 	ConformanceTrace bool
