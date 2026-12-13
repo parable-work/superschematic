@@ -2,7 +2,6 @@ package envgen_test
 
 import (
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,14 +9,13 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/loader"
 )
 
 // These tests load fixtures through the loader, which imports the registry,
 // which imports apigen and so envgen; an in-package test would be an import
 // cycle, so they run as an external test package.
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 const fixturesDir = "../../loader/tsreader/testdata/services"
 
@@ -149,7 +147,7 @@ func TestWriteConfigGolden(t *testing.T) {
 		}
 
 		goldenPath := filepath.Join("testdata", "golden", "fixture-general", name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 				t.Fatalf("mkdir golden: %v", err)
 			}

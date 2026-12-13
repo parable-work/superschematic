@@ -12,6 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/permcatalog"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -110,7 +111,7 @@ func TestWriteAPIGoldenApprovals(t *testing.T) {
 			t.Fatalf("read generated %s: %v", name, err)
 		}
 		goldenPath := filepath.Join(goldenDir, name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(goldenDir, 0o755); err != nil {
 				t.Fatal(err)
 			}

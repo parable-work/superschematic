@@ -15,6 +15,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -102,7 +103,7 @@ func TestWriteAPIGoldenBehaviorPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden := filepath.Join("testdata", "golden", poolAPI, BehaviorWorkersFile)
-	if *update {
+	if goldentest.Updating() {
 		if err := os.WriteFile(golden, got, 0o644); err != nil {
 			t.Fatal(err)
 		}

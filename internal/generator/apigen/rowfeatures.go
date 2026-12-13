@@ -117,7 +117,7 @@ func (e EndpointInfo) RowFeatureRoutes() string {
 	if e.RowFeatureOperation() == nil {
 		return ""
 	}
-	return lowerFirst(codegen.ToPascalCase(e.Namespace)) + "RowFeatures"
+	return codegen.LowerFirst(codegen.ToPascalCase(e.Namespace)) + "RowFeatures"
 }
 
 // RowFeatureRouteTypes are the types of rowfeatures.go that serve the

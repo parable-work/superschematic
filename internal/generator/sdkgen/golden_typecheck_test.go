@@ -13,6 +13,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen/sdktest"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -215,8 +216,8 @@ func TestEveryGoldenSDKTypeChecks(t *testing.T) {
 		if err := WriteSDKWithTools(sdkOutput, golden.apiOutput, sdkDir, golden.clock); err != nil {
 			t.Fatalf("%s: WriteSDKWithTools: %v", name, err)
 		}
-		if !*update {
-			for _, file := range listFiles(t, filepath.Join("testdata", "golden", name)) {
+		if !goldentest.Updating() {
+			for _, file := range goldentest.ListFiles(t, filepath.Join("testdata", "golden", name)) {
 				got, err := os.ReadFile(filepath.Join(sdkDir, file))
 				if err != nil {
 					t.Fatalf("%s: read generated %s: %v", name, file, err)

@@ -18,7 +18,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -128,11 +129,7 @@ func PostgresRow(columns map[string]string, row json.RawMessage) (json.RawMessag
 	if !ok {
 		return nil, errors.New("canonical: a row is a JSON object")
 	}
-	names := make([]string, 0, len(members))
-	for name := range members {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(members))
 	var buf bytes.Buffer
 	buf.WriteByte('{')
 	for i, name := range names {
@@ -295,11 +292,7 @@ func writeJSON(buf *bytes.Buffer, value any) error {
 		}
 		buf.WriteByte(']')
 	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for key := range v {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(v))
 		buf.WriteByte('{')
 		for i, key := range keys {
 			if i > 0 {

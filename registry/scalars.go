@@ -181,11 +181,7 @@ func ScalarCatalogWithUploads(catalog ScalarCatalog, uploads map[string]ScalarUp
 	if catalog == nil {
 		return nil, fmt.Errorf("registry: upload metadata declared on a nil scalar catalog")
 	}
-	names := make([]string, 0, len(uploads))
-	for name := range uploads {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(uploads))
 	for _, name := range names {
 		if _, ok := catalog.Scalar(name); !ok {
 			return nil, fmt.Errorf("registry: upload metadata declared on %s, which the scalar catalog does not define", name)
@@ -253,11 +249,7 @@ func ScalarCatalogWithRawBodyChecks(catalog ScalarCatalog, checks map[string]Sca
 	if catalog == nil {
 		return nil, fmt.Errorf("registry: raw-body checks declared on a nil scalar catalog")
 	}
-	names := make([]string, 0, len(checks))
-	for name := range checks {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(checks))
 	for _, name := range names {
 		if _, ok := catalog.Scalar(name); !ok {
 			return nil, fmt.Errorf("registry: raw-body check declared on %s, which the scalar catalog does not define", name)
@@ -341,11 +333,7 @@ func ScalarCatalogWithNpmPackages(catalog ScalarCatalog, packages map[string]str
 			namespaces[namespace] = true
 		}
 	}
-	keys := make([]string, 0, len(packages))
-	for namespace := range packages {
-		keys = append(keys, namespace)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(packages))
 	for _, namespace := range keys {
 		pkg := packages[namespace]
 		if !namespaces[namespace] {

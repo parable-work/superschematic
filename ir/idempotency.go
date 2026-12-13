@@ -1,6 +1,9 @@
 package ir
 
-import "sort"
+import (
+	"maps"
+	"slices"
+)
 
 // Idempotency keys (D140). An operation declared @idempotent answers a
 // repeated call what the first one answered: a caller sends
@@ -97,11 +100,7 @@ func (s *Schema) IdempotencyKeysTable() *TypeDef {
 	if s == nil {
 		return nil
 	}
-	names := make([]string, 0, len(s.Types))
-	for name := range s.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(s.Types))
 	for _, name := range names {
 		if td := s.Types[name]; td != nil && td.IdempotencyKeys != nil {
 			return td

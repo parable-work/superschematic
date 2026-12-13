@@ -1645,7 +1645,7 @@ func (p *Provisioner) installWorkspace(ctx context.Context, outputRoot, bun stri
 	if done {
 		return nil
 	}
-	leftOut, err := workspaceLeftOut(outputRoot)
+	leftOut, err := tsgen.WorkspaceLeftOut(outputRoot)
 	if err != nil {
 		return fmt.Errorf("local: no Bun workspace at %s, whose package.json the stack's build writes for its TypeScript servers (docs/stack-model.md, section 8.6): %w", outputRoot, err)
 	}
@@ -1669,31 +1669,6 @@ func (p *Provisioner) installWorkspace(ctx context.Context, outputRoot, bun stri
 	p.installed[outputRoot] = true
 	p.mu.Unlock()
 	return nil
-}
-
-// workspaceLeftOut returns the members the Bun workspace's root in
-// outputRoot leaves out, as its `!` patterns name them, which the build
-// writes for the implementations and sites whose generated packages the
-// output root lacks (tsgen.WorkspaceLeftOut, which the provisioner, apart
-// from the generators, does not import).
-func workspaceLeftOut(outputRoot string) ([]string, error) {
-	data, err := os.ReadFile(filepath.Join(outputRoot, "package.json"))
-	if err != nil {
-		return nil, err
-	}
-	var manifest struct {
-		Workspaces []string `json:"workspaces"`
-	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, pattern := range manifest.Workspaces {
-		if member, ok := strings.CutPrefix(pattern, "!"); ok {
-			out = append(out, member)
-		}
-	}
-	return out, nil
 }
 
 // runOutputs are the outputs a process's env references resolve against:

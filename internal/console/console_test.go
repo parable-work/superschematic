@@ -1,17 +1,15 @@
 package console_test
 
 import (
-	"bytes"
 	"encoding/json"
-	"flag"
 	"github.com/parable-work/superschematic/internal/generator"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/console"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stack"
 	"github.com/parable-work/superschematic/internal/stack/local"
@@ -19,8 +17,6 @@ import (
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
-
-var update = flag.Bool("update", false, "rewrite the golden files")
 
 // shopEnvironment resolves stacktest's shop stack in a Dev environment on
 // the local target, and reads it back as environment.json holds it.
@@ -119,7 +115,7 @@ func TestDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkGolden(t, filepath.Join("testdata", "shop-dev.json"), append(data, '\n'))
+	goldentest.File(t, filepath.Join("testdata", "shop-dev.json"), append(data, '\n'))
 
 	if len(env.Databases) != 1 || len(env.Databases[0].Services) != 1 {
 		t.Fatalf("databases: %+v", env.Databases)
@@ -205,26 +201,5 @@ func TestDescribeRefuses(t *testing.T) {
 	}
 	if _, err := console.Describe(nil, nil); err == nil {
 		t.Error("no environment was described")
-	}
-}
-
-// checkGolden compares got with the golden file at path, which -update
-// rewrites.
-func checkGolden(t *testing.T, path string, got []byte) {
-	t.Helper()
-	if *update {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, got, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("%v (run with -update to write it)", err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Errorf("output differs from %s; run with -update and review the diff:\n%s", path, got)
 	}
 }

@@ -65,7 +65,7 @@ func (r Run) Check() error {
 		}
 	}
 	for _, param := range slices.Sorted(maps.Keys(r.Parameters)) {
-		if !containsString(env.Parameters, param) {
+		if !slices.Contains(env.Parameters, param) {
 			return fmt.Errorf("environment %s has no parameter %s (its parameters: %v)", env.Environment, param, env.Parameters)
 		}
 	}

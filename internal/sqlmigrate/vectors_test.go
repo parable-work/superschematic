@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -270,7 +271,7 @@ func TestRunnerVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if *update {
+	if goldentest.Updating() {
 		for _, rel := range existing {
 			if _, ok := files[rel]; !ok {
 				if err := os.Remove(filepath.Join(vectorsDir, rel)); err != nil {

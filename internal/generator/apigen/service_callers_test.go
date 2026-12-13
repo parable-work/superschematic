@@ -12,6 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -156,7 +157,7 @@ func TestOpenAPIWithoutServiceCallersHasNoServiceAuth(t *testing.T) {
 func TestOpenAPIServiceCallersGolden(t *testing.T) {
 	output := generateServiceAuthFixtureAPI(t)
 	golden := filepath.Join("testdata", "golden", serviceAuthAPI, "openapi.json")
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 			t.Fatal(err)
 		}

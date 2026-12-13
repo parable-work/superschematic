@@ -2,7 +2,8 @@ package apigen
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -50,11 +51,7 @@ func webhookInputShapes(output *APIOutput, snippet func(name string, data any) (
 	if len(seen) == 0 {
 		return nil, nil
 	}
-	names := make([]string, 0, len(seen))
-	for name := range seen {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(seen))
 	out := make([]WebhookInputShape, 0, len(names))
 	for _, name := range names {
 		out = append(out, WebhookInputShape{

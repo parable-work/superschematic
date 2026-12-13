@@ -14,6 +14,8 @@ package pygen
 import (
 	"embed"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -667,11 +669,7 @@ func collectModelRebuildTypes(output *ModuleOutput, importedEnumNames map[string
 	if len(depModules) == 0 {
 		return
 	}
-	modules := make([]string, 0, len(depModules))
-	for moduleName := range depModules {
-		modules = append(modules, moduleName)
-	}
-	sort.Strings(modules)
+	modules := slices.Sorted(maps.Keys(depModules))
 	output.UnionDependencyModules = modules
 }
 

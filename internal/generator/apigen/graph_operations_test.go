@@ -11,6 +11,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -362,7 +363,7 @@ func TestGraphOperationsOnAGoServer(t *testing.T) {
 			t.Fatalf("read generated %s: %v", name, err)
 		}
 		goldenPath := filepath.Join(goldenDir, name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(goldenDir, 0o755); err != nil {
 				t.Fatal(err)
 			}

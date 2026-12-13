@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -108,7 +109,7 @@ func aliasEnum(aliases []Alias, name, base, typeName, member string, anchored bo
 			named = typeName + "'s"
 		}
 		doc := strings.ReplaceAll(alias.Doc, An(base)+"'s", named)
-		enum := Enum{Name: name, Doc: name + " is " + lowerFirst(doc)}
+		enum := Enum{Name: name, Doc: name + " is " + codegen.LowerFirst(doc)}
 		seen := map[string]bool{}
 		for _, value := range strs {
 			member := MemberName(value)

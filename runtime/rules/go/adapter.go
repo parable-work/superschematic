@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math/big"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -1005,7 +1004,7 @@ func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Co
 			}
 		case step.Lock != nil:
 			for _, key := range step.Lock {
-				if contains(locks, key) {
+				if slices.Contains(locks, key) {
 					continue
 				}
 				if err := host.Store.Lock(ctx, key); err != nil {
@@ -1059,15 +1058,6 @@ func jsonText(value any) string {
 	return string(out)
 }
 
-func contains(list []string, item string) bool {
-	for _, each := range list {
-		if each == item {
-			return true
-		}
-	}
-	return false
-}
-
 // answerOf is the answer to one of the core's reads, through the store; a
 // kind of read the adapter does not take refuses the command as internal.
 // A holding read and a read across a table are answered as a linked read is.
@@ -1115,11 +1105,7 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 		// operation of the namespace runs over them (D77's primitive 3). The
 		// layout is one database's and the table's API authorizes, so none is
 		// left out (D103).
-		names := make([]string, 0, len(host.Layout.Types))
-		for name := range host.Layout.Types {
-			names = append(names, name)
-		}
-		sort.Strings(names)
+		names := slices.Sorted(maps.Keys(host.Layout.Types))
 		specs := []TypeSpec{}
 		for _, name := range names {
 			spec := host.Layout.Types[name].Spec
@@ -1367,11 +1353,7 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 			}
 			fences = append(fences, pf...)
 		case read.Request.Kind == ReadKindRows && read.Answer.Kind == ReadKindLinked && read.Answer.Linked != nil:
-			names := make([]string, 0, len(read.Request.Equal))
-			for name := range read.Request.Equal {
-				names = append(names, name)
-			}
-			sort.Strings(names)
+			names := slices.Sorted(maps.Keys(read.Request.Equal))
 			var baseValues []any
 			var baseConditions []string
 			impossible := false
@@ -2045,11 +2027,7 @@ type assignment struct {
 
 // sortedAssignments is a caller's columns, sorted by name.
 func sortedAssignments(columns map[string]any) []assignment {
-	names := make([]string, 0, len(columns))
-	for name := range columns {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(columns))
 	out := make([]assignment, len(names))
 	for i, name := range names {
 		out[i] = assignment{name, columns[name]}
@@ -2086,11 +2064,7 @@ func ownColumns(table *Table, dialect Dialect, own map[string]json.RawMessage, e
 	for _, column := range table.Own {
 		known[column.Field] = true
 	}
-	names := make([]string, 0, len(own))
-	for name := range own {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(own))
 	for _, name := range names {
 		if !known[name] && !isNull(own[name]) {
 			return nil, Internal("%s has no own field %s in the behaviors' layout", table.Type, name)
@@ -2113,21 +2087,13 @@ func ownColumns(table *Table, dialect Dialect, own map[string]json.RawMessage, e
 // ownedColumns is the owned columns a write sets, each use's declared
 // field by its layout column, in the layout's order; null clears one.
 func ownedColumns(table *Table, dialect Dialect, owned map[string]map[string]json.RawMessage) ([]assignment, error) {
-	uses := make([]string, 0, len(owned))
-	for useID := range owned {
-		uses = append(uses, useID)
-	}
-	sort.Strings(uses)
+	uses := slices.Sorted(maps.Keys(owned))
 	for _, useID := range uses {
 		use := useOf(table, useID)
 		if use == nil {
 			return nil, Internal("%s has no use %s in the behaviors' layout", table.Type, useID)
 		}
-		names := make([]string, 0, len(owned[useID]))
-		for name := range owned[useID] {
-			names = append(names, name)
-		}
-		sort.Strings(names)
+		names := slices.Sorted(maps.Keys(owned[useID]))
 		for _, name := range names {
 			if fieldOf(use, name) == nil {
 				return nil, Internal("%s's use %s (%s) has no field %s in the behaviors' layout", table.Type, useID, use.Behavior, name)

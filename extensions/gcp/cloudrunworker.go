@@ -501,11 +501,7 @@ func wakesEnv(v values, d ir.ResolvedDeployable) map[string]any {
 	}
 	token, _ := json.Marshal(ir.QueueWakeToken{URL: metadataTokenURL, Headers: map[string]string{metadataFlavor: metadataFlavorValue}})
 	parts := []any{"{"}
-	queues := make([]string, 0, len(byQueue))
-	for queue := range byQueue {
-		queues = append(queues, queue)
-	}
-	slices.Sort(queues)
+	queues := slices.Sorted(maps.Keys(byQueue))
 	for i, queue := range queues {
 		if i > 0 {
 			parts = append(parts, ",")

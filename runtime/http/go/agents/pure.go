@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -94,11 +95,11 @@ func NarrowReaches(role map[string][]string, party []map[string][]string) map[st
 	for typeName, paths := range role {
 		var kept []string
 		for _, path := range paths {
-			if contains(kept, path) {
+			if slices.Contains(kept, path) {
 				continue
 			}
 			for _, reach := range party {
-				if contains(reach[typeName], path) {
+				if slices.Contains(reach[typeName], path) {
 					kept = append(kept, path)
 					break
 				}
@@ -111,15 +112,6 @@ func NarrowReaches(role map[string][]string, party []map[string][]string) map[st
 	return out
 }
 
-func contains(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
-}
-
 // NarrowPermissions is the agent's permissions narrowed to those whom it
 // acts for holds (D158): each of the agent's that one of the actor's
 // covers, then each of the actor's that one of the agent's covers, the
@@ -127,7 +119,7 @@ func contains(list []string, s string) bool {
 func NarrowPermissions(agent, actor []string) []string {
 	out := []string{}
 	add := func(p string) {
-		if !contains(out, p) {
+		if !slices.Contains(out, p) {
 			out = append(out, p)
 		}
 	}

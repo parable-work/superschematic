@@ -1,12 +1,12 @@
 package local_test
 
 import (
-	"os"
 	"path/filepath"
-	"regexp"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/stack/local"
+	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/internal/toolsenv"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -15,16 +15,15 @@ import (
 // POSTGRES_VERSION in tools.env, the pgvector CI's vector tests run
 // against (D84).
 func TestVectorPostgresMatchesCIPin(t *testing.T) {
-	tools, err := os.ReadFile(filepath.Join("..", "..", "..", "tools.env"))
+	pins, err := toolsenv.ReadFile(filepath.Join(testpaths.RepoRoot(t), "tools.env"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pgvector := regexp.MustCompile(`(?m)^PGVECTOR_VERSION=(\S+)$`).FindSubmatch(tools)
-	postgres := regexp.MustCompile(`(?m)^POSTGRES_VERSION=(\S+)$`).FindSubmatch(tools)
-	if pgvector == nil || postgres == nil {
+	pgvector, postgres := pins["PGVECTOR_VERSION"], pins["POSTGRES_VERSION"]
+	if pgvector == "" || postgres == "" {
 		t.Fatal("tools.env pins no PGVECTOR_VERSION or POSTGRES_VERSION")
 	}
-	if want := "pgvector/pgvector:" + string(pgvector[1]) + "-pg" + string(postgres[1]); local.DefaultVectorPostgresImage != want {
+	if want := "pgvector/pgvector:" + pgvector + "-pg" + postgres; local.DefaultVectorPostgresImage != want {
 		t.Errorf("the local target runs %s; tools.env pins CI's pgvector at %s", local.DefaultVectorPostgresImage, want)
 	}
 }

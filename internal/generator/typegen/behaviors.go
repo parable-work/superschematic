@@ -3,7 +3,8 @@ package typegen
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
@@ -67,11 +68,7 @@ func buildStateEnums(schema *ir.Schema, reg *registry.Registry, output *ModuleOu
 		}
 	}
 
-	typeNames := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		typeNames = append(typeNames, name)
-	}
-	sort.Strings(typeNames)
+	typeNames := slices.Sorted(maps.Keys(schema.Types))
 
 	narrowed := map[string]map[string]string{}
 	for _, name := range typeNames {

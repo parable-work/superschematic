@@ -142,7 +142,7 @@ func Build(schema *ir.Schema, opts Options) (*Crate, string, error) {
 		}
 		for _, ref := range td.TableBehaviors() {
 			b, ok := reg.Behavior(ref.Name)
-			if ok && b.Rules.Declared() && !registry.RunsOnTheCore(b.Name) && !contains(names, b.Name) {
+			if ok && b.Rules.Declared() && !registry.RunsOnTheCore(b.Name) && !slices.Contains(names, b.Name) {
 				names = append(names, b.Name)
 			}
 		}
@@ -204,15 +204,6 @@ func sibling(parent, name string) string {
 		return ""
 	}
 	return filepath.Join(parent, name)
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 // dependency is one of the core's crates, by path relative to from when

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -199,11 +201,7 @@ func parseTSConfig(tree registry.TaskTree, entry registry.TaskTreeEntry) (extend
 	if cfg.CompilerOptions.BaseURL != "" {
 		baseDir = path.Join(baseDir, cfg.CompilerOptions.BaseURL)
 	}
-	patterns := make([]string, 0, len(cfg.CompilerOptions.Paths))
-	for pattern := range cfg.CompilerOptions.Paths {
-		patterns = append(patterns, pattern)
-	}
-	sort.Strings(patterns)
+	patterns := slices.Sorted(maps.Keys(cfg.CompilerOptions.Paths))
 	for _, pattern := range patterns {
 		rules = append(rules, tsconfigPathRule{
 			baseDir: baseDir,

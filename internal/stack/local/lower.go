@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -1203,11 +1202,7 @@ func checkDistinctPorts(env *ir.ResolvedEnvironment) []string {
 			}
 		}
 	}
-	ports := make([]int, 0, len(owners))
-	for port := range owners {
-		ports = append(ports, port)
-	}
-	sort.Ints(ports)
+	ports := slices.Sorted(maps.Keys(owners))
 	var out []string
 	for _, port := range ports {
 		if names := slices.Compact(owners[port]); len(names) > 1 {

@@ -13,6 +13,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -114,7 +115,7 @@ func TestWriteSDKGoldenUserRoutes(t *testing.T) {
 	_, apiOutput, parseable := loadUserRoutesAPI(t)
 	outDir := t.TempDir()
 	writeUserRoutesSDK(t, apiOutput, parseable, outDir)
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", userRoutesAPI))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", userRoutesAPI))
 }
 
 // TestUserRoutesSDKMethods: the SDK has a method for each operation of the

@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -133,7 +134,7 @@ func TestValuesSchemaListsTheCallersField(t *testing.T) {
 		t.Errorf("the TypeScript and Rust values-schema.json differs from Go's:\n%s\nwant\n%s", written["typescript and rust"], got)
 	}
 	golden := filepath.Join("testdata", "golden", "service-auth", "values-schema.json")
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 			t.Fatal(err)
 		}

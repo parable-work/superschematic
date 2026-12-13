@@ -1,7 +1,6 @@
 package sqlgen
 
 import (
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,11 +9,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 const fixturesDir = "../../loader/tsreader/testdata/services"
 
@@ -54,7 +52,7 @@ func TestWriteDDLGolden(t *testing.T) {
 				}
 
 				goldenPath := filepath.Join(goldenDir, name)
-				if *update {
+				if goldentest.Updating() {
 					if err := os.MkdirAll(goldenDir, 0o755); err != nil {
 						t.Fatalf("create golden dir: %v", err)
 					}

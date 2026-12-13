@@ -1,6 +1,10 @@
 package ir
 
-import "sort"
+import (
+	"maps"
+	"slices"
+	"sort"
+)
 
 // The Stack IR: what a stack declares (docs/stack-model.md, sections 3
 // and 4). A stack names its entry points, the deployables that differ from
@@ -619,11 +623,7 @@ func StackOf(schema *Schema) *Stack {
 	if schema == nil {
 		return nil
 	}
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.Types))
 	var stack *Stack
 	var deployables []*DeployableDecl
 	var networks []*Network
@@ -711,11 +711,7 @@ func StackReferences(schema *Schema) []ServiceRef {
 	if schema == nil {
 		return nil
 	}
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.Types))
 	var refs []ServiceRef
 	deployable := func(ref DeployableRef) {
 		if ref.Service != nil {
@@ -749,11 +745,7 @@ func StackReferences(schema *Schema) []ServiceRef {
 			for _, member := range td.Network.Members {
 				deployable(member)
 			}
-			peerNames := make([]string, 0, len(td.Network.Peers))
-			for peerName := range td.Network.Peers {
-				peerNames = append(peerNames, peerName)
-			}
-			sort.Strings(peerNames)
+			peerNames := slices.Sorted(maps.Keys(td.Network.Peers))
 			for _, peerName := range peerNames {
 				if peer := td.Network.Peers[peerName]; peer != nil {
 					for _, called := range peer.Calls {

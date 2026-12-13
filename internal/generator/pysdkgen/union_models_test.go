@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/pygen"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen/sdktest"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -172,7 +173,7 @@ func TestWriteSDKGoldenUnionLists(t *testing.T) {
 	if err := WriteSDK(generateUnionModelsSDK(t, apiOutput), outDir); err != nil {
 		t.Fatalf("WriteSDK: %v", err)
 	}
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", sdktest.UnionListsService))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", sdktest.UnionListsService))
 }
 
 // TestUnionListsSDKImportsAndRuns writes the Python types package and the

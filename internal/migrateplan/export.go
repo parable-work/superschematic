@@ -3,9 +3,10 @@ package migrateplan
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -128,11 +129,7 @@ func fileType(name string, types map[string]json.RawMessage) string {
 	if _, ok := types[name]; ok {
 		return name
 	}
-	names := make([]string, 0, len(types))
-	for typeName := range types {
-		names = append(names, typeName)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(types))
 	if len(names) > 0 {
 		return names[0]
 	}

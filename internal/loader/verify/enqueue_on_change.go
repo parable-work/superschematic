@@ -2,7 +2,8 @@ package verify
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -113,11 +114,7 @@ func checkOneEnqueueOnChange(schema *ir.Schema, td *ir.TypeDef, def *ir.EnqueueO
 			fields[f.Name] = f
 		}
 	}
-	names := make([]string, 0, len(def.Message))
-	for name := range def.Message {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(def.Message))
 	for _, name := range names {
 		from := def.Message[name]
 		mf := fields[name]

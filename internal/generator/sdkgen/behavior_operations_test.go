@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -88,7 +89,7 @@ func TestBehaviorOperationsSDKGolden(t *testing.T) {
 	if err := WriteSDKWithTools(sdkOutput, apiOutput, outDir, nestedArraysClock); err != nil {
 		t.Fatalf("WriteSDKWithTools: %v", err)
 	}
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", workflowAPI))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", workflowAPI))
 
 	members := map[string][]string{}
 	for _, ns := range sdkOutput.Namespaces {
@@ -179,7 +180,7 @@ func TestTimersSDKGolden(t *testing.T) {
 	if err := WriteSDKWithTools(sdkOutput, apiOutput, outDir, nestedArraysClock); err != nil {
 		t.Fatalf("WriteSDKWithTools: %v", err)
 	}
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", timersAPI))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", timersAPI))
 
 	var members []string
 	for _, ns := range sdkOutput.Namespaces {
@@ -251,5 +252,5 @@ func TestCommentsSDKGolden(t *testing.T) {
 	if err := WriteSDKWithTools(sdkOutput, apiOutput, outDir, nestedArraysClock); err != nil {
 		t.Fatalf("WriteSDKWithTools: %v", err)
 	}
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", commentsAPI))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", commentsAPI))
 }

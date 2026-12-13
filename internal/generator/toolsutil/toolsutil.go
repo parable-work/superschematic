@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -1136,7 +1137,7 @@ func resolveRequiredProperty(schema JSONSchemaObject, pointer string) (JSONSchem
 		if !ok {
 			return JSONSchemaProperty{}, fmt.Errorf("does not resolve at segment %q", segment)
 		}
-		if !containsRequired(required, segment) {
+		if !slices.Contains(required, segment) {
 			return JSONSchemaProperty{}, fmt.Errorf("segment %q is optional", segment)
 		}
 		if index == len(segments)-1 {
@@ -1168,15 +1169,6 @@ func decodeJSONPointer(pointer string) ([]string, error) {
 		segments[index] = segment
 	}
 	return segments, nil
-}
-
-func containsRequired(required []string, name string) bool {
-	for _, candidate := range required {
-		if candidate == name {
-			return true
-		}
-	}
-	return false
 }
 
 // EscapeJSON escapes s for a JSON string, as tsutil.EscapeString does for

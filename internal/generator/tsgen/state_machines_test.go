@@ -461,7 +461,7 @@ func askStateMachines(t *testing.T, bunPath, pkgDir string, cases []machineCase)
 	}
 	var machines []asked
 	for _, mc := range cases {
-		prefix, suffix := lowerFirst(mc.typeName), codegen.ToPascalCase(mc.machine.Field)
+		prefix, suffix := codegen.LowerFirst(mc.typeName), codegen.ToPascalCase(mc.machine.Field)
 		machines = append(machines, asked{
 			Transitions:   prefix + suffix + "Transitions",
 			Terminal:      prefix + suffix + "Terminal",

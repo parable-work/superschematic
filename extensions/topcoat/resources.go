@@ -574,21 +574,12 @@ func nameParams(nodes []*resourceNode, taken []string) {
 	for _, node := range nodes {
 		base := snakeWord(singular(node.words[len(node.words)-1])) + "_id"
 		name := base
-		for i := 2; contains(taken, name); i++ {
+		for i := 2; slices.Contains(taken, name); i++ {
 			name = fmt.Sprintf("%s_%d", base, i)
 		}
 		node.param = name
 		nameParams(node.children, append(append([]string(nil), taken...), name))
 	}
-}
-
-func contains(list []string, item string) bool {
-	for _, value := range list {
-		if value == item {
-			return true
-		}
-	}
-	return false
 }
 
 // snakeWord is a path word as a Rust identifier's part: lower case, each

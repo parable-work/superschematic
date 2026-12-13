@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -568,11 +569,7 @@ func (p *program) value(v any) (*yaml.Node, error) {
 			}
 		}
 		node := mapping()
-		keys := make([]string, 0, len(v))
-		for key := range v {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(v))
 		for _, key := range keys {
 			inner, err := p.value(v[key])
 			if err != nil {

@@ -2,8 +2,8 @@ package verify
 
 import (
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -21,11 +21,7 @@ var calendarDateTypes = []string{"Temporal.Date", "Temporal.DateTime"}
 // @calendarSource <name>: <reason>`.
 func checkCalendarSources(schema *ir.Schema, r *Result) {
 	names := map[string]string{}
-	var types []string
-	for name := range schema.Types {
-		types = append(types, name)
-	}
-	sort.Strings(types)
+	types := slices.Sorted(maps.Keys(schema.Types))
 	for _, typeName := range types {
 		td := schema.Types[typeName]
 		for i, source := range td.CalendarSources {

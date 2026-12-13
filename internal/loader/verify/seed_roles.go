@@ -1,6 +1,8 @@
 package verify
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -92,11 +94,7 @@ func checkSeededRoles(schema, authDB *ir.Schema, sessions *ir.OperationSet, pref
 		}
 	}
 	required := apiPermissions(schema, authDB, prefix)
-	names := make([]string, 0, len(seeded))
-	for name := range seeded {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(seeded))
 	for _, name := range names {
 		for _, permission := range seeded[name].Permissions {
 			if !coversAny(permission, required) {

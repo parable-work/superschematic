@@ -233,7 +233,7 @@ func (b *builder) graphSet(owner string, op *ir.GraphOperation, output *APIOutpu
 	if err != nil {
 		return nil, fmt.Errorf("tsrestgen: %s: %w", owner, err)
 	}
-	member := lowerFirst(op.Graph)
+	member := codegen.LowerFirst(op.Graph)
 	set := GraphSetInfo{
 		Set:        owner,
 		Database:   op.Database,
@@ -242,9 +242,9 @@ func (b *builder) graphSet(owner string, op *ir.GraphOperation, output *APIOutpu
 		Var:        member + "Graph",
 		Member:     member,
 		Facade:     op.Graph + "Graph",
-		Repository: lowerFirst(op.Type),
-		Refs:       lowerFirst(op.Graph + "Ref"),
-		Commits:    lowerFirst(op.Graph + "Commit"),
+		Repository: codegen.LowerFirst(op.Type),
+		Refs:       codegen.LowerFirst(op.Graph + "Ref"),
+		Commits:    codegen.LowerFirst(op.Graph + "Commit"),
 		Key:        op.Key,
 		Kinds:      graphroutes.Members(db, graph),
 	}

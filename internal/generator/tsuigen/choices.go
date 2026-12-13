@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -78,9 +79,9 @@ func (g *generator) choiceOf(holder string, ref *uimodel.Reference) *Choice {
 	if c, ok := g.choices[key]; ok {
 		return c
 	}
-	base := lowerFirst(tsutil.ToClassName(ns.Name)) + tsutil.ToClassName(sdkEp.Name)
+	base := codegen.LowerFirst(tsutil.ToClassName(ns.Name)) + tsutil.ToClassName(sdkEp.Name)
 	if sdkEp.Member != "" {
-		base = lowerFirst(tsutil.ToClassName(ns.Name)) + tsutil.ToClassName(sdkEp.Member) + tsutil.ToClassName(sdkEp.Name)
+		base = codegen.LowerFirst(tsutil.ToClassName(ns.Name)) + tsutil.ToClassName(sdkEp.Member) + tsutil.ToClassName(sdkEp.Name)
 	}
 	name := base + "Choices"
 	for i := 2; g.consts[name] != "" && g.consts[name] != "choices "+key; i++ {

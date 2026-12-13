@@ -47,9 +47,9 @@ import (
 var templatesFS embed.FS
 
 // GoVersion is the go directive of the modules this package writes and the
-// Go image the Dockerfile builds in: tools.env's GO_VERSION, which every
-// go.mod in the repository and every generated one states.
-const GoVersion = "1.27.3"
+// Go image the Dockerfile builds in (goutil.GoVersion, tools.env's
+// GO_VERSION).
+const GoVersion = goutil.GoVersion
 
 // RustVersion is the Rust image the Dockerfile builds the static archives
 // in: tools.env's RUST_VERSION, which scripts/superscalar-dep.sh and
@@ -110,7 +110,7 @@ const (
 
 // ZeroVersion is the version a go.mod requires a module at that a replace
 // points at a directory, as the generated modules require one another.
-const ZeroVersion = "v0.0.0-00010101000000-000000000000"
+const ZeroVersion = goutil.ZeroVersion
 
 // Module is a Go module the entrypoint's go.mod requires, and the directory
 // a replace points it at.

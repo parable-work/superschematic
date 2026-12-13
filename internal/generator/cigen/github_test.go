@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/stackdeploy"
+	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/internal/toolsenv"
 )
 
 // TestActionsArePinnedAsCIPinsThem holds the workflow's actions to the
@@ -33,16 +35,11 @@ func TestActionsArePinnedAsCIPinsThem(t *testing.T) {
 // sets up to tools.env's NODE_VERSION, the one source of the toolchain
 // pins, as servergen's tests hold Go's, Rust's and Bun's.
 func TestNodeIsPinnedAsToolsEnvPinsIt(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "tools.env"))
+	pins, err := toolsenv.ReadFile(filepath.Join(testpaths.RepoRoot(t), "tools.env"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pinned string
-	for _, line := range strings.Split(string(data), "\n") {
-		if value, ok := strings.CutPrefix(line, "NODE_VERSION="); ok {
-			pinned = value
-		}
-	}
+	pinned := pins["NODE_VERSION"]
 	if pinned == "" {
 		t.Fatal("tools.env pins no NODE_VERSION")
 	}

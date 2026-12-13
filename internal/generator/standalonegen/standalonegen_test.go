@@ -3,7 +3,6 @@ package standalonegen_test
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,11 +19,10 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/standalonegen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 const fixturesDir = "../../loader/tsreader/testdata/services"
 
@@ -94,7 +92,7 @@ func TestStandalonePackageGolden(t *testing.T) {
 	}
 	for _, name := range []string{standalonegen.EntryFile, standalonegen.BundleScriptFile, standalonegen.PackageFile, standalonegen.ManifestFile} {
 		golden := filepath.Join("testdata", "golden", "fixture-mcp", name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 				t.Fatal(err)
 			}

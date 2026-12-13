@@ -1,9 +1,9 @@
 package verify
 
 import (
+	"maps"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -276,11 +276,7 @@ func checkConflictGrouping(schema *ir.Schema, td, root *ir.TypeDef, columns map[
 	if whole {
 		return
 	}
-	groups := make([]string, 0, len(cfg.ConflictGroups))
-	for name := range cfg.ConflictGroups {
-		groups = append(groups, name)
-	}
-	sort.Strings(groups)
+	groups := slices.Sorted(maps.Keys(cfg.ConflictGroups))
 	grouped := map[string]string{}
 	for _, group := range groups {
 		_, isColumn := columns[group]

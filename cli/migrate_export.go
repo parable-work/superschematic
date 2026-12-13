@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -123,11 +124,7 @@ func runMigrateExport(cmd *cobra.Command, a *app, flags *migrateExportFlags) err
 	if err != nil {
 		return fmt.Errorf("migrate export: %w", err)
 	}
-	paths := make([]string, 0, len(files))
-	for rel := range files {
-		paths = append(paths, rel)
-	}
-	sort.Strings(paths)
+	paths := slices.Sorted(maps.Keys(files))
 	if !flags.force {
 		var exist []string
 		for _, rel := range paths {

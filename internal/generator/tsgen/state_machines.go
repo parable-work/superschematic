@@ -173,7 +173,7 @@ func stateMachine(schema *ir.Schema, dependencyEnums map[string]*ir.EnumDef, typ
 		return out, nil
 	}
 
-	prefix, suffix := lowerFirst(typeDef.Name), codegen.ToPascalCase(machine.Field)
+	prefix, suffix := codegen.LowerFirst(typeDef.Name), codegen.ToPascalCase(machine.Field)
 	info := StateMachineInfo{
 		TypeName:          typeDef.Name,
 		Field:             machine.Field,

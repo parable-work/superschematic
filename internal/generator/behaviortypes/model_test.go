@@ -3,7 +3,6 @@ package behaviortypes_test
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,13 +10,12 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes/behaviortypestest"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/jsonreader"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
 )
-
-var update = flag.Bool("update", false, "rewrite testdata/fixture-behavior-types.json")
 
 // modelFile is the model of a type as the golden holds it: the structs and
 // enums the languages that name their types write.
@@ -49,7 +47,7 @@ func TestBuildGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join("testdata", "fixture-behavior-types.json")
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll("testdata", 0o755); err != nil {
 			t.Fatal(err)
 		}

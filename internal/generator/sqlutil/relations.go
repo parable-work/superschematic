@@ -239,7 +239,7 @@ func attachRelations(tables []TableModel) {
 				continue
 			}
 			plural := codegen.ToCamelCase(codegen.ToPlural(codegen.ToKebabCase(ref.Source)))
-			candidates := []string{plural + "By" + codegen.ToPascalCase(ref.Field), lowerFirstRune(ref.Filter)}
+			candidates := []string{plural + "By" + codegen.ToPascalCase(ref.Field), codegen.LowerFirst(ref.Filter)}
 			if through[ref.Source] == 1 {
 				candidates = append([]string{plural}, candidates...)
 			}
@@ -261,14 +261,6 @@ func attachRelations(tables []TableModel) {
 			}
 		}
 	}
-}
-
-// lowerFirstRune is s with its first letter in lower case.
-func lowerFirstRune(s string) string {
-	if s == "" || s[0] < 'A' || s[0] > 'Z' {
-		return s
-	}
-	return string(s[0]+'a'-'A') + s[1:]
 }
 
 // ToOneOf returns the table's to-one relation through field, or nil.

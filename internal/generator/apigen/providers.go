@@ -3,7 +3,9 @@ package apigen
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -93,11 +95,7 @@ func ProvidersOf(schema *ir.Schema, env *envgen.ConfigOutput, principal bool) (*
 	if principal {
 		out.Bind = "principal"
 	}
-	names := make([]string, 0, len(slots))
-	for slot := range slots {
-		names = append(names, slot)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(slots))
 	for _, slot := range names {
 		out.Slots = append(out.Slots, DepsProviderSlot{Slot: slot, Interface: slots[slot]})
 	}

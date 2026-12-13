@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -583,11 +585,7 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 		idx := familyUnitIndex[famName]
 
 		if strict && len(fam.UnitSections) > 0 {
-			overrideUnits := make([]string, 0, len(fam.UnitSections))
-			for unitName := range fam.UnitSections {
-				overrideUnits = append(overrideUnits, unitName)
-			}
-			sort.Strings(overrideUnits)
+			overrideUnits := slices.Sorted(maps.Keys(fam.UnitSections))
 			for _, unitName := range overrideUnits {
 				if _, ok := idx[unitName]; !ok {
 					return nil, fmt.Errorf("family %s: unitSections names unit %q, which is not among the expanded units (%s)", famName, unitName, unitNamesSummary(units))
@@ -595,11 +593,7 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 			}
 		}
 		if strict && len(fam.UnitOverrides) > 0 {
-			overrideUnits := make([]string, 0, len(fam.UnitOverrides))
-			for unitName := range fam.UnitOverrides {
-				overrideUnits = append(overrideUnits, unitName)
-			}
-			sort.Strings(overrideUnits)
+			overrideUnits := slices.Sorted(maps.Keys(fam.UnitOverrides))
 			for _, unitName := range overrideUnits {
 				if _, ok := idx[unitName]; !ok {
 					return nil, fmt.Errorf("family %s: unitOverrides names unit %q, which is not among the expanded units (%s)", famName, unitName, unitNamesSummary(units))
@@ -749,11 +743,7 @@ func buildPlatformTask(file *tasks.File, origName string, t tasks.Task, platform
 	var env map[string]string
 	if len(t.Env) > 0 {
 		env = make(map[string]string, len(t.Env))
-		keys := make([]string, 0, len(t.Env))
-		for k := range t.Env {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(t.Env))
 		for _, k := range keys {
 			v, err := substitutePlaceholders(t.Env[k], ExpandedUnit{}, platform, false, true)
 			if err != nil {
@@ -855,11 +845,7 @@ func buildMemberTask(file *tasks.File, famName string, fam tasks.Family, u Expan
 		for k, v := range ov.Env {
 			mergedEnv[k] = v
 		}
-		keys := make([]string, 0, len(mergedEnv))
-		for k := range mergedEnv {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(mergedEnv))
 		for _, k := range keys {
 			v, err := substitutePlaceholders(mergedEnv[k], u, platform, true, allowPlatform)
 			if err != nil {
@@ -1040,11 +1026,7 @@ func mergeMemberSections(famName, unitName string, base, override map[string]jso
 	for k := range override {
 		names[k] = true
 	}
-	sorted := make([]string, 0, len(names))
-	for k := range names {
-		sorted = append(sorted, k)
-	}
-	sort.Strings(sorted)
+	sorted := slices.Sorted(maps.Keys(names))
 
 	out := make(map[string]json.RawMessage, len(sorted))
 	for _, sec := range sorted {
@@ -1312,11 +1294,7 @@ func expandTaskUses(
 					return nil, fmt.Errorf("family %s: member %s uses output %s of family %s by unit on platform %s, which is missing", meta.Family, taskName, use.Output, use.Family, wantPlat)
 				}
 			} else {
-				plats := make([]string, 0, len(byPlat))
-				for p := range byPlat {
-					plats = append(plats, p)
-				}
-				sort.Strings(plats)
+				plats := slices.Sorted(maps.Keys(byPlat))
 				for _, p := range plats {
 					out = append(out, tasks.Use{Task: byPlat[p], Output: use.Output})
 				}
@@ -1645,11 +1623,7 @@ func expandFamilyMemberAfter(
 					return nil, fmt.Errorf("family %s: member %s comes after family %s by unit on platform %s, which is missing", meta.Family, memberName, edge.Family, wantPlat)
 				}
 			} else {
-				plats := make([]string, 0, len(byPlat))
-				for p := range byPlat {
-					plats = append(plats, p)
-				}
-				sort.Strings(plats)
+				plats := slices.Sorted(maps.Keys(byPlat))
 				for _, p := range plats {
 					out = append(out, byPlat[p])
 				}

@@ -5,11 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -24,28 +24,6 @@ func indentedJSON(t *testing.T, canonical []byte) []byte {
 	}
 	out.WriteByte('\n')
 	return out.Bytes()
-}
-
-// checkGolden compares got with the golden file at path, or rewrites it
-// with -update.
-func checkGolden(t *testing.T, path string, got []byte) {
-	t.Helper()
-	if *update {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, got, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read golden %s (run with -update to write it): %v", path, err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Errorf("%s differs from golden (run with -update to accept):\n%s", path, got)
-	}
 }
 
 // TestPlanGoldens plans every case of planCases and compares the plan with
@@ -93,7 +71,7 @@ func TestPlanGoldens(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			checkGolden(t, filepath.Join("testdata", "plans", pc.golden()+".json"), indentedJSON(t, canonical))
+			goldentest.File(t, filepath.Join("testdata", "plans", pc.golden()+".json"), indentedJSON(t, canonical))
 		})
 	}
 }
@@ -182,7 +160,7 @@ func TestModelGoldens(t *testing.T) {
 			if second, _ := again.CanonicalJSON(); !bytes.Equal(canonical, second) {
 				t.Errorf("two builds of the model differ")
 			}
-			checkGolden(t, filepath.Join("testdata", "models", name+".json"), indentedJSON(t, canonical))
+			goldentest.File(t, filepath.Join("testdata", "models", name+".json"), indentedJSON(t, canonical))
 		})
 	}
 }

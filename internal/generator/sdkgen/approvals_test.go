@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -46,7 +47,7 @@ func TestApprovalsSDKGolden(t *testing.T) {
 	if err := WriteSDKWithTools(sdkOutput, apiOutput, outDir, nestedArraysClock); err != nil {
 		t.Fatalf("WriteSDKWithTools: %v", err)
 	}
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", approvalsAPI))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", approvalsAPI))
 
 	var members []string
 	for _, ns := range sdkOutput.Namespaces {

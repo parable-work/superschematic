@@ -9,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -114,7 +115,7 @@ func TestOpenAPITimersOperations(t *testing.T) {
 
 	for name, got := range map[string]string{"openapi.json": output.OpenAPISpecRaw, "permissions.json": output.PermissionCatalogJSON} {
 		golden := filepath.Join("testdata", "golden", "fixture-timers-api", name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 				t.Fatal(err)
 			}

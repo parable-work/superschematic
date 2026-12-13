@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -400,11 +401,7 @@ func CheckManifest(manifest Manifest, d Definition, instance any) error {
 		return contractErrorf("%s: its manifest declares channelKind %q, the definition %q", where, manifest.ChannelKind, d.ChannelKind)
 	}
 	settings := func(keys map[string][2]bool) string {
-		names := make([]string, 0, len(keys))
-		for k := range keys {
-			names = append(names, k)
-		}
-		sort.Strings(names)
+		names := slices.Sorted(maps.Keys(keys))
 		parts := make([]string, len(names))
 		for i, k := range names {
 			parts[i] = fmt.Sprintf("[%q,%t,%t]", k, keys[k][0], keys[k][1])
@@ -616,11 +613,7 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 
 // String names the slot and the keys.
 func (s Settings) String() string {
-	keys := make([]string, 0, len(s.values))
-	for k := range s.values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(s.values))
 	return fmt.Sprintf("ProviderSettings(%s: %s)", s.slot, strings.Join(keys, ", "))
 }
 

@@ -3,7 +3,6 @@ package patterndialect
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,10 +11,9 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 )
-
-var update = flag.Bool("update", false, "rewrite runtime/schema/testdata/pattern_dialect.json")
 
 // corpusPath holds dialectCases with RE2's verdicts, for the TypeScript,
 // Python and Rust schema runtimes' own suites, whose rewrites port this
@@ -65,7 +63,7 @@ func TestDialectCorpus(t *testing.T) {
 	}
 	data = ascii
 	path := filepath.Join(testpaths.RepoRoot(t), filepath.FromSlash(corpusPath))
-	if *update {
+	if goldentest.Updating() {
 		if err := os.WriteFile(path, data.Bytes(), 0o644); err != nil {
 			t.Fatal(err)
 		}

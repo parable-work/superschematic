@@ -2,6 +2,7 @@ package ir
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -333,13 +334,13 @@ func validateAudience(td *TypeDef) []error {
 		return nil
 	}
 	var errs []error
-	if a.Default != "" && !containsString(Audiences, a.Default) {
+	if a.Default != "" && !slices.Contains(Audiences, a.Default) {
 		errs = append(errs, fmt.Errorf("%s: @audience default %q is none of %v", td.Name, a.Default, Audiences))
 	}
 	if a.Default == AudienceInherit && a.InheritFrom == "" {
 		errs = append(errs, fmt.Errorf("%s: @audience default inherit needs inheritFrom, the relation to the parent whose audience a row inherits", td.Name))
 	}
-	if a.Agents != "" && !containsString(AgentAccesses, a.Agents) {
+	if a.Agents != "" && !slices.Contains(AgentAccesses, a.Agents) {
 		errs = append(errs, fmt.Errorf("%s: @audience agents %q is none of %v", td.Name, a.Agents, AgentAccesses))
 	}
 	if a.Queue != "" && a.InheritFrom == "" {
@@ -372,13 +373,4 @@ func (a *AudienceDef) DefaultAgents() string {
 		return AgentsFollowRole
 	}
 	return a.Agents
-}
-
-func containsString(list []string, value string) bool {
-	for _, v := range list {
-		if v == value {
-			return true
-		}
-	}
-	return false
 }

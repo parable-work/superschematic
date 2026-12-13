@@ -294,11 +294,7 @@ func hasField(td *ir.TypeDef, name string) bool {
 func ExpandExternal(types map[string]*ir.TypeDef, databases ...*ir.Schema) {
 	// Collect keys first so adding a missing @team entry to types never
 	// mutates the map during iteration.
-	keys := make([]string, 0, len(types))
-	for key := range types {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
+	keys := slices.Sorted(maps.Keys(types))
 	for _, key := range keys {
 		td := types[key]
 		if td == nil {

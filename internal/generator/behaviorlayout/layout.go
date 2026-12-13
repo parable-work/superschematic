@@ -83,6 +83,7 @@ package behaviorlayout
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -834,11 +835,7 @@ func derivedReadTables(schema *ir.Schema, td *ir.TypeDef, raw json.RawMessage) [
 	if json.Unmarshal(raw, &config) != nil || len(config.Fields) == 0 {
 		return nil
 	}
-	fieldNames := make([]string, 0, len(config.Fields))
-	for name := range config.Fields {
-		fieldNames = append(fieldNames, name)
-	}
-	slices.Sort(fieldNames)
+	fieldNames := slices.Sorted(maps.Keys(config.Fields))
 	var out []string
 	for _, name := range fieldNames {
 		for _, input := range config.Fields[name].From {
@@ -1000,11 +997,7 @@ func declarationsOf(schema *ir.Schema, reg *registry.Registry) ([]json.RawMessag
 			}
 		}
 	}
-	names := make([]string, 0, len(named))
-	for name := range named {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(named))
 	var out []json.RawMessage
 	for _, name := range names {
 		b, _ := reg.Behavior(name)

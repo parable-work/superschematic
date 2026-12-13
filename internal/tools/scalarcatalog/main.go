@@ -31,8 +31,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -272,11 +274,7 @@ func renderPython(names []string) []byte {
 	for _, name := range normalize {
 		imports["normalize_"+snake(scalars.ScalarMetadataByCanonical[name].Symbol)] = true
 	}
-	sortedImports := make([]string, 0, len(imports))
-	for name := range imports {
-		sortedImports = append(sortedImports, name)
-	}
-	sort.Strings(sortedImports)
+	sortedImports := slices.Sorted(maps.Keys(imports))
 	b.WriteString("from superscalar import (\n")
 	for _, name := range sortedImports {
 		fmt.Fprintf(&b, "    %s,\n", name)

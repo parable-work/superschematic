@@ -27,6 +27,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -92,7 +93,7 @@ func TestServiceAuthEntrypointGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 		golden := filepath.Join(goldenRoot, "service-auth", "server", "shop-stack", "shop-api", file)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 				t.Fatal(err)
 			}

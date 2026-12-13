@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,11 +13,10 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-var update = flag.Bool("update", false, "write the fixtures' queries.lock")
 
 const fixtureDir = "../loader/tsreader/testdata/services/fixture-queries-db"
 
@@ -491,7 +489,7 @@ func verifyFixture(t *testing.T, fixtureDir, url, runner string) {
 		t.Fatalf("problems: %s", strings.Join(problems, "\n"))
 	}
 	path := filepath.Join(fixtureDir, LockFile)
-	if *update {
+	if goldentest.Updating() {
 		if err := WriteLock(path, lock); err != nil {
 			t.Fatal(err)
 		}

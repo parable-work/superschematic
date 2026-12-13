@@ -1282,11 +1282,7 @@ func collectCompositeDefaults(schema *ir.Schema, dependencies map[string]*ir.Sch
 	if err := add(schema.Name, schema); err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(dependencies))
-	for name := range dependencies {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(dependencies))
 	for _, name := range names {
 		if err := add(name, dependencies[name]); err != nil {
 			return nil, err
@@ -1663,11 +1659,7 @@ func collectExtensions(tables []Table, historyTables []HistoryTable, usedScalars
 		add("pgcrypto")
 	}
 
-	scalarTypes := make([]string, 0, len(usedScalars))
-	for pgType := range usedScalars {
-		scalarTypes = append(scalarTypes, pgType)
-	}
-	sort.Strings(scalarTypes)
+	scalarTypes := slices.Sorted(maps.Keys(usedScalars))
 	for _, pgType := range scalarTypes {
 		baseType := strings.ToLower(strings.TrimSuffix(pgType, "[]"))
 		// A type's modifiers, vector(1024)'s dimensions, name no extension.

@@ -7,8 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -190,11 +191,7 @@ func jsonTime(micros int64, present bool) (string, error) {
 // writeObject writes a JSON object of members, each already JSON text,
 // sorted by name: the order of their code points, which UTF-8's bytes keep.
 func writeObject(members map[string]string) string {
-	names := make([]string, 0, len(members))
-	for name := range members {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(members))
 	var buf strings.Builder
 	buf.WriteByte('{')
 	for i, name := range names {

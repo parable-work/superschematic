@@ -13,6 +13,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -52,7 +53,7 @@ func generateRefsAPI(t *testing.T) *apigen.APIOutput {
 func TestRefsOpenAPIGolden(t *testing.T) {
 	got := []byte(generateRefsAPI(t).OpenAPISpecRaw)
 	goldenPath := filepath.Join("testdata", "golden", "fixture-refs-api", "openapi.json")
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 			t.Fatal(err)
 		}

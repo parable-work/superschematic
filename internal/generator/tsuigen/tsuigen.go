@@ -27,8 +27,9 @@ package tsuigen
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
-	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -150,11 +151,7 @@ func NpmPackage(n naming.Naming, service string) string {
 // schemasOf is the API's schema, then its dependencies by name.
 func schemasOf(schema *ir.Schema, dependencies map[string]*ir.Schema) uimodel.Schemas {
 	out := uimodel.Schemas{schema}
-	names := make([]string, 0, len(dependencies))
-	for name := range dependencies {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(dependencies))
 	for _, name := range names {
 		if dependencies[name] != nil {
 			out = append(out, dependencies[name])
@@ -265,14 +262,6 @@ func sortedKeys(set map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// lowerFirst is name with its first letter lower case: a const's name.
-func lowerFirst(name string) string {
-	if name == "" {
-		return name
-	}
-	return strings.ToLower(name[:1]) + name[1:]
 }
 
 // property is name as a TypeScript property: bare when it is an

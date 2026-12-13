@@ -298,9 +298,9 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 			Row:              "types." + q.Row,
 			RunsPostgres:     q.RunsOn("postgres"),
 			RunsSQLite:       q.RunsOn("sqlite"),
-			Const:            lowerFirstRune(q.Name) + "Query",
-			SQLiteConst:      lowerFirstRune(q.Name) + "SQLiteQuery",
-			SQLiteColumnsVar: lowerFirstRune(q.Name) + "SQLiteColumns",
+			Const:            codegen.LowerFirst(q.Name) + "Query",
+			SQLiteConst:      codegen.LowerFirst(q.Name) + "SQLiteQuery",
+			SQLiteColumnsVar: codegen.LowerFirst(q.Name) + "SQLiteColumns",
 			Returns:          q.Returns,
 		}
 		doc := ""
@@ -321,11 +321,11 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 		query.SQLiteSQL = strconv.Quote(sqliteText)
 		if len(q.Audience) > 0 {
 			query.Audience = q.Audience
-			query.AudienceVar = lowerFirstRune(q.Name) + "Audience"
+			query.AudienceVar = codegen.LowerFirst(q.Name) + "Audience"
 		}
 		if len(q.Tenant) > 0 {
 			query.Tenant = q.Tenant
-			query.TenantVar = lowerFirstRune(q.Name) + "Tenant"
+			query.TenantVar = codegen.LowerFirst(q.Name) + "Tenant"
 		}
 		for _, a := range q.Args {
 			if a.Class.Point {
@@ -363,14 +363,14 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 				values[i] = option.Value
 			}
 			sort.Strings(values)
-			query.Order = &QueryOrder{Const: lowerFirstRune(q.Name) + "Orders", Options: o.Options, Value: value, Values: strings.Join(values, ", ")}
+			query.Order = &QueryOrder{Const: codegen.LowerFirst(q.Name) + "Orders", Options: o.Options, Value: value, Values: strings.Join(values, ", ")}
 		}
 		if p := q.Page; p != nil {
 			page := &QueryPage{
-				FirstConst:       lowerFirstRune(q.Name) + "FirstPage",
-				AfterConst:       lowerFirstRune(q.Name) + "PageAfter",
-				SQLiteFirstConst: lowerFirstRune(q.Name) + "SQLiteFirstPage",
-				SQLiteAfterConst: lowerFirstRune(q.Name) + "SQLitePageAfter",
+				FirstConst:       codegen.LowerFirst(q.Name) + "FirstPage",
+				AfterConst:       codegen.LowerFirst(q.Name) + "PageAfter",
+				SQLiteFirstConst: codegen.LowerFirst(q.Name) + "SQLiteFirstPage",
+				SQLiteAfterConst: codegen.LowerFirst(q.Name) + "SQLitePageAfter",
 				First:            strconv.Quote(p.First),
 				After:            strconv.Quote(p.After),
 				SQLiteFirst:      strconv.Quote(p.SQLiteFirst),
@@ -435,10 +435,10 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 				suffix := codegen.ToPascalCase(opt.Value)
 				po := QueryPageOrder{
 					Value:            opt.Value,
-					FirstConst:       lowerFirstRune(q.Name) + suffix + "FirstPage",
-					AfterConst:       lowerFirstRune(q.Name) + suffix + "PageAfter",
-					SQLiteFirstConst: lowerFirstRune(q.Name) + suffix + "SQLiteFirstPage",
-					SQLiteAfterConst: lowerFirstRune(q.Name) + suffix + "SQLitePageAfter",
+					FirstConst:       codegen.LowerFirst(q.Name) + suffix + "FirstPage",
+					AfterConst:       codegen.LowerFirst(q.Name) + suffix + "PageAfter",
+					SQLiteFirstConst: codegen.LowerFirst(q.Name) + suffix + "SQLiteFirstPage",
+					SQLiteAfterConst: codegen.LowerFirst(q.Name) + suffix + "SQLitePageAfter",
 					First:            strconv.Quote(opt.First),
 					After:            strconv.Quote(opt.After),
 					SQLiteFirst:      strconv.Quote(opt.SQLiteFirst),
@@ -458,14 +458,6 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 		out = append(out, query)
 	}
 	return out, nil
-}
-
-// lowerFirstRune is name with its first letter in lower case.
-func lowerFirstRune(name string) string {
-	if name == "" {
-		return name
-	}
-	return strings.ToLower(name[:1]) + name[1:]
 }
 
 // queryValue is the Go expression that binds v, a value of the field's

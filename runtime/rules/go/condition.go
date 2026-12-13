@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -102,11 +103,7 @@ func fitsKind(kind conditionKind, operand json.RawMessage) bool {
 func conditionClauses(dialect Dialect, table *Table, sub *SubTable, condition Condition, first int) ([]string, []any, error) {
 	var clauses []string
 	var binds []any
-	fields := make([]string, 0, len(condition))
-	for field := range condition {
-		fields = append(fields, field)
-	}
-	slices.Sort(fields)
+	fields := slices.Sorted(maps.Keys(condition))
 	for _, field := range fields {
 		var column *Column
 		if sub.Key.Name == field {
@@ -145,11 +142,7 @@ func conditionClauses(dialect Dialect, table *Table, sub *SubTable, condition Co
 			return placeholder(dialect, first+len(binds)-1), true
 		}
 		tests := condition[field]
-		names := make([]string, 0, len(tests))
-		for test := range tests {
-			names = append(names, test)
-		}
-		slices.Sort(names)
+		names := slices.Sorted(maps.Keys(tests))
 		for _, test := range names {
 			operand := tests[test]
 			if test == "isNull" {

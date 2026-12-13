@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -45,11 +46,7 @@ func readRows(ctx context.Context, store Store, table *Table, request ReadReques
 		values = append(values, value)
 		return placeholder(dialect, len(values))
 	}
-	names := make([]string, 0, len(request.Equal))
-	for name := range request.Equal {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(request.Equal))
 	var conditions []string
 	for _, name := range names {
 		var column *Column

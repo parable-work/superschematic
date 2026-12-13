@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -199,11 +201,7 @@ func siteDevConfig(host string, apis map[string]*url.URL, direct map[string]stri
 	if host == "" {
 		return nil, fmt.Errorf("the request names no host, which the APIs' URLs are on")
 	}
-	names := make([]string, 0, len(apis))
-	for service := range apis {
-		names = append(names, service)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(apis))
 	config := map[string]map[string]map[string]string{"apis": {}}
 	for service, u := range direct {
 		config["apis"][service] = map[string]string{"url": u}

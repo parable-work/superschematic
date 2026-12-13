@@ -3,7 +3,8 @@ package verify
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -77,11 +78,7 @@ func classRefsIn(v any) []ir.ClassRef {
 	var refs []ir.ClassRef
 	switch v := v.(type) {
 	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(v))
 		for _, k := range keys {
 			refs = append(refs, classRefsIn(v[k])...)
 		}

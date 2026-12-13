@@ -314,11 +314,7 @@ func tableUse(use ir.BehaviorRef) string {
 // of its first such behavior.
 func findTypeBehavior(schema *ir.Schema) (typeName, behavior string, found bool) {
 	for _, types := range []map[string]*ir.TypeDef{schema.Types, schema.Inputs} {
-		names := make([]string, 0, len(types))
-		for name := range types {
-			names = append(names, name)
-		}
-		sort.Strings(names)
+		names := slices.Sorted(maps.Keys(types))
 		for _, name := range names {
 			if uses := types[name].TypeBehaviors(); len(uses) > 0 {
 				return types[name].Name, uses[0].Name, true
@@ -385,11 +381,7 @@ func usedDependencyTypes(schema *ir.Schema) []dependencyTypeUse {
 		}
 	}
 	for _, types := range []map[string]*ir.TypeDef{schema.Types, schema.Inputs} {
-		names := make([]string, 0, len(types))
-		for name := range types {
-			names = append(names, name)
-		}
-		sort.Strings(names)
+		names := slices.Sorted(maps.Keys(types))
 		for _, name := range names {
 			td := types[name]
 			if td == nil || td.Source == nil {

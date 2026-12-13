@@ -3,7 +3,6 @@ package cigen_test
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"maps"
 	"os"
 	"os/exec"
@@ -18,6 +17,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/cigen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/release"
 	ir "github.com/parable-work/superschematic/ir"
@@ -25,8 +25,6 @@ import (
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
-
-var update = flag.Bool("update", false, "rewrite the golden workflows")
 
 const (
 	// fixture is the stack the tests build, in the YAML data form.
@@ -220,7 +218,7 @@ func TestGoldenWorkflow(t *testing.T) {
 		t.Errorf("ci output = %q, want %q", got, want)
 	}
 	got := readFile(t, filepath.Join(r.out, filepath.FromSlash(workflow)))
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -765,7 +763,7 @@ func TestTypeScriptServersInCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := files[0].Data
-	if *update {
+	if goldentest.Updating() {
 		if err := os.WriteFile(tsGolden, got, 0o644); err != nil {
 			t.Fatal(err)
 		}

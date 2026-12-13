@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -36,17 +35,17 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/release"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/internal/toolsenv"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
-
-var update = flag.Bool("update", false, "rewrite the golden entrypoints")
 
 const (
 	// servicesRoot holds the fixture: shop-stack, whose declared server
@@ -255,7 +254,7 @@ func compareGoldens(t *testing.T, root string, files map[string]string) {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
-		if *update {
+		if goldentest.Updating() {
 			if !written {
 				if err := os.Remove(golden); err != nil && !errors.Is(err, os.ErrNotExist) {
 					t.Fatal(err)
@@ -1489,15 +1488,9 @@ func withServiceClause(f fixture) {
 // the images the Dockerfiles build and run in, Go's, Rust's and Bun's, are
 // tools.env's pins.
 func TestToolchainPinsMatchToolsEnv(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(testpaths.RepoRoot(t), "tools.env"))
+	pins, err := toolsenv.ReadFile(filepath.Join(testpaths.RepoRoot(t), "tools.env"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	pins := map[string]string{}
-	for _, line := range strings.Split(string(data), "\n") {
-		if key, value, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(key, "#") {
-			pins[key] = value
-		}
 	}
 	if pins["GO_VERSION"] != servergen.GoVersion {
 		t.Errorf("tools.env pins Go %s; servergen.GoVersion is %s", pins["GO_VERSION"], servergen.GoVersion)

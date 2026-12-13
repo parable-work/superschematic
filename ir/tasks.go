@@ -1,6 +1,8 @@
 package ir
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -443,11 +445,7 @@ func TasksOf(schema *Schema) *Tasks {
 	if schema == nil {
 		return nil
 	}
-	classes := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		classes = append(classes, name)
-	}
-	sort.Strings(classes)
+	classes := slices.Sorted(maps.Keys(schema.Types))
 	out := &Tasks{Service: schema.Name}
 	found, defaults := false, false
 	taskNames := map[string]string{}

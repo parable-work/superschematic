@@ -1,7 +1,6 @@
 package apigen_test
 
 import (
-	"flag"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,14 +10,13 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/loader"
 )
 
 // These tests load fixtures through the loader, which imports the registry,
 // which imports apigen for *apigen.APIOutput; an in-package test would be an
 // import cycle, so they run as an external test package.
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 const fixturesDir = "../../loader/tsreader/testdata/services"
 
@@ -129,7 +127,7 @@ func checkFixtureAPIGolden(t *testing.T, provider apigen.AuthProvider, golden st
 		}
 
 		goldenPath := filepath.Join(goldenDir, name)
-		if *update {
+		if goldentest.Updating() {
 			if err := os.MkdirAll(goldenDir, 0o755); err != nil {
 				t.Fatalf("create golden dir: %v", err)
 			}

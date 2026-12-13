@@ -9,6 +9,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen/sdktest"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -105,7 +106,7 @@ func TestWriteSDKGoldenPaged(t *testing.T) {
 	if err := WriteSDKWithTools(sdkOutput, apiOutput, sdkDir, typesDir, nestedArraysClock); err != nil {
 		t.Fatalf("WriteSDKWithTools: %v", err)
 	}
-	compareGoldenTree(t, sdkDir, filepath.Join("testdata", "golden", pagedService))
+	goldentest.Tree(t, sdkDir, filepath.Join("testdata", "golden", pagedService))
 }
 
 // TestPagesChangeNoOtherSDKFile: the page's runtime, validation and

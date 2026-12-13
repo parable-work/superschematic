@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -538,11 +537,7 @@ func ReferencesOf(schema *Schema) []HeldReference {
 	if schema == nil {
 		return out
 	}
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.Types))
 	for _, name := range names {
 		td := schema.Types[name]
 		if td == nil {

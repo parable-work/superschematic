@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -217,7 +218,7 @@ func (a *Agents) recordCall(ctx context.Context, runID, name string, args any, o
 			}
 			if untrustedCall {
 				calls := current.Strings("untrustedCalls")
-				if !slicesContains(calls, callID) {
+				if !slices.Contains(calls, callID) {
 					update["untrustedCalls"] = append(append([]string(nil), calls...), callID)
 				}
 			}
@@ -328,11 +329,7 @@ func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet
 	}
 	runID := run.Str("id")
 	set := &ToolSet{plane: a.Plane(), calls: map[string]func(context.Context, map[string]any) (CallOutcome, error){}}
-	names := make([]string, 0, len(a.opts.Tools))
-	for name := range a.opts.Tools {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(a.opts.Tools))
 	for _, name := range names {
 		tool := a.opts.Tools[name]
 		if !allowed(definition, name) {

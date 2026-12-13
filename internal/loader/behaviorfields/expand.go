@@ -91,11 +91,7 @@ func Expand(schema *ir.Schema, reg *registry.Registry) ([]string, error) {
 	if schema == nil || schema.Kind != ir.SchemaKindDB {
 		return nil, nil
 	}
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.Types))
 	heardBy := HeardBy(schema, reg)
 	var scalars []string
 	for _, name := range names {
@@ -151,11 +147,7 @@ func Expand(schema *ir.Schema, reg *registry.Registry) ([]string, error) {
 // refuses (an unregistered behavior, a field the table already has) is
 // left as it is.
 func ExpandExternal(types map[string]*ir.TypeDef, reg *registry.Registry) {
-	names := make([]string, 0, len(types))
-	for name := range types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(types))
 	for _, name := range names {
 		td := types[name]
 		if td == nil || len(td.TableBehaviors()) == 0 {

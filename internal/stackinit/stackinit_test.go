@@ -1,7 +1,6 @@
 package stackinit_test
 
 import (
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,13 +11,12 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/stackinit"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
-
-var update = flag.Bool("update", false, "rewrite the golden files")
 
 // operation is an operation with the service clause given, or none.
 func operation(name string, callers *ir.ServiceCallers) *ir.FieldDef {
@@ -168,7 +166,7 @@ func TestRenderGolden(t *testing.T) {
 	for _, f := range files {
 		paths = append(paths, f.Path)
 		golden := filepath.Join("testdata", "golden", "notes-stack", filepath.FromSlash(f.Path))
-		if *update {
+		if goldentest.Updating() {
 			require.NoError(t, os.MkdirAll(filepath.Dir(golden), 0o755))
 			require.NoError(t, os.WriteFile(golden, f.Content, 0o644))
 			continue

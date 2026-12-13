@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 )
 
 // The resource graph is the contract between platforms and connectors on
@@ -308,11 +307,7 @@ func ConfigRefs(v any) []string {
 				walk(part)
 			}
 		case map[string]any:
-			keys := make([]string, 0, len(v))
-			for key := range v {
-				keys = append(keys, key)
-			}
-			sort.Strings(keys)
+			keys := slices.Sorted(maps.Keys(v))
 			for _, key := range keys {
 				walk(v[key])
 			}
@@ -349,11 +344,7 @@ func ValueRefs(v any) (outputs []Output, parameters []string) {
 				walk(part)
 			}
 		case map[string]any:
-			keys := make([]string, 0, len(v))
-			for key := range v {
-				keys = append(keys, key)
-			}
-			sort.Strings(keys)
+			keys := slices.Sorted(maps.Keys(v))
 			for _, key := range keys {
 				walk(v[key])
 			}

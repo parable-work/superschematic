@@ -15,6 +15,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -485,11 +487,7 @@ func Decode(data []byte) (*File, error) {
 	if f.Image != "" && f.Toolchain != "" {
 		return nil, fmt.Errorf("task file: sets both image and toolchain; name one")
 	}
-	plats := make([]string, 0, len(f.Platforms))
-	for plat := range f.Platforms {
-		plats = append(plats, plat)
-	}
-	sort.Strings(plats)
+	plats := slices.Sorted(maps.Keys(f.Platforms))
 	for _, plat := range plats {
 		prof := f.Platforms[plat]
 		if prof.Image != "" && prof.Toolchain != "" {
@@ -657,11 +655,7 @@ func DecodePlan(data []byte) (*Plan, error) {
 	if err := strict(data, &p); err != nil {
 		return nil, fmt.Errorf("plan: %w", err)
 	}
-	names := make([]string, 0, len(p.Tasks))
-	for name := range p.Tasks {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(p.Tasks))
 	for _, name := range names {
 		task := p.Tasks[name]
 		if task.Image != "" && task.Toolchain != "" {

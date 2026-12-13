@@ -9,7 +9,6 @@ import (
 	"path"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -779,11 +778,7 @@ func nonEmpty(m map[string]any) map[string]any {
 // environments share an order. Resolution checks the handles against the
 // services they name.
 func verifyStack(schema *ir.Schema, r VerifyReporter) {
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.Types))
 	var stacks []string
 	// ordered holds the environment that took each order first, by name.
 	// The TypeScript reader numbers the classes, so only a data form

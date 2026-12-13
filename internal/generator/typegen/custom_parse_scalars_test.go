@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -155,7 +156,7 @@ func TestCustomParseScalarsGolden(t *testing.T) {
 	if err := WriteTypes(output, outDir); err != nil {
 		t.Fatalf("write types: %v", err)
 	}
-	compareWithGolden(t, outDir, filepath.Join("testdata", "golden", customParseService))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", customParseService))
 }
 
 // TestCustomParseScalarsCompile generates the same module wired against the

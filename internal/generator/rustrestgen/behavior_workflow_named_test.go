@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 )
 
 // The named states fixture (#817): fixture-workflow-named-api serves
@@ -99,7 +100,7 @@ func TestWriteRustAPIGoldenWorkflowNamed(t *testing.T) {
 	}
 	generated["src/"+TablesFile] = string(tables)
 	golden := filepath.Join("testdata", "golden", workflowNamedFixture.api, "src", TablesFile)
-	if *update {
+	if goldentest.Updating() {
 		if err := os.WriteFile(golden, tables, 0o644); err != nil {
 			t.Fatal(err)
 		}

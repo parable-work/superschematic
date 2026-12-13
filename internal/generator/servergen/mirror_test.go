@@ -1,7 +1,6 @@
 package servergen_test
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +16,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/rustapigen"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 )
 
@@ -156,25 +156,6 @@ func mirrorInput(t *testing.T, repoRoot, out, implDir string) servergen.RustInpu
 	}
 }
 
-// listFiles lists the files under dir, slash-separated and sorted.
-func listFiles(t *testing.T, dir string) []string {
-	t.Helper()
-	var files []string
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		files = append(files, filepath.ToSlash(rel))
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.Sort(files)
-	return files
-}
-
 // relTo is target's path from dir, slash-separated.
 func relTo(t *testing.T, dir, target string) string {
 	t.Helper()
@@ -210,7 +191,7 @@ func TestARustMirrorHoldsTheCrate(t *testing.T) {
 		if err := servergen.WriteRustMirror(m); err != nil {
 			t.Fatalf("WriteRustMirror into %s: %v", out, err)
 		}
-		if got := listFiles(t, m.Dir); !slices.Equal(got, mirroredFiles) {
+		if got := goldentest.ListFiles(t, m.Dir); !slices.Equal(got, mirroredFiles) {
 			t.Errorf("the mirror in %s holds\n%s\nwant\n%s", out, strings.Join(got, "\n"), strings.Join(mirroredFiles, "\n"))
 		}
 		if info, err := os.Stat(filepath.Join(m.Dir, "run.sh")); err != nil || info.Mode().Perm() != 0o755 {
@@ -328,7 +309,7 @@ func TestARustMirrorFollowsTheCrate(t *testing.T) {
 	want := slices.DeleteFunc(slices.Clone(mirroredFiles), func(f string) bool { return f == "fixtures/small.json" || f == "keep.log" })
 	want = append(want, "src/added.rs")
 	slices.Sort(want)
-	if got := listFiles(t, m.Dir); !slices.Equal(got, want) {
+	if got := goldentest.ListFiles(t, m.Dir); !slices.Equal(got, want) {
 		t.Errorf("the mirror holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if _, err := os.Stat(filepath.Join(m.Dir, "fixtures")); !os.IsNotExist(err) {

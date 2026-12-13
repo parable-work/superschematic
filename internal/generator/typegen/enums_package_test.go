@@ -17,6 +17,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -157,7 +158,7 @@ func TestWriteTypesGoldenWithEnumsPackage(t *testing.T) {
 			}
 			keyOff := filepath.Join("testdata", "golden", name)
 			var unchanged []string
-			for _, rel := range listFiles(t, outDir) {
+			for _, rel := range goldentest.ListFiles(t, outDir) {
 				if slices.Contains(changed, rel) {
 					continue
 				}
@@ -177,12 +178,12 @@ func TestWriteTypesGoldenWithEnumsPackage(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, rel := range listFiles(t, keyOff) {
+			for _, rel := range goldentest.ListFiles(t, keyOff) {
 				if !slices.Contains(changed, rel) && !slices.Contains(unchanged, rel) {
 					t.Errorf("the key on does not write %s, which the key off writes", rel)
 				}
 			}
-			compareWithGolden(t, outDir, filepath.Join("testdata", "golden", "enums-package", name))
+			goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", "enums-package", name))
 		})
 	}
 }

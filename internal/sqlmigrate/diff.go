@@ -3,6 +3,7 @@ package sqlmigrate
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -667,11 +668,7 @@ func (d *differ) diffForeignKeys(ft, tt *Table, mapColumns func([]string) []stri
 			c.addHazard(HazardDataDependent, "", fkReason(tt, fk))
 		}
 	}
-	names := make([]string, 0, len(fromByName))
-	for name := range fromByName {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(fromByName))
 	for _, name := range names {
 		d.add(&change{
 			op: opDropForeignKey, phase: Contract, subject: constraintSubject(tt.Name, name),
@@ -756,11 +753,7 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 				"Building the unique index fails when %s holds duplicate values of %s.", tt.Name, what))
 		}
 	}
-	names := make([]string, 0, len(fromByName))
-	for name := range fromByName {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(fromByName))
 	for _, name := range names {
 		d.add(&change{
 			op: opDropIndex, phase: Contract, subject: indexSubject(tt.Name, name),

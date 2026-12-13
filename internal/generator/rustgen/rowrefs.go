@@ -2,6 +2,7 @@ package rustgen
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -138,11 +139,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repository ma
 		return t.Quoted, rowColumn, err
 	}
 
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(schema.Types))
 
 	comments := map[string]rustCommentsSource{}
 	for _, name := range names {

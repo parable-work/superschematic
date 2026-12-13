@@ -9,6 +9,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/loader"
 )
 
@@ -99,5 +100,5 @@ func TestWriteSDKGoldenWebhooks(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(sdkDir, "src", "namespaces", "webhook.rs")); !os.IsNotExist(err) {
 		t.Errorf("src/namespaces/webhook.rs is written (stat error %v)", err)
 	}
-	compareGoldenTree(t, sdkDir, filepath.Join("testdata", "golden", webhooksService))
+	goldentest.Tree(t, sdkDir, filepath.Join("testdata", "golden", webhooksService))
 }

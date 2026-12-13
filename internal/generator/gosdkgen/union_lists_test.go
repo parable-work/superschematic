@@ -9,6 +9,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen/sdktest"
 	"github.com/parable-work/superschematic/internal/generator/typegen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -117,7 +118,7 @@ func TestWriteSDKGoldenUnionLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	goldenPath := filepath.Join("testdata", "golden", sdktest.UnionListsService, name)
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 			t.Fatal(err)
 		}

@@ -259,7 +259,7 @@ func (r *Registry) Finalize() error {
 			if !ok {
 				return fmt.Errorf("registry: kind %s pipeline names unregistered generator %q", kindName, genName)
 			}
-			if len(gen.Kinds) > 0 && !containsString(gen.Kinds, kindName) {
+			if len(gen.Kinds) > 0 && !slices.Contains(gen.Kinds, kindName) {
 				return fmt.Errorf("registry: kind %s pipeline includes generator %q, which is restricted to kinds %v", kindName, genName, gen.Kinds)
 			}
 		}
@@ -956,7 +956,7 @@ func (r *Registry) Pipeline(kind string) []GeneratorSpec {
 	}
 	for _, name := range r.generatorOrder {
 		gen := r.generators[name]
-		if seen[name] || !containsString(gen.Kinds, kind) {
+		if seen[name] || !slices.Contains(gen.Kinds, kind) {
 			continue
 		}
 		seen[name] = true
@@ -1001,13 +1001,4 @@ func (r *Registry) Naming() Naming {
 func (r *Registry) ExtensionConfig(ext string) map[string]any {
 	cfg, _ := r.naming.ExtensionConfig(ext)
 	return cfg
-}
-
-func containsString(list []string, want string) bool {
-	for _, s := range list {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }

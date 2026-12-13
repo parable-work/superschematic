@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -156,11 +155,7 @@ func identityRoutesFirstUser(v any) (*ir.IdentityFirstUser, error) {
 		return nil, ArgErrorf(0, "@userSessions firstUser must be an object literal: { role, permissions }")
 	}
 	first := &ir.IdentityFirstUser{}
-	keys := make([]string, 0, len(obj))
-	for key := range obj {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(obj))
 	for _, key := range keys {
 		value := obj[key]
 		switch key {
@@ -377,19 +372,11 @@ func identityRoutesConfig(name string, args []any, setters map[string]func(any) 
 	if !ok {
 		return ArgErrorf(0, "@%s config must be an object literal", name)
 	}
-	keys := make([]string, 0, len(cfg))
-	for key := range cfg {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(cfg))
 	for _, key := range keys {
 		set, ok := setters[key]
 		if !ok {
-			known := make([]string, 0, len(setters))
-			for k := range setters {
-				known = append(known, k)
-			}
-			sort.Strings(known)
+			known := slices.Sorted(maps.Keys(setters))
 			return ArgErrorf(0, "@%s config has unknown key %q; it takes %s", name, key, joinKeys(known))
 		}
 		if err := set(cfg[key]); err != nil {

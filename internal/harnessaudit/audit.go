@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -750,11 +751,7 @@ func Analyze(in Input) Report {
 	report.Summary.HarnessIssues = len(allIssues)
 
 	// Emit per-agent summaries and telemetry findings in deterministic order.
-	agentNames := make([]string, 0, len(statsByAgent))
-	for name := range statsByAgent {
-		agentNames = append(agentNames, name)
-	}
-	slices.Sort(agentNames)
+	agentNames := slices.Sorted(maps.Keys(statsByAgent))
 
 	for _, name := range agentNames {
 		st := statsByAgent[name]

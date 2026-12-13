@@ -1,6 +1,7 @@
 package search
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -15,11 +16,7 @@ import (
 // ownerOf is the schema file the added environment index is said to be
 // of: the first of the schema's types that names one.
 func ownerOf(schema *ir.Schema) string {
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(schema.Types))
 	for _, name := range names {
 		if td := schema.Types[name]; td != nil && td.Owner != "" {
 			return td.Owner

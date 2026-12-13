@@ -1,19 +1,16 @@
 package queueops
 
 import (
-	"flag"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-var update = flag.Bool("update", false, "rewrite the golden documents")
 
 // The messages the golden documents name, which the runner's tests insert
 // into fixture-queue-db's queue: two dead ones and a ready one.
@@ -54,7 +51,7 @@ func TestGoldenDocuments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			checkGolden(t, filepath.Join("testdata", "golden", name+".json"), got)
+			goldentest.File(t, filepath.Join("testdata", "golden", name+".json"), got)
 
 			req.Dialect = SQLite
 			if req.Message, err = MessageColumns(schema, opts, req.Queue); err != nil {
@@ -64,7 +61,7 @@ func TestGoldenDocuments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			checkGolden(t, filepath.Join("testdata", "golden", "sqlite", name+".json"), got)
+			goldentest.File(t, filepath.Join("testdata", "golden", "sqlite", name+".json"), got)
 		})
 	}
 }
@@ -80,28 +77,6 @@ func queueFixture(t *testing.T) *ir.Schema {
 	return schema
 }
 
-// checkGolden compares got with the golden file at path, which -update
-// rewrites.
-func checkGolden(t *testing.T, path string, got []byte) {
-	t.Helper()
-	if *update {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, got, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("%v (go test ./internal/queueops -update writes it)", err)
-	}
-	if string(got) != string(want) {
-		t.Errorf("%s differs from what this package writes; -update rewrites it:\n%s", path, got)
-	}
-}
-
 // TestSQLiteCreateSQL writes fixture-queue-db's SQLite create.sql, the
 // plan from an empty database to its SQLite model, into
 // testdata/golden/sqlite, where the runner's tests, which do not import
@@ -115,7 +90,7 @@ func TestSQLiteCreateSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkGolden(t, filepath.Join("testdata", "golden", "sqlite", "create.sql"), []byte(script))
+	goldentest.File(t, filepath.Join("testdata", "golden", "sqlite", "create.sql"), []byte(script))
 }
 
 // TestSQLiteDocuments holds what the SQLite documents differ by from
@@ -194,7 +169,7 @@ func TestBackfillDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkGolden(t, filepath.Join("testdata", "golden", "backfill.json"), got)
+	goldentest.File(t, filepath.Join("testdata", "golden", "backfill.json"), got)
 
 	// On SQLite, one row of each order, the first by the line's key, and
 	// a row of 1 per message, which the runner adds up.
@@ -210,7 +185,7 @@ func TestBackfillDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkGolden(t, filepath.Join("testdata", "golden", "sqlite", "backfill.json"), got)
+	goldentest.File(t, filepath.Join("testdata", "golden", "sqlite", "backfill.json"), got)
 }
 
 // TestDocumentRefuses holds Document to what each operation takes.

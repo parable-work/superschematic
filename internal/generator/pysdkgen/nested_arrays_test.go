@@ -1,13 +1,9 @@
 package pysdkgen
 
 import (
-	"flag"
 	"fmt"
-	"io/fs"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"testing"
 	"time"
 
@@ -16,11 +12,10 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/pygen"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen/sdktest"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
-
-var update = flag.Bool("update", false, "rewrite golden files")
 
 const nestedArraysService = "fixture-nested-arrays-api"
 
@@ -72,7 +67,7 @@ func TestWriteSDKGoldenNestedArrays(t *testing.T) {
 	_, apiOutput := loadNestedArraysAPI(t)
 	outDir := t.TempDir()
 	writeNestedArraysSDK(t, apiOutput, outDir)
-	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", nestedArraysService))
+	goldentest.Tree(t, outDir, filepath.Join("testdata", "golden", nestedArraysService))
 }
 
 // TestNestedArraysSDKImportsAndRuns writes the Python types package and the
@@ -212,86 +207,3 @@ assert [[type(p) is Point for p in row] for row in polygons] == [[True], []], po
 assert polygons[0][0].x == 1 and polygons[0][0].y == 2, polygons
 server.shutdown()
 `
-
-// compareGoldenTree compares every file under outDir with the file at the
-// same path under goldenDir, and fails on a golden file the output no
-// longer writes. With -update it rewrites goldenDir from outDir.
-func compareGoldenTree(t *testing.T, outDir, goldenDir string) {
-	t.Helper()
-	got := listFiles(t, outDir)
-	if *update {
-		if err := os.RemoveAll(goldenDir); err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range got {
-			data, err := os.ReadFile(filepath.Join(outDir, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			goldenPath := filepath.Join(goldenDir, name)
-			if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(goldenPath, data, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return
-	}
-	want := listFiles(t, goldenDir)
-	if len(want) == 0 {
-		t.Fatalf("no golden files under %s (run with -update)", goldenDir)
-	}
-	wantSet := map[string]bool{}
-	for _, name := range want {
-		wantSet[name] = true
-	}
-	for _, name := range got {
-		if !wantSet[name] {
-			t.Errorf("%s has no golden file (run with -update)", name)
-			continue
-		}
-		delete(wantSet, name)
-		gotData, err := os.ReadFile(filepath.Join(outDir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantData, err := os.ReadFile(filepath.Join(goldenDir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(gotData) != string(wantData) {
-			t.Errorf("%s differs from golden (run with -update to accept)", name)
-		}
-	}
-	for name := range wantSet {
-		t.Errorf("golden %s is no longer written", name)
-	}
-}
-
-func listFiles(t *testing.T, root string) []string {
-	t.Helper()
-	var names []string
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) && path == root {
-				return filepath.SkipDir
-			}
-			return err
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		names = append(names, filepath.ToSlash(rel))
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sort.Strings(names)
-	return names
-}

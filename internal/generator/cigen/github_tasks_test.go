@@ -15,6 +15,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/cigen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
@@ -109,7 +110,7 @@ func TestGitHubRendersATasksService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *update {
+	if goldentest.Updating() {
 		if err := os.MkdirAll(filepath.Dir(tasksGolden), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -353,7 +354,7 @@ func TestGitHubReusesAPassByItsInputKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *update {
+	if goldentest.Updating() {
 		if err := os.WriteFile(reuseGolden, got, 0o644); err != nil {
 			t.Fatal(err)
 		}

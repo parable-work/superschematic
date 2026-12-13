@@ -2,7 +2,8 @@ package tswriter
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -295,11 +296,7 @@ func taskTestReportsLiteral(reports []ir.TaskTestReport) string {
 }
 
 func taskEnvLiteral(env map[string]string) string {
-	names := make([]string, 0, len(env))
-	for name := range env {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(env))
 	members := make([]string, len(names))
 	for i, name := range names {
 		members[i] = propertyName(name) + ": " + quote(env[name])
@@ -342,11 +339,7 @@ func (e *emitter) platformProfilesLiteral(profiles map[string]ir.TaskPlatformPro
 	if len(profiles) == 0 {
 		return ""
 	}
-	plats := make([]string, 0, len(profiles))
-	for p := range profiles {
-		plats = append(plats, p)
-	}
-	sort.Strings(plats)
+	plats := slices.Sorted(maps.Keys(profiles))
 	entries := make([]string, len(plats))
 	for i, p := range plats {
 		prof := profiles[p]
@@ -386,11 +379,7 @@ func (e *emitter) unitOverridesLiteral(unitOverrides map[string]ir.TaskFamilyUni
 	if len(unitOverrides) == 0 {
 		return ""
 	}
-	units := make([]string, 0, len(unitOverrides))
-	for unit := range unitOverrides {
-		units = append(units, unit)
-	}
-	sort.Strings(units)
+	units := slices.Sorted(maps.Keys(unitOverrides))
 	entries := make([]string, len(units))
 	for i, unit := range units {
 		ov := unitOverrides[unit]
@@ -455,11 +444,7 @@ func taskClassRefs(def *ir.TypeDef) []string {
 				refs = append(refs, after.Family)
 			}
 		}
-		units := make([]string, 0, len(def.TaskFamily.UnitOverrides))
-		for u := range def.TaskFamily.UnitOverrides {
-			units = append(units, u)
-		}
-		sort.Strings(units)
+		units := slices.Sorted(maps.Keys(def.TaskFamily.UnitOverrides))
 		for _, u := range units {
 			ov := def.TaskFamily.UnitOverrides[u]
 			for _, use := range ov.Uses {

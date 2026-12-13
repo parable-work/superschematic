@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 )
 
@@ -368,7 +369,7 @@ func TestPlansFromDocumentsAreRunnerVectors(t *testing.T) {
 		}
 	}
 	sort.Strings(existing)
-	if *updateFormat {
+	if goldentest.Updating() {
 		for _, rel := range existing {
 			if _, ok := files[rel]; !ok {
 				require.NoError(t, os.Remove(filepath.Join(runnerVectorsDir, rel)))

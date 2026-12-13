@@ -1,6 +1,9 @@
 package ir
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // First-class row-level multi-tenancy (#923): the tenant table (@tenant), its
 // membership table (@tenantMembers), tenant-scoped tables (@tenantScoped), and
@@ -147,7 +150,7 @@ func (s *Schema) validateSchemaTenancy() []error {
 	if s == nil || s.Tenancy == nil || s.Tenancy.Resolve == "" {
 		return nil
 	}
-	if !containsString(TenancyResolveModes, s.Tenancy.Resolve) {
+	if !slices.Contains(TenancyResolveModes, s.Tenancy.Resolve) {
 		return []error{fmt.Errorf("schema %s: tenancy.resolve %q is invalid (want %s, %s, or %s)",
 			s.Name, s.Tenancy.Resolve, TenancyResolveHost, TenancyResolvePathPrefix, TenancyResolveIssuerClaim)}
 	}

@@ -12,7 +12,8 @@
 package conversations
 
 import (
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
@@ -30,11 +31,7 @@ const (
 // fields use, so the caller can hydrate any the schema did not already
 // reference.
 func Expand(schema *ir.Schema) []string {
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(schema.Types))
 	used := false
 	for _, name := range names {
 		td := schema.Types[name]

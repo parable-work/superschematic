@@ -407,11 +407,7 @@ func (w *walker) finishIdentityTraits() {
 			extenders[td.Extends] = append(extenders[td.Extends], td.Name)
 		}
 	}
-	names := make([]string, 0, len(w.identityTables))
-	for name := range w.identityTables {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(w.identityTables))
 	for _, name := range names {
 		tables := extenders[name]
 		if len(tables) == 0 {

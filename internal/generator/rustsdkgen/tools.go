@@ -2,6 +2,8 @@ package rustsdkgen
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -116,11 +118,7 @@ func GenerateTools(sdkOutput *SDKOutput, apiOutput *apigen.APIOutput, clock code
 		endpointsByNamespace[nsName] = append(endpointsByNamespace[nsName], endpoint)
 	}
 
-	namespaceNames := make([]string, 0, len(endpointsByNamespace))
-	for nsName := range endpointsByNamespace {
-		namespaceNames = append(namespaceNames, nsName)
-	}
-	sort.Strings(namespaceNames)
+	namespaceNames := slices.Sorted(maps.Keys(endpointsByNamespace))
 
 	for _, nsName := range namespaceNames {
 		endpoints := endpointsByNamespace[nsName]

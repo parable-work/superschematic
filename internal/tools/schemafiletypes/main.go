@@ -22,9 +22,10 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
 )
@@ -46,11 +47,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	paths := make([]string, 0, len(outputs))
-	for rel := range outputs {
-		paths = append(paths, rel)
-	}
-	sort.Strings(paths)
+	paths := slices.Sorted(maps.Keys(outputs))
 
 	failed := false
 	for _, rel := range paths {

@@ -118,7 +118,7 @@ type ORMQueryKey struct {
 
 // QueriesConst is the name of the queries' definitions in orm.ts.
 func (o *ORMInfo) QueriesConst() string {
-	return lowerFirst(o.Name) + "Queries"
+	return codegen.LowerFirst(o.Name) + "Queries"
 }
 
 // typeScriptQueries is what orm.ts writes for schema's queries, their

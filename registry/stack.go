@@ -1028,7 +1028,7 @@ func checkNetworkModes(owner string, modes []NetworkMode) error {
 func checkList(owner, what string, list, known []string) error {
 	seen := map[string]bool{}
 	for _, item := range list {
-		if !containsString(known, item) {
+		if !slices.Contains(known, item) {
 			return fmt.Errorf("registry: %s declares unknown %s %q (want one of %s)", owner, what, item, strings.Join(known, ", "))
 		}
 		if seen[item] {

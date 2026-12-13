@@ -146,11 +146,7 @@ func workflowRulesProblem(raw json.RawMessage) string {
 	}
 	// A config's members are in name order as the loader holds it, the
 	// order the core reads them in.
-	outcomes := make([]string, 0, len(config.Outcomes))
-	for state := range config.Outcomes {
-		outcomes = append(outcomes, state)
-	}
-	slices.Sort(outcomes)
+	outcomes := slices.Sorted(maps.Keys(config.Outcomes))
 	for _, state := range outcomes {
 		if !has(state) {
 			return "outcomes names " + quote(state) + ", which is not one of its states (" + all + ")"
@@ -161,11 +157,7 @@ func workflowRulesProblem(raw json.RawMessage) string {
 			}
 		}
 	}
-	finished := make([]string, 0, len(config.Finished))
-	for state := range config.Finished {
-		finished = append(finished, state)
-	}
-	slices.Sort(finished)
+	finished := slices.Sorted(maps.Keys(config.Finished))
 	for _, state := range finished {
 		if !has(state) {
 			return "finished names " + quote(state) + ", which is not one of its states (" + all + ")"

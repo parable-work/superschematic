@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -34,11 +35,7 @@ func validateSeedRowValues(schema *ir.Schema, externalEnums map[string]*ir.EnumD
 			}
 		}
 		for i, row := range td.SeedRows.Rows {
-			names := make([]string, 0, len(row))
-			for field := range row {
-				names = append(names, field)
-			}
-			sort.Strings(names)
+			names := slices.Sorted(maps.Keys(row))
 			for _, field := range names {
 				fd := fields[field]
 				if fd == nil {

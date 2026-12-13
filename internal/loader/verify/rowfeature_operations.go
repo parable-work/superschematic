@@ -2,8 +2,8 @@ package verify
 
 import (
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/loader/rowfeatureops"
@@ -172,11 +172,7 @@ func checkRowFeatureOptions(set *ir.OperationSet, r *Result) {
 		}
 		seen[name] = true
 	}
-	operations := make([]string, 0, len(cfg.Permissions))
-	for name := range cfg.Permissions {
-		operations = append(operations, name)
-	}
-	sort.Strings(operations)
+	operations := slices.Sorted(maps.Keys(cfg.Permissions))
 	for _, name := range operations {
 		switch {
 		case !slices.Contains(ir.RowFeatureOperationNames, name):
