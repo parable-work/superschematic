@@ -726,6 +726,7 @@ type API struct {
 	FailClosedOnUnknownHost   bool
 	TenancyIssuerClaim        string
 	TenantTable               string
+	TenantTableSQL            string
 	TenantHostField           string
 	TenantHostColumn          string
 	TenantKeyField            string
@@ -1168,6 +1169,7 @@ func Plan(in Input) (*Server, error) {
 			FailClosedOnUnknownHost:   o.FailClosedOnUnknownHost,
 			TenancyIssuerClaim:        o.TenancyIssuerClaim,
 			TenantTable:               o.TenantTable,
+			TenantTableSQL:            o.TenantTableSQL,
 			TenantHostField:           o.TenantHostField,
 			TenantHostColumn:          o.TenantHostColumn,
 			TenantKeyField:            o.TenantKeyField,

@@ -60,6 +60,7 @@ func (o *APIOutput) populateTenancy(schema *ir.Schema, opts Options) {
 	if dbSchema != nil {
 		if td := dbSchema.TenantTable(); td != nil {
 			o.TenantTable = td.Name
+			o.TenantTableSQL = sqlutil.TableName(td)
 			if td.Tenant != nil && td.Tenant.HostField != "" {
 				o.TenantHostField = td.Tenant.HostField
 				o.TenantHostColumn = codegen.ToSnakeCase(td.Tenant.HostField)

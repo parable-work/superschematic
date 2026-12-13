@@ -1293,6 +1293,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 					api.TenancyIssuerClaim = a.Routes.TenancyIssuerClaim
 				}
 				api.TenantTable = a.Routes.TenantTable
+				api.TenantTableSQL = a.Routes.TenantTableSQL
 				api.TenantHostField = a.Routes.TenantHostField
 				api.TenantHostColumn = a.Routes.TenantHostColumn
 				api.TenantKeyField = a.Routes.TenantKeyField
@@ -1302,7 +1303,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			if api.TenancyMode == "" {
 				api.TenancyMode = ir.TenancyResolveHost
 			}
-			if api.TenantTable != "" {
+			if api.TenantTable != "" && api.TenantTableSQL == "" {
 				api.TenantTableSQL = codegen.ToSnakeCase(api.TenantTable)
 			}
 			if api.TenantKeyColumn == "" {
