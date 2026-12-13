@@ -770,3 +770,25 @@ func TestAnswersAreNoStore(t *testing.T) {
 	JSON(rec, http.StatusOK, map[string]any{"cached": true})
 	assert.Equal(t, "max-age=60", rec.Header().Get("Cache-Control"), "a handler's own Cache-Control stays")
 }
+
+// observingWriter records the error a writer reports to the conformance
+// trace, as its middleware's wrapper does.
+type observingWriter struct {
+	*httptest.ResponseRecorder
+	status int
+	code   string
+}
+
+func (w *observingWriter) ObserveError(status int, code string) { w.status, w.code = status, code }
+
+func TestWriteProblemKeepsTheRoutesShape(t *testing.T) {
+	w := &observingWriter{ResponseRecorder: httptest.NewRecorder()}
+	WriteProblem(w, http.StatusConflict, "application/json", "core_memory_unavailable", map[string]any{"title": "core_memory_unavailable", "status": 409})
+
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
+	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	assert.JSONEq(t, `{"title":"core_memory_unavailable","status":409}`, w.Body.String())
+	assert.Equal(t, http.StatusConflict, w.status)
+	assert.Equal(t, "core_memory_unavailable", w.code)
+}

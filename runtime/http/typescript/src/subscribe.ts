@@ -1,6 +1,7 @@
 import type { BehaviorSignalHook } from './behavior-signal.js';
 import { hasAnyPermission, type PermissionMatcher, type Principal } from './auth.js';
 import { withCaller } from './caller.js';
+import { canonicalJson as canonicalJsonOf } from './canonicaljson.js';
 import { OperationResult } from './envelope.js';
 import { failureSiteOf, logInternalError } from './internal-error.js';
 import type { Logger } from './logger.js';
@@ -749,28 +750,14 @@ export function matchesWatch(
   return true;
 }
 
-/** Produces a canonical JSON string with deterministically sorted object keys. */
+/**
+ * value as canonical JSON in the ECMAScript profile (canonicaljson.ts),
+ * which the Go and Rust runtimes write too, so a result hashes alike in
+ * every runtime and a client that reconnects to another is not sent a
+ * result it holds.
+ */
 export function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalizeValue(value));
-}
-
-function canonicalizeValue(value: unknown): unknown {
-  if (value === null || typeof value !== 'object') return value;
-  const withToJson = value as { toJSON?: () => unknown };
-  if (typeof withToJson.toJSON === 'function') {
-    return canonicalizeValue(withToJson.toJSON());
-  }
-  if (Array.isArray(value)) {
-    return value.map(item => (item === undefined ? null : canonicalizeValue(item)));
-  }
-  const sorted: Record<string, unknown> = {};
-  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-    const entry = (value as Record<string, unknown>)[key];
-    if (entry !== undefined) {
-      sorted[key] = canonicalizeValue(entry);
-    }
-  }
-  return sorted;
+  return canonicalJsonOf(value);
 }
 
 /** Deterministic 64-bit FNV-1a hex digest (pure JS, Workers-safe). */

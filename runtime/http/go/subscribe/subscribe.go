@@ -15,7 +15,6 @@
 package subscribe
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +30,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/parable-work/superschematic/ir/canonicaljson"
 	"github.com/parable-work/superschematic/runtime/http/go/apperror"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
@@ -827,26 +827,17 @@ func MatchesWatch(
 	return true
 }
 
-// CanonicalJSON encodes v as deterministic JSON with lexicographically sorted
-// object keys and unescaped HTML characters (matching TypeScript canonicalJson).
+// CanonicalJSON is v as canonical JSON in the ECMAScript profile
+// (canonicaljson.JS), which the TypeScript runtime's canonicalJson and the
+// Rust runtime's canonical_json write too, so a result hashes alike in
+// every runtime and a client that reconnects to another is not sent a
+// result it holds. The error is v's when encoding/json cannot encode it.
 func CanonicalJSON(v any) (string, error) {
-	raw, err := json.Marshal(v)
+	text, err := canonicaljson.JSChecked(v)
 	if err != nil {
 		return "", err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var generic any
-	if err := dec.Decode(&generic); err != nil {
-		return "", err
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(generic); err != nil {
-		return "", err
-	}
-	return strings.TrimSuffix(buf.String(), "\n"), nil
+	return text, nil
 }
 
 // HashResult computes the deterministic 64-bit FNV-1a hex digest matching the

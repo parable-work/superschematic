@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/parable-work/superschematic/ir/canonicaljson"
 	"github.com/parable-work/superschematic/runtime/http/go/idempotency"
 	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
@@ -196,7 +197,7 @@ func wireText(value any) string {
 // writeCanonicalOrdered writes value as JSON.stringify would, its members
 // in the order a map gives them sorted, which is all a Go map has.
 func writeCanonicalOrdered(buf *bytes.Buffer, value any) {
-	writeCanonical(buf, plainValue(value))
+	buf.WriteString(canonicaljson.JS(value))
 }
 
 func isWireValue(value any) bool {

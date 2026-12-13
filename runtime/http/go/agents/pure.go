@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/parable-work/superschematic/ir/canonicaljson"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 )
 
@@ -292,21 +293,16 @@ func redactBearers(text string) string {
 	return b.String()
 }
 
-// CanonicalJSON is v as canonical JSON: its object members sorted by name,
-// no white space, no HTML escaped, as TypeScript's canonicalJson writes it.
+// CanonicalJSON is v as canonical JSON in the ECMAScript profile
+// (canonicaljson.JS): its object members sorted by UTF-16 code units, no
+// white space, strings and numbers as JSON.stringify writes them, as
+// TypeScript's canonicalJson and Rust's canonical_json write it.
 func CanonicalJSON(v any) string {
-	normal := normalise(v)
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(normal); err != nil {
-		return "null"
-	}
-	return strings.TrimSuffix(buf.String(), "\n")
+	return canonicaljson.JS(v)
 }
 
 // normalise is v read back from its JSON, numbers kept as written, so a
-// struct and a map print alike and members sort by name.
+// struct and a map read alike.
 func normalise(v any) any {
 	data, err := json.Marshal(v)
 	if err != nil {

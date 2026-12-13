@@ -80,6 +80,21 @@ func problemCodeOf(v any) string {
 
 // JSON sends a JSON response.
 // It validates encoding before writing headers so failures still return a clean 500.
+// WriteProblem writes body, a problem document whose members a route shapes
+// itself to match its TypeScript and Rust twins, as every problem this
+// package writes is written: no-store, and its status and code told to the
+// conformance trace. contentType is application/problem+json, or
+// application/json where the twins answer with that.
+func WriteProblem(w http.ResponseWriter, status int, contentType, code string, body any) {
+	if status >= 400 {
+		conformance.ObserveErrorWriter(w, status, code)
+	}
+	w.Header().Set("Content-Type", contentType)
+	noStore(w)
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
 func JSON(w http.ResponseWriter, status int, data any) {
 	if data == nil {
 		w.Header().Set("Content-Type", "application/json")

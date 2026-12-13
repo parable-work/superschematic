@@ -16,6 +16,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/mcp"
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
+	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
 )
@@ -176,13 +177,13 @@ func (a *Agents) modelTools(ctx context.Context, principal RunPrincipal, definit
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	response.JSON(w, status, body)
 }
 
+// refusal writes a problem titled by its code, in application/json, as
+// Rust's refusal_body and TypeScript's agents routes write it.
 func refusal(w http.ResponseWriter, status int, code, detail string) {
-	writeJSON(w, status, map[string]any{"type": "about:blank", "title": code, "status": status, "code": code, "detail": detail})
+	response.WriteProblem(w, status, "application/json", code, map[string]any{"type": "about:blank", "title": code, "status": status, "code": code, "detail": detail})
 }
 
 // turnBody is what an instance posts to <endpoint>/turn: the tool results
