@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/parable-work/superschematic/procexec"
 )
 
 const defaultLocalMaxOutputBytes int64 = 1024 * 1024 // 1 MiB
@@ -188,7 +190,7 @@ func (p *LocalProvider) spawnLocked(agentID, runID string, command []string, env
 
 func (p *LocalProvider) startInto(inst *localInstance, command []string, env, secrets map[string]string, ttlSeconds int, maxBytes int64) error {
 	cmd := exec.Command(command[0], command[1:]...)
-	configureProcessGroup(cmd)
+	procexec.SetGroup(cmd)
 
 	cmdEnv := []string{"PATH=" + os.Getenv("PATH")}
 	for _, k := range slices.Sorted(maps.Keys(env)) {
@@ -232,7 +234,7 @@ func (p *LocalProvider) startInto(inst *localInstance, command []string, env, se
 				inst.detail = fmt.Sprintf("terminated at substrate TTL (%ds)", ttlSeconds)
 			}
 			p.mu.Unlock()
-			killProcessGroup(pid)
+			_ = procexec.KillGroup(pid)
 		})
 		p.mu.Lock()
 		inst.cancelTimer = func() { ttlTimer.Stop() }
@@ -257,7 +259,7 @@ func (p *LocalProvider) startInto(inst *localInstance, command []string, env, se
 						inst.state = "failed"
 					}
 					p.mu.Unlock()
-					killProcessGroup(pid)
+					_ = procexec.KillGroup(pid)
 					return maxBytes
 				}
 			}
@@ -291,7 +293,7 @@ func (p *LocalProvider) startInto(inst *localInstance, command []string, env, se
 			ttlTimer.Stop()
 		}
 		// Always ensure the entire process group is reaped on exit.
-		killProcessGroup(pid)
+		_ = procexec.KillGroup(pid)
 
 		p.mu.Lock()
 		inst.endedAt = time.Now().UTC()
@@ -346,7 +348,7 @@ func (p *LocalProvider) Cancel(_ context.Context, id string) error {
 		inst.cancelTimer()
 	}
 	p.mu.Unlock()
-	killProcessGroup(pid)
+	_ = procexec.KillGroup(pid)
 	<-inst.done
 	return nil
 }
@@ -396,7 +398,7 @@ func (p *LocalProvider) Close() error {
 	p.mu.Unlock()
 	for _, inst := range list {
 		if inst.pid > 0 {
-			killProcessGroup(inst.pid)
+			_ = procexec.KillGroup(inst.pid)
 		}
 		select {
 		case <-inst.done:

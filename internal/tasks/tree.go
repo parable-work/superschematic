@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/parable-work/superschematic/procexec"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -241,11 +242,9 @@ func (r *Repository) Close() error {
 func (r *Repository) git(args ...string) ([]byte, error) {
 	cmd := exec.Command("git", append([]string{"--no-replace-objects", "-C", r.dir}, args...)...) //nolint:gosec // the arguments are this package's own
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := procexec.Output(cmd)
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return out, nil
 }

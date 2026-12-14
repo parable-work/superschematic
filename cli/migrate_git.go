@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/archive"
+	"github.com/parable-work/superschematic/procexec"
 )
 
 // extractSchemasRoot writes the schemas root as it is at ref into a new
@@ -86,13 +87,8 @@ func untar(r io.Reader, dir string) error {
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := procexec.Output(cmd)
 	if err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return "", fmt.Errorf("git %s: %w: %s", args[0], err, msg)
-		}
 		return "", fmt.Errorf("git %s: %w", args[0], err)
 	}
 	return strings.TrimSpace(string(out)), nil

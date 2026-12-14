@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
+	"github.com/parable-work/superschematic/procexec"
 	"github.com/parable-work/superschematic/stack/migraterunner"
 )
 
@@ -84,12 +84,11 @@ func readDatabase(cmd *cobra.Command, flags *migratePlanFlags, in migratePlanInp
 		return nil, err
 	}
 	inspect := exec.CommandContext(cmd.Context(), runner, "inspect", "--database-url", path)
-	var stdout, stderr bytes.Buffer
-	inspect.Stdout, inspect.Stderr = &stdout, &stderr
-	if err := inspect.Run(); err != nil {
-		return nil, fmt.Errorf("%s: the migration runner could not read the file: %v: %s", label, err, strings.TrimSpace(stderr.String()))
+	out, err := procexec.Output(inspect)
+	if err != nil {
+		return nil, fmt.Errorf("%s: the migration runner could not read the file: %w", label, err)
 	}
-	inspection, err := sqlmigrate.ReadInspection(stdout.Bytes())
+	inspection, err := sqlmigrate.ReadInspection(out)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}

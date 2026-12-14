@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +21,7 @@ import (
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/procexec"
 )
 
 // `stack dev` for an environment that builds as one binary (D116): it
@@ -184,6 +184,10 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 	run := exec.Command(built.Binary, "--data", stateDir)
 	run.Env = append(os.Environ(), "PORT="+strconv.Itoa(port))
 	run.Stdout, run.Stderr = binaryOut, binaryErr
+	// In a process group of its own, as the local target starts a server:
+	// a Ctrl-C reaches this command, which stops the binary and whatever it
+	// started.
+	procexec.SetGroup(run)
 	if err := run.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", built.Binary, err)
 	}
@@ -205,7 +209,7 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 		}
 	case <-ctx.Done():
 		_, _ = fmt.Fprintf(out, "\nStopping stack %s environment %s\n", env.Stack, env.Environment)
-		_ = run.Process.Signal(syscall.SIGTERM)
+		_ = procexec.TerminateGroup(run.Process.Pid)
 		// The binary gives its requests in flight ten seconds, and exits 0.
 		if err := <-done; err != nil {
 			runErr = fmt.Errorf("%s: %w", built.Binary, err)
@@ -243,19 +247,19 @@ func devMigrate(ctx context.Context, out io.Writer, service, file string, to *sq
 	}
 	url := local.SQLiteURL(file)
 	var from *sqlmigrate.Model
-	var stdout, stderr bytes.Buffer
 	status := exec.CommandContext(ctx, runner, "status", "--service", service, "--model", "--database-url", url)
-	status.Stdout, status.Stderr = &stdout, &stderr
-	switch err := status.Run(); {
+	stdout, err := procexec.Output(status)
+	var failed *procexec.Error
+	switch {
 	case err == nil:
 		// As the local target's migrate does: a model of another version
 		// may mean other SQL by the same members.
-		if from, err = sqlmigrate.DecodeModel(stdout.Bytes()); err != nil {
+		if from, err = sqlmigrate.DecodeModel(stdout); err != nil {
 			return fmt.Errorf("migrate %s: the model %s recorded: %w", service, file, err)
 		}
-	case strings.Contains(strings.ToLower(stderr.String()), noAppliedModel):
+	case errors.As(err, &failed) && strings.Contains(strings.ToLower(failed.Stderr), noAppliedModel):
 	default:
-		return fmt.Errorf("migrate %s: read the model %s recorded: %w: %s", service, file, err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("migrate %s: read the model %s recorded: %w", service, file, err)
 	}
 	toHash, err := to.Hash()
 	if err != nil {

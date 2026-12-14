@@ -26,6 +26,7 @@ import (
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/procexec"
 )
 
 const (
@@ -145,6 +146,10 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	run.Env = append(os.Environ(), workerdDevMigrateEnv+"="+migrateToken)
 	run.Stdout = workerdOut
 	run.Stderr = workerdErr
+	// In a process group of its own, as the local target starts a server:
+	// a Ctrl-C reaches this command, which stops workerd and whatever it
+	// started.
+	procexec.SetGroup(run)
 	if err := run.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", workerdBin, err)
 	}
@@ -154,7 +159,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	if err := waitForWorkerdDevReady(ctx, done, baseURL); err != nil {
-		_ = run.Process.Signal(syscall.SIGTERM)
+		_ = procexec.TerminateGroup(run.Process.Pid)
 		return err
 	}
 
@@ -162,7 +167,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	// database always matches the current schema.
 	hosted, err := migrateWorkerdDevD1Databases(ctx, out, p, env, stateDir, baseURL, migrateToken)
 	if err != nil {
-		_ = run.Process.Signal(syscall.SIGTERM)
+		_ = procexec.TerminateGroup(run.Process.Pid)
 		if waitErr := <-done; waitErr != nil {
 			var exitErr *exec.ExitError
 			if !errors.As(waitErr, &exitErr) {
@@ -197,7 +202,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 		}
 	case <-ctx.Done():
 		_, _ = fmt.Fprintf(out, "\nStopping stack %s environment %s\n", env.Stack, env.Environment)
-		_ = run.Process.Signal(syscall.SIGTERM)
+		_ = procexec.TerminateGroup(run.Process.Pid)
 		if err := <-done; err != nil {
 			var exitErr *exec.ExitError
 			if !errors.As(err, &exitErr) {

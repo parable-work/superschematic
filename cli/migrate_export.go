@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/parable-work/superschematic/internal/migrateplan"
+	"github.com/parable-work/superschematic/procexec"
 )
 
 // migrateExportFlags holds one migrate export command's flag values.
@@ -153,10 +153,9 @@ func runMigrateExport(cmd *cobra.Command, a *app, flags *migrateExportFlags) err
 // and returns what it printed.
 func runRecord(cmd *cobra.Command, runner, url string, args ...string) ([]byte, error) {
 	record := exec.CommandContext(cmd.Context(), runner, append([]string{"record", "--database-url", url}, args...)...)
-	var stdout, stderr bytes.Buffer
-	record.Stdout, record.Stderr = &stdout, &stderr
-	if err := record.Run(); err != nil {
-		return nil, fmt.Errorf("migrate export: the migration runner could not read the database's record: %v: %s", err, strings.TrimSpace(stderr.String()))
+	out, err := procexec.Output(record)
+	if err != nil {
+		return nil, fmt.Errorf("migrate export: the migration runner could not read the database's record: %w", err)
 	}
-	return stdout.Bytes(), nil
+	return out, nil
 }
