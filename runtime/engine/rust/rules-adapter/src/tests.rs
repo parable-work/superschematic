@@ -16,7 +16,7 @@ use std::task::{Context, Poll, Waker};
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Behavior, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, GuardRequest, Heard, Hook,
-    RowWrite, SchemaIssue, TableRef, UseSpec, Veto, View,
+    RowWrite, SchemaIssue, SignalAccess, TableRef, UseSpec, Veto, View,
 };
 
 use crate::convert::{iso_of_millis, Bind, Cell};
@@ -24,7 +24,7 @@ use crate::run::{self, Dialect, Statement, Store};
 use crate::{
     Action, Caller, ChangeRun, Changes, Claim, Code, Column, Command, Convert, Core, CreateOptions,
     Deadline, DeadlineRun, Deadlines, Error, EventRun, Events, ExecuteOptions, Executed, Host,
-    Layout, ListOp, Live, Operation, OwnedField, QueuedEvent, Refusal, SubTable, Table,
+    Layout, ListOp, Live, Operation, OwnedField, QueuedEvent, Refusal, Signal, SubTable, Table,
     TableChange, TypeSpec, Use, MAX_ATTEMPTS,
 };
 
@@ -155,6 +155,8 @@ impl Behavior for Toy {
             .operation("fence", true)
             .operation("ask", false)
             .operation("emit", true)
+            .operation("ping", true)
+            .signal("pinged", SignalAccess::Read)
             .operation("note", true)
             .operation("notes", false)
             .operation("lockedNotes", false)
@@ -259,6 +261,12 @@ impl Behavior for Toy {
                 if params.get("arm") == Some(&Value::Bool(true)) {
                     cx.arm("expire", cx.now() + 1000, Value::Null)?;
                 }
+                Ok(Value::Null)
+            }
+            // Sends its signal pinged, with params as its data, and
+            // writes nothing (D77's primitive 2).
+            "ping" => {
+                cx.signal("pinged", params.clone())?;
                 Ok(Value::Null)
             }
             // A sub-table row: inserted with the values params give, or
@@ -3880,6 +3888,53 @@ fn a_unit_that_applied_wakes_the_queues_of_its_events_its_near_deadlines_and_its
     ));
     assert!(refused.is_err());
     assert!(woken.lock().unwrap().is_empty());
+}
+
+/// The signals a unit that applied sent go to the host's hand for them,
+/// once, in order (#1169); a unit that sent none, or did not apply, hands
+/// none, and the layout names the row each is about as a notice does.
+#[test]
+fn a_unit_that_applied_hands_its_signals_to_the_host() {
+    let core = toy();
+    let layout = Layout::new([toy_table()]);
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Signal>::new()));
+    let saw = std::sync::Arc::clone(&heard);
+    let host = Host::new(&core, &layout)
+        .with_clock(|| 2000)
+        .with_signals(move |signals| saw.lock().unwrap().extend_from_slice(signals));
+    let run = |operation: &str, params: Value, applies: bool| {
+        let mut store = MemoryStore::new(Dialect::Postgres, Some(draft_row_of_toy()));
+        if !applies {
+            store = store.applying(&[false; MAX_ATTEMPTS]);
+        }
+        let ran = block(run::execute(
+            &host,
+            &store,
+            "Order",
+            toy_op(operation, params),
+            &ExecuteOptions::default(),
+        ));
+        assert_eq!(ran.is_ok(), applies, "{ran:?}");
+        std::mem::take(&mut *heard.lock().unwrap())
+    };
+    let sent = run("ping", json!({"clientId": "b-1"}), true);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        (
+            sent[0].use_id.as_str(),
+            sent[0].name.as_str(),
+            &sent[0].data
+        ),
+        ("Toy", "pinged", &json!({"clientId": "b-1"}))
+    );
+    let (table, key) = layout.signal_row(&sent[0]).expect("a row");
+    assert_eq!(table, "order");
+    // The core's key is the UUID's base62 wire form; a notice names the
+    // row by its column's text, hyphenated (#1078).
+    assert_eq!(sent[0].row.key.as_deref(), Some(KEY));
+    assert_eq!(key, KEY_COLUMN);
+    assert!(run("note", json!({}), true).is_empty());
+    assert!(run("ping", json!({}), false).is_empty());
 }
 
 #[test]

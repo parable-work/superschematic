@@ -72,9 +72,9 @@ import (
 // run one after the other.
 func sqliteRulesHost(tx *sql.Tx) rules.Host {
 {{- if and .HasTenancy .Rules.TenantTables }}
-	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewTenantStore(tx, rulesTenantTables, rulesTenantResolver){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: sqliteRulesReadFilter{{ end }}}
+	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewTenantStore(tx, rulesTenantTables, rulesTenantResolver){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: sqliteRulesReadFilter{{ end }}{{ if .Rules.Signals }}, Signals: signalsIn(tx){{ end }}}
 {{- else }}
-	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: sqliteRulesReadFilter{{ end }}}
+	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: sqliteRulesReadFilter{{ end }}{{ if .Rules.Signals }}, Signals: signalsIn(tx){{ end }}}
 {{- end }}
 }
 {{- if .HeldByAccess }}
@@ -249,6 +249,14 @@ func (db *SQLiteDatabase) withinCommitting(ctx context.Context, commit *txCommit
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
+	{{- if .BehaviorSignals }}
+	// The transaction holds the signals its commands send, and reports
+	// them once it commits (#1169).
+	if commit == nil {
+		commit = &txCommit{}
+	}
+	defer holdSignals(tx, commit)()
+	{{- end }}
 	defer func() {
 		if p := recover(); p != nil {
 			_ = tx.Rollback()
@@ -267,6 +275,9 @@ func (db *SQLiteDatabase) withinCommitting(ctx context.Context, commit *txCommit
 	}
 	if commit != nil {
 		commit.duration = time.Since(started)
+		{{- if .BehaviorSignals }}
+		reportBehaviorSignals(ctx, commit)
+		{{- end }}
 		for _, fn := range commit.after {
 			fn(ctx)
 		}
@@ -426,10 +437,18 @@ func (tx *SQLiteTx) Transaction(ctx context.Context, fn func(TxInterface) error)
 	if _, err := tx.tx.ExecContext(ctx, fmt.Sprintf("SAVEPOINT %s", savepoint)); err != nil {
 		return fmt.Errorf("failed to begin savepoint: %w", err)
 	}
+	{{- if .BehaviorSignals }}
+	held := len(tx.commit.signals)
+	{{- end }}
 	if err := fn(tx.db.txOf(tx.tx, tx.depth+1, tx.commit)); err != nil {
 		if _, rbErr := tx.tx.ExecContext(ctx, fmt.Sprintf("ROLLBACK TO SAVEPOINT %s", savepoint)); rbErr != nil {
 			return fmt.Errorf("failed to roll back to savepoint: %w (original error: %v)", rbErr, err)
 		}
+		{{- if .BehaviorSignals }}
+		// The signals the savepoint's commands sent roll back with it
+		// (#1169), as the TypeScript repositories drop them.
+		tx.commit.signals = tx.commit.signals[:held]
+		{{- end }}
 		if _, rlErr := tx.tx.ExecContext(ctx, fmt.Sprintf("RELEASE SAVEPOINT %s", savepoint)); rlErr != nil {
 			return fmt.Errorf("failed to release savepoint: %w (original error: %v)", rlErr, err)
 		}

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
@@ -661,9 +663,111 @@ func behaviorCaller(ctx context.Context) rules.Caller {
 
 // rulesHost is the host the core runs on in tx, which wakes the worker of
 // each behavior queue a command gives a message (rules.Host.Wake, D145,
-// D151) through what OnEnqueue was given.
+// D151) through what OnEnqueue was given, and whose transaction holds
+// the signals a command sends until it commits (signalsIn, #1169).
 func rulesHost(tx pgx.Tx) rules.Host {
-	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx), Wake: wakeQueue, ReadFilter: rulesReadFilter}
+	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx), Wake: wakeQueue, ReadFilter: rulesReadFilter, Signals: signalsIn(tx)}
+}
+
+// BehaviorSignal is one signal a committed transaction's behaviors sent
+// (D77's primitive 2, #697): the row's table, unquoted, and its key as a
+// change notice names it, a UUID key hyphenated (#1078), "" for a signal
+// about no row; the use whose behavior declares it, its name and its data;
+// and whether it is ephemeral (presence, typing, viewing), which a stream
+// is sent with no run of its read. The HTTP runtime's
+// subscribe.BehaviorSignal holds the same, as the TypeScript runtime's
+// BehaviorSignal does.
+type BehaviorSignal struct {
+	Table     string
+	Key       string
+	UseID     string
+	Name      string
+	Data      json.RawMessage
+	Ephemeral bool
+}
+
+// ephemeralSignals are the signals no stream runs its read again for, as
+// the TypeScript repositories mark them ephemeral.
+var ephemeralSignals = map[string]bool{"presence": true, "typing": true, "viewing": true}
+
+// onBehaviorSignals is what OnBehaviorSignals last gave, or nil.
+var onBehaviorSignals atomic.Pointer[func(context.Context, []BehaviorSignal)]
+
+// OnBehaviorSignals has each transaction the package begins call f once it
+// has committed, with every signal its behaviors' commands sent, in the
+// order they sent them (#1169), as the TypeScript repositories'
+// onBehaviorSignals does: an entrypoint whose database has a subscription
+// hub gives the function that publishes them to it
+// (subscribe.PublishBehaviorSignals), so they reach the streams open on
+// their rows. A transaction that rolls back reports none, nor does a
+// savepoint rolled back report its own, and a transaction that sent none
+// does not call f. f runs after the commit, before the functions
+// AfterCommit added (D166), so it returns at once; the commit is done, so
+// it fails nothing. A transaction the package did not begin, a pgx.Tx a
+// caller hands a repository, reports none. A nil f, the package's state
+// until OnBehaviorSignals is called, drops them.
+func OnBehaviorSignals(f func(ctx context.Context, signals []BehaviorSignal)) {
+	if f == nil {
+		onBehaviorSignals.Store(nil)
+		return
+	}
+	onBehaviorSignals.Store(&f)
+}
+
+// openSignals holds the txCommit of each open transaction the package
+// began, by its pgx.Tx or *sql.Tx, to which the rules host of a command in
+// it adds the signals the command sent (signalsIn).
+var openSignals sync.Map
+
+// holdSignals has commit hold the signals the commands in tx send until tx
+// ends, when release forgets tx.
+func holdSignals(tx any, commit *txCommit) (release func()) {
+	openSignals.Store(tx, commit)
+	return func() { openSignals.Delete(tx) }
+}
+
+// signalsIn is the rules host's Signals in tx (rules.Host.Signals): it adds
+// the signals a command's unit sent to those tx's txCommit holds, each
+// naming its row as a change notice does (rules.Layout.SignalRow). Nil for
+// a transaction the package did not begin.
+func signalsIn(tx any) func([]rules.Signal) {
+	held, ok := openSignals.Load(tx)
+	if !ok {
+		return nil
+	}
+	commit := held.(*txCommit)
+	return func(signals []rules.Signal) {
+		for _, signal := range signals {
+			table, key, ok := RulesLayout.SignalRow(signal)
+			if !ok {
+				table, key = signal.Row.Type, ""
+				if t := RulesLayout.Types[signal.Row.Type]; t != nil {
+					table = t.Table
+				}
+			}
+			commit.signals = append(commit.signals, BehaviorSignal{
+				Table:     table,
+				Key:       key,
+				UseID:     signal.UseID,
+				Name:      signal.Name,
+				Data:      signal.Data,
+				Ephemeral: ephemeralSignals[signal.Name],
+			})
+		}
+	}
+}
+
+// reportBehaviorSignals hands the signals commit holds to what
+// OnBehaviorSignals gave, once its transaction has committed.
+func reportBehaviorSignals(ctx context.Context, commit *txCommit) {
+	if commit == nil || len(commit.signals) == 0 {
+		return
+	}
+	signals := commit.signals
+	commit.signals = nil
+	if f := onBehaviorSignals.Load(); f != nil {
+		(*f)(ctx, signals)
+	}
 }
 
 // rulesReadFilter restricts caller-scoped linked reads (such as Rollups' view)

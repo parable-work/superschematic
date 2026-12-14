@@ -551,6 +551,16 @@ func (s *multiplexSession) openSub(subID, opName string, params map[string]any, 
 			if !matched {
 				return
 			}
+			if notice.Signal != nil {
+				// A behavior signal goes to the subscription as a signal
+				// frame, and one that is ephemeral runs no read, as the
+				// TypeScript runtime's socket sends it (#697).
+				signal := *notice.Signal
+				s.sendFrame(Frame{Type: "signal", SubID: sub.subID, Signal: &signal})
+				if signal.Ephemeral {
+					return
+				}
+			}
 		}
 		sub.bufMu.Lock()
 		if sub.buffering {

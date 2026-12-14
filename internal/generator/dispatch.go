@@ -1493,6 +1493,7 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		deps.VersionGraph = apigen.DeclaresVersionGraph(schema)
 		deps.Rules = apigen.DeclaresTableBehaviors(schema)
 		deps.Queues = len(schema.Queues()) > 0
+		deps.Signals = declaresBehaviorSignals(schema)
 		deps.Access, deps.AccessHeld, deps.AccessLog = apigen.DeclaresAccess(schema)
 		// The Go server refuses the platform features of its database it
 		// does not serve yet (D180), as the loader does when it reads it.
@@ -2500,4 +2501,18 @@ func (r run) generateRustSDK() error {
 
 	r.Done("sdk-rust", dir)
 	return nil
+}
+
+// declaresBehaviorSignals reports whether a table of schema composes a
+// behavior that declares signals (registry.EmitsSignals, D77's primitive
+// 2), whose Go ORM reports them once their transaction commits (#1169).
+func declaresBehaviorSignals(schema *ir.Schema) bool {
+	for _, td := range schema.Types {
+		for _, ref := range td.TableBehaviors() {
+			if registry.EmitsSignals(ref.Name) {
+				return true
+			}
+		}
+	}
+	return false
 }

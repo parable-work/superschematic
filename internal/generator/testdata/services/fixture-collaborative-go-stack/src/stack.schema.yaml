@@ -1,0 +1,12 @@
+# fixture-collaborative-api on a Go server (#1169): its server serves the
+# Collaborative operations of fixture-collaborative-db's Note, the draft's
+# stream among them, and publishes the signals they send to its hub.
+# TestGoCollaborativeServerPublishesSignals in internal/generator builds it.
+kind: Stack
+types:
+  NotesGo:
+    name: NotesGo
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: fixture-collaborative-api, kind: API }

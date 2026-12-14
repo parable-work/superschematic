@@ -92,6 +92,7 @@ func (db *Database) TransactionWith(ctx context.Context, opts TxOptions, fn func
 		}
 	}()
 	commit := &txCommit{}
+	defer holdSignals(tx, commit)()
 	if err := fn(db.txOf(tx, 0, commit)); err != nil {
 		if rbErr := tx.Rollback(ctx); rbErr != nil {
 			return rollbackErrorWithContextCause(rbErr, err)
@@ -112,10 +113,14 @@ func (tx *Tx) Transaction(ctx context.Context, fn func(TxInterface) error) error
 	if _, err := tx.tx.Exec(ctx, fmt.Sprintf("SAVEPOINT %s", savepoint)); err != nil {
 		return fmt.Errorf("failed to begin savepoint: %w", err)
 	}
+	held := len(tx.commit.signals)
 	if err := fn(tx.db.txOf(tx.tx, tx.depth+1, tx.commit)); err != nil {
 		if _, rbErr := tx.tx.Exec(ctx, fmt.Sprintf("ROLLBACK TO SAVEPOINT %s", savepoint)); rbErr != nil {
 			return fmt.Errorf("failed to roll back to savepoint: %w (original error: %v)", rbErr, err)
 		}
+		// The signals the savepoint's commands sent roll back with it
+		// (#1169), as the TypeScript repositories drop them.
+		tx.commit.signals = tx.commit.signals[:held]
 		if _, rlErr := tx.tx.Exec(ctx, fmt.Sprintf("RELEASE SAVEPOINT %s", savepoint)); rlErr != nil {
 			return fmt.Errorf("failed to release savepoint: %w (original error: %v)", rlErr, err)
 		}
@@ -144,6 +149,9 @@ type txCommit struct {
 	hooks map[any]CommitHook
 	// duration is how long the COMMIT took, zero until it commits.
 	duration time.Duration
+	// signals are the signals the transaction's behaviors sent, which it
+	// reports once it commits (OnBehaviorSignals, #1169).
+	signals []BehaviorSignal
 }
 
 // AfterCommit adds fn to the functions that run after the transaction
@@ -192,6 +200,7 @@ func commitTx(ctx context.Context, tx pgx.Tx, commit *txCommit) error {
 		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
 	commit.duration = time.Since(started)
+	reportBehaviorSignals(ctx, commit)
 	for _, fn := range commit.after {
 		fn(ctx)
 	}

@@ -47,6 +47,8 @@ type Frame struct {
 	Code    string `json:"code,omitempty"`
 	Status  int    `json:"status,omitempty"`
 	Message string `json:"message,omitempty"`
+	// Signal is a signal frame's behavior signal (#697, #1169).
+	Signal *Signal `json:"signal,omitempty"`
 }
 
 // sseFrameJSON is a frame's data on an SSE stream, whose event line names

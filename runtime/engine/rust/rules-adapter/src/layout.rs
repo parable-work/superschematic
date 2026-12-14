@@ -89,6 +89,21 @@ impl std::fmt::Debug for Checks {
 }
 
 impl Layout {
+    /// The row a signal is about (D77's primitive 2, #1169), as a change
+    /// notice names it (#1078): its type's table, unquoted, and its key as
+    /// the key column's text, a UUID key hyphenated, as the Go layout's
+    /// `SignalRow` and the TypeScript repositories' `signalKey` name it.
+    /// `None` for a signal about no row, or of a type the layout lacks.
+    pub fn signal_row(&self, signal: &superschematic_rules::Signal) -> Option<(String, String)> {
+        let table = self.types.get(&signal.row.type_name)?;
+        let key = signal.row.key.as_deref()?;
+        let key = match crate::convert::uuid_value(key) {
+            Some(n) if crate::convert::is_uuid(&table.key) => crate::convert::hyphenate(n),
+            _ => key.to_owned(),
+        };
+        Some((table.table.clone(), key))
+    }
+
     /// A layout of tables, each by its type's name.
     pub fn new(tables: impl IntoIterator<Item = Table>) -> Self {
         Layout {

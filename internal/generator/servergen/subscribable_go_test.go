@@ -174,3 +174,51 @@ func TestGoServerSharesSubscriptionsThroughAMemoryStore(t *testing.T) {
 		t.Errorf("a server with no memory store attaches its hub to one:\n%s", mainBytes)
 	}
 }
+
+// A database whose tables send behavior signals (D77's primitive 2) and
+// that has a subscription hub gives its ORM's OnBehaviorSignals the hub's
+// publish (#1169), on Postgres and SQLite alike, so a committed
+// transaction's signals reach the streams open on their rows; without
+// signals main.go sets no hook.
+func TestGoServerPublishesBehaviorSignalsToTheHub(t *testing.T) {
+	for _, sqlite := range []bool{false, true} {
+		for _, signals := range []bool{false, true} {
+			repoRoot := testpaths.TempDir(t)
+			in := goSubscribableInput(repoRoot, sqlite)
+			in.APIs[0].Output.Deps.Signals = signals
+			s, err := servergen.Plan(in)
+			if err != nil {
+				t.Fatalf("servergen.Plan: %v", err)
+			}
+			if err := servergen.Write(s, in.Dir); err != nil {
+				t.Fatalf("servergen.Write: %v", err)
+			}
+			mainPath := filepath.Join(in.Dir, servergen.MainFile)
+			mainBytes, err := os.ReadFile(mainPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mainSrc := string(mainBytes)
+			if _, err := parser.ParseFile(token.NewFileSet(), mainPath, mainSrc, 0); err != nil {
+				t.Fatalf("generated main.go has syntax errors: %v\n%s", err, mainSrc)
+			}
+			collapsed := strings.Join(strings.Fields(mainSrc), " ")
+			hook := "OnBehaviorSignals(func(_ context.Context, signals []"
+			publish := "subscribe.PublishBehaviorSignals(fixtureWorkflowDbSubscriptions, published)"
+			if !signals {
+				if strings.Contains(collapsed, hook) {
+					t.Errorf("main.go (sqlite %v) without signals sets the hook:\n%s", sqlite, mainSrc)
+				}
+				continue
+			}
+			for _, want := range []string{hook, publish} {
+				if !strings.Contains(collapsed, want) {
+					t.Errorf("main.go (sqlite %v) missing %q:\n%s", sqlite, want, mainSrc)
+				}
+			}
+			if hub, set := strings.Index(collapsed, "fixtureWorkflowDbSubscriptions := subscribe.NewHub"), strings.Index(collapsed, hook); hub < 0 || set < hub {
+				t.Errorf("main.go (sqlite %v) sets the hook before it makes the hub:\n%s", sqlite, mainSrc)
+			}
+		}
+	}
+}

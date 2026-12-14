@@ -301,7 +301,7 @@ fn uuid_list(cell: &Cell) -> Option<Vec<Value>> {
     }
 }
 
-fn is_uuid(column: &Column) -> bool {
+pub(crate) fn is_uuid(column: &Column) -> bool {
     UUID_TYPES.contains(&column.type_name.as_str())
 }
 

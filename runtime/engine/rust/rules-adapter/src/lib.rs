@@ -104,8 +104,8 @@ pub use layout::{
     Permissions, SharedTable, SubTable, Table, Use,
 };
 pub use superschematic_rules::{
-    Action, Assurance, Caller, ChangeSet, Code, Command, Core, ListOp, Refusal, Row, SubRow,
-    TypeSpec,
+    Action, Assurance, Caller, ChangeSet, Code, Command, Core, ListOp, Refusal, Row, Signal,
+    SubRow, TypeSpec,
 };
 
 /// How many times a command whose row moved runs before it is refused as

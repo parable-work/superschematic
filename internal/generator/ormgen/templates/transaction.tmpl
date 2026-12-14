@@ -103,6 +103,9 @@ func (db *Database) TransactionWith(ctx context.Context, opts TxOptions, fn func
 		}
 	}()
 	commit := &txCommit{}
+	{{- if .BehaviorSignals }}
+	defer holdSignals(tx, commit)()
+	{{- end }}
 	if err := fn(db.txOf(tx, 0, commit)); err != nil {
 		if rbErr := tx.Rollback(ctx); rbErr != nil {
 			return rollbackErrorWithContextCause(rbErr, err)
@@ -123,10 +126,18 @@ func (tx *Tx) Transaction(ctx context.Context, fn func(TxInterface) error) error
 	if _, err := tx.tx.Exec(ctx, fmt.Sprintf({{ printf "%q" .TxStatements.Savepoint }}, savepoint)); err != nil {
 		return fmt.Errorf("failed to begin savepoint: %w", err)
 	}
+	{{- if .BehaviorSignals }}
+	held := len(tx.commit.signals)
+	{{- end }}
 	if err := fn(tx.db.txOf(tx.tx, tx.depth+1, tx.commit)); err != nil {
 		if _, rbErr := tx.tx.Exec(ctx, fmt.Sprintf({{ printf "%q" .TxStatements.RollbackTo }}, savepoint)); rbErr != nil {
 			return fmt.Errorf("failed to roll back to savepoint: %w (original error: %v)", rbErr, err)
 		}
+		{{- if .BehaviorSignals }}
+		// The signals the savepoint's commands sent roll back with it
+		// (#1169), as the TypeScript repositories drop them.
+		tx.commit.signals = tx.commit.signals[:held]
+		{{- end }}
 		if _, rlErr := tx.tx.Exec(ctx, fmt.Sprintf({{ printf "%q" .TxStatements.Release }}, savepoint)); rlErr != nil {
 			return fmt.Errorf("failed to release savepoint: %w (original error: %v)", rlErr, err)
 		}
@@ -155,6 +166,11 @@ type txCommit struct {
 	hooks map[any]CommitHook
 	// duration is how long the COMMIT took, zero until it commits.
 	duration time.Duration
+	{{- if .BehaviorSignals }}
+	// signals are the signals the transaction's behaviors sent, which it
+	// reports once it commits (OnBehaviorSignals, #1169).
+	signals []BehaviorSignal
+	{{- end }}
 }
 
 // AfterCommit adds fn to the functions that run after the transaction
@@ -203,6 +219,9 @@ func commitTx(ctx context.Context, tx pgx.Tx, commit *txCommit) error {
 		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
 	commit.duration = time.Since(started)
+	{{- if .BehaviorSignals }}
+	reportBehaviorSignals(ctx, commit)
+	{{- end }}
 	for _, fn := range commit.after {
 		fn(ctx)
 	}

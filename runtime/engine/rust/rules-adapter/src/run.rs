@@ -545,6 +545,7 @@ async fn attempts<S: Store>(
         );
         if store.apply(&statements).await.map_err(busy)? {
             wake_queues(host, &changes, run.now);
+            host.signal(&changes.signals);
             let result = changes.result.clone();
             return Ok(DeadlineRun::Ran(Box::new(Executed {
                 changes,
