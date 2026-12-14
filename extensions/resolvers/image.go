@@ -183,11 +183,12 @@ func resolveImage(req registry.TaskResolveRequest) (registry.TaskResolution, err
 			}
 		}
 	}
+	ignore := ignoreMatcher{rules: rules, dirs: make(map[string]int)}
 	// take adds a file of the context unless the ignore file leaves it
 	// out.
 	take := func(p string) {
 		rel := strings.TrimPrefix(strings.TrimPrefix(p, context), "/")
-		if !ignored(rules, rel) {
+		if !ignore.ignored(rel) {
 			r.paths[p] = true
 		}
 	}
@@ -233,6 +234,7 @@ func resolveImage(req registry.TaskResolveRequest) (registry.TaskResolution, err
 // Docker compiles it, and whether the line takes files back in.
 type ignoreRule struct {
 	match  *regexp.Regexp
+	prefix string
 	negate bool
 }
 
@@ -262,6 +264,7 @@ func parseDockerignore(text string) ([]ignoreRule, error) {
 			return nil, fmt.Errorf("pattern %q: %w", line, err)
 		}
 		rule.match = compiled
+		rule.prefix, _ = compiled.LiteralPrefix()
 		rules = append(rules, rule)
 	}
 	return rules, nil
@@ -308,22 +311,42 @@ func compileDockerignore(pattern string) (*regexp.Regexp, error) {
 	return regexp.Compile(b.String())
 }
 
-// ignored reports whether the ignore file leaves a path of the context
-// out. Each line is tried in order against the path and against each
-// directory above it, and the last line that matches decides.
-func ignored(rules []ignoreRule, rel string) bool {
-	out := false
-	segments := strings.Split(rel, "/")
-	for _, rule := range rules {
-		matched := false
-		for n := len(segments); n >= 1 && !matched; n-- {
-			matched = rule.match.MatchString(strings.Join(segments[:n], "/"))
+// An ignoreMatcher belongs to one build context. Siblings share the
+// last rule that matched their parent, including any match inherited
+// from further up the tree. A later rule can still reverse that match.
+type ignoreMatcher struct {
+	rules []ignoreRule
+	dirs  map[string]int
+}
+
+func (m *ignoreMatcher) ignored(rel string) bool {
+	if len(m.rules) == 0 {
+		return false
+	}
+	i := m.lastMatch(rel)
+	return i >= 0 && !m.rules[i].negate
+}
+
+// lastMatch returns the index of the winning rule, or -1 for no match.
+// Cache directories only. Most files are visited just once.
+func (m *ignoreMatcher) lastMatch(rel string) int {
+	inherited := -1
+	if slash := strings.LastIndexByte(rel, '/'); slash >= 0 {
+		dir := rel[:slash]
+		idx, ok := m.dirs[dir]
+		if !ok {
+			idx = m.lastMatch(dir)
+			m.dirs[dir] = idx
 		}
-		if matched {
-			out = !rule.negate
+		inherited = idx
+	}
+	for i := len(m.rules) - 1; i > inherited; i-- {
+		rule := m.rules[i]
+		if strings.HasPrefix(rel, rule.prefix) && rule.match.MatchString(rel) {
+			return i
 		}
 	}
-	return out
+	return inherited
 }
 
 // matchSources returns the tracked files a source names: the files a
