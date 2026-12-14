@@ -12,15 +12,14 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/parable-work/superschematic/childenv"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/procexec"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -209,17 +208,7 @@ func (s *session) install(ctx context.Context, src *Sources, what string) error 
 // credential in its environment, and a scratch home (childenv, D47,
 // amended).
 func execCommand(ctx context.Context, dir string, log io.Writer, name string, args ...string) error {
-	env, cleanup, err := childenv.Environ()
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.Env = dir, log, log, env
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s %s in %s: %w", name, strings.Join(args, " "), dir, err)
-	}
-	return nil
+	return procexec.RunProject(ctx, dir, log, log, name, args...)
 }
 
 // sitePlan is where each site's files come from in one deploy or build:

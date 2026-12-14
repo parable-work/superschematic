@@ -1,8 +1,8 @@
 package cloudflare
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/parable-work/superschematic/procexec"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -94,16 +95,7 @@ func (r migrationRunner) RunQueue(ctx context.Context, req registry.QueueRequest
 	_, _ = fmt.Fprintf(log, "  %s: the queue operation on %s, through %s, with %s on this machine\n", req.Service, where, hyperdriveConfigLabel(*d), binary)
 	cmd := exec.CommandContext(ctx, binary, "queue", "--queue", path)
 	cmd.Env = withVariable(os.Environ(), databaseURLEnv, origin)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := r.ext.exec(cmd); err != nil {
-		why := runnerError(stderr.String())
-		if why == "" {
-			why = fmt.Sprintf("%s queue: %v", MigrateBinary, err)
-		}
-		return nil, fmt.Errorf("cloudflare: the queue operation on %s failed on %s: %s", req.Service, where, why)
-	}
-	return stdout.Bytes(), nil
+	return r.queueOutput(cmd, req.Service, where)
 }
 
 // runD1Queue runs a queue document on the D1 database of req's DB service,
@@ -161,16 +153,24 @@ func (r migrationRunner) runD1Queue(ctx context.Context, req registry.QueueReque
 	_, _ = fmt.Fprintf(log, "  %s: the queue operation on %s, with %s on this machine\n", req.Service, where, binary)
 	cmd := exec.CommandContext(ctx, binary, "queue", "--queue", path, "--database-url", D1URL(v.accountID, uuid))
 	cmd.Env = withToken(os.Environ(), token)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := r.ext.exec(cmd); err != nil {
-		why := runnerError(stderr.String())
-		if why == "" {
-			why = fmt.Sprintf("%s queue: %v", MigrateBinary, err)
-		}
-		return nil, fmt.Errorf("cloudflare: the queue operation on %s failed on %s: %s", req.Service, where, why)
+	return r.queueOutput(cmd, req.Service, where)
+}
+
+// queueOutput runs cmd, the runner's queue command for service on where,
+// and returns what it printed, or the runner's own message when it fails.
+func (r migrationRunner) queueOutput(cmd *exec.Cmd, service, where string) ([]byte, error) {
+	out, err := procexec.OutputVia(cmd, r.ext.exec)
+	if err == nil {
+		return out, nil
 	}
-	return stdout.Bytes(), nil
+	var why string
+	if failed, ok := errors.AsType[*procexec.Error](err); ok {
+		why = runnerError(failed.Stderr)
+	}
+	if why == "" {
+		why = fmt.Sprintf("%s queue: %v", MigrateBinary, err)
+	}
+	return nil, fmt.Errorf("cloudflare: the queue operation on %s failed on %s: %s", service, where, why)
 }
 
 // runnerError is the error the migration runner wrote to stderr: the last

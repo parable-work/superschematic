@@ -52,7 +52,7 @@ func resolveRustCrate(req registry.TaskResolveRequest) (registry.TaskResolution,
 		return registry.TaskResolution{}, fmt.Errorf("the commit holds no Rust crate at %s: no tracked %s", show(dir), file(dir, "Cargo.toml"))
 	}
 	c := &cargoResolution{resolution: newResolution(req.Tree), manifests: map[string]map[string]any{}}
-	if err := c.crate(dir, ""); err != nil {
+	if err := c.crate(dir, "", true); err != nil {
 		return registry.TaskResolution{}, err
 	}
 	return c.result(), nil
@@ -165,69 +165,80 @@ func table(m map[string]any, keys ...string) map[string]any {
 }
 
 // crate takes the crate at dir, which the manifest named from points at.
-func (c *cargoResolution) crate(dir, from string) error {
+// includeDev controls whether `[dev-dependencies]` are walked: true for the
+// resolved target crate and direct members of a resolved workspace root, and
+// false for transitive path dependencies (whose dev-dependencies Cargo never
+// compiles when building a consumer).
+func (c *cargoResolution) crate(dir, from string, includeDev bool) error {
 	name := file(dir, "Cargo.toml")
 	if !has(c.tree, name) {
 		c.generate(show(dir), from)
 		return nil
 	}
-	if !c.visit(name) {
+	firstVisit := c.visit(name)
+	walkDev := includeDev && c.visit("dev:"+name)
+	if !firstVisit && !walkDev {
 		return nil
 	}
 	m, err := c.manifest(dir)
 	if err != nil {
 		return err
 	}
-	c.addUnder(dir, nested(c.tree, dir, "Cargo.toml"))
-	for _, above := range ancestors(dir) {
-		for _, config := range []string{".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"} {
-			c.add(file(above, config))
-		}
-	}
-
 	// The workspace the crate belongs to: its own, or the nearest above
 	// it, or the one `package.workspace` names.
 	wsDir, ws, err := c.workspaceOf(dir, m)
 	if err != nil {
 		return err
 	}
-	if ws != nil {
-		c.add(file(wsDir, "Cargo.toml"))
-		// Only the target crate's own workspace loads its Cargo.lock,
-		// workspace-level [patch]/[replace] tables, and sibling member
-		// manifests. A path dependency reached from another crate (for
-		// example from a standalone [workspace] crate) only reads its
-		// enclosing workspace's Cargo.toml for inherited package/dependency
-		// metadata; Cargo never loads unrelated sibling members of an
-		// external workspace.
-		if from == "" {
-			c.add(file(wsDir, "Cargo.lock"))
-			if err := c.patches(wsDir, ws); err != nil {
-				return err
+	if firstVisit {
+		c.addUnder(dir, nested(c.tree, dir, "Cargo.toml"))
+		for _, above := range ancestors(dir) {
+			for _, config := range []string{".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"} {
+				c.add(file(above, config))
 			}
-			if dir != wsDir {
-				if err := c.workspaceManifests(wsDir, ws); err != nil {
+		}
+		if ws != nil {
+			// Only the target crate's own workspace loads its Cargo.lock,
+			// workspace-level [patch]/[replace] tables, and sibling member
+			// manifests. A path dependency reached from another crate (for
+			// example from a standalone [workspace] crate) only reads its
+			// enclosing workspace's Cargo.toml when it actually inherits
+			// `workspace = true` metadata or dependencies; Cargo never loads
+			// unrelated sibling members of an external workspace.
+			if from == "" {
+				c.add(file(wsDir, "Cargo.toml"))
+				c.add(file(wsDir, "Cargo.lock"))
+				if err := c.patches(wsDir, ws); err != nil {
 					return err
 				}
+				if dir != wsDir {
+					if err := c.workspaceManifests(wsDir, ws); err != nil {
+						return err
+					}
+				}
+			} else if manifestInheritsWorkspace(m, walkDev) {
+				c.add(file(wsDir, "Cargo.toml"))
 			}
 		}
-	}
-	if from == "" {
-		if err := c.patches(dir, m); err != nil {
-			return err
+		if from == "" {
+			if err := c.patches(dir, m); err != nil {
+				return err
+			}
 		}
+	} else if ws != nil && from != "" && manifestInheritsWorkspace(m, walkDev) {
+		c.add(file(wsDir, "Cargo.toml"))
 	}
 
 	// The dependency tables, the crate's and each target's.
-	tables := []map[string]any{m}
-	targets := table(m, "target")
-	for _, key := range slices.Sorted(maps.Keys(targets)) {
-		if t, ok := targets[key].(map[string]any); ok {
-			tables = append(tables, t)
-		}
+	var kinds []string
+	if firstVisit {
+		kinds = append(kinds, "dependencies", "build-dependencies")
 	}
-	for _, t := range tables {
-		for _, kind := range []string{"dependencies", "dev-dependencies", "build-dependencies"} {
+	if walkDev {
+		kinds = append(kinds, "dev-dependencies")
+	}
+	for _, t := range cargoDepTables(m) {
+		for _, kind := range kinds {
 			deps := table(t, kind)
 			for _, dep := range slices.Sorted(maps.Keys(deps)) {
 				spec, ok := deps[dep].(map[string]any)
@@ -253,12 +264,60 @@ func (c *cargoResolution) crate(dir, from string) error {
 	}
 
 	// A workspace's members, when dir is the target workspace itself.
-	if from == "" {
+	if firstVisit && from == "" {
 		if workspace := table(m, "workspace"); workspace != nil {
 			return c.members(dir, workspace)
 		}
 	}
 	return nil
+}
+
+// cargoDepTables returns the manifest itself followed by each `[target.*]` table
+// in deterministic key order.
+func cargoDepTables(m map[string]any) []map[string]any {
+	tables := []map[string]any{m}
+	targets := table(m, "target")
+	for _, key := range slices.Sorted(maps.Keys(targets)) {
+		if t, ok := targets[key].(map[string]any); ok {
+			tables = append(tables, t)
+		}
+	}
+	return tables
+}
+
+// manifestInheritsWorkspace reports whether m contains any `workspace = true`
+// inheritance in `[package]`, `[lints]`, or the active dependency tables.
+func manifestInheritsWorkspace(m map[string]any, includeDev bool) bool {
+	if pkg := table(m, "package"); pkg != nil {
+		for _, v := range pkg {
+			if sub, ok := v.(map[string]any); ok {
+				if inherited, _ := sub["workspace"].(bool); inherited {
+					return true
+				}
+			}
+		}
+	}
+	if lints := table(m, "lints"); lints != nil {
+		if inherited, _ := lints["workspace"].(bool); inherited {
+			return true
+		}
+	}
+	kinds := []string{"dependencies", "build-dependencies"}
+	if includeDev {
+		kinds = append(kinds, "dev-dependencies")
+	}
+	for _, t := range cargoDepTables(m) {
+		for _, kind := range kinds {
+			for _, v := range table(t, kind) {
+				if spec, ok := v.(map[string]any); ok {
+					if inherited, _ := spec["workspace"].(bool); inherited {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // dependency takes the crate a manifest in dir names by the path rel.
@@ -267,7 +326,7 @@ func (c *cargoResolution) dependency(dir, rel, from string) error {
 	if err != nil {
 		return err
 	}
-	return c.crate(target, from)
+	return c.crate(target, from, false)
 }
 
 // patches takes each crate a `[patch]` or `[replace]` of the manifest in
@@ -375,7 +434,7 @@ func (c *cargoResolution) members(dir string, workspace map[string]any) error {
 		return err
 	}
 	for _, member := range included {
-		if err := c.crate(member, from); err != nil {
+		if err := c.crate(member, from, true); err != nil {
 			return err
 		}
 	}

@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/parable-work/superschematic/procexec"
 )
 
 // GitHub is what bootstrap's --github calls to store the generated CI's
@@ -51,12 +53,11 @@ func (ghCLI) run(ctx context.Context, stdin []byte, args ...string) ([]byte, err
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Stdin = bytes.NewReader(stdin)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.Bytes(), fmt.Errorf("gh %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	out, err := procexec.Output(cmd)
+	if err != nil {
+		return out, fmt.Errorf("gh %s: %w", args[0], err)
 	}
-	return stdout.Bytes(), nil
+	return out, nil
 }
 
 func (g ghCLI) Ready(ctx context.Context) error {
